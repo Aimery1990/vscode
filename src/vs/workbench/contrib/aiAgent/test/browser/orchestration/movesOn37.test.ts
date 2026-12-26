@@ -3,8 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
+import { openAiChatBody } from '../fakeLlmTransport.js';
 import { act, EngineBench, IScript, planOf, proof, read, say, WorkTurn, write } from './engineBench.js';
 
 /*
@@ -80,9 +82,9 @@ suite('AI-37 going on only while something moves', () => {
 		const corrected = { covers: SEEN, what: 'The file shows it', kind: 'new', how: 'command', command: 'has a.txt red', replaces: 'C2' };
 		const { b, r, story } = await run([...looks(3), say('It is red.')], {
 			cases: user => user.includes('WRONG') || user.includes('wrong') && user.includes('It takes too long') ? { cases: [corrected] } : cases(),
-			judge: () => judge('revise', { causes: ['verifier: It takes too long'], wrong_cases: [{ id: 'C2', why: 'It takes too long', quote: '' }] })
+			judge: user => user.includes('Everything passes, and at the look before it did too') ? judge('continue') : judge('revise', { causes: ['verifier: It takes too long'], wrong_cases: [{ id: 'C2', why: 'It takes too long', quote: '' }] })
 		});
-		assert.deepStrictEqual([r.stopReason, story, b.store.job.tasks[0].state], ['done', ['rule: continue, partial', 'judge: revise, none', 'rule: continue, progress', 'rule: continue, progress'], 'completed'], b.story().join('\n'));
+		assert.deepStrictEqual([r.stopReason, story, ends(b)], ['done', ['rule: continue, partial', 'judge: revise, none', 'rule: continue, progress', 'judge: continue, progress'], ['completed', 'T1/S1 accepted 4']], b.story().join('\n'));
 	});
 
 	test('nobody can test it here: it is told to finish, the step is taken, and the user reads what was not checked', async () => {
@@ -133,9 +135,10 @@ suite('AI-37 going on only while something moves', () => {
 			...Array.from({ length: 80 }, (_, i) => act(i % 40 ? read('b.txt') : write('b.txt', `red ${i}`))), say('Both are red.')
 		], {
 			planner: () => planOf([{ title: 'Make both red', done_when: [DONE, SEEN, 'b.txt says red'], size: 'large' }]),
-			cases: user => /=== THE STEP[^]*b\.txt says red/.test(user) && !/=== THE STEP[^=]*a\.txt says red/.test(user) ? { cases: [proof('b.txt says red', 'has b.txt red')] } : cases()
+			cases: user => /=== THE STEP[^]*b\.txt says red/.test(user) && !/=== THE STEP[^=]*a\.txt says red/.test(user) ? { cases: [proof('b.txt says red', 'has b.txt red')] } : cases(),
+			judge: user => judge(user.includes('Everything passes, and at the look before it did too') ? 'continue' : 'retry')
 		});
-		assert.deepStrictEqual([story, b.count('judge'), ends(b)[0], ends(b).slice(1).map(s => s.split(' ')[0])], [['rule: continue, partial', 'rule: continue, progress', 'rule: continue, progress'], 0, 'completed', ['T1/S1', 'T1/S2']], b.story().join('\n'));
+		assert.deepStrictEqual([story, ends(b)[0], ends(b).slice(1).map(s => s.split(' ')[0])], [['rule: continue, partial', 'rule: continue, progress', 'judge: continue, progress'], 'completed', ['T1/S1', 'T1/S2']], b.story().join('\n'));
 	});
 
 	test('long work that is right, with a test nobody can run: it is taken in the end and never given up for that test', async () => {
@@ -165,13 +168,15 @@ suite('AI-37 going on only while something moves', () => {
 
 	test('a correction that was made after "go on" is seen at the last look, and the step is taken as proven', async () => {
 		const { b, story } = await run([...looks(2), ...Array.from({ length: 120 }, (_, i) => act(i % 40 ? read('a.txt') : write('a.txt', `red at last ${i}`))), say('It is red.')], { judge: () => judge('continue') }, slow('hangs a.txt red'));
-		assert.deepStrictEqual([story, got(b, 'C2'), ends(b)], [['rule: continue, partial', 'judge: continue, none', 'judge: continue, stagnation', 'rule: continue, progress', 'rule: continue, progress'], ['not_run', 'not_run', 'left', 'pass', 'pass'], ['completed', 'T1/S1 accepted 5']], b.story().join('\n'));
+		assert.deepStrictEqual([story, got(b, 'C2'), ends(b)], [['rule: continue, partial', 'judge: continue, none', 'judge: continue, stagnation', 'rule: continue, progress', 'judge: continue, progress'], ['not_run', 'not_run', 'left', 'pass', 'pass'], ['completed', 'T1/S1 accepted 5']], b.story().join('\n'));
 	});
 
-	test('the Executor falls silent after everything passed: the step is taken, whether it changes something each time or not', async () => {
+	const easy = () => ({ cases: [proof(DONE, 'has a.txt red'), proof(SEEN, 'lacks a.txt white')] });
+
+	test('the Executor falls silent after everything passed: the Judge takes the step, whether it changes something each time or not', async () => {
 		for (const each of [false, true]) {
-			const { b, story } = await run([act(write('a.txt', 'red')), ...Array.from({ length: 8 }, (_, i) => i % 3 === 2 && each ? act(write('a.txt', `red ${i}`)) : say('')), say('It is red.')], { cases: () => ({ cases: [proof(DONE, 'has a.txt red'), proof(SEEN, 'lacks a.txt white')] }) });
-			assert.deepStrictEqual([story, ends(b), b.count('judge')], [['rule: continue, progress', 'rule: continue, progress'], ['completed', 'T1/S1 accepted 2'], 0], b.story().join('\n'));
+			const { b, story } = await run([act(write('a.txt', 'red')), ...Array.from({ length: 8 }, (_, i) => i % 3 === 2 && each ? act(write('a.txt', `red ${i}`)) : say('')), say('It is red.')], { cases: easy, judge: () => judge('continue') });
+			assert.deepStrictEqual([story, ends(b), b.count('judge')], [['rule: continue, progress', 'judge: continue, progress'], ['completed', 'T1/S1 accepted 2'], 1], b.story().join('\n'));
 		}
 	});
 
@@ -183,11 +188,145 @@ suite('AI-37 going on only while something moves', () => {
 	test('the Judge gives no usable reply: work of which nothing failed goes on, and is not sent another way', async () => {
 		const { b, r } = await run([...looks(4), say('It is red.')], { judge: () => 'I cannot say.' });
 		const said = b.store.events.flatMap(e => e.e === 'judge' ? [`${e.by} ${e.decision}${e.next ? `: ${e.next}` : ''}`] : []);
-		assert.deepStrictEqual([r.stopReason, said, ends(b)], ['done', ['rule continue', 'program continue', 'program continue', 'program continue'], ['completed', 'T1/S1 unproven 4']], b.story().join('\n'));
+		// (at the last look "continue" would take the step: the program never does that by itself)
+		assert.deepStrictEqual([r.stopReason, said, ends(b)], ['done', ['rule continue', 'program continue', 'program continue', 'program retry: Finish what is missing and report the step', 'rule continue'], ['completed', 'T1/S1 unproven 5']], b.story().join('\n'));
 	});
 
-	test('all tests passed, it was told to finish, and it only goes on reading: the step is taken', async () => {
-		const { b, story } = await run([act(write('a.txt', 'red')), ...Array.from({ length: 79 }, () => act(read('a.txt'))), say('It is red.')], { cases: () => ({ cases: [proof(DONE, 'has a.txt red'), proof(SEEN, 'lacks a.txt white')] }) });
-		assert.deepStrictEqual([story, b.store.job.tasks[0].steps[0].state, b.count('judge')], [['rule: continue, progress', 'rule: continue, progress'], 'accepted', 0], b.story().join('\n'));
+	test('all tests passed, it was told to finish, and it only goes on reading: the Judge sees whether the work is finished', async () => {
+		const asked: string[] = [];
+		const { b, story } = await run([act(write('a.txt', 'red')), ...reads(79), say('It is red.')], { cases: easy, judge: user => { asked.push(user); return judge('continue'); } });
+		assert.deepStrictEqual([story, ends(b)], [['rule: continue, progress', 'judge: continue, progress'], ['completed', 'T1/S1 accepted 2']], b.story().join('\n'));
+		assert.ok(asked[0].includes('The work is finished: continue; the step is taken now. Something that was asked for is missing: retry, "next" names it.') && asked[0].includes('- continue: the step is taken now as it is'), asked[0]);
+		// (there is more to do than the tests see)
+		const more = await run([act(write('a.txt', 'red')), ...reads(79), act(write('a.txt', 'red, and the rest')), say('It is red.')], { cases: easy, judge: () => judge('retry', { next: 'The rest is missing' }) });
+		assert.deepStrictEqual([more.story, ends(more.b), more.b.files.get('a.txt')], [['rule: continue, progress', 'judge: retry, progress', 'rule: continue, progress'], ['completed', 'T1/S1 accepted 3'], 'red, and the rest'], more.b.story().join('\n'));
+	});
+
+	// ----- what a second independent look found -----
+
+	const KEPT = 'b.txt stays blue';
+	/** One test passes from the beginning, the other one gives no result while the work is half done. */
+	const half: Partial<IScript> = { planner: () => planOf([{ title: 'Make it red', done_when: [KEPT, SEEN], changes: ['a.txt'] }]), cases: () => ({ cases: [{ ...proof(KEPT, 'has b.txt blue'), kind: 'still' }, proof(SEEN, 'win a.txt')] }) };
+	/** The window: slow while the work is half done, then good or broken. */
+	const windowTest: Partial<IJobHost> = {
+		runCheck: async command => {
+			const text = b0.files.get('a.txt')!;
+			return command !== 'win a.txt' ? { ...b0['runCheck'](command), ms: 1 } : text.includes('half') ? { exitCode: 124, output: 'waiting for the window', timedOut: true, changed: [], ms: 1 } : { exitCode: text.includes('good') ? 0 : 1, output: text, changed: [], ms: 1 };
+		}
+	};
+	const window = async (work: WorkTurn[], script: Partial<IScript>, over: Partial<IJobHost> = {}) => {
+		const b = b0 = disposables.add(new EngineBench({ 'a.txt': 'white', 'b.txt': 'blue' }, { ...half, work: { T1: work }, ...script }, { ...windowTest, ...over }));
+		const r = await b.run();
+		return { b, r, story: b.story('judge') };
+	};
+
+	test('the looks are used up before anything was there to be tested: work that has only begun is not taken', async () => {
+		const later = [act(write('a.txt', 'good')), say('It is red.')];
+		// (silent before the first change; or a long time of reading)
+		const silent = await window([act(read('a.txt')), say(''), say(''), act(write('a.txt', 'half')), say(''), say(''), ...later], { judge: () => judge('retry') });
+		assert.deepStrictEqual([silent.story, ends(silent.b), silent.b.files.get('a.txt')], [['judge: retry, none', 'rule: continue, stagnation', 'rule: continue, progress'], ['completed', 'T1/S1 accepted 3'], 'good'], silent.b.story().join('\n'));
+		const reading = await window([...reads(199), act(write('a.txt', 'half')), ...later], { judge: () => judge('continue') });
+		assert.deepStrictEqual([reading.story, ends(reading.b), reading.b.files.get('a.txt')], [[...Array(4).fill('judge: continue, none'), 'rule: continue, none', 'rule: continue, progress'], ['completed', 'T1/S1 accepted 6'], 'good'], reading.b.story().join('\n'));
+	});
+
+	test('the Judge says that the work is not finished, with a decision that is not open: the step is never taken in its name', async () => {
+		for (const decision of ['retry', 'abort']) {
+			const { b, story } = await window([...Array.from({ length: 9 }, () => act(write('a.txt', 'half'))).flatMap(w => [w, say(''), say('')]), act(write('a.txt', 'good')), say('It is red.')], { judge: () => judge(decision, { why: 'Only one half is there', next: 'Write the other half' }), planner: half.planner }, { limits: { maxSteps: 14 } });
+			assert.deepStrictEqual([story.slice(0, 3).join('; ').includes('replan'), ends(b).some(s => /unproven|accepted/.test(s))], [true, false], `${decision}\n${b.story().join('\n')}`);
+		}
+	});
+
+	test('no usable reply of the Judge, and only a test of the step before passes: the step is not taken for that', async () => {
+		const steps = [{ title: 'A', why: 'x', expected: [KEPT], files: ['b.txt'] }, { title: 'B', why: 'x', expected: [SEEN], files: ['a.txt'] }];
+		const { b, story } = await window([act({ name: 'submit_plan', args: { steps } }), act(read('b.txt')), act({ name: 'submit_step_result', args: { result: 'b is blue' } }), ...Array.from({ length: 160 }, (_, i) => act(i % 40 ? read('a.txt') : write('a.txt', `half ${i}`))), act(write('a.txt', 'good')), say('It is red.'), say('Both are done.')], {
+			planner: () => planOf([{ title: 'Both', done_when: [KEPT, SEEN], size: 'large' }]), judge: () => 'I cannot say.',
+			cases: user => ({ cases: [/=== THE STEP ===[^=]*Expected:\n- b\.txt/.test(user) ? { ...proof(KEPT, 'has b.txt blue'), kind: 'still' } : proof(SEEN, 'win a.txt')] })
+		});
+		assert.deepStrictEqual([story, ends(b), b.files.get('a.txt')], [['rule: continue, progress', 'rule: continue, none', 'program: continue, stagnation', 'program: retry, stagnation', 'program: retry, stagnation', 'rule: continue, progress'], ['completed', 'T1/S1 accepted 1', 'T1/S2 accepted 5'], 'good'], b.story().join('\n'));
+	});
+
+	test('a test of a step before is not left out at the look at which the step may be taken: it would fail now', async () => {
+		const RED = 'b.txt says red';
+		const steps = [{ title: 'A', why: 'x', expected: [SEEN], files: ['a.txt'] }, { title: 'B', why: 'x', expected: [RED], files: ['b.txt'] }];
+		const look = (...changes: ReturnType<typeof write>[]) => [...changes.map(c => act(c)), ...reads(40 - changes.length)];
+		const { b, story } = await window([
+			act({ name: 'submit_plan', args: { steps } }), act(write('a.txt', 'good')), act({ name: 'submit_step_result', args: { result: 'a is there' } }),
+			...look(write('a.txt', 'half 1')), ...look(write('a.txt', 'half 2')), ...look(write('b.txt', 'red')), ...look(write('a.txt', 'broken')), act(write('a.txt', 'good')), say('b is red.'), say('Both are done.')
+		], {
+			planner: () => planOf([{ title: 'Both', done_when: [SEEN, RED], size: 'large' }]), judge: user => judge(/^- continue: go on/m.test(user) ? 'continue' : 'retry', { next: 'Repair the window' }),
+			cases: user => ({ cases: [/=== THE STEP ===[^=]*Expected:\n- b\.txt/.test(user) ? proof(RED, 'has b.txt red') : proof(SEEN, 'win a.txt')] })
+		});
+		assert.deepStrictEqual([ends(b)[0], b.files.get('a.txt'), story.at(-1)], ['completed', 'good', 'rule: continue, progress'], b.story().join('\n'));
+		assert.deepStrictEqual(got(b, 'C1').slice(0, 5), ['pass', 'not_run', 'not_run', 'not_run', 'fail'], b.story().join('\n'));
+	});
+
+	test('the first look at which everything passes says so, also after a report was sent back', async () => {
+		const read1: string[] = [];
+		const { b, story } = await run([act(write('a.txt', 'blue')), say('It is red.'), ...looks(1), last => { read1.push(last); return say('It is red at last.'); }], { planner: only, cases: () => ({ cases: [proof(DONE, 'has a.txt red')] }), judge: () => judge('retry') });
+		assert.deepStrictEqual([story, read1.map(t => t.includes('all tests of this step pass. Finish the step now'))], [['judge: retry, none', 'rule: continue, progress', 'rule: continue, progress'], [true]], `${read1[0]}\n${b.story().join('\n')}`);
+	});
+
+	test('what is corrected after a report "I cannot go on" is seen at the next look', async () => {
+		let asks = 0;
+		const blocked = act({ name: 'report_blocked', args: { kind: 'environment', why: 'The window never opens', needs: 'a window' } });
+		const { b } = await window([act(write('a.txt', 'half')), ...reads(39), act(write('a.txt', 'half, more')), act(write('b.txt', 'blue, more')), ...reads(38), blocked, act(write('a.txt', 'good')), ...reads(39), say('It is red.')], {
+			cases: () => ({ cases: [proof(KEPT, 'has b.txt more'), proof(SEEN, 'win a.txt')] }), judge: () => judge('retry', { next: `Close the window, idea ${++asks}` })
+		});
+		assert.deepStrictEqual([got(b, 'C2'), ends(b)], [['not_run', 'not_run', 'pass', 'pass'], ['completed', 'T1/S1 accepted 5']], b.story().join('\n'));
+	});
+
+	test('a run without looks reads what it always read: nothing about tests without a result again', async () => {
+		const asked: string[] = [];
+		const { b, r } = await run([act(write('a.txt', 'red')), say('It is red.'), act(write('a.txt', 'red, more')), say('It is red now.')], {
+			planner: () => planOf([{ title: 'Make it red', done_when: [SEEN], changes: ['a.txt'] }]), cases: () => ({ cases: [proof(SEEN, 'hangs a.txt red')] }), judge: user => { asked.push(user); return judge(asked.length > 1 ? 'continue' : 'retry'); }
+		});
+		assert.deepStrictEqual([r.stopReason, asked.length, asked.some(a => a.includes('No result again')), ends(b)], ['done', 2, false, ['completed', 'T1/S1 unproven 2']], b.story().join('\n'));
+	});
+
+	test('a step whose text is what was asked for is never taken without one', async () => {
+		let checks = 0;
+		const work = [act(read('b.txt')), say('I think it is 80.'), ...Array.from({ length: 80 }, (_, i) => act(i % 40 === 1 ? write('notes.txt', `port 8080 ${i}`) : read('b.txt'))), say('The port is 8080, set in line 3.')];
+		const { b } = await run(work, {
+			planner: () => planOf([{ title: 'Find the port', done_when: ['the port is named'], output: 'answer', changes: [] }]),
+			cases: () => ({ cases: [{ covers: 'the port is named', what: 'The notes have the port', kind: 'new', how: 'command', command: 'has notes.txt 8080', replaces: 'C1' }] }),
+			check: user => ({ results: [...user.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: checks++ ? 'pass' : 'fail', why: 'so', evidence: 'port 8080' })), false_claim: '', wrong_language: false }),
+			judge: (user, n) => n ? judge(/^- continue: go on/m.test(user) ? 'continue' : 'retry', { next: `Write the notes, ${n}` }) : judge('revise', { causes: ['verifier: x'], wrong_cases: [{ id: 'C1', why: 'It does not look at the notes', quote: 'the port is named' }] })
+		});
+		assert.deepStrictEqual([b.store.job.tasks[0].state, b.store.job.tasks[0].result?.includes('The port is 8080, set in line 3.')], ['completed', true], b.story().join('\n'));
+	});
+
+	test('what was decided after a silent conversation is not said any more when the work is at another step', async () => {
+		const names = ['a', 'b', 'c'];
+		const report = (result: string) => act({ name: 'submit_step_result', args: { result } });
+		const b = b0 = disposables.add(new EngineBench({ 'a.txt': 'white', 'b.txt': 'white', 'c.txt': 'white', 'big.txt': 'x'.repeat(4000) }, {
+			planner: () => planOf([{ title: 'Make all red', done_when: names.map(n => `${n}.txt says red`), size: 'large' }]),
+			cases: user => { const n = /=== THE STEP[^]*?([abc])\.txt says red/.exec(user)?.[1]; return { cases: [proof(`${n}.txt says red`, `has ${n}.txt red`)] }; },
+			judge: () => judge('retry', { next: 'Write the word red into a.txt, blue is wrong' }),
+			work: {
+				T1: [act({ name: 'submit_plan', args: { steps: names.map(n => ({ title: `Make ${n} red`, why: 'x', expected: [`${n}.txt says red`], files: [`${n}.txt`] })) } }), act(write('a.txt', 'blue')), say(''), say(''), act(write('a.txt', 'red')), report('a is red'), act(write('b.txt', 'red')), report('b is red'),
+				...Array.from({ length: 12 }, () => act(read('big.txt'))), act(write('c.txt', 'red')), report('c is red'), say('All are red.')]
+			}
+		}, { loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file'].map(name => ({ name, description: name, inputSchema: { type: 'object', properties: {} } })), longRun: { foldAtChars: 12_000 } } }));
+		const begins: string[] = [];
+		const ask = b.server.request;
+		(b as { server: IJobHost['transport'] }).server = {
+			request: async (o, token) => {
+				const [system, first] = (JSON.parse(o.data!) as { messages: { content: string }[] }).messages;
+				if (system.content.startsWith('THE WORKER')) {
+					begins.push(first.content);
+				} else if (/running notes|notes/i.test(system.content.slice(0, 300)) && !system.content.includes('JSON')) {
+					return { res: { statusCode: 200, headers: {} }, stream: bufferToStream(VSBuffer.fromString(openAiChatBody({ text: 'I made a and b red.' }))) };
+				}
+				return ask(o, token);
+			}
+		};
+		await b.run();
+		const folded = begins.filter(t => t.includes('I made a and b red.'));
+		assert.deepStrictEqual([ends(b)[0], begins.some(t => t.includes('NOT DONE YET')), folded.length > 0, folded.filter(t => t.includes('NOT DONE YET') || !t.includes('Make c red'))], ['completed', true, true, []], b.story().join('\n'));
+	});
+
+	test('a change is one line in the history, not one at the change and one at the report', async () => {
+		const { b } = await run([act(write('a.txt', 'red')), act(read('a.txt')), say('It is red.')], { planner: only, cases: () => ({ cases: [proof(DONE, 'has a.txt red')] }) });
+		assert.deepStrictEqual(b.store.events.flatMap(e => e.e === 'changed' ? [e.files.map(f => f.path)] : []), [['a.txt']]);
 	});
 });

@@ -99,8 +99,6 @@ interface IReported {
 interface IDecided extends Omit<IJudgment, 'at'> {
 	/** revise: the reply of the Judge, with the wrong cases and the corrected Expected. */
 	readonly reply?: IJudgeReply;
-	/** continue at a look in between: the step is taken now. */
-	readonly take?: boolean;
 }
 
 /** What goBack could do. */
@@ -244,9 +242,13 @@ export class TaskWorker {
 		const left = resumed ? this.host.leftAt?.(task.id) : undefined;
 		const base = () => {
 			const step = this.step;
-			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}${closing ? `\n\n${this.closingText(closing)}` : toSay ? `\n\n${toSay}` : ''}`;
+			// (only while it is about the work that is done now: this is read again when the older steps are folded into notes)
+			const said = toSay && attemptNow() === saidOf ? toSay : '';
+			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}${closing ? `\n\n${this.closingText(closing)}` : said ? `\n\n${said}` : ''}`;
 		};
+		const attemptNow = () => `${this.step?.id} ${currentAttempt(this.step)?.n}`;
 		const { toSay } = this;
+		const saidOf = attemptNow();
 		this.toSay = undefined;
 		if (planned && !closing && toSay === undefined) {
 			// (only Continue begins the count of the tries anew: a conversation that ended without a word is no new beginning)
@@ -808,7 +810,7 @@ export class TaskWorker {
 			if (token.isCancellationRequested || (!allPassed(step, attempt) && this.e.spent())) {
 				return undefined;
 			}
-			const { reply, take, ...judgment } = await this.decide(step, attempt, report, token);
+			const { reply, ...judgment } = await this.decide(step, attempt, report, token);
 			if (token.isCancellationRequested || (judgment.by === 'program' && this.e.spent())) {
 				return undefined;
 			}
@@ -818,7 +820,7 @@ export class TaskWorker {
 					if (real) {
 						return this.accept(step, attempt, report);
 					}
-					if (take || takesAsItIs(step, attempt)) {
+					if (judgment.by === 'judge' && takesAsItIs(this.task, step, attempt)) {
 						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
 					}
 					this.beginAttempt(step, 'more');
@@ -860,7 +862,7 @@ export class TaskWorker {
 		const { host, known } = this.e;
 		const rule = ruleJudgment(step, attempt);
 		if (rule) {
-			return { by: 'rule', progress: rule.progress, decision: rule.decision, why: rule.why, causes: [], evidence: [], take: rule.take };
+			return { by: 'rule', progress: rule.progress, decision: rule.decision, why: rule.why, causes: [], evidence: [] };
 		}
 		const allowed = allowedDecisions(job, this.task, step, attempt, !!this.e.facts.oldBuild(this.task.id));
 		if (host.options.writesStuckAnswer && report.by === 'stall' && !allowed.includes('retry') && this.task.output === 'answer' && this.e.single() && !this.task.steps.some(s => s.attempts.some(a => a.files.length))) {
@@ -888,7 +890,8 @@ export class TaskWorker {
 		}
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
-			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed) || fallbackJudgment(step, attempt, allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
+			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed)
+			|| fallbackJudgment(step, attempt, takesAsItIs(this.task, step, attempt) ? allowed.filter(d => d !== 'continue') : allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
 	}
 
 	/** The step is done: its results are there for the others, and the next step begins. */
@@ -1043,6 +1046,10 @@ export class TaskWorker {
 		const files: IJobFile[] = attempt.before && this.host.points
 			? (await this.host.points.since(attempt.before, paths)).map(f => ({ path: f.path, change: f.before === undefined ? 'created' : f.after === undefined ? 'deleted' : 'changed' }))
 			: paths.map(path => ({ path, change: 'changed' }));
+		if (JSON.stringify(files) === JSON.stringify(attempt.files)) {
+			// (noted in between already)
+			return;
+		}
 		this.store.add({ e: 'changed', on: step.id, n: attempt.n, files });
 	}
 

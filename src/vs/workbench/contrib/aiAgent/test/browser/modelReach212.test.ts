@@ -89,6 +89,14 @@ suite('UI-212 a model that cannot be reached', () => {
 		assert.deepStrictEqual([calls, result.unreachable, events.filter(e => e.kind === 'text_delta').length], [1, true, 1]);
 	});
 
+	test('AI-37: thoughts are no answer yet: a line lost after them, or after thoughts that used up the reply, is tried again', async () => {
+		for (const name of ['reasoning', 'reasoning_content']) {
+			const t = new FlakyTransport([{ thinking: 'Let me think', thinkingAs: [name], cutOff: true }, { thinking: 'Short', thinkingAs: [name], text: 'Done.' }], { 1: RESET });
+			const { result, reach } = await run(t, { provider: { ...provider, model: 'gpt-5.2' }, effort: 'high' });
+			assert.deepStrictEqual([result.stopReason, result.finalText, t.calls, reach], ['done', 'Done.', 3, ['waiting', 'trying', 'reached']], name);
+		}
+	});
+
 	test('a server that is still loading (HTTP 503) is waited for; other errors end the run at once; no policy: as before', async () => {
 		let calls = 0;
 		const loading = (status: number, body: string): ILlmTransport => ({ request: async () => { calls++; return { res: { statusCode: status, headers: {} }, stream: bufferToStream(VSBuffer.fromString(body)) }; } });

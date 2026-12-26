@@ -305,9 +305,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				const turn = await to.runTurn({
 					token: cts.token,
 					onText: t => { began = true; ctx.onText(t); },
-					onThinking: t => { began = true; ctx.onThinking(t); },
+					// (thoughts are no part of the answer yet: when they used up its room, the same step is asked for once more)
+					onThinking: t => ctx.onThinking(t),
 					onNotice: t => ctx.onNotice(t),
-					onWriting: (part, chars) => { began = true; ctx.onWriting?.(part, chars); }
+					onWriting: (part, chars) => { began ||= part !== 'thinking'; ctx.onWriting?.(part, chars); }
 				});
 				if (failed) {
 					report('reached');

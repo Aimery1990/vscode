@@ -6,10 +6,10 @@ import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
 import { commitReminder, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
-import { sameApproach, triedApproaches } from './jobControl.js';
+import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
-import { allOf, BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf, whole } from './jobModel.js';
+import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -323,9 +323,7 @@ export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttemp
 
 /** Looked at in between: the work goes on. */
 export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
-	const counted = countedCases(step);
-	const all = counted.length > 0 && counted.every(c => outcomeOf(attempt, c.id)?.got === 'pass');
-	return all
+	return allPassed(step, attempt)
 		? `Your work was tested in between: all tests of this step pass. Finish the step now: ${reportAgain(t).replace(' again', '')}.`
 		: paragraphs('Your work was looked at in between. Go on with this step.', attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`);
 }

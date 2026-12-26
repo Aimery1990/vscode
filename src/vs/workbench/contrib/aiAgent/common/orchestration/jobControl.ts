@@ -32,7 +32,7 @@ export const CONTROL = {
 // ----- what the tests say -----
 
 /** A look in between: nobody said that the step is done. */
-const isLook = (a: IJobAttempt) => a.report?.by === 'checkpoint' || a.report?.by === 'stall';
+export const isLook = (a: IJobAttempt) => a.report?.by === 'checkpoint' || a.report?.by === 'stall';
 
 /** The results of an attempt: each case of the step that counts, and the cases of earlier steps that ran again with the last one. */
 function resultsOf(step: IJobStep, attempt: IJobAttempt): ICaseOutcome[] {
@@ -201,22 +201,28 @@ function isUsedUp(step: IJobStep, attempt: IJobAttempt, soon = false): boolean {
 		: attempt.report?.by === 'stall' && row('none') >= CONTROL.attemptsWithoutGain;
 }
 
+/** AI-37: at this look the step may be taken (see takesAsItIs), as far as it can be known before its tests ran. */
+const mayEnd = (step: IJobStep, attempt: IJobAttempt) => allPassed(step, lookBefore(step, attempt)) || isUsedUp(step, attempt, true);
+
 /**
  * AI-37: the tests run at this look although no file was changed since they ran last. A step is only taken on tests that ran
  * on the work as it is now: a command can have changed something that is no file (a server was stopped, a table was
- * emptied). So they run once more after everything passed, and when nothing was new for so long that it ends here.
+ * emptied).
  */
 export function testsAgain(step: IJobStep, attempt: IJobAttempt): boolean {
-	return isLook(attempt) && (allPassed(step, lookBefore(step, attempt)) || (step.attempts.some(a => a.n < attempt.n && a.check.length) && isUsedUp(step, attempt, true)));
+	return isLook(attempt) && step.attempts.some(a => a.n < attempt.n && a.check.length) && mayEnd(step, attempt);
 }
 
 /**
- * AI-37: at this look "continue" takes the step as it is, with what could not be checked named: the looks are used up, the
- * tests ran and none failed. Work in which nothing is wrong is not given up because a test gives no result. The Judge
- * decides it, for a test can also give no result because the work is not finished.
+ * AI-37: at this look "continue" of the Judge takes the step as it is, with what could not be checked named: the tests ran
+ * and none failed, and either the looks are used up, or everything passed at the look before too (it was told to finish and
+ * goes on all the same). Work in which nothing is wrong is not given up because a test gives no result or because nobody
+ * reports it. Only the Judge says so: a test can also give no result because the work is not finished, and there can be more
+ * to do than the tests see. Not when the text of the report is what was asked for: there is none.
  */
-export function takesAsItIs(step: IJobStep, attempt: IJobAttempt): boolean {
-	return isLook(attempt) && attempt.check.length > 0 && !resultsOf(step, attempt).some(r => r.got === 'fail') && isUsedUp(step, attempt);
+export function takesAsItIs(task: IJobTask, step: IJobStep, attempt: IJobAttempt): boolean {
+	return isLook(attempt) && attempt.check.length > 0 && task.output !== 'answer' && !resultsOf(step, attempt).some(r => r.got === 'fail')
+		&& (isUsedUp(step, attempt) || (allPassed(step, attempt) && allPassed(step, lookBefore(step, attempt))));
 }
 
 /** The attempts up to this one that were tested, since the user pressed Continue. */
@@ -259,18 +265,19 @@ function kindOf(r: ICaseOutcome): string {
 /**
  * AI-37: why a look in between does not run this test again; undefined: it runs. Its last two runs since Continue gave no
  * result, for the same reason, and one of them came after the work was last sent back (so a correction is seen). A report
- * of the step runs everything, and so do a check after a test was corrected and the look at which the step may be taken or
+ * of the step runs everything, and so do a check after a test was corrected and a look at which the step may be taken or
  * be given up. (Seen in a real run: three such tests took 11 of the 12 minutes of each look.) Not for a test that builds the
  * program: the others would try the old one.
  */
 export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): string | undefined {
-	if (attempt.start === 'recheck' || !isLook(attempt) || isUsedUp(step, attempt, true)) {
+	if (attempt.start === 'recheck' || !isLook(attempt) || mayEnd(step, attempt)) {
 		return undefined;
 	}
 	const since = testedSince(step, attempt).filter(a => a !== attempt);
 	const runs = since.filter(a => outcomeOf(a, id) && !isLeft(outcomeOf(a, id))).reverse();
 	const [last, before] = runs.map(a => outcomeOf(a, id)!);
-	const sent = since.findLast(a => a.judgment && a.judgment.decision !== 'continue');
+	// (also at a look or a report at which nothing was tested)
+	const sent = step.attempts.findLast(a => a.n < attempt.n && a.judgment && a.judgment.decision !== 'continue');
 	if (last?.got !== 'not_run' || before?.got !== 'not_run' || kindOf(last) !== kindOf(before) || (sent && runs[0].n <= sent.n)) {
 		return undefined;
 	}
@@ -281,14 +288,13 @@ export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): stri
 /**
  * Section 9.1; undefined: the Judge is asked. `unproven`: what could not be checked (the step is taken all the same). At a
  * checkpoint or a stall `continue` means that the Executor finishes the step, it is not taken yet. (AI-37: there it is only
- * said while something moves. That nothing failed is not enough: a test without a result says nothing. Also when the looks
- * are used up it is the Judge who sees whether the work is finished, see takesAsItIs.) `take`: it is taken at this look, for
- * everything passed at two in a row: it was told to finish and goes on all the same.
+ * said while something moves. That nothing failed is not enough: a test without a result says nothing, and that everything
+ * passes is said once. Whether the work is finished is for the Judge to see, see takesAsItIs.)
  */
-export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[]; readonly take?: true } | undefined {
+export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
 	const looked = isLook(attempt);
 	const now = resultsOf(step, attempt).filter(r => !looked || r.got === 'pass' || isMissing(step, r));
-	if (looked && now.some(r => r.got !== 'pass') && testedSince(step, attempt).length > 1 && !gainOf(step, attempt).closer) {
+	if (looked && (allPassed(step, attempt) ? allPassed(step, lookBefore(step, attempt)) : testedSince(step, attempt).length > 1 && !gainOf(step, attempt).closer)) {
 		return undefined;
 	}
 	const how = (r: ICaseOutcome) => step.cases.find(c => c.id === r.id)?.how;
@@ -307,9 +313,8 @@ export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly p
 	}
 	const all = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'
 		: passed ? `${now.length - open.length} of ${now.length} tests passed, none failed` : `The tests could not run${open[0].why ? `: ${open[0].why}` : ''}`;
-	const take = looked && allPassed(step, attempt) && allPassed(step, lookBefore(step, attempt));
 	return {
-		progress: progressOf(step, attempt), decision: 'continue', why: take ? `${all}, as at the look before` : all, ...(take ? { take } : {}),
+		progress: progressOf(step, attempt), decision: 'continue', why: all,
 		unproven: open.map(r => `${step.cases.find(c => c.id === r.id)?.what ?? r.id}${r.why ? ` (${r.why})` : ''}`)
 	};
 }
@@ -342,7 +347,7 @@ export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, att
 	// a checkpoint goes on while something moves; who only repeats itself (a stall) never goes on as it is
 	const moves = !isUsedUp(step, attempt) && (!failed || gainOf(step, attempt).same.length < failed);
 	const open: Readonly<Record<Decision, boolean>> = {
-		continue: takesAsItIs(step, attempt) || (by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed),
+		continue: takesAsItIs(task, step, attempt) || (by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed),
 		// (with an old program once more, not for ever: perhaps nothing had to be built)
 		retry: withoutGain(step, attempt, 'none') < CONTROL.attemptsWithoutGain + (oldBuild ? 1 : 0) && (oldBuild || !sameAgain(step, attempt)),
 		revise: step.attempts.filter(a => a.judgment?.decision === 'revise').length < CONTROL.revisionsPerStep,
@@ -415,7 +420,7 @@ const SHORTEST_QUOTE = 4;
 
 /** Why the way that was gone cannot be gone once more, for the model. */
 const noRetry = (step: IJobStep, attempt: IJobAttempt) => ` "retry" is not open any more: ${sameAgain(step, attempt) ? 'it was sent back already, and exactly the same failed again' : `${withoutGain(step, attempt, 'none')} attempts in a row passed no new test`}. What you found still counts: put it into "why" and "next" of the decision you take.`;
-const noContinue = (step: IJobStep, attempt: IJobAttempt) => attempt.report?.by !== 'checkpoint' ? '' : ` "continue" is not open any more: ${withoutGain(step, attempt, 'each')} looks in a row brought nothing new, and the same way brings the same again.`;
+const noContinue = (step: IJobStep, attempt: IJobAttempt) => attempt.report?.by !== 'checkpoint' ? '' : ` "continue" is not open any more: ${isUsedUp(step, attempt) ? `${withoutGain(step, attempt, 'each')} looks in a row brought nothing new, and the same way brings the same again` : 'every test that fails now failed at the look before too, with the same words'}.`;
 
 /** What is wrong with a reply (empty: usable), for the model. `rules`: the rules of the host, a quote may come from there. */
 export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], rules = ''): string[] {
@@ -502,7 +507,8 @@ const WHAT_IT_FOUND_COUNTS = 'what it found counts';
  * What counts when the Judge, asked again, still gives no reply that can be used as it is: a decision that is not open, or
  * a detail is missing (undefined: it does not say why, so there is nothing to go by). It read the work, the counting did
  * not, so what it found is never lost. The way it wants to go on is gone when that is open. It wants the work corrected
- * and names what was not tried: the step gets this one more try. Else another plan is made, from its reasons. (Seen in a
+ * and names what was not tried: the step gets this one more try. Else another plan is made, from its reasons. That the work
+ * goes on, or is taken as it is (AI-37), is never said in its name. (Seen in a
  * real run: twice "retry" with what was missing, and the program made a new plan with the words "The Judge gave no usable
  * answer"; once "revise" that named no test, and the program put the whole task aside.)
  */
@@ -513,10 +519,10 @@ export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt,
 	const wants = reply.decision;
 	const open = allowed.includes(wants);
 	const isNew = !!reply.next && !step.attempts.some(a => a.judgment?.next && sameApproach(a.judgment.next, reply.next));
-	const goesOn = open && (wants === 'retry' || wants === 'replan');
+	const goesOn = open && (wants === 'retry' || wants === 'replan' || (wants === 'continue' && isLook(attempt)));
 	// (the same failed twice: with a new plan its new idea is tried, not in the same way once more)
 	const oneMore = !goesOn && !(sameAgain(step, attempt) && allowed.includes('replan')) && !allowed.includes('retry') && (wants === 'retry' || wants === 'revise') && isNew && !hadOneMore(step);
-	const other = fallbackJudgment(step, attempt, allowed, '');
+	const other = fallbackJudgment(step, attempt, allowed.filter(d => d !== 'continue'), '');
 	const decision = goesOn ? wants : oneMore ? 'retry' : other.decision;
 	const next = reply.next || (decision === other.decision ? other.next ?? '' : '');
 	const own = judgmentOf({ ...reply, decision, next }, step, attempt);
@@ -527,7 +533,8 @@ export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt,
 
 /**
  * What counts when the Judge gave nothing that could be used. `problem`: what was wrong, in a sentence. The program never
- * puts a task aside for that alone: when nothing else is open, the step gets one more try with what was said last.
+ * puts a task aside for that alone: when nothing else is open, the step gets one more try with what was said last. It takes
+ * no step either (AI-37): `allowed` without "continue" where that would take it.
  */
 export function fallbackJudgment(step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], problem: string): JudgmentText {
 	const results = resultsOf(step, attempt);
