@@ -4131,7 +4131,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		const timeline = live ? live.intent() : readIntentTimeline(saved?.intent);
 		const texts = timeline ? stepCallTexts(timeline, webToolBlockTexts(webWithoutProtected(expandFullTexts(live?.text ?? saved?.content ?? '', live?.fullTexts ?? saved?.fullTexts))), true) : undefined;
-		return webStepsOf(timeline, i => texts?.get(i), !!live, request, safe);
+		return webStepsOf(timeline, i => texts?.get(i), !!live, request, safe, !!ref);
 	}
 
 	/** The messages of a saved chat as the website shows them, with the reply the computer is writing now. */

@@ -220,7 +220,7 @@ export function testsToRun(job: IJob, step: IJobStep): number {
 }
 
 /** "3 of 4 tests passed, 1 not clear" */
-function checkSummary(a: IJobAttempt): string {
+export function checkSummary(a: IJobAttempt): string {
 	const n = (got: CaseResult) => a.check.filter(r => r.got === got).length;
 	const rest = [n('fail') ? `${n('fail')} failed` : '', n('unclear') ? `${n('unclear')} not clear` : '', n('not_run') ? `${n('not_run')} not tested` : ''].filter(Boolean);
 	return `${n('pass')} of ${plural(a.check.length, 'test')} passed${rest.length ? `, ${rest.join(', ')}` : ''}`;

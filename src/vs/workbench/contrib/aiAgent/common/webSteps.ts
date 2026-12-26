@@ -32,10 +32,25 @@ export interface IWebStepRow {
 	readonly place?: string;
 }
 
+/** UI-225: how an attempt came out: `failed`: a test failed or something is broken now; `unfinished`: nothing went wrong, it is only not done yet. */
+export type WebResultState = 'done' | 'failed' | 'unfinished' | 'waiting' | 'given_up' | 'interrupted';
+
+/** UI-225: how an attempt came out: a line of its own after its last call. A call only says whether it worked itself. */
+export interface IWebStepResult {
+	readonly id: string;
+	/** The number of the call it stands after (0: before all). */
+	readonly after: number;
+	readonly state: WebResultState;
+	/** 'T3, step 2 "Sign a cookie", attempt 1: 1 of 2 tests passed, 1 failed. Next: Try again' */
+	readonly text: string;
+}
+
 export interface IWebSteps {
 	readonly total: number;
 	readonly running: boolean;
 	readonly rows?: readonly IWebStepRow[];
+	/** With `rows`: the attempts that ended among them, and the newest ones (they may belong to an earlier call). */
+	readonly results?: readonly IWebStepResult[];
 	/** The place to go on from; none: that was all. */
 	readonly next?: number;
 	/** One step: its lines ("Reason: ...") and its whole call and result. */
@@ -49,16 +64,18 @@ export const MAX_ROW_TEXT = 300;
 /** Characters of one answer (some take 3 bytes). */
 export const MAX_PART_CHARS = 1_000_000;
 
-export function webStepsOf(t: IIntentTimeline | undefined, stepText: (index: number) => string | undefined, running: boolean, request: IWebStepsRequest, safe: (text: string) => string): IWebSteps {
+/** `ofJob`: the timeline of a job (timelineOfJob): its verdicts are about the whole attempt, not about the call they stand at. */
+export function webStepsOf(t: IIntentTimeline | undefined, stepText: (index: number) => string | undefined, running: boolean, request: IWebStepsRequest, safe: (text: string) => string, ofJob = false): IWebSteps {
 	const steps = (t?.entries ?? []).map((e, index) => ({ e, index })).filter((x): x is { e: IIntentStepEntry; index: number } => x.e.k === 'step').map((x, i) => ({ ...x, no: x.e.no ?? i + 1 }));
 	const base = { total: steps.length, running };
 	if (!t) {
 		return base;
 	}
+	const linesOf = (e: IIntentStepEntry) => !ofJob ? chainText(t, e) : stepChain(t, e).filter(l => !['check', 'progress', 'decision'].includes(l.part)).map(l => `${l.label}: ${l.text}`);
 	const full = (s: typeof steps[number]) => stepText(s.index) || s.e.tool;
 	if (request.step !== undefined) {
 		const s = steps.find(x => x.no === request.step);
-		return s ? { ...base, lines: chainText(t, s.e).map(safe), text: safe(full(s)) } : base;
+		return s ? { ...base, lines: linesOf(s.e).map(safe), text: safe(full(s)) } : base;
 	}
 	const from = Math.max(0, Math.floor(request.from ?? 0));
 	if (request.full) {
@@ -67,13 +84,17 @@ export function webStepsOf(t: IIntentTimeline | undefined, stepText: (index: num
 		let at = from;
 		for (; at < steps.length && (size < MAX_PART_CHARS); at++) {
 			const s = steps[at];
-			const text = safe(`--- Step ${s.no} (item ${s.e.item}) ---\n${chainText(t, s.e).join('\n')}\n\n${full(s)}`);
+			const text = safe(`--- Step ${s.no} (item ${s.e.item}) ---\n${linesOf(s.e).join('\n')}\n\n${full(s)}`);
 			parts.push(text);
 			size += text.length;
 		}
 		return { ...base, text: parts.join('\n\n'), ...(at < steps.length ? { next: at } : {}) };
 	}
 	const row = ({ e, no }: typeof steps[number]): IWebStepRow => {
+		if (ofJob) {
+			const act = safe((e.act ?? e.tool).replace(/\s+/g, ' '));
+			return { no, state: e.state, text: act.length > MAX_ROW_TEXT ? `${act.slice(0, MAX_ROW_TEXT - 3)}...` : act, tool: e.tool };
+		}
 		const lines = stepChain(t, e);
 		const result = lines.find(l => l.part === 'result')?.text;
 		// allow-any-unicode-next-line
@@ -85,6 +106,11 @@ export function webStepsOf(t: IIntentTimeline | undefined, stepText: (index: num
 	return {
 		...base,
 		// an earlier step can get its mark later
+		...(ofJob ? {
+			results: steps.slice(from, end).filter(s => s.e.verdictWhy).map(({ e, no }): IWebStepResult => ({
+				id: String(no), after: no, state: e.decision?.kind === 'continue' || e.verdict === 'met' ? 'done' : 'unfinished', text: safe(`This attempt: ${e.verdictWhy}`)
+			}))
+		} : {}),
 		rows: [...steps.slice(0, from).filter(s => s.e.wrong), ...steps.slice(from, end)].map(row),
 		...(end < steps.length ? { next: end } : {})
 	};

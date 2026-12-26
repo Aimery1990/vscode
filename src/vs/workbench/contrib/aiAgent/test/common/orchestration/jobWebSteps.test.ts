@@ -6,7 +6,9 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { JobCalls } from '../../../common/orchestration/jobCalls.js';
 import { IWebJob, webStepsOfJob } from '../../../common/orchestration/jobWebSteps.js';
+import { timelineOfJob } from '../../../common/orchestration/jobTimeline.js';
 import { PROTECTED_NOT_RECORDED } from '../../../common/protectedRecord.js';
+import { webStepsOf } from '../../../common/webSteps.js';
 import { bigJob, PlayedJob, read, secondRound, smallJob } from './jobSamples.js';
 
 suite('UI-223: all steps of a job for the phone', () => {
@@ -44,6 +46,27 @@ suite('UI-223: all steps of a job for the phone', () => {
 		const all = JSON.stringify([await webStepsOfJob(w, {}, same), await webStepsOfJob(w, { full: true }, same), await webStepsOfJob(w, { step: 1 }, same), await webStepsOfJob(w, { step: 2 }, same)]);
 		assert.ok(!/secret|184220/.test(all), all);
 		assert.ok(all.includes(PROTECTED_NOT_RECORDED) && all.includes('The call has not ended yet.'), all);
+	});
+
+	test('UI-225: a call says only whether it worked itself; how the attempt came out is one line after its last call', async () => {
+		const j = store.add(new PlayedJob('Make it red'));
+		j.add({ e: 'task', id: 'T1', title: 'Red', why: 'asked', serves: [], output: 'change', doneWhen: ['it is red'], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'planner' },
+			{ e: 'step', id: 'T1/S1', title: 'Write the colour', why: 'it is needed', expected: [] }, { e: 'case', id: 'T1/S1/C1', covers: 'it is red', what: 'red', how: 'command', kind: 'new', command: 'npm test', by: 'verifier' });
+		const calls = [read('a.ts'), { ...read('b.ts'), state: 'failed' as const }, read('c.ts')];
+		j.attempt('T1/S1', 1, { calls, report: 'read', judge: ['judge', 'none', 'retry', 'only looked'] });
+		j.attempt('T1/S1', 2, { calls, report: 'tried', got: { 1: ['fail', 'blue'] }, judge: ['judge', 'stagnation', 'retry', 'still blue'] });
+		j.attempt('T1/S1', 3, { calls, report: 'done', got: { 1: 'pass' }, judge: ['rule', 'progress', 'continue', 'The test passed'] });
+		const got = await webStepsOfJob(of(j), {}, same);
+		assert.deepStrictEqual(got.rows!.map(r => [r.no, r.state, r.check, r.mark]), [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => [n, n % 3 === 2 ? 'failed' : 'ok', undefined, undefined]));
+		assert.deepStrictEqual(got.results!.map(r => [r.after, r.state, r.text]), [
+			[3, 'unfinished', '"Write the colour", attempt 1: no test was run. Next: Try again'],
+			[6, 'failed', '"Write the colour", attempt 2: 0 of 1 test passed, 1 failed. Next: Try again'],
+			[9, 'done', '"Write the colour", attempt 3: 1 of 1 test passed. Next: Go on']
+		]);
+		assert.ok(got.rows!.every(r => /^Read file [abc]\.ts$/.test(r.text)), 'a row says what was called');
+		// the short timeline, when the log is gone
+		const old = webStepsOf(timelineOfJob(j.job), () => undefined, false, {}, same, true);
+		assert.deepStrictEqual([old.rows!.filter(r => r.check || r.mark).length, old.results!.map(r => [r.after, r.state])], [0, [[3, 'unfinished'], [6, 'unfinished'], [9, 'done']]]);
 	});
 
 	test('one step in full; a step that is not there; every text goes through `safe`', async () => {

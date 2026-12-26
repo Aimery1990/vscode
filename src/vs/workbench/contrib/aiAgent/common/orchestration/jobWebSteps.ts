@@ -4,10 +4,10 @@
 
 import { formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
-import { IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS } from '../webSteps.js';
+import { IWebStepResult, IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS, WebResultState } from '../webSteps.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from './jobCalls.js';
-import { IJob, JobEvent } from './jobModel.js';
-import { actionWords, changedNames } from './jobText.js';
+import { IJob, IJobAttempt, JobEvent } from './jobModel.js';
+import { actionWords, changedNames, checkSummary, decisionWords, stepName } from './jobText.js';
 
 /*
  * UI-223: "All steps" of the website and the phone for a run with a job: every tool call, also those made while the
@@ -26,6 +26,36 @@ export interface IWebJob {
 	readonly hideOpen?: boolean;
 	/** The arguments and the result, from the log (nothing protected is in it); undefined: it is not there. */
 	callText(no: number): Promise<string | undefined>;
+}
+
+/** Results sent again while a run goes on: tasks work at the same time, so the newest result may stand after an earlier call. */
+const NEWEST_RESULTS = 10;
+
+function resultState(a: IJobAttempt): WebResultState {
+	const j = a.judgment;
+	return !j ? 'interrupted' : j.decision === 'continue' ? 'done' : j.decision === 'abort' ? 'given_up' : j.decision === 'block' ? 'waiting'
+		: j.progress === 'regression' || a.check.some(r => r.got === 'fail') ? 'failed' : 'unfinished';
+}
+
+/** UI-225: how each attempt that is over came out, the one that ended last at the end. */
+function resultsOf(job: IJob, over: boolean): IWebStepResult[] {
+	const out: { readonly at: string; readonly result: IWebStepResult }[] = [];
+	for (const s of job.tasks.flatMap(t => t.steps)) {
+		let after = 0;
+		for (const a of s.attempts) {
+			after = Math.max(after, ...a.actions.map(c => c.no));
+			if (!a.judgment && !a.endedAt && !over) {
+				continue;
+			}
+			const name = [stepName(job, s.id), `"${s.title}"`].filter(x => x).join(' ');
+			const next = a.judgment && `Next: ${decisionWords(a.judgment).label}`;
+			out.push({
+				at: a.judgment?.at ?? a.endedAt ?? '',
+				result: { id: `${s.id}/a${a.n}`, after, state: resultState(a), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
+			});
+		}
+	}
+	return out.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).map(x => x.result);
 }
 
 /** `safe`: for every text that leaves this computer. */
@@ -76,5 +106,9 @@ export async function webStepsOfJob(w: IWebJob, request: IWebStepsRequest, safe:
 	const rows = await Promise.all(calls.slice(from, end).map(async (c): Promise<IWebStepRow> => ({
 		no: c.call.no, state: stateOf(c), text: cut(await safe(words(c))), tool: c.call.tool, place: cut(await safe(callPlaceWords(w.job, c)))
 	})));
-	return { ...base, rows, ...(end < calls.length ? { next: end } : {}) };
+	const first = from ? calls[from]?.call.no ?? Infinity : 0;
+	const last = end < calls.length ? calls[end].call.no : Infinity;
+	const ended = resultsOf(w.job, over);
+	const results = await Promise.all(ended.filter((r, i) => r.after >= first && r.after < last || (last === Infinity && i >= ended.length - NEWEST_RESULTS)).map(async r => ({ ...r, text: cut(await safe(r.text)) })));
+	return { ...base, rows, results, ...(end < calls.length ? { next: end } : {}) };
 }

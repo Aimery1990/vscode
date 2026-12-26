@@ -310,7 +310,7 @@ export class AnyAgentWebActions {
 		const timeline = mask ? mapRecordTexts(shown, mask) : shown;
 		const trace = running ? live.trace : record?.trace ?? [];
 		const calls = timeline ? callOfSteps(timeline, trace) : undefined;
-		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, running, request, t => maskSecretsInTextForWeb(mask ? mask(t) : t));
+		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, running, request, t => maskSecretsInTextForWeb(mask ? mask(t) : t), !!(running ? live.job : record?.job));
 	}
 
 	private liveJob(live: IAiAgentLiveRun, folder: URI, base: string): IWebJob | undefined {
