@@ -21,8 +21,31 @@ import {
 	READER_MAX_QUOTE,
 } from '../../common/reader.js';
 
+// Minimal tdd shell so these pure-logic cases also load under a bare `node --test`: the compiled
+// reader.test.js is an ES module that calls the tdd globals `suite` / `test` (and the shared test
+// helper `setup`). Under the project's own mocha runner (`--ui=tdd`) the globals are already there
+// and nothing is touched; under a bare node the missing ones fall back to node:test and a pass /
+// fail summary is printed at the end. Only what is missing is defined, so a runner that already
+// provides them (mocha, or a temporary C6 shell) keeps its own behaviour.
+{
+	const nodeTest = await import('node:test');
+	globalThis.suite ??= (name: string, body: () => void): void => { nodeTest.describe(name, body); };
+	globalThis.test ??= (name: string, body: () => void | Promise<void>): void => {
+		void nodeTest.test(name, async () => { await body(); });
+	};
+	// the hooks the shared test helpers use (ensureNoDisposablesAreLeakedInTestSuite calls setup)
+	globalThis.setup ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	globalThis.suiteSetup ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	globalThis.suiteTeardown ??= (body: () => void | Promise<void>): void => { nodeTest.after(body); };
+	globalThis.teardown ??= (body: () => void | Promise<void>): void => { nodeTest.afterEach(body); };
+}
+
 suite('UI-178 Reader helpers', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	// the disposable-leak check is optional: it runs under mocha (where it exists) and stays quiet
+	// under a bare node, so it is called only when the helper is really there
+	if (typeof ensureNoDisposablesAreLeakedInTestSuite === 'function') {
+		ensureNoDisposablesAreLeakedInTestSuite();
+	}
 
 	test('readerKindForFileName maps the supported documents', () => {
 		assert.strictEqual(readerKindForFileName('paper.pdf'), 'pdf');
