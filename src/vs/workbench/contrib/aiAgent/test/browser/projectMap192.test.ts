@@ -590,8 +590,14 @@ suite('CI-192 project map tools and notes', () => {
 		t.node.subtree = async (request, query, waitMs?: number) => { waits.push(waitMs); return asOf ? { ...(await subtree(request, query))!, asOf } : undefined; };
 		t.node.findSymbol = async (request, query, waitMs?: number) => { waits.push(waitMs); return request.folder === '/p' ? findSymbol(request, query) : asOf ? { ...(await findSymbol(request, query))!, asOf } : undefined; };
 		assert.strictEqual((await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx)).as_of, 'This is how the folder was on 2026-12-06 09:05. Later changes are not in it.');
-		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /or it is newer than the map\)\.$/);
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /\(it is ignored \/ build output, or it is newer than the map, or it does not exist\)\.$/);
 		assert.strictEqual((await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, ctx)).note, '/other: This is how the folder was on 2026-12-06 09:05. Later changes are not in it. A line can have moved.');
+		// a folder with more files than a map holds: what is not in it can still be there
+		const some = t.node.subtree;
+		t.node.subtree = async (request, query) => ({ ...(await subtree(request, query))!, part: true });
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /\(it is ignored \/ build output, or the map does not hold it, or it does not exist\)\.$/);
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx)).not_all), /^The folder has more files than its map holds/);
+		t.node.subtree = some;
 		asOf = undefined;
 		const none = 'There is no map of this folder yet (for a large folder it takes longer). Use anyagent_list_files and anyagent_search_files in it.';
 		const map = await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx);
@@ -632,6 +638,9 @@ suite('CI-192 project map tools and notes', () => {
 		const first = { ...t.ctx, allowedFolders: ['/tmp1', '/p'] };
 		assert.strictEqual((await t.run(PROJECT_MAP_TOOL, {}, first)).folder, '/p');
 		assert.ok(((await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, first)).definitions as string[]).every(d => d.startsWith('/p/src/')));
+		// (a relative path that is there is read there, as the file tools do; any other one is looked for in the project)
+		await t.write('/tmp1/work/y.ts', 'export function draft() { }\n');
+		assert.deepStrictEqual([(await t.run(PROJECT_MAP_TOOL, { path: 'work' }, first)).folder, (await t.run(PROJECT_MAP_TOOL, { path: 'src' }, first)).folder], ['/tmp1', '/p']);
 		// the files in it are read, written and found as ever
 		assert.match(String((await t.run('anyagent_read_file', { path: '/tmp1/x.ts' }, ctx)).content), /leftover/);
 	});

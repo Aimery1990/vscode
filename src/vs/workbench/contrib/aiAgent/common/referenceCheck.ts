@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { INameRefAnswer, IPathRefAnswer, IPathRefQuery, IReferenceQuery, RefState } from '../../../../platform/projectMap/common/projectReferences.js';
+import { INameRefAnswer, IPathRefAnswer, IPathRefQuery, IReferenceAnswer, IReferenceQuery, RefState } from '../../../../platform/projectMap/common/projectReferences.js';
 
 /*
  * CI-201 (ANYAG-0871): the reference check. An AI's plan is CHECKED, not taken as true: when an AI Agent says it is done,
@@ -75,6 +75,7 @@ const FILE_EXT_NAME = /\.(?:md|markdown|mdx|txt|rst|adoc|yml|yaml|toml|ini|cfg|c
 export class SeenInToolResults {
 	private readonly words = new Set<string>();
 	private readonly paths = new Set<string>();
+	private readonly own = new Map<string, INameRefAnswer>();
 
 	/**
 	 * After every tool call of the run (`failed`: an error result, not taken). What the call's own arguments asked for
@@ -89,6 +90,21 @@ export class SeenInToolResults {
 		const got = SeenInToolResults.tokens(text);
 		got.words.forEach(w => { if (!asked?.words.has(w)) { this.words.add(w); } });
 		got.paths.forEach(p => { if (!asked?.paths.has(p)) { this.paths.add(p); } });
+	}
+
+	/**
+	 * AI-39: after a call that changed `files`: the names in what it wrote (`args`: the text of a file, a command) are
+	 * there, also where no map is made (the computer's folder for temporary files). A document can name what is not there.
+	 */
+	wrote(args: unknown, files: readonly string[] = []): void {
+		if (files.length && !files.some(isCheckedDocument)) {
+			SeenInToolResults.tokens(JSON.stringify(args) ?? '').words.forEach(name => { if (looksLikeCode(name)) { this.own.set(name, { name, state: 'found', where: files[0] }); } });
+		}
+	}
+
+	/** The names in the code this run wrote, as an answer beside those of the maps. */
+	get written(): IReferenceAnswer {
+		return { folder: '', paths: [], names: [...this.own.values()] };
 	}
 
 	private static tokens(text: string): { words: Set<string>; paths: Set<string> } {

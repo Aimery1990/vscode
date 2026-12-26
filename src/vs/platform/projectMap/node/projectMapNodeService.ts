@@ -166,7 +166,9 @@ interface IBuild {
 	before?: IHeldMap;
 }
 
-/** AI-39: a map nobody can wait for is brought up to date for at most this part of the time (1/10). */
+/** AI-39: a map that took longer than this is one nobody can wait for each time. */
+const SLOW_MS = 5000;
+/** It is brought up to date for at most this part of the time (1/10). */
 const RESTS = 10;
 
 /** CI-250: how far a folder is searched for map files, and how long the found ones are used. */
@@ -478,7 +480,8 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		const since = Date.now();
 		const build: IBuild = { since, done: undefined! };
 		build.done = this.build(request, force, before => { build.before = before; })
-			.then(map => { map.since = since; map.tookMs = Date.now() - since; return map; })
+			// (a computer that slept meanwhile did not work for all that time)
+			.then(map => { map.since = since; map.tookMs = Math.min(Date.now() - since, PROJECT_MAP_LIMITS.maxBuildMs); return map; })
 			.finally(() => this.running.delete(key));
 		// (whoever waits for it is told; nobody has to)
 		build.done.catch(() => undefined);
@@ -489,24 +492,23 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	/**
 	 * AI-39 (ANYAG-1182): the map for an answer that must not hold anybody up. Up to date when that takes `waitMs` at most
 	 * (counted from the start of the build, so nobody waits for the same build again), else the one that is there (`old`),
-	 * else nothing. The map is brought up to date beside it. One that took longer than `waitMs` the last time is not waited
-	 * for at all, and not made again and again: a folder with 150,000 files needs more than a minute each time.
-	 * `written`: the files may have been written just now, so a map counts from the moment its build began: what was
-	 * written while a large folder was read may be missing in it.
+	 * else nothing. The map is brought up to date beside it. One that took long the last time is not waited for at all, and
+	 * not made again and again: a folder with 150,000 files needs more than a minute each time. A map counts from the
+	 * moment its build began: what was written while a large folder was read may be missing in it.
 	 */
-	private async within(request: IProjectMapRequest, maxAgeMs: number, waitMs: number, written = false): Promise<{ readonly map: IHeldMap; readonly old?: boolean } | undefined> {
+	private async within(request: IProjectMapRequest, maxAgeMs: number, waitMs: number): Promise<{ readonly map: IHeldMap; readonly old?: boolean } | undefined> {
 		this.note(request.folder, request.protection);
 		const asked = Date.now();
 		const held = this.held.get(request.folder);
 		const mem = held && held.sig === request.protection?.sig ? held : undefined;
 		if (mem) {
 			this.hold(request.folder, mem);
-			if (asked - (written ? mem.since ?? 0 : mem.checkedAt) < maxAgeMs) {
+			if (asked - (mem.since ?? 0) < maxAgeMs) {
 				return { map: mem };
 			}
 		}
 		// (the first build reads the files: the next one, which reads what changed, can be much faster)
-		const slow = mem?.tookMs !== undefined && mem.tookMs > waitMs && mem.stats.read <= mem.stats.reused + mem.stats.files / 20 ? mem.tookMs : 0;
+		const slow = mem?.tookMs !== undefined && mem.tookMs > Math.min(waitMs, SLOW_MS) && mem.stats.read <= mem.stats.reused + mem.stats.files / 20 ? mem.tookMs : 0;
 		if (mem && asked - mem.checkedAt < slow * RESTS) {
 			return { map: mem, old: true };
 		}
@@ -516,7 +518,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const map = await Promise.race([build.done, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), left); })]).finally(() => clearTimeout(timer));
 			if (map) {
-				return written && build.since < asked - maxAgeMs ? { map, old: true } : { map };
+				return build.since < asked - maxAgeMs ? { map, old: true } : { map };
 			}
 		}
 		const older = mem ?? build.before;
@@ -527,7 +529,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	private async viewed(request: IProjectMapRequest, waitMs: number | undefined): Promise<{ readonly map: IHeldMap; readonly age: IMapAge } | undefined> {
 		const got = waitMs === undefined ? { map: await this.get(request) } : await this.within(request, PROJECT_MAP_MAX_AGE_MS, waitMs);
 		const map = got && this.view(got.map, request);
-		return map && { map, age: got.old ? { asOf: Math.max(map.checkedAt, map.stats.builtAt) } : {} };
+		return map && { map, age: { ...(got.old ? { asOf: map.since ?? map.stats.builtAt } : {}), ...(map.index.truncated ? { part: true } : {}) } };
 	}
 
 	private async build(request: IProjectMapRequest, force: boolean, found: (before: IHeldMap) => void): Promise<IHeldMap> {
@@ -654,23 +656,31 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		const found = findSymbols(map.index, query.name, query.kind);
 		// the line each symbol starts on, read from the files now
 		const lines = new Map<string, string[]>();
+		const gone = new Set<string>();
 		for (const path of new Set(found.hits.map(h => h.path))) {
+			// (AI-39: a map can be older: the file may be gone, or be a link to a protected one now)
+			if (!await this.onDisk(request, { path })) {
+				gone.add(path);
+				continue;
+			}
 			const text = await readTextFile(join(map.index.folder, ...path.split('/')));
 			if (text !== undefined) {
 				lines.set(path, text.split('\n'));
 			}
 		}
-		const hits = found.hits.map(h => {
+		const there = found.hits.filter(h => !gone.has(h.path));
+		const total = found.total - (found.hits.length - there.length);
+		const hits = there.map(h => {
 			const text = lines.get(h.path)?.[h.line - 1]?.trim();
 			return text ? { ...h, text: text.length > 200 ? `${text.slice(0, 197)}...` : text } : h;
 		});
-		if (!query.references || found.hits.length === 0) {
-			return { hits, total: found.total, ...age };
+		if (!query.references || hits.length === 0) {
+			return { hits, total, ...age };
 		}
 		// a few lines elsewhere that use the name (whole word), for at most 4 seconds
-		const word = found.hits[0].name;
+		const word = hits[0].name;
 		const re = new RegExp(`(?<![\\w$])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`);
-		const defined = new Set(found.hits.map(h => `${h.path}:${h.line}`));
+		const defined = new Set(hits.map(h => `${h.path}:${h.line}`));
 		const references: string[] = [];
 		const deadline = Date.now() + 4000;
 		const files = map.index.files.filter(f => f.l !== undefined && !f.f);
@@ -679,7 +689,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			const texts = await Promise.all(batch.map(f => readTextFile(join(map.index.folder, ...f.p.split('/')))));
 			for (let j = 0; j < batch.length && references.length < 12; j++) {
 				const text = texts[j];
-				if (!text || !text.includes(word)) {
+				if (!text || !text.includes(word) || !await this.onDisk(request, { path: batch[j].p })) {
 					continue;
 				}
 				let perFile = 0;
@@ -693,7 +703,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 				}
 			}
 		}
-		return { hits, total: found.total, references, ...age };
+		return { hits, total, references, ...age };
 	}
 
 	async summary(request: IProjectMapRequest): Promise<string> {
@@ -738,9 +748,9 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 
 	async checkReferences(request: IProjectMapRequest, query: IReferenceQuery, waitMs?: number): Promise<IReferenceAnswer> {
 		const asked = Date.now();
-		// CI-201: a map at most a few seconds old (the AI may have just written the files it names)
-		const got = request.temporary ? undefined : waitMs === undefined ? { map: await this.get(request, { maxAgeMs: 3000 }) }
-			: query.before ? await this.within(request, PROJECT_MAP_MAX_AGE_MS, waitMs) : await this.within(request, 3000, waitMs, true);
+		// CI-201: a map at most a few seconds old (the AI may have just written the files that are named; and the card that ran
+		// before this one just before it began)
+		const got = request.temporary ? undefined : waitMs === undefined ? { map: await this.get(request, { maxAgeMs: 3000 }) } : await this.within(request, query.before ? 1000 : 3000, waitMs);
 		if (!got) {
 			const paths = await Promise.all(query.paths.slice(0, REFERENCE_LIMITS.refs).map(async q => await this.onDisk(request, q) ?? { ...q, state: 'unchecked' as const }));
 			// (in a place for temporary files no code is looked for: its answer says nothing about the names)
@@ -788,7 +798,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 					for (const w of words) {
 						if (!seen.has(w)) {
 							const line = wordLine(text, w);
-							if (line > 0) {
+							if (line > 0 && await this.onDisk(request, { path: batch[j].p })) {
 								seen.set(w, `${batch[j].p}:${line}`);
 							}
 						}
@@ -828,13 +838,15 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			if (p.line === undefined) {
 				return found;
 			}
-			// "past the end" only of the very file that was named: another one with this ending may have the line
-			const lineOk = p.lineOk || there.lineOk || (p.match === p.path.replace(/^\.\//, '') ? there.lineOk : undefined);
-			return { ...found, line: p.line, ...(lineOk === undefined ? {} : { lines: Math.max(p.lines ?? 0, there.lines ?? 0), lineOk }) };
+			// (the very file that was named, as it is now; of another one with this ending "past the end" says nothing, one more may have the line)
+			const isIt = p.match === p.path.replace(/^\.\//, '');
+			return { ...found, line: p.line, ...(there.lineOk || (isIt && there.lineOk === false) ? { lines: there.lines, lineOk: there.lineOk } : {}) };
 		}));
 		const still = await Promise.all(names.map(async (n): Promise<INameRefAnswer> => {
-			const file = n.where?.replace(/:\d+$/, '');
-			return n.state === 'found' && file && !await this.onDisk(request, { path: file }) ? { name: n.name, state: 'unchecked' } : n;
+			const file = n.state === 'found' ? n.where?.replace(/:\d+$/, '') : undefined;
+			// (the file can be gone since, or the name in it)
+			const text = file && await this.onDisk(request, { path: file }) ? await readTextFile(join(map.index.folder, ...file.split('/'))) : undefined;
+			return file && !(text && wordLine(text, n.name) > 0) ? { name: n.name, state: 'unchecked' } : n;
 		}));
 		return { folder: map.index.folder, paths: looked, names: still, knows: 'part' };
 	}

@@ -23,7 +23,7 @@ export interface IPathRefQuery {
 export interface IReferenceQuery {
 	readonly paths: readonly IPathRefQuery[];
 	readonly names: readonly string[];
-	/** AI-39: only files that were there before somebody asked (the start of a run): a map of a moment ago will do. */
+	/** AI-39: asked at the start of a run, where nobody waits long for it. */
 	readonly before?: boolean;
 }
 

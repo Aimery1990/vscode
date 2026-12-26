@@ -11,7 +11,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import { nodeIndexFs, ProjectMapNodeService } from '../../node/projectMapNodeService.js';
 import { folderIndexFile } from '../../common/folderIndexPlace.js';
-import { IProjectMapStats } from '../../common/projectMapIndex.js';
+import { IProjectMapStats, PROJECT_MAP_LIMITS } from '../../common/projectMapIndex.js';
 import { IMapProtection, IProjectMapRequest } from '../../common/projectMapService.js';
 import { codeMapFileStart } from '../../common/workspaceCodeMaps.js';
 
@@ -125,7 +125,7 @@ suite('AI-39 nobody waits long for a project map (shared process)', () => {
 		const svc = service();
 		await svc.overview(request(), 4000);
 		const map = held(svc);
-		const age = (ms: number, took: number, reused = 3) => { map.checkedAt = Date.now() - ms; map.tookMs = took; map.stats = { ...map.stats, reused, read: 0 }; };
+		const age = (ms: number, took: number, reused = 3) => { map.since = map.checkedAt = Date.now() - ms; map.tookMs = took; map.stats = { ...map.stats, reused, read: 0 }; };
 		close();
 		age(25_000, 3_000);
 		assert.ok((await svc.overview(request(), 4000, 60)).asOf);
@@ -142,7 +142,7 @@ suite('AI-39 nobody waits long for a project map (shared process)', () => {
 		// the first build had to read everything: the next one can be quick, so it gets its chance; a quick one is always waited for
 		for (const [took, reused] of [[3_000, 0], [10, 3]]) {
 			const mine = held(svc);
-			mine.checkedAt = Date.now() - 25_000;
+			mine.since = mine.checkedAt = Date.now() - 25_000;
 			mine.tookMs = took;
 			mine.stats = { ...mine.stats, reused, read: reused ? 0 : 3 };
 			assert.strictEqual((await svc.overview(request(), 4000, 2_000)).asOf, undefined);
@@ -151,7 +151,7 @@ suite('AI-39 nobody waits long for a project map (shared process)', () => {
 		// a folder of pictures: they are listed, never read
 		close();
 		const pictures = held(svc);
-		pictures.checkedAt = Date.now() - 35_000;
+		pictures.since = pictures.checkedAt = Date.now() - 35_000;
 		pictures.tookMs = 3_000;
 		pictures.stats = { ...pictures.stats, reused: 0, read: 0 };
 		const again = Date.now();
@@ -169,10 +169,59 @@ suite('AI-39 nobody waits long for a project map (shared process)', () => {
 		assert.deepStrictEqual([tree?.found, tree?.asOf, hits?.hits.length, hits?.asOf], [true, undefined, 1, undefined]);
 		close();
 		const map = held(svc);
-		map.checkedAt = Date.now() - 25_000;
-		const old = await both(60);
-		assert.deepStrictEqual(old, [{ ...tree, asOf: map.checkedAt }, { ...hits, asOf: map.checkedAt }].map((x, i) => ({ ...x, asOf: old[i]!.asOf })));
-		assert.ok(old.every(x => x!.asOf! >= map.checkedAt));
+		// (its build was over a moment ago and began before that: what was written meanwhile may be missing)
+		map.since = Date.now() - 25_000;
+		map.checkedAt = Date.now() - 5_000;
+		assert.deepStrictEqual(await both(60), [{ ...tree, asOf: map.since }, { ...hits, asOf: map.since }]);
+	});
+
+	test('a folder with more files than a map holds: the answers say so', async () => {
+		const svc = service();
+		await svc.overview(request(), 4000);
+		Object.assign((held(svc) as unknown as { index: object }).index, { truncated: true });
+		const tree = await svc.subtree(request(), { path: 'none', depth: 2, page: 1 }, 60);
+		assert.deepStrictEqual([tree?.found, tree?.part, (await svc.findSymbol(request(), { name: 'none' }, 60))?.part], [false, true, true]);
+	});
+
+	test('a file is gone, or a link to a protected one is in its place: find_symbol names only what is there, and never reads through the link', async () => {
+		write('repo/src/use.ts', 'import { Cart } from "./cart";\nnew Cart();\n');
+		write('repo/Vault/list.ts', 'export class Cart { hidden = 1; }\n');
+		const svc = service();
+		const mine = request({ hidden: ['Vault'], leaveOut: ['Vault'] });
+		const find = async (name: string) => { const r = (await svc.findSymbol(mine, { name, references: true }, 2_000))!; return [r.total, r.hits.map(h => `${h.path} ${h.text}`), r.references ?? []]; };
+		assert.deepStrictEqual(await find('Cart'), [1, ['src/cart.ts export class Cart {'], ['src/use.ts:1: import { Cart } from "./cart";', 'src/use.ts:2: new Cart();']]);
+		fs.rmSync(join(repo, 'src', 'use.ts'));
+		fs.symlinkSync(join('..', 'Vault', 'list.ts'), join(repo, 'src', 'use.ts'));
+		assert.deepStrictEqual(await find('Cart'), [1, ['src/cart.ts export class Cart {'], []]);
+		fs.rmSync(join(repo, 'src', 'cart.ts'));
+		fs.symlinkSync(join('..', 'Vault', 'list.ts'), join(repo, 'src', 'cart.ts'));
+		fs.rmSync(join(repo, 'src', 'total.ts'));
+		assert.deepStrictEqual([await find('Cart'), await find('total')], [[0, [], []], [0, [], []]]);
+		assert.strictEqual(builds(), 1);
+	});
+
+	test('the computer slept while a map was made: that is not the time the map takes', async () => {
+		const svc = service();
+		const now = Date.now;
+		close();
+		await svc.overview(request(), 4000, 30);
+		try {
+			Date.now = () => now() + 2 * 60 * 60_000;
+			open();
+			await until(() => !!held(svc));
+			assert.ok(held(svc).tookMs! <= PROJECT_MAP_LIMITS.maxBuildMs, `${held(svc).tookMs}`);
+		} finally {
+			Date.now = now;
+		}
+	});
+
+	test('a map that takes 5 seconds or more is not waited for again and again, also by a tool that has more time', async () => {
+		const svc = service();
+		await svc.overview(request(), 4000);
+		const map = held(svc);
+		Object.assign(map, { since: Date.now() - 31_000, checkedAt: Date.now() - 23_000, tookMs: 8_000, stats: { ...map.stats, reused: 3, read: 0 } });
+		assert.ok((await svc.findSymbol(request(), { name: 'Cart' }, 10_000))?.asOf);
+		assert.strictEqual(builds(), 1);
 	});
 
 	test('a file written while the map was being built is not called missing: a map counts from the start of its build for a check of references', async () => {
@@ -212,17 +261,18 @@ suite('AI-39 nobody waits long for a project map (shared process)', () => {
 		const svc = service();
 		await svc.overview(request(), 4000);
 		held(svc).since = held(svc).checkedAt = 0;
+		write('repo/src/cart.ts', '// moved\n');
 		fs.rmSync(join(repo, 'src', 'total.ts'));
 		fs.mkdirSync(join(repo, 'docs', 'old'));
 		fs.renameSync(join(repo, 'docs', 'plan.md'), join(repo, 'docs', 'old', 'plan.md'));
 		write('repo/bbbb/x.ts', 'export const b = 1;\n'.repeat(50));
 		close();
 		const a = await svc.checkReferences(request(), {
-			paths: [{ path: 'src/total.ts' }, { path: 'plan.md' }, { path: 'docs/old/plan.md' }, { path: 'x.ts', line: 40 }, { path: './a/x.ts', line: 40 }, { path: 'bbbb/x.ts', line: 40 }], names: ['total', 'Cart']
+			paths: [{ path: 'src/total.ts' }, { path: 'plan.md' }, { path: 'docs/old/plan.md' }, { path: 'x.ts', line: 40 }, { path: './a/x.ts', line: 40 }, { path: 'bbbb/x.ts', line: 40 }, { path: 'src/cart.ts', line: 2 }], names: ['total', 'Cart', 'a']
 		}, 60);
 		assert.deepStrictEqual([a.knows, a.paths.map(p => `${p.path} ${p.state} ${p.match ?? ''} ${p.lineOk ?? ''}`.trim()), a.names.map(n => n.state)], ['part', [
-			'src/total.ts unchecked', 'plan.md unchecked', 'docs/old/plan.md found docs/old/plan.md', 'x.ts found a/x.ts', './a/x.ts found a/x.ts false', 'bbbb/x.ts found bbbb/x.ts true'
-		], ['unchecked', 'found']]);
+			'src/total.ts unchecked', 'plan.md unchecked', 'docs/old/plan.md found docs/old/plan.md', 'x.ts found a/x.ts', './a/x.ts found a/x.ts false', 'bbbb/x.ts found bbbb/x.ts true', 'src/cart.ts found src/cart.ts false'
+		], ['unchecked', 'unchecked', 'found']]);
 	});
 
 	test('a protected place is not confirmed by a look at the disk, also when it is a link to a file that is not protected', async () => {
@@ -255,15 +305,17 @@ suite('AI-39 nobody waits long for a project map (shared process)', () => {
 		assert.deepStrictEqual([held(fresh), fs.existsSync(folderIndexFile(repo))], [undefined, false]);
 	});
 
-	test('the start of a run: files that were there before are looked up in the map of a moment ago', async () => {
+	test('the start of a run: a file the card before wrote a few seconds ago is found, and what is not there is said to be missing', async () => {
 		const svc = service();
+		const query = { paths: [{ path: 'cart.ts' }, { path: 'nobody_wrote_this.md' }], names: [], before: true };
 		await svc.overview(request(), 4000);
-		held(svc).since = held(svc).checkedAt = Date.now() - 10_000;
-		const query = { paths: [{ path: 'cart.ts' }], names: [] };
-		assert.strictEqual((await svc.checkReferences(request(), { ...query, before: true }, 2_000)).paths[0].match, 'src/cart.ts');
-		assert.strictEqual(builds(), 1);
-		await svc.checkReferences(request(), query, 2_000);
-		assert.strictEqual(builds(), 2);
+		for (const [i, seconds] of [2, 8, 19, 60].entries()) {
+			held(svc).since = held(svc).checkedAt = Date.now() - seconds * 1000;
+			write(`repo/reports/report${i}.md`, '# Week\n');
+			const a = await svc.checkReferences(request(), { ...query, paths: [{ path: `report${i}.md` }, ...query.paths] }, 3_000);
+			// (of a name without a folder "unchecked" means: a whole map does not have it)
+			assert.deepStrictEqual([a.knows, a.paths.map(p => p.state), builds()], [undefined, ['found', 'found', 'unchecked'], i + 2], `${seconds}`);
+		}
 	});
 
 	test('references with an older map: what is there is found, on the disk too; nothing is called missing', async () => {
