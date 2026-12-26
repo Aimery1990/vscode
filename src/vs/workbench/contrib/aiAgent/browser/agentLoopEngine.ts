@@ -18,7 +18,7 @@ import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isC
 import { commitReminder } from '../common/restorePoints.js';
 import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
-import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
+import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, SilentModelError, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
 import { createLlmAdapter } from './llmProviders/createLlmAdapter.js';
 import { ILlmAdapter, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError } from './llmProviders/llmHttp.js';
 
@@ -290,10 +290,11 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	};
 
 	/**
-	 * UI-212: one model call; a model that cannot be reached is tried again (request.reach) while nothing of its answer
-	 * has arrived. Only this call is made again: its tools have not run yet. Without a policy the error is thrown as it is.
+	 * UI-212: one model call; a model that cannot be reached is tried again (request.reach). Only this call is made again:
+	 * its tools have not run yet, and what came of a reply that broke off is dropped (AI-37). Without a policy the error is
+	 * thrown as it is.
 	 */
-	const callModel = async (to: ILlmAdapter, ctx: Omit<ITurnContext, 'token'>): Promise<IModelTurn> => {
+	const callModel = async (to: ILlmAdapter, ctx: Omit<ITurnContext, 'token'> & { onDropped?(): void }): Promise<IModelTurn> => {
 		let failed = 0;
 		let since = 0;
 		let what = '';
@@ -318,8 +319,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				return turn;
 			} catch (err) {
-				const status = err instanceof LlmHttpError ? err.status : undefined;
-				if (!request.reach || cts.token.isCancellationRequested || !isModelUnreachable(err instanceof Error ? err.message : String(err), status)) {
+				const silent = err instanceof SilentModelError;
+				const status = err instanceof LlmHttpError ? err.status : silent ? 0 : undefined;
+				if (!request.reach || cts.token.isCancellationRequested || !silent && !isModelUnreachable(err instanceof Error ? err.message : String(err), status)) {
 					if (failed && !cts.token.isCancellationRequested) {
 						report('reached');
 					}
@@ -330,10 +332,13 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				lost ||= thought;
 				what = unreachableWhat(request.provider, status);
 				original = errorText(err);
-				const wait = began ? undefined : nextReachWait(request.reach, failed, Date.now() - since);
+				const wait = nextReachWait(request.reach, failed, Date.now() - since);
 				if (wait === undefined) {
 					report('gave_up');
 					throw new ModelUnreachableError(unreachableSentence(what, status), original);
+				}
+				if (began) {
+					ctx.onDropped?.();
 				}
 				report('waiting', Date.now() + wait);
 				await timeout(wait, cts.token);
@@ -665,7 +670,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				onText: (text: string) => emit({ kind: 'text_delta', step, text }),
 				onThinking: (text: string) => emit({ kind: 'thinking', step, text }),
 				onNotice: notice,
-				onWriting: reply.came
+				onWriting: reply.came,
+				onDropped: () => emit({ kind: 'reply_dropped', step })
 			};
 			let turn: IModelTurn;
 			try {

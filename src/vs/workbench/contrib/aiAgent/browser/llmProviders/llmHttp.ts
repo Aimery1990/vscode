@@ -42,11 +42,13 @@ export class LlmHttpError extends Error {
 export function readBody(response: IRequestContext, token: CancellationToken, onChunk?: (text: string) => void): Promise<string> {
 	return new Promise<string>((resolve, reject) => {
 		let body = '';
+		// (a letter can be cut between two pieces)
+		const decoder = new TextDecoder();
 		const store = new DisposableStore();
 		store.add(token.onCancellationRequested(() => { store.dispose(); resolve(body); }));
 		listenStream(response.stream, {
 			onData: (chunk: VSBuffer) => {
-				const text = chunk.toString();
+				const text = decoder.decode(chunk.buffer, { stream: true });
 				body += text;
 				try { onChunk?.(text); } catch { /* a listener problem never breaks the read */ }
 			},

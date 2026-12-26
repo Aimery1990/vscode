@@ -60,7 +60,9 @@ export function liveRequest(ask: (token: CancellationToken) => Promise<IRequestC
 		};
 		const failed = (err: unknown) => {
 			store.dispose();
-			send(['error', err instanceof Error ? err.message : String(err), err instanceof Error ? err.name : 'Error']);
+			const { message, name, code } = err instanceof Error ? err as Error & { readonly code?: unknown } : { message: String(err), name: 'Error', code: undefined };
+			// (of a connection that broke, only the code says what it was: "aborted")
+			send(['error', typeof code === 'string' && !message.includes(code) ? `${message} (${code})` : message, name]);
 		};
 		store.add(token.onCancellationRequested(() => {
 			store.dispose();

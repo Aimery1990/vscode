@@ -375,6 +375,15 @@ export class AgentCentralProgress {
 				}
 				break;
 			}
+			case 'reply_dropped': {
+				this.activity = 'waiting';
+				this.thinking.delete(e.step);
+				const row = this.modelRow(e.step);
+				if (row) {
+					row.thought = row.wrote = undefined;
+				}
+				break;
+			}
 			case 'text_delta': {
 				if (!e.text) {
 					break;

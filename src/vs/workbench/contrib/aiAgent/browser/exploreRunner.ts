@@ -88,7 +88,7 @@ export async function runExplore(host: IExploreHost, rawArgs: Record<string, unk
 		onEvent: e => {
 			if (e.kind === 'text_delta') {
 				said += e.text;
-			} else if (e.kind === 'step_start') {
+			} else if (e.kind === 'step_start' || e.kind === 'reply_dropped') {
 				said = '';
 			} else if (e.kind === 'tool_result') {
 				if (said.trim()) {

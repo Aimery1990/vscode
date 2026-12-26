@@ -74,19 +74,86 @@ suite('UI-212 a model that cannot be reached', () => {
 		assert.deepStrictEqual([result.unreachable, result.steps, t.calls], [true, 0, 4]);
 	});
 
-	test('an answer that began to arrive is not asked for again', async () => {
-		let calls = 0;
-		const broken: ILlmTransport = {
-			request: async () => {
-				calls++;
-				const stream = newWriteableBufferStream();
-				stream.write(VSBuffer.fromString(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Half an ans' } }] })}\n\n`));
-				setTimeout(() => { stream.error(new Error(RESET)); stream.end(); }, 1);
-				return { res: { statusCode: 200, headers: {} }, stream };
+	/** Sends the first part of a stream, then the connection breaks (`times`), else the whole of it. */
+	const breaksOff = (stream: readonly object[], parts: number, times: number) => {
+		const asked: string[] = [];
+		const line = (e: object) => VSBuffer.fromString(`data: ${JSON.stringify(e)}\n\n`);
+		const transport: ILlmTransport = {
+			request: async o => {
+				asked.push(o.data ?? '');
+				const broken = asked.length <= times;
+				const reply = newWriteableBufferStream();
+				stream.slice(0, broken ? parts : undefined).forEach(e => { reply.write(line(e)); });
+				setTimeout(() => {
+					if (broken) {
+						reply.error(new Error(RESET));
+					}
+					reply.end();
+				}, 1);
+				return { res: { statusCode: 200, headers: {} }, stream: reply };
 			}
 		};
-		const { result, events } = await run(broken);
-		assert.deepStrictEqual([calls, result.unreachable, events.filter(e => e.kind === 'text_delta').length], [1, true, 1]);
+		return { transport, asked };
+	};
+	const chat = (delta: object, end?: string) => ({ choices: [{ delta, ...(end ? { finish_reason: end } : {}) }] });
+
+	test('AI-37: a reply that breaks off in the middle is dropped and the same request sent again; with every kind of model', async () => {
+		const kinds: [IAgentLoopProvider, object[], number][] = [
+			[provider, [chat({ reasoning: 'Let me think.' }), chat({ content: 'Half an ans' }), chat({ content: 'wer.' }), chat({ tool_calls: [{ index: 0, id: 'c1', function: { name: 'anyagent_update_ticket', arguments: '{"a":1}' } }] }, 'tool_calls')], 3],
+			[{ providerId: 'anthropic', model: 'claude', apiKey: KEY }, [
+				{ type: 'message_start', message: {} },
+				{ type: 'content_block_start', content_block: { type: 'text', text: '' } }, { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Half an ans' } },
+				{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'wer.' } }, { type: 'content_block_stop' },
+				{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'c1', name: 'anyagent_update_ticket' } }, { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"a":1}' } }, { type: 'content_block_stop' },
+				{ type: 'message_delta', delta: { stop_reason: 'tool_use' } }
+			], 8],
+			[{ providerId: 'gemini', model: 'gemini', apiKey: KEY }, [
+				{ candidates: [{ content: { parts: [{ text: 'Half an ans' }] } }] }, { candidates: [{ content: { parts: [{ text: 'wer.' }] } }] },
+				{ candidates: [{ content: { parts: [{ functionCall: { name: 'anyagent_update_ticket', args: { a: 1 } } }] } }] }
+			], 2]
+		];
+		for (const [of, stream, parts] of kinds) {
+			const { transport, asked } = breaksOff(stream, parts, 2);
+			const { events, ran, reach } = await run(transport, { provider: of, maxSteps: 1 });
+			// what is left is the last try alone: its words, one call
+			let words = '';
+			for (const e of events) {
+				words = e.kind === 'reply_dropped' ? '' : e.kind === 'text_delta' ? words + e.text : words;
+			}
+			assert.deepStrictEqual([words, ran, events.filter(e => e.kind === 'reply_dropped').length, reach], ['Half an answer.', ['anyagent_update_ticket'], 2, ['waiting', 'trying', 'waiting', 'trying', 'reached']], of.providerId);
+			assert.deepStrictEqual([asked.length, new Set(asked).size], [3, 1], of.providerId);
+		}
+	});
+
+	test('AI-37: it breaks off again and again: the tries have an end, then the plain sentence and the error as it came', async () => {
+		const { transport, asked } = breaksOff([chat({ content: 'Half an ans' }), chat({ content: 'wer.' }, 'stop')], 1, 99);
+		const { result, reach } = await run(transport);
+		assert.deepStrictEqual([asked.length, result.unreachable, reach.at(-1)], [4, true, 'gave_up']);
+		assert.ok(result.error?.endsWith(`Original error: ${RESET}`));
+	});
+
+	test('AI-37: the plan broke off: nothing of a step is dropped', async () => {
+		const plan = JSON.stringify({ items: [{ title: 'One' }] });
+		const { transport } = breaksOff([chat({ content: plan.slice(0, 9) }), chat({ content: plan.slice(9) }, 'stop')], 1, 1);
+		const { events } = await run(transport, { intent: { request: 'Q' }, maxSteps: 1 });
+		assert.deepStrictEqual(events.filter(e => e.kind === 'reply_dropped'), []);
+	});
+
+	test('AI-37: a letter that is cut between two pieces arrives whole', async () => {
+		// allow-any-unicode-next-line
+		const bytes = VSBuffer.fromString(`data: ${JSON.stringify(chat({ content: '写完了 ✓' }, 'stop'))}\n\n`);
+		const { result } = await run({
+			request: async () => {
+				const stream = newWriteableBufferStream();
+				for (let i = 0; i < bytes.byteLength; i++) {
+					stream.write(bytes.slice(i, i + 1));
+				}
+				stream.end();
+				return { res: { statusCode: 200, headers: {} }, stream };
+			}
+		});
+		// allow-any-unicode-next-line
+		assert.strictEqual(result.finalText, '写完了 ✓');
 	});
 
 	test('AI-37: thoughts are no answer yet: a line lost after them, or after thoughts that used up the reply, is tried again', async () => {

@@ -301,6 +301,8 @@ export type AgentLoopEvent =
 	| { readonly kind: 'notice'; readonly text: string; /** AI-37: it is about a reply that was ended, for it went round */ readonly repeats?: IRepeats }
 	/** UI-212: the model cannot be reached; the same call is tried again (IReachPolicy), or it answers again. */
 	| { readonly kind: 'reach'; readonly step: number; readonly reach: IReachState }
+	/** AI-37: the connection was lost while the reply of this step came: what came of it is no part of the run, the same request is sent again. */
+	| { readonly kind: 'reply_dropped'; readonly step: number }
 	/** CI-254: a call that was not taken (its step fields are missing, items are left): the model gets `text`; no step of the run */
 	| { readonly kind: 'sent_back'; readonly step: number; readonly call: IAgentToolCall; readonly text: string }
 	/** UI-188: the plan and its timeline changed (a copy of it) */

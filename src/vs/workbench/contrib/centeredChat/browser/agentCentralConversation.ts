@@ -9,6 +9,7 @@ import { READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { FileProgress, recordChanges } from '../../aiAgent/common/fileProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
+import { REPLY_BROKE_OFF } from '../../aiAgent/common/modelReach.js';
 import { addUsage, mergeModelUsage } from '../../aiAgent/common/modelRouting.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
 import { SeenInToolResults } from '../../aiAgent/common/referenceCheck.js';
@@ -471,6 +472,17 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			}
 			if (e.kind === 'text_delta') {
 				says(e.text);
+			} else if (e.kind === 'reply_dropped') {
+				if (stepText.trim()) {
+					// (the user may have read it: it stays until the whole answer is there)
+					write(`\n\n*${REPLY_BROKE_OFF}*\n\n`);
+					onAnswerSentBack();
+					if (inJob && answers) {
+						answer.answers('', false);
+					}
+				}
+				stepText = '';
+				place = undefined;
 			} else if (e.kind === 'tool_result' && e.call.argsProblem) {
 				// CI-175: the call was not run (its arguments were not valid JSON): the reason, the parser's error and what was sent
 				both.forEach(f => f.calls.recordCall(e.call.name, e.outcome.text, true));

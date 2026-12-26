@@ -1805,7 +1805,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				if (e.kind !== 'tool_call' || beside) {
 					log(r => r.event(inRun(e), e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined, place));
 				}
-				if (beside && ['thinking', 'tool_call', 'tool_result', 'notice'].includes(e.kind)) {
+				if (beside && ['thinking', 'reply_dropped', 'tool_call', 'tool_result', 'notice'].includes(e.kind)) {
 					// (what they look up is in the log; what they found is an event of the job)
 					return;
 				}
@@ -1816,6 +1816,10 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 							live.step = turn;
 							input.onProgress?.(`Step ${turn}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''}${place?.task ? ` · ${place.step ?? place.task}` : ''}`);
 						}
+						break;
+					case 'reply_dropped':
+						setTurnText('');
+						thinking.delete(turn);
 						break;
 					case 'text_delta':
 						setTurnText(turnText + e.text);

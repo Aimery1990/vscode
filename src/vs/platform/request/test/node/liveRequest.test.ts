@@ -142,7 +142,7 @@ suite('Live request', () => {
 		const w = await world((_req, res) => { res.writeHead(200); res.write('half a re'); setTimeout(() => res.destroy(), 20); });
 		const { got, over } = read(await w.ask());
 		await over;
-		assert.deepStrictEqual([got.text, got.end], ['half a re', 'aborted']);
+		assert.deepStrictEqual([got.text, got.end], ['half a re', 'aborted (ECONNRESET)']);
 		w.server.close();
 		w.server.closeAllConnections();
 		await assert.rejects(w.ask(), /ECONNREFUSED/);
