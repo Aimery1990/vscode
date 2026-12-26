@@ -7836,6 +7836,24 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		return rawMeta;
 	}
 
+	/** Whether an output expression is just this card: {report}, {{report}}, @report, report. */
+	private _isReferenceTo(expression: string, card: IRuntimeCustomField): boolean {
+		const m = /^(?:\{\{\s*([^{}]+?)\s*\}\}|\{\s*([^{}]+?)\s*\}|@?([a-zA-Z_][a-zA-Z0-9_]*))$/.exec(expression);
+		const ref = m?.[1] ?? m?.[2] ?? m?.[3];
+		const label = card.label || card.id;
+		return !!ref && [card.id, label, card.outputVariableName, generateSmartPythonVarName(label, card.type), ...getPreviousLabels(card)].some(n => !!n && (n === ref || this._cleanKey(n) === ref));
+	}
+
+	/** The value a ticket has for a card, under its title, its id or an earlier title; never one that belongs to another card. */
+	private _storedCardValue(metadata: Record<string, string>, card: IRuntimeCustomField, cards: readonly IRuntimeCustomField[]): string | undefined {
+		const norm = (n: string) => n.replace(/_/g, ' ').toLowerCase();
+		const names = [card.label, card.id, card.id.replace(/_/g, ' '), ...getPreviousLabels(card)].filter(n => !!n);
+		const ofOthers = new Set(cards.filter(c => c !== card).map(c => c.label || c.id));
+		const has = (k: string) => (k === card.label || !ofOthers.has(k)) && metadata[k] !== undefined && String(metadata[k]).trim() !== '';
+		const key = names.find(has) ?? Object.keys(metadata).find(k => has(k) && names.some(n => norm(n) === norm(k)));
+		return key === undefined ? undefined : metadata[key];
+	}
+
 	/**
 	 * Strictly extracts the OUTPUT component's fields if and only if the ticket template (or metadata) defines an OUTPUT component.
 	 * - Returns null (None) if the ticket's template has NO 'output' component.
@@ -7945,7 +7963,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			return undefined;
 		};
 
-		const lookupSavedRecord = (fieldKey: string, label: string): unknown => {
+		const lookupSavedRecord = (fieldKey: string, label: string, ofOthers: ReadonlySet<string>): unknown => {
 			const candidates = [label, fieldKey];
 			if (schema?.fields) {
 				const mf = schema.fields.find(f =>
@@ -7962,10 +7980,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 			}
 			for (const c of candidates) {
-				if (c && savedOutputRecords[c] !== undefined) { return savedOutputRecords[c]; }
+				if (c && !ofOthers.has(c) && savedOutputRecords[c] !== undefined) { return savedOutputRecords[c]; }
 			}
 			const lowerSet = new Set(candidates.filter(Boolean).map(c => c.toLowerCase()));
 			for (const [sk, sv] of Object.entries(savedOutputRecords)) {
+				if (ofOthers.has(sk)) { continue; }
 				if (lowerSet.has(sk.toLowerCase()) || lowerSet.has(sk.replace(/_/g, ' ').toLowerCase())) {
 					return sv;
 				}
@@ -7999,62 +8018,64 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 		if (specsToProcess.length > 0) {
 			const fieldAliases: Record<string, string> = {};
+			// CI-173: each item also under its own name, the one a run saves it under ("document" of the card "Report")
+			const ownNameOf = (s: IOutputSpec) => (s.label || s.varName || s.fieldKey || '').trim();
+			const ownNames = specsToProcess.map(ownNameOf);
+			const byOwnName: Record<string, unknown> = {};
+			const cards = (schema?.fields ?? []).filter(f => f.type !== 'output');
+			const cardNamed = (name: string) => cards.find(f => f.label === name) ?? cards.find(f => f.id === name) ?? cards.find(f => getPreviousLabels(f).includes(name));
 			for (const spec of specsToProcess) {
 				let outKey = spec.label || spec.fieldKey;
-				let matchedField: IRuntimeCustomField | undefined = undefined;
-				if (schema?.fields) {
-					matchedField = schema.fields.find(f => {
-						if (f.type === 'output') { return false; }
-						const prevs: string[] = getPreviousLabels(f);
-						return (
-							f.label === outKey ||
-							f.label === spec.fieldKey ||
-							f.id === spec.fieldKey ||
-							f.id === outKey ||
-							prevs.includes(outKey) ||
-							prevs.includes(spec.fieldKey)
-						);
-					});
-					if (matchedField) {
-						const canonicalLabel = matchedField.label || outKey;
-						if (outKey !== canonicalLabel) {
-							fieldAliases[outKey] = canonicalLabel;
-						}
-						if (spec.fieldKey && spec.fieldKey !== canonicalLabel) {
-							fieldAliases[spec.fieldKey] = canonicalLabel;
-						}
-						if (matchedField.id && matchedField.id !== canonicalLabel) {
-							fieldAliases[matchedField.id] = canonicalLabel;
-						}
-						if (matchedField.outputVariableName && matchedField.outputVariableName !== canonicalLabel) {
-							fieldAliases[matchedField.outputVariableName] = canonicalLabel;
-						}
-						const prevs: string[] = getPreviousLabels(matchedField);
-						for (const pl of prevs) {
-							if (pl && pl !== canonicalLabel) {
-								fieldAliases[pl] = canonicalLabel;
-							}
-						}
-						outKey = canonicalLabel;
+				const ownName = ownNameOf(spec);
+				// (the card the item takes its value from comes before a card that only has the name of the item)
+				const matchedField = (spec.fieldKey ? cardNamed(spec.fieldKey) : undefined) ?? cardNamed(outKey);
+				if (matchedField) {
+					const canonicalLabel = matchedField.label || outKey;
+					if (outKey !== canonicalLabel) {
+						fieldAliases[outKey] = canonicalLabel;
 					}
+					if (spec.fieldKey && spec.fieldKey !== canonicalLabel) {
+						fieldAliases[spec.fieldKey] = canonicalLabel;
+					}
+					if (matchedField.id && matchedField.id !== canonicalLabel) {
+						fieldAliases[matchedField.id] = canonicalLabel;
+					}
+					if (matchedField.outputVariableName && matchedField.outputVariableName !== canonicalLabel) {
+						fieldAliases[matchedField.outputVariableName] = canonicalLabel;
+					}
+					const prevs: string[] = getPreviousLabels(matchedField);
+					for (const pl of prevs) {
+						if (pl && pl !== canonicalLabel) {
+							fieldAliases[pl] = canonicalLabel;
+						}
+					}
+					outKey = canonicalLabel;
 				}
 				let resolvedVal: unknown = null;
 
 				// 1. Check live primitive field metadata first so manual runs in the ticket UI are always reflected
-				const rawMeta = lookupFieldMeta(spec.fieldKey, outKey);
+				// (an item with an expression has the value of a card only when the expression is that card)
+				const expression = (spec.sourceExpression || '').trim();
+				const card = !expression || (matchedField && this._isReferenceTo(expression, matchedField)) ? matchedField : undefined;
+				const rawMeta = card ? this._storedCardValue(metadata, card, cards) : expression ? undefined : lookupFieldMeta(spec.fieldKey, outKey);
 				if (rawMeta !== undefined) {
 					resolvedVal = this._extractCleanRealizedValueFromMeta(rawMeta);
 				}
 
 				// 2. Fallback to saved Output record if live field metadata was empty
 				if (resolvedVal === null || resolvedVal === undefined || resolvedVal === '') {
-					const savedRec = lookupSavedRecord(spec.fieldKey, outKey);
+					const savedRec = Object.hasOwn(savedOutputRecords, ownName) ? savedOutputRecords[ownName]
+						: lookupSavedRecord(spec.fieldKey, outKey, new Set(ownNames.filter(n => n !== ownName)));
 					if (savedRec !== undefined && savedRec !== null) {
 						resolvedVal = this._extractCleanRealizedValueFromMeta(savedRec);
 					}
 				}
 
-				const sanitizedVal = (resolvedVal !== undefined && resolvedVal !== '') ? this.validateAndSanitizeComponentOutput(matchedField?.type, matchedField, resolvedVal) : null;
+				const sanitizedVal = (resolvedVal !== undefined && resolvedVal !== '') ? this.validateAndSanitizeComponentOutput(card?.type, card, resolvedVal) : null;
+				if (ownName) {
+					byOwnName[ownName] = sanitizedVal;
+					result[ownName] = sanitizedVal;
+				}
 				result[outKey] = sanitizedVal;
 				if (spec.fieldKey && spec.fieldKey !== outKey) {
 					result[spec.fieldKey] = sanitizedVal;
@@ -8063,6 +8084,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					result[matchedField.outputVariableName] = sanitizedVal;
 				}
 			}
+			// (the name of an item can be the title of the card of another item)
+			Object.assign(result, byOwnName);
 			if (Object.keys(fieldAliases).length > 0) {
 				result['__field_aliases__'] = fieldAliases;
 			}
