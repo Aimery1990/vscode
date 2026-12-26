@@ -25,6 +25,8 @@ export interface IReferenceQuery {
 	readonly names: readonly string[];
 	/** AI-39: asked at the start of a run, where nobody waits long for it. */
 	readonly before?: boolean;
+	/** AI-39: the files whoever asks has changed: a name in one of them is there, whatever the maps know (no map is made of the computer's folder for temporary files). */
+	readonly changed?: readonly string[];
 }
 
 export type RefState = 'found' | 'missing' | 'unchecked';

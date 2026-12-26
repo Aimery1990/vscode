@@ -84,14 +84,14 @@ export function createCentralReferenceCheck(deps: ICentralReferenceCheckDeps): (
 		const started = now();
 		let answers: IReferenceAnswer[] | undefined;
 		try {
-			answers = await deps.lookUp(referenceQuery(refs));
+			answers = await deps.lookUp(referenceQuery(refs, deps.seen?.changed));
 		} catch {
 			answers = undefined;
 		}
 		if (!answers || token.isCancellationRequested) {
 			return undefined;
 		}
-		const result = judgeReferences(refs, mergeReferenceAnswers(deps.seen ? [...answers, deps.seen.written] : answers), sources.map(s => s.name));
+		const result = judgeReferences(refs, mergeReferenceAnswers(answers), sources.map(s => s.name));
 		if (result.checked === 0) {
 			// nothing points into the folders the AI may use: no check
 			return undefined;

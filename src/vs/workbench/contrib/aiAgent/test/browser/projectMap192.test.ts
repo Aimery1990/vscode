@@ -590,12 +590,14 @@ suite('CI-192 project map tools and notes', () => {
 		t.node.subtree = async (request, query, waitMs?: number) => { waits.push(waitMs); return asOf ? { ...(await subtree(request, query))!, asOf } : undefined; };
 		t.node.findSymbol = async (request, query, waitMs?: number) => { waits.push(waitMs); return request.folder === '/p' ? findSymbol(request, query) : asOf ? { ...(await findSymbol(request, query))!, asOf } : undefined; };
 		assert.strictEqual((await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx)).as_of, 'This is how the folder was on 2026-12-06 09:05. Later changes are not in it.');
-		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /\(it is ignored \/ build output, or it is newer than the map, or it does not exist\)\.$/);
+		await t.write('/p/dist/out.js', '');
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /\(it does not exist\)\.$/);
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'dist' }, ctx)).error), /\(it is ignored \/ build output, or it is newer than the map\)\.$/);
 		assert.strictEqual((await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, ctx)).note, '/other: This is how the folder was on 2026-12-06 09:05. Later changes are not in it. A line can have moved.');
 		// a folder with more files than a map holds: what is not in it can still be there
 		const some = t.node.subtree;
 		t.node.subtree = async (request, query) => ({ ...(await subtree(request, query))!, part: true });
-		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /\(it is ignored \/ build output, or the map does not hold it, or it does not exist\)\.$/);
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'dist' }, ctx)).error), /\(it is ignored \/ build output, or it is newer than the map, or the map does not hold it\)\.$/);
 		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx)).not_all), /^The folder has more files than its map holds/);
 		t.node.subtree = some;
 		asOf = undefined;
@@ -641,6 +643,7 @@ suite('CI-192 project map tools and notes', () => {
 		// (a relative path that is there is read there, as the file tools do; any other one is looked for in the project)
 		await t.write('/tmp1/work/y.ts', 'export function draft() { }\n');
 		assert.deepStrictEqual([(await t.run(PROJECT_MAP_TOOL, { path: 'work' }, first)).folder, (await t.run(PROJECT_MAP_TOOL, { path: 'src' }, first)).folder], ['/tmp1', '/p']);
+		assert.deepStrictEqual([(await t.run(PROJECT_MAP_TOOL, { path: '.' }, first)).folder, (await t.run(PROJECT_MAP_TOOL, { path: './' }, first)).folder], ['/p', '/p'], 'the whole project');
 		// the files in it are read, written and found as ever
 		assert.match(String((await t.run('anyagent_read_file', { path: '/tmp1/x.ts' }, ctx)).content), /leftover/);
 	});
@@ -672,12 +675,29 @@ suite('CI-192 project map tools and notes', () => {
 		late = ['/p', '/ws'];
 		assert.deepStrictEqual(await states(), [['unchecked', 'unchecked', 'unchecked'], true, true]);
 		assert.ok(asked.every(a => a[1]), JSON.stringify(asked));
-		// all of them are in the folders of the run: nobody waits for the workspace
+		// a whole path into a folder of the run is not one of the workspace: it stays missing
+		late = [];
+		const whole = mergeReferenceAnswers(await t.coding.checkReferences(ctx, { ...query, paths: [{ path: '/p/src/none.ts' }, { path: 'src/none.ts' }] }) ?? []);
+		assert.deepStrictEqual([...whole.paths.values()].map(p => p.state), ['missing', 'missing']);
 		late = ['/ws'];
+		const wholeLate = mergeReferenceAnswers(await t.coding.checkReferences(ctx, { ...query, paths: [{ path: '/p/src/none.ts' }, { path: 'src/none.ts' }] }) ?? []);
+		assert.deepStrictEqual([...wholeLate.paths.values()].map(p => p.state), ['missing', 'unchecked']);
+		// all of them are in the folders of the run: nobody waits for the workspace
 		const started = Date.now();
 		await t.coding.checkReferences(ctx, { ...query, paths: [{ path: 'src/cart.ts' }] });
 		assert.ok(Date.now() - started < 1_000, `${Date.now() - started} ms`);
 	}));
+
+	test('AI-39 references: the files the run changed are named to the map of their folder, from there', async () => {
+		const t = await setup();
+		const asked: [string, readonly string[] | undefined][] = [];
+		const check = t.node.checkReferences.bind(t.node);
+		t.node.checkReferences = async (request: IProjectMapRequest, query: IReferenceQuery) => { asked.push([request.folder, query.changed]); return check(request, query); };
+		const ctx = { allowedFolders: ['/p', '/other'], permissions: ['files.read' as const] };
+		await t.map.checkReferences(ctx, { paths: [], names: ['Cart'], changed: ['/p/src/a.ts', '/other/b/c.ts', '/pp/x.ts', '/p/d.ts'] });
+		await t.map.checkReferences(ctx, { paths: [], names: ['Cart'] });
+		assert.deepStrictEqual(asked, [['/p', ['src/a.ts', 'd.ts']], ['/other', ['b/c.ts']], ['/p', undefined], ['/other', undefined]]);
+	});
 
 	test('AI-39 references: while nothing is known about one folder, nothing is called missing because of the others', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const t = await setup();

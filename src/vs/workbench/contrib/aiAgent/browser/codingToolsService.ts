@@ -1045,7 +1045,7 @@ export class CodingToolsService implements ICodingToolsService {
 			const there = more.map(a => ({ ...a, paths: a.paths.filter(p => p.state === 'found' && open.has(p.path)), names: [] }));
 			// (the map of the workspace is not ready, or not up to date: what is missing in the others can be there)
 			const isOpen = more.some(a => a.knows) ? open : new Set<string>();
-			return [...answers.map(a => ({ ...a, paths: a.paths.map((p): IPathRefAnswer => p.state === 'missing' && isOpen.has(p.path) ? { ...p, state: 'unchecked' } : p) })), ...there];
+			return [...answers.map(a => ({ ...a, paths: a.paths.map((p): IPathRefAnswer => p.state === 'missing' && isOpen.has(p.path) && !this.path.isAbsolute(p.path) ? { ...p, state: 'unchecked' } : p) })), ...there];
 		} catch {
 			return undefined;
 		}

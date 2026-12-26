@@ -80,17 +80,17 @@ suite('CI-214 reference check: only real code references', () => {
 		assert.match(shown, /this code reference was not found in the project: `src\/vs\/foo\/doesNotExist\.ts`/);
 	});
 
-	test('AI-39 Agent Central: a name in the code it wrote itself is there, whatever the maps know; one it only wrote in a document is not', async () => {
-		const rows: string[] = [];
+	test('AI-39 Agent Central: the look-up of a name knows which files were changed here; without a name it does not have to', async () => {
+		const calls: IReferenceQuery[] = [];
 		const seen = new SeenInToolResults();
-		seen.wrote({ path: '/tmp/work/report.py', content: 'import os\ndef make_week_report():\n\treturn 1\n' }, ['/tmp/work/report.py']);
-		seen.wrote({ command: 'cat > /tmp/work/sum.py <<EOF\ndef sum_all_weeks():\n    pass\nEOF' }, ['/tmp/work/sum.py']);
-		seen.wrote({ path: '/p/plan.md', content: 'Use `find_every_week`.' }, ['/p/plan.md']);
-		seen.wrote({ command: 'python3 -c "print(made_up_name)"' });
-		const check = createCentralReferenceCheck({ lookUp: async q => [{ folder: '/p', paths: [], names: q.names.map(name => ({ name, state: 'missing' })) }], folders: () => ['/p', '/tmp'], ignore: [], seen, onRow: l => rows.push(l), onToken: () => { }, now: () => 0 });
-		assert.strictEqual(await check('I wrote `make_week_report` and `sum_all_weeks`.', { stepsLeft: 5 }, CancellationToken.None), undefined);
-		const r = await check('I wrote `make_week_report`, `find_every_week` and `made_up_name`.', { stepsLeft: 5 }, CancellationToken.None);
-		assert.deepStrictEqual([rows, /find_every_week/.test(r?.retry ?? ''), /make_week_report/.test(r?.retry ?? '')], [['Reference check 1: all found', 'Reference check 2: 2 not found, sent back'], true, false]);
+		['/tmp/work/report.py', '/p/src/a.ts', '/tmp/work/report.py'].forEach(p => seen.changed.add(p));
+		const check = createCentralReferenceCheck({ lookUp: lookUp(calls), folders: () => ['/p', '/tmp'], ignore: [], seen, onRow: () => { }, onToken: () => { }, now: () => 0 });
+		await check('I wrote `make_week_report`.', { stepsLeft: 5 }, CancellationToken.None);
+		await check('It is in src/vs/foo/doesNotExist.ts.', { stepsLeft: 5 }, CancellationToken.None);
+		assert.deepStrictEqual(calls, [
+			{ paths: [], names: ['make_week_report'], changed: ['/tmp/work/report.py', '/p/src/a.ts'] },
+			{ paths: [{ path: 'src/vs/foo/doesNotExist.ts' }], names: [] }
+		]);
 	});
 
 	test('a sent-back answer is replaced by the corrected one: one answer, not the first plus a second summary', () => {

@@ -166,6 +166,8 @@ interface IBuild {
 	before?: IHeldMap;
 }
 
+const DOCUMENT = /\.(?:md|markdown|txt|rst)$/i;
+
 /** AI-39: a map that took longer than this is one nobody can wait for each time. */
 const SLOW_MS = 5000;
 /** It is brought up to date for at most this part of the time (1/10). */
@@ -753,8 +755,9 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		const got = request.temporary ? undefined : waitMs === undefined ? { map: await this.get(request, { maxAgeMs: 3000 }) } : await this.within(request, query.before ? 1000 : 3000, waitMs);
 		if (!got) {
 			const paths = await Promise.all(query.paths.slice(0, REFERENCE_LIMITS.refs).map(async q => await this.onDisk(request, q) ?? { ...q, state: 'unchecked' as const }));
-			// (in a place for temporary files no code is looked for: its answer says nothing about the names)
-			const names = request.temporary ? [] : query.names.slice(0, REFERENCE_LIMITS.refs).map(name => ({ name, state: 'unchecked' as const }));
+			const inChanged = await this.namesInChanged(request, query, query.names.slice(0, REFERENCE_LIMITS.refs).map(name => ({ name, state: 'unchecked' as const })));
+			// (in a place for temporary files no code is looked for but what the run wrote: its answer says nothing about the other names)
+			const names = request.temporary ? inChanged.filter(n => n.state === 'found') : inChanged;
 			return { folder: trimmed(request.folder), paths, names, knows: request.temporary ? 'part' : 'none' };
 		}
 		const map = this.view(got.map, request);
@@ -780,7 +783,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			const deadline = Math.min(Date.now() + (query.before ? 1000 : REFERENCE_LIMITS.searchMs), waitMs === undefined ? Infinity : Math.max(asked + waitMs, Date.now() + 1000));
 			// generated files (minified libraries ...) are searched too: an API named in a plan may only be there; documents
 			// are not (the plan itself, or another note, names the wrong thing too)
-			const files = map.index.files.filter(f => f.l !== undefined && f.f !== 's' && f.f !== 'b' && f.f !== 'L' && !/\.(?:md|markdown|txt|rst)$/i.test(f.p));
+			const files = map.index.files.filter(f => f.l !== undefined && f.f !== 's' && f.f !== 'b' && f.f !== 'L' && !DOCUMENT.test(f.p));
 			complete = !part && files.length <= REFERENCE_LIMITS.searchFiles;
 			const max = Math.min(files.length, REFERENCE_LIMITS.searchFiles);
 			for (let i = 0; i < max && seen.size < words.size; i += 24) {
@@ -825,7 +828,9 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			return where ? { ...p, state: 'missing', suggestion: `${where.replace(/:\d+$/, '')}, which has ${stemOf(p.path)} (line ${where.slice(where.lastIndexOf(':') + 1)})` } : p;
 		});
 		if (!part) {
-			return { folder: map.index.folder, paths, names };
+			// (written since the map was made, or not in it because it is build output)
+			const all = await Promise.all(paths.map(async p => p.state === 'missing' ? await this.onDisk(request, { path: p.path, line: p.line }) ?? p : p));
+			return { folder: map.index.folder, paths: all, names: await this.namesInChanged(request, query, names) };
 		}
 		const looked = await Promise.all(paths.map(async (p): Promise<IPathRefAnswer> => {
 			// a file the map knows can be gone or moved since, and it can have become longer
@@ -848,7 +853,26 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			const text = file && await this.onDisk(request, { path: file }) ? await readTextFile(join(map.index.folder, ...file.split('/'))) : undefined;
 			return file && !(text && wordLine(text, n.name) > 0) ? { name: n.name, state: 'unchecked' } : n;
 		}));
-		return { folder: map.index.folder, paths: looked, names: still, knows: 'part' };
+		return { folder: map.index.folder, paths: looked, names: await this.namesInChanged(request, query, still), knows: 'part' };
+	}
+
+	/** The names nobody found yet, looked for in the files the run changed, as they are now. A document can name what is not there. */
+	private async namesInChanged(request: IProjectMapRequest, query: IReferenceQuery, names: readonly INameRefAnswer[]): Promise<INameRefAnswer[]> {
+		const open = new Set(names.filter(n => n.state !== 'found').map(n => n.name));
+		const found = new Map<string, string>();
+		for (const path of query.changed?.slice(-REFERENCE_LIMITS.refs) ?? []) {
+			if (found.size === open.size) {
+				break;
+			}
+			const text = !DOCUMENT.test(path) && await this.onDisk(request, { path }) ? await readTextFile(join(request.folder, ...path.split('/'))) : undefined;
+			for (const name of text === undefined ? [] : open) {
+				const line = found.has(name) ? 0 : wordLine(text!, name);
+				if (line > 0) {
+					found.set(name, `${path}:${line}`);
+				}
+			}
+		}
+		return names.map(n => found.has(n.name) ? { name: n.name, state: 'found', where: found.get(n.name)! } : n);
 	}
 
 	private readonly folderPlaces = new Map<string, { readonly job: Promise<IFolderIndexPlace>; readonly at: number }>();

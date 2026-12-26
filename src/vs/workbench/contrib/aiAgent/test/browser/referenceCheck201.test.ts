@@ -217,7 +217,9 @@ suite('CI-201 reference check', () => {
 						lookups.push(q);
 						// the map part; names that are no symbol are missing (the text search of the shared process is not here)
 						const r = resolveReferences(index, q);
-						return [{ ...r, names: r.names.map(n => n.state === 'unchecked' ? { ...n, state: 'missing' as const } : n) }];
+						// (nor is the look into the files the run changed: bench.py has this one)
+						const inChanged = (name: string) => name === 'run_benchmark' && !!q.changed?.includes('/tmp/clone/bench.py');
+						return [{ ...r, names: r.names.map(n => inChanged(n.name) ? { name: n.name, state: 'found' as const, where: 'bench.py:1' } : n.state === 'unchecked' ? { ...n, state: 'missing' as const } : n) }];
 					}
 				})
 			}
@@ -273,7 +275,7 @@ suite('CI-201 reference check', () => {
 		assert.match(record.notices[0], /^Not verified: after 2 rounds these code references were still not found in the folders the agent may use:\n1\. docs\/design\.md line 4: `renderMarkdownFast`[^\n]*\n2\. docs\/design\.md line 5: `customModules\/browser\/componentPalette\.ts`/);
 	});
 
-	test('AI-39 a name in the code the run wrote itself is there, whatever the maps know (no map is made of the computer\'s folder for temporary files)', async () => {
+	test('AI-39 names are looked for in the files the run changed too, by its tools or by a command', async () => {
 		const code: ScriptedReply = { tools: [{ name: 'anyagent_write_file', args: { path: '/tmp/clone/bench.py', content: 'def run_benchmark():\n    return 1\n' } }] };
 		const { record, lookups } = await run([code, { text: 'I wrote `run_benchmark` and `run_everything` in bench.py.' }, { text: 'I wrote `run_benchmark` in bench.py.' }]);
 		assert.strictEqual(lookups.length, 2);
