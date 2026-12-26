@@ -305,6 +305,8 @@ export interface IJobTask {
 	startedAt?: string;
 	endedAt?: string;
 	blocker?: IJobBlocker;
+	/** The user wants it to begin now, whatever else is going on: from the click until it begins. */
+	startNow?: boolean;
 	readonly plans: IJobPlan[];
 	readonly steps: IJobStep[];
 	/** What the other tasks and the final answer get from it. */
@@ -379,6 +381,8 @@ interface IJobEvents {
 	need: { task: string; on: string; kind: NeedKind; what?: string; when?: string; state: NeedState; why?: string };
 	blocker: { task: string; kind: BlockerKind; what: string; question?: string };
 	unblocked: { task: string; why?: string };
+	/** The user wants a task to begin now (jobGraph.ts, startNow). */
+	start_now: { task: string };
 	/** A plan version; its new steps follow as `step` events. `keeps`: the finished steps of the plan before. */
 	plan: { task: string; v: number; by: IJobPlan['by']; why?: string; differs?: string; basis?: string; keeps?: readonly string[] };
 	/** A step is added to the newest plan of its task, or said anew (`revised`: why). */
@@ -584,6 +588,8 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.phase = job.tasks.length ? 'working' : 'planning';
 			job.tasks.forEach(t => t.secondRound = undefined);
 			endAttempts(job, ev.at);
+			// (what the user clicked in a run that is over)
+			job.tasks.forEach(t => { t.startNow = undefined; });
 			return true;
 		case 'own_rules':
 			job.ownRules = ev.text;
@@ -660,7 +666,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.phase = 'ended';
 			endAttempts(job, ev.at);
 			return true;
-		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'plan': case 'artifact': case 'result': {
+		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'start_now': case 'plan': case 'artifact': case 'result': {
 			const t = taskOf(job, ev.task);
 			return !!t && applyToTask(t, ev, typeof inFull === 'string' ? inFull : undefined);
 		}
@@ -728,13 +734,14 @@ export function askedKey(goal: string, rules: string | undefined): string {
 
 type EventOf<K extends JobEventKind> = Extract<JobEvent, { readonly e: K }>;
 
-function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 'blocker' | 'unblocked' | 'plan' | 'artifact' | 'result'>, inFull: string | undefined): boolean {
+function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 'blocker' | 'unblocked' | 'start_now' | 'plan' | 'artifact' | 'result'>, inFull: string | undefined): boolean {
 	switch (ev.e) {
 		case 'task_state':
 			t.state = ev.state;
 			t.stateWhy = ev.why;
 			if (ev.state === 'analyzing' || ev.state === 'running') {
 				t.startedAt ??= ev.at;
+				t.startNow = undefined;
 			}
 			t.endedAt = isEnded(t) ? ev.at : undefined;
 			return true;
@@ -758,6 +765,9 @@ function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 
 			if (ev.why === SECOND_ROUND) {
 				t.secondRound = true;
 			}
+			return true;
+		case 'start_now':
+			t.startNow = true;
 			return true;
 		case 'plan': {
 			if (t.plans.some(p => p.v === ev.v)) {

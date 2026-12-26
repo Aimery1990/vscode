@@ -488,6 +488,8 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 		case 'blocker':
 			// (the question is a line of its own)
 			return ev.question ? undefined : of('state', ev.task, `${ev.kind === 'aside' ? 'set aside until the other tasks are done' : ev.kind === 'user' ? 'waits for you' : ev.kind === 'dependency' ? 'waits for another task' : 'cannot go on here'}: ${judged(ev.task, ev.what)}`);
+		case 'start_now':
+			return line('note', `You started ${ev.task} now`);
 		case 'unblocked':
 			return of('state', ev.task, `goes on${ev.why ? `: ${ev.why}` : ''}`);
 		case 'plan': {

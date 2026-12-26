@@ -1089,7 +1089,7 @@ function clockWords(ms: number): string {
 function placeOf(ev: JobEvent): string | undefined {
 	switch (ev.e) {
 		case 'req': case 'req_state': case 'task': case 'step': case 'step_state': return ev.id;
-		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'plan': case 'artifact': case 'result': case 'question': return ev.task;
+		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'start_now': case 'plan': case 'artifact': case 'result': case 'question': return ev.task;
 		case 'case': case 'case_before': case 'case_out': return stepOfId(ev.id);
 		case 'attempt': case 'report': case 'changed': case 'checking': case 'got': case 'judge': return ev.on;
 		case 'use': return ev.on ?? ev.task;

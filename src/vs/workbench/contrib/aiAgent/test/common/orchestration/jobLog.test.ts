@@ -34,6 +34,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	need: { has: { task: 'T2', on: 'T1', kind: 'condition', state: 'not_met' }, may: { what: 'page', when: 'it is large', why: 'it is small' } },
 	blocker: { has: { task: 'T2', kind: 'aside', what: 'no server' }, may: { question: 'Q1' } },
 	unblocked: { has: { task: 'T2' }, may: { why: 'you answered' } },
+	start_now: { has: { task: 'T2' }, may: {} },
 	plan: { has: { task: 'T1', v: 2, by: 'planner' }, may: { why: 'too slow', differs: 'one call', basis: 'C1 failed', keeps: ['T1/S1'] } },
 	step: { has: { id: 'T1/S2', title: 'Write it', expected: ['a', 'b'] }, may: { why: 'so', calledLike: ['a() gives 1'], files: ['src/a.ts'], gives: ['page'], revised: 'it asked for too much' } },
 	step_state: { has: { id: 'T1/S2', state: 'unproven' }, may: { why: 'one test could not run' } },

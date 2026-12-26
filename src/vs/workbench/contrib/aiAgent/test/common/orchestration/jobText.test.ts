@@ -373,6 +373,7 @@ suite('Agent engine: the words about a job', () => {
 			],
 			blocker: (Object.entries({ user: 'waits for you', dependency: 'waits for another task', environment: 'cannot go on here', aside: 'set aside until the other tasks are done' } satisfies Record<BlockerKind, string>) as [BlockerKind, string][])
 				.map(([kind, text]) => [{ e: 'blocker', task: 'T1', kind, what: 'no key' }, `state: T1: ${text}: no key`] as const),
+			start_now: [[{ e: 'start_now', task: 'T1' }, 'note: You started T1 now']],
 			unblocked: [[{ e: 'unblocked', task: 'T1', why: 'You answered' }, 'state: T1: goes on: You answered']],
 			plan: [[{ e: 'plan', task: 'T1', v: 1, by: 'planner' }, 'plan: T1: plan with 2 steps: 1. Do 1; 2. Do 2'], [{ e: 'plan', task: 'T1', v: 1, by: 'program' }, undefined], [{ e: 'plan', task: 'T1', v: 2, by: 'planner', differs: 'Simple' }, 'plan: T1: new plan (version 2). What is different: Simple.']],
 			step: [[{ e: 'step', id: on, title: 'Do 1', expected: [] }, undefined], [{ e: 'step', id: on, title: 'Do 1', expected: [], revised: 'too much' }, 'plan: T1, step 1: the step was corrected: too much']],

@@ -212,7 +212,11 @@ export class TaskWorker {
 		const resumed = this.start === 'resume' && !this.givenUp && task.steps.length > 0;
 		const { closing } = this;
 		const planned = !!closing || this.takePlanOfTask();
-		this.setState(planned ? 'running' : 'analyzing');
+		const state = planned ? 'running' : 'analyzing';
+		// (the runner has said it already, with its reason, for a task the user started beside the others)
+		if (this.task.state !== state) {
+			this.setState(state);
+		}
 		const single = this.e.single();
 		const left = resumed ? this.host.leftAt?.(task.id) : undefined;
 		const base = () => {
