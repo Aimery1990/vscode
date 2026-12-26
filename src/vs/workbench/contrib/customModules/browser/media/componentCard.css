@@ -712,6 +712,39 @@ button.acc-select {
 .acc-menu-label {
 	flex: 1 1 auto;
 }
+/* UI-227: a line under the label, and an item that cannot be chosen now */
+.acc-menu-item:has(.acc-menu-note) {
+	align-items: flex-start;
+	height: auto;
+	padding: 5px 10px;
+	max-width: min(340px, calc(100vw - 16px));
+	white-space: normal;
+}
+.acc-menu-item:has(.acc-menu-note) .acc-menu-label {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.acc-menu-note {
+	font-size: 11px;
+	line-height: 15px;
+	opacity: 0.85;
+	overflow-wrap: anywhere;
+}
+.acc-menu-item[aria-disabled="true"],
+.acc-menu-item[aria-disabled="true"]:hover,
+.acc-menu-item[aria-disabled="true"]:focus-visible {
+	background: transparent;
+	color: var(--vscode-foreground);
+	cursor: default;
+	border-color: transparent;
+	outline: none;
+	box-shadow: none;
+}
+.acc-menu-item[aria-disabled="true"] > .codicon,
+.acc-menu-item[aria-disabled="true"] .acc-menu-label > span:first-child {
+	opacity: 0.45;
+}
 .acc-menu-item .acc-menu-check {
 	margin-left: 12px;
 }

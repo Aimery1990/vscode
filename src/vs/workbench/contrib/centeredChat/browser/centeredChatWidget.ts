@@ -67,6 +67,7 @@ import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand
 import { IJobViewHost, JobView } from '../../aiAgent/browser/orchestration/jobView.js';
 import { savedJobOfFile } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { mayWriteFiles, notRunOfRefused, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
+import { startNow } from '../../aiAgent/common/orchestration/jobGraph.js';
 import { JobStore } from '../../aiAgent/common/orchestration/jobModel.js';
 import { IJobRecord, pickJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
@@ -4777,6 +4778,10 @@ export class CenteredChatWidget extends Disposable {
 				} else {
 					throw new Error('Agent Central is answering another message. Send your answer when it is done.');
 				}
+			},
+			startNow: task => {
+				const job = running();
+				return job ? startNow(job.store, task) : { why: 'The run has ended.' };
 			}
 		};
 	}

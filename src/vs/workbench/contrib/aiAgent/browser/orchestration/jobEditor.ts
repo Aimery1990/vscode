@@ -30,6 +30,7 @@ import { IEditorGroup } from '../../../../services/editor/common/editorGroupsSer
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { formatAiAgentLog } from '../../common/aiAgentOutput.js';
+import { IStartNow, startNow } from '../../common/orchestration/jobGraph.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
 import { readInterruptedRun } from '../aiAgentProgressSaver.js';
 import { ThrottledDraw } from '../liveDraw.js';
@@ -144,7 +145,8 @@ export class JobEditor extends EditorPane {
 			reply: () => {
 				const { id, folder, card } = input.tab;
 				return run && !run.result ? replyTo(run) : card !== undefined && jobWindow ? (question, text) => jobWindow!.goOn({ folder, card, job: id }, question.id, text) : undefined;
-			}
+			},
+			startNow: () => run && !run.result ? startIn(run) : undefined
 		}));
 		const note = append(this.content, $('div.job-editor-note', { role: 'status' }));
 		append(this.content, panel.element);
@@ -194,6 +196,18 @@ export function replyTo(run: IAiAgentLiveRun): (question: { readonly id: string 
 		}
 		run.job.add({ e: 'reply', id: question.id, reply: text });
 		aiAgentLiveRuns.changed(run.key);
+	};
+}
+
+/** The user has a task of a run that goes on begin now; the answer says why when it cannot. */
+export function startIn(run: IAiAgentLiveRun): (task: string) => IStartNow {
+	return task => {
+		if (!run.job || run.result) {
+			return { why: 'The run has ended.' };
+		}
+		const started = startNow(run.job, task);
+		aiAgentLiveRuns.changed(run.key);
+		return started;
 	};
 }
 

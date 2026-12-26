@@ -127,6 +127,9 @@ export function taskNow(job: IJob, t: IJobTask, live = !job.end): ITaskNow {
 	if (t.state === 'running' || t.state === 'analyzing') {
 		return { ...now(live ? said.label : 'Interrupted', t.secondRound ? { second: 'Second round' } : {}), ...(said.why ? { why: said.why } : {}) };
 	}
+	if (live && t.startNow) {
+		return now('Starting', { group: 'ready' });
+	}
 	if (t.state === 'queued') {
 		const beside = job.tasks.find(o => o !== t && ['running', 'analyzing', 'ready'].includes(o.state) && !childrenOf(job, o.id).length && !mayRunTogether(t, o));
 		return beside ? now(`Waiting for ${beside.id}`, { detail: changeTheSame(t, beside) ? `${beside.id} changes the same file.` : `It is not known yet whether ${beside.id} changes the same files.` })

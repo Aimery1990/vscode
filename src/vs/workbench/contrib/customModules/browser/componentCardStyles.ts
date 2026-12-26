@@ -307,6 +307,10 @@ export interface IAccMenuItem {
 	readonly separatorBefore?: boolean;
 	/** UI-90: a destructive action (error colour), e.g. Delete. */
 	readonly danger?: boolean;
+	/** UI-227: a small line under the label: what the item does, or why it cannot be chosen now. */
+	readonly note?: string;
+	/** UI-227: it is shown, grey, and cannot be chosen (`note` says why). */
+	readonly disabled?: boolean;
 	/** UI-90: a toggle; `true` / `false` shows the item as a checkbox item with a check mark on the right when on. */
 	readonly checked?: boolean;
 }
@@ -319,9 +323,9 @@ let openMenuClose: (() => void) | undefined;
  * are defined), under the anchor (above it when there is no room below), kept inside the window. Closed by Escape, a
  * click elsewhere, a scroll elsewhere or the window losing focus; `close` (returned) closes it too, `place` puts it in
  * place again after its content changed. Shared by the popup menu, the info popup (UI-183) and the runs of an AI Agent
- * card (UI-211, whose anchor can be drawn again: `isAnchor`).
+ * card (UI-211, whose anchor can be drawn again: `isAnchor`). `at`: at this point of the window instead (a right-click).
  */
-export function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClose: (byEscape: boolean) => void, alignLeft = false, isAnchor = (target: EventTarget | null) => anchor.contains(target as Node)): { readonly close: () => void; readonly place: () => void } {
+export function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClose: (byEscape: boolean) => void, alignLeft = false, isAnchor = (target: EventTarget | null) => anchor.contains(target as Node), at?: { readonly x: number; readonly y: number }): { readonly close: () => void; readonly place: () => void } {
 	const doc = anchor.ownerDocument;
 	const store = new DisposableStore();
 	let closed = false;
@@ -336,7 +340,7 @@ export function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClo
 	};
 	const host = anchor.closest('.monaco-workbench') ?? doc.body;
 	host.appendChild(popup);
-	const rect = anchor.getBoundingClientRect();
+	const rect = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y } : anchor.getBoundingClientRect();
 	const win = getWindow(anchor);
 	const place = () => {
 		const popupRect = popup.getBoundingClientRect();
@@ -372,7 +376,8 @@ export function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClo
 	return { close: () => close(), place };
 }
 
-export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[]): void {
+/** `at`: the point of a right-click; the menu opens there and not under `anchor`. */
+export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[], at?: { readonly x: number; readonly y: number }): void {
 	openMenuClose?.();
 	if (!items.length) {
 		return;
@@ -387,7 +392,10 @@ export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[])
 		const isToggle = typeof item.checked === 'boolean';
 		const btn = append(menu, $<HTMLButtonElement>('button.acc-menu-item', { type: 'button', role: isToggle ? 'menuitemcheckbox' : 'menuitem', 'data-menu-id': item.id ?? item.label },
 			item.icon ? iconEl(item.icon) : $('span.codicon', { 'aria-hidden': 'true' }),
-			$('span.acc-menu-label', undefined, item.label)));
+			item.note ? $('span.acc-menu-label', undefined, $('span', undefined, item.label), $('span.acc-menu-note', undefined, item.note)) : $('span.acc-menu-label', undefined, item.label)));
+		if (item.disabled) {
+			btn.setAttribute('aria-disabled', 'true');
+		}
 		if (isToggle) {
 			btn.setAttribute('aria-checked', String(item.checked));
 			append(btn, $('span.acc-menu-check' + (item.checked ? ThemeIcon.asCSSSelector(Codicon.check) : '.codicon'), { 'aria-hidden': 'true' }));
@@ -399,15 +407,21 @@ export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[])
 		btn.onclick = e => {
 			e.preventDefault();
 			e.stopPropagation();
+			if (item.disabled) {
+				return;
+			}
 			close();
 			item.run();
 		};
 	}
-	({ close } = showAnchoredPopup(anchor, menu, () => {
+	({ close } = showAnchoredPopup(anchor, menu, byEscape => {
 		if (openMenuClose === close) {
 			openMenuClose = undefined;
 		}
-	}));
+		if (at && byEscape) {
+			anchor.focus();
+		}
+	}, !!at, at ? () => false : undefined, at));
 	openMenuClose = close;
 	firstItem?.focus();
 }

@@ -9,6 +9,7 @@ import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { toneClass } from '../../../browser/orchestration/jobIcons.js';
 import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
+import { startNow } from '../../../common/orchestration/jobGraph.js';
 import { applyJobEvent, IJob, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
 import * as samples from '../../common/orchestration/jobSamples.js';
 
@@ -407,6 +408,15 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual(show(bigJob(undefined, id()).source()).texts('.job-question :is(textarea, .acc-btn)'), []);
 	});
 
+	test('the step of a task that waits does not look as if it were worked on', () => {
+		const v = show(bigJob(undefined, id()).source());
+		v.openAll();
+		assert.deepStrictEqual(['T3', 'T4'].map(t => {
+			const row = v.one(`.job-tree .job-task[data-task="${t}"] .job-step[data-state="running"] > summary`)!;
+			return [!!row.querySelector('.codicon-modifier-spin'), /not finished/.test(textOf(row))];
+		}), [[true, false], [false, true]]);
+	});
+
 	test('a task that was split: its parts come first, then the step that puts them together', () => {
 		const join: JobEventInput[] = [{ e: 'plan', task: 'T2', v: 1, by: 'program' }, { e: 'step', id: 'T2/S1', title: 'Put the page together', why: 'The parts are done.', expected: ['The page has both'] }];
 		const v = show(endedJob(undefined, id()).add(1, ...join).source(false));
@@ -495,6 +505,71 @@ suite('Agent engine: the view of a job', () => {
 		} finally {
 			v.click('[data-mode="tree"]');
 		}
+	});
+
+	test('a task begins now by a right-click or by the button in its details; a grey item says why not (UI-227)', async () => {
+		const task = (n: number, title: string, file: string): JobEventInput => ({ e: 'task', id: `T${n}`, title, why: 'You asked for it.', serves: [], output: 'change', doneWhen: [title], changes: [file], size: 'small', by: 'plan' });
+		const job = new JobScript(id(), 'Write the pages of the shop').add(1,
+			task(1, 'Prices', 'a.txt'), task(2, 'Opening hours', 'b.txt'), task(3, 'Start page', 'c.txt'), task(4, 'Map', 'd.txt'), task(5, 'Old prices', 'a.txt'), task(6, 'Logo', 'e.txt'),
+			{ e: 'need', task: 'T3', on: 'T1', kind: 'completion', state: 'open' }, { e: 'phase', phase: 'working' },
+			{ e: 'task_state', task: 'T1', state: 'running' }, { e: 'task_state', task: 'T6', state: 'completed' },
+			{ e: 'blocker', task: 'T4', kind: 'aside', what: 'Two tries did not work.' }, { e: 'task_state', task: 'T4', state: 'blocked' });
+		const said: string[] = [];
+		const v = show(job.source(), { startNow: t => { const now = startNow({ job: job.job, add: input => { job.add(1, input); return job.events.at(-1)!; } }, t); said.push(now.why ?? t); return now; } }, true);
+		const body = mainWindow.document;
+		const closeMenu = () => body.querySelector('.acc-menu')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		const menu = () => Array.from(body.querySelectorAll<HTMLElement>('.acc-menu .acc-menu-item'));
+		const rightClick = async (selector: string) => {
+			await timeout(0); // (a popup listens for Escape after the click that opened it)
+			closeMenu();
+			v.one(selector)!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+			return menu().map(i => [textOf(i), i.getAttribute('aria-disabled')]);
+		};
+		try {
+			for (const [mode, row] of [['graph', (t: string) => `.job-node[data-task="${t}"]`], ['tree', (t: string) => `.job-tree .job-task[data-task="${t}"] > summary`], ['list', (t: string) => `.job-pool .job-task[data-task="${t}"] > summary`]] as const) {
+				v.click(`[data-mode="${mode}"]`);
+				const menus = [];
+				for (const t of ['T1', 'T2', 'T3', 'T4', 'T5', 'T6']) {
+					menus.push(await rightClick(row(t)));
+				}
+				assert.deepStrictEqual(menus, [
+					[],
+					[['Run nowStarts it as an extra task. Uses more tokens at the same time.', null]],
+					[['Run nowT1 has to be done first.', 'true']],
+					[['Retry nowTries it again in another way.', null]],
+					[['Run nowT1 is changing the same file: a.txt.', 'true']],
+					[]
+				], mode);
+			}
+			// (a grey item does nothing)
+			await rightClick('.job-pool .job-task[data-task="T3"] > summary');
+			menu()[0].click();
+			assert.deepStrictEqual(said, []);
+
+			v.view.reveal('T2');
+			v.click('[data-mode="graph"]');
+			v.click('.job-node[data-task="T2"]');
+			assert.deepStrictEqual(v.texts('.job-detail .job-start'), ['Run nowStarts it as an extra task. Uses more tokens at the same time.']);
+			v.click('.job-detail .job-start .acc-btn');
+			assert.deepStrictEqual([said, v.texts('.job-node[data-task="T2"] .job-node-label'), v.all('.job-detail .job-start').length], [['T2'], ['Starting'], 0]);
+
+			// the engine says no at the last moment: the reason stands under the tools until the task can begin
+			await rightClick('.job-node[data-task="T4"]');
+			job.add(1, { e: 'task_state', task: 'T1', state: 'completed' }, { e: 'task_state', task: 'T4', state: 'running' });
+			menu()[0].click();
+			assert.deepStrictEqual([said.length, menu().length], [2, 0]);
+			job.add(1, { e: 'end', state: 'stopped', why: 'You stopped it.' });
+			v.view.draw(job.source());
+			assert.deepStrictEqual([await rightClick('.job-node[data-task="T5"]'), v.all('.job-not-started').length], [[], 0]);
+		} finally {
+			await timeout(0);
+			closeMenu();
+			v.click('[data-mode="tree"]');
+		}
+		// (nobody can start it here: neither menu nor button)
+		const quiet = show(bigJob(undefined, id()).source());
+		quiet.openAll();
+		assert.strictEqual(quiet.all('.job-start').length, 0);
 	});
 
 	test('200 tasks with 5 steps each: a change is drawn within one frame, and closed rows make nothing', () => {

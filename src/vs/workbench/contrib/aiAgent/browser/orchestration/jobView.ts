@@ -6,11 +6,12 @@ import { $, addDisposableListener, append, EventType, getWindow, isHTMLElement, 
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { accButton, accFilterPill, accLink, accPill, AccPillVariant } from '../../../customModules/browser/componentCardStyles.js';
+import { accButton, accFilterPill, accLink, accPill, AccPillVariant, accShowMenu } from '../../../customModules/browser/componentCardStyles.js';
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
+import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
@@ -48,6 +49,8 @@ export interface IJobViewHost extends IJobStepHost {
 	runText?(): string;
 	/** The answer of the user goes to the job (and Continue starts when it had ended). */
 	reply?(question: IJobQuestion, text: string): Promise<void>;
+	/** UI-227: a task begins now, beside the others (only while the run goes on). */
+	startNow?(task: string): IStartNow;
 }
 
 // ----- what the user did with a view -----
@@ -69,6 +72,8 @@ interface IJobViewState {
 	filter?: TaskGroup;
 	/** The task picked in the graph. */
 	selected?: string;
+	/** Why a task the user wanted to start did not start. */
+	notStarted?: { readonly task: string; readonly why: string };
 }
 
 const states = new Map<string, IJobViewState>();
@@ -250,6 +255,7 @@ export class JobView extends Disposable {
 				this._register(addDisposableListener(root, EventType.POINTER_DOWN, () => this.hold(), true));
 			}
 		}
+		this._register(addDisposableListener(this.root, EventType.CONTEXT_MENU, (e: MouseEvent) => this.taskMenu(e)));
 		this.screen = {
 			job: newJob('', '', ''), live: false, budget: new DrawBudget(), host,
 			isOpen: key => this.state.turned.has(key) !== key.startsWith('r:'),
@@ -410,7 +416,7 @@ export class JobView extends Disposable {
 		return [
 			...this.head(leaves),
 			...openQuestions(job, true).map(q => this.question(q)),
-			...(several ? [this.progress(leaves), this.tools(leaves)] : []),
+			...(several ? [this.progress(leaves), this.tools(leaves), ...this.notStarted()] : []),
 			...(several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
 			...(this.stepsRoot ? [] : this.allSteps()),
 			...this.use(),
@@ -732,7 +738,61 @@ export class JobView extends Disposable {
 	// ----- a task, opened -----
 
 	private taskBody(t: IJobTask): IKeyedPart[] {
-		return [group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t)];
+		return [...this.startButton(t), group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t)];
+	}
+
+	// ----- a task begins now (UI-227) -----
+
+	/** What the user can do so that a task begins now. Undefined: nothing, because it is at work, is over, or is only the sum of its parts. */
+	private startOf(t: IJobTask): { readonly label: string; readonly note: string; readonly can: boolean } | undefined {
+		const { job, live } = this.screen;
+		const { group } = this.taskWords(t);
+		if (!live || !this.host.startNow || t.startNow || works(t) || ['ready', 'completed', 'failed', 'not_done', 'cancelled'].includes(group) || childrenOf(job, t.id).length) {
+			return undefined;
+		}
+		const { why, again } = canStartNow(job, t.id);
+		return { label: again ? 'Retry now' : 'Run now', note: why ?? (again ? 'Tries it again in another way.' : 'Starts it as an extra task. Uses more tokens at the same time.'), can: why === undefined };
+	}
+
+	private start(t: IJobTask): void {
+		const why = this.host.startNow?.(t.id).why;
+		this.state.notStarted = why === undefined ? undefined : { task: t.id, why };
+		this.paint();
+	}
+
+	private taskMenu(e: MouseEvent): void {
+		const row = isHTMLElement(e.target) ? e.target.closest<HTMLElement>('.job-node, .job-task > summary') : null;
+		const t = row && taskOf(this.screen.job, (row.dataset.task ?? row.parentElement?.dataset.task)!);
+		const start = t && this.startOf(t);
+		if (row && t && start) {
+			e.preventDefault();
+			e.stopPropagation();
+			// (by the keyboard there is no point: under the row then)
+			accShowMenu(row, [{ id: 'start-now', label: start.label, icon: Codicon.play, note: start.note, disabled: !start.can, run: () => this.start(t) }], e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : undefined);
+		}
+	}
+
+	private startButton(t: IJobTask): IKeyedPart[] {
+		const start = this.startOf(t);
+		return start ? [{
+			key: 'start', sig: sigOf(start),
+			create: () => {
+				const el = accButton(start.label, 'secondary', { small: true });
+				el.disabled = !start.can;
+				el.onclick = () => this.start(t);
+				return $('div.job-start', undefined, el, $('span.job-small', undefined, ...linked(this.screen, start.note)));
+			}
+		}] : [];
+	}
+
+	private notStarted(): IKeyedPart[] {
+		const { notStarted } = this.state;
+		const t = notStarted && taskOf(this.screen.job, notStarted.task);
+		// (it is said until the task begins by itself, or something is started)
+		return t && this.screen.live && this.startOf(t) ? [{
+			key: 'not started', sig: sigOf(notStarted),
+			create: () => $('div.job-small.job-not-started', { role: 'status' }, ...linked(this.screen, `${t.id} was not started. ${notStarted.why}`))
+		}] : [];
 	}
 
 	private taskFacts(t: IJobTask): IKeyedPart[] {

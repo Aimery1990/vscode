@@ -513,13 +513,13 @@ export function activityWords(job: IJob, step: IJobStep): string {
 }
 
 /** How a step stands, for the right side of its row. */
-function standing(s: IJobScreen, step: IJobStep): (string | Toned)[] {
+function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Toned)[] {
 	const a = currentAttempt(step);
 	const tries = a && step.attempts.length > 1 ? `attempt ${a.n}` : '';
 	const tests = testsWords(a);
 	const decision = decisionToned(a);
 	switch (step.state) {
-		case 'running': case 'checking': return said<string | Toned>(s.live ? activityWords(s.job, step) : 'interrupted', tries);
+		case 'running': case 'checking': return said<string | Toned>(waits ? 'not finished' : s.live ? activityWords(s.job, step) : 'interrupted', tries);
 		case 'unproven': return said<string | Toned>(tests, ['not all of it could be checked', 'warn'], tries);
 		case 'failed': return said<string | Toned>(tests, decision || ['not finished', 'bad'], tries);
 		default: return said<string | Toned>(tests, decision, a ? tries : 'not started');
@@ -530,8 +530,10 @@ export const stepKey = (id: string) => `s:${id}`;
 
 /** `name`: "Step 2", its place in the plan it is shown in. */
 export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: string): IKeyedPart {
-	const visual = stepVisual(step, s.live);
-	const stands = standing(s, step);
+	// (a task that was set aside, or waits for an answer, leaves its step where it is: nothing turns there)
+	const waits = s.live && task.state === 'blocked';
+	const visual = stepVisual(step, s.live && !waits);
+	const stands = standing(s, step, waits);
 	const open = notChecked(step);
 	const note = open.length ? `Not checked: ${inOneLine(open)}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
 	return fold(s, {

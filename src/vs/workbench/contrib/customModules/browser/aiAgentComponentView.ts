@@ -44,7 +44,7 @@ import { IJobQuestion, JobStore } from '../../aiAgent/common/orchestration/jobMo
 import { IJobRef } from '../../aiAgent/common/aiAgentProgress.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
-import { jobWindow, replyTo } from '../../aiAgent/browser/orchestration/jobEditor.js';
+import { jobWindow, replyTo, startIn } from '../../aiAgent/browser/orchestration/jobEditor.js';
 import { JobPanel, JobPanelState, shownPathOf } from '../../aiAgent/browser/orchestration/jobPanel.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
@@ -1566,7 +1566,12 @@ function jobPanelOf(view: IRunView): JobPanel {
 				const { ticket = undefined } = state.runList instanceof AiAgentRunHistory ? state.runList.place : {};
 				return tabs && folder && id ? () => { void created.logName().then(log => tabs.openTab({ id, folder, log, title: [ticket, state.title ?? 'AI Agent'].filter(x => x).join(' '), card: cardToContinue(state, id) })); } : undefined;
 			},
-			reply: () => replyOf(now().state, created)
+			reply: () => replyOf(now().state, created),
+			startNow: () => {
+				const { state } = now();
+				const run = state.running ? liveRunOf(state) : undefined;
+				return run && startIn(run);
+			}
 		});
 		panel = created;
 		jobPanels.set(parent, created);

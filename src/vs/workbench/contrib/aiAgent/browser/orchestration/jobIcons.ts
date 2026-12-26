@@ -106,7 +106,7 @@ export const ROLE_VISUALS: Readonly<Record<JobRole, IJobVisual>> = {
 
 /** `live`: the job goes on now; without it nothing is shown as running. */
 export function taskVisual(job: IJob, t: IJobTask, live: boolean): IJobVisual {
-	const { group, asks } = taskNow(job, t);
+	const { group, asks } = taskNow(job, t, live || !job.end);
 	if (asks) {
 		return WAITS_FOR_USER;
 	}

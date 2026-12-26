@@ -69,6 +69,16 @@
 	white-space: pre-wrap;
 }
 
+/* a task that can begin now (UI-227), and why one did not */
+.job-start {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 10px;
+	min-width: 0;
+}
+
+.job-small.job-not-started,
 .job-small.job-missing {
 	color: var(--acc-warning);
 }

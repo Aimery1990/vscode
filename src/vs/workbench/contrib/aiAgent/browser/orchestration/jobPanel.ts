@@ -9,6 +9,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
 import { parseRunLogName, RUN_LOG_FOLDER, runLogFiles } from '../../common/aiAgentRunLog.js';
 import { IAiAgentChange } from '../../common/aiAgentChanges.js';
+import { IStartNow } from '../../common/orchestration/jobGraph.js';
 import { IJobQuestion, JobStore } from '../../common/orchestration/jobModel.js';
 import { runLogWriterOf } from '../aiAgentRunLogWriter.js';
 import { IJobViewSource, JobView } from './jobView.js';
@@ -51,6 +52,8 @@ export interface IJobPanelHost {
 	openTab?(): (() => void) | undefined;
 	/** Undefined: a question cannot be answered now. */
 	reply?(): ((question: IJobQuestion, text: string) => Promise<void>) | undefined;
+	/** Undefined: no run goes on in which a task could be started now. */
+	startNow?(): ((task: string) => IStartNow) | undefined;
 }
 
 /** shown: the job is drawn; reading: its log is being read; gone: there is no log of it (any more). */
@@ -84,7 +87,8 @@ export class JobPanel extends Disposable {
 			...(host.openFile ? { openFile: path => host.openFile!(path) } : {}),
 			...(host.shownPath ? { shownPath: path => host.shownPath!(path) } : {}),
 			get openTab() { return host.openTab?.(); },
-			get reply() { return host.reply?.(); }
+			get reply() { return host.reply?.(); },
+			get startNow() { return host.startNow?.(); }
 		}));
 	}
 
