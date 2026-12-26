@@ -369,7 +369,8 @@ export function judgmentOf(reply: IJudgeReply, step: IJobStep, attempt: IJobAtte
 
 /** The same way once more although it had brought nothing (heldTo): a step gets this once. */
 function hadOneMore(step: IJobStep): boolean {
-	return step.attempts.some(a => a.judgment?.decision === 'retry' && withoutGain(step, a, false) >= CONTROL.attemptsWithoutGain);
+	// (as it was counted when it was decided: a look in between is a try only when the work was sent back after it)
+	return step.attempts.some(a => a.judgment?.decision === 'retry' && withoutGain({ ...step, attempts: step.attempts.map(x => x === a ? { ...a, judgment: undefined } : x) }, a, false) >= CONTROL.attemptsWithoutGain);
 }
 
 /** The words that count for a decision the program had to correct. */

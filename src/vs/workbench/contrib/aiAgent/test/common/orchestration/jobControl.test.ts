@@ -497,6 +497,9 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			failedTheSame: held({}, ['fail fail', 'fail fail']),
 			failedTheSameNoPlanLeft: held({}, ['fail fail', 'fail fail'], 'revise', 'block'),
 			hadIt: held({}, [...stuck, 'fail fail']),
+			// (seen in a real run: each time it was only looked at in between, and the retry of the second look was an open one)
+			lookedAtInBetween: held({}, ['fail:a fail:b', 'fail:c fail:d', 'fail:e fail:f'].map(got => ({ got, by: 'checkpoint' }))),
+			lookedAtAndHadIt: held({}, ['fail:a fail:b', 'fail:c fail:d', 'fail:e fail:f', 'fail:g fail:h'].map(got => ({ got, by: 'checkpoint' }))),
 			saidBefore: held({}, [{ got: 'fail fail', next: 'Write the names' }, 'fail fail']),
 			nothingToDo: held({ next: '' }, stuck),
 			goesOn: held({ decision: 'continue' }, stuck),
@@ -507,7 +510,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			whichTestAgain: held({ decision: 'revise' }, [...stuck, 'fail fail']),
 			noReason: held({ why: '' }, stuck)
 		}, {
-			oneMore: says('retry', more), failedTheSame: says('replan', other('retry')), failedTheSameNoPlanLeft: says('retry', more), hadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
+			oneMore: says('retry', more), failedTheSame: says('replan', other('retry')), failedTheSameNoPlanLeft: says('retry', more), hadIt: says('replan', other('retry')), lookedAtInBetween: says('retry', more), lookedAtAndHadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
 			goesOn: says('replan', other('continue')), onlyWait: says('retry', other('continue')), waited: says('block', other('continue')),
 			detail: says('replan', 'something was missing in the reply of the Judge, what it found counts'), whichTest: says('retry', 'the Judge said "revise", but not what that needs, so it is "retry": what it found counts'),
 			whichTestAgain: says('replan', 'the Judge said "revise", but not what that needs, so it is "replan": what it found counts'), noReason: undefined
