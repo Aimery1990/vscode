@@ -55,6 +55,12 @@ export interface IHumanDecisionRequest {
 	 * such as a Data Table's database write): only a person can press a button; the AI tools refuse and must ask the user.
 	 */
 	readonly allowAiPress?: boolean;
+	/** CI-278: the AI tool call that started the run (its tool returns when the run waits); see common/runWaits.ts. */
+	readonly aiCallId?: string;
+	/** CI-278: every workflow run this gate holds up, outermost first (a gate in a Sub-Workflow also holds up its caller). */
+	readonly workflowRunIds?: readonly string[];
+	/** CI-278: the ticket run's record (Records). */
+	readonly runRecordId?: string;
 }
 
 export interface IPendingHumanDecision extends IHumanDecisionRequest {

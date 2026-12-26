@@ -404,6 +404,26 @@ export interface ISubWorkflowCallChain {
 	readonly aiApprovedShell?: boolean;
 	/** CI-276: an AI started the run: what its programs may change. In memory only; kept by every chain made from this one. */
 	readonly aiLimit?: IAiRunLimit;
+	/** CI-278: the AI tool call that started the run: it returns when a gate of the run waits for a person. */
+	readonly aiCallId?: string;
+	/** CI-278: the workflow runs of this chain, outermost first (since the AI's call, when an AI started it). */
+	readonly runIds?: readonly string[];
+}
+
+/** CI-278: a chain whose runs belong to the AI tool call `aiCallId` (the runs that led to the AI do not wait for them). */
+export function withAiCall(chain: ISubWorkflowCallChain, aiCallId: string): ISubWorkflowCallChain {
+	const { runIds: _outer, ...rest } = chain;
+	return { ...rest, aiCallId };
+}
+
+/** The chain of a ticket run that keeps nothing of its caller but the AI that started it; undefined when no AI did. */
+export function aiOnlyCallChain(chain: Pick<ISubWorkflowCallChain, 'aiLimit' | 'aiCallId' | 'runIds'> | undefined): ISubWorkflowCallChain | undefined {
+	return chain?.aiLimit || chain?.aiCallId ? { ...createSubWorkflowCallChain(), ...(chain.aiLimit ? { aiLimit: chain.aiLimit } : {}), ...(chain.aiCallId ? { aiCallId: chain.aiCallId } : {}), ...(chain.runIds ? { runIds: chain.runIds } : {}) } : undefined;
+}
+
+/** What a gate of a run on this chain says about who waits for it. */
+export function gateOwnersOf(chain: ISubWorkflowCallChain | undefined): { readonly aiCallId?: string; readonly workflowRunIds?: readonly string[] } {
+	return { ...(chain?.aiCallId ? { aiCallId: chain.aiCallId } : {}), ...(chain?.runIds?.length ? { workflowRunIds: chain.runIds } : {}) };
 }
 
 /** CI-276: a chain whose runs are held to the limit of the AI that starts them. */
@@ -417,22 +437,23 @@ export function withShellConfirmAsker(chain: ISubWorkflowCallChain, askShellConf
 }
 
 /** What a derived chain keeps of the AI that started the run. */
-function aiOf(chain: ISubWorkflowCallChain): Partial<Pick<ISubWorkflowCallChain, 'askShellConfirm' | 'aiApprovedShell' | 'aiLimit'>> {
-	return { ...(chain.aiLimit ? { aiLimit: chain.aiLimit } : {}), ...(chain.askShellConfirm ? { askShellConfirm: chain.askShellConfirm } : {}), ...(chain.aiApprovedShell ? { aiApprovedShell: true } : {}) };
+function aiOf(chain: ISubWorkflowCallChain): Partial<Pick<ISubWorkflowCallChain, 'askShellConfirm' | 'aiApprovedShell' | 'aiLimit' | 'aiCallId'>> {
+	return { ...(chain.aiLimit ? { aiLimit: chain.aiLimit } : {}), ...(chain.askShellConfirm ? { askShellConfirm: chain.askShellConfirm } : {}), ...(chain.aiApprovedShell ? { aiApprovedShell: true } : {}), ...(chain.aiCallId ? { aiCallId: chain.aiCallId } : {}) };
 }
 
 export function createSubWorkflowCallChain(root?: ISubWorkflowCallFrame, parentRunId?: string): ISubWorkflowCallChain {
-	return { frames: root ? [root] : [], parentRunId, abort: {} };
+	return { frames: root ? [root] : [], parentRunId, abort: {}, ...(parentRunId ? { runIds: [parentRunId] } : {}) };
 }
 
 /** A new chain with `frame` appended; the abort state stays shared with `chain`. */
 export function extendSubWorkflowCallChain(chain: ISubWorkflowCallChain, frame: ISubWorkflowCallFrame, parentRunId?: string): ISubWorkflowCallChain {
-	return { frames: [...chain.frames, frame], parentRunId: parentRunId ?? chain.parentRunId, abort: chain.abort, ...aiOf(chain) };
+	const runIds = parentRunId ? [...(chain.runIds ?? []), parentRunId] : chain.runIds;
+	return { frames: [...chain.frames, frame], parentRunId: parentRunId ?? chain.parentRunId, abort: chain.abort, ...aiOf(chain), ...(runIds ? { runIds } : {}) };
 }
 
 /** The same chain (shared abort state), only with another calling run. */
 export function withSubWorkflowCallParentRun(chain: ISubWorkflowCallChain, parentRunId: string | undefined): ISubWorkflowCallChain {
-	return { frames: chain.frames, parentRunId, abort: chain.abort, ...aiOf(chain) };
+	return { frames: chain.frames, parentRunId, abort: chain.abort, ...aiOf(chain), ...(chain.runIds ? { runIds: chain.runIds } : {}) };
 }
 
 /** Number of nested Sub-Workflow calls on a chain. */

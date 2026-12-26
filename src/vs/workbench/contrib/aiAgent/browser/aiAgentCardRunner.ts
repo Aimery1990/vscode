@@ -70,6 +70,7 @@ import { deliveryText, IDeliveryVerdict, runShortfall } from '../common/delivery
 import { registerLeftOut } from '../common/leftOutCalls.js';
 import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredRequests.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
+import { runIdsOfToolResult } from '../../workflowsManager/common/runWaits.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
 import { IJob, JobEvent, openQuestions } from '../common/orchestration/jobModel.js';
@@ -1613,9 +1614,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 						found.forEach(f => startedWorkflowRunIds.add(f.id));
 					} else if (call.name === 'anyagent_run_ticket') {
 						// CI-144: a workflow ticket's run (its runId) was started by this agent too
-						const runId = /"runId":\s*"([^"]+)"/.exec(text)?.[1];
-						if (runId) {
-							startedWorkflowRunIds.add(runId);
+						// CI-278: also the inner run (a Sub-Workflow) whose button waits
+						runIdsOfToolResult(text).forEach(id => startedWorkflowRunIds.add(id));
+					} else if (call.name === 'anyagent_get_workflow_state') {
+						const ids = runIdsOfToolResult(text);
+						if (startedWorkflowRunIds.has(ids[0])) {
+							ids.forEach(id => startedWorkflowRunIds.add(id));
 						}
 					}
 				}

@@ -16,6 +16,8 @@ import { IAiRunLimit, limitsOfTicketRuns } from '../../aiAgent/common/aiRunLimit
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { noteCallersOfRun } from '../common/runWaits.js';
+import type { ISubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILiveTicketRun, ITicketRunActivityService, ITicketRunBeginInfo, ITicketRunEndInfo, ITicketRunStateChange, ticketRunKey, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { IRunHistoryIO, IRunNodeDetail, ITicketRunDetails, ITicketRunRecord, movedTicketPath, RUN_TICKET_LIST_FILE_NAME, runValueText, TICKET_RUN_HISTORY_FILE_NAME, TicketRunHistoryStore, truncateRunText } from '../common/ticketRunHistory.js';
 import { IWorkflowExecutionRun } from '../common/workflowExecutionModel.js';
@@ -404,7 +406,8 @@ export class WorkflowRunRecorder implements IDisposable {
 		private readonly _activity: ITicketRunActivityService,
 		private readonly _explorer: Pick<IWorkspacesExplorerService, 'findWorkspaceRootUri' | 'getMetadataSnapshot'> | undefined,
 		/** CI-276: what the programs of this run may change, when an AI started it. */
-		private readonly _limitOf?: (run: IWorkflowExecutionRun) => IAiRunLimit | undefined
+		private readonly _limitOf?: (run: IWorkflowExecutionRun) => IAiRunLimit | undefined,
+		private readonly _chainOf?: (run: IWorkflowExecutionRun) => ISubWorkflowCallChain | undefined
 	) {
 		this._disposables.push(events.onDidChangeRunState(r => this._observe(r)));
 		this._disposables.push(events.onDidChangeSubWorkflowRun(r => this._observe(r)));
@@ -427,6 +430,7 @@ export class WorkflowRunRecorder implements IDisposable {
 				this._records.set(run.runId, recordId);
 				// CI-276: tickets that run after this one keep its limit (ticketAutoRunner.ts)
 				limitsOfTicketRuns.set(recordId, this._limitOf?.(run));
+				noteCallersOfRun(recordId, this._chainOf?.(run)); // CI-278
 			}
 			if (snapshot.waiting) {
 				const gate = Object.values(run.nodeStates || {}).find(s => s.status === 'waiting_human');
