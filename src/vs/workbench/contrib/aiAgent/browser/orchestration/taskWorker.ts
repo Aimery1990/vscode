@@ -145,7 +145,6 @@ export class TaskWorker {
 	private loop = '';
 	private loops = 0;
 	private turns = 0;
-	private tokens = 0;
 	private turnStart = 0;
 	/** The newest change, or build of a test, the worker was told about (IOldBuild.no). */
 	private toldToBuild = -1;
@@ -219,7 +218,6 @@ export class TaskWorker {
 		this.leaving = false;
 		this.planRefused = 0;
 		this.turns = 0;
-		this.tokens = 0;
 		this.worker.approachChanged();
 		const { budget, transport } = this.e;
 		const { loop, options } = this.host;
@@ -340,7 +338,6 @@ export class TaskWorker {
 				this.e.budget.addTurn(this.loop);
 				break;
 			case 'usage': {
-				this.tokens += ev.usage.input;
 				this.e.budget.addTokens(ev.usage, this.loop, ev.model);
 				const { role, step } = this.place();
 				this.store.add({ e: 'use', role, what: role === 'planner' ? 'plan' : 'work', task: this.task.id, on: step, model: ev.model, calls: ev.calls ?? 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - this.turnStart });
@@ -374,14 +371,13 @@ export class TaskWorker {
 			return { stop: true };
 		}
 		const step = this.step;
-		const many = this.turns >= CONTROL.checkpointTurns || this.tokens >= CONTROL.checkpointTokens;
+		const many = this.turns >= CONTROL.checkpointTurns;
 		if (token.isCancellationRequested || (!repeated && !many)) {
 			return undefined;
 		}
 		if (!step) {
 			// it still reads for its plan
 			this.turns = 0;
-			this.tokens = 0;
 			this.worker.approachChanged();
 			if (++this.planRefused > 1) {
 				this.planByProgram();
@@ -735,7 +731,6 @@ export class TaskWorker {
 	private beginAttempt(step: IJobStep, start: AttemptStart): void {
 		const before = currentAttempt(step)?.before;
 		this.turns = 0;
-		this.tokens = 0;
 		this.changedSinceCheck = false;
 		this.store.add({ e: 'step_state', id: step.id, state: 'running' });
 		const n = Math.max(0, ...step.attempts.map(a => a.n)) + 1;
