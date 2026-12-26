@@ -273,20 +273,18 @@ function ensureNodeCssLoader() {
 	globalThis.__vscodeCssLoaderRegistered = true;
 	// Node 24 module.register(specifier, parentURL): the hooks live in a module (a data: URL here), so
 	// the whole css resolve/load hook module is written as one data: URL and registered from index.js
-	const hooksSource = [
-		'export const resolve = (specifier, context, nextResolve) => {',
-		'\tif (/\\.css$/i.test(specifier)) {',
-		'\t\treturn { url: \'data:text/javascript,export%20default%20%27%27%3B\', shortCircuit: true };',
-		'\t}',
-		'\treturn nextResolve(specifier, context);',
-		'};',
-		'export const load = (url, context, nextLoad) => {',
-		'\tif (/\\.css$/i.test(url)) {',
-		'\t\treturn { format: \'data\', source: \'export default \;\n\', shortCircuit: true };',
-		'\t}',
-		'\treturn nextLoad(url, context);',
-		'};'
-	].join('\n');
+	const hooksSource = `export const resolve = (specifier, context, nextResolve) => {
+	if (/\\.css$/i.test(specifier)) {
+		return { url: 'data:text/javascript,export%20default%20%27%27%3B', shortCircuit: true };
+	}
+	return nextResolve(specifier, context);
+};
+export const load = (url, context, nextLoad) => {
+	if (/\\.css$/i.test(url)) {
+		return { format: 'data', source: 'export default \\'\\';\\n', shortCircuit: true };
+	}
+	return nextLoad(url, context);
+};`;
 	const hooksUrl = 'data:text/javascript,' + encodeURIComponent(hooksSource);
 	module.register(hooksUrl, String(import.meta.url));
 }

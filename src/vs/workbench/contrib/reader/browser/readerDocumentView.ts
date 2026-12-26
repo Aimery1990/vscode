@@ -47,14 +47,18 @@ export interface IReaderDocumentViewOptions {
 
 /** Pages kept rendered around the page being read (the design keeps +/-2 around the current one). */
 const PDF_PAGE_KEEP = 2;
-/** How much wider one zoom step (PDF_ZOOM_STEP) makes the page. The fit width is the zoom 1 page
- *  width, so every zoom step changes the page size by about a fifth of the column width and the
- *  toolbar buttons always have a visible effect, however narrow the column is (DEMOW-0133 item 1). */
-const PDF_ZOOM_WIDTH_FACTOR = 0.2;
 /** Zoom steps of the toolbar buttons. */
 const PDF_ZOOM_STEP = 0.2;
 const PDF_ZOOM_MIN = 0.5;
 const PDF_ZOOM_MAX = 3;
+/** How much one zoom step changes the page width: the page width is the column width times
+ *  (1 + PDF_ZOOM_WIDTH_FACTOR * (zoom - 1)), so every Zoom in / Zoom out click makes the page half
+ *  a column width wider / narrower (DEMOW-0133 item 1: 234 -> 351 -> 468 at a 238 column). */
+const PDF_ZOOM_WIDTH_FACTOR = 0.5;
+/** The page width used while the card is not laid out yet (the PDF opens before the column has a
+ *  width): a readable default so the first pages are not tiny; the column-resize observer re-lays
+ *  the pages to the real column width as soon as it is known (DEMOW-0133). */
+const PDF_DEFAULT_PAGE_WIDTH = 560;
 
 export class ReaderDocumentView extends Disposable {
 
@@ -300,13 +304,15 @@ export class ReaderDocumentView extends Disposable {
 			this.pdfPageHosts = [];
 			// the page size every host gets before it is rendered: the column width at zoom 1. Every host
 			// gets this width up front, so the scroll size is right even while pages are released and the
-			// page pitch stays one clean number for the whole document (DEMOW-0126, DEMOW-0133)
+			// page pitch stays one clean number for the whole document (DEMOW-0126, DEMOW-0133). While the
+			// card is not laid out yet (clientWidth 0) a readable default width is used; the column-resize
+			// observer then re-lays the pages to the real column width as soon as it is known (DEMOW-0133)
 			const probeViewport = (await pdf.getPage(1)).getViewport({ scale: 1 });
-			const probeBoxWidth = Math.max(120, (this.content.clientWidth || probeViewport.width) - 4);
-			const probeWidth = Math.floor(probeBoxWidth * this.pdfZoomFactor());
+			const columnWidth = this.content.clientWidth;
+			const probeWidth = this.pdfPageWidthFor(columnWidth);
 			const probeHeight = Math.floor(probeWidth * probeViewport.height / probeViewport.width);
 			this.pdfPageWidth = probeWidth;
-			this.pdfLastContentWidth = this.content.clientWidth;
+			this.pdfLastContentWidth = columnWidth;
 			for (let i = 1; i <= total; i++) {
 				const pageHost = appendTo(host, DOM.$('div.reader-pdf-page'));
 				pageHost.dataset.page = String(i);
@@ -338,6 +344,9 @@ export class ReaderDocumentView extends Disposable {
 			// not on `host`: scrollIntoView and wheel scrolling move `content`, so a listener on `host`
 			// would never fire and the page label would stay on page 1.
 			this.docDisposables.add(DOM.addDisposableListener(this.content, DOM.EventType.SCROLL, () => {
+				// the render token of the PDF open NOW (a zoom or a column resize in between started a new
+				// render with a newer token; the pages must still render after a scroll, DEMOW-0133)
+				const liveToken = this.pdfRenderToken;
 				// 1. move the page label to the page now in view (the label must follow the scroll),
 				// 2. render the pages that are near the viewport,
 				// 3. release the canvases far from the new current page.
@@ -349,10 +358,10 @@ export class ReaderDocumentView extends Disposable {
 				if (this.isSelectionOrDragUnderWay()) {
 					return;
 				}
-				void this.renderVisiblePdfPages(host, pdf, token).then(() => {
+				void this.renderVisiblePdfPages(host, pdf, liveToken).then(() => {
 					// B3: release the canvases far from the current page (once per scroll, not from
 					// renderPdfRange - that would recurse without end, ticket DEMOW-0120)
-					this.releaseDistantPdfPages(host, token);
+					this.releaseDistantPdfPages(host, liveToken);
 				});
 			}, { passive: true }));
 			// A real mouse drag over the pages sets the drag flag so the scroll handler does NOT re-render
@@ -456,8 +465,8 @@ export class ReaderDocumentView extends Disposable {
 		let zoomPitch = 0;
 		try {
 			const probeViewport = (await pdf.getPage(1)).getViewport({ scale: 1 });
-			const probeBoxWidth = Math.max(120, (this.content?.clientWidth || probeViewport.width) - 4);
-			zoomWidth = Math.floor(probeBoxWidth * this.pdfZoomFactor());
+			const columnWidth = this.content?.clientWidth ?? 0;
+			zoomWidth = this.pdfPageWidthFor(columnWidth);
 			zoomPitch = Math.floor(zoomWidth * probeViewport.height / probeViewport.width);
 			this.pdfPageWidth = zoomWidth;
 		} catch {
@@ -489,10 +498,18 @@ export class ReaderDocumentView extends Disposable {
 		});
 	}
 
-	/** The page width multiplier of the current zoom: zoom 1 fills the column, every zoom step adds or
-	 *  takes a fifth of the column width (DEMOW-0133 item 1). */
+	/** The page width multiplier of the current zoom: zoom 1 fills the column, and the page width is
+	 *  the column width times the zoom, so every Zoom in / Zoom out click (a 0.2 step) makes the page
+	 *  20% wider / narrower (DEMOW-0133 item 1). */
 	private pdfZoomFactor(): number {
-		return 1 + PDF_ZOOM_WIDTH_FACTOR * (this.pdfZoom - 1);
+		return this.pdfZoom;
+	}
+
+	/** The page width of the current zoom at the given column width (a shared helper of openPdf,
+	 *  setPdfZoom and relayoutPdfPages, so all three lay the pages out the same way, DEMOW-0133). */
+	private pdfPageWidthFor(columnWidth: number): number {
+		const boxWidth = columnWidth > 0 ? columnWidth - 4 : PDF_DEFAULT_PAGE_WIDTH;
+		return Math.floor(boxWidth * this.pdfZoomFactor());
 	}
 
 	/** The column of the card changed its width (window wider / narrower, side panels opened or
@@ -532,8 +549,8 @@ export class ReaderDocumentView extends Disposable {
 		let pitch = 0;
 		try {
 			const probeViewport = (await pdf.getPage(1)).getViewport({ scale: 1 });
-			const probeBoxWidth = Math.max(120, (this.content?.clientWidth || probeViewport.width) - 4);
-			pageWidth = Math.floor(probeBoxWidth * this.pdfZoomFactor());
+			const columnWidth = this.content?.clientWidth ?? 0;
+			pageWidth = this.pdfPageWidthFor(columnWidth);
 			pitch = Math.floor(pageWidth * probeViewport.height / probeViewport.width);
 			this.pdfPageWidth = pageWidth;
 		} catch {
@@ -563,6 +580,9 @@ export class ReaderDocumentView extends Disposable {
 			if (newPitch > 0 && this.content) {
 				this.content.scrollTop = (keepPage - 1) * newPitch;
 			}
+			// the pages near the new scroll position render next (a column resize may have moved the
+			// viewport to a page that is not among the ones rendered above)
+			void this.renderVisiblePdfPages(host, pdf, token);
 			setTimeout(() => {
 				this.pdfScrollGuard = false;
 			}, 0);
@@ -623,11 +643,16 @@ export class ReaderDocumentView extends Disposable {
 				}
 				const viewport = page.getViewport({ scale: 1 });
 				// the page is drawn at the page width the layout set for this zoom: the column width
-				// times the zoom factor (DEMOW-0133 item 1). The canvas keeps its rendered size but is
-				// shown no wider than the page width, so a narrow column scales the page down instead
-				// of cutting it, and a zoomed-in page grows past the column and scrolls sideways.
+				// times the zoom factor (DEMOW-0133 item 1). The canvas is rendered AT that size (the
+				// scale is the page width over the PDF page width), so the text is crisp at every zoom;
+				// a narrow column scales the page down instead of cutting it, and a zoomed-in page grows
+				// past the column and scrolls sideways.
 				const pageWidth = this.pdfPageWidth > 0 ? this.pdfPageWidth : Math.floor(viewport.width);
 				const drawScale = pageWidth / viewport.width;
+				// render at the display scale so the page is crisp (no upscale blur); the page ratio
+				// stays the PDF page's, so the host height keeps the page pitch (DEMOW-0133)
+				const renderScale = Math.max(0.1, drawScale);
+				const renderViewport = page.getViewport({ scale: renderScale });
 				// reserve a stable height for the page host: releasing the canvas later must not
 				// collapse the layout, otherwise the scroll position jumps and fires a new scroll event
 				pageHost.style.height = String(Math.floor(viewport.height * drawScale)) + 'px';
@@ -647,8 +672,8 @@ export class ReaderDocumentView extends Disposable {
 				if (!canvas) {
 					canvas = appendTo(pageHost, DOM.$('canvas.reader-pdf-canvas')) as HTMLCanvasElement;
 				}
-				canvas.width = Math.floor(viewport.width * drawScale);
-				canvas.height = Math.floor(viewport.height * drawScale);
+				canvas.width = Math.floor(renderViewport.width);
+				canvas.height = Math.floor(renderViewport.height);
 				canvas.style.width = String(canvas.width) + 'px';
 				canvas.style.height = String(canvas.height) + 'px';
 				canvas.style.display = 'block';
@@ -656,7 +681,7 @@ export class ReaderDocumentView extends Disposable {
 				// selection, so pointer events pass through the canvas (B2, DEMOW-0125)
 				canvas.style.pointerEvents = 'none';
 				const context = canvas.getContext('2d');
-				await page.render({ canvasContext: context, viewport }).promise;
+				await page.render({ canvasContext: context, viewport: renderViewport }).promise;
 				if (!textLayer) {
 					textLayer = appendTo(pageHost, DOM.$('div.reader-pdf-textlayer'));
 				}
@@ -685,7 +710,7 @@ export class ReaderDocumentView extends Disposable {
 					width: canvas.width,
 					height: canvas.height,
 					scale: drawScale,
-					rawDims: viewport.rawDims,
+					rawDims: renderViewport.rawDims,
 				};
 				await this.layoutPdfTextLayer(page, textLayer, displayViewport);
 				pageHost.dataset.rendered = 'true';
@@ -727,6 +752,21 @@ export class ReaderDocumentView extends Disposable {
 			const r = p.getBoundingClientRect();
 			return r.bottom > rect.top - 300 && r.top < rect.bottom + 300;
 		});
+		// a page far below the viewport has an empty host (its canvas was released or it never rendered):
+		// it renders as soon as it is within two page heights of the viewport, so scrolling down shows a
+		// drawn page instead of an empty gap (DEMOW-0133 item 4: every page is reachable)
+		const pitch = this.pdfPageHeight();
+		if (pitch > 0) {
+			const near = this.pdfPageHosts.filter(p => {
+				const r = p.getBoundingClientRect();
+				return r.top < rect.bottom + pitch * 2 && r.bottom > rect.top - pitch * 2;
+			});
+			for (const p of near) {
+				if (!visible.includes(p)) {
+					visible.push(p);
+				}
+			}
+		}
 		for (const p of visible) {
 			const page = Number(p.dataset.page || '0');
 			if (page > 0) {
@@ -791,7 +831,12 @@ export class ReaderDocumentView extends Disposable {
 		if (pageH <= 0) {
 			return;
 		}
-		const best = Math.max(1, Math.min(Math.round(this.content.scrollTop / pageH) + 1, this.pdfDoc.numPages));
+		// at the very bottom of the scroll the last page is the current one (round() would give the page
+		// before it when the last page is shorter than the pitch, DEMOW-0133 item 4)
+		const atBottom = this.content.scrollTop + this.content.clientHeight >= this.content.scrollHeight - 2;
+		const best = atBottom
+			? this.pdfDoc.numPages
+			: Math.max(1, Math.min(Math.round(this.content.scrollTop / pageH) + 1, this.pdfDoc.numPages));
 		if (best !== this.pdfPage) {
 			this.pdfPage = best;
 			this.updatePageLabel();

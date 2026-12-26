@@ -119,7 +119,7 @@ function makeCredentialService(options: ICredentialOptions, calls?: ISynthesisCa
 		fetchModels: async () => [],
 		refreshCredential: async () => { /* not needed here */ },
 		executePrompt: async () => ({ success: true, text: '' }),
-		synthesizeSpeech: async (o) => {
+		synthesizeSpeech: async (o: { text: string; modelId?: string; credentialId?: string; providerId?: string; format?: string; voice?: string; language?: string }) => {
 			calls?.push({ text: o.text, modelId: o.modelId, providerId: o.providerId, credentialId: o.credentialId, voice: o.voice, format: o.format });
 			return options.synthesis ?? { success: true, audioBuffer: new Uint8Array([1, 2, 3, 4]) };
 		},
