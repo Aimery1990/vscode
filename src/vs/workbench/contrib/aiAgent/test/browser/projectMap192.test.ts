@@ -645,6 +645,40 @@ suite('CI-192 project map tools and notes', () => {
 		assert.match(String((await t.run('anyagent_read_file', { path: '/tmp1/x.ts' }, ctx)).content), /leftover/);
 	});
 
+	test('AI-39 references: the workspace is looked up at the same time as the folders: two maps that are not ready cost the time of one, and nothing is called missing', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		await t.write('/ws/notes/plan.md', '# Plan\n');
+		const check = t.node.checkReferences.bind(t.node);
+		let late: readonly string[] = [];
+		const asked: [string, boolean | undefined][] = [];
+		t.node.checkReferences = async (request: IProjectMapRequest, query: IReferenceQuery, waitMs?: number): Promise<IReferenceAnswer> => {
+			asked.push([request.folder, query.before]);
+			if (late.includes(request.folder)) {
+				await timeout(waitMs!);
+				return { folder: request.folder, knows: 'none', paths: query.paths.map(p => ({ ...p, state: 'unchecked' })), names: query.names.map(name => ({ name, state: 'unchecked' })) };
+			}
+			return check(request, query);
+		};
+		const query = { paths: [{ path: 'src/cart.ts' }, { path: 'src/card.ts' }, { path: 'notes/plan.md' }], names: [], before: true };
+		const ctx = { ...t.ctx, readFolders: ['/ws'] };
+		const states = async () => {
+			const started = Date.now();
+			const { paths } = mergeReferenceAnswers(await t.coding.checkReferences(ctx, query) ?? []);
+			return [query.paths.map(q => paths.get(`${q.path}\n`)?.state), Date.now() - started >= 3_000, Date.now() - started <= 3_500];
+		};
+		assert.deepStrictEqual(await states(), [['found', 'missing', 'found'], false, true]);
+		late = ['/ws'];
+		assert.deepStrictEqual(await states(), [['found', 'unchecked', 'unchecked'], true, true]);
+		late = ['/p', '/ws'];
+		assert.deepStrictEqual(await states(), [['unchecked', 'unchecked', 'unchecked'], true, true]);
+		assert.ok(asked.every(a => a[1]), JSON.stringify(asked));
+		// all of them are in the folders of the run: nobody waits for the workspace
+		late = ['/ws'];
+		const started = Date.now();
+		await t.coding.checkReferences(ctx, { ...query, paths: [{ path: 'src/cart.ts' }] });
+		assert.ok(Date.now() - started < 1_000, `${Date.now() - started} ms`);
+	}));
+
 	test('AI-39 references: while nothing is known about one folder, nothing is called missing because of the others', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const t = await setup();
 		const check = t.node.checkReferences.bind(t.node);
