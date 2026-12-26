@@ -5,7 +5,7 @@
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -23,7 +23,7 @@ import { ReaderDocumentView, IReaderSelectionContext } from './readerDocumentVie
 import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
 import { ReaderTts, ReaderAudioPlayer } from './readerTts.js';
-import { IReaderCardValue, IReaderAudioClip, readerKindForFileName } from '../common/reader.js';
+import { IReaderCardValue, IReaderAudioClip, readerKindForFileName, makeNoteTitle } from '../common/reader.js';
 
 import { IReaderMenuHost } from './readerContextMenu.js';
 import type { IReaderNoteEntry } from '../common/readerNotes.js';
@@ -103,6 +103,8 @@ export class ReaderWidget extends Disposable {
 	private knownFiles: Array<{ name: string; kind: string }> = [];
 	/** The read aloud players shown in the card (B4), rebuilt when the clips change. */
 	private audioPlayers: ReaderAudioPlayer[] = [];
+	/** The listeners of the rows drawn by the LAST renderAudioClips (B10); cleared before a new render. */
+	private readonly audioDisposables = new DisposableStore();
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
@@ -188,7 +190,9 @@ export class ReaderWidget extends Disposable {
 			conversionService: options.conversionService,
 			ticketFolder: options.ticketFolder,
 			onClipSaved: clip => this.addAudioClip(clip),
-			onNoteMade: () => { void this.notesView.refresh(); } // the read aloud note shows up right away
+			// B4 / B5: the read aloud Note child ticket shows up right away and its folder is stored on the
+			// clip, so a re-opened card can still open the note this reading aloud made (DEMOW-0123)
+			onNoteMade: clip => { this.replaceAudioClip(clip); void this.notesView.refresh(); }
 		});
 
 		void this.refreshFiles();
@@ -211,6 +215,7 @@ export class ReaderWidget extends Disposable {
 			player.dispose();
 		}
 		this.audioPlayers = [];
+		this.audioDisposables.clear();
 		this.chatHostWidget.dispose();
 		this.notesView.dispose();
 		this.documentView.dispose();
@@ -349,6 +354,32 @@ export class ReaderWidget extends Disposable {
 		this.renderAudioClips();
 	}
 
+	/**
+	 * Updates the stored clip that belongs to a note the read aloud made (DEMOW-0123): the last clip with the
+	 * same spoken text and no note yet is the one the note was made for. A clip already carrying a note is
+	 * left alone, so re-rendering never adds a duplicate row.
+	 */
+	private replaceAudioClip(clip: IReaderAudioClip): void {
+		const clips = [...(this.value.audioClips ?? [])];
+		let index = -1;
+		for (let i = clips.length - 1; i >= 0; i--) {
+			const existing = clips[i];
+			if (existing.text === clip.text && !!existing.fileName && !existing.noteTicket) {
+				index = i; // the last clip of this text that has no note yet
+				break;
+			}
+		}
+		if (index >= 0) {
+			clips[index] = clip;
+		} else if (!clips.some(c => c.noteTicket === clip.noteTicket)) {
+			clips.push(clip);
+		} else {
+			return; // the card already has this note
+		}
+		this.updateValue({ audioClips: clips });
+		this.renderAudioClips();
+	}
+
 	/** B4: shows one playable row per audio clip (play / pause + the text it speaks). */
 	private renderAudioClips(): void {
 		for (const player of this.audioPlayers) {
@@ -362,11 +393,24 @@ export class ReaderWidget extends Disposable {
 			return;
 		}
 		this.audioHost.style.display = 'block';
-		append(this.audioHost, $('div.reader-audio-title', undefined, 'Read aloud')).style.fontSize = '11px';
+		const title = append(this.audioHost, $('div.reader-audio-title', undefined, 'Read aloud'));
+		title.style.fontSize = '11px';
+		// B10: the listeners of the rows drawn now live in this store; a re-render clears it first, so the
+		// rows of a card do not stack listeners every time a clip is added.
+		this.audioDisposables.clear();
 		for (const clip of clips) {
 			const player = new ReaderAudioPlayer(this.audioHost, clip, this.options.fileService);
 			this.audioPlayers.push(player);
 			void player.load(this.options.ticketFolder);
+			// B4: the note this reading aloud made can be opened from the card, not only from the notes list
+			if (clip.noteTicket) {
+				const openBtn = append(player.domNode, $('button.reader-audio-note', { type: 'button', title: 'Open the note this reading aloud made' }));
+				const icon = append(openBtn, $('span'));
+				icon.className = ThemeIcon.asClassName(Codicon.note);
+				append(openBtn, $('span.reader-audio-note-label', undefined, 'Open note'));
+				const noteTicket = clip.noteTicket;
+				this.audioDisposables.add(addDisposableListener(openBtn, EventType.CLICK, () => this.openTicketPage(URI.file(noteTicket), makeNoteTitle(clip.text))));
+			}
 		}
 	}
 

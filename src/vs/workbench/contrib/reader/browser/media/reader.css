@@ -91,6 +91,89 @@
 	font-weight: 600;
 }
 
+/* --- B4: one read aloud clip = one row: the codicon play button on the left, the words it speaks and
+ * one line saying where they came from on the right. Theme colours only, so dark and light are both
+ * readable (B9). */
+.reader-audio-clip {
+	padding: 4px 0;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.reader-audio-clip:last-child {
+	border-bottom: none;
+}
+
+.reader-audio-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+}
+
+.reader-audio-play {
+	flex-shrink: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 2px;
+	padding: 3px 6px;
+	min-width: 26px;
+	cursor: pointer;
+}
+
+.reader-audio-play:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-audio-body {
+	min-width: 0;
+}
+
+.reader-audio-text {
+	color: var(--vscode-editor-foreground);
+	font-size: 12px;
+	line-height: 1.4;
+	border-radius: 3px;
+	padding: 1px 3px;
+}
+
+/* where the words came from (`(Source: book.pdf, page 3)`), a quieter line under them */
+.reader-audio-origin {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	margin-top: 2px;
+}
+
+.reader-audio-status {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	margin-top: 2px;
+}
+
+/* the "Open note" button of a clip that made a note, theme colours like the other card buttons */
+.reader-audio-note {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: 6px;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 2px;
+	padding: 2px 6px;
+	cursor: pointer;
+}
+
+.reader-audio-note:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-audio-note-label {
+	font-size: 11px;
+}
+
 .reader-notes-host {
 	flex: 1;
 	min-height: 120px;

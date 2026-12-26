@@ -23,8 +23,16 @@ export interface IReaderAudioClip {
 	readonly source?: string;
 	/** `Date.now()` of the moment the audio was made. */
 	readonly createdAt?: number;
+	/** The page of the document the selection came from (PDF), when the selection had one. */
+	readonly page?: number;
 	/** Set when no speech model is configured: the card speaks the text with the browser's own voices (Web Speech API) instead of a saved file. */
 	readonly browserVoice?: boolean;
+	/**
+	 * The Note child ticket made for this clip (DEMOW-0123 / 0129: a read aloud keeps a note with the spoken
+	 * text and the audio). Its folder path, so the card can open the note again later; empty for a browser
+	 * voice clip, which makes no note.
+	 */
+	readonly noteTicket?: string;
 }
 
 /** What one Reader card stores in the ticket value (JSON text). */
@@ -218,6 +226,10 @@ export function stringifyReaderCardValue(value: IReaderCardValue | undefined): s
 			// a clip without a file is a browser-voice reading aloud; keep the flag so the card
 			// still speaks it with the Web Speech API after a re-open (DEMOW-0131)
 			...(clip.browserVoice ? { browserVoice: true } : {}),
+			// the page of the document the selection came from, so a re-opened card shows where it was read from
+			...(typeof clip.page === 'number' && clip.page > 0 ? { page: Math.floor(clip.page) } : {}),
+			// the Note child ticket of the clip, so a re-opened card can still open the note it made
+			...(clip.noteTicket ? { noteTicket: clip.noteTicket } : {}),
 		}));
 	}
 	return JSON.stringify(result);
@@ -242,9 +254,13 @@ function parseAudioClips(raw: unknown): readonly IReaderAudioClip[] | undefined 
 			text: typeof item['text'] === 'string' ? item['text'] : '',
 			source: typeof item['source'] === 'string' ? item['source'] : undefined,
 			createdAt: positiveInteger(item['createdAt']),
+			// the page the selection came from, read back so the row can say where it was read from
+			page: positiveInteger(item['page']),
 			// only a real browser-voice clip carries the flag; a normal clip has no key at all, so a
 			// deepStrictEqual round-trip comparison is not tripped by `browserVoice: undefined`
 			...(item['browserVoice'] === true ? { browserVoice: true } : {}),
+			// the Note child ticket of the clip, read back so a re-opened card can still open the note it made
+			...(typeof item['noteTicket'] === 'string' && item['noteTicket'] ? { noteTicket: item['noteTicket'] } : {}),
 		}))
 		.filter(clip => !!clip.fileName || !!clip.text); // a browser-voice clip has no file but keeps its text
 	return clips.length ? clips : undefined;

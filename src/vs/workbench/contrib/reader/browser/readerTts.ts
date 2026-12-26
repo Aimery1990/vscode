@@ -12,9 +12,9 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
-import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
+import { IQuickNotesConversionService, ITextTicketResult } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
-import { makeNoteTitle, readerAudioFileName, READER_AUDIO_FOLDER, IReaderAudioClip } from '../common/reader.js';
+import { makeNoteTitle, quoteSelection, readerSourceLabel, readerAudioFileName, readerAudioRelativePath, READER_AUDIO_FOLDER, IReaderAudioClip } from '../common/reader.js';
 
 /**
  * UI-178 Reader: "Read aloud". Two paths, one behaviour rule.
@@ -41,8 +41,11 @@ export interface IReaderTtsOptions {
 	readonly conversionService: IQuickNotesConversionService;
 	/** Called with the saved clip (file name + text) so the card can store it. */
 	readonly onClipSaved: (clip: IReaderAudioClip) => void;
-	/** Called after the read aloud Note child ticket was made, so the card can refresh its notes list. */
-	readonly onNoteMade?: () => void;
+	/**
+	 * Called after the read aloud Note child ticket was made, with the clip updated to carry the note's
+	 * folder (`noteTicket`), so the card can store it and refresh its notes list right away (B4, B5).
+	 */
+	readonly onNoteMade?: (clip: IReaderAudioClip) => void;
 }
 
 export class ReaderTts extends Disposable {
@@ -61,7 +64,7 @@ export class ReaderTts extends Disposable {
 	 * clip, or undefined when it failed (the user is told, in plain words + the original error).
 	 * With a speech model a Note child ticket carrying the text and the audio is made as well (B4).
 	 */
-	async readAloud(text: string, source?: string): Promise<IReaderAudioClip | undefined> {
+	async readAloud(text: string, source?: string, page?: number): Promise<IReaderAudioClip | undefined> {
 		const trimmed = (text ?? '').trim();
 		if (!trimmed) {
 			this.options.notificationService.info('Select some text first to read it aloud.');
@@ -78,6 +81,7 @@ export class ReaderTts extends Disposable {
 					fileName: '',
 					text: trimmed,
 					source,
+					page,
 					createdAt: Date.now(),
 					browserVoice: true
 				};
@@ -109,10 +113,12 @@ export class ReaderTts extends Disposable {
 				}
 				await this.options.fileService.writeFile(URI.joinPath(dir, fileName), VSBuffer.wrap(result.audioBuffer!));
 			});
-			const clip: IReaderAudioClip = { fileName, text: trimmed, source, createdAt: Date.now() };
+			const clip: IReaderAudioClip = { fileName, text: trimmed, source, page, createdAt: Date.now() };
 			this.options.onClipSaved(clip);
 			// B4: a Note child ticket with the text and the audio as a real attachment; a failure is
-			// not silent: one plain sentence first, then the original error (DEMOW-0131).
+			// not silent: one plain sentence first, then the original error (DEMOW-0131). makeNoteTicket
+			// hands the clip back with the note's folder once the note exists, so the card stores it and
+			// a re-opened card can still open the note this read aloud made (DEMOW-0123).
 			this.noteTicketDone = this.makeNoteTicket(clip).catch(err => {
 				this.options.notificationService.error(`Could not make the note for the read aloud. Original error: ${(err as Error | undefined)?.message || String(err)}`);
 			});
@@ -139,21 +145,27 @@ export class ReaderTts extends Disposable {
 		}
 	}
 
-	/** The Note child ticket of one clip: the spoken text, the audio file path and the audio attachment. */
-	private async makeNoteTicket(clip: IReaderAudioClip): Promise<void> {
+	/**
+	 * The Note child ticket of one clip: the spoken text, the source line, the audio file path and the
+	 * audio attachment. Resolves to what {@link IQuickNotesConversionService.createTicketFromText} made, so
+	 * the caller can store the note's folder on the clip (DEMOW-0123).
+	 */
+	private async makeNoteTicket(clip: IReaderAudioClip): Promise<ITextTicketResult> {
 		const types = await this.options.conversionService.getTicketTypes(undefined).catch(() => []);
 		const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
+		const sourceLine = readerSourceLabel(clip.source, clip.page);
 		const result = await this.options.conversionService.createTicketFromText({
 			parent: this.options.ticketFolder,
 			ticketType: noteType?.id ?? 'note',
 			title: makeNoteTitle(clip.text),
 			description: [
-				`> ${clip.text.replace(/\n+/g, ' ').slice(0, 500)}`,
+				quoteSelection(clip.text),
 				'',
-				`Read aloud${clip.source ? ` from ${clip.source}` : ''}. Audio file: attachments/${READER_AUDIO_FOLDER}/${clip.fileName}`,
+				sourceLine && `${sourceLine}${clip.page ? `, page ${clip.page}` : ''}`,
+				`Read aloud. Audio file: ${readerAudioRelativePath(clip.fileName)}`,
 				'',
 				'## My notes'
-			].join('\n'),
+			].filter(line => line !== undefined && line !== '').join('\n'),
 			userRequest: 'Read a passage aloud from the Reader component (note with the spoken text and audio).',
 			sourceLabel: `the Reader document${clip.source ? ` "${clip.source}"` : ''}`,
 			parentLabel: this.options.ticketFolder.path.split('/').pop() ?? this.options.ticketFolder.path
@@ -171,8 +183,10 @@ export class ReaderTts extends Disposable {
 				await this.options.fileService.writeFile(URI.joinPath(noteAudioDir, clip.fileName), srcBytes.value);
 			});
 		} catch { /* the attachment is a bonus: the note description already points at the audio */ }
-		// the notes list shows the new note right away (the read aloud note is a real Note child ticket)
-		this.options.onNoteMade?.();
+		// the notes list shows the new note right away, with the clip updated to carry the note's folder
+		// (the read aloud note is a real Note child ticket, B5)
+		this.options.onNoteMade?.({ ...clip, noteTicket: result.folder.toString() });
+		return result;
 	}
 }
 
@@ -188,11 +202,15 @@ export class ReaderTts extends Disposable {
  */
 export class ReaderAudioPlayer extends Disposable {
 
+
 	private readonly element: HTMLElement;
+	private readonly row: HTMLElement;
 	private readonly audio: HTMLAudioElement;
 	private readonly playButton: HTMLButtonElement;
 	private readonly playIcon: HTMLElement;
+	private readonly body: HTMLElement;
 	private readonly audioText: HTMLElement;
+	private readonly originLine: HTMLElement;
 	private readonly statusLine: HTMLElement;
 	private blobUrl: string | undefined;
 	private loadToken = 0;
@@ -202,18 +220,19 @@ export class ReaderAudioPlayer extends Disposable {
 	constructor(parent: HTMLElement, private readonly clip: IReaderAudioClip, private readonly fileService: IFileService) {
 		super();
 		this.element = append(parent, $('div.reader-audio-clip'));
-		this.element.style.display = 'flex';
-		this.element.style.alignItems = 'center';
-		this.element.style.gap = '6px';
 		this.element.style.padding = '4px 0';
 
-		this.playButton = append(this.element, $('button.reader-audio-play', { type: 'button', title: `Play the read aloud audio (${clip.fileName || 'browser voice'})` }));
+		// one row: the play button on the left, the words it speaks and where they came from on the right
+		this.row = append(this.element, $('div.reader-audio-row'));
+
+		this.playButton = append(this.row, $('button.reader-audio-play', { type: 'button', title: `Play the read aloud audio (${clip.fileName || 'browser voice'})` }));
 		this.playIcon = append(this.playButton, $('span'));
 		this.playIcon.className = ThemeIcon.asClassName(Codicon.play);
 		this.playButton.style.display = 'inline-flex';
 		this.playButton.style.alignItems = 'center';
 		this.playButton.style.justifyContent = 'center';
 		this.playButton.style.cursor = 'pointer';
+		this.playButton.setAttribute('aria-label', `Play the read aloud audio${clip.source ? ` from ${clip.source}` : ''}`);
 		// theme colours, so the button is readable in dark and in light (B9)
 		this.playButton.style.background = 'var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.25))';
 		this.playButton.style.color = 'var(--vscode-button-secondaryForeground, currentColor)';
@@ -221,24 +240,26 @@ export class ReaderAudioPlayer extends Disposable {
 		this.playButton.style.borderRadius = '2px';
 		this.playButton.style.padding = '3px 6px';
 		this.playButton.style.minWidth = '26px';
+		this.playButton.style.flexShrink = '0';
 
-		this.audio = append(this.element, $('audio')) as HTMLAudioElement;
+		this.audio = append(this.row, $('audio')) as HTMLAudioElement;
 		this.audio.preload = 'metadata';
 		this.audio.style.display = 'none';
 
-		const text = append(this.element, $('div.reader-audio-text'));
-		this.audioText = text;
-		text.style.fontSize = '11px';
-		text.style.opacity = '0.8';
-		text.style.whiteSpace = 'nowrap';
-		text.style.overflow = 'hidden';
-		text.style.textOverflow = 'ellipsis';
-		text.textContent = clip.text.length > 90 ? `${clip.text.slice(0, 90)}...` : clip.text;
+		// the words that are spoken: the first lines of the selection, wrapped so a long passage does not
+		// stretch the row, plus one line saying where the selection came from (B4: see the words)
+		this.body = append(this.row, $('div.reader-audio-body'));
 
-		this.statusLine = append(this.element, $('div.reader-audio-status'));
-		this.statusLine.style.fontSize = '10px';
-		this.statusLine.style.opacity = '0.6';
-		this.statusLine.textContent = clip.browserVoice ? 'Browser voice' : clip.fileName;
+		this.audioText = append(this.body, $('div.reader-audio-text'));
+		const shown = clip.text.replace(/\s+/g, ' ').trim();
+		this.audioText.textContent = shown.length > 160 ? `${shown.slice(0, 160)}...` : shown;
+
+		this.originLine = append(this.body, $('div.reader-audio-origin'));
+		const origin = readerSourceLabel(clip.source, clip.page);
+		this.originLine.textContent = origin || (clip.browserVoice ? 'Browser voice reading' : clip.fileName);
+
+		this.statusLine = append(this.body, $('div.reader-audio-status'));
+		this.statusLine.textContent = clip.browserVoice ? 'Browser voice (no audio file saved)' : clip.fileName;
 
 		this._register(addDisposableListener(this.playButton, EventType.CLICK, () => {
 			if (this.clip.browserVoice) {
@@ -266,6 +287,10 @@ export class ReaderAudioPlayer extends Disposable {
 		this._register(addDisposableListener(this.audio, 'play', () => { this.setPlaying(true); }));
 		this._register(addDisposableListener(this.audio, 'pause', () => { this.setPlaying(false); }));
 		this._register(addDisposableListener(this.audio, 'ended', () => { this.setPlaying(false); }));
+		// B4: while it plays the user sees how far the audio has come, so the row shows the audio is really
+		// playing and not only a static picture (the words above stay visible next to it)
+		this._register(addDisposableListener(this.audio, 'timeupdate', () => { this.showTime(); }));
+		this._register(addDisposableListener(this.audio, 'loadedmetadata', () => { this.showTime(); }));
 	}
 
 	get domNode(): HTMLElement {
@@ -275,8 +300,9 @@ export class ReaderAudioPlayer extends Disposable {
 	/** Loads the clip's audio from the ticket attachments (called when the panel shows a clip). */
 	async load(ticketFolder: URI): Promise<void> {
 		if (this.clip.browserVoice) {
-			// No audio file: the browser voice speaks the text on demand.
-			this.statusLine.textContent = `Browser voice: ${this.clip.text.slice(0, 60)}${this.clip.text.length > 60 ? '...' : ''}`;
+			// No audio file: the browser voice speaks the text on demand, and the row says so plainly
+			// instead of pretending an audio file exists (DEMOW-0131).
+			this.statusLine.textContent = `Browser voice (no audio file saved): ${this.clip.text.replace(/\s+/g, ' ').trim().slice(0, 60)}${this.clip.text.length > 60 ? '...' : ''}`;
 			return;
 		}
 		const token = ++this.loadToken;
@@ -337,6 +363,29 @@ export class ReaderAudioPlayer extends Disposable {
 		// highlight the words being read while playing, so the user sees the text that is spoken
 		this.audioText.style.background = playing ? 'var(--vscode-editor-hoverHighlightBackground, rgba(148, 163, 184, 0.25))' : 'transparent';
 		this.audioText.style.borderRadius = playing ? '3px' : '0';
+		// the status line says what is happening now, in plain words (B4)
+		if (playing) {
+			this.statusLine.textContent = this.clip.browserVoice
+				? 'Playing with the browser voice'
+				: `Playing ${this.clip.fileName}`;
+			this.showTime();
+		} else if (this.clip.browserVoice) {
+			this.statusLine.textContent = `Browser voice (no audio file saved)`;
+		} else {
+			this.statusLine.textContent = this.clip.fileName;
+		}
+	}
+
+	/** Shows how far the audio has played (`0:03 / 0:21`), so a real playback is visible in the row. */
+	private showTime(): void {
+		if (this.clip.browserVoice || !Number.isFinite(this.audio.duration)) {
+			return;
+		}
+		const clock = (seconds: number) => {
+			const total = Math.max(0, Math.round(seconds));
+			return `${Math.floor(total / 60)}:${`${total % 60}`.padStart(2, '0')}`;
+		};
+		this.statusLine.textContent = `Playing ${this.clip.fileName} (${clock(this.audio.currentTime)} / ${clock(this.audio.duration)})`;
 	}
 
 	private releaseBlob(): void {

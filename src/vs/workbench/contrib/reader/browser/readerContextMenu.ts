@@ -78,7 +78,9 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 				await this.makeNote(context, host.ticketFolder, text, host);
 			}),
 			new Action('reader.readAloud', 'Read aloud', ThemeIcon.asClassName(Codicon.play), true, async () => {
-				await host.tts.readAloud(text, context.fileName);
+				// B4: the page comes with the selection, so the audio row and the note it makes say where the
+				// passage was read from (a PDF page when the document is a PDF)
+				await host.tts.readAloud(text, context.fileName, context.page);
 			})
 		];
 		// B6 / DEMOW-0128 item 2: a selection in the chat can also append the chat answer to ONE existing note. The
