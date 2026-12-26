@@ -1,0 +1,257 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-178 Reader: the card styles. Every colour is a workbench theme variable (--vscode-*), so the
+ * card is readable in the dark AND the light theme (B9). No hard-coded white or black anywhere.
+ */
+
+/* --- the card body: two columns, fixed height (design section 1) --- */
+.reader-widget {
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+}
+
+/* --- toolbar row: file select + Import --- */
+.reader-toolbar {
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.reader-toolbar-label {
+	color: var(--vscode-descriptionForeground);
+}
+
+/* the file dropdown: theme colours, readable in dark and light (B9) */
+.reader-file-select {
+	background: var(--vscode-dropdown-background);
+	color: var(--vscode-dropdown-foreground);
+	border: 1px solid var(--vscode-dropdown-border);
+	border-radius: 2px;
+	padding: 2px 4px;
+}
+
+/* the Import button: theme colours (B9) */
+.reader-import-btn {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+}
+
+.reader-import-btn:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+/* --- the two columns --- */
+.reader-left {
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+.reader-right {
+	min-width: 0;
+}
+
+.reader-notes-host {
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+.reader-chat-host {
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+.reader-audio-host {
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	background: var(--vscode-editor-background);
+}
+
+.reader-audio-title {
+	color: var(--vscode-descriptionForeground);
+	font-weight: 600;
+}
+
+/* --- document view: toolbar, page label, PDF pages --- */
+.reader-document-view {
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+}
+
+.reader-doc-toolbar {
+	border-bottom: 1px solid var(--vscode-panel-border);
+	background: var(--vscode-editor-background);
+}
+
+.reader-doc-page-label {
+	color: var(--vscode-descriptionForeground);
+}
+
+/* the PDF toolbar buttons: theme colours so the codicon glyph is visible in dark AND light
+ * (DEMOW-0121 item 3; a white default button made the icon hard to see in dark) */
+.reader-doc-toolbar button {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+	padding: 2px 6px;
+	cursor: pointer;
+}
+
+.reader-doc-toolbar button:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+/* the PDF page host and its canvas: the page fits the column, never spills out */
+.reader-pdf-page {
+	overflow: hidden;
+	box-sizing: border-box;
+	background: var(--vscode-editor-background);
+}
+
+.reader-pdf-canvas {
+	display: block;
+}
+
+/* the transparent text layer over the canvas: it only carries the mouse selection */
+.reader-pdf-textlayer {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	line-height: 1;
+}
+
+.reader-pdf-textlayer span {
+	color: transparent;
+}
+
+.reader-pdf-status {
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
+.reader-pdf-page-error {
+	color: var(--vscode-errorForeground);
+	font-size: 12px;
+	padding: 4px 8px;
+}
+
+/* --- Markdown rendering (A3): headings, bold, paragraphs, links, code --- */
+.reader-doc-markdown {
+	color: var(--vscode-editor-foreground);
+	line-height: 1.5;
+}
+
+.reader-doc-markdown h1,
+.reader-doc-markdown h2,
+.reader-doc-markdown h3 {
+	color: var(--vscode-editor-foreground);
+	font-weight: 600;
+	margin: 12px 0 6px;
+}
+
+.reader-doc-markdown h1 {
+	font-size: 1.5em;
+	border-bottom: 1px solid var(--vscode-panel-border);
+	padding-bottom: 4px;
+}
+
+.reader-doc-markdown h2 {
+	font-size: 1.25em;
+}
+
+.reader-doc-markdown h3 {
+	font-size: 1.1em;
+}
+
+.reader-doc-markdown p {
+	margin: 8px 0;
+}
+
+.reader-doc-markdown strong {
+	font-weight: 700;
+}
+
+/* Markdown links: readable in the dark theme too (B9) */
+.reader-doc-markdown a {
+	color: var(--vscode-textLink-foreground);
+	text-decoration: underline;
+}
+
+.reader-doc-markdown a:hover {
+	color: var(--vscode-textLink-activeForeground);
+}
+
+.reader-doc-markdown code {
+	background: var(--vscode-textCodeBlock-background);
+	color: var(--vscode-textPreformat-foreground);
+	border-radius: 3px;
+	padding: 1px 4px;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 0.95em;
+}
+
+.reader-doc-markdown pre {
+	background: var(--vscode-textCodeBlock-background);
+	border-radius: 4px;
+	padding: 8px;
+	overflow-x: auto;
+}
+
+.reader-doc-markdown pre code {
+	background: transparent;
+	padding: 0;
+}
+
+.reader-doc-markdown blockquote {
+	border-left: 3px solid var(--vscode-panel-border);
+	margin: 8px 0;
+	padding: 2px 10px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.reader-doc-markdown ul,
+.reader-doc-markdown ol {
+	margin: 8px 0;
+	padding-left: 22px;
+}
+
+.reader-doc-markdown li {
+	margin: 2px 0;
+}
+
+.reader-doc-markdown hr {
+	border: none;
+	border-top: 1px solid var(--vscode-panel-border);
+	margin: 12px 0;
+}
+
+/* --- plain text (A5): monospace, selectable --- */
+.reader-doc-text {
+	color: var(--vscode-editor-foreground);
+	font-family: var(--monaco-monospace-font, monospace);
+	background: var(--vscode-editor-background);
+}
+
+/* --- empty state and errors --- */
+.reader-doc-empty {
+	color: var(--vscode-descriptionForeground);
+}
+
+.reader-doc-error {
+	color: var(--vscode-errorForeground);
+}
+
+.reader-doc-error-line1 {
+	color: var(--vscode-errorForeground);
+	margin-bottom: 4px;
+}

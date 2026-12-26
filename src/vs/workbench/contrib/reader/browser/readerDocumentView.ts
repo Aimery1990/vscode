@@ -11,15 +11,18 @@ import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { readerKindForFileName, ReaderKind } from '../common/reader.js';
 import { openPdfDocument, IPdfDocument } from './media/pdfjsLoader.js';
+import './media/reader.css';
 
 /**
  * UI-178 Reader: the left column of a Reader card. It shows one document:
  * - PDF: page by page (canvas + a transparent selectable text layer, pdfjs 3.11.174) with a
  *   toolbar (previous / next page, page label, zoom - / +); the page label follows the scroll and
- *   pages far away from the viewport have their canvas released again;
+ *   pages far from the viewport have their canvas released again;
  * - Markdown (.md): rendered HTML (the source text stays selectable);
  * - plain text / anything else: a `<pre>` block, selectable.
  * A file is read through `IFileService`; the document bytes are kept only in memory.
+ * Every open() puts its listeners in their own DisposableStore (B10): switching a document or
+ * closing the card disposes the old listeners, so they never pile up.
  */
 
 /** Where a selection happened, for the Reader context menu. */
@@ -58,6 +61,8 @@ export class ReaderDocumentView extends Disposable {
 	private readonly toolbar: HTMLElement;
 	private readonly pageLabel: HTMLElement;
 	private readonly disposables = new DisposableStore();
+	/** The listeners of the document open now; disposed on every open / showEmpty (B10). */
+	private readonly docDisposables = new DisposableStore();
 
 	private readonly fileService: IFileService;
 	private readonly options: IReaderDocumentViewOptions;
@@ -82,7 +87,7 @@ export class ReaderDocumentView extends Disposable {
 
 		this.element = document.createElement('div');
 		this.element.className = 'reader-document-view';
-		// fixed height: a long document scrolls inside this box instead of stretching the card
+		// fixed height: a long document scrolls inside this box instead of stretching the card (A5)
 		this.element.style.display = 'flex';
 		this.element.style.flexDirection = 'column';
 		this.element.style.height = '100%';
@@ -96,7 +101,7 @@ export class ReaderDocumentView extends Disposable {
 		this.toolbar.style.alignItems = 'center';
 		this.toolbar.style.gap = '4px';
 		this.toolbar.style.padding = '4px 8px';
-		this.toolbar.style.borderBottom = '1px solid rgba(148, 163, 184, 0.25)';
+		this.toolbar.style.borderBottom = '1px solid var(--vscode-panel-border)';
 		this.toolbar.style.flexShrink = '0';
 		this.element.appendChild(this.toolbar);
 
@@ -128,6 +133,8 @@ export class ReaderDocumentView extends Disposable {
 		this.pdfRenderToken++; // a document switch cancels pages still rendering
 		this.pdfHost = undefined;
 		this.pdfPageHosts = [];
+		// B10: the previous document's listeners go with it, so they never pile up
+		this.docDisposables.clear();
 		clearNode(this.content);
 		// clear the old document's toolbar buttons so switching files does not pile them up (ticket
 		// DEMOW-0127 item 1); the page label stays (openPdf shows it again for a PDF)
@@ -164,6 +171,7 @@ export class ReaderDocumentView extends Disposable {
 		this.pdfDoc = undefined;
 		this.pdfHost = undefined;
 		this.pdfPageHosts = [];
+		this.docDisposables.clear();
 		clearNode(this.content);
 		this.pageLabel.style.display = 'none';
 		const box = appendText(this.content, 'div.reader-doc-empty', message);
@@ -179,6 +187,8 @@ export class ReaderDocumentView extends Disposable {
 		pre.style.whiteSpace = 'pre-wrap';
 		pre.style.fontSize = '13px';
 		pre.style.lineHeight = '1.5';
+		// monospace so the text reads like plain text (A5 / design section 1)
+		pre.style.fontFamily = 'var(--vscode-editor-font-family, monospace)';
 		this.attachSelectionMenu(this.content, 'document');
 	}
 
@@ -229,7 +239,7 @@ export class ReaderDocumentView extends Disposable {
 				pageHost.style.overflow = 'hidden'; // the page never spills out and gets cut (DEMOW-0121 item 1)
 				pageHost.style.boxSizing = 'border-box';
 				this.pdfPageHosts.push(pageHost);
-				this._register(addDisposableListener(pageHost, EventType.CONTEXT_MENU, e => {
+				this.docDisposables.add(addDisposableListener(pageHost, EventType.CONTEXT_MENU, e => {
 					this.onPdfContextMenu(e as MouseEvent, i);
 				}));
 			}
@@ -239,7 +249,7 @@ export class ReaderDocumentView extends Disposable {
 			// The scroll listener is on `this.content` (the box that really scrolls, overflowY: auto),
 			// not on `host`: scrollIntoView and wheel scrolling move `content`, so a listener on `host`
 			// would never fire and the page label would stay on page 1.
-			this._register(addDisposableListener(this.content, EventType.SCROLL, () => {
+			this.docDisposables.add(addDisposableListener(this.content, EventType.SCROLL, () => {
 				// 1. move the page label to the page now in view (the label must follow the scroll),
 				// 2. render the pages that are near the viewport,
 				// 3. release the canvases far from the new current page.
@@ -263,10 +273,10 @@ export class ReaderDocumentView extends Disposable {
 
 	/** The PDF toolbar: previous page, next page, zoom out, zoom in (B1). */
 	private buildPdfToolbar(): void {
-		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-prev', 'Previous page', 'chevron-up'), EventType.CLICK, () => this.stepPdfPage(-1)));
-		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-next', 'Next page', 'chevron-down'), EventType.CLICK, () => this.stepPdfPage(1)));
-		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-out', 'Zoom out', 'zoom-out'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom - PDF_ZOOM_STEP)));
-		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-in', 'Zoom in', 'zoom-in'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom + PDF_ZOOM_STEP)));
+		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-prev', 'Previous page', 'chevron-up'), EventType.CLICK, () => this.stepPdfPage(-1)));
+		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-next', 'Next page', 'chevron-down'), EventType.CLICK, () => this.stepPdfPage(1)));
+		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-out', 'Zoom out', 'zoom-out'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom - PDF_ZOOM_STEP)));
+		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-in', 'Zoom in', 'zoom-in'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom + PDF_ZOOM_STEP)));
 	}
 
 	/** Steps the PDF one page up (-1) or down (1) and scrolls that page into view. */
@@ -491,7 +501,7 @@ export class ReaderDocumentView extends Disposable {
 	}
 
 	private attachSelectionMenu(container: HTMLElement, place: IReaderSelectionContext['place']): void {
-		this._register(addDisposableListener(container, EventType.CONTEXT_MENU, e => {
+		this.docDisposables.add(addDisposableListener(container, EventType.CONTEXT_MENU, e => {
 			const selection = selectionTextIn(container);
 			if (!selection) {
 				return;
