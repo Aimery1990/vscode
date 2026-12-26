@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, EventType, hide, show } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -413,10 +413,12 @@ export class ReaderWidget extends Disposable {
 		clearNode(this.audioHost);
 		const clips = this.value.audioClips ?? [];
 		if (!clips.length) {
-			this.audioHost.style.display = 'none';
+			// show / hide from base/browser/dom.js: the same visibility the card's other boxes use
+			// (display '' + aria-hidden removed vs display none + aria-hidden set)
+			hide(this.audioHost);
 			return;
 		}
-		this.audioHost.style.display = 'block';
+		show(this.audioHost);
 		const title = append(this.audioHost, $('div.reader-audio-title', undefined, 'Read aloud'));
 		title.style.fontSize = '11px';
 		// B10: the listeners of the rows drawn now live in this store; a re-render clears it first, so the
