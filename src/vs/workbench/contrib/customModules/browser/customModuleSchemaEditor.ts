@@ -135,6 +135,14 @@ import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
  */
 const NODE_SHARED_OUTPUT_TYPES: ReadonlySet<string> = new Set(['check', 'ssh', 'tts', 'media_player', 'voice_note', 'button_group']);
 
+/**
+ * T8 (design section 4, item 4): the Reader's thin settings in the template designer. The default file filter
+ * is what the Import file dialog and the file dropdown offer; the Reader shows PDF, Markdown and plain text
+ * (the same three kinds as `readerKindForFileName` in contrib/reader/common/reader.ts).
+ */
+const READER_IMPORT_EXTENSIONS = ['pdf', 'md', 'txt'] as const;
+const READER_IMPORT_ACCEPT = READER_IMPORT_EXTENSIONS.map(e => `.${e}`).join(',');
+
 interface ICustomFieldRuntimeState {
 	lastSentPrompt?: string;
 	lastExecutionLog?: string;
@@ -9101,6 +9109,70 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							return { name, path, blobUrl: currentBlobUrl, durationSec: knownDurationSec > 0 ? knownDurationSec : undefined };
 						}
 					}));
+				}
+
+				if (field.type === 'reader') {
+					// T8 (design section 4, item 4): the thin Reader settings of the designer, styled like the
+					// media_player branch above. The only setting is the default file filter: the extensions the
+					// Import file dialog and the file dropdown of this Reader card offer. The document itself is
+					// picked on the ticket (Import), so nothing else is edited here.
+					const readerBox = append(fieldCard, $('.reader-schema-config', {
+						style: 'display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: rgba(45, 212, 191, 0.05); border: 1px solid rgba(45, 212, 191, 0.25); border-radius: 6px; margin-top: 4px;'
+					}));
+
+					const readerNotice = append(readerBox, $('div', {
+						style: 'font-size: 11px; color: #2dd4bf; display: flex; align-items: center; gap: 6px; font-weight: 500;'
+					}));
+					append(readerNotice, $('span' + ThemeIcon.asCSSSelector(Codicon.book)));
+					append(readerNotice, $('span', {}, 'Reader: shows one document (PDF, Markdown or plain text) with the notes of this ticket and the chat. Import the file on the ticket; the filter below says which files the picker accepts.'));
+
+					// The default file filter row: one chip per extension the Reader reads
+					const filterRow = append(readerBox, $('div.reader-filter-row', {
+						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;'
+					}));
+					append(filterRow, $('span.acc-legacy-title', {
+						style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #2dd4bf; letter-spacing: 0.05em;'
+					}, 'Default file filter:'));
+					for (const ext of READER_IMPORT_EXTENSIONS) {
+						append(filterRow, $('span.reader-filter-chip', {
+							style: 'font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: rgba(45, 212, 191, 0.14); color: #2dd4bf; border: 1px solid rgba(45, 212, 191, 0.35); font-family: var(--vscode-editor-font-family, monospace);',
+							title: `The Import dialog accepts .${ext} files`
+						}, `.${ext}`));
+					}
+
+					// The stored value of this card (what the ticket keeps): the selected file and its kind.
+					// Shown so the designer user sees what the card stores; picking the file happens on the
+					// ticket itself (Import), not here.
+					const valueRow = append(readerBox, $('div.reader-value-row', {
+						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: rgba(255, 255, 255, 0.75);'
+					}));
+					const readerFileLabel = append(valueRow, $('span', {
+						style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 10.5px; word-break: break-all;'
+					}, String(field.readerFileName || field.readerFilePath || 'No document selected yet (Import one on the ticket).')));
+					const readerKindLabel = append(valueRow, $('span', {
+						style: 'font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 4px; background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); text-transform: uppercase; letter-spacing: 0.04em;'
+					}, String(field.readerKind || 'text')));
+
+					// A text input holds the filter as a comma separated list; changing it saves the module
+					// (the same auto-save path as every other card)
+					const filterInput = append(readerBox, $('input.reader-filter-input', {
+						type: 'text',
+						value: READER_IMPORT_ACCEPT,
+						style: 'width: 100%; box-sizing: border-box; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid rgba(45, 212, 191, 0.35); background: rgba(0, 0, 0, 0.26); color: #f8fafc; font-family: var(--vscode-editor-font-family, monospace);',
+						title: 'Comma separated file extensions the Import dialog of this Reader accepts'
+					})) as HTMLInputElement;
+					append(readerBox, $('div', {
+						style: 'font-size: 10.5px; color: rgba(255, 255, 255, 0.55); line-height: 1.4;'
+					}, `Accepted by the file picker: ${READER_IMPORT_ACCEPT}. The Reader shows PDF page by page with selectable text, Markdown rendered, and plain text as it is.`));
+
+					filterInput.onchange = () => {
+						this._syncDraft();
+						this._persistCurrentModule().catch(() => { });
+					};
+
+					// the labels explain what they show (a tooltip, no extra title rows)
+					readerFileLabel.title = 'The document this Reader card shows (set by Import on the ticket)';
+					readerKindLabel.title = 'The kind of the document: pdf, markdown or text';
 				}
 
 				if (field.type === 'output') {

@@ -17,6 +17,7 @@ import { IEditorService } from '../../../../workbench/services/editor/common/edi
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { orderSelectionTicketTypes } from '../../quickNotes/common/selectionTicket.js';
+import { BUILT_IN_DEFAULT_TICKET_TYPE } from '../../quickNotes/common/quickNotesConversion.js';
 import { revealResourceInPane } from '../../workspacesExplorer/browser/workspaceRevealInPane.js';
 import { buildAskAiPrompt, makeNoteTitle } from '../common/reader.js';
 import { IReaderNoteEntry, TICKET_FILE_CANDIDATES, readNoteChildren, readNoteBodyText, addDescriptionLine, answerSection, noteDescription } from '../common/readerNotes.js';
@@ -271,13 +272,16 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 		try {
 			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
 			const ordered = orderSelectionTicketTypes(types.map((t: { id: string; name: string }) => ({ id: t.id, name: t.name })));
-			if (!ordered.length) {
-				this.notificationService.error('Make ticket needs at least one ticket type in the workspace templates.');
-				return;
-			}
+			// Design item 4 (T8): the workspace templates can be empty (getTicketTypes returns [] when the
+			// module list is empty or fails). Then the built-in default type (task) is offered as the one
+			// option, so Make ticket... still opens the Quick Pick and still makes a ticket under this
+			// ticket instead of only showing an error and making nothing.
+			const choices: ITypeItem[] = ordered.length
+				? ordered.map((t): ITypeItem => ({ label: t.name, description: t.id, typeId: t.id }))
+				: [{ label: 'Task', description: BUILT_IN_DEFAULT_TICKET_TYPE, typeId: BUILT_IN_DEFAULT_TICKET_TYPE }];
 			const picked = await this.quickInputService.pick(
-				ordered.map((t): ITypeItem => ({ label: t.name, description: t.id, typeId: t.id })),
-				{ placeHolder: `New ticket of which type? Selected: "${text.slice(0, 40)}${text.length > 40 ? '...' : ''}"` }
+				choices,
+				{ placeHolder: ordered.length ? `New ticket of which type? Selected: "${text.slice(0, 40)}${text.length > 40 ? '...' : ''}"` : `No ticket type in the workspace templates; the default task type is used. Selected: "${text.slice(0, 40)}${text.length > 40 ? '...' : ''}"` }
 			);
 			// A4: Esc in the type picker cancels the whole action - no ticket is made
 			if (!picked) {
@@ -286,7 +290,7 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 			const typeId = picked.typeId;
 			const result = await this.conversionService.createTicketFromText({
 				parent: ticketFolder,
-				ticketType: typeId,
+				ticketType: typeId || BUILT_IN_DEFAULT_TICKET_TYPE,
 				title: makeNoteTitle(text),
 				description: text,
 				userRequest: 'Make a ticket from text selected in the Reader component.',

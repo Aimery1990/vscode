@@ -83,11 +83,14 @@ export class ReaderNotesView extends Disposable {
 	private readonly options: IReaderNotesViewOptions;
 	private readonly refreshBtn: HTMLButtonElement;
 	private notes: IReaderNoteEntry[] = [];
-	/** The listeners of the rows and buttons drawn by the LAST refresh (B10). Every refresh clears it
-	 *  first and puts its own listeners in it, so the list of a ticket with 30 notes does not keep 30
-	 *  old row listeners alive. The refresh button's own listener is registered once in the
-	 *  constructor and is not in here. */
+	/** The listeners of the rows drawn by the LAST refresh (B10). Every refresh clears it first and
+	 *  puts its own listeners in it, so the list of a ticket with 30 notes does not keep 30 old row
+	 *  listeners alive. The refresh button's own listener is registered once in the constructor and is
+	 *  not in here. */
 	private readonly listDisposables = new DisposableStore();
+	/** The listeners of the buttons of the detail shown now (T8: kept apart from the row listeners, so
+	 *  showing a note does not clear the rows' CLICK listeners; clicking a second row still opens it). */
+	private readonly detailDisposables = new DisposableStore();
 
 	constructor(parent: HTMLElement, options: IReaderNotesViewOptions) {
 		super();
@@ -120,9 +123,11 @@ export class ReaderNotesView extends Disposable {
 		const refreshIcon = append(this.refreshBtn, $('span'));
 		refreshIcon.className = ThemeIcon.asClassName(Codicon.sync);
 		this._register(addDisposableListener(this.refreshBtn, EventType.CLICK, () => { void this.refresh(); }));
-		// B10: the listeners of the rows and of the detail buttons live in this store; a new refresh or a
-		// new detail clears it first, so opening notes again does not stack listeners on the card.
+		// B10: the listeners of the rows and of the detail buttons live in their own stores; a new refresh or a
+		// new detail clears the matching one first, so opening notes again does not stack listeners (B10) and
+		// showing a note keeps the rows clickable (T8).
 		this._register(this.listDisposables);
+		this._register(this.detailDisposables);
 
 		this.listHost = append(this.element, $('div.reader-notes-list'));
 		this.listHost.style.overflow = 'auto';
@@ -213,8 +218,9 @@ export class ReaderNotesView extends Disposable {
 	}
 
 	private async showNote(note: IReaderNoteEntry): Promise<void> {
-		// B10: the detail of the note shown before is replaced, so its buttons' listeners go with it
-		this.listDisposables.clear();
+		// T8: only the detail's own buttons are replaced (their listeners go with them); the rows keep
+		// their CLICK listeners, so clicking another row still shows that note (B10, no pile-up)
+		this.detailDisposables.clear();
 		this.detailHost.style.display = 'block';
 		clearNode(this.detailHost);
 		const titleEl = document.createElement('div');
@@ -232,7 +238,7 @@ export class ReaderNotesView extends Disposable {
 			jump.className = 'reader-note-goto';
 			jump.textContent = `Go to page ${note.page}`;
 			this.detailHost.appendChild(jump);
-			this.listDisposables.add(addDisposableListener(jump, EventType.CLICK, () => this.options.onSelect?.(note, note.page)));
+			this.detailDisposables.add(addDisposableListener(jump, EventType.CLICK, () => this.options.onSelect?.(note, note.page)));
 		}
 		// DEMOW-0128 item 3: "Open" the note itself (its ticket page), so a click does more than select a row
 		const open = document.createElement('button');
@@ -240,7 +246,7 @@ export class ReaderNotesView extends Disposable {
 		open.className = 'reader-note-open';
 		open.textContent = 'Open note';
 		this.detailHost.appendChild(open);
-		this.listDisposables.add(addDisposableListener(open, EventType.CLICK, () => this.options.onOpenNote?.(note)));
+		this.detailDisposables.add(addDisposableListener(open, EventType.CLICK, () => this.options.onOpenNote?.(note)));
 		try {
 			const text = await readNoteBodyText(note, this.options.fileService);
 			// DEMOW-0128 item 1: the note text is a note description written in Markdown (quote lines, headings),

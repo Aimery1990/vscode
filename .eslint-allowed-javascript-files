@@ -166,3 +166,4 @@ src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js
 scripts/reader/reader_t2_textlayer_check.mjs
 scripts/reader/reader_t3_check.mjs
 scripts/reader/reader_t4_tts_check.mjs
+scripts/reader/reader_t8_check.mjs
