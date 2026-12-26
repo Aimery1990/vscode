@@ -463,6 +463,14 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([v.all('.codicon-modifier-spin').length, v.all('.job-at-work').length, v.texts('.job-role-head').some(t => /deciding|writing/.test(t))], [0, 0, false]);
 	});
 
+	test('UI-234: between its last step and its end a task is not said to be planned', () => {
+		const s = bigJob(Date.now() - 1800_000, id());
+		const v = show(s.source(), {}, true);
+		const steps = s.job.tasks.find(t => t.id === 'T3')!.steps;
+		v.view.draw(s.add(1, ...steps.map((x): JobEventInput => ({ e: 'step_state', id: x.id, state: 'accepted' }))).source());
+		assert.ok(/\(finishing\)/.test(textOf(v.one('.job-now-line[data-task="T3"]')!)), textOf(v.one('.job-now-line[data-task="T3"]')!));
+	});
+
 	test('a task that was split: its parts come first, then the step that puts them together', () => {
 		const join: JobEventInput[] = [{ e: 'plan', task: 'T2', v: 1, by: 'program' }, { e: 'step', id: 'T2/S1', title: 'Put the page together', why: 'The parts are done.', expected: ['The page has both'] }];
 		const v = show(endedJob(undefined, id()).add(1, ...join).source(false));
