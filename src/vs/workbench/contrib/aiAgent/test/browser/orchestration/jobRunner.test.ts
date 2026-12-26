@@ -59,14 +59,24 @@ suite('AI-07 the closed loop', () => {
 		};
 		const good = await run('red');
 		assert.deepStrictEqual([good.story('attempt', 'judge', 'end'), good.count('judge')], [
-			['attempt T1/S1#1 first', 'judge: retry, none', 'attempt T1/S1#2 retry', 'judge: retry, stagnation', 'attempt T1/S1#3 retry', 'rule: continue, progress', 'end done'], 3
+			['attempt T1/S1#1 first', 'judge: retry, none', 'attempt T1/S1#2 retry', 'judge: retry, stagnation', 'attempt T1/S1#3 retry', 'rule: continue, progress', 'end done'], 4
 		]);
-		assert.ok(good.readBy('T1', 4).includes('What to do now: Take away the green word'), good.readBy('T1', 4));
+		assert.ok(good.readBy('T1', 4).includes('What to do now: Ask nobody'), good.readBy('T1', 4));
 		const bad = await run('the greenest');
 		assert.deepStrictEqual(bad.story('judge').slice(0, 3), ['judge: retry, none', 'judge: retry, stagnation', 'judge: replan, stagnation']);
 		// (whoever makes the new plan reads what the Judge found, not that its answer could not be used)
-		assert.deepStrictEqual(bad.asked.filter(a => /Reason 4/.test(a.text) && /Use one more tool/.test(a.text)).map(a => a.by).slice(0, 1), ['T1']);
+		assert.deepStrictEqual(bad.asked.filter(a => /Reason [4-9]/.test(a.text) && /Use one more tool/.test(a.text)).map(a => a.by).slice(0, 1), ['T1']);
 		assert.ok(!bad.asked.some(a => a.text.includes('gave no usable answer')));
+	});
+
+	test('REVISE that names no test, three times: the task is not put aside, the step goes on with what the Judge said', async () => {
+		const b = bench({ 'a.txt': 'blue' }, {
+			judge: () => judged('revise', { why: 'The way is right', next: 'Write the word red into a.txt' }),
+			work: { T1: [act(write('a.txt', 'green')), say('Done.'), act(write('a.txt', 'greener')), say('Done.'), act(write('a.txt', 'red')), say('It is red now.')] }
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.story('judge').map(j => j.split(',')[0]), b.count('judge')], ['done', ['judge: retry', 'judge: replan', 'rule: continue'], 6], b.story().join('\n'));
+		assert.ok(b.asked.some(x => x.by === 'judge' && x.text.includes('your reply names none')));
 	});
 
 	test('RETRY with a wrong test beside the wrong work: the test is out at once, its new form is fixed before the next change', async () => {

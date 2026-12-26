@@ -281,7 +281,8 @@ export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, ste
 		if (corrected && !reply.wrongCases.some(w => says(asked, w.quote))) {
 			problems.push('"expected" changes what the step asks for: this needs a quote of the request that shows it, in "wrong_cases".');
 		} else if (!corrected && !reply.wrongCases.length) {
-			problems.push('Name the wrong test case in "wrong_cases", or take another decision.');
+			const failed = resultsOf(step, attempt).filter(r => r.got === 'fail').map(r => r.id.slice(step.id.length + 1)).join(', ');
+			problems.push(`"revise" says that a test case or Expected is wrong, and your reply names none. Is a test wrong: put it into "wrong_cases" as {"id":"<${failed ? `one of ${failed}` : 'its id'}>","why":"<what it tests wrongly>","quote":"<the words that show it>"}. Is the work wrong: take another decision (${allowed.filter(d => d !== 'revise').join(', ')}).`);
 		}
 	}
 	if (decision === 'block' && attempt.report?.kind === 'user' && !reply.question) {
@@ -326,29 +327,45 @@ function hadOneMore(step: IJobStep): boolean {
 	return step.attempts.some(a => a.judgment?.decision === 'retry' && withoutGain(step, a, false) >= CONTROL.attemptsWithoutGain);
 }
 
+/** The words that count for a decision the program had to correct. */
+const WHAT_IT_FOUND_COUNTS = 'what it found counts';
+
 /**
- * What counts when the Judge, asked again, still takes a decision that is not open (undefined: that is not what was wrong).
- * It knows something the counting does not, so what it found is never lost. It wants the work corrected once more and names
- * what was not tried: it gets this one try. Else another plan is made, from its reasons. (Seen in a real run: twice "retry"
- * with what was missing, and the program made a new plan with the words "The Judge gave no usable answer".)
+ * What counts when the Judge, asked again, still gives no reply that can be used as it is: a decision that is not open, or
+ * a detail is missing (undefined: it does not say why, so there is nothing to go by). It read the work, the counting did
+ * not, so what it found is never lost. The way it wants to go on is gone when that is open. It wants the work corrected
+ * and names what was not tried: the step gets this one more try. Else another plan is made, from its reasons. (Seen in a
+ * real run: twice "retry" with what was missing, and the program made a new plan with the words "The Judge gave no usable
+ * answer"; once "revise" that named no test, and the program put the whole task aside.)
  */
 export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[]): JudgmentText | undefined {
-	if (!reply.why || allowed.includes(reply.decision)) {
+	if (!reply.why) {
 		return undefined;
 	}
-	const said = step.attempts.some(a => a.judgment?.next && sameApproach(a.judgment.next, reply.next));
-	const oneMore = reply.decision === 'retry' && !!reply.next && !said && !hadOneMore(step);
-	const decision = oneMore ? 'retry' : fallbackJudgment(step, attempt, allowed, '').decision;
-	const own = judgmentOf({ ...reply, decision }, step, attempt);
-	const why = oneMore ? 'the Judge stayed with "retry" after it was told that nothing new had passed: the step gets this one more try' : `the Judge stayed with "${reply.decision}", which is not open here`;
+	const wants = reply.decision;
+	const open = allowed.includes(wants);
+	const isNew = !!reply.next && !step.attempts.some(a => a.judgment?.next && sameApproach(a.judgment.next, reply.next));
+	const goesOn = open && (wants === 'retry' || wants === 'replan');
+	const oneMore = !goesOn && !allowed.includes('retry') && (wants === 'retry' || wants === 'revise') && isNew && !hadOneMore(step);
+	const other = fallbackJudgment(step, attempt, allowed, '');
+	const decision = goesOn ? wants : oneMore ? 'retry' : other.decision;
+	const next = reply.next || (decision === other.decision ? other.next ?? '' : '');
+	const own = judgmentOf({ ...reply, decision, next }, step, attempt);
+	const why = !open ? oneMore ? 'the Judge stayed with "retry" after it was told that nothing new had passed: the step gets this one more try' : `the Judge stayed with "${wants}", which is not open here`
+		: goesOn ? `something was missing in the reply of the Judge, ${WHAT_IT_FOUND_COUNTS}` : `the Judge said "${wants}", but not what that needs, so it is "${decision}": ${WHAT_IT_FOUND_COUNTS}`;
 	return { ...own, corrected: [own.corrected, why].filter(x => x).join('; ') };
 }
 
-/** What counts when the Judge gave no usable reply twice. `problem`: what was wrong, in a sentence. */
+/**
+ * What counts when the Judge gave nothing that could be used. `problem`: what was wrong, in a sentence. The program never
+ * puts a task aside for that alone: when nothing else is open, the step gets one more try with what was said last.
+ */
 export function fallbackJudgment(step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], problem: string): JudgmentText {
-	const decision = (['retry', 'replan', 'block', 'abort'] as const).find(d => allowed.includes(d)) ?? 'block';
+	const open = (['retry', 'replan'] as const).find(d => allowed.includes(d));
+	const decision = open ?? (hadOneMore(step) ? allowed.includes('block') || !allowed.includes('abort') ? 'block' : 'abort' : 'retry');
 	const failed = resultsOf(step, attempt).some(r => r.got === 'fail');
-	const next = { retry: failed ? 'Correct what the failed tests show' : 'Finish the step in another way than before', replan: 'Take another way than before', block: '', abort: '' }[decision];
+	const last = open ? undefined : step.attempts.map(a => a.judgment?.next).filter(n => n).pop();
+	const next = { retry: last ?? (failed ? 'Correct what the failed tests show' : 'Finish the step in another way than before'), replan: 'Take another way than before', block: '', abort: '' }[decision];
 	return { by: 'program', progress: progressOf(step, attempt), decision, why: problem, causes: [], evidence: openIds(step, attempt), ...(next ? { next } : {}) };
 }
 

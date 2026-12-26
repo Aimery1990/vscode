@@ -327,6 +327,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 		assert.deepStrictEqual([before, refused()], [1, 0]);
 	});
 
+	const NAMES_NONE = '"revise" says that a test case or Expected is wrong, and your reply names none. Is a test wrong: put it into "wrong_cases" as {"id":"<one of C2, C3>","why":"<what it tests wrongly>","quote":"<the words that show it>"}. Is the work wrong: take another decision (retry, replan, block, abort).';
 	test('every reason to refuse it', () => {
 		const p = played([{ got: 'pass fail', next: 'Copy the names from the seating plan into the table', decision: 'retry' }, 'no fail:Expected_2 fail:SyntaxError no'], { cases: 'command command command look' });
 		const problems = (reply: Partial<IJudgeReply>, allow: readonly Decision[] = ['retry', 'revise', 'replan', 'block', 'abort'], rules?: string) => judgeProblems({ ...REPLY, ...reply }, p.job, p.task, p.step, p.attempt, allow, rules);
@@ -371,8 +372,8 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			ofItsCommand: [],
 			quoted: [0, 0, 0, 0, 0, 0, 0],
 			cannotRun: [[], [], [noQuote('C4')]],
-			reviseWhat: ['Name the wrong test case in "wrong_cases", or take another decision.'],
-			sameExpected: ['Name the wrong test case in "wrong_cases", or take another decision.'],
+			reviseWhat: [NAMES_NONE],
+			sameExpected: [NAMES_NONE],
 			newExpected: ['"expected" changes what the step asks for: this needs a quote of the request that shows it, in "wrong_cases".'],
 			newExpectedOnlyFromExpected: ['"expected" changes what the step asks for: this needs a quote of the request that shows it, in "wrong_cases".'],
 			newExpectedQuoted: [],
@@ -434,8 +435,12 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 		const stalled = played([{ by: 'stall' }]);
 		assert.strictEqual(fallbackJudgment(stalled.step, stalled.attempt, ['retry'], 'w').next, 'Finish the step in another way than before');
 		assert.deepStrictEqual([of('continue', 'retry', 'replan', 'block'), of('revise', 'replan', 'block', 'abort'), of('block', 'abort'), of('abort'), of()], [
-			{ ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'replan', next: 'Take another way than before' }, { ...base, decision: 'block' }, { ...base, decision: 'abort' }, { ...base, decision: 'block' }
+			{ ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'replan', next: 'Take another way than before' }, { ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'retry', next: 'Correct what the failed tests show' }
 		]);
+		// (nothing else is open: one more try with what was said last; only after that the task is put aside)
+		const said = [{ got: 'fail fail', next: 'Write the names' }, 'fail fail'];
+		const after = (tries: readonly (string | ITry)[]) => { const p = played(tries); const j = fallbackJudgment(p.step, p.attempt, ['block'], 'w'); return [j.decision, j.next]; };
+		assert.deepStrictEqual([after(said), after([...said, 'fail fail'])], [['retry', 'Write the names'], ['block', undefined]]);
 	});
 
 	test('the Judge stays with a decision that is not open: what it found counts, and "retry" gets one more try', () => {
@@ -455,11 +460,16 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			nothingToDo: held({ next: '' }, stuck),
 			goesOn: held({ decision: 'continue' }, stuck),
 			onlyWait: held({ decision: 'continue' }, stuck, 'block'),
-			open: held({ decision: 'replan' }, stuck),
+			waited: held({ decision: 'continue' }, [...stuck, 'fail fail'], 'block'),
+			detail: held({ decision: 'replan' }, stuck),
+			whichTest: held({ decision: 'revise' }, stuck),
+			whichTestAgain: held({ decision: 'revise' }, [...stuck, 'fail fail']),
 			noReason: held({ why: '' }, stuck)
 		}, {
-			oneMore: says('retry', more), hadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: ['judge', 'replan', 'The names are missing', undefined, other('retry')],
-			goesOn: says('replan', other('continue')), onlyWait: says('block', other('continue')), open: undefined, noReason: undefined
+			oneMore: says('retry', more), hadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
+			goesOn: says('replan', other('continue')), onlyWait: says('retry', other('continue')), waited: says('block', other('continue')),
+			detail: says('replan', 'something was missing in the reply of the Judge, what it found counts'), whichTest: says('retry', 'the Judge said "revise", but not what that needs, so it is "retry": what it found counts'),
+			whichTestAgain: says('replan', 'the Judge said "revise", but not what that needs, so it is "replan": what it found counts'), noReason: undefined
 		});
 		const { job, task, step, attempt } = played(stuck);
 		assert.deepStrictEqual(judgeProblems(REPLY, job, task, step, attempt, ['revise', 'replan']), [

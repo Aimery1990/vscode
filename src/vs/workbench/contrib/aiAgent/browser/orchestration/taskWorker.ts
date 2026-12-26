@@ -789,7 +789,7 @@ export class TaskWorker {
 		const rules = [host.rules ?? '', ...partOfRequest(known).map(k => k.text)].join('\n');
 		let said: IJudgeReply | undefined;
 		const reply = await this.e.roles.ask<IJudgeReply>({
-			role: 'judge', what: 'decide', task: this.task.id, on: step.id, system: JUDGE_PROMPT,
+			role: 'judge', what: 'decide', task: this.task.id, on: step.id, answers: 3, system: JUDGE_PROMPT,
 			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), known, language: this.host.language }),
 			read: json => {
 				const r = said = readJudgeReply(json, step);

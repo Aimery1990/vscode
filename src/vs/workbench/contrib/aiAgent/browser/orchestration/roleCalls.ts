@@ -31,6 +31,8 @@ export interface IRoleAsk<T> {
 	readonly effort?: 'low';
 	/** Several calls of the role share this at the same time: the number of this one, from the second on. */
 	readonly beside?: number;
+	/** How many answers that cannot be used end it (2 when not given). */
+	readonly answers?: number;
 	readonly system: string;
 	readonly user: string;
 	/** AI-35: pictures that go with it, after those of the user. */
@@ -182,7 +184,7 @@ export class RoleCalls {
 						return undefined;
 					}
 					refused++;
-					most = answer.trim() && !roleJsonIn(answer) ? 3 : 2;
+					most = answer.trim() && !roleJsonIn(answer) ? 3 : o.answers ?? 2;
 					return left.tokensLeft !== 0 ? `Your reply could not be used: ${problem}\n\nReply again with the whole corrected JSON only.` : undefined;
 				}
 			}, token);
