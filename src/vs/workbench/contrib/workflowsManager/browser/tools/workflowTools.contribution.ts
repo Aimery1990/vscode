@@ -65,7 +65,7 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 			workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
 			customModulesService: accessor.get(ICustomModulesService),
 			logService: accessor.get(ILogService)
-		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams, ...(args.aiCallId ? { ai: { callId: args.aiCallId, waits: humanDecisionService } } : {}) })), humanDecisionService);
+		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams, isCancelled: args.isCancelled, ...(args.aiCallId ? { ai: { callId: args.aiCallId, waits: humanDecisionService } } : {}) })), humanDecisionService);
 		// CI-141: an AI Agent card's run tools: the same tools, with the agent's call chain on every run they start
 		const ticketEngine = instantiationService.createInstance(TicketDataEngine);
 		this._register(setAiAgentRunToolHost({
@@ -77,7 +77,7 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 				workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
 				customModulesService: accessor.get(ICustomModulesService),
 				logService: accessor.get(ILogService)
-			}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams, ...(args.aiCallId ? { ai: { callId: args.aiCallId, waits: humanDecisionService } } : {}) }))
+			}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams, isCancelled: args.isCancelled, ...(args.aiCallId ? { ai: { callId: args.aiCallId, waits: humanDecisionService } } : {}) }))
 		}));
 		const getCatalogTool = new GetPrimitivesCatalogTool(ticketRuntimeService);
 		const getTicketsTool = new GetTicketsTool(ticketRuntimeService);

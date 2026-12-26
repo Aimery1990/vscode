@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
@@ -203,7 +204,9 @@ suite('CI-74 anyagent_run_ticket', () => {
 		};
 		const runtime = { runTicket: async () => { throw new Error('the single run must not be used'); } } as unknown as ITicketWorkflowRuntimeService;
 		const tool = new RunTicketTool(runtime, resolver, async args => {
-			runnerCalls.push(args);
+			const { isCancelled, ...rest } = args;
+			assert.strictEqual(isCancelled!(), false);
+			runnerCalls.push(rest);
 			return { rootId: 'ANYAG-0201', runBy: 'AI Agent', plan: [], items: [], skipped: [], succeeded: [], failed: [], waiting: [], cancelled: [] };
 		});
 		const description = tool.getToolData().modelDescription;
@@ -213,5 +216,42 @@ suite('CI-74 anyagent_run_ticket', () => {
 		const res = await tool.invoke({ callId: 'c', toolId: RunTicketToolId, parameters: { workspace_id: 'ANYAG', ticket_id: 'ANYAG-0201', include_children: true, input_params: { x: 1 }, agent_name: 'Claude' }, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
 		assert.strictEqual(res.toolResultError, undefined);
 		assert.deepStrictEqual(runnerCalls, [{ workspaceUri: URI.file('/ws'), folder, runByName: 'Claude', inputParams: { x: 1 } }]);
+	});
+
+	test('CI-287: Stop ends the wait at once, and the run (or the runs of the children) is told to stop', async () => {
+		const resolver: IRunTicketTargetResolver = {
+			findWorkspaceUri: async () => URI.file('/ws'),
+			resolveTicketPaths: async () => ({ folderUri: URI.file('/ws/ANYAG-0201'), ticketId: 'ANYAG-0201' })
+		};
+		const pending = { onDidChange: Event.None, getPending: () => [] };
+		const told: (() => boolean)[] = [];
+		const never = <T>() => new Promise<T>(() => { });
+		const runtime = { runTicket: (o: ITicketRunOptions) => { told.push(o.isCancelled!); return never<ITicketRunResult>(); } } as unknown as ITicketWorkflowRuntimeService;
+		const children: RunTicketWithChildrenRunner = args => { told.push(args.isCancelled!); return never<IRunWithChildrenSummary>(); };
+		for (const { include_children, waits } of [{ include_children: false, waits: undefined }, { include_children: false, waits: pending }, { include_children: true, waits: pending }]) {
+			const stop = new CancellationTokenSource();
+			const answer = new RunTicketTool(runtime, resolver, children, waits).invoke({ callId: 'c', toolId: RunTicketToolId, parameters: { ticket_id: 'ANYAG-0201', include_children }, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, stop.token);
+			await new Promise(r => setTimeout(r, 5));
+			assert.strictEqual(told.at(-1)!(), false);
+			stop.cancel();
+			const said = JSON.parse(textOf(await answer));
+			assert.deepStrictEqual({ success: said.success, finished: said.finished, outcome: said.outcome, ticketId: said.ticketId, told: told.at(-1)!() }, { success: false, finished: false, outcome: 'stopped', ticketId: 'ANYAG-0201', told: true });
+			stop.dispose();
+		}
+		assert.strictEqual(told.length, 3);
+	});
+
+	test('CI-287: once the tool has answered, a later Stop of the AI does not reach the run', async () => {
+		const resolver: IRunTicketTargetResolver = {
+			findWorkspaceUri: async () => URI.file('/ws'),
+			resolveTicketPaths: async () => ({ folderUri: URI.file('/ws/ANYAG-0201'), ticketId: 'ANYAG-0201' })
+		};
+		let isCancelled: (() => boolean) | undefined;
+		const runtime = { runTicket: async (o: ITicketRunOptions) => { isCancelled = o.isCancelled; return runResult(true, []); }, getTicket: async () => ({ success: false }) } as unknown as ITicketWorkflowRuntimeService;
+		const stop = new CancellationTokenSource();
+		await new RunTicketTool(runtime, resolver).invoke({ callId: 'c', toolId: RunTicketToolId, parameters: { ticket_id: 'ANYAG-0201' }, context: undefined } as IToolInvocation, async () => 0, { report: () => { } }, stop.token);
+		stop.cancel();
+		assert.strictEqual(isCancelled!(), false);
+		stop.dispose();
 	});
 });

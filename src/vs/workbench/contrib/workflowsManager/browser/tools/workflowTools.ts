@@ -991,8 +991,32 @@ export function describeTicketRunForTool(summary: IRunTicketToolSummary): string
 	return `Ticket '${summary.ticketId}' did not run: ${summary.error || 'unknown error'}`;
 }
 
+/**
+ * CI-287: Stop on the AI ends the wait for a run it started, and the run is told to stop. Once the tool has answered the run
+ * is on its own: one that waits for a person stays open, also when the AI is stopped later.
+ */
+function stopWithCall(token: CancellationToken) {
+	let isOver = false;
+	return {
+		isCancelled: () => !isOver && token.isCancellationRequested,
+		/** Undefined: stopped before it ended. */
+		orEnd: async <T>(run: Promise<T>): Promise<T | undefined> => {
+			const result = await raceCancellation(run, token);
+			isOver ||= result !== undefined;
+			return result;
+		},
+		/** The run goes on without the AI. */
+		letGo: () => { isOver = true; }
+	};
+}
+
+function stoppedRunResult(ticketId: string, withChildren: boolean): IToolResult {
+	const message = `Stopped: the run of ticket '${ticketId}'${withChildren ? ' and its children' : ''} was told to stop. A card that was at work may still finish; no further card${withChildren ? ' or ticket' : ''} starts. The result of the run is not known here.`;
+	return toolResult({ success: false, finished: false, outcome: 'stopped', ticketId, message }, message);
+}
+
 /** CI-75: runs a ticket and its children (post-order) as the AI Agent; see runTicketWithChildren.ts. */
-export type RunTicketWithChildrenRunner = (args: { readonly workspaceUri: URI; readonly folder: URI; readonly runByName?: string; readonly inputParams?: Record<string, unknown>; readonly aiCallId?: string }) => Promise<IRunWithChildrenSummary>;
+export type RunTicketWithChildrenRunner = (args: { readonly workspaceUri: URI; readonly folder: URI; readonly runByName?: string; readonly inputParams?: Record<string, unknown>; readonly aiCallId?: string; readonly isCancelled?: () => boolean }) => Promise<IRunWithChildrenSummary>;
 
 export class RunTicketTool implements IToolImpl {
 	constructor(
@@ -1054,7 +1078,8 @@ export class RunTicketTool implements IToolImpl {
 		};
 	}
 
-	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
+		const stopped = stopWithCall(token);
 		try {
 			const { workspace_id, ticket_id, input_params, agent_name, include_children, only_card } = invocation.parameters || {};
 			// CI-126: no parent_path: a ticket is named by its ID or Ticket Path
@@ -1088,7 +1113,10 @@ export class RunTicketTool implements IToolImpl {
 					return toolError('Running a ticket with its children is not available here.');
 				}
 				// ANYAG-0349: input_params go to the named ticket's run only (not to its descendants or dependencies)
-				const summary = await this.runWithChildren({ workspaceUri: wsUri, folder: paths.folderUri, runByName: agentName, inputParams, ...(this.waits ? { aiCallId: invocation.callId } : {}) });
+				const summary = await stopped.orEnd(this.runWithChildren({ workspaceUri: wsUri, folder: paths.folderUri, runByName: agentName, inputParams, isCancelled: stopped.isCancelled, ...(this.waits ? { aiCallId: invocation.callId } : {}) }));
+				if (!summary) {
+					return stoppedRunResult(paths.ticketId, true);
+				}
 				const waitingFor = summary.items.flatMap(i => i.waitingFor ?? []);
 				if (waitingFor.length) {
 					return toolResult({ success: true, finished: false, message: runWaitMessage(`the run of ${summary.rootId} and its children`, waitingFor), waitingFor, ...summary }, describeRunWithChildrenSummary(summary));
@@ -1106,15 +1134,21 @@ export class RunTicketTool implements IToolImpl {
 				runBy: 'AI Agent',
 				runByName: agentName,
 				onlyFieldId: onlyCard,
+				isCancelled: stopped.isCancelled,
 				...(waits ? { callChain: withAiCall(createSubWorkflowCallChain(), invocation.callId), onStepProgress: step => { stepsSoFar.push(step); } } : {})
 			});
 			// CI-278: a button only a person presses: the AI gets its answer now, the run stays open
-			const first = waits ? await endedOrWaiting(running, waits, () => waitsOfAiCall(waits, invocation.callId)) : { ended: await running };
+			const ended = stopped.orEnd(running);
+			const first = waits ? await endedOrWaiting(ended, waits, () => waitsOfAiCall(waits, invocation.callId)) : { ended: await ended };
 			if (hasKey(first, { waiting: true })) {
+				stopped.letGo();
 				const waiting = summarizeWaitingTicketRun(first.waiting, { ticketId: paths.ticketId, runBy: agentName ? `AI Agent (${agentName})` : 'AI Agent', durationMs: Date.now() - startedAt, stepResults: [...stepsSoFar], onlyCard });
 				return toolResult(waiting, waiting.message);
 			}
 			const res = first.ended;
+			if (!res) {
+				return stoppedRunResult(paths.ticketId, false);
+			}
 			let statusAfterRun: string | undefined;
 			try {
 				const after = await this.ticketRuntimeService.getTicket(wsUri, paths.folderUri.toString());
