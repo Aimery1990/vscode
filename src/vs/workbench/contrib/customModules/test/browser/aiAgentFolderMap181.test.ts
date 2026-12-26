@@ -122,5 +122,6 @@ suite('UI-181 AI Agent folders and project map details', () => {
 		assert.strictEqual(projectMapPanelLine({ state: 'ready', files: 17685, outlined: 11183, builtAt: now }, now), 'Index: 17,685 files, 11,183 with outlines, updated just now');
 		assert.strictEqual(projectMapPanelLine({ state: 'none', files: 0, outlined: 0, builtAt: 0 }, now), 'Index: not made yet. It is made the first time the agent runs.');
 		assert.strictEqual(projectMapPanelLine({ state: 'unavailable', files: 0, outlined: 0, builtAt: 0 }, now), 'Index: not available here');
+		assert.strictEqual(projectMapPanelLine({ state: 'none', files: 0, outlined: 0, builtAt: 0, temporary: true }, now), 'Index: none, because this is the computer\'s folder for temporary files. The agent can still use the files in it.');
 	});
 });

@@ -41,7 +41,7 @@ suite('CI-245 older map files are removed once the folder index exists', () => {
 		assert.strictEqual(await findCodeMap(nodeProjectFs, join(root, 'ws'), plain), oldFile);
 
 		const svc = new ProjectMapNodeService(new NullLogService());
-		const mapFile = (await svc.folderPlace({ folder: plain })).mapFile;
+		const mapFile = (await svc.folderPlace({ folder: plain })).mapFile!;
 		const seeded = await svc.refresh(request(plain, { mapFile, seedFile: oldFile }));
 		assert.deepStrictEqual([seeded.read, seeded.reused], [0, 1], 'the seed was used');
 		assert.ok(fs.existsSync(mapFile), 'the folder index is saved');

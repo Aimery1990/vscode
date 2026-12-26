@@ -273,6 +273,14 @@ suite('CI-201 reference check', () => {
 		assert.match(record.notices[0], /^Not verified: after 2 rounds these code references were still not found in the folders the agent may use:\n1\. docs\/design\.md line 4: `renderMarkdownFast`[^\n]*\n2\. docs\/design\.md line 5: `customModules\/browser\/componentPalette\.ts`/);
 	});
 
+	test('AI-39 a name in the code the run wrote itself is there, whatever the maps know (no map is made of the computer\'s folder for temporary files)', async () => {
+		const code: ScriptedReply = { tools: [{ name: 'anyagent_write_file', args: { path: '/tmp/clone/bench.py', content: 'def run_benchmark():\n    return 1\n' } }] };
+		const { record, lookups } = await run([code, { text: 'I wrote `run_benchmark` and `run_everything` in bench.py.' }, { text: 'I wrote `run_benchmark` in bench.py.' }]);
+		assert.strictEqual(lookups.length, 2);
+		const steps = record.trace.filter(t => t.sub?.tool === REFERENCE_CHECK).map(s => s.text!.split('\n')[0]);
+		assert.deepStrictEqual(steps, ['2 checked, 1 not found (sent back)', '1 checked, all found']);
+	});
+
 	test('no check without "Read files", without a map, or when nothing in the texts is a code reference (no step row)', async () => {
 		const noRead = await run([write(BAD), { text: 'Done.' }], { tools: ['files.create', 'files.change'] });
 		assert.strictEqual(noRead.lookups.length, 0);

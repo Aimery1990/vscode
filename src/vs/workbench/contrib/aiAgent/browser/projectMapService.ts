@@ -14,7 +14,7 @@ import { IProjectMapStats } from '../../../../platform/projectMap/common/project
 import { ICleanMapRequest, IMapProtection, IProjectMapNodeService, IProjectMapRequest } from '../../../../platform/projectMap/common/projectMapService.js';
 import { findCodeMap, IProjectFs } from '../../../../platform/projectMap/common/workspaceCodeMaps.js';
 import { IFolderIndexPlace } from '../../../../platform/projectMap/common/folderIndexPlace.js';
-import { IPathRefQuery, IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
+import { IPathRefAnswer, IPathRefQuery, IReferenceAnswer, IReferenceQuery, RefState } from '../../../../platform/projectMap/common/projectReferences.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
@@ -35,7 +35,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { IAgentPermissionsService } from './agentPermissionsService.js';
 import { permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { permissionById } from '../common/aiAgentToolGroups.js';
-import { ICodingToolContext, IPathRefusal, IResolvedPath, looksBinary, SECRET_PATH_PATTERNS } from '../common/codingTools.js';
+import { ICodingToolContext, IPathRefusal, IResolvedPath, LIST_FILES_TOOL, looksBinary, SEARCH_FILES_TOOL, SECRET_PATH_PATTERNS } from '../common/codingTools.js';
 import {
 	FILE_OUTLINE_TOOL, FIND_SYMBOL_TOOL, ICi198Migration, IProjectMapFormHost, IProjectMapPlaceInfo, IProjectMapStatus, migrateCi198Projects, OVERVIEW_MAX_FOLDERS, overviewBudgetPerFolder,
 	PROJECT_MAP_TOOL, projectMapEnabled, projectMapToolDef, projectNoteWrite, SAVE_PROJECT_NOTE_TOOL
@@ -78,8 +78,20 @@ const PLACE_TTL_MS = 30000;
 /** The workspace a run belongs to: the "workspaceFolder" of its context. */
 type WorkspaceArg = string | undefined;
 
-/** A build that takes longer than this does not hold up the start of a run (the overview then says so). */
-const OVERVIEW_WAIT_MS = 90000;
+/**
+ * AI-39 (ANYAG-1182): the start of a run waits this long at most for the overviews of all its folders together. A folder
+ * that is not ready by then is told from its older map, or without one; its map is made beside the run.
+ */
+const OVERVIEW_WAIT_MS = 5000;
+
+/** AI-39: how long the map tools and a reference check wait for a folder's map (without it they say less, never something wrong). */
+const MAP_WAIT_MS = 10000;
+
+/** AI-39: how long the files a request names are looked for at the start of a run (IReferenceQuery.before). */
+const BEFORE_WAIT_MS = 3000;
+
+/** What the shared process may take on top of that: it can be busy with other folders. */
+const GRACE_MS = 3000;
 
 export type PathResolver = (raw: unknown, what: string) => Promise<IResolvedPath | IPathRefusal>;
 
@@ -143,6 +155,23 @@ interface IFolderRequest extends IProjectMapRequest {
 	readonly why?: string;
 }
 
+/** "2026-12-26 15:21" on this computer. */
+function localMinute(at: number): string {
+	const d = new Date(at);
+	const two = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** The answer when it comes in time; undefined: it did not (the work goes on). */
+async function inTime<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([work, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), ms); })]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 function ok(data: Record<string, unknown>): IProjectMapToolRun {
 	return { text: JSON.stringify({ success: true, ...data }, undefined, 2), isError: false };
 }
@@ -167,6 +196,11 @@ function isRefusal(v: IResolvedPath | IPathRefusal): v is IPathRefusal {
 const NOT_AVAILABLE = 'The project map is only available in the AnyAgent desktop app.';
 const TURNED_OFF = 'The project map is turned off (ANYAGENT_PROJECT_MAP=off).';
 const NO_WORKSPACE = 'This run belongs to no AnyAgent workspace, so learned facts are not saved. Run the card from a ticket, or open a workspace in Agent Central.';
+/** AI-39: what an answer says for a folder without a map (it is large, or the computer is busy), and for an older map. */
+const NOT_YET = `There is no map of this folder yet (for a large folder it takes longer). Use ${LIST_FILES_TOOL} and ${SEARCH_FILES_TOOL} in it.`;
+const asItWas = (at: number) => `This is how the folder was on ${localMinute(at)}. Later changes are not in it.`;
+
+const TEMPORARY = 'This is the computer\'s folder for temporary files: no index of it is kept.';
 const SIGNED_OUT = 'Nobody is signed in to AnyAgent, so learned facts are not saved.';
 
 export class ProjectMapService implements IProjectMapService {
@@ -421,6 +455,23 @@ export class ProjectMapService implements IProjectMapService {
 		}
 	}
 
+	/** UI-181 (ANYAG-0896): the index is the folder's own (`<folder>/.anyagent/index`), shared by every workspace. */
+	private async placeOf(real: string, node: IProjectMapNodeService): Promise<IFolderIndexPlace> {
+		const known = this.places.get(real);
+		if (known && Date.now() - known.at < PLACE_TTL_MS) {
+			return known.place;
+		}
+		// one lookup at a time per folder (the settings line and a run may ask together)
+		let job = this.placing.get(real);
+		if (!job) {
+			job = node.folderPlace({ folder: real }).finally(() => this.placing.delete(real));
+			this.placing.set(real, job);
+		}
+		const place = await job;
+		this.places.set(real, { place, at: Date.now() });
+		return place;
+	}
+
 	private async request(folder: string, workspace: WorkspaceArg): Promise<IFolderRequest> {
 		const real = await this.realFolder(folder);
 		const base = { folder: real, secretFile: SECRET_PATH_PATTERNS.file, secretFolder: SECRET_PATH_PATTERNS.folder, ...(await this.hiddenOf(real)) };
@@ -428,20 +479,8 @@ export class ProjectMapService implements IProjectMapService {
 		if (!node) {
 			return { ...base, why: NOT_AVAILABLE };
 		}
-		// UI-181 (ANYAG-0896): the index is the folder's own (`<folder>/.anyagent/index`), shared by every workspace
-		const known = this.places.get(real);
-		let place = known && Date.now() - known.at < PLACE_TTL_MS ? known.place : undefined;
-		if (!place) {
-			// one lookup at a time per folder (the settings line and a run may ask together)
-			let job = this.placing.get(real);
-			if (!job) {
-				job = node.folderPlace({ folder: real }).finally(() => this.placing.delete(real));
-				this.placing.set(real, job);
-			}
-			place = await job;
-			this.places.set(real, { place, at: Date.now() });
-		}
-		const indexed = { ...base, mapFile: place.mapFile, inFolder: place.inFolder };
+		const place = await this.placeOf(real, node);
+		const indexed = { ...base, mapFile: place.mapFile, inFolder: place.inFolder, ...(place.temporary ? { temporary: true } : {}) };
 		// project notes are Workspace memories (CI-199): they need a signed-in account and the run's workspace
 		if (!hasCurrentAnyAgentAccount(this.storageService)) {
 			return { ...indexed, why: SIGNED_OUT };
@@ -468,26 +507,36 @@ export class ProjectMapService implements IProjectMapService {
 		if (!node || folders.length === 0) {
 			return '';
 		}
-		const budget = overviewBudgetPerFolder(folders.length);
-		const blocks: string[] = [];
-		const one = async (folder: string): Promise<string> => {
-			const request = await this.request(folder, ctx.workspaceFolder);
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), OVERVIEW_WAIT_MS); });
-			try {
-				const r = await Promise.race([node.overview(request, budget), late]);
-				return r ? r.text : `PROJECT OVERVIEW: ${request.folder}\nThe map of this folder is still being built (it is large). Ask ${PROJECT_MAP_TOOL} in a moment.`;
-			} finally {
-				clearTimeout(timer);
-			}
+		const until = Date.now() + OVERVIEW_WAIT_MS;
+		const shown = folders.slice(0, OVERVIEW_MAX_FOLDERS);
+		// all folders at the same time: a large one holds up nobody
+		const failed = (folder: string) => (err: unknown): '' => {
+			this.logService.warn(`[ProjectMap] No overview of ${folder}: ${errText(err)}`);
+			return '';
 		};
-		for (const folder of folders.slice(0, OVERVIEW_MAX_FOLDERS)) {
-			try {
-				blocks.push(await one(folder));
-			} catch (err) {
-				this.logService.warn(`[ProjectMap] No overview of ${folder}: ${errText(err)}`);
+		// the run's first tool call needs this search of the folders, and would wait for it
+		void this.checkMaps(shown);
+		const requests = shown.map(folder => inTime(this.request(folder, ctx.workspaceFolder), OVERVIEW_WAIT_MS + GRACE_MS).catch(failed(folder)));
+		// (a folder that does not even answer takes nothing from the others)
+		const known = await Promise.all(requests.map(r => inTime(r, 1000)));
+		const budget = overviewBudgetPerFolder(folders.length - known.filter(r => r && r.temporary).length);
+		const one = async (folder: string, asked: Promise<IFolderRequest | '' | undefined>): Promise<string> => {
+			const request = await asked;
+			if (request === '') {
+				return '';
 			}
-		}
+			const title = `PROJECT OVERVIEW: ${request?.folder ?? folder}`;
+			if (request?.temporary) {
+				return `${title}\nThis is the computer's folder for temporary files: there is no map of it. The file tools work in it as in the other folders.`;
+			}
+			const left = Math.max(1000, until - Date.now());
+			const r = request && await inTime(node.overview(request, budget, left), left + GRACE_MS);
+			if (!r?.text) {
+				return `${title}\n${NOT_YET} ${PROJECT_MAP_TOOL} with folder ${request?.folder ?? folder} gives it later.`;
+			}
+			return r.asOf ? `${r.text}\n(${asItWas(r.asOf)})` : r.text;
+		};
+		const blocks = (await Promise.all(requests.map((r, i) => one(shown[i], r).catch(failed(shown[i]))))).filter(Boolean);
 		if (blocks.length === 0) {
 			return '';
 		}
@@ -513,40 +562,53 @@ export class ProjectMapService implements IProjectMapService {
 			return undefined;
 		}
 		const isAbs = (p: string) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p);
-		const answers: IReferenceAnswer[] = [];
-		for (const folder of folders) {
+		const waitMs = query.before ? BEFORE_WAIT_MS : MAP_WAIT_MS;
+		// an absolute path is looked up (relative) in the folder it is in; elsewhere it is not checked here
+		const pathsIn = (folder: string, real: string) => {
+			const roots = [...new Set([folder, real].map(f => f.replace(/\\/g, '/')))];
+			const asked = query.paths.flatMap(q => {
+				const norm = q.path.replace(/\\/g, '/');
+				const root = isAbs(q.path) ? roots.find(r => norm.startsWith(`${r}/`)) : undefined;
+				return root ? [{ q: { ...q, path: norm.slice(root.length + 1) }, named: q.path }] : isAbs(q.path) ? [] : [{ q, named: q.path }];
+			});
+			// (the answers come in the order of the questions; a text can name a file in both ways)
+			const asNamed = (a: IReferenceAnswer): IReferenceAnswer => ({ ...a, paths: a.paths.map((p, i) => ({ ...p, path: asked[i].named })) });
+			return { paths: asked.map((x): IPathRefQuery => x.q), asNamed };
+		};
+		const lookIn = async (folder: string) => {
+			const request = await this.request(folder, ctx.workspaceFolder);
+			const { paths, asNamed } = pathsIn(folder, request.folder);
+			const a = await node.checkReferences(request, { paths, names: query.names, ...(query.before ? { before: true } : {}) }, waitMs);
+			// (the computer's folder for temporary files does not count: what lies there is not what a text about the work names)
+			return { answer: asNamed(a), sure: !a.knows || !!request.temporary };
+		};
+		// AI-39: all folders at the same time, and each has the same time: a large one holds up nobody
+		const all = (await Promise.all(folders.map(async folder => {
 			try {
-				const request = await this.request(folder, ctx.workspaceFolder);
-				const roots = [...new Set([folder, request.folder].map(f => f.replace(/\\/g, '/')))];
-				// an absolute path is looked up (relative) in the folder it is in; elsewhere it is not checked here
-				const local = new Map<string, string>();
-				const paths: IPathRefQuery[] = [];
-				for (const q of query.paths) {
-					if (!isAbs(q.path)) {
-						paths.push(q);
-						continue;
-					}
-					const norm = q.path.replace(/\\/g, '/');
-					const root = roots.find(r => norm.startsWith(`${r}/`));
-					if (root) {
-						const rel = norm.slice(root.length + 1);
-						local.set(rel, q.path);
-						paths.push({ ...q, path: rel });
-					}
+				const inFolder = await inTime(lookIn(folder), waitMs + GRACE_MS);
+				if (inFolder) {
+					return inFolder;
 				}
-				const a = await node.checkReferences(request, { paths, names: query.names });
-				answers.push({ ...a, paths: a.paths.map(p => local.has(p.path) && isAbs(local.get(p.path)!) ? { ...p, path: local.get(p.path)! } : p) });
+				const { paths, asNamed } = pathsIn(folder, folder);
+				return { sure: false, answer: asNamed({ folder, paths: paths.map(p => ({ ...p, state: 'unchecked' })), names: query.names.map(name => ({ name, state: 'unchecked' })), knows: 'none' }) };
 			} catch (err) {
 				this.logService.warn(`[ProjectMap] Reference check in ${folder} failed: ${errText(err)}`);
+				return undefined;
 			}
-		}
+		}))).filter(x => x !== undefined);
+		const answers = all.map(x => x.answer);
+		// nothing is known about one of the folders, or only how it was: what the others do not have may be there
+		const sure = all.every(x => x.sure);
 		// absolute paths outside every folder: not checked
 		for (const q of query.paths) {
 			if (isAbs(q.path) && !answers.some(a => a.paths.some(p => p.path === q.path))) {
 				answers.push({ folder: '', paths: [{ path: q.path, ...(q.line !== undefined ? { line: q.line } : {}), state: 'unchecked' }], names: [] });
 			}
 		}
-		return answers.length ? answers : undefined;
+		const open = <T extends { readonly state: RefState }>(x: T): T => x.state === 'missing' ? { ...x, state: 'unchecked' } : x;
+		// (a line past the end of every file with this ending, as far as they are known)
+		const openPath = (p: IPathRefAnswer): IPathRefAnswer => open(p.lineOk === false && !isAbs(p.path) ? { ...p, state: 'unchecked' } : p);
+		return answers.length ? sure ? answers : answers.map(a => ({ ...a, paths: a.paths.map(openPath), names: a.names.map(open) })) : undefined;
 	}
 
 	// ----- the tools -----
@@ -589,10 +651,21 @@ export class ProjectMapService implements IProjectMapService {
 		return r.split(this.path.sep).join('/');
 	}
 
+	/** AI-39: the folder a call without one is about: the first that is not the computer's folder for temporary files. */
+	private async firstFolder(ctx: ICodingToolContext): Promise<string> {
+		const node = this.node();
+		for (const f of node && ctx.allowedFolders.length > 1 ? ctx.allowedFolders : []) {
+			if (!(await this.placeOf(await this.realFolder(f), node!)).temporary) {
+				return f;
+			}
+		}
+		return ctx.allowedFolders[0];
+	}
+
 	/** The allowed folder a call is about and the path inside it ('' = the folder itself). */
 	private async locate(args: Record<string, unknown>, ctx: ICodingToolContext, resolve: PathResolver): Promise<{ root: string; rel: string } | IProjectMapToolRun> {
-		const folderArg = typeof args.folder === 'string' && args.folder.trim() ? args.folder.trim() : ctx.allowedFolders[0];
 		const sub = typeof args.path === 'string' ? args.path.trim() : '';
+		const folderArg = typeof args.folder === 'string' && args.folder.trim() ? args.folder.trim() : this.path.isAbsolute(sub) ? ctx.allowedFolders[0] : await this.firstFolder(ctx);
 		const target = sub ? (this.path.isAbsolute(sub) ? sub : this.path.join(this.path.isAbsolute(folderArg ?? '') ? folderArg : this.path.join(ctx.allowedFolders[0] ?? '', folderArg ?? ''), sub)) : folderArg;
 		const g = await resolve(target, 'folder');
 		if (isRefusal(g)) {
@@ -611,15 +684,20 @@ export class ProjectMapService implements IProjectMapService {
 			return at;
 		}
 		const withSymbols = args.with_symbols === true || args.with_symbols === 'true' ? true : args.with_symbols === false || args.with_symbols === 'false' ? false : undefined;
-		const r = await node.subtree(await this.request(at.root, ctx.workspaceFolder), { path: at.rel, depth: Number(args.depth) || 2, withSymbols, page: Number(args.page) || 1 });
+		const r = await node.subtree(await this.request(at.root, ctx.workspaceFolder), { path: at.rel, depth: Number(args.depth) || 2, withSymbols, page: Number(args.page) || 1 }, MAP_WAIT_MS);
+		if (!r) {
+			return ok({ folder: at.root, path: at.rel || '.', map: '', note: `${NOT_YET} Ask again later.` });
+		}
+		const old = r.asOf ? { as_of: asItWas(r.asOf) } : {};
 		if (!r.found) {
-			return fail(`"${at.rel}" is not in the project map of ${at.root} (it does not exist, or it is ignored / build output).`, r.suggestions?.length ? { close_paths: r.suggestions } : undefined);
+			return fail(`"${at.rel}" is not in the project map of ${at.root} (it does not exist, or it is ignored / build output${r.asOf ? ', or it is newer than the map' : ''}).`, { ...(r.suggestions?.length ? { close_paths: r.suggestions } : {}), ...old });
 		}
 		return ok({
 			folder: at.root,
 			path: at.rel || '.',
 			files: r.files,
 			with_symbols: r.withSymbols,
+			...old,
 			map: r.text || '(no files)',
 			...(r.pages > 1 ? { page: `${r.page} of ${r.pages}`, note: r.page < r.pages ? `More on page ${r.page + 1}. A sub-folder as path, a smaller depth or with_symbols false gives a shorter result.` : 'Last page.' } : {}),
 			...(r.pages === 1 && !r.withSymbols ? { note: 'Outlines are left out for a part this large: ask a sub-folder, or set with_symbols to true.' } : {})
@@ -637,6 +715,7 @@ export class ProjectMapService implements IProjectMapService {
 		}
 		// the named folder, or every allowed folder
 		const roots: string[] = [];
+		const left: string[] = [];
 		if (typeof args.folder === 'string' && args.folder.trim()) {
 			const at = await this.locate({ folder: args.folder }, ctx, resolve);
 			if (isRun(at)) {
@@ -646,9 +725,13 @@ export class ProjectMapService implements IProjectMapService {
 		} else {
 			for (const f of ctx.allowedFolders.slice(0, OVERVIEW_MAX_FOLDERS)) {
 				const g = await resolve(f, 'folder');
-				if (!isRefusal(g) && !roots.includes(g.folder)) {
-					roots.push(g.folder);
+				if (!isRefusal(g) && !roots.includes(g.folder) && !left.includes(g.folder)) {
+					// AI-39: a map of the computer's folder for temporary files is made only when somebody names that folder
+					((await this.placeOf(await this.realFolder(g.folder), node)).temporary ? left : roots).push(g.folder);
 				}
+			}
+			if (roots.length === 0) {
+				roots.push(...left.splice(0));
 			}
 			if (roots.length === 0) {
 				const at = await this.locate({}, ctx, resolve);
@@ -660,22 +743,35 @@ export class ProjectMapService implements IProjectMapService {
 		const definitions: string[] = [];
 		const refs: string[] = [];
 		let total = 0;
-		for (const root of roots) {
-			const r = await node.findSymbol(await this.request(root, ctx.workspaceFolder), { name, kind, references });
+		const notes: string[] = [];
+		const answers = await Promise.all(roots.map(async root => node.findSymbol(await this.request(root, ctx.workspaceFolder), { name, kind, references }, MAP_WAIT_MS)));
+		for (const [i, root] of roots.entries()) {
+			const r = answers[i];
+			if (!r) {
+				notes.push(`Not searched: ${root}. ${NOT_YET}`);
+				continue;
+			}
+			if (r.asOf) {
+				notes.push(`${roots.length > 1 ? `${root}: ` : ''}${asItWas(r.asOf)} A line can have moved.`);
+			}
 			total += r.total;
-			const prefix = roots.length > 1 ? `${root}/` : '';
+			// (a relative path is read in the first folder)
+			const prefix = roots.length + left.length > 1 ? `${root}/` : '';
 			for (const h of r.hits) {
 				definitions.push(`${prefix}${h.path}:${h.line}-${h.end}  ${h.kind} ${h.parent && h.kind !== 'impl' ? `${h.parent}.` : ''}${h.name}${h.text ? `  |  ${h.text}` : ''}`);
 			}
 			refs.push(...(r.references ?? []).map(l => `${prefix}${l}`));
 		}
 		if (definitions.length === 0) {
-			return ok({ folders: roots, definitions: [], note: `No symbol named "${name}"${kind ? ` of kind ${kind}` : ''} is in the outlines. It may be defined in a way outlines do not cover (a property, a local variable, another language): search the text with anyagent_search_files.` });
+			return ok({ folders: roots, definitions: [], note: `No symbol named "${name}"${kind ? ` of kind ${kind}` : ''} is in the outlines. It may be defined in a way outlines do not cover (a property, a local variable, another language): search the text with ${SEARCH_FILES_TOOL}.${left.length ? ` Not searched: ${left.join(', ')} (the computer's folder for temporary files; give it as folder to search it).` : ''}${notes.map(n => ` ${n}`).join('')}` });
+		}
+		if (total > definitions.length) {
+			notes.unshift(`${total - definitions.length} more matches not shown: give a more exact name or a kind.`);
 		}
 		return ok({
 			folders: roots,
 			definitions,
-			...(total > definitions.length ? { note: `${total - definitions.length} more matches not shown: give a more exact name or a kind.` } : {}),
+			...(notes.length ? { note: notes.join(' ') } : {}),
 			...(references ? { references: refs } : {}),
 			how_to_read: 'Each line: path:first-last line, kind and name, then the definition line. Read one with anyagent_read_file (path and symbol, or start_line / end_line).'
 		});
@@ -755,8 +851,8 @@ export class ProjectMapService implements IProjectMapService {
 		};
 	}
 
-	private async statusOf(_request: IFolderRequest, stats: IProjectMapStats | undefined, problem?: string): Promise<IProjectMapStatus> {
-		return stats ? { state: 'ready', files: stats.files, outlined: stats.outlined, builtAt: stats.builtAt } : { state: 'none', files: 0, outlined: 0, builtAt: 0, ...(problem ? { problem } : {}) };
+	private async statusOf(request: IFolderRequest, stats: IProjectMapStats | undefined, problem?: string): Promise<IProjectMapStatus> {
+		return stats ? { state: 'ready', files: stats.files, outlined: stats.outlined, builtAt: stats.builtAt } : { state: 'none', files: 0, outlined: 0, builtAt: 0, ...(request.temporary ? { temporary: true } : {}), ...(problem ? { problem } : {}) };
 	}
 
 	async status(folder: string, workspace: WorkspaceArg, build = false): Promise<IProjectMapStatus> {
@@ -766,7 +862,7 @@ export class ProjectMapService implements IProjectMapService {
 		}
 		const request = await this.request(folder, workspace);
 		try {
-			return this.statusOf(request, await node.stats(request) ?? (build ? await node.refresh(request) : undefined));
+			return this.statusOf(request, await node.stats(request) ?? (build && !request.temporary ? await node.refresh(request) : undefined));
 		} catch (err) {
 			return this.statusOf(request, undefined, `The index could not be made. Original error: ${errText(err)}`);
 		}
@@ -827,7 +923,7 @@ export class ProjectMapService implements IProjectMapService {
 		try {
 			const request = await this.request(folder, workspace);
 			if (!request.mapFile) {
-				return { problem: request.why ?? NOT_AVAILABLE };
+				return { problem: request.temporary ? TEMPORARY : request.why ?? NOT_AVAILABLE };
 			}
 			return {
 				mapFile: request.mapFile,
@@ -844,7 +940,7 @@ export class ProjectMapService implements IProjectMapService {
 		try {
 			const request = await this.request(folder, workspace);
 			if (!request.mapFile) {
-				return request.why ?? NOT_AVAILABLE;
+				return request.temporary ? TEMPORARY : request.why ?? NOT_AVAILABLE;
 			}
 			const target = (await this.fileService.exists(URI.file(request.mapFile))) ? request.mapFile : this.path.dirname(request.mapFile);
 			await this.instantiationService.invokeFunction(a => a.get(ICommandService)).executeCommand('revealFileInOS', URI.file(target));

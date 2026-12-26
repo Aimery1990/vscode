@@ -203,7 +203,9 @@ export async function buildProjectIndex(fs: IIndexFs, folder: string, o: IBuildO
 			files.push({ ...base, l: lines, ...(lang ? { g: lang } : {}), f: 'g' });
 			return;
 		}
-		const outline = hasOutlineRules(rel) && st.size <= PROJECT_MAP_LIMITS.maxOutlineBytes ? outlineOf(rel, text) : [];
+		// AI-39: a copy: the names are parts of the text, and each would keep the whole text of its file in memory (a folder
+		// of 150,000 files took 2.2 GB instead of 0.6)
+		const outline: OutlineSymbol[] = hasOutlineRules(rel) && st.size <= PROJECT_MAP_LIMITS.maxOutlineBytes ? JSON.parse(JSON.stringify(outlineOf(rel, text))) : [];
 		files.push({ ...base, l: lines, ...(lang ? { g: lang } : {}), ...(outline.length ? { y: outline } : {}) });
 	};
 	const walk = async (rel: string, layers: readonly IIgnoreLayer[]): Promise<void> => {

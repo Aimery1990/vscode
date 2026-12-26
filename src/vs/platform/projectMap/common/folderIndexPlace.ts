@@ -29,12 +29,17 @@ export const FALLBACK_INDEX_FOLDER = 'folder_indexes';
 
 /** Where the index of one folder is kept. */
 export interface IFolderIndexPlace {
-	/** The index file. */
-	readonly mapFile: string;
+	/** The index file; undefined: none is kept (`temporary`). */
+	readonly mapFile?: string;
 	/** True: inside the folder (`<folder>/.anyagent/index`); false: in AnyAgent's own data folder. */
 	readonly inFolder: boolean;
 	/** The Git exclude file the index folder was added to (undefined: not a Git repository, or already there). */
 	readonly gitExcluded?: string;
+	/**
+	 * AI-39: the folder is the computer's own place for temporary files (/tmp ...), where every program leaves its files: no
+	 * index is made of it by itself. A folder inside it is a folder like any other: a project can lie there.
+	 */
+	readonly temporary?: true;
 }
 
 /** `<folder>/.anyagent/index/code_index.json` */

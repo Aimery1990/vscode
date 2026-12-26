@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { raceCancellation } from '../../../../../base/common/async.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
 import { basename, dirname, isAbsolute, join, relative } from '../../../../../base/common/path.js';
 import { isLinux, isWindows } from '../../../../../base/common/platform.js';
@@ -264,12 +264,15 @@ async function namedFiles(deps: IJobKnowledgeDeps, files: RunFiles, not: NotShow
 	const names = [deps.request, deps.rules ?? ''].flatMap(fileNamesIn).filter((n, i, all) => all.indexOf(n) === i);
 	const out: IPart[] = [];
 	const paths = new Set<string>();
+	// AI-39: one look-up for all of them, when the first is not where it is named: each one can wait for the map of a large folder
+	let lookUp: Promise<readonly IReferenceAnswer[] | undefined> | undefined;
+	const find = () => lookUp ??= deps.findFiles?.({ paths: names.slice(0, MOST.names).filter(n => !isAbsolute(n)).map(n => ({ path: asReference(n) })), names: [], before: true }).catch(() => undefined) ?? Promise.resolve(undefined);
 	for (const [i, name] of names.entries()) {
 		if (out.length === MOST.files || i >= MOST.names) {
 			tell(not, 'it was not read, because so many files are named', name);
 			continue;
 		}
-		const found = await findFile(deps, files, name, token);
+		const found = await findFile(find, files, name, token);
 		if (found.text === undefined) {
 			tell(not, found.why, name);
 		} else if (!paths.has(found.path)) {
@@ -298,7 +301,9 @@ const isAscii = (text: string) => /^[\x00-\x7f]*$/.test(text);
 
 type Found = { readonly path: string; readonly text: string } | { readonly text?: undefined; readonly why: string };
 
-async function findFile(deps: IJobKnowledgeDeps, files: RunFiles, name: string, token: CancellationToken): Promise<Found> {
+const asReference = (name: string) => name.replace(/^\.[\\/]/, '').replace(/\\/g, '/');
+
+async function findFile(find: () => Promise<readonly IReferenceAnswer[] | undefined>, files: RunFiles, name: string, token: CancellationToken): Promise<Found> {
 	let why = NO_FILE;
 	for (const said of namesInWord(name)) {
 		for (const path of files.places(said)) {
@@ -312,8 +317,8 @@ async function findFile(deps: IJobKnowledgeDeps, files: RunFiles, name: string, 
 	if (why !== NO_FILE || isAbsolute(name)) {
 		return { why };
 	}
-	const answers = await deps.findFiles?.({ paths: [{ path: name.replace(/^\.[\\/]/, '').replace(/\\/g, '/') }], names: [] }).catch(() => undefined);
-	const known = answers?.flatMap(a => a.paths.map(p => ({ folder: a.folder, ...p }))) ?? [];
+	const answers = await find();
+	const known = answers?.flatMap(a => a.paths.filter(p => p.path === asReference(name)).map(p => ({ folder: a.folder, ...p }))) ?? [];
 	const match = known.find(p => p.state === 'found' && p.match);
 	if (match) {
 		const path = join(match.folder, match.match!);
@@ -321,7 +326,8 @@ async function findFile(deps: IJobKnowledgeDeps, files: RunFiles, name: string, 
 		return r.text !== undefined ? { path, text: r.text.trim() } : { why: r.why };
 	}
 	const near = known.find(p => p.suggestion)?.suggestion;
-	return { why: near ? `${NO_FILE} (the nearest one is ${near})` : NO_FILE };
+	const none = answers?.some(a => a.knows) ? NOT_FOUND : NO_FILE;
+	return { why: near ? `${none} (the nearest one is ${near})` : none };
 }
 
 // allow-any-unicode-next-line
@@ -353,7 +359,7 @@ async function usersOf(files: RunFiles, paths: readonly string[], token: Cancell
 	const search = usersSearch(changed);
 	const roots = [...new Set(changed.map(p => files.rootOf(p)!))].slice(0, MOST.projects);
 	const found = search ? await Promise.all(roots.map(async folder => {
-		const r = await files.call(SEARCH_FILES_TOOL, { ...search, is_regex: true, case_sensitive: true, folder }, token);
+		const r = await files.search({ ...search, folder }, token);
 		return textsOf(r.data?.matches).flatMap(m => /^(.+?):\d+: /.exec(m)?.[1] ?? []).map(f => join(folder, f));
 	})) : [];
 	return [...new Set(found.flat())].filter(f => !isTestFile(f) && !changed.some(c => files.same(c, f))).slice(0, MOST.users).map(f => files.shown(f));
@@ -363,7 +369,7 @@ async function testsThatName(files: RunFiles, changed: readonly string[], token:
 	const search = coveringTestsSearch(changed);
 	const roots = [...new Set(changed.map(p => files.rootOf(p)!))].slice(0, MOST.projects);
 	const found = search ? await Promise.all(roots.map(async folder => {
-		const r = await files.call(SEARCH_FILES_TOOL, { ...search, is_regex: true, case_sensitive: true, folder }, token);
+		const r = await files.search({ ...search, folder }, token);
 		return coveringTests(textsOf(r.data?.matches), [], MOST.tests).map(f => join(folder, f));
 	})) : [];
 	return found.flat();
@@ -434,7 +440,7 @@ async function pythonTests(files: RunFiles, changed: readonly string[], token: C
 	if (!folder) {
 		return [];
 	}
-	const r = await files.call(SEARCH_FILES_TOOL, { query: '^\\s*(?:import|from)\\s+(?:unittest|pytest)\\b', is_regex: true, case_sensitive: true, glob: '**/{test_*.py,*_test.py}', folder }, token);
+	const r = await files.search({ query: '^\\s*(?:import|from)\\s+(?:unittest|pytest)\\b', glob: '**/{test_*.py,*_test.py}', folder }, token);
 	const commands = textsOf(r.data?.matches).flatMap(m => {
 		const [, file, line] = /^(.+?):\d+: (.*)$/.exec(m) ?? [];
 		if (!file) {
@@ -453,10 +459,14 @@ async function pythonTests(files: RunFiles, changed: readonly string[], token: C
 // ---------------------------------------------------------------------------------------------------------------------
 
 const NO_FILE = 'there is no such file';
+/** AI-39: a folder without a finished map was not searched for it. */
+const NOT_FOUND = 'it is not at the place named, and not every folder could be searched for it';
 /** The same words for a place outside the folders and for a protected one: only the window knows which it is. */
 const NOT_FREE = 'its text is not shown, because this run cannot read it without the user\'s OK';
 
 type Read = { readonly text: string } | { readonly text?: undefined; readonly why: string };
+
+const SEARCH_MS = 8000;
 
 /** The file tools of the run, with whole paths, and without anything that would ask the user. */
 class RunFiles {
@@ -527,6 +537,18 @@ class RunFiles {
 	async list(folder: string, glob: string, depth: number, token: CancellationToken): Promise<string[]> {
 		const { data } = await this.call(LIST_FILES_TOOL, { folder, glob, depth }, token);
 		return textsOf(data?.entries).map(e => join(folder, e.replace(/ \(\d+ bytes\)$/, '')));
+	}
+
+	/** AI-39: a pattern looked for in a whole folder. It is only a help, so a folder with very many files gives nothing after some seconds. */
+	async search(args: { readonly query: string; readonly glob?: string; readonly folder: string }, token: CancellationToken): Promise<IAnswer> {
+		const source = new CancellationTokenSource(token);
+		const timer = setTimeout(() => source.cancel(), SEARCH_MS);
+		try {
+			return await raceCancellation(this.call(SEARCH_FILES_TOOL, { ...args, is_regex: true, case_sensitive: true }, source.token), source.token) ?? {};
+		} finally {
+			clearTimeout(timer);
+			source.dispose();
+		}
 	}
 
 	async call(tool: string, args: Record<string, unknown>, token: CancellationToken, free = false): Promise<IAnswer> {

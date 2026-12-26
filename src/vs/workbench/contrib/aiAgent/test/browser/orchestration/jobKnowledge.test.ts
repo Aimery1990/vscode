@@ -11,6 +11,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
 import { env } from '../../../../../../base/common/process.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -21,7 +22,7 @@ import { InMemoryFileSystemProvider } from '../../../../../../platform/files/com
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IMapFile, IProjectIndex } from '../../../../../../platform/projectMap/common/projectMapIndex.js';
-import { resolveReferences } from '../../../../../../platform/projectMap/common/projectReferences.js';
+import { IReferenceQuery, resolveReferences } from '../../../../../../platform/projectMap/common/projectReferences.js';
 import { ISecretStorageService } from '../../../../../../platform/secrets/common/secrets.js';
 import { TestSecretStorageService } from '../../../../../../platform/secrets/test/common/testSecretStorageService.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
@@ -35,7 +36,7 @@ import { AgentPermissionsService, IAgentPermissionsService } from '../../../brow
 import { CodingToolsService, ICodingAsk } from '../../../browser/codingToolsService.js';
 import { IJobKnowledgeDeps, jobKnowledge } from '../../../browser/orchestration/jobKnowledge.js';
 import { refusalResultFor } from '../../../common/aiAgentAccessRefusal.js';
-import { ICodingToolContext } from '../../../common/codingTools.js';
+import { ICodingToolContext, SEARCH_FILES_TOOL } from '../../../common/codingTools.js';
 import { intakeRequest } from '../../../common/orchestration/jobPrompts.js';
 
 const { None } = CancellationToken;
@@ -198,6 +199,24 @@ suite('AI-07 what a host knows without a model', () => {
 				{ kind: 'project', name: 'File src/deep/d.ts', text: 'D' },
 				{ kind: 'project', name: 'Named, but not shown here', text: `- docs/relaese.md: ${NO_FILE} (the nearest one is docs/release.md)` }
 			]);
+
+			// AI-39: a folder that is not searched (its map is still being built, a place for temporary files): nobody knows that there is none
+			const partly = await setup(files, { findFiles: async query => [resolveReferences(index, query, new Map()), { folder: '/big', knows: 'none', paths: [], names: [] }] });
+			assert.deepStrictEqual((await partly.gather('See docs/relaese.md and no.md.')).map(x => x.text), [
+				'- docs/relaese.md: it is not at the place named, and not every folder could be searched for it (the nearest one is docs/release.md)\n- no.md: it is not at the place named, and not every folder could be searched for it'
+			]);
+		});
+
+		test('AI-39: names that are not where they say are looked up once, all together, and only then', async () => {
+			const files = { '/p/docs/a.md': 'A', '/p/src/deep/d.ts': 'D' };
+			const index = { folder: '/p', files: Object.keys(files).map(f => ({ p: f.slice(3) })) as unknown as IMapFile[] } as unknown as IProjectIndex;
+			const asked: IReferenceQuery[] = [];
+			const { gather } = await setup(files, { findFiles: async query => { asked.push(query); return [resolveReferences(index, query, new Map())]; } });
+			await gather('See docs/a.md.');
+			assert.strictEqual(asked.length, 0);
+			assert.deepStrictEqual((await gather('Read docs/a.md, write ./src/x1.ts, src/x2.ts and /q/x3.ts, change deep/d.ts.')).map(x => x.name), ['docs/a.md', 'File src/deep/d.ts', 'Named, but not shown here']);
+			assert.deepStrictEqual([asked.length, asked[0].before], [1, true]);
+			assert.deepStrictEqual(asked[0].paths.map(p => p.path).filter(p => !p.startsWith('docs/')).sort(), ['deep/d.ts', 'src/x1.ts', 'src/x2.ts']);
 		});
 
 		test('a name in a Chinese sentence without spaces', async () => {
@@ -309,6 +328,19 @@ suite('AI-07 what a host knows without a model', () => {
 			assert.deepStrictEqual((await testsOf({ '/p/a/cart.py': '', '/p/tests/test_cart.py': '', '/p/a/Order.java': '', '/p/test/OrderTest.java': '', '/p/a/sum.go': '', '/p/a/sum_test.go': '', '/p/a/[id].ts': '' }, ['a/cart.py', 'a/Order.java', 'a/sum.go', 'a/[id].ts', '/x/y.ts'])).files,
 				['tests/test_cart.py', 'test/OrderTest.java', 'a/sum_test.go']);
 		});
+
+		test('AI-39: a search that takes too long (a folder with very many files) gives nothing after some seconds; the rest is told', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const knows = (await setup({})).knowledge('x', {
+				files: {
+					run: async (tool, args) => tool === SEARCH_FILES_TOOL ? new Promise(() => { }) : { text: JSON.stringify({ success: true, entries: args.folder === '/p/src' ? ['cart.test.ts (3 bytes)'] : [] }), isError: false },
+					context: () => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: 'this AI Agent', whereToAdd: 'the card' })
+				}
+			});
+			const started = Date.now();
+			assert.deepStrictEqual(await knows.testsOf(['src/cart.ts'], None), { files: ['src/cart.test.ts'], commands: [] });
+			assert.deepStrictEqual(await knows.usersOf(['src/cart.ts'], None), []);
+			assert.ok(Date.now() - started <= 25_000, `${Date.now() - started} ms`);
+		}));
 
 		test('the code that imports a file: no tests, not the file itself', async () => {
 			const usersOf = async (files: Record<string, string>, paths: readonly string[], ctx?: Partial<ICodingToolContext>) => (await setup(files, { ctx })).knowledge('x').usersOf(paths, None);
