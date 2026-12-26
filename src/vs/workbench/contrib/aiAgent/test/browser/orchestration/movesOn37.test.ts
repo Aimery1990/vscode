@@ -161,7 +161,7 @@ suite('AI-37 going on only while something moves', () => {
 			judge: user => { asked.push(user); return judge('continue', { why: 'Nobody can open a window here' }); }
 		});
 		const means = (n: number) => /^- continue: (.*)$/m.exec(asked[n])?.[1];
-		assert.deepStrictEqual([r.stopReason, new Set(story), means(0), means(asked.length - 1), asked.at(-1)!.includes('Nobody can test it here: continue; the step is taken now as it is'), ends(b)[0], ends(b)[1].split(' ')[1]], [
+		assert.deepStrictEqual([r.stopReason, new Set(story), means(0), means(asked.length - 1), asked.at(-1)!.includes('no reason to block, but continue; the step is taken now as it is'), ends(b)[0], ends(b)[1].split(' ')[1]], [
 			'done', new Set(['judge: continue, none', 'judge: continue, stagnation']), 'go on working in the same way', 'the step is taken now as it is, and the user reads what was not checked', true, 'completed', 'unproven'
 		], b.story().join('\n'));
 	});

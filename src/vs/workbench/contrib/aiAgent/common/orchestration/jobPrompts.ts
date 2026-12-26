@@ -518,12 +518,14 @@ function nothingNew(t: IJobTask, step: IJobStep, a: IJobAttempt, allowed: readon
 	if (allPassedTwice(step, a) && takesAsItIs(t, step, a)) {
 		return `Everything passes, and at the look before it did too. The worker was told to finish the step and to report it, and it goes on all the same. The work is finished: continue; the step is taken now.${can('retry') ? ' Something that was asked for is missing: retry, "next" names it.' : ''}`;
 	}
+	// (measured with gpu-llm, 100 replies each: without "no reason to block" it stopped finished work in 8 of 40 cases to ask the user for a printer or a phone)
+	const untestable = 'The work is finished and only its test cannot run here, for a device, an account or a program is missing for it: no reason to block, but';
 	return again.length ? [
 		`No result again: ${again.map(r => `${caseRef(step, r.id)}, ${r.times} times in a row${r.why ? ` (${oneLine(r.why, 160)})` : ''}${r.left ? ', so it was not run at this look' : ''}`).join('; ')}. The same way gives no result once more, so find out why.`,
 		can('retry') || can('replan') ? `The work hangs, or something the test needs is missing in it: ${can('retry') ? 'retry' : 'replan'}, "next" names the place.` : '',
 		can('revise') ? 'The test cannot give a result as it is written, or takes too long: revise, with the test in "wrong_cases" and in "next" how to see the same in another way.' : '',
-		can('continue') && takesAsItIs(t, step, a) ? 'Nobody can test it here: continue; the step is taken now as it is, and the user reads what was not checked.'
-			: can('retry') ? 'Nobody can test it here: retry, and "next" says what is still missing and that the step is reported then; it is taken, and the user reads what was not checked.' : ''
+		can('continue') && takesAsItIs(t, step, a) ? `${untestable} continue; the step is taken now as it is, and the user reads what was not checked.`
+			: can('retry') ? `${untestable} retry, and "next" says what is still missing and that the step is reported then; it is taken, and the user reads what was not checked.` : ''
 	].filter(x => x).join(' ') : '';
 }
 
