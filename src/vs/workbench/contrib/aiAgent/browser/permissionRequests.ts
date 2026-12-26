@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { allowNotAllowed, leftOutCallOf, notAllowedCallOf } from '../common/leftOutCalls.js';
+import { allowNotAllowed, leftOutCallOf, notAllowedCallOf, whenAllowed } from '../common/leftOutCalls.js';
 import { $, append, isHTMLElement } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { toAction } from '../../../../base/common/actions.js';
@@ -653,11 +653,16 @@ function renderNotAllowedNote(parent: HTMLElement, key: string): HTMLElement {
 	const text = append(main, $('span.anyagent-not-allowed-text', { style: 'opacity: 0.85; overflow-wrap: anywhere; min-width: 0;' }));
 	const b = append(main, $<HTMLButtonElement>('button.anyagent-not-allowed-allow', { type: 'button', title: `${call.request.alwaysLabel}. ${call.request.alwaysTitle}`, style: `${SECONDARY} font-size: 11.5px; padding: 1px 8px;` }));
 	append(b, $('span', undefined, 'Always allow'));
+	// UI-233: how much it allows, in the words of the request
+	const covers = append(main, $('div.anyagent-permission-request-covers', { style: 'flex: 1 1 100%; line-height: 1.45; opacity: 0.9; overflow-wrap: anywhere;' }, plainRequest(call.request).covers));
 	const draw = () => {
 		text.textContent = `${call.done ? 'Was not allowed' : 'Not allowed'} (nobody answered): ${call.request.action}${call.done ? `. ${call.done}` : ''}`;
-		b.style.display = call.done ? 'none' : '';
+		b.style.display = covers.style.display = call.done ? 'none' : '';
 	};
 	draw();
+	if (!call.done) {
+		whenAllowed(call, draw);
+	}
 	b.onclick = e => {
 		e.preventDefault();
 		e.stopPropagation();

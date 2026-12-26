@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { agentFocusKey, buildFocusContextBlock, buildFocusContextPrompt, describeSelectionChip, describeTabChip, IAgentFocusSelection, IAgentTabFocus, selectionSignature } from '../../common/agentFocusContext.js';
+import { agentFocusKey, buildFocusContextBlock, buildFocusContextPrompt, describeSelectionChip, describeTabChip, IAgentFocusSelection, IAgentTabFocus, selectionSignature, withoutFocusContext } from '../../common/agentFocusContext.js';
 
 /*
  * CI-147 (ANYAG-0637): Agent Central in the side bar shows the current tab and the selection as chips, sends them with
@@ -65,5 +65,17 @@ suite('CI-147 current tab and selection context', () => {
 		assert.strictEqual(selectionSignature(undefined), '');
 		assert.strictEqual(selectionSignature({ kind: 'canvas', nodes: [], links: [] }), '');
 		assert.notStrictEqual(selectionSignature(oneNode), selectionSignature(card));
+	});
+
+	test('UI-232: a message is shown without the block; what stands around it stays', () => {
+		const block = buildFocusContextBlock({ ticketId: 'A-1', title: 'With ] and } "quotes"', view: 'details' } as IAgentTabFocus, undefined)!;
+		assert.deepStrictEqual([
+			withoutFocusContext(`[Ticket: A-1] Fix it.\nPlease.\n\n${block}`),
+			withoutFocusContext(`Fix it.\n\n${block}\n\n[Attached file: a.txt]`),
+			withoutFocusContext('[Urgent] What does [Focus context: x] mean? {"a": 1} [end]'),
+			withoutFocusContext(`[Urgent] Say what this is:\n${block.split('\n')[0]}\nThank you.`),
+			withoutFocusContext(`[Urgent] I saw:\n${block}\nWhy?\n\n${block}`),
+			withoutFocusContext(block)
+		], ['[Ticket: A-1] Fix it.\nPlease.', 'Fix it.\n\n[Attached file: a.txt]', '[Urgent] What does [Focus context: x] mean? {"a": 1} [end]', `[Urgent] Say what this is:\n${block.split('\n')[0]}\nThank you.`, `[Urgent] I saw:\n${block}\nWhy?`, '']);
 	});
 });

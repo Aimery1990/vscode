@@ -129,7 +129,7 @@ import { isAbsolute } from '../../../../base/common/path.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../workspacesExplorer/common/templateStatuses.js';
 import { relativePath } from '../../../../base/common/resources.js';
 import { addTicketPathToTag, buildTicketFocusPrompt, describeTicketContextMismatch, IChatTicketFocus, stripPrefilledContextTag } from '../common/chatTicketContext.js';
-import { AGENT_FOCUS_VIEW_LABELS, AgentFocusView, buildFocusContextBlock, buildFocusContextPrompt, describeSelectionChip, describeTabChip, IAgentFocusSelection, IAgentTabFocus } from '../common/agentFocusContext.js';
+import { AGENT_FOCUS_VIEW_LABELS, AgentFocusView, buildFocusContextBlock, buildFocusContextPrompt, describeSelectionChip, describeTabChip, IAgentFocusSelection, IAgentTabFocus, withoutFocusContext } from '../common/agentFocusContext.js';
 import { AgentFocusTracker } from './agentFocusTracker.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
@@ -3473,7 +3473,7 @@ export class CenteredChatWidget extends Disposable {
 			// UI-201: and the model it started with (CI-240: set by the sender, the computer's picker or the website: the
 			// model the answer runs with)
 			if (session.messages.length === 1 && msg.role === 'user') {
-				const cleanTitle = msg.content.replace(/^\[.*?\]\s*/g, '').trim().substring(0, 32);
+				const cleanTitle = withoutFocusContext(msg.content).replace(/^\[.*?\]\s*/g, '').trim().substring(0, 32);
 				if (cleanTitle) {
 					session.title = session.source === 'web' ? `Web: ${cleanTitle}` : cleanTitle;
 				}
@@ -4141,17 +4141,18 @@ export class CenteredChatWidget extends Disposable {
 		const last = session.messages[session.messages.length - 1];
 		const again = tryAgainQuestion(session.messages, last?.id, !!last?.id && tryAgainOf.has(last.id)) !== undefined;
 		const messages: IWebChatMessage[] = session.messages.map((m, i) => {
+			const content = m.role === 'user' ? withoutFocusContext(m.content) : m.content;
 			// CI-162: the "Memory updated" lines of an answer (Undo through memory.undo)
 			const lines = m.role === 'assistant' ? webMemoryChangeLines(m.memoryChanges, describeMemoryChange) : undefined;
 			// UI-154: the summary line (and step rows) of a finished answer; UI-160: each tool row with its whole text
 			const saved = m.role === 'assistant' && m.progress ? AgentCentralProgress.fromRecord(m.progress)?.toWeb() : undefined;
 			const progress = saved ? webProgressWithFullTexts(saved, m.content, m.fullTexts, safe) : undefined;
 			// UI-193: a user message's images and files are sent apart (thumbnails / names on the website), not as text
-			const files = m.role === 'user' ? webUserMessageAttachments(m.content, parseChatImageRecords(m.images), chatImageNotKeptText) : undefined;
+			const files = m.role === 'user' ? webUserMessageAttachments(content, parseChatImageRecords(m.images), chatImageNotKeptText) : undefined;
 			const attachments = files?.attachments?.map(a => ({ ...a, name: webSafeText(a.name, home), ...(a.note ? { note: webSafeText(a.note, home) } : {}) }));
-			const text = webChatText(m.role, files ? files.text : m.content, home);
+			const text = webChatText(m.role, files ? files.text : content, home);
 			// UI-160: Copy copies the whole message (an answer with its tool blocks in full, like the computer's Copy)
-			const copy = webChatCopyText(m.role, m.content, m.role === 'assistant' ? m.fullTexts : undefined, text, home);
+			const copy = webChatCopyText(m.role, content, m.role === 'assistant' ? m.fullTexts : undefined, text, home);
 			return {
 				id: webMessageId(m, i), role: m.role, text, ...(copy !== undefined ? { copy_text: copy } : {}), done: true, ...(attachments ? { attachments } : {}),
 				...(again && m === last ? { try_again: true as const } : {}),
@@ -4248,7 +4249,7 @@ export class CenteredChatWidget extends Disposable {
 				// UI-167: the images sent with the message (kept with the chat); old messages have none
 				this.renderSavedImages(userMsg, session.id, msg.images);
 				const contentSpan = append(userMsg, $('span'));
-				contentSpan.textContent = msg.content;
+				contentSpan.textContent = withoutFocusContext(msg.content);
 
 				const userFooter = append(userMsg, $('.centered-chat-msg-footer'));
 				userFooter.style.display = 'flex';
@@ -4263,7 +4264,7 @@ export class CenteredChatWidget extends Disposable {
 				const copyBtn = append(userFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy your message'));
 				copyBtn.onclick = (e) => {
 					e.stopPropagation();
-					this.copyToClipboard(msg.content, copyBtn);
+					this.copyToClipboard(withoutFocusContext(msg.content), copyBtn);
 				};
 			} else {
 				const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record'));
@@ -5994,7 +5995,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userCopyBtn = append(userFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy your message'));
 		userCopyBtn.onclick = (e) => {
 			e.stopPropagation();
-			this.copyToClipboard(llmPayloadPrompt, userCopyBtn);
+			// UI-232: what the user wrote; all that the AI got is copied from "View Injected System Prompt & Tools"
+			this.copyToClipboard(withoutFocusContext(fullPrompt), userCopyBtn);
 		};
 
 		// Append user message to active session
