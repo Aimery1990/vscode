@@ -27,7 +27,7 @@ import { runAiAgentCard, WRAPPED_UP_NOTICE } from '../../../browser/aiAgentCardR
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../../browser/aiAgentLiveRuns.js';
 import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
 import { ICodingToolRun } from '../../../browser/codingToolsService.js';
-import { liveStepsForWeb } from '../../../browser/liveStepsForWeb.js';
+import { liveGraphForWeb, liveStepsForWeb } from '../../../browser/liveStepsForWeb.js';
 import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
 import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
 import { RestorePointRun } from '../../../browser/restorePointRun.js';
@@ -43,6 +43,7 @@ import { ANYAGENT_TERMS } from '../../../common/componentTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
 import { PROTECTED_IN_TEXT, PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
+import { IWebGraphRequest, WebPart } from '../../../common/webGraph.js';
 import { IWebStepsRequest } from '../../../common/webSteps.js';
 import { FakeLlmTransport, FakeRole, IFakeLlmOptions, IRecordedRequest, jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -530,7 +531,24 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 	const askedByWeb = async (live: IAiAgentLiveRun) => {
 		const ask = (r: IWebStepsRequest) => liveStepsForWeb(live, r, async () => undefined, t => t);
 		const { total } = await ask({});
-		return Promise.all([{}, { full: true }, ...Array.from({ length: total }, (_, i) => ({ step: i + 1 }))].map(r => ask(r)));
+		return Promise.all([...[{}, { full: true }, ...Array.from({ length: total }, (_, i) => ({ step: i + 1 }))].map(r => ask(r)), graphOfWeb(live)]);
+	};
+
+	/** UI-236: the graph, and every task with everything open that can be opened. */
+	const graphOfWeb = async (live: IAiAgentLiveRun) => {
+		const ask = (r: IWebGraphRequest) => liveGraphForWeb(live, r, async () => undefined, t => t);
+		const names = (p: WebPart): string[] => typeof p === 'string' ? [] : [...(p.k !== undefined ? [p.k] : []), ...(p.n ?? []).flatMap(names)];
+		const all = [await ask({})];
+		for (const { id } of all[0].graph?.boxes ?? []) {
+			for (let open: string[] = [], more = true; more;) {
+				const got = await ask({ task: id, open });
+				all.push(got);
+				const now = [...new Set([...open, ...got.task?.parts.flatMap(names) ?? []])];
+				more = now.length > open.length;
+				open = now;
+			}
+		}
+		return all;
 	};
 
 	test('UI-235: the website is told that a run gets ready, before there is a job', async () => {

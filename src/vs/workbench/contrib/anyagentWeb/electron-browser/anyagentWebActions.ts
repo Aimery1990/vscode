@@ -56,11 +56,13 @@ import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, schedul
 import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
 import { IAiAgentRunRecord, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { RUN_LOG_FOLDER, runLogBase, runLogFiles } from '../../aiAgent/common/aiAgentRunLog.js';
-import { liveStepsForWeb } from '../../aiAgent/browser/liveStepsForWeb.js';
+import { liveGraphForWeb, liveStepsForWeb } from '../../aiAgent/browser/liveStepsForWeb.js';
 import { IWebJob, webStepsOfJob } from '../../aiAgent/common/orchestration/jobWebSteps.js';
 import { callOfSteps, formatAiAgentStep } from '../../aiAgent/common/aiAgentOutput.js';
 import { readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
+import { IWebGraph, IWebGraphRequest } from '../../aiAgent/common/webGraph.js';
+import { webGraphOfJob } from '../../aiAgent/browser/orchestration/jobForWeb.js';
 import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { runLogWriterOf } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
@@ -312,6 +314,22 @@ export class AnyAgentWebActions {
 		const trace = record?.trace ?? [];
 		const calls = timeline ? callOfSteps(timeline, trace) : undefined;
 		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, false, request, maskSecretsInTextForWeb, !!record?.job);
+	}
+
+	/** agent.graph (UI-236): the graph of the tasks of an AI Agent card's run (the one going on, else the last one), or the inside of one task. Read only. */
+	async agentGraph(workspaceId: string, ticketId: string, cardId: string, request: IWebGraphRequest): Promise<IWebGraph> {
+		const t = await this.find(workspaceId, ticketId);
+		const card = findWebCard(await this.cardsOf(t), cardId);
+		if (!card || (card.type || '').toLowerCase() !== 'ai_agent') {
+			throw new Error(`Ticket ${t.ticketId} has no AI Agent card '${cardId}'.`);
+		}
+		const id = card.id || card.label || '';
+		const live = aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id));
+		if (live && !live.result) {
+			return liveGraphForWeb(live, request, this.liveCallText(live, t.folder, runLogBase(id)), maskSecretsInTextForWeb);
+		}
+		const job = await this.savedJob(live?.result ?? await this.oldRuns.answer(await this.storedAgentRecord(t, card), undefined, t.folder), t.folder);
+		return job ? webGraphOfJob(job, request, maskSecretsInTextForWeb) : { at: Date.now(), v: 'none', running: false, none: 'This run has no graph: its work was not divided into tasks, or its run log is not there any more.' };
 	}
 
 	/** The calls of a run that goes on, from its log: what is written by now, without what is protected. */

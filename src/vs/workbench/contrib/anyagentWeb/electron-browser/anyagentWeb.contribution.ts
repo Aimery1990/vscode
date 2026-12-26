@@ -627,6 +627,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.actions().resumeWorkflow(plan.workspaceId, plan.ticketId) };
 			case 'agentSteps':
 				return { ok: true, result: hasKey(plan.of, { cardId: true }) ? stripQuizSecrets(await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(await this.actions().agentSteps(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request))) : await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, { session_id: plan.of.sessionId, message_id: plan.of.messageId, request: plan.request }) };
+			case 'agentGraph':
+				return { ok: true, result: stripQuizSecrets(await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(await this.actions().agentGraph(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request))) };
 			case 'agentRuns':
 				return { ok: true, result: await this.runLogs().list(plan.of) };
 			case 'agentRunLog':

@@ -264,7 +264,7 @@ export function longText(s: IJobScreen, key: string, value: string): IKeyedPart[
 	const all = s.isOpen(key);
 	return [
 		textPart('text', 'job-text', all ? whole : `${first} ...`),
-		{ key: 'more', sig: '', create: () => accLink('', () => s.setOpen(key, !s.isOpen(key))), update: el => { el.textContent = el.title = all ? 'Show less' : 'Show all'; } }
+		{ key: 'more', sig: '', create: () => { const more = accLink('', () => s.setOpen(key, !s.isOpen(key))); more.dataset.turns = key; return more; }, update: el => { el.textContent = el.title = all ? 'Show less' : 'Show all'; } }
 	];
 }
 

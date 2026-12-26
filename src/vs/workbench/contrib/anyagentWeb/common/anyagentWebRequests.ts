@@ -39,6 +39,7 @@
  * UI-197 (ANYAG-0949): `answerDecision` answers a waiting Action Buttons (human decision) step with one of its own
  * options, or stops that run ("Stop this run"), like its buttons on the computer (see anyagentWebDecision.ts).
  * UI-208 (ANYAG-1026): `agent.steps` reads the steps of one chat answer or one AI Agent card (read only).
+ * UI-236 (ANYAG-1184): `agent.graph` reads the graph of the tasks of one AI Agent card, or the inside of one task (read only).
  * UI-211 (ANYAG-1057): `agent.runs` lists the runs of an AI Agent card (a ticket's, or a workflow node's) and `agent.runLog`
  * reads the record of one of them in parts, by its ID in that list (read only).
  * UI-214 (ANYAG-1069): the `quiz.*` methods take a ticket's Quiz card: its questions (without the answers before Submit),
@@ -46,6 +47,7 @@
  * (see anyagentWebQuiz.ts).
  */
 import { AgentCentralThinking, parseThinking } from '../../centeredChat/common/agentCentralThinking.js';
+import { IWebGraphRequest, readWebGraphRequest } from '../../aiAgent/common/webGraph.js';
 import { IWebStepsRequest } from '../../aiAgent/common/webSteps.js';
 import { IWebAgentCardRef, IWebRunLogRequest } from './anyagentWebRunLog.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -61,7 +63,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps', 'agent.runs', 'agent.runLog', 'quiz.get', 'quiz.submit', 'quiz.play', 'quiz.again', 'quiz.media', 'quiz.score'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps', 'agent.graph', 'agent.runs', 'agent.runLog', 'quiz.get', 'quiz.submit', 'quiz.play', 'quiz.again', 'quiz.media', 'quiz.score'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -144,6 +146,7 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'agentSteps'; readonly of: { readonly sessionId: string; readonly messageId: string } | { readonly workspaceId: string; readonly ticketId: string; readonly cardId: string }; readonly request: IWebStepsRequest }
 	/** UI-211: the runs of an AI Agent card, and a part of the record of one of them (read only) */
 	| { readonly kind: 'agentRuns'; readonly of: IWebAgentCardRef }
+	| { readonly kind: 'agentGraph'; readonly of: IWebAgentCardRef; readonly request: IWebGraphRequest }
 	| { readonly kind: 'agentRunLog'; readonly of: IWebAgentCardRef; readonly request: IWebRunLogRequest }
 	/** UI-214: a Quiz card: read, submit, plays, try again, media, the AI's score of a written answer */
 	| { readonly kind: 'quiz'; readonly request: WebQuizRequest }
@@ -438,6 +441,14 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'from and step must be whole numbers.' };
 			}
 			return { kind: 'agentSteps', of, request: { ...(from !== undefined ? { from } : {}), ...(step !== undefined ? { step } : {}), ...(p.full === true ? { full: true } : {}), ...(p.now === true ? { now: true } : {}) } };
+		}
+		case 'agent.graph': {
+			const workspaceId = str(p.workspace_id), ticketId = str(p.ticket_id), cardId = str(p.card_id);
+			if (!workspaceId || !ticketId || !cardId) {
+				return { kind: 'error', error: 'workspace_id, ticket_id and card_id are needed.' };
+			}
+			const request = readWebGraphRequest(p);
+			return request ? { kind: 'agentGraph', of: { workspaceId, ticketId, cardId }, request } : { kind: 'error', error: 'task, open, width or known is not valid.' };
 		}
 		case 'agent.runs':
 		case 'agent.runLog': {
