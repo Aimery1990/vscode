@@ -11,6 +11,7 @@ import { IWebSteps, IWebStepsRequest, webStepsOf } from '../common/webSteps.js';
 import { IWebGraph, IWebGraphRequest } from '../common/webGraph.js';
 import { IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import { webGraphOfJob } from './orchestration/jobForWeb.js';
+import { isWholeCall } from './orchestration/savedJob.js';
 
 /**
  * The calls of an AI Agent card that runs now, for the website and the phone. Nothing of a protected place leaves this
@@ -37,6 +38,39 @@ export async function liveGraphForWeb(live: IAiAgentLiveRun, request: IWebGraphR
 	return job ? webGraphOfJob(job, request, safe) : {
 		at: Date.now(), v: 'getting-ready', running: true, none: 'The graph appears here as soon as the work is planned.',
 		head: [{ c: 'job-now', n: [{ c: 'job-now-line', n: [{ t: 'span', c: 'job-now-text', n: [GETTING_READY] }, { t: 'span', c: 'job-clock', since: live.startedAt }] }] }]
+	};
+}
+
+const KEPT_CALLS = 200;
+/** So long (ms) the text of a call that goes on is good enough. */
+const GOES_ON_MS = 15_000;
+const callTexts = new WeakMap<IAiAgentLiveRun, Map<number, { readonly text: string; readonly until: number }>>();
+
+/**
+ * UI-236: `read` reads a call from the log of a run that goes on, and has to read all of the log for it (17 MB in a long
+ * run) because it grew. An open row asks every few seconds: what is known of a call is not read again. It is as in the
+ * log; the mask goes over it for every answer.
+ */
+export function keptCallTexts(live: IAiAgentLiveRun, read: (no: number) => Promise<string | undefined>, now: () => number = Date.now): (no: number) => Promise<string | undefined> {
+	let kept = callTexts.get(live);
+	if (!kept) {
+		callTexts.set(live, kept = new Map());
+	}
+	const texts = kept;
+	return async no => {
+		const had = texts.get(no);
+		if (had && now() < had.until) {
+			return had.text;
+		}
+		const text = await read(no);
+		texts.delete(no);
+		if (text !== undefined) {
+			texts.set(no, { text, until: isWholeCall(text) ? Infinity : now() + GOES_ON_MS });
+			if (texts.size > KEPT_CALLS) {
+				texts.delete(texts.keys().next().value!);
+			}
+		}
+		return text;
 	};
 }
 

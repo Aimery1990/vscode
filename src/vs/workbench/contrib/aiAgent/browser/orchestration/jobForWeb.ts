@@ -9,7 +9,7 @@ import { IWebJob } from '../../common/orchestration/jobWebSteps.js';
 import { boxesAcross, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { currentStep, IJob, IJobAttempt, IJobTask, JobEvent, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
 import { repliesOf, shareReplies } from '../../common/orchestration/repliesNow.js';
-import { mapRecordTexts, PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
+import { lazyRecordTexts, PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
 import { IWebGraph, IWebGraphPicture, IWebGraphRequest, WebPart } from '../../common/webGraph.js';
 import { boxWords, lineHeight, WIDE } from './jobGraphView.js';
 import { callKey, stepKey } from './jobStepView.js';
@@ -20,8 +20,8 @@ import { JobView } from './jobView.js';
  * the places come from jobGraphLayout.ts, the inside of a task is drawn by JobView, never seen here, and goes to the page
  * as a small tree of words and class names (no HTML).
  *
- * `safe` goes over the texts of the job before anything is drawn (a drawing shortens and cuts texts, and a cut path or
- * key is not recognized any more), and once more over what was drawn.
+ * The mask goes over each text of the job, whole, when the drawing reads it (a drawing shortens and cuts texts, and a cut
+ * path or key is not recognized any more), and once more over what was drawn.
  */
 
 type Safe = (text: string) => string;
@@ -30,7 +30,7 @@ type Safe = (text: string) => string;
 const HIGH = 420;
 const PHONE = 360;
 
-export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, safe: Safe): Promise<IWebGraph> {
+export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask: Safe): Promise<IWebGraph> {
 	const running = w.running && !w.job.end;
 	const replies = repliesOf(w.job);
 	const asked = JSON.stringify([w.job.id, request.task, request.open, request.width]);
@@ -41,10 +41,10 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, safe:
 		return { ...base, same: true };
 	}
 	if (request.task === undefined) {
-		const job = safeJob(w, safe);
+		const run = safeRun(w, mask);
 		return {
-			...base, head: partsOf(w, job, { turned: [] }, safe),
-			...(job.tasks.length ? { graph: pictureOf(job, request.width ?? PHONE, running, safe) } : { none: running ? 'The graph appears here as soon as the work is planned.' : 'This run ended before its work was planned.' })
+			...base, head: partsOf(run, w.running, { turned: [] }),
+			...(w.job.tasks.length ? { graph: pictureOf(run, request.width ?? PHONE, running) } : { none: running ? 'The graph appears here as soon as the work is planned.' : 'This run ended before its work was planned.' })
 		};
 	}
 	const t = taskOf(w.job, request.task);
@@ -59,7 +59,8 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, safe:
 			calls.set(no, await w.callText(no));
 		}
 	}
-	return { ...base, task: { id: t.id, open, parts: partsOf(w, safeJob(w, safe, t.id), { task: t.id, turned: open }, safe, no => { const text = calls.get(no); return text && safe(text); }) } };
+	const run = safeRun(w, mask);
+	return { ...base, task: { id: t.id, open, parts: partsOf(run, w.running, { task: t.id, turned: open }, no => { const text = calls.get(no); return text && run.safe(text); }) } };
 }
 
 /** The step a task is at (when it is over: the last one) is what the user comes for. */
@@ -70,26 +71,36 @@ function openAtFirst(t: IJobTask): readonly string[] {
 
 // ----- nothing protected leaves -----
 
-/** A copy of the job with safe texts. `whole`: this task with all of them, of the others only what is seen from outside. */
-function safeJob(w: IWebJob, safe: Safe, whole?: string): IJob {
-	const { job, protectedCalls, noReason } = w;
-	const attempt = (a: IJobAttempt, all: boolean): IJobAttempt => ({
-		...a,
-		actions: a.actions.map(c => protectedCalls.has(c.no) ? { ...c, on: PROTECTED_NOT_RECORDED, changed: undefined, why: noReason?.has(c.no) ? undefined : c.why } : c),
-		...(all ? {} : { report: a.report && { ...a.report, text: '' }, check: a.check.map(r => ({ ...r, evidence: '' })) })
-	});
-	const copy: IJob = mapRecordTexts({ ...job, tasks: job.tasks.map(t => ({ ...t, steps: t.steps.map(s => ({ ...s, attempts: s.attempts.map(a => attempt(a, t.id === whole)) })) })) }, safe);
-	shareReplies(copy, job);
-	return copy;
+/** What is read of a run for one answer: only what is drawn costs something (a long run has 20 000 texts). */
+interface ISafeRun {
+	readonly job: IJob;
+	/** Nothing of a protected call is in them; their texts are not masked. */
+	readonly events: readonly JobEvent[];
+	readonly safe: Safe;
 }
 
-function safeEvents({ events, protectedCalls, noReason }: IWebJob): readonly JobEvent[] {
-	return events.map(e => e.e === 'action' && protectedCalls.has(e.no) ? { ...e, target: PROTECTED_NOT_RECORDED, changed: undefined, why: noReason?.has(e.no) ? undefined : e.why } : e);
+function safeRun({ job, events, protectedCalls, noReason }: IWebJob, mask: Safe): ISafeRun {
+	// (a text that came out of the mask whole is not masked again when it was drawn whole)
+	const known = new Map<string, string>();
+	const safe = (t: string) => {
+		let r = known.get(t);
+		if (r === undefined) {
+			known.set(t, r = mask(t));
+			known.set(r, r);
+		}
+		return r;
+	};
+	const why = (no: number, text: string | undefined) => noReason?.has(no) ? undefined : text;
+	const attempt = (a: IJobAttempt): IJobAttempt => a.actions.some(c => protectedCalls.has(c.no))
+		? { ...a, actions: a.actions.map(c => protectedCalls.has(c.no) ? { ...c, on: PROTECTED_NOT_RECORDED, changed: undefined, why: why(c.no, c.why) } : c) } : a;
+	const copy = lazyRecordTexts<IJob>(protectedCalls.size ? { ...job, tasks: job.tasks.map(t => ({ ...t, steps: t.steps.map(s => ({ ...s, attempts: s.attempts.map(attempt) })) })) } : { ...job }, safe);
+	shareReplies(copy, job);
+	return { job: copy, safe, events: protectedCalls.size ? events.map(e => e.e === 'action' && protectedCalls.has(e.no) ? { ...e, target: PROTECTED_NOT_RECORDED, changed: undefined, why: why(e.no, e.why) } : e) : events };
 }
 
 // ----- the graph -----
 
-function pictureOf(job: IJob, width: number, running: boolean, safe: Safe): IWebGraphPicture {
+function pictureOf({ job, safe }: ISafeRun, width: number, running: boolean): IWebGraphPicture {
 	const direction = width >= WIDE ? 'right' : 'down';
 	const layout = layoutJobGraph(job, { direction, across: boxesAcross(direction, (direction === 'right' ? HIGH : width) / 0.9) });
 	const slowest = slowestLinks(job, layout);
@@ -111,12 +122,11 @@ function pictureOf(job: IJob, width: number, running: boolean, safe: Safe): IWeb
 
 // ----- what JobView draws, as parts -----
 
-function partsOf(w: IWebJob, job: IJob, only: { readonly task?: string; readonly turned: readonly string[] }, safe: Safe, callText: (no: number) => string | undefined = () => undefined): WebPart[] {
+function partsOf({ job, events, safe }: ISafeRun, running: boolean, only: { readonly task?: string; readonly turned: readonly string[] }, callText: (no: number) => string | undefined = () => undefined): WebPart[] {
 	const host = $('div');
-	const view = new JobView(host, { place: 'web', only, callText, copy: () => { } });
+	const view = new JobView(host, { place: 'web', only: { ...only, safe: of => lazyRecordTexts(of, safe) }, callText, copy: () => { } });
 	try {
-		const events = safeEvents(w);
-		view.draw({ job, events, version: events.length, running: w.running });
+		view.draw({ job, events, version: events.length, running });
 		// (JobView draws a root with one element for the job, and in it its parts)
 		return [...host.firstElementChild?.firstElementChild?.children ?? []].flatMap(el => isHTMLElement(el) ? partOf(el, safe) : []);
 	} finally {

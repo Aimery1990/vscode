@@ -4,12 +4,15 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IAiAgentLiveRun } from '../../../browser/aiAgentLiveRuns.js';
+import { keptCallTexts } from '../../../browser/liveStepsForWeb.js';
 import { webGraphOfJob } from '../../../browser/orchestration/jobForWeb.js';
+import { CALL_NOT_ENDED } from '../../../browser/orchestration/savedJob.js';
 import { GRAPH_BOX } from '../../../common/orchestration/jobGraphLayout.js';
 import { IWebJob } from '../../../common/orchestration/jobWebSteps.js';
 import { applyJobEvent, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
 import { repliesOf } from '../../../common/orchestration/repliesNow.js';
-import { PROTECTED_NOT_RECORDED } from '../../../common/protectedRecord.js';
+import { lazyRecordTexts, mapRecordTexts, PROTECTED_NOT_RECORDED } from '../../../common/protectedRecord.js';
 import { WebPart } from '../../../common/webGraph.js';
 
 /* UI-236 (ANYAG-1184): the graph of the tasks and the inside of a task for the phone. */
@@ -108,5 +111,45 @@ suite('UI-236: the graph for the phone', () => {
 		assert.match((await webGraphOfJob(empty, {}, safe)).none!, /as soon as the work is planned/);
 		assert.match((await webGraphOfJob({ ...empty, running: false }, {}, safe)).none!, /ended before/);
 		assert.match((await webGraphOfJob(run(), { task: 'T9' }, safe)).none!, /not there any more/);
+	});
+
+	test('a long run: only the texts that are drawn are masked, each of them whole and before it is cut', async () => {
+		const long = (what: string) => `${what} ${'x'.repeat(5000)}`;
+		const at = `${'deep/'.repeat(60)}sk-12345/${'more/'.repeat(60)}`;
+		const w = run([
+			{ e: 'action', on: 'T2', n: 0, no: 4, tool: 'read_file', target: at, why: long('sk-12345 is why'), state: 'ok' },
+			...Array.from({ length: 300 }, (_, i): JobEventInput => ({ e: 'action', on: 'T2/S1', n: 1, no: 10 + i, tool: 'read_file', target: `file ${i}`, why: long(`reason ${i}`), state: 'ok' }))
+		]);
+		const seen: string[] = [];
+		const mask = (t: string) => { seen.push(t); return safe(t); };
+		await webGraphOfJob(w, {}, mask);
+		assert.ok(seen.length < 150 && seen.every(t => t.length < 1000), `${seen.length} texts for the graph`);
+		seen.length = 0;
+		const { parts } = (await webGraphOfJob(w, { task: 'T2', open: ['s:T2/S2', 'l:T2:planning', 'l:T2:after'] }, mask)).task!;
+		assert.ok(seen.filter(t => t.startsWith('reason')).length <= 5, 'the calls of a closed step');
+		assert.ok(seen.includes(at), 'the whole text goes through the mask, not a cut one');
+		assert.doesNotMatch(JSON.stringify(parts), /sk-1/);
+	});
+
+	test('a safe view reads the same as a safe copy, and gives the same object for the same', () => {
+		const { job } = run();
+		const value = { ...job, model: 'sk-12345', steps: [{ k: 'step', protected: true, act: 'a', got: 'b', why: SECRET }, { k: 'step', act: SECRET }], job: { log: SECRET } };
+		const view = lazyRecordTexts(value, safe);
+		assert.strictEqual(JSON.stringify(view), JSON.stringify(mapRecordTexts(value, safe)));
+		assert.deepStrictEqual([view.tasks[1] === view.tasks[1], view.tasks.find(t => t.id === 'T2') === view.tasks[1], Array.isArray(view.tasks), { ...view.tasks[1] }.title], [true, true, true, 'Login page of [protected]/plan.txt']);
+	});
+
+	test('an open call of a run that goes on is not read again and again from its log', async () => {
+		const reads: number[] = [];
+		let now = 0;
+		let ended = false;
+		const live = {} as IAiAgentLiveRun;
+		const read = async (no: number) => { reads.push(no); return no === 9 ? undefined : no === 1 || ended ? `Result: ${no}` : `Arguments: ${no}\n${CALL_NOT_ENDED}`; };
+		const ask = async (no: number) => keptCallTexts(live, read, () => now)(no);
+		assert.deepStrictEqual([await ask(1), await ask(1), await ask(2), await ask(2), await ask(9), await ask(9)].map(t => t?.split('\n')[0]), ['Result: 1', 'Result: 1', 'Arguments: 2', 'Arguments: 2', undefined, undefined]);
+		assert.deepStrictEqual(reads, [1, 2, 9, 9]);
+		now = 16_000;
+		ended = true;
+		assert.deepStrictEqual([await ask(1), await ask(2), await ask(2), reads.length], ['Result: 1', 'Result: 2', 'Result: 2', 5]);
 	});
 });

@@ -44,8 +44,8 @@ export interface IJobViewSource {
 
 export interface IJobViewHost extends IJobStepHost {
 	readonly place: 'card' | 'node' | 'chat' | 'tab' | 'web';
-	/** UI-236: only this is drawn, for the phone (jobForWeb.ts): how far it is, or with `task` the inside of one task. `turned`: what is open there. */
-	readonly only?: { readonly task?: string; readonly turned: readonly string[] };
+	/** UI-236: only this is drawn, for the phone (jobForWeb.ts): how far it is, or with `task` the inside of one task. `turned`: what is open there. `safe`: the job is a safe view already, the events are not: what is said of them goes through this. */
+	readonly only?: { readonly task?: string; readonly turned: readonly string[]; safe<T extends object>(of: T): T };
 	/** UI-223: where "All steps" stands instead of under the tasks: the card has it at its bottom, beside its other records. */
 	readonly stepsIn?: HTMLElement;
 	openTab?(): void;
@@ -120,7 +120,8 @@ class EventFacts {
 	private readonly begun = new Map<number, number>();
 	lines = 0;
 
-	update(job: IJob, events: readonly JobEvent[]): void {
+	/** `history`: its lines are counted. */
+	update(job: IJob, events: readonly JobEvent[], history: boolean): void {
 		if (events[0] !== this.first || events.length < this.read) {
 			this.first = events[0];
 			this.read = this.last = this.lines = 0;
@@ -128,7 +129,7 @@ class EventFacts {
 		}
 		for (; this.read < events.length; this.read++) {
 			const ev = events[this.read];
-			this.lines += historyLine(job, ev) ? 1 : 0;
+			this.lines += history && historyLine(job, ev) ? 1 : 0;
 			this.add(ev);
 			this.calls.add(ev);
 		}
@@ -325,7 +326,7 @@ export class JobView extends Disposable {
 	private placeOfCall(no: number): { readonly t: IJobTask; readonly place: IPlacedCall } | undefined {
 		const source = this.source;
 		if (source) {
-			this.seen.update(source.job, source.events);
+			this.seen.update(source.job, source.events, !this.host.only);
 		}
 		const place = this.seen.calls.get(no);
 		const t = source && place && taskOf(source.job, taskOfId(place.on));
@@ -357,7 +358,7 @@ export class JobView extends Disposable {
 		this.screen.job = job;
 		this.screen.live = running && !job.end;
 		this.screen.budget = budget;
-		this.seen.update(job, source.events);
+		this.seen.update(job, source.events, !this.host.only);
 		setAttrs(this.root, { 'data-job': job.id, 'data-phase': job.phase, 'data-end': job.end?.state ?? '' });
 		// (named by the job: nothing of one job, such as a half typed answer, stays in the view of another one)
 		drawKeyed(this.root, [group(`job ${job.id}`, 'job-parts', this.parts())]);
@@ -889,7 +890,8 @@ export class JobView extends Disposable {
 		const partRows = parts.map(p => this.taskRow(p));
 		// (a task that was split works itself when its parts are done: it puts them together)
 		const partsFirst = !!plan && parts.length > 0 && Date.parse(parts[0].at) <= Date.parse(plan.at);
-		const own = this.seen.ownCalls(t.id);
+		const outside = this.seen.ownCalls(t.id);
+		const own = this.host.only?.safe(outside) ?? outside;
 		const calls = (planning: boolean, title: string) => {
 			const of = own.filter(c => c.planning === planning).map(c => c.call);
 			return of.length ? [fold(s, {

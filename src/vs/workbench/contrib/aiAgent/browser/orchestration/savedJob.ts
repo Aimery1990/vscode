@@ -192,15 +192,22 @@ async function callTextAt(fileService: IFileService, place: IPlace | undefined, 
 			return text === undefined ? undefined : [text, ...rest].join('\n');
 		}
 	} catch { /* removed since then: only the newest logs of a card stay */ }
-	return 'This call is not in the log of the run any more.';
+	return CALL_NOT_THERE;
 }
+
+/** In the text of a call whose end is not in the log. */
+export const CALL_NOT_ENDED = 'No result was saved: the call had not ended.';
+const CALL_NOT_THERE = 'This call is not in the log of the run any more.';
+
+/** Whether the text of a call will not change any more. */
+export const isWholeCall = (text: string): boolean => !text.includes(CALL_NOT_ENDED) && text !== CALL_NOT_THERE;
 
 /** The same words as in a copied step of a card (formatAiAgentStep). */
 function callTextOf(l: IRunLogLine): string | undefined {
 	if (l.call === PROTECTED_NOT_RECORDED) {
 		return typeof l.not_run === 'string' ? `Why the call was not run:\n${l.not_run}` : undefined;
 	}
-	const answer = l.t === 'step_started' ? ['No result was saved: the call had not ended.']
+	const answer = l.t === 'step_started' ? [CALL_NOT_ENDED]
 		: l.status === 'blocked' ? ['Why the call was not run:', l.not_run, l.result]
 			: [l.status === 'failed' ? 'Error:' : 'Result:', l.result];
 	return [`Arguments: ${l.call ?? ''}`, ...answer].filter(x => typeof x === 'string').join('\n');
