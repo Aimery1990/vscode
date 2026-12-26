@@ -119,7 +119,7 @@ export class ReaderTts extends Disposable {
 			// not silent: one plain sentence first, then the original error (DEMOW-0131). makeNoteTicket
 			// hands the clip back with the note's folder once the note exists, so the card stores it and
 			// a re-opened card can still open the note this read aloud made (DEMOW-0123).
-			this.noteTicketDone = this.makeNoteTicket(clip).catch(err => {
+			this.noteTicketDone = this.makeNoteTicket(clip).then(() => undefined).catch(err => {
 				this.options.notificationService.error(`Could not make the note for the read aloud. Original error: ${(err as Error | undefined)?.message || String(err)}`);
 			});
 			return clip;

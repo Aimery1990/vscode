@@ -252,10 +252,13 @@ function parseAudioClips(raw: unknown): readonly IReaderAudioClip[] | undefined 
 		.map(item => ({
 			fileName: typeof item['fileName'] === 'string' ? item['fileName'] : '',
 			text: typeof item['text'] === 'string' ? item['text'] : '',
-			source: typeof item['source'] === 'string' ? item['source'] : undefined,
-			createdAt: positiveInteger(item['createdAt']),
+			// the same conditional style as stringifyReaderCardValue: a key that is not in the input
+			// stays out of the parsed clip, so a deepStrictEqual round-trip comparison is not tripped
+			// by `source: undefined`, `createdAt: undefined` or `page: undefined`
+			...(typeof item['source'] === 'string' && item['source'] ? { source: item['source'] } : {}),
+			...(positiveInteger(item['createdAt']) !== undefined ? { createdAt: positiveInteger(item['createdAt']) } : {}),
 			// the page the selection came from, read back so the row can say where it was read from
-			page: positiveInteger(item['page']),
+			...(positiveInteger(item['page']) !== undefined ? { page: positiveInteger(item['page']) } : {}),
 			// only a real browser-voice clip carries the flag; a normal clip has no key at all, so a
 			// deepStrictEqual round-trip comparison is not tripped by `browserVoice: undefined`
 			...(item['browserVoice'] === true ? { browserVoice: true } : {}),
