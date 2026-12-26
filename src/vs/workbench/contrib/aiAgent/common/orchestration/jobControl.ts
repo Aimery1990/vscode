@@ -355,9 +355,10 @@ export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, att
 	const by = attempt.report?.by;
 	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail').length;
 	// a checkpoint goes on while something moves; who only repeats itself (a stall) never goes on as it is
+	// (AI-37: unless everything passes: then it is told once more to finish)
 	const moves = !isUsedUp(step, attempt) && (!failed || gainOf(step, attempt).same.length < failed);
 	const open: Readonly<Record<Decision, boolean>> = {
-		continue: takesAsItIs(task, step, attempt) || (by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed),
+		continue: takesAsItIs(task, step, attempt) || (by === 'checkpoint' ? moves : by === 'stall' ? moves && allPassed(step, attempt) : by !== 'blocked' && !failed),
 		// (with an old program once more, not for ever: perhaps nothing had to be built)
 		retry: withoutGain(step, attempt, 'none') < CONTROL.attemptsWithoutGain + (oldBuild ? 1 : 0) && (oldBuild || !sameAgain(step, attempt)),
 		revise: step.attempts.filter(a => a.judgment?.decision === 'revise').length < CONTROL.revisionsPerStep,

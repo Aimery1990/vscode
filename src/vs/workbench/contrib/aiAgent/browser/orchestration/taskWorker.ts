@@ -151,7 +151,7 @@ export class TaskWorker {
 	private turns = 0;
 	private turnStart = 0;
 	/** The newest change, or build of a test, the worker was told about (IOldBuild.no). */
-	private toldToBuild = -1;
+	private readonly toldToBuild = { look: -1, report: -1 };
 	/** The files changed in the attempt so far, and since the last check. */
 	private changedNow = new Set<string>();
 	/** How many of them the job knows already, and when it was told. */
@@ -409,16 +409,17 @@ export class TaskWorker {
 
 	/** What the program sees before anything is tested: the worker does this first and reports again. */
 	private async notReady(token: CancellationToken): Promise<string | undefined> {
-		return this.buildFirst() ?? this.openPlaces(token);
+		return this.buildFirst('report') ?? this.openPlaces(token);
 	}
 
-	private buildFirst(): string | undefined {
+	/** `at` a look the worker reads it among other things and may still be in the middle of its work: the report asks for it once more. */
+	private buildFirst(at: 'look' | 'report'): string | undefined {
 		const old = this.e.facts.oldBuild(this.task.id);
 		// (a test that builds runs first, so the others try the new program)
 		const testsBuild = () => planSteps(this.task).flatMap(countedCases).some(c => !!c.command && buildsProgram(c.command));
-		if (old && old.no > this.toldToBuild && (old.half || !testsBuild())) {
+		if (old && old.no > this.toldToBuild[at] && (old.half || !testsBuild())) {
 			// (of each change once: it may be right that nothing has to be built)
-			this.toldToBuild = old.no;
+			this.toldToBuild[at] = old.no;
 			return buildFirstMessage(old);
 		}
 		return undefined;
@@ -828,7 +829,7 @@ export class TaskWorker {
 						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
 					}
 					this.beginAttempt(step, 'more');
-					return goOnMessage(this.task, step, attempt, this.buildFirst());
+					return goOnMessage(this.task, step, attempt, this.buildFirst('look'));
 				case 'retry':
 					await this.putBack(step, attempt, judgment.keep);
 					if (reply?.wrongCases.length) {
