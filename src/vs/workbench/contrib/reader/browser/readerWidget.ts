@@ -3,9 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -82,6 +83,11 @@ const READER_THEME = {
 	panelBorder: 'var(--vscode-panel-border)',
 	editorBackground: 'var(--vscode-editor-background)'
 };
+
+/** DEMOW-0136: the card width (in pixels) below which the two columns no longer fit side by side and
+ *  the card stacks them one above the other. Two columns need the document at least 200px wide plus
+ *  the 10px gap plus the 260px the notes list and the chat keep: 470px. */
+const READER_STACK_BELOW_WIDTH = 470;
 
 export class ReaderWidget extends Disposable {
 
@@ -194,6 +200,24 @@ export class ReaderWidget extends Disposable {
 			// clip, so a re-opened card can still open the note this reading aloud made (DEMOW-0123)
 			onNoteMade: clip => { this.replaceAudioClip(clip); void this.notesView.refresh(); }
 		});
+
+		// DEMOW-0136: the card follows the width of its own box, not of the window. A card narrower than
+		// READER_STACK_BELOW_WIDTH cannot hold two columns side by side (the document would be a thin
+		// strip), so it stacks them one above the other; a wider card goes back to the two columns of the
+		// design sketch. The class is set before the first paint, so a card that opens narrow never shows
+		// the squeezed two-column layout for a moment.
+		const applyStackLayout = (width: number) => {
+			this.element.classList.toggle('reader-stacked', width > 0 && width < READER_STACK_BELOW_WIDTH);
+		};
+		applyStackLayout(this.element.clientWidth);
+		const layoutObserver = typeof mainWindow.ResizeObserver === 'function'
+			? new mainWindow.ResizeObserver(entries => {
+				const width = entries[entries.length - 1]?.contentRect.width ?? this.element.clientWidth;
+				applyStackLayout(width);
+			})
+			: undefined;
+		layoutObserver?.observe(this.element);
+		this._register(toDisposable(() => layoutObserver?.disconnect()));
 
 		void this.refreshFiles();
 	}

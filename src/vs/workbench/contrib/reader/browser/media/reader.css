@@ -11,13 +11,18 @@
  * The height is a fixed 560px and NOT a max-height: a card whose height grew with its content would be
  * pushed to thousands of pixels by a long document (A5: 200 lines made the card 5926px). The three boxes
  * inside - the document (.reader-document-view), the notes list (.reader-notes-list) and the chat
- * (.reader-chat-docked) - each scroll in their own fixed-height box, so nothing stretches the card. */
+ * (.reader-chat-docked) - each scroll in their own fixed-height box, so nothing stretches the card.
+ * DEMOW-0136: `min-width: 0` lets the card shrink inside a narrow editor (a flex item does not shrink
+ * below its content otherwise) instead of pushing the card wider than the page, and `overflow-x: auto`
+ * lets a very narrow card scroll sideways instead of squeezing the document below its 200px minimum. */
 .reader-widget {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
 	height: 560px;
 	min-height: 0;
+	min-width: 0;
+	overflow-x: auto;
 	box-sizing: border-box;
 	background: var(--vscode-editor-background);
 	color: var(--vscode-editor-foreground);
@@ -55,6 +60,7 @@
 	gap: 10px;
 	flex: 1;
 	min-height: 0;
+	min-width: 0;
 }
 
 .reader-left {
@@ -75,6 +81,49 @@
 	flex-direction: column;
 	gap: 8px;
 	min-height: 0;
+}
+
+/* DEMOW-0136: a card that is too narrow for two columns keeps one column above the other, so the
+ * document keeps at least its 200px and nothing is squeezed into a thin strip. The card grows in
+ * height (still at least 560px, design section 1) and every box inside keeps its own fixed height and
+ * scrolls inside it, so a long document never stretches the card and nothing spills past it. The class
+ * is set by ReaderWidget when the card is narrower than READER_STACK_BELOW_WIDTH (200 document +
+ * 10 gap + 260 right column); the widths are pixels of the card, not of the window. */
+.reader-widget.reader-stacked {
+	height: auto;
+	min-height: 560px;
+}
+
+.reader-widget.reader-stacked .reader-columns {
+	flex-direction: column;
+}
+
+.reader-widget.reader-stacked .reader-left {
+	flex: 0 0 auto;
+	height: 400px;
+	/* the document never goes below its 200px reading width, even in a very narrow card: the card
+	 * scrolls sideways (its own overflow-x) instead of squeezing it */
+	min-width: 200px;
+}
+
+.reader-widget.reader-stacked .reader-right {
+	flex: 0 0 auto;
+	min-width: 0;
+}
+
+.reader-widget.reader-stacked .reader-audio-host {
+	flex: 0 0 auto;
+	max-height: 160px;
+}
+
+.reader-widget.reader-stacked .reader-notes-host {
+	flex: 0 0 auto;
+	height: 220px;
+}
+
+.reader-widget.reader-stacked .reader-chat-host {
+	flex: 0 0 auto;
+	height: 300px;
 }
 
 /* DEMOW-0135: the read aloud box keeps its share of the right column (about a third) and scrolls
