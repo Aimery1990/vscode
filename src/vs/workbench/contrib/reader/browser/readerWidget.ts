@@ -199,12 +199,22 @@ export class ReaderWidget extends Disposable {
 	}
 
 	override dispose(): void {
-		// B10: everything this card built (document view, notes, chat, audio players) goes with it
+		// B10 / DEMOW-0132: closing the ticket page or switching the card away takes EVERYTHING this card
+		// built with it. The order matters: the audio players first (they hold their own DOM and audio
+		// element), then the chat (it hides its widget and disposes the listeners of the docked host),
+		// then the notes list (the row and detail listeners of the last refresh), then the document view
+		// (the listeners of the document open now, the open PDF pages and their scroll / mouse listeners),
+		// and finally this class's own listeners (the file select and the Import button). super.dispose()
+		// releases those last ones, so reopening the same ticket builds one card again and nothing of the
+		// old one is left on the page.
 		for (const player of this.audioPlayers) {
 			player.dispose();
 		}
 		this.audioPlayers = [];
 		this.chatHostWidget.dispose();
+		this.notesView.dispose();
+		this.documentView.dispose();
+		this.tts.dispose();
 		super.dispose();
 	}
 

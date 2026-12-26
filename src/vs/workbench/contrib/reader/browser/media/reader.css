@@ -7,7 +7,11 @@
  * card is readable in the dark AND the light theme (B9). No hard-coded white or black anywhere.
  */
 
-/* --- the card body: two columns, fixed height (design section 1) --- */
+/* --- the card body: two columns, fixed height (design section 1, A5) ---
+ * The height is a fixed 560px and NOT a max-height: a card whose height grew with its content would be
+ * pushed to thousands of pixels by a long document (A5: 200 lines made the card 5926px). The three boxes
+ * inside - the document (.reader-document-view), the notes list (.reader-notes-list) and the chat
+ * (.reader-chat-docked) - each scroll in their own fixed-height box, so nothing stretches the card. */
 .reader-widget {
 	display: flex;
 	flex-direction: column;
@@ -43,23 +47,6 @@
 	border: 1px solid var(--vscode-dropdown-border);
 	border-radius: 2px;
 	padding: 2px 4px;
-}
-
-/* the Import button: theme colours (B9) */
-.reader-import-btn {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
-	border: none;
-	border-radius: 2px;
-	padding: 3px 8px;
-	cursor: pointer;
-}
-
-.reader-import-btn:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
 }
 
 /* --- the two columns --- */
@@ -125,17 +112,31 @@
 	font-weight: 600;
 }
 
-/* the notes refresh button: theme colours so the codicon glyph is visible in dark AND light (B9) */
+/* the notes refresh button (B9): the class carries only its place in the header; its theme colours come
+ * from the shared .reader-card-btn rule below, so one rule sets the colours of every card button. */
 .reader-notes-refresh {
 	margin-left: auto;
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
-	border: none;
-	border-radius: 2px;
-	padding: 3px 6px;
-	cursor: pointer;
 }
 
+/* --- the card buttons (B9): ONE rule for the Import button and the notes refresh button, so both use
+ * the same workbench theme colours and the codicon glyph is visible in dark AND light. A browser default
+ * button is white with a light glyph, which is why the old default buttons were hard to see in dark. */
+.reader-import-btn,
+.reader-notes-refresh {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+	font-family: inherit;
+	font-size: 11px;
+}
+
+.reader-import-btn:hover,
 .reader-notes-refresh:hover {
 	background: var(--vscode-button-secondaryHoverBackground);
 }

@@ -8,7 +8,7 @@ import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IReaderSelectionContext } from './readerDocumentView.js';
@@ -83,6 +83,11 @@ export class ReaderNotesView extends Disposable {
 	private readonly options: IReaderNotesViewOptions;
 	private readonly refreshBtn: HTMLButtonElement;
 	private notes: IReaderNoteEntry[] = [];
+	/** The listeners of the rows and buttons drawn by the LAST refresh (B10). Every refresh clears it
+	 *  first and puts its own listeners in it, so the list of a ticket with 30 notes does not keep 30
+	 *  old row listeners alive. The refresh button's own listener is registered once in the
+	 *  constructor and is not in here. */
+	private readonly listDisposables = new DisposableStore();
 
 	constructor(parent: HTMLElement, options: IReaderNotesViewOptions) {
 		super();
@@ -115,6 +120,9 @@ export class ReaderNotesView extends Disposable {
 		const refreshIcon = append(this.refreshBtn, $('span'));
 		refreshIcon.className = ThemeIcon.asClassName(Codicon.sync);
 		this._register(addDisposableListener(this.refreshBtn, EventType.CLICK, () => { void this.refresh(); }));
+		// B10: the listeners of the rows and of the detail buttons live in this store; a new refresh or a
+		// new detail clears it first, so opening notes again does not stack listeners on the card.
+		this._register(this.listDisposables);
 
 		this.listHost = append(this.element, $('div.reader-notes-list'));
 		this.listHost.style.overflow = 'auto';
@@ -157,6 +165,8 @@ export class ReaderNotesView extends Disposable {
 	}
 
 	private renderList(): void {
+		// B10: the rows drawn before are gone, so their listeners go too (no pile-up on every refresh)
+		this.listDisposables.clear();
 		clearNode(this.listHost);
 		if (this.notes.length === 0) {
 			append(this.listHost, $('div.reader-notes-empty', undefined, 'No notes yet. Select text in the document and choose Make note.')).style.fontSize = '11px';
@@ -198,11 +208,13 @@ export class ReaderNotesView extends Disposable {
 				excerpt.style.textOverflow = 'ellipsis';
 			}
 			// DEMOW-0128 item 3: a click opens the note (its ticket page in the editor) and shows its text below
-			this._register(addDisposableListener(row, EventType.CLICK, () => { void this.showNote(note); }));
+			this.listDisposables.add(addDisposableListener(row, EventType.CLICK, () => { void this.showNote(note); }));
 		}
 	}
 
 	private async showNote(note: IReaderNoteEntry): Promise<void> {
+		// B10: the detail of the note shown before is replaced, so its buttons' listeners go with it
+		this.listDisposables.clear();
 		this.detailHost.style.display = 'block';
 		clearNode(this.detailHost);
 		const titleEl = document.createElement('div');
@@ -220,7 +232,7 @@ export class ReaderNotesView extends Disposable {
 			jump.className = 'reader-note-goto';
 			jump.textContent = `Go to page ${note.page}`;
 			this.detailHost.appendChild(jump);
-			this._register(addDisposableListener(jump, EventType.CLICK, () => this.options.onSelect?.(note, note.page)));
+			this.listDisposables.add(addDisposableListener(jump, EventType.CLICK, () => this.options.onSelect?.(note, note.page)));
 		}
 		// DEMOW-0128 item 3: "Open" the note itself (its ticket page), so a click does more than select a row
 		const open = document.createElement('button');
@@ -228,7 +240,7 @@ export class ReaderNotesView extends Disposable {
 		open.className = 'reader-note-open';
 		open.textContent = 'Open note';
 		this.detailHost.appendChild(open);
-		this._register(addDisposableListener(open, EventType.CLICK, () => this.options.onOpenNote?.(note)));
+		this.listDisposables.add(addDisposableListener(open, EventType.CLICK, () => this.options.onOpenNote?.(note)));
 		try {
 			const text = await readNoteBodyText(note, this.options.fileService);
 			// DEMOW-0128 item 1: the note text is a note description written in Markdown (quote lines, headings),
