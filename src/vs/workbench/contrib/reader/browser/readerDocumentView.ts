@@ -460,7 +460,18 @@ export class ReaderDocumentView extends Disposable {
 					continue;
 				}
 				// the page counts as rendered only after the text layer is laid out (the spans exist)
-				await renderTextLayerSafe(textContent, textLayer, viewport);
+				// The layer uses the DISPLAYED size: the canvas is shown at fitScale (the page is scaled to
+				// the column width), so the layer's coordinates use the same effective scale and the
+				// transparent words sit exactly over the words the canvas draws (DEMOW-0125: an aligned
+				// text layer; with the raw viewport scale the words landed right of and below the canvas).
+				const displayScale = viewport.scale * fitScale;
+				const textViewport = {
+					width: Math.floor(viewport.width * fitScale),
+					height: Math.floor(viewport.height * fitScale),
+					scale: displayScale,
+					convertToViewportPoint: (x: number, y: number) => [x * displayScale, (viewport.height - y) * displayScale],
+				};
+				await renderTextLayerSafe(textContent, textLayer, textViewport);
 				pageHost.dataset.rendered = 'true';
 				delete pageHost.dataset.rendering;
 			} catch (err) {
@@ -671,6 +682,8 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		x: number;
 		baselineY: number;
 		fontSize: number;
+		/** The item's own width in PDF units (from getTextContent), used to reserve the word's width. */
+		width: number;
 	}
 	const placed: ILayerItem[] = [];
 	for (const item of textContent.items) {
@@ -679,7 +692,7 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		}
 		const fontSize = (item.height && item.height > 0 ? item.height : 12) * scale;
 		const [px, py] = toPoint(item.transform[4], item.transform[5]);
-		placed.push({ str: item.str, x: px, baselineY: py, fontSize });
+		placed.push({ str: item.str, x: px, baselineY: py, fontSize, width: item.width ?? 0 });
 	}
 
 	// 2. group the items into lines: same baseline within half a line height (a text block can split a
