@@ -382,6 +382,8 @@ export function runLogLineOf(text: string, place: { readonly index: number; read
 }
 
 const VERDICT_WORDS: Readonly<Record<string, string>> = { met: 'as expected', partly: 'partly as expected', not: 'not as expected' };
+/** AI-37: the parts of a reply. */
+const ENDED_PART: Readonly<Record<string, string>> = { text: 'text', thinking: 'thinking', arguments: 'call of a tool' };
 
 /** Reads the lines one after the other (as they are written, or from the file) and writes the readable version. */
 export class RunLogView {
@@ -524,6 +526,9 @@ export class RunLogView {
 			case 'sent_back':
 			case 'review':
 				this.line(l, `${l.t === 'review' ? `Review (${str(l.by) || 'check'}): ` : l.t === 'sent_back' ? `A call of ${str(l.tool)} was sent back to the agent, not run: ` : ''}${plain(str(l.text), 400)}`);
+				break;
+			case 'reply_ended':
+				this.line(l, `A reply of the AI${str(l.role) ? ` (${str(l.role)})` : ''} was ended after ${num(l.chars) ?? '?'} characters, for its ${ENDED_PART[str(l.part)] ?? 'text'} said the same again and again: ${plain(str(l.repeats), 200) || 'one word without an end'}`);
 				break;
 			case 'permission_wait':
 				if (l.phase === 'start') {

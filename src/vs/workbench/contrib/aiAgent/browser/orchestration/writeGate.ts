@@ -78,6 +78,11 @@ export class WriteGate {
 		}
 	}
 
+	/** The other tasks that change something now, or whose test is alone. */
+	others(task: string): string[] {
+		return [...new Set([...this.othersOf(task).map(c => c.task), ...(this.shut?.tests ?? []).filter(t => t !== task)])];
+	}
+
 	/** A call from inside a test or a change of the same task goes on: it would wait for itself. */
 	private isShutFor(task: string): boolean {
 		return !!this.shut?.tests.some(t => t !== task) && ![...this.changes].some(c => c.task === task);

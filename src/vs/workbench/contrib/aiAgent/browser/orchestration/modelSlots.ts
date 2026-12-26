@@ -27,6 +27,10 @@ export class SlottedTransport implements ILlmTransport {
 		this.slots = Math.max(1, Math.floor(slots) || 1);
 	}
 
+	get live(): boolean {
+		return !!this.inner.live;
+	}
+
 	/** One more, or one less, may be open at once from now on. */
 	addSlots(n: 1 | -1): void {
 		this.slots += n;

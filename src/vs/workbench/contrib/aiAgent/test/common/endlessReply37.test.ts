@@ -1,0 +1,106 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { EndlessReply, ReplyPart } from '../../common/endlessReply.js';
+
+/** AI-37: a reply that says the same for ever is noticed while it is written; one that is only long, or whose lines are alike, is not. */
+suite('AI-37 endless replies', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const of = (n: number, line: (i: number) => string) => Array.from({ length: n }, (_, i) => line(i)).join('');
+	/** Always the same "random" numbers. */
+	const dice = (seed = 7) => (n: number) => (seed = seed * 48271 % 2147483647) % n;
+	const WORDS = 'open close page picture button window folder reader book mark line title color theme light dark start stop save load search find result state wait check image text table row name value first last next before after'.split(' ');
+	const texts = (n: number, seed?: number) => { const d = dice(seed); return of(n, () => `${WORDS[d(WORDS.length)]} `); };
+	/** The characters after which it was noticed, as they come from a model: a few at a time; undefined: never. */
+	const noticed = (text: string, part: ReplyPart = 'text') => {
+		const reply = new EndlessReply();
+		for (let i = 0; i < text.length; i += 7) {
+			if (reply.push(part, text.slice(i, i + 7))) {
+				return reply.chars;
+			}
+		}
+		return undefined;
+	};
+	const within = (text: string, least: number, most: number, part?: ReplyPart) => {
+		const at = noticed(text, part) ?? Infinity;
+		assert.ok(at >= least && at <= most, `noticed after ${at} characters, expected ${least} to ${most}`);
+	};
+
+	test('the same sentence, or the same page, again and again', () => {
+		within(of(9000, () => 'I will check the window again. '), 16_000, 25_000);
+		within(of(9000, () => 'I will check the window again. '), 16_000, 25_000, 'thinking');
+		const page = `${texts(400)}\n`;
+		within(of(60, () => page), 16_000, 40_000);
+		const long = `${texts(3000)}\n`;
+		within(of(20, () => long), 60_000, 120_000);
+		within(of(9000, () => '再检查一次窗口，然后继续。'), 16_000, 30_000);
+	});
+
+	test('a word that never ends, and a line without spaces', () => {
+		within('a'.repeat(300_000), 16_000, 150_000);
+		within('ab-'.repeat(100_000), 16_000, 30_000, 'arguments');
+	});
+
+	test('a loop with a slip now and then is one too', () => {
+		const d = dice();
+		within(of(8000, () => `Wait, let me read the file once more before I go on. ${d(110) ? '' : `${WORDS[d(WORDS.length)]} `}`), 16_000, 80_000);
+	});
+
+	test('a list that only counts on: later, for it may be meant', () => {
+		within(of(30_000, i => `Line ${i} is fine. `), 64_000, 110_000);
+		within(of(30_000, i => `| ${i} | ${i * 3 + 5} | ok |\n`), 64_000, 130_000);
+		assert.strictEqual(noticed(of(2500, i => `Line ${i} is fine. `)), undefined);
+	});
+
+	test('a long table with rows that are alike goes on', () => {
+		const d = dice();
+		assert.strictEqual(noticed(of(12_000, i => `| ${i} | ${d(900)} | ok | ${d(100)} |\n`)), undefined);
+		assert.strictEqual(noticed(of(9000, () => `| run | ${WORDS[d(WORDS.length)]}${d(999)} | dark | passed | no error | 0 |\n`)), undefined);
+	});
+
+	test('a long file and a list of similar tests go on', () => {
+		const d = dice(), w = () => WORDS[d(WORDS.length)];
+		assert.strictEqual(noticed(texts(60_000), 'arguments'), undefined);
+		assert.strictEqual(noticed(of(900, () => `test('${w()} ${w()} ${w()} ${w()}', async () => {\n\tconst b = bench({ 'a.txt': 'white' });\n\tawait b.run();\n\tassert.deepStrictEqual(b.files.get('a.txt'), 'red');\n\tassert.ok(b.store.job.tasks.every(t => t.state === 'completed'));\n});\n`), 'arguments'), undefined);
+		assert.strictEqual(noticed(of(600, i => `<div class="card"><div class="card-body"><img class="card-img" src="img/${w()}-${i}.png" alt="picture"/><h3 class="card-title">${w()} ${w()}</h3><p class="card-text">Read more about it here.</p><a class="btn btn-primary" href="#">Open</a></div></div>\n`), 'arguments'), undefined);
+	});
+
+	test('a file that is thought about three times and then written goes on: the parts are looked at one by one', () => {
+		const file = texts(6000), reply = new EndlessReply();
+		assert.deepStrictEqual([...['thinking', 'thinking', 'thinking', 'text', 'arguments'] as const].map(p => reply.push(p, file)), [false, false, false, false, false]);
+	});
+
+	test('a drawing and a grid of zeros have many equal signs, and go on', () => {
+		assert.strictEqual(noticed(of(60, () => `${'0,'.repeat(100)}\n`), 'arguments'), undefined);
+		assert.strictEqual(noticed(`${'#'.repeat(120)}\n${of(60, () => `#${'.'.repeat(118)}#\n`)}${'#'.repeat(120)}\n`, 'arguments'), undefined);
+	});
+
+	test('what it says at the end can be shown', () => {
+		const reply = new EndlessReply();
+		assert.strictEqual(reply.repeats, undefined);
+		const all = of(3000, () => 'I will check the\nwindow again. ');
+		assert.strictEqual(reply.push('text', all), true);
+		const { part, chars, says } = reply.repeats!;
+		assert.deepStrictEqual([part, chars, says.endsWith('I will check the window again.'), says.length <= 160], ['text', all.length, true, true], says);
+	});
+
+	test('the sample has only whole words: half of a key would not be known as one, and be shown', () => {
+		const KEY = `sk-${'Ab9'.repeat(12)}`;
+		for (const line of [`Use ${KEY} now. `, `\u5bc6\u94a5\u662f${KEY}\uff0c`]) {
+			const all = of(3000, () => line);
+			for (let cut = 0; cut < line.length; cut++) {
+				const reply = new EndlessReply();
+				assert.ok(reply.push('thinking', all.slice(0, 60_000 + cut)));
+				const rest = reply.repeats!.says.split(KEY).join('');
+				assert.ok(!/sk-|Ab9/.test(rest), `${cut}: ${reply.repeats!.says}`);
+			}
+		}
+		const reply = new EndlessReply();
+		assert.ok(reply.push('arguments', 'abc'.repeat(100_000)));
+		assert.strictEqual(reply.repeats!.says, '');
+	});
+});

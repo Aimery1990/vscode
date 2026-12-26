@@ -6,10 +6,10 @@ import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
 import { commitReminder, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
-import { sameApproach, triedApproaches } from './jobControl.js';
+import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
-import { allOf, BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf, whole } from './jobModel.js';
+import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -322,12 +322,16 @@ export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttemp
 }
 
 /** Looked at in between: the work goes on. */
-export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
-	const counted = countedCases(step);
-	const all = counted.length > 0 && counted.every(c => outcomeOf(attempt, c.id)?.got === 'pass');
-	return all
-		? `Your work was tested in between: all tests of this step pass. Finish the step now: ${reportAgain(t).replace(' again', '')}.`
-		: paragraphs('Your work was looked at in between. Go on with this step.', attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`);
+export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt, build?: string): string {
+	const next = attempt.judgment?.next;
+	const now = next && `What to do now: ${next}`;
+	if (!allPassed(step, attempt)) {
+		return paragraphs('Your work was looked at in between. Go on with this step.', build, now);
+	}
+	// (the tests do not see all that was asked for: what the Judge named comes first)
+	const finish = `${reportAgain(t).replace(' again', '')}.`;
+	const passed = 'Your work was tested in between: all tests of this step pass.';
+	return build || now ? paragraphs(passed, build, now, `Then finish the step: ${finish}`) : `${passed} Finish the step now: ${finish}`;
 }
 
 /** Everything is accepted; what is left is a commit, or the text the user reads. */
@@ -343,7 +347,7 @@ export function closingMessage(t: IJobTask, o: { readonly commit: readonly strin
 /** What the Executor said about accepted work; the program's own words when it never reported. */
 export function acceptedText(a: IJobAttempt | undefined): string {
 	return !a?.report ? '' : a.report.by !== 'stall' && a.report.by !== 'checkpoint' ? allOf(a.report)!
-		: `It is done and all its tests passed. The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
+		: `${a.check.every(r => r.got === 'pass') ? 'It is done and all its tests passed.' : 'No test of it failed, and some gave no result.'} The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
 }
 
 /** What the other tasks and the final answer get from a task: the reports of its accepted steps. */

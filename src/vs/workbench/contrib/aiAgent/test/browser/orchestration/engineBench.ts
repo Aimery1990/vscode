@@ -219,7 +219,7 @@ export class EngineBench {
 
 	// ----- the files and the commands -----
 
-	private runCheck(line: string): { exitCode: number; output: string; changed: string[] } {
+	private runCheck(line: string): { exitCode: number; output: string; timedOut?: boolean; changed: string[] } {
 		this.commands.push(line);
 		const before = new Map(this.files);
 		const r = this.runCommand(line);
@@ -227,7 +227,7 @@ export class EngineBench {
 		return { ...r, changed: [...new Set([...before.keys(), ...this.files.keys()])].filter(p => before.get(p) !== this.files.get(p)) };
 	}
 
-	private runCommand(line: string): { exitCode: number; output: string } {
+	private runCommand(line: string): { exitCode: number; output: string; timedOut?: boolean } {
 		for (const part of line.split(' && ')) {
 			const [verb, file, ...rest] = part.trim().split(/\s+/);
 			const word = rest.join(' ');
@@ -238,6 +238,10 @@ export class EngineBench {
 			}
 			if (verb === 'garbled') {
 				return { exitCode: 2, output: '/bin/bash: -c: line 0: unexpected EOF while looking for matching `"\'\n/bin/bash: -c: line 1: syntax error: unexpected end of file' };
+			}
+			if (verb === 'hangs') {
+				// (it never ends when the word is there: its time runs out)
+				return text?.includes(word) ? { exitCode: 124, output: 'waiting for the window', timedOut: true } : { exitCode: 1, output: `${file} says: ${text}` };
 			}
 			if (!['has', 'lacks', 'none'].includes(verb)) {
 				return { exitCode: 127, output: `bash: ${verb}: command not found` };

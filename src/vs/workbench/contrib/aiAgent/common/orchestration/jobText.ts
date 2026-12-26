@@ -567,7 +567,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 			return line('note', ev.text);
 		case 'end':
 			return line('state', `The work ended: ${sentences(END_LABELS[ev.state], ev.why)}`);
-		case 'action': case 'before': case 'not_back': case 'checking': case 'result':
+		case 'action': case 'before': case 'not_back': case 'checking': case 'trying': case 'asks': case 'result':
 			return undefined;
 		default:
 			// a kind of a newer version

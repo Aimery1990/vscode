@@ -8,7 +8,7 @@ import { ThinkingSession } from '../../common/agentEffort.js';
 import { isToolConflictText } from '../../common/thinkingLevels.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolPictures, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
+import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -158,10 +158,10 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
-		return withRoomForAnswer(() => this.runOnce(ctx), () => this.thinking.lower(), t => ctx.onNotice(t));
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
 	}
 
-	private async runOnce(ctx: ITurnContext): Promise<IModelTurn> {
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
 		const url = `${cleanOpenAiBase(this.options.provider.baseUrl)}/responses`;
 		const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.options.provider.apiKey}` };
 		const name = providerLabel(this.options.provider.providerId);
@@ -271,6 +271,9 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	}
 }
 
+/** What servers call the part of a reply the model thinks in. */
+const THINKING_NAMES = ['reasoning_content', 'reasoning'] as const;
+
 export class OpenAiChatAdapter implements ILlmAdapter {
 	private messages: IChatMessage[];
 	/** CI-148: the earlier turns after the system message (the current user message follows them). */
@@ -358,7 +361,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		if (this.responses) {
 			return this.responses.runTurn(ctx);
 		}
-		return withRoomForAnswer(() => this.runOnce(ctx), () => this.thinking.lower(), t => ctx.onNotice(t));
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
 	}
 
 	/** Goes on with the Responses API for the rest of the conversation. */
@@ -368,7 +371,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		return responses;
 	}
 
-	private async runOnce(ctx: ITurnContext): Promise<IModelTurn> {
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
 		if (this.responses) {
 			return this.responses.runTurn(ctx);
 		}
@@ -475,14 +478,18 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		this.previousEnd = this.messages.length - 1;
 		// CI-175: "length": the reply was cut off at the output limit (tool arguments may end early)
 		let cutOff = false;
+		let thinkingName: typeof THINKING_NAMES[number] | undefined;
 		const parser = new SseParser(json => {
-			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
+			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
 			const delta = choice?.delta;
 			if (choice?.finish_reason === 'length') {
 				cutOff = true;
 			}
-			if (delta?.reasoning_content) {
-				ctx.onThinking(delta.reasoning_content);
+			// (AI-37: newer servers call it "reasoning"; one that sends both names says the same twice)
+			thinkingName ??= THINKING_NAMES.find(n => delta?.[n] && typeof delta[n] === 'string');
+			const thought = thinkingName && delta?.[thinkingName];
+			if (thought) {
+				ctx.onThinking(thought);
 			}
 			if (delta?.content) {
 				text += delta.content;
@@ -493,7 +500,10 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				const entry = toolCallsMap.get(idx) || { id: '', name: '', arguments: '' };
 				if (tc.id) { entry.id = tc.id; }
 				if (tc.function?.name) { entry.name += tc.function.name; }
-				if (tc.function?.arguments) { entry.arguments += tc.function.arguments; }
+				if (tc.function?.arguments) {
+					entry.arguments += tc.function.arguments;
+					ctx.watch('arguments', tc.function.arguments);
+				}
 				toolCallsMap.set(idx, entry);
 			}
 			// CI-191: the cached part of the input (OpenAI and Alibaba Cloud: prompt_tokens_details.cached_tokens; some
@@ -505,6 +515,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			}
 		});
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		ctx.whole();
 		parser.end();
 
 		// CI-175: arguments that are not valid JSON are kept in the call (not run) and replayed as {} (never resent)

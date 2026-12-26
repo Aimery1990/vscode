@@ -3,11 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { AgentRequestEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
+import { EndlessReply, IRepeats, ReplyPart } from '../../common/endlessReply.js';
 import { mostPictures, PICTURE_REFUSED_NOTICE, pictureGone, pictureNotTaken, pictureRefused, PICTURES_IN_TALK } from '../../common/pictures.js';
 import { parseToolArguments } from '../../common/toolArgs.js';
 import { ICompactOlderToolResults, IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
@@ -21,6 +22,12 @@ import { IStubOlderToolResults, stubOlderToolResults } from '../../common/agentL
 
 /** The part of IRequestService the loop uses. */
 export interface ILlmTransport {
+	/**
+	 * AI-37: it hands on each piece of a reply while the model writes it, and the end of a request reaches the server. The
+	 * request service of the window does not: the main process gathers the whole reply first. There nothing is won by ending
+	 * a reply that goes round: it is written already, and what is useful in it would be lost.
+	 */
+	readonly live?: boolean;
 	request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext>;
 }
 
@@ -129,6 +136,16 @@ export interface ITurnContext {
 	onText(text: string): void;
 	onThinking(text: string): void;
 	onNotice(text: string): void;
+	/** AI-37: a piece of the reply came, also what is not shown (the arguments of a call); `chars`: of the reply so far. */
+	onWriting?(part: ReplyPart, chars: number): void;
+}
+
+/** AI-37: what an adapter gets for one request: its reply is watched while it is written. */
+export interface IWatchedContext extends ITurnContext {
+	/** A piece of a part that onText and onThinking do not get. */
+	watch(part: ReplyPart, text: string): void;
+	/** To be called when the reply is read to its end, before it goes into the conversation: throws when it was ended because it goes round. */
+	whole(): void;
 }
 
 /** One model answer. */
@@ -142,6 +159,59 @@ export interface IModelTurn {
 	readonly usage?: { readonly input: number; readonly output: number; readonly cached?: number };
 	/** CI-273: the output limit was reached before the answer was finished (thinking counts too). */
 	readonly cutOff?: boolean;
+	/** AI-37: the reply went round and round and was ended, and about how many tokens it had. Nothing of it is in the conversation. */
+	readonly endless?: IRepeats & { readonly tokens: number };
+}
+
+/** AI-37: the reply was ended while it was written. */
+class EndlessReplyError extends Error { }
+
+/**
+ * AI-37: one request. Over a live transport a reply that goes round and round is ended (see endlessReply.ts): what comes back
+ * is a turn that says nothing, and the conversation is as it was before the request. Over any other its pieces are only told.
+ */
+export async function untilItGoesRound(ctx: ITurnContext, transport: Pick<ILlmTransport, 'live'>, run: (ctx: IWatchedContext) => Promise<IModelTurn>): Promise<IModelTurn> {
+	const stop = new CancellationTokenSource();
+	// (let go of at the cancel, not only at the end: a request that never answers and does not hear the cancel has no end)
+	const end = () => { stop.cancel(); asked.dispose(); };
+	const asked = ctx.token.onCancellationRequested(end);
+	if (ctx.token.isCancellationRequested) {
+		end();
+	}
+	const reply = transport.live ? new EndlessReply() : undefined;
+	let chars = 0;
+	const watch = (part: ReplyPart, text: string) => {
+		chars += text.length;
+		if (reply?.push(part, text)) {
+			end();
+		}
+		ctx.onWriting?.(part, chars);
+	};
+	// (also when the user stops it at that moment: nobody wants to read those words as the answer)
+	const ended = () => reply?.repeats !== undefined;
+	try {
+		return await run({
+			token: stop.token,
+			onText: text => { watch('text', text); ctx.onText(text); },
+			onThinking: text => { watch('thinking', text); ctx.onThinking(text); },
+			onNotice: text => ctx.onNotice(text),
+			watch,
+			whole: () => {
+				if (ended()) {
+					throw new EndlessReplyError();
+				}
+			}
+		});
+	} catch (err) {
+		// (a transport may also throw when its request is ended)
+		if (!ended()) {
+			throw err;
+		}
+		return { text: '', toolCalls: [], endless: { ...reply!.repeats!, tokens: Math.ceil(chars / 4) } };
+	} finally {
+		asked.dispose();
+		stop.dispose();
+	}
 }
 
 /** CI-273: the notice of a step that was asked again with less thinking. */

@@ -58,6 +58,8 @@ const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
 	not_back: { e: 'not_back', on: 'T1/S1', n: 9, paths: ['a.ts'] },
 	changed: { e: 'changed', on: 'T9/S1', n: 1, files: [] },
 	checking: { e: 'checking', on: 'T1/S1', n: 9 },
+	trying: { e: 'trying', on: 'T1/S9', n: 1, id: 'T1/S9/C1' },
+	asks: undefined,
 	got: { e: 'got', on: 'T1/S1', n: 9, id: 'T1/S1/C1', got: 'pass' },
 	judge: { e: 'judge', on: 'T1/S1', n: 9, by: 'rule', progress: 'progress', decision: 'continue', why: 'All tests passed' },
 	artifact: { e: 'artifact', task: 'T9', name: 'the form', from: 'T9/S1' },
@@ -84,6 +86,36 @@ suite('AI-07 jobModel: events make the job', () => {
 		const job = jobOf({ e: 'phase', phase: 'accepting' }, { e: 'goal', goal: 'A page', constraints: ['no colours'] }, { e: 'note', text: 'one' }, { e: 'note', text: 'two' });
 		assert.deepStrictEqual([job.phase, job.goal, job.constraints], ['accepting', 'A page', ['no colours']]);
 		assert.deepStrictEqual(job.notes, [{ at: time(2), text: 'one' }, { at: time(3), text: 'two' }]);
+	});
+
+	test('UI-234: which test runs or waits now, and which model calls go on; everything that ends them', () => {
+		const job = jobOf({ e: 'task', id: 'T1', ...TASK }, { e: 'plan', task: 'T1', v: 1, by: 'planner' }, { e: 'step', id: 'T1/S1', title: 'x', expected: ['x'] },
+			...['C1', 'C2'].map((c): JobEventInput => ({ e: 'case', id: `T1/S1/${c}`, covers: 'x', what: 'x', how: 'command', kind: 'new', by: 'verifier' })), { e: 'attempt', on: 'T1/S1', n: 1, start: 'first' });
+		const [step] = job.tasks[0].steps;
+		const on = { on: 'T1/S1', n: 1 }, id = 'T1/S1/C1';
+		const begins: JobEventInput = { e: 'trying', ...on, id };
+		apply(job, { ...begins, as: 'waits', for: ['T2'] }, 7);
+		assert.deepStrictEqual(copy(step.trying), { id, at: time(7), as: 'waits', for: ['T2'] });
+		apply(job, begins, 8);
+		assert.deepStrictEqual(copy(step.trying), { id, at: time(8) });
+		// (the result of another one says nothing about this one)
+		apply(job, { e: 'got', ...on, id: 'T1/S1/C2', got: 'pass' });
+		assert.strictEqual(step.trying?.id, id);
+		const ends: JobEventInput[] = [{ e: 'got', ...on, id, got: 'pass' }, { e: 'case_before', id, got: 'fail' }, { e: 'case_out', id, why: 'wrong' }, { e: 'trying', ...on }, { e: 'judge', ...on, by: 'rule', progress: 'progress', decision: 'continue', why: 'w' }, { e: 'attempt', on: 'T1/S1', n: 2, start: 'more' }, { e: 'end', state: 'stopped' }, { e: 'start', id: 'job1', round: 2, request: 'x' }];
+		for (const ev of ends) {
+			apply(job, begins);
+			apply(job, ev);
+			assert.strictEqual(step.trying, undefined, ev.e);
+		}
+		const call = { role: 'verifier' as const, what: 'write the test cases', task: 'T1', on: 'T1/S1' }, used = { calls: 1, input: 1, output: 1, ms: 1 };
+		apply(job, { e: 'asks', ...call }, 11);
+		apply(job, { e: 'asks', ...call }, 12);
+		apply(job, { e: 'asks', role: 'judge', what: 'decide' }, 13);
+		apply(job, { e: 'use', ...call, ...used });
+		apply(job, { e: 'use', role: 'executor', what: 'work', task: 'T1', on: 'T1/S1', ...used });
+		assert.deepStrictEqual(copy(job.asking), [{ ...call, at: time(12) }, { role: 'judge', what: 'decide', at: time(13) }]);
+		apply(job, { e: 'end', state: 'stopped' });
+		assert.deepStrictEqual(job.asking, []);
 	});
 
 	test('a question is asked once and answered', () => {

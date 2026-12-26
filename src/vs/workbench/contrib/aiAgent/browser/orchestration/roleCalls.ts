@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { describeStopReason, IAgentImage, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
+import { describeStopReason, IAgentImage, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE, endlessReplyNotice } from '../../common/agentLoop.js';
 import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { pathOfPicture, PICTURE_REFUSED_NOTICE, pictureRefused } from '../../common/pictures.js';
 import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
@@ -103,11 +103,15 @@ export class RoleCalls {
 		if (limit === 'token_budget' || limit === 'timeout') {
 			return { error: describeStopReason(limit), text: '' };
 		}
+		const { role, what, task, on } = o;
+		this.store.add({ e: 'asks', role, what, task, on });
 		try {
 			return await this.converse(o, tools, maxTurns, token);
 		} catch (err) {
 			// the loop never throws: something of the host failed
-			return { error: errorText(err), text: '' };
+			const error = errorText(err);
+			this.store.add({ e: 'use', role, what, task, on, calls: 0, input: 0, output: 0, ms: 0, error: this.host.mask(error) });
+			return { error, text: '' };
 		}
 	}
 
@@ -128,6 +132,8 @@ export class RoleCalls {
 		/** Answers that could not be used, and how many end it. */
 		let refused = 0;
 		let most = 2;
+		/** AI-37: a reply that went round without end gets one turn more, once. */
+		let more = 0;
 
 		// the ids of a provider are only unique in one answer of one conversation
 		const inJob = new Map<IAgentToolCall, IAgentToolCall>();
@@ -152,7 +158,7 @@ export class RoleCalls {
 				languageRule: JSON_ONLY
 			}, {
 				// one more turn for the corrected answer (two when it was no JSON: that is only a slip of the pen); then it is over
-				stepLimit: () => refused < most ? maxTurns + refused : 0,
+				stepLimit: () => refused < most ? maxTurns + refused + more : 0,
 				tokenLimit: () => budget.tokenLimitFor(inBudget),
 				invokeTool: async (call, tk) => {
 					if (!tools.some(t => t.name === call.name)) {
@@ -172,9 +178,12 @@ export class RoleCalls {
 						seen.push(e.outcome.text);
 					} else if (e.kind === 'notice' && NO_PICTURES.includes(e.text)) {
 						this.noImages = true;
+					} else if (e.kind === 'notice' && e.text === endlessReplyNotice(false)) {
+						more = 1;
 					}
 					screen.onEvent(e.kind === 'tool_call' || e.kind === 'tool_result' ? { ...e, call: callInJob(e.call) } : e, place);
 				},
+				onWriting: reply => screen.onWriting?.(reply, place),
 				onAnswer: (answer, left) => {
 					text = answer;
 					const got = readReply(o, answer);

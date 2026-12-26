@@ -12,6 +12,7 @@ import { IIntentResume, IIntentTimeline } from './intentPlan.js';
 import type { IRestoreKept } from './restorePoints.js';
 import { INotRun } from './notRun.js';
 import type { IReachPolicy, IReachState } from './modelReach.js';
+import type { IRepeats, ReplyPart } from './endlessReply.js';
 
 /*
  * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
@@ -297,7 +298,7 @@ export type AgentLoopEvent =
 	| { readonly kind: 'thinking'; readonly step: number; readonly text: string }
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
-	| { readonly kind: 'notice'; readonly text: string }
+	| { readonly kind: 'notice'; readonly text: string; /** AI-37: it is about a reply that was ended, for it went round */ readonly repeats?: IRepeats }
 	/** UI-212: the model cannot be reached; the same call is tried again (IReachPolicy), or it answers again. */
 	| { readonly kind: 'reach'; readonly step: number; readonly reach: IReachState }
 	/** CI-254: a call that was not taken (its step fields are missing, items are left): the model gets `text`; no step of the run */
@@ -344,6 +345,14 @@ export interface IAgentLoopResult {
 
 /** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */
 export const EMPTY_ANSWER_NUDGE = 'You stopped without giving an answer. Continue the task: call the tools you still need, or give your final answer to the user now.';
+
+/** AI-37: said to a model whose last reply went round and round and was ended. */
+export const endlessReplyMessage = (says: string) => `Your last reply was stopped, for it only said the same again and again${says ? `, at the end: "${says}"` : ''}. Nothing of it was used. Go on from where you were before it, and come to the point in few words. When a file really needs many lines like that, let a program write them.`;
+
+/** The same for the user. */
+export const endlessReplyNotice = (again: boolean) => again
+	? 'The reply of the AI repeated itself without end once more. It was stopped and counts as no reply.'
+	: 'The reply of the AI repeated itself without end. It was stopped and asked for once more.';
 
 /** CI-165: the notice of a run that ended with an empty answer twice. */
 export const EMPTY_ANSWER_NOTICE = 'The AI stopped without an answer: it replied with nothing twice after using tools.';
@@ -436,10 +445,26 @@ export interface IAgentLoopCallbacks {
 	 * run goes on with a notice.
 	 */
 	onTurnEnd?(turn: number, token: CancellationToken): Promise<IAgentTurnEnd | undefined>;
+	/**
+	 * AI-37: a reply is being written: at most once a second, and once more with 0 characters when it is there. Its text need
+	 * not be shown anywhere yet (the arguments of a call, what the model thinks).
+	 */
+	onWriting?(reply: IReplyWriting): void;
 	/** CI-248: a step ended (its tool calls ran) and the run goes on. `state` gives, when called, what a run that stops now would leave. */
 	onStepDone?(state: () => IAgentLoopState): void;
 	/** CI-264: masks a text of the conversation for what is saved (`recentSaved`); undefined: nothing is masked. */
 	maskSaved?(text: string): string;
+}
+
+/** AI-37: the reply that is written now. */
+export interface IReplyWriting {
+	readonly step: number;
+	/** What of it is written now. */
+	readonly part: ReplyPart;
+	/** The characters that came so far; 0: the reply is there. */
+	readonly chars: number;
+	/** When its first piece came. */
+	readonly since: number;
 }
 
 /** CI-248: a running loop's progress and totals. */

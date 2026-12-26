@@ -182,6 +182,8 @@ export interface ICaseOutcome {
 	/** What shows it: the end of an output, words copied from a file. */
 	readonly evidence?: string;
 	readonly ms?: number;
+	/** A test of an earlier step that gives no result now, and passed before: what was done since then can be the reason (AI-37). */
+	readonly worked?: boolean;
 	/** `why` and `evidence` whole, as long as the run goes on (ISaid). Not there: nothing was left out. */
 	readonly inFull?: ICaseTexts;
 }
@@ -245,10 +247,19 @@ export interface IJobStep {
 	state: StepState;
 	stateWhy?: string;
 	readonly cases: IJobCase[];
+	/** The test of it that runs or waits now (UI-234). */
+	trying?: ITrying;
 	readonly attempts: IJobAttempt[];
 	/** Why its text was changed (REVISE), oldest first. */
 	readonly revisions: { readonly at: string; readonly why: string; readonly title: string; readonly expected: readonly string[] }[];
 }
+
+/** before: on the project as it was before the work; again: the same test a second time; waits: until the tasks in `for` are quiet. */
+export type TryingAs = 'before' | 'again' | 'waits';
+/** `id`: of the case; `at`: since when. */
+export interface ITrying { readonly id: string; readonly at: string; readonly as?: TryingAs; readonly for?: readonly string[] }
+/** A model call of a role that goes on now. `what`: as in its `use` event. */
+export interface IAsking { readonly role: JobRole; readonly what: string; readonly task?: string; readonly on?: string; readonly at: string }
 
 export interface IJobPlan {
 	readonly v: number;
@@ -353,6 +364,8 @@ export interface IJob {
 	readonly notes: { readonly at: string; readonly text: string }[];
 	/** The documents whose numbered points the finished work was read against, one by one. */
 	readonly readings: IJobReading[];
+	/** The model calls that go on now, but for those of the Executor (UI-234). */
+	readonly asking: IAsking[];
 }
 
 /** `points`: how many were read; `wrong`: those the work does not do, as the document has them; `why`: what is wrong, for each of these. */
@@ -404,11 +417,15 @@ interface IJobEvents {
 	changed: { on: string; n: number; files: readonly IJobFile[] };
 	/** The cases begin to run. */
 	checking: { on: string; n: number };
-	got: { on: string; n: number; id: string; got: CaseResult; why?: string; evidence?: string; ms?: number };
+	/** One test begins, or waits. Without `id`: none runs any more, and the last one has no result yet. (`got`, `case_before` and `case_out` say that it is over, too.) */
+	trying: { on: string; n: number; id?: string; as?: TryingAs; for?: readonly string[] };
+	got: { on: string; n: number; id: string; got: CaseResult; why?: string; evidence?: string; ms?: number; worked?: boolean };
 	judge: { on: string; n: number; by: JudgedBy; progress: ProgressClass; decision: Decision; why: string; causes?: readonly FailureCause[]; evidence?: readonly string[]; next?: string; keep?: boolean; corrected?: string };
 	artifact: { task: string; name: string; from: string; text?: string };
 	/** What the task gives (it is finished). */
 	result: { task: string; text: string; files: readonly IJobFile[] };
+	/** A model call of a role begins; its `use` event says that it is over. (Not of the Executor: its turns follow one another.) */
+	asks: { role: JobRole; what: string; task?: string; on?: string };
 	/** The tokens of model calls. */
 	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; ms: number; error?: string; /** The last reply, when it could not be used. */ said?: string };
 	/** The finished work was read against the numbered points of a document (IJobReading). */
@@ -457,7 +474,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
 		id, at, round: 1, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], tasks: [],
-		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: []
+		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], asking: []
 	};
 }
 
@@ -643,7 +660,14 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			}
 			return true;
 		}
+		case 'asks':
+			job.asking.push({ role: ev.role, what: ev.what, task: ev.task, on: ev.on, at: ev.at });
+			return true;
 		case 'use': {
+			const asked = job.asking.findIndex(a => a.role === ev.role && a.what === ev.what && a.task === ev.task && a.on === ev.on);
+			if (asked >= 0) {
+				job.asking.splice(asked, 1);
+			}
 			if (!job.use[ev.role]) {
 				// a role of a newer version
 				return false;
@@ -693,7 +717,17 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		}
 		case 'case': case 'case_before': case 'case_out': {
 			const s = stepOf(job, stepOfId(ev.id));
+			if (s?.trying?.id === ev.id && ev.e !== 'case') {
+				s.trying = undefined;
+			}
 			return !!s && applyToCases(s, ev);
+		}
+		case 'trying': {
+			const s = stepOf(job, ev.on);
+			if (s) {
+				s.trying = ev.id === undefined ? undefined : { id: ev.id, at: ev.at, ...(ev.as ? { as: ev.as } : {}), ...(ev.for ? { for: ev.for } : {}) };
+			}
+			return !!s;
 		}
 		case 'attempt': {
 			const s = stepOf(job, ev.on);
@@ -701,11 +735,21 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 				return false;
 			}
 			endAttempt(currentAttempt(s), ev.at);
+			s.trying = undefined;
 			s.attempts.push({ n: ev.n, start: ev.start, at: ev.at, actions: [], files: [], check: [] });
 			return true;
 		}
 		case 'action': case 'report': case 'before': case 'not_back': case 'changed': case 'checking': case 'got': case 'judge': {
-			const a = stepOf(job, ev.on)?.attempts.find(x => x.n === ev.n);
+			const s = stepOf(job, ev.on);
+			const a = s?.attempts.find(x => x.n === ev.n);
+			// (a test of an earlier step runs with the last one: its result is an event of that one)
+			const tested = ev.e === 'got' ? stepOf(job, stepOfId(ev.id)) : undefined;
+			if (tested?.trying && ev.e === 'got' && tested.trying.id === ev.id) {
+				tested.trying = undefined;
+			}
+			if (s && ev.e === 'judge') {
+				s.trying = undefined;
+			}
 			return !!a && applyToAttempt(a, ev, inFull);
 		}
 		default:
@@ -722,8 +766,15 @@ function endAttempt(a: IJobAttempt | undefined, at: string): void {
 	}
 }
 
-/** Stop, a crash, the next round: no attempt goes on (its task gets a new one). */
+/** Nothing is tested and nobody is asked. (Also a job read from a log: whoever wrote it may have been ended in the middle of a test.) */
+function nobodyAtWork(job: IJob): void {
+	job.asking.length = 0;
+	job.tasks.forEach(t => t.steps.forEach(s => { s.trying = undefined; }));
+}
+
+/** Stop, a crash, the next round: no attempt goes on (its task gets a new one), and no test or model call. */
 function endAttempts(job: IJob, at: string): void {
+	nobodyAtWork(job);
 	job.tasks.forEach(t => t.steps.forEach(s => endAttempt(currentAttempt(s), at)));
 }
 
@@ -850,7 +901,7 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 			a.check.length = 0;
 			return true;
 		case 'got': {
-			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms, ...(typeof inFull === 'object' ? { inFull } : {}) };
+			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms, ...(ev.worked ? { worked: true } : {}), ...(typeof inFull === 'object' ? { inFull } : {}) };
 			const i = a.check.findIndex(x => x.id === ev.id);
 			if (i >= 0) {
 				a.check[i] = r;
@@ -889,6 +940,7 @@ export class JobStore extends Disposable {
 			this._events.push(ev);
 			applyJobEvent(this.job, ev);
 		}
+		nobodyAtWork(this.job);
 	}
 
 	add({ inFull, ...input }: JobNews): JobEvent {
@@ -910,5 +962,6 @@ export function jobOfEvents(events: readonly JobEvent[]): IJob | undefined {
 	for (const ev of events) {
 		applyJobEvent(job, ev);
 	}
+	nobodyAtWork(job);
 	return job;
 }

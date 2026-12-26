@@ -4,7 +4,7 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
-import { AgentLoopEvent, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { AgentLoopEvent, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, IReplyWriting } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { IJob, JobEvent, JobRole, JobStore } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
@@ -38,6 +38,8 @@ export interface IJobWorkerHost extends IDisposable {
 	invokeTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome>;
 	/** Everything the loop reports, for the screen and the log. */
 	onEvent(event: AgentLoopEvent, place: IJobPlace): void;
+	/** AI-37: how far the reply is that this conversation waits for (at most once a second). Only for the screen. */
+	onWriting?(reply: IReplyWriting, place: IJobPlace): void;
 	readonly takeToolExchanges?: IAgentLoopCallbacks['takeToolExchanges'];
 	readonly maskSaved?: IAgentLoopCallbacks['maskSaved'];
 	/** The last calls when they only repeat what the model already has; undefined: it moves on. */

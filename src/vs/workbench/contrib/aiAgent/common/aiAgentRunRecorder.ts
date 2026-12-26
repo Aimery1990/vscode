@@ -201,6 +201,12 @@ export class AiAgentRunRecorder {
 			case 'tool_result':
 				this.result(e, sentArgs, place);
 				break;
+			case 'notice':
+				if (e.repeats) {
+					// AI-37: where it went round, for whoever wants to know later why it was ended (the notice itself comes with the steps)
+					this.add('reply_ended', { turn: talk.turn, after_step: this.n, ...this.at(place), model: this.model, part: e.repeats.part, chars: e.repeats.chars, ...(talk.turnAt ? { duration_ms: this.now() - talk.turnAt } : {}), repeats: e.repeats.says });
+				}
+				break;
 			case 'sent_back':
 				this.add('sent_back', { turn: place ? talk.turn : e.step, after_step: this.n, ...this.at(place), tool: e.call.name, text: e.text }, { tool: e.call.name, args: e.call.args, notRun: true });
 				break;

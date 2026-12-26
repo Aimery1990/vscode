@@ -11,7 +11,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
-import { allowedDecisions, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
+import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
@@ -111,9 +111,11 @@ interface IWentBack {
 /** Whether the answer to a look at a command in the background says that it is over. */
 const hasEnded = (text: string) => /"exit_code":/.test(text);
 
+/** What an attempt changed is noted at its first change, and then after so long when more files were changed. */
+const NOTE_CHANGES_MS = 120_000;
+
 const NOT_AFTER_THE_END = 'Not run: everything is accepted and tested, so nothing is changed any more. Reply with your final text.';
 
-const allPass = (step: IJobStep, attempt: IJobAttempt | undefined) => !!attempt?.check.length && countedCases(step).every(c => outcomeOf(attempt, c.id)?.got === 'pass') && attempt.check.every(r => r.got === 'pass' || !!step.cases.find(c => c.id === r.id)?.out);
 
 export class TaskWorker {
 	private readonly host: IJobHost;
@@ -128,6 +130,8 @@ export class TaskWorker {
 	private over = false;
 	/** The plan in use was given up in this conversation: it ends, the next one begins with a new plan. */
 	private leaving = false;
+	/** What was decided when the last conversation ended without a word: the next one begins with it. */
+	private toSay: string | undefined;
 	/** The plan came back once, because it did not say how new code is called. */
 	private askedForCalls = false;
 	/** The places the worker was told about (openPlaces): each one once. */
@@ -147,9 +151,11 @@ export class TaskWorker {
 	private turns = 0;
 	private turnStart = 0;
 	/** The newest change, or build of a test, the worker was told about (IOldBuild.no). */
-	private toldToBuild = -1;
+	private readonly toldToBuild = { look: -1, report: -1 };
 	/** The files changed in the attempt so far, and since the last check. */
 	private changedNow = new Set<string>();
+	/** How many of them the job knows already, and when it was told. */
+	private noted = { files: 0, at: 0 };
 	private changedSinceCheck = false;
 
 	constructor(private readonly e: IJobEngine, private readonly task: IJobTask, private start: WorkStart) {
@@ -236,9 +242,15 @@ export class TaskWorker {
 		const left = resumed ? this.host.leftAt?.(task.id) : undefined;
 		const base = () => {
 			const step = this.step;
-			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}${closing ? `\n\n${this.closingText(closing)}` : ''}`;
+			// (only while it is about the work that is done now: this is read again when the older steps are folded into notes)
+			const said = toSay && attemptNow() === saidOf ? toSay : '';
+			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}${closing ? `\n\n${this.closingText(closing)}` : said ? `\n\n${said}` : ''}`;
 		};
-		if (planned && !closing) {
+		const attemptNow = () => `${this.step?.id} ${currentAttempt(this.step)?.n}`;
+		const { toSay } = this;
+		const saidOf = attemptNow();
+		this.toSay = undefined;
+		if (planned && !closing && toSay === undefined) {
 			// (only Continue begins the count of the tries anew: a conversation that ended without a word is no new beginning)
 			this.beginAttempt(this.step!, !resumed ? 'first' : this.loops > 1 ? 'more' : 'resume');
 		}
@@ -273,7 +285,8 @@ export class TaskWorker {
 				const p = state().progress;
 				return [p.notes, p.recentSaved ?? p.recent].filter(x => !!x).join('\n\n');
 			}) : undefined,
-			onEvent: ev => this.onEvent(ev)
+			onEvent: ev => this.onEvent(ev),
+			onWriting: reply => this.worker.onWriting?.(reply, this.place())
 		}, token);
 		this.e.told(result.notices, result.wrappedUp);
 		await this.ended(result, token);
@@ -298,7 +311,8 @@ export class TaskWorker {
 		}
 		// it said nothing twice: what there is gets checked, and the work goes on in a new conversation
 		if (this.step) {
-			await this.settle({ by: 'stall', text: result.finalText || SILENT }, token);
+			// (the attempt that begins then is the one of the new conversation, which also reads what was decided)
+			this.toSay = await this.settle({ by: 'stall', text: result.finalText || SILENT }, token);
 		} else if (++this.planRefused > 2) {
 			this.planByProgram();
 		}
@@ -365,6 +379,7 @@ export class TaskWorker {
 		if (this.over || this.leaving) {
 			return { stop: true };
 		}
+		await this.noteInBetween();
 		const repeated = this.worker.repeated();
 		if (this.closing && (repeated || ++this.closing.turns > CLOSING_TURNS)) {
 			// the work itself is accepted: nothing is worth more turns now
@@ -394,15 +409,20 @@ export class TaskWorker {
 
 	/** What the program sees before anything is tested: the worker does this first and reports again. */
 	private async notReady(token: CancellationToken): Promise<string | undefined> {
+		return this.buildFirst('report') ?? this.openPlaces(token);
+	}
+
+	/** `at` a look the worker reads it among other things and may still be in the middle of its work: the report asks for it once more. */
+	private buildFirst(at: 'look' | 'report'): string | undefined {
 		const old = this.e.facts.oldBuild(this.task.id);
 		// (a test that builds runs first, so the others try the new program)
 		const testsBuild = () => planSteps(this.task).flatMap(countedCases).some(c => !!c.command && buildsProgram(c.command));
-		if (old && old.no > this.toldToBuild && (old.half || !testsBuild())) {
+		if (old && old.no > this.toldToBuild[at] && (old.half || !testsBuild())) {
 			// (of each change once: it may be right that nothing has to be built)
-			this.toldToBuild = old.no;
+			this.toldToBuild[at] = old.no;
 			return buildFirstMessage(old);
 		}
-		return this.openPlaces(token);
+		return undefined;
 	}
 
 	/** What goes to the model says which language the user reads: a mid-size model answers in the language of the last message. */
@@ -743,6 +763,7 @@ export class TaskWorker {
 			}
 		} else {
 			this.changedNow = new Set();
+			this.noted = { files: 0, at: 0 };
 			this.worker.approachChanged();
 			if (start === 'first') {
 				void this.e.checks.early(this.task, step, this.worker, this.e.token);
@@ -784,14 +805,14 @@ export class TaskWorker {
 			this.store.add({ e: 'report', on: step.id, n: attempt.n, by: report.by, ...(report.kind ? { kind: report.kind } : {}), ...this.said(report.text), selfTest: report.selfTest?.map(x => this.host.mask(x)), problems: report.problems?.map(x => this.host.mask(x)) });
 			await this.noteChanges(step, attempt);
 			const real = report.by === 'text' || report.by === 'tool';
-			if (real || (report.by !== 'blocked' && this.changedSinceCheck) || attempt.start === 'recheck') {
+			if (real || (report.by !== 'blocked' && this.changedSinceCheck) || attempt.start === 'recheck' || testsAgain(step, attempt)) {
 				await checks.prepare(this.task, step, undefined, this.worker, token);
 				this.store.add({ e: 'step_state', id: step.id, state: 'checking' });
 				await checks.check(this.task, step, attempt, { ...(real ? { text: report.text } : {}), answers: !!this.place().answers, diff: () => this.diffOf(step) }, this.worker, token);
 				this.changedSinceCheck = false;
 			}
 			// (tokens or time ran out: what nobody could check or judge stays open, Continue goes on from here)
-			if (token.isCancellationRequested || (!allPass(step, attempt) && this.e.spent())) {
+			if (token.isCancellationRequested || (!(allPassed(step, attempt) && attempt.check.every(r => r.got === 'pass' || stepOfId(r.id) === step.id)) && this.e.spent())) {
 				return undefined;
 			}
 			const { reply, ...judgment } = await this.decide(step, attempt, report, token);
@@ -804,12 +825,11 @@ export class TaskWorker {
 					if (real) {
 						return this.accept(step, attempt, report);
 					}
-					if (attempt.start === 'more' && allPass(step, attempt) && allPass(step, step.attempts.at(-2))) {
-						// (it was told to finish and goes on all the same: the work is proven, so it is taken)
+					if (judgment.by !== 'rule' && takesAsItIs(this.task, step, attempt)) {
 						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
 					}
 					this.beginAttempt(step, 'more');
-					return goOnMessage(this.task, step, attempt);
+					return goOnMessage(this.task, step, attempt, this.buildFirst('look'));
 				case 'retry':
 					await this.putBack(step, attempt, judgment.keep);
 					if (reply?.wrongCases.length) {
@@ -870,19 +890,27 @@ export class TaskWorker {
 				return problems.length ? problems.join('\n') : r;
 			}
 		}, token);
-		if (reply.value?.decision === 'block' && !reply.value.question && this.start === 'again' && report.by !== 'blocked' && onlyDoubts(this.task, step, attempt)) {
+		if (reply.value?.decision === 'block' && !reply.value.question && this.start === 'again' && (report.by === 'text' || report.by === 'tool') && onlyDoubts(this.task, step, attempt)) {
 			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: `Nobody can make this answer better, so it is given together with the doubt. The Judge: ${reply.value.why}`, causes: [], evidence: [] };
 		}
+		// (what the program may do without a Judge: a step is only taken when everything passed twice, with the program as it is now, and when the Judge did not say something else)
+		const asTheTests = allPassedTwice(step, attempt) && !this.e.facts.oldBuild(this.task.id) && (!said || said.decision === 'continue');
+		const open = takesAsItIs(this.task, step, attempt) && !asTheTests ? allowed.filter(d => d !== 'continue') : allowed;
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
-			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed) || fallbackJudgment(step, attempt, allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
+			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed)
+			|| fallbackJudgment(step, attempt, open, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
 	}
 
 	/** The step is done: its results are there for the others, and the next step begins. */
 	private async accept(step: IJobStep, attempt: IJobAttempt, report: IReported): Promise<string | undefined> {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
-		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ r }) => r?.got !== 'pass').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
+		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
+		// (the program took it because the Judge could not be used: nobody looked whether what the Judge had named since the look before is there now)
+		const first = attempt.judgment?.by === 'program' ? lookBefore(step, attempt) : undefined;
+		const named = first && step.attempts.findLast(a => a.n >= first.n && a.n < attempt.n && a.judgment?.next)?.judgment?.next;
+		unproven.push(...(named ? [`What the Judge named last: ${named}`] : []));
 		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${inOneLine(unproven)}` } : {}) });
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
@@ -1030,7 +1058,19 @@ export class TaskWorker {
 		const files: IJobFile[] = attempt.before && this.host.points
 			? (await this.host.points.since(attempt.before, paths)).map(f => ({ path: f.path, change: f.before === undefined ? 'created' : f.after === undefined ? 'deleted' : 'changed' }))
 			: paths.map(path => ({ path, change: 'changed' }));
+		if (JSON.stringify(files) === JSON.stringify(attempt.files)) {
+			// (noted in between already)
+			return;
+		}
 		this.store.add({ e: 'changed', on: step.id, n: attempt.n, files });
+	}
+
+	/** The same while the work goes on, now and then: when AnyAgent itself is ended nobody notes anything any more, and Continue has only what is in the log. */
+	private async noteInBetween(): Promise<void> {
+		if (this.changedNow.size > this.noted.files && Date.now() - this.noted.at > NOTE_CHANGES_MS) {
+			this.noted = { files: this.changedNow.size, at: Date.now() };
+			await this.noteOpenWork();
+		}
 	}
 
 	/** The work is broken off (Stop, a limit, an error) before anybody looked at it. Continue begins a new attempt, so what this one changed is noted now: else no test and no reader would know of it. */

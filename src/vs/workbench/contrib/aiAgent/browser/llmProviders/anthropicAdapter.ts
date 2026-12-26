@@ -7,7 +7,7 @@ import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentT
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -141,10 +141,10 @@ export class AnthropicAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
-		return withRoomForAnswer(() => this.runOnce(ctx), () => this.thinking.lower(), t => ctx.onNotice(t));
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
 	}
 
-	private async runOnce(ctx: ITurnContext): Promise<IModelTurn> {
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
 		const headers = { 'Content-Type': 'application/json', 'x-api-key': this.options.provider.apiKey, 'anthropic-version': ANTHROPIC_VERSION };
 		const send = (callSite: string) => postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', callSite);
 		let response: IRequestContext | undefined;
@@ -219,6 +219,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 					ctx.onText(delta.text);
 				} else if (delta?.type === 'input_json_delta' && delta.partial_json) {
 					partialJson += delta.partial_json;
+					ctx.watch('arguments', delta.partial_json);
 				} else if (delta?.type === 'thinking_delta' && delta.thinking) {
 					current.thinking = String(current.thinking ?? '') + delta.thinking;
 					ctx.onThinking(delta.thinking);
@@ -247,6 +248,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 			}
 		});
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		ctx.whole();
 		parser.end();
 		if (streamError) {
 			throw new LlmHttpError(undefined, `Error from ANTHROPIC API: ${streamError}`);

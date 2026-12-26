@@ -18,9 +18,9 @@ import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
-import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
+import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected, notAgain, SKIPPED } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
-import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
+import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { commandIn } from './checkCommand.js';
@@ -103,6 +103,8 @@ export class Verification {
 	private readonly toldBeside = new Set<string>();
 	/** Tests of two tasks at the same moment would take each other's files for their own (and a port, a database). One that only reads need not wait. */
 	private readonly oneByOne = new Sequencer();
+	/** The tasks of the tests in it, the one that runs first. */
+	private readonly inRow: string[] = [];
 	/** What was written for steps that have not begun yet, and per task the calls that write it. */
 	private readonly drafted = new Map<string, Promise<Drafts>>();
 	private readonly aheads = new Map<string, { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; readonly plan: number; over?: boolean }>();
@@ -360,7 +362,7 @@ export class Verification {
 			if (c.how !== 'command' && c.how !== 'file') {
 				continue;
 			}
-			const run = await this.runQuietly(task, c, token, r => c.kind === 'new' && r.r.got === 'fail' && !r.broken);
+			const run = await this.runQuietly(task, c, token, r => c.kind === 'new' && r.r.got === 'fail' && !r.broken, 'before');
 			if (token.isCancellationRequested) {
 				break;
 			}
@@ -374,17 +376,34 @@ export class Verification {
 	 * A case that did not pass while another task was changing files: what it gives in a quiet moment counts. `isExpected`:
 	 * not worth the wait for that moment (what the step will bring is not there before the work).
 	 */
-	private async runQuietly(task: IJobTask, c: IJobCase, token: CancellationToken, isExpected?: (run: Run) => boolean): Promise<Run> {
+	private async runQuietly(task: IJobTask, c: IJobCase, token: CancellationToken, isExpected?: (run: Run) => boolean, as?: TryingAs): Promise<Run> {
 		const { gate } = this.e;
-		const run = await this.runCase(c, token);
-		return run.r.got !== 'pass' && !isExpected?.(run) && gate.disturbed(task.id, run.began) ? await gate.quiet(task.id, () => this.runCase(c, token), token) ?? run : run;
+		const run = await this.runCase(c, token, as);
+		if (run.r.got === 'pass' || isExpected?.(run) || !gate.disturbed(task.id, run.began)) {
+			return run;
+		}
+		const others = gate.others(task.id);
+		if (others.length) {
+			this.tell(c.id, 'waits', others);
+		}
+		return await gate.quiet(task.id, () => this.runCase(c, token, 'again'), token) ?? run;
+	}
+
+	/** UI-234: which test runs now, or waits, for whoever looks at the job. `id` undefined: none of the step any more. */
+	private tell(id: string, as?: TryingAs | 'over', others?: readonly string[]): void {
+		const { store } = this.e;
+		const step = stepOf(store.job, stepOfId(id));
+		// (a command that is to show a fault is no test of a step)
+		if (step) {
+			store.add({ e: 'trying', on: step.id, n: currentAttempt(step)?.n ?? 0, ...(as === 'over' ? {} : { id, ...(as ? { as } : {}), ...(others?.length ? { for: others } : {}) }) });
+		}
 	}
 
 	// ----- after the work -----
 
 	/** Runs the cases on the work as it is now; every result is an event of the attempt. `text`: what the Executor gave. */
 	async check(task: IJobTask, step: IJobStep, attempt: IJobAttempt, o: { readonly text?: string; readonly answers: boolean; diff(): Promise<string> }, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
-		const { store } = this.e;
+		const { store, host } = this.e;
 		store.add({ e: 'checking', on: step.id, n: attempt.n });
 		const add = (r: Got) => store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
 		const plan = planSteps(task, currentPlan(task));
@@ -398,9 +417,23 @@ export class Verification {
 		const earlier = before.filter(c => c.how === 'command' || c.how === 'file');
 		// (a test that was taken out after its step was done, and is read now: nobody looked yet)
 		const owed = before.filter(c => c.how === 'look' && c.late && !task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass')));
+		/**
+		 * It passed at an attempt of this task, or a test it was written instead of did. (The model names that one: only what was
+		 * there before it counts, or two could name each other. And when it gave nothing in its own step, that step was taken with it.)
+		 */
+		const passedBefore = (c: IJobCase, home: IJobStep | undefined): boolean => {
+			const cases = home?.cases ?? [];
+			const [at, old] = [cases.indexOf(c), cases.findIndex(x => x.id === c.replaces)];
+			return task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass'))
+				|| (old >= 0 && old < at && !home?.attempts.some(a => outcomeOf(a, c.id)) && passedBefore(cases[old], home));
+		};
+		const addTested = (r: Got) => {
+			const c = r.got === 'pass' || r.got === 'fail' ? undefined : earlier.find(x => x.id === r.id);
+			add(c && passedBefore(c, plan.find(s => s.cases.includes(c))) ? { ...r, worked: true } : r);
+		};
 		let failed = false;
 		const told = (r: Got) => {
-			add(r);
+			addTested(r);
 			failed ||= r.got === 'fail';
 		};
 		/** What did not pass while the second look still goes on: it may be the test. */
@@ -421,6 +454,7 @@ export class Verification {
 				store.add({ e: 'case_out', id: c.id, why: r.why! });
 			} else if (r.got !== 'pass' && look && !look.found && !looked && own.includes(c)) {
 				held.push(r);
+				this.tell(c.id, 'over');
 			} else {
 				// (what the shell could read before the work and cannot read now: this is what the work says)
 				told(unreadable ? { ...r, got: 'fail' } : r);
@@ -429,8 +463,15 @@ export class Verification {
 		// (what builds the program comes first: the others have to try the new one)
 		const builds = (c: IJobCase) => Number(!!c.command && buildsProgram(c.command));
 		const runs = (cases: readonly IJobCase[]) => cases.filter(x => x.how === 'command' || x.how === 'file').sort((a, b) => builds(b) - builds(a));
+		/** AI-37: what a look in between does not run again, and why. */
+		const left = new Map<IJobCase, string>();
 		for (const c of runs([...own, ...earlier])) {
-			await tryIt(c);
+			const why = host.runCheck && c.how === 'command' && !builds(c) ? notAgain(step, attempt, c.id) : undefined;
+			if (why) {
+				left.set(c, why);
+			} else {
+				await tryIt(c);
+			}
 		}
 		if (held.length && look && !token.isCancellationRequested) {
 			// (only these matter now: a look at them alone is often there before the look at all of them)
@@ -451,11 +492,13 @@ export class Verification {
 		if (token.isCancellationRequested) {
 			return;
 		}
+		// (after those that ran: a check that is stopped before has nothing but real results)
+		left.forEach((why, c) => c.out ? undefined : addTested({ id: c.id, got: 'not_run', why }));
 		this.coverAll(task, step, true);
 		own = countedCases(step);
 		const toRead = [...own.filter(c => c.how === 'look'), ...owed];
 		if (failed) {
-			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
+			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: SKIPPED.look }));
 		}
 		const reading = failed || !toRead.length ? undefined : this.read(task, step, toRead, undefined, await o.diff(), token, last ? o.text : undefined);
 		const addLooked = async () => (await reading)?.results.forEach(add);
@@ -472,8 +515,8 @@ export class Verification {
 		if (free || failed) {
 			// (the cheap check found something, or the work itself is not right yet: no model call for the text)
 			await addLooked();
-			add({ id: auto.id, got: free ? 'fail' : 'not_run', ...(free ? { why: free } : { why: 'Not checked: a test failed first' }) });
-			answers.forEach(c => add({ id: c.id, got: 'not_run', why: free ? 'Not checked: the text has to be corrected first' : 'Not checked: a test failed first' }));
+			add({ id: auto.id, got: free ? 'fail' : 'not_run', ...(free ? { why: free } : { why: SKIPPED.test }) });
+			answers.forEach(c => add({ id: c.id, got: 'not_run', why: free ? SKIPPED.text : SKIPPED.test }));
 			return;
 		}
 		// (the work and the text are read at the same time)
@@ -535,6 +578,9 @@ export class Verification {
 				out.push({ c, r });
 			}
 			this.noteLate(c, r);
+			if (stepOf(this.e.store.job, stepOfId(c.id))?.trying) {
+				this.tell(c.id, 'over');
+			}
 		}
 		return out;
 	}
@@ -641,31 +687,55 @@ export class Verification {
 
 	// ----- one case -----
 
-	private async runCase(c: Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'>, token: CancellationToken): Promise<Run> {
+	private async runCase(c: Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'>, token: CancellationToken, as?: TryingAs): Promise<Run> {
 		const { host } = this.e;
+		// (asked for once: Agent Central gives none any more when the right is taken back while the test waits, and then the command itself says so)
+		const { runCheck: runIt } = host;
 		let began = Date.now();
 		if (c.how === 'file') {
 			return { r: { id: c.id, ...fileCaseResult(await host.readFile(c.file!, token), c) }, broken: false, began };
 		}
-		if (!host.runCheck) {
+		if (!runIt) {
 			return { r: { id: c.id, got: 'not_run', why: 'This run may not run commands' }, broken: false, began };
 		}
-		const { runCheck } = host;
+		let runs = 0;
+		const runCheck: typeof host.runCheck = (...args) => {
+			if (runs++) {
+				this.tell(c.id, 'again');
+			}
+			return runIt(...args);
+		};
 		const alone = () => {
 			began = Date.now();
+			this.tell(c.id, as);
 			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as) }, token);
 		};
 		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
 		// (one that only reads does not wait for the others: what the last build left is known when it begins)
 		let mixed = this.e.facts.halfBuilt();
-		const r = await (reads ? alone() : this.oneByOne.queue(async () => {
-			mixed = this.e.facts.halfBuilt();
-			const ran = await alone();
-			if (ran.build) {
-				this.e.facts.builtByTest(c.command!, ran.build === 'done');
+		const inRow = async () => {
+			if (this.inRow.length) {
+				this.tell(c.id, 'waits', [...new Set(this.inRow)].filter(t => t !== taskOfId(c.id)));
 			}
-			return ran;
-		}));
+			this.inRow.push(taskOfId(c.id));
+			try {
+				return await this.oneByOne.queue(async () => {
+					mixed = this.e.facts.halfBuilt();
+					const ran = await alone();
+					if (ran.build) {
+						this.e.facts.builtByTest(c.command!, ran.build === 'done');
+					}
+					return ran;
+				});
+			} finally {
+				this.inRow.splice(this.inRow.indexOf(taskOfId(c.id)), 1);
+			}
+		};
+		const r = await (reads ? alone() : inRow()).catch((err: unknown) => {
+			// (whoever catches it goes on: no test may look as if it still ran)
+			this.tell(c.id, 'over');
+			throw err;
+		});
 		const evidence = r.output.replace(NODE_FRAMES, '').trim().slice(-EVIDENCE_CHARS);
 		/** (the same run works on with the whole text: two failures that look the same once they are masked are not the same) */
 		const result = (got: Got['got'], says?: string): Got => {
