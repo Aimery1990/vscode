@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
-import { allPassed, atOdds, gainOf, IJudgeReply, isLook, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
+import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
 import { asideText, IAside, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
@@ -515,7 +515,7 @@ function nothingNew(t: IJobTask, step: IJobStep, a: IJobAttempt, allowed: readon
 	if (!isLook(a)) {
 		return '';
 	}
-	if (allPassed(step, a) && takesAsItIs(t, step, a)) {
+	if (allPassedTwice(step, a) && takesAsItIs(t, step, a)) {
 		return `Everything passes, and at the look before it did too. The worker was told to finish the step and to report it, and it goes on all the same. The work is finished: continue; the step is taken now.${can('retry') ? ' Something that was asked for is missing: retry, "next" names it.' : ''}`;
 	}
 	return again.length ? [

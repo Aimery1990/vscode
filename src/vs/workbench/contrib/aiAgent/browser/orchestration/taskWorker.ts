@@ -11,7 +11,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
-import { allowedDecisions, allPassed, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
+import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
@@ -820,7 +820,7 @@ export class TaskWorker {
 					if (real) {
 						return this.accept(step, attempt, report);
 					}
-					if (judgment.by === 'judge' && takesAsItIs(this.task, step, attempt)) {
+					if (judgment.by !== 'rule' && takesAsItIs(this.task, step, attempt)) {
 						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
 					}
 					this.beginAttempt(step, 'more');
@@ -891,7 +891,7 @@ export class TaskWorker {
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
 			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed)
-			|| fallbackJudgment(step, attempt, takesAsItIs(this.task, step, attempt) ? allowed.filter(d => d !== 'continue') : allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
+			|| fallbackJudgment(step, attempt, takesAsItIs(this.task, step, attempt) && !allPassedTwice(step, attempt) ? allowed.filter(d => d !== 'continue') : allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
 	}
 
 	/** The step is done: its results are there for the others, and the next step begins. */

@@ -193,6 +193,9 @@ function lookBefore(step: IJobStep, attempt: IJobAttempt): IJobAttempt | undefin
 	return attempt.start === 'more' && at >= 0 && before.slice(at + 1).every(a => a.start === 'more') ? before[at] : undefined;
 }
 
+/** AI-37: everything passes, and at the look before it did too: the worker was told to finish and to report it, and goes on all the same. */
+export const allPassedTwice = (step: IJobStep, attempt: IJobAttempt) => isLook(attempt) && allPassed(step, attempt) && allPassed(step, lookBefore(step, attempt));
+
 /** Nothing new for so many looks that the work does not go on as it is. `soon`: it will be so at this look, unless something newly passes (its tests did not run yet). */
 function isUsedUp(step: IJobStep, attempt: IJobAttempt, soon = false): boolean {
 	const upTo = soon ? step.attempts.findLast(a => a.n < attempt.n) : attempt;
@@ -215,14 +218,15 @@ export function testsAgain(step: IJobStep, attempt: IJobAttempt): boolean {
 
 /**
  * AI-37: at this look "continue" of the Judge takes the step as it is, with what could not be checked named: the tests ran
- * and none failed, and either the looks are used up, or everything passed at the look before too (it was told to finish and
- * goes on all the same). Work in which nothing is wrong is not given up because a test gives no result or because nobody
- * reports it. Only the Judge says so: a test can also give no result because the work is not finished, and there can be more
- * to do than the tests see. Not when the text of the report is what was asked for: there is none.
+ * and none failed, and either the looks are used up, or everything passed twice. Work in which nothing is wrong is not given
+ * up because a test gives no result or because nobody reports it. Only the Judge says so: a test can also give no result
+ * because the work is not finished, and there can be more to do than the tests see. (Without a usable reply of the Judge the
+ * tests count, as at a report: a step of which everything passed twice is taken, any other is not.) Not when the text of the
+ * report is what was asked for: there is none.
  */
 export function takesAsItIs(task: IJobTask, step: IJobStep, attempt: IJobAttempt): boolean {
 	return isLook(attempt) && attempt.check.length > 0 && task.output !== 'answer' && !resultsOf(step, attempt).some(r => r.got === 'fail')
-		&& (isUsedUp(step, attempt) || (allPassed(step, attempt) && allPassed(step, lookBefore(step, attempt))));
+		&& (isUsedUp(step, attempt) || allPassedTwice(step, attempt));
 }
 
 /** The attempts up to this one that were tested, since the user pressed Continue. */
@@ -294,7 +298,7 @@ export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): stri
 export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
 	const looked = isLook(attempt);
 	const now = resultsOf(step, attempt).filter(r => !looked || r.got === 'pass' || isMissing(step, r));
-	if (looked && (allPassed(step, attempt) ? allPassed(step, lookBefore(step, attempt)) : testedSince(step, attempt).length > 1 && !gainOf(step, attempt).closer)) {
+	if (looked && (allPassed(step, attempt) ? allPassedTwice(step, attempt) : testedSince(step, attempt).length > 1 && !gainOf(step, attempt).closer)) {
 		return undefined;
 	}
 	const how = (r: ICaseOutcome) => step.cases.find(c => c.id === r.id)?.how;
@@ -534,7 +538,7 @@ export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt,
 /**
  * What counts when the Judge gave nothing that could be used. `problem`: what was wrong, in a sentence. The program never
  * puts a task aside for that alone: when nothing else is open, the step gets one more try with what was said last. It takes
- * no step either (AI-37): `allowed` without "continue" where that would take it.
+ * no step either of which something was not checked (AI-37): `allowed` without "continue" where that would take it.
  */
 export function fallbackJudgment(step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], problem: string): JudgmentText {
 	const results = resultsOf(step, attempt);

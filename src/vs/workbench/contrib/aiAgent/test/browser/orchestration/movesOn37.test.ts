@@ -200,6 +200,11 @@ suite('AI-37 going on only while something moves', () => {
 		// (there is more to do than the tests see)
 		const more = await run([act(write('a.txt', 'red')), ...reads(79), act(write('a.txt', 'red, and the rest')), say('It is red.')], { cases: easy, judge: () => judge('retry', { next: 'The rest is missing' }) });
 		assert.deepStrictEqual([more.story, ends(more.b), more.b.files.get('a.txt')], [['rule: continue, progress', 'judge: retry, progress', 'rule: continue, progress'], ['completed', 'T1/S1 accepted 3'], 'red, and the rest'], more.b.story().join('\n'));
+		// (no usable reply: the tests count, as at a report; it says "not finished" with a decision that is not open: never)
+		const silent = await run([act(write('a.txt', 'red')), ...reads(200)], { cases: easy, judge: () => 'I cannot say.' });
+		assert.deepStrictEqual([silent.story, ends(silent.b)], [['rule: continue, progress', 'program: continue, progress'], ['completed', 'T1/S1 accepted 2']], silent.b.story().join('\n'));
+		const no = await run([act(write('a.txt', 'red')), ...reads(79), act(write('a.txt', 'red, and the rest')), say('It is red.')], { cases: easy, judge: () => judge('abort', { next: 'The rest is missing' }) });
+		assert.deepStrictEqual([no.story.slice(0, 2).join('; ').includes('continue, progress; rule'), ends(no.b).includes('T1/S1 accepted 2')], [false, false], no.b.story().join('\n'));
 	});
 
 	// ----- what a second independent look found -----
