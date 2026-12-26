@@ -15,7 +15,7 @@ import { filesOfCommand } from '../../../common/commandFiles.js';
 import { IFileBeforeAfter } from '../../../common/fileProgress.js';
 import { changedSince, contentsAt, IRestoreCall, IRestoreIndex, lastPointWithout, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS } from '../../../common/restorePoints.js';
 import { IJobPoints } from '../../../browser/orchestration/jobHost.js';
-import { TEXT_NOT_KNOWN } from '../../../browser/repoEvidence.js';
+import { TEXT_NOT_KNOWN } from '../../../common/repoEvidence.js';
 import { IRestoreHost, RestorePointRun } from '../../../browser/restorePointRun.js';
 
 /*

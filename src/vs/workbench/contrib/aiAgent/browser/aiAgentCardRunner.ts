@@ -34,7 +34,7 @@ import { fillRequestWords } from './requestWordsRunner.js';
 import { maskToolText, RunLogProtection } from './runLogProtection.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
 import { mapRecordTexts, PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
-import { TEXT_NOT_KNOWN } from './repoEvidence.js';
+import { TEXT_NOT_KNOWN } from '../common/repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
 import { isRestoreLookup, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../common/restorePoints.js';
 import { runAskingToolApproval } from '../common/toolApproval.js';

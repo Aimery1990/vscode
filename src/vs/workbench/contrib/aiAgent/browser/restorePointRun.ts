@@ -15,7 +15,7 @@ import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { pictureTypeOf } from '../common/pictures.js';
 import { changedSince, contentsAt, dropPicture, dropPoint, holdsSecret, IRestoreCall, IRestoreIndex, IRestoreKept, IRestoreMarks, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreTry, keptBytes, lastPointWithout, marksAt, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pictureBytes, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
 import { IJobPoints } from './orchestration/jobHost.js';
-import { LARGE_FILE_TEXT, LFS_POINTER, NOT_KNOWN_BEFORE, TEXT_NOT_KNOWN } from './repoEvidence.js';
+import { LARGE_FILE_TEXT, LFS_POINTER, NOT_KNOWN_BEFORE, TEXT_NOT_KNOWN } from '../common/repoEvidence.js';
 
 /*
  * CI-259: the restore points of one AI Agent run on disk (common/restorePoints.ts): `<root>/<id>/index.json` and one file

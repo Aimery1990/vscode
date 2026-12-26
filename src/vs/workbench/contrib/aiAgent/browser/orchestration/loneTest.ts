@@ -8,7 +8,7 @@ import { filesOfCommand } from '../../common/commandFiles.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { folderOf, isInLogs, otherThan, placesThatVary, shapeOf } from '../../common/orchestration/testResults.js';
 import { someNames } from '../../common/restorePoints.js';
-import { TEXT_NOT_KNOWN } from '../repoEvidence.js';
+import { TEXT_NOT_KNOWN } from '../../common/repoEvidence.js';
 import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
 
 /*

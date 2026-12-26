@@ -18,7 +18,7 @@ import { ITEMS_LEFT_NOTICE, runAiAgentCard } from '../../browser/aiAgentCardRunn
 import { renderIntentTimeline } from '../../browser/intentTimelineView.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
 import { ICodingToolRun } from '../../browser/codingToolsService.js';
-import { filesOfNewCommits, GitRead, sameText, textInCommit } from '../../browser/repoEvidence.js';
+import { filesOfNewCommits, GitRead, NOT_KNOWN_BEFORE, sameText, textInCommit } from '../../common/repoEvidence.js';
 
 /*
  * CI-252: when the work is done. A compile and tests of helpers do not prove how a program behaves, a requirement of the
@@ -361,12 +361,13 @@ suite('CI-252 review of the finished work', () => {
 			asked.push(a[0]);
 			const ok = (stdout: string) => ({ exitCode: 0, stdout });
 			if (a[0] === 'show' && a[1] === '-s') { return ok(a[3] === 'new' ? '9999999999\n' : '1000\n'); }
-			if (a[0] === 'show') { return a[2] === 'h1:src/a.ts' ? ok('one\r\n') : { exitCode: 128, stdout: '' }; }
+			if (a[0] === 'cat-file') { return a[2] === 'h1:src/a.ts' ? ok('one\r\n') : { exitCode: 128, stdout: '' }; }
+			if (a.includes('ls-tree')) { return ok(''); }
 			return ok((a.at(-1) === 'new' ? ['src/a.ts', 'src/new file.ts'] : ['pulled.ts']).join('\0') + '\0');
 		};
 		assert.deepStrictEqual(await filesOfNewCommits(git, [{ id: 'old', title: 'o' }, { id: 'new', title: 'n' }], 5_000_000), ['src/a.ts', 'src/new file.ts']);
-		assert.deepStrictEqual([await textInCommit(git, 'h1', 'src/a.ts'), await textInCommit(git, 'h1', 'src/new file.ts'), await textInCommit(async () => undefined, 'h1', 'x')], ['one\r\n', undefined, undefined]);
+		assert.deepStrictEqual([await textInCommit(git, 'h1', 'src/a.ts'), await textInCommit(git, 'h1', 'src/new file.ts'), await textInCommit(async () => undefined, 'h1', 'x')], ['one\r\n', undefined, NOT_KNOWN_BEFORE]);
 		assert.deepStrictEqual([sameText('one\r\n', 'one\n'), sameText(undefined, ''), sameText('a', 'b')], [true, false, false]);
-		assert.ok(asked.every(a => ['show', 'diff-tree'].includes(a)), 'git only reads');
+		assert.ok(asked.every(a => ['show', 'diff-tree', 'cat-file', '--literal-pathspecs'].includes(a)), 'git only reads');
 	});
 });

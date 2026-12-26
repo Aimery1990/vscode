@@ -212,12 +212,14 @@ export class Computer extends Disposable {
 			return { exitCode: 0, stdout: [...lines, ''].join('\0') };
 		}
 		if (args[0] === 'check-attr') {
-			return { exitCode: 0, stdout: [args.at(-1), 'filter', this.filter, ''].join('\0') };
+			const [names, files] = [args.slice(2, args.indexOf('--')), args.slice(args.indexOf('--') + 1)];
+			return { exitCode: 0, stdout: [...files.flatMap(f => names.flatMap(n => [f, n, n === 'filter' ? this.filter : 'unspecified'])), ''].join('\0') };
 		}
-		if (args[0] === 'show' && this.filter === 'lfs') {
-			return { exitCode: 0, stdout: 'version https://git-lfs.github.com/spec/v1' };
+		if (args.includes('ls-tree')) {
+			const name = args.at(-1)!;
+			return { exitCode: 0, stdout: commit.has(name) ? `100644 blob ${'b'.repeat(40)}\t${name}\0` : '' };
 		}
-		const shown = args[0] === 'show' ? commit.get(args.at(-1)!.split(':').at(-1)!) : '';
+		const shown = args[0] === 'cat-file' ? commit.get(args.at(-1)!.split(':').at(-1)!) : '';
 		return shown === undefined ? { exitCode: 128, stdout: '' } : { exitCode: 0, stdout: shown };
 	}
 

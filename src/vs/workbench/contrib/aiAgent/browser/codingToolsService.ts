@@ -36,7 +36,7 @@ import { IAgentImage } from '../common/agentLoop.js';
 import { openedOnScreen, openShowsTheUser, isPictureName, PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, pictureArea, pictureTypeOf } from '../common/pictures.js';
 import { openPicture } from './modelImage.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
-import { bytesInCommit, filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, ShellRead, textInCommit } from './repoEvidence.js';
+import { bytesInCommit, filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, otherInFolder, sameText, ShellRead, textInCommit } from '../common/repoEvidence.js';
 import { endInterruptedTries, IBroughtBack, IRestoreHost, RestorePointRun } from './restorePointRun.js';
 import { RESTORE_LIMITS, RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
@@ -2069,7 +2069,8 @@ export class CodingToolsService implements ICodingToolsService {
 				return NOT_KNOWN_BEFORE;
 			}
 			if (stat.size > MAX_DIFF_SOURCE_BYTES) {
-				return `${LARGE_FILE_TEXT}, ${stat.size} bytes]`;
+				// (another state of a database can have just as many bytes)
+				return `${LARGE_FILE_TEXT}, ${stat.size} bytes, of ${new Date(stat.mtime).toISOString()}]`;
 			}
 			const c = await this.fileService.readFile(uri);
 			ctx?.restore?.hold(path, c.value.buffer, stat.executable);
@@ -2094,7 +2095,7 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/** CI-258: what the result says about a change that was just written (changeFeedback.ts); a file that likely holds secrets: nothing. */
 	private async feedbackOn(path: string, before: string | undefined, after: string, rewrite: boolean, ctx: ICodingToolContext): Promise<Record<string, unknown>> {
-		if (isLikelySecretPath(path) || (rewrite && (before === undefined || /^\[(?:large|binary) file, \d+ bytes(?:, sha1 \w+)?\]$/.test(before)))) {
+		if (isLikelySecretPath(path) || (rewrite && (before === undefined || /^\[(?:large|binary) file, \d+ bytes(?:, (?:sha1|of) [\w:.-]+)?\]$/.test(before)))) {
 			return {};
 		}
 		let syntax: ISyntaxCheckResult | undefined;
@@ -2772,7 +2773,11 @@ export class CodingToolsService implements ICodingToolsService {
 		// "edit and commit" in one command: git lists such a file in the commit only
 		const committed = new Set(await filesOfNewCommits(git, commits, before.at));
 		const files: IFileBeforeAfter[] = [];
-		for (const rel of new Set([...before.stamps.keys(), ...now.files.keys(), ...committed])) {
+		const all = new Set([...before.stamps.keys(), ...now.files.keys(), ...committed]);
+		// (what git listed as not changed before: is it then as in the commit?)
+		const clean = [...all].filter(rel => !before.stamps.has(rel) && !before.state.files.has(rel) && !now.files.get(rel)?.isNew);
+		const other = clean.some(rel => this.path.basename(rel) === '.gitattributes') ? new Set(clean) : clean.length ? await otherInFolder(git, clean) : new Set<string>();
+		for (const rel of all) {
 			if (files.length >= MAX_COMPARED_REPO_FILES) {
 				break;
 			}
@@ -2788,21 +2793,24 @@ export class CodingToolsService implements ICodingToolsService {
 				continue;
 			}
 			const secret = isLikelySecretPath(rel);
-			const old = stamp === '' || (stamp === undefined && now.files.get(rel)?.isNew) ? undefined
+			const { isNew, was } = now.files.get(rel) ?? {};
+			const old = stamp === '' || (stamp === undefined && isNew) ? undefined
 				: secret ? NOT_READ
-					: stamp === undefined ? await textInCommit(git, before.state.head, rel)
-						: before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE;
-			if (ctx.restore && stamp === undefined && old !== undefined && !secret && (isPictureName(rel) || old.includes('\uFFFD')) && read++ < MAX_BYTES_BEFORE) {
+					// (a link that is gone, or that a file took the place of: what the commit has is only where it leads)
+					: was === 'link' || other.has(rel) ? NOT_KNOWN_BEFORE
+						: stamp === undefined ? /^[0-9a-f]{40,64}$/i.test(before.state.head) ? await textInCommit(git, before.state.head, rel) : undefined
+							: before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE;
+			if (ctx.restore && stamp === undefined && old !== undefined && old !== NOT_KNOWN_BEFORE && !secret && (isPictureName(rel) || (old.includes('\uFFFD') && !old.includes('\0'))) && read++ < MAX_BYTES_BEFORE) {
 				// AI-36: this is not its text, and a restore point has to know what it was
 				const bytes = await bytesInCommit(git, shell, before.state.head, rel);
 				if (bytes) {
 					ctx.restore.hold(path, bytes.buffer);
 				}
 			}
-			const was = s.stamp ? undefined : now.files.get(rel)?.was;
 			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path);
-			if (!sameText(old, text)) {
-				files.push({ path, ...(old !== undefined ? { before: was === 'link' ? NOT_KNOWN_BEFORE : old } : {}), after: text, ...(was === 'program' ? { program: true } : {}) });
+			// (two texts nobody knows are not the same: git says that the link leads to another file. A folder is a repository of its own)
+			if (old === NOT_KNOWN_BEFORE ? !s.stamp || text !== undefined : !sameText(old, text)) {
+				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text, ...(!s.stamp && was === 'program' ? { program: true } : {}) });
 			}
 		}
 		return { files, commits };
