@@ -48,6 +48,15 @@ suite('UI-223: all steps of a job for the phone', () => {
 		assert.ok(all.includes(PROTECTED_NOT_RECORDED) && all.includes('The call has not ended yet.'), all);
 	});
 
+	test('UI-225: the reason of a call that touches a protected place is not said while nobody has judged it', async () => {
+		const j = new PlayedJob('Do it');
+		store.add(j);
+		j.add({ e: 'task', id: 'T1', title: 'Do it', why: '', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'action', on: 'T1', n: 0, no: 1, tool: 'anyagent_read_file', target: 'secret.txt', why: 'the salary is in secret.txt', state: 'running' });
+		const lines = async (more: Partial<IWebJob>) => (await webStepsOfJob(of(j, more), { step: 1 }, same)).lines!.join();
+		assert.match(await lines({}), /Reason: the salary/);
+		assert.doesNotMatch(await lines({ protectedCalls: new Set([1]), noReason: new Set([1]) }), /secret|salary/);
+	});
+
 	test('UI-225: an attempt without a call of its own stands where it ended, not above the first call', async () => {
 		const j = store.add(new PlayedJob('Read'));
 		j.add({ e: 'task', id: 'T1', title: 'Read', why: 'asked', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'planner' },

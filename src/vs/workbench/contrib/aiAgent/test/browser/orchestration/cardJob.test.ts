@@ -27,6 +27,7 @@ import { runAiAgentCard, WRAPPED_UP_NOTICE } from '../../../browser/aiAgentCardR
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../../browser/aiAgentLiveRuns.js';
 import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
 import { ICodingToolRun } from '../../../browser/codingToolsService.js';
+import { liveStepsForWeb } from '../../../browser/liveStepsForWeb.js';
 import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
 import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
 import { RestorePointRun } from '../../../browser/restorePointRun.js';
@@ -42,6 +43,7 @@ import { ANYAGENT_TERMS } from '../../../common/componentTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
 import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
+import { IWebStepsRequest } from '../../../common/webSteps.js';
 import { FakeLlmTransport, FakeRole, IFakeLlmOptions, IRecordedRequest, jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
 
 /*
@@ -127,6 +129,8 @@ class CardBench extends Disposable {
 	stop!: CancellationTokenSource;
 	readonly commands: string[] = [];
 	readonly asked: IPermissionRequest[] = [];
+	/** While a tool of the Executor runs (a permission is waited for, a command works). */
+	during: ((tool: string, args: Args) => Promise<void>) | undefined;
 	/** The progress as it would be saved after the newest turn. */
 	saved: (() => Promise<IAiAgentRunInProgress>) | undefined;
 	transport!: FakeLlmTransport;
@@ -198,7 +202,7 @@ class CardBench extends Disposable {
 				coding: {
 					context,
 					restorePoints: (k, id) => RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, k, id),
-					run: (tool, args, _token, ctx) => this.tool(tool, args, ctx ?? context)
+					run: async (tool, args, _token, ctx) => { await this.during?.(tool, args); return this.tool(tool, args, ctx ?? context); }
 				},
 				...(w.answer ? { askPermission: async r => { this.asked.push(r); return w.answer!(r); } } : {})
 			}, {
@@ -515,6 +519,65 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.match(b.transport.roleRequests[0].read, /We buy the company Zebrafish/, 'the plan is made with it');
 		const kept = { record: JSON.stringify(r), saved, log: await b.logText() };
 		assert.deepStrictEqual([Object.entries(kept).filter(([, text]) => /Zebrafish|plan\.txt/.test(text)).map(([where]) => where), saved.length > 0, r.job!.tasks], [[], true, 1]);
+	});
+
+	/** Everything the website can ask about the calls of a run that goes on. */
+	const askedByWeb = async (live: IAiAgentLiveRun) => {
+		const ask = (r: IWebStepsRequest) => liveStepsForWeb(live, r, async () => undefined, t => t);
+		const { total } = await ask({});
+		return Promise.all([{}, { full: true }, ...Array.from({ length: total }, (_, i) => ({ step: i + 1 }))].map(r => ask(r)));
+	};
+
+	test('UI-225: a protected file on the website while its call waits, right after it ended, and later: never its path; other calls are said as they are', async () => {
+		const b = bench();
+		const { permissions, records: protection } = protectedOf(b);
+		await permissions.addEntry('/p/Vault');
+		const seen: { when: string; text: string }[] = [];
+		const look = async (when: string) => { seen.push({ when, text: JSON.stringify(await askedByWeb(b.now())) }); };
+		b.during = async (_tool, args) => look(`during ${args.path ?? args.command}`);
+		const listen = async () => {
+			store.add(b.now().job!.onDidAdd(ev => {
+				if (ev.e === 'action' && ev.state !== 'running') {
+					// (in the same moment: before anybody else hears that it ended)
+					const live = b.now();
+					const snapshot = askedByWeb(live).then(all => { seen.push({ when: `ended ${ev.no}`, text: JSON.stringify(all) }); });
+					pending.push(snapshot);
+				}
+			}));
+		};
+		const pending: Promise<void>[] = [];
+		await b.run({
+			goal: 'Look around.', protection, files: { '.env': 'A=1', 'Vault/plan.txt': 'We buy the company Zebrafish in May', 'Vault/salary.txt': '4711', 'a.txt': 'green' },
+			work: {
+				T1: [async () => { await listen(); return act(['anyagent_read_file', { path: '/p/a.txt' }]); },
+				// (the name of the file alone says nothing about the folder)
+				() => act(['anyagent_run_command', { command: 'has salary.txt 4711', cwd: '/p/Vault' }]),
+				() => act(['anyagent_read_file', { path: '/p/.env' }]),
+				() => act(['anyagent_read_file', { path: 'Vault/plan.txt' }]),
+				() => act(['anyagent_run_command', { command: 'cd /p/Vault && has plan.txt May', cwd: '/p/Vault' }]),
+				async () => { await look('later'); return say('I looked around.'); }]
+			}
+		});
+		await Promise.all(pending);
+		assert.ok(seen.length >= 11, seen.map(x => x.when).join(', '));
+		assert.deepStrictEqual(seen.filter(x => /\.env|Vault|plan\.txt|salary|Zebrafish/.test(x.text)).map(x => x.when), []);
+		const later = seen.filter(x => x.text.includes('"no":2'));
+		assert.deepStrictEqual([later.length, later.filter(x => !x.text.includes('Read file /p/a.txt')).map(x => x.when)], [9, []]);
+		// (that something runs, and which tool, is said)
+		assert.ok(seen.find(x => x.when === 'during /p/.env')!.text.includes('"state":"running"'));
+	});
+
+	test('UI-225: the same for a run without a job: its open calls are looked at, all paths are masked', async () => {
+		const b = bench();
+		const { permissions, records: protection } = protectedOf(b);
+		await permissions.addEntry('/p/Vault');
+		const step = (no: number, state: 'running' | 'ok', tool: string, target: string) => ({ k: 'step', item: 1, tool, state, step: no, no, why: `I need ${target}`, act: `${tool} ${target}`, target });
+		const live = {
+			key: 'x', trace: [], notices: [], protection, openCalls: new Map([['1', { tool: 'anyagent_run_command', args: { command: 'cat salary.txt', cwd: '/p/Vault' } }]]),
+			intent: { v: 1, items: [{ n: 1, text: 'Look', state: 'doing' }], order: [1], entries: [step(1, 'ok', 'anyagent_read_file', '/p/a.txt'), step(2, 'ok', 'anyagent_read_file', '/p/.env'), step(3, 'running', 'anyagent_run_command', 'cat salary.txt')] }
+		} as unknown as IAiAgentLiveRun;
+		const text = JSON.stringify(await askedByWeb(live));
+		assert.deepStrictEqual([/\.env|salary/.exec(text)?.[0], text.includes('/p/a.txt'), text.includes('"state":"running"')], [undefined, true, true]);
 	});
 
 	test('protected locations: the later tasks, the tests and the Writer of the same run read the whole result; every record has it masked', async () => {
