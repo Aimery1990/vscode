@@ -32,7 +32,7 @@ import { AgentPermissionsService, IAgentPermissionsService } from '../../../brow
 import { AiRunLimit } from '../../../browser/aiRunLimit.js';
 import { CodingToolsService, ICodingToolRun } from '../../../browser/codingToolsService.js';
 import { forgetPrograms, programsHere } from '../../../browser/orchestration/cardJob.js';
-import { checkRunner, mayRunCommands } from '../../../browser/orchestration/checkCommand.js';
+import { checkRunner, mayRunCommands, withItsOwnFiles } from '../../../browser/orchestration/checkCommand.js';
 import { jobKnowledge } from '../../../browser/orchestration/jobKnowledge.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
 import { tellingWhereItFails } from '../../../common/failedCommand.js';
@@ -186,6 +186,68 @@ suite('AI-07 the command of a test case', () => {
 			await files.del(URI.file(`/p/${f}`), { recursive: true });
 		}
 		assert.deepStrictEqual((await check('npm test')).changed.slice().sort(), ['/p/coverage/plan.ts', '/p/seen.txt', '/p/src/a.ts']);
+	});
+
+	test('AI-34: a log it was told to write and temporary files are its own; what else it writes is a change of the work', async () => {
+		const { check, write, disk, files } = await setup(async () => {
+			for (const f of ['/tmp/run.log', '/tmp/seen.json', '/p/check.log', '/p/server.log', '/p/report.json', '/p/tests/a.test.ts']) {
+				await write(f, 'new', disk);
+			}
+			return { stdout: 'ok' };
+		});
+		const seen = ['/tmp/seen.json', '/p/server.log', '/p/tests/a.test.ts'];
+		const command = 'node t.js > /tmp/run.log && node t.js > check.log && node t.js > report.json';
+		const r = await check(command, { watchedFiles: seen, allowedFolders: ['/p', '/tmp'] });
+		assert.deepStrictEqual([r.changed.slice().sort(), r.own?.slice().sort(), r.built, r.build], [['/p/report.json', '/p/server.log', '/p/tests/a.test.ts'], ['/p/check.log', '/tmp/run.log', '/tmp/seen.json'], undefined, undefined]);
+		// a project in the temporary folder: its files are the work
+		await files.createFolder(URI.file('/tmp/shop'));
+		const shop = await check('node t.js', { allowedFolders: ['/tmp/shop'], watchedFiles: ['/tmp/shop/a.ts'] });
+		assert.deepStrictEqual([shop.changed, shop.own], [[], undefined]);
+	});
+
+	test('AI-34: what the build in it made and git ignores is no change of the work; what git knows, and what lies elsewhere, is', async () => {
+		const { check, played, write, disk, ran, files } = await setup();
+		const made = ['/p/out/a.js', '/p/out/data.json', '/p/dist/kept.js', '/p/src/b.js', '/p/.env.build', '/other/out/x.js'];
+		const git = { answer: { exitCode: 0, stdout: '/p/out/a.js\n/p/out/data.json\n' } as Partial<IGitExecResult>, failed: false };
+		played.shell = async req => {
+			if (req.script.includes('check-ignore')) {
+				return git.answer;
+			}
+			await Promise.all(made.map(f => write(f, `built ${ran.length}`, disk)));
+			return git.failed ? { exitCode: 1, stderr: 'It failed at: npm run build' } : { stdout: 'built' };
+		};
+		const all = async (command: string) => {
+			for (const f of made) {
+				await write(f, 'old');
+			}
+			ran.length = 0;
+			const r = await check(command, { watchedFiles: made, allowedFolders: ['/p', '/other/src'] });
+			return [r.built, r.build, ran.filter(x => x.script.includes('check-ignore')).map(x => [x.cwd, x.script.split(' -- ')[1]].join(' '))];
+		};
+		// (each folder of build output is asked for where it lies; a file beside the code only when the command builds)
+		assert.deepStrictEqual(await all('npm run build && node out/a.js'), [['/p/out/a.js', '/p/out/data.json'], 'done', ['/p /p/out/a.js /p/out/data.json /p/dist/kept.js', '/p/src /p/src/b.js']]);
+		assert.deepStrictEqual((await all('npm test'))[0], ['/p/out/a.js', '/p/out/data.json'], 'the test command of a project may build first');
+		git.failed = true;
+		assert.deepStrictEqual((await all('npm run build && node out/a.js')).slice(0, 2), [['/p/out/a.js', '/p/out/data.json'], 'half']);
+		git.failed = false;
+		// no repository: only a folder of build output, and only when the command builds
+		git.answer = { exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git' };
+		assert.deepStrictEqual([(await all('npm run build'))[0], (await all('npm test'))[0]], [['/p/out/a.js', '/p/out/data.json', '/p/dist/kept.js'], undefined]);
+		// git gives no answer: nothing is taken for the output of a build
+		git.answer = { exitCode: 128, stderr: 'fatal: Pathspec is in submodule' };
+		assert.deepStrictEqual((await all('npm run build'))[0], undefined);
+		await files.del(URI.file('/p/out'), { recursive: true });
+	});
+
+	test('AI-34: stopped in the middle of a build', async () => {
+		const { check } = await setup(() => ({ exitCode: 124, timedOut: true }));
+		assert.deepStrictEqual([(await check('npm run build && node t.js')).build, (await check('node t.js')).build], ['half', undefined]);
+	});
+
+	test('AI-34: a log that the test names is its own, also when a command in the background ran beside it', () => {
+		const file = (path: string) => ({ path, after: 'x' });
+		const r = withItsOwnFiles({ ...fake({}), beside: ['bg1'], command: { command: 'node t.js > /tmp/run.log', cwd: '/p', exitCode: 0, status: 'succeeded' }, commandFiles: ['/tmp/run.log', '/tmp/server.log', '/p/a.ts'].map(file) }, { sure: () => [] }, ['/p']);
+		assert.deepStrictEqual([r.commandFiles?.map(f => f.path), r.besideFiles], [['/tmp/run.log'], ['/tmp/server.log', '/p/a.ts']]);
 	});
 
 	test('a commit counts as a change', async () => {

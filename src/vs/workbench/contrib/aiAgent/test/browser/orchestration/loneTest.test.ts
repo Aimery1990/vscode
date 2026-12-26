@@ -28,7 +28,7 @@ suite('AI-07 a test must not touch the work', () => {
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
 	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[] } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
@@ -75,10 +75,11 @@ suite('AI-07 a test must not touch the work', () => {
 			}
 			await call.after(changed);
 			await o.onRun?.(runs);
-			return { exitCode, output: '', changed: changed.map(f => f.path), ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ms: 1 };
+			const [own, built] = [o.own, o.built].map(names => changed.map(f => f.path).filter(p => names?.includes(p.replace('/p/', ''))));
+			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ms: 1 };
 		};
 		const toldBeside = new Set<string>();
-		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside }, stop.token);
+		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, ...(o.isWork ? { isWork: o.isWork } : {}) }, stop.token);
 		const index = async () => parseRestoreIndex((await read(`/points/${restore.id}/index.json`))!)!;
 		return { id: restore.id, host, index, write: (name: string, text: string) => write(`/p/${name}`, text), run, change, points, stop, notes, disk: all, runs: () => runs, changed: (r: ICheckCommandResult) => r.changed.map(p => p.replace('/p/', '')) };
 	}
@@ -107,6 +108,35 @@ suite('AI-07 a test must not touch the work', () => {
 		assert.deepStrictEqual([r.exitCode, init.changed(r), await init.disk()], [0, ['config.json'], { 'cli.js': 'x' }], init.notes.join('\n'));
 		const format = await lone({ 'a.js': 'a  =  1' }, disk => { disk['a.js'] = disk['a.js']!.replace(/ +/g, ' '); });
 		assert.deepStrictEqual([format.changed(await format.run()), await format.disk()], [['a.js'], { 'a.js': 'a  =  1' }], format.notes.join('\n'));
+	});
+
+	test('AI-34: it only writes its own log: it runs once and counts, nothing is said, and the log is gone before the next run reads it', async () => {
+		const t = await lone({ 'a.txt': 'a', 'old.log': 'of before' }, disk => {
+			// (test -s run.log || node check.js > run.log)
+			disk['run.log'] ??= `a says ${disk['a.txt']}`;
+			disk['old.log'] = 'of the test';
+			disk['server.log'] = 'of a server';
+			return { exitCode: disk['run.log'] === 'a says b' ? 0 : 1 };
+		}, { command: 'test -s run.log || node check.js > run.log; date > old.log', own: ['run.log', 'old.log', 'server.log'] });
+		const r = await t.run();
+		assert.deepStrictEqual([r.exitCode, t.changed(r), t.runs(), t.notes, await t.disk()], [1, [], 1, [], { 'a.txt': 'a', 'old.log': 'of before', 'server.log': 'of a server' }]);
+		await t.write('a.txt', 'b');
+		assert.deepStrictEqual([(await t.run()).exitCode, t.runs()], [0, 2]);
+	});
+
+	test('AI-34: what the build in it made stays, and it counts; what it does to the code goes back as before, and then it does not count', async () => {
+		const build = (disk: Disk) => { disk['out.js'] = `built from ${disk['a.ts']}`; };
+		const t = await lone({ 'a.ts': 'new', 'out.js': 'built from old' }, build, { built: ['out.js'] });
+		assert.deepStrictEqual([t.changed(await t.run()), t.runs(), t.notes, await t.disk()], [[], 1, [], { 'a.ts': 'new', 'out.js': 'built from new' }]);
+		const both = await lone({ 'a.ts': 'new', 'a.test.ts': 'expects old', 'out.js': 'built from old' }, disk => { build(disk); disk['a.test.ts'] = 'expects new'; disk['run.log'] = 'x'; }, { command: 'node t.js > run.log', built: ['out.js'], own: ['run.log'] });
+		assert.deepStrictEqual([both.changed(await both.run()), both.runs(), await both.disk()], [['a.test.ts'], 2, { 'a.ts': 'new', 'a.test.ts': 'expects old', 'out.js': 'built from new' }]);
+	});
+
+	test('AI-34: a log the step has to deliver, and a file of a worker: a test that makes it itself does not count', async () => {
+		const t = await lone({ 'a.txt': 'a' }, disk => { disk['proof.log'] = 'all passed'; disk['out.js'] = 'x'; }, { command: 'node t.js > proof.log', own: ['proof.log'], built: ['out.js'], isWork: (p, as) => as === 'own' && p === '/p/proof.log' });
+		assert.deepStrictEqual([t.changed(await t.run()), await t.disk()], [['proof.log'], { 'a.txt': 'a', 'out.js': 'x' }]);
+		const b = await lone({ 'a.txt': 'a' }, disk => { disk['out.js'] = 'x'; }, { built: ['out.js'], isWork: (_p, as) => as === 'built' });
+		assert.deepStrictEqual([b.changed(await b.run()), await b.disk()], [['out.js'], { 'a.txt': 'a' }]);
 	});
 
 	test('a time, a number or an id in it, and a new file with another name every time: still the test', async () => {

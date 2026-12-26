@@ -14,6 +14,7 @@ import { isPictureName, isThatPicture } from '../pictures.js';
 import { someNames } from '../restorePoints.js';
 import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
+import { buildsProgram } from './builtProgram.js';
 import { IJob, IJobAction } from './jobModel.js';
 import { changedNames as names } from './jobText.js';
 import { isOwnCode } from './usedElsewhere.js';
@@ -238,6 +239,8 @@ export class JobFacts {
 	private readonly undone = new Set<string>();
 	/** What the commands in the background work on by name (background_id). */
 	private readonly background = new Map<string, IsNamed>();
+	/** The last build in the command of a test: after which call it ran, and whether it surely ran to its end. */
+	private testBuild: { readonly no: number; readonly command: string; readonly done: boolean } | undefined;
 
 	constructor(windows = false) {
 		this.evidence = new RunEvidence(windows);
@@ -413,6 +416,24 @@ export class JobFacts {
 		const own = (f: IFact) => f.files.some(p => isThatPicture(p, picture));
 		const all = this.list(undefined);
 		return all.some(own) ? [...new Set(all.filter(f => f.at !== undefined && f.at > made && !own(f)).flatMap(f => f.files.filter(isProgramFile)))] : [];
+	}
+
+	/** AI-34: a test built the program. `done`: the build surely ran to its end. */
+	builtByTest(command: string, done: boolean): void {
+		this.testBuild = { no: Math.max(0, ...this.facts.map(f => f.no)), command: oneLine(command), done };
+	}
+
+	/** The last build, when it was in a test and may have stopped in the middle: the built program is part old, part new. (A new object for each such build.) */
+	halfBuilt(): { readonly command: string } | undefined {
+		const b = this.testBuild;
+		return b && !b.done && !this.facts.some(f => f.no > b.no && f.tool === RUN_COMMAND_TOOL && f.ok && buildsProgram(f.call)) ? b : undefined;
+	}
+
+	/** Whether a file was written by a tool that is given its content, not by a command. */
+	writtenByTool(path: string): boolean {
+		// (the whole path: src/a.js is not what out/a.js is built from)
+		const plain = (p: string) => p.replaceAll('\\', '/').replace(/^\/private(?=\/(?:tmp|var)\/)/, '');
+		return this.facts.some(f => f.tool !== RUN_COMMAND_TOOL && f.files.some(p => plain(p) === plain(path)));
 	}
 
 	/** The paths of the files its calls changed (also by a command). */
