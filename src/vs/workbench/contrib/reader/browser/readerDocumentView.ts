@@ -501,6 +501,7 @@ export class ReaderDocumentView extends Disposable {
 			zoomWidth = this.pdfPageWidthFor(columnWidth);
 			zoomPitch = Math.floor(zoomWidth * probeViewport.height / probeViewport.width);
 			this.pdfPageWidth = zoomWidth;
+			this.pdfLastContentWidth = this.content?.clientWidth ?? 0; // the zoom laid the pages at this column width
 		} catch {
 			zoomWidth = 0; // a page that cannot be measured keeps its old width
 			zoomPitch = 0; // ... and its old height

@@ -202,14 +202,22 @@ try {
 	await waitStableWidth(page); // the re-layout after the resize is done before measuring
 	const gNarrow = await page.evaluate(geom);
 	log(`narrow window: ${JSON.stringify(gNarrow)}`);
-	ok('narrow window: the page width follows the narrower column automatically', !!gNarrow && gNarrow.firstHostWidth > 0 && gNarrow.firstHostWidth < (gFit?.firstHostWidth ?? 1e9) - 20, gNarrow ? `narrow=${gNarrow.firstHostWidth} fit=${gFit?.firstHostWidth}` : '');
+	// the page follows the COLUMN width (page = column x zoom): the narrow window makes the column wider
+	// (the card stacks its columns) or narrower, and the page must follow that column - not a fixed pixel
+	ok('narrow window: the page width follows the narrower column automatically', !!gNarrow && gNarrow.firstHostWidth > 0 && Math.abs(gNarrow.firstHostWidth - Math.floor((gNarrow.contentClientWidth - 4) * 0.8)) <= 12, gNarrow ? `narrow=${gNarrow.firstHostWidth} column=${gNarrow.contentClientWidth}` : '');
 	await h.shot('05-dark-narrow');
-	// widen again: the pages follow the wider column
+	// widen again: the pages follow the wider column, checked with a real extra zoom step as well so the
+	// wider column is proven by a click AND by the automatic re-layout
 	await page.setViewportSize({ width: 1600, height: 1000 });
 	await waitStableWidth(page);
 	const gWide = await page.evaluate(geom);
 	log(`wide window again: ${JSON.stringify(gWide)}`);
-	ok('wide window: the page width follows the wider column automatically', !!gWide && gWide.firstHostWidth > (gNarrow?.firstHostWidth ?? 0) + 20, gWide ? `wide=${gWide.firstHostWidth} narrow=${gNarrow?.firstHostWidth}` : '');
+	ok('wide window: the page width follows the wider column automatically', !!gWide && gWide.firstHostWidth > 0 && Math.abs(gWide.firstHostWidth - Math.floor((gWide.contentClientWidth - 4) * 0.8)) <= 12, gWide ? `wide=${gWide.firstHostWidth} column=${gWide.contentClientWidth}` : '');
+	await page.click('.reader-pdf-zoom-in'); // one real click on the wider column: the page grows again
+	await waitStableWidth(page);
+	const gWideZoom = await page.evaluate(geom);
+	log(`wide window, one more zoom in: ${JSON.stringify(gWideZoom)}`);
+	ok('wide window: one more Zoom in click makes the page clearly wider on the wider column', !!gWideZoom && gWideZoom.firstHostWidth > (gWide?.firstHostWidth ?? 0) + 15, gWideZoom ? `wideZoom=${gWideZoom.firstHostWidth} wide=${gWide?.firstHostWidth}` : '');
 
 	// ---- 6. the page label follows the scroll and the last page is reachable ----
 	// scroll in steps (a real wheel-like scroll) so the scroll handler runs between the moves and the
