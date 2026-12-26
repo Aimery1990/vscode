@@ -10,7 +10,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { readerKindForFileName, ReaderKind } from '../common/reader.js';
-import { loadPdfJs, IPdfDocument } from './media/pdfjsLoader.js';
+import { openPdfDocument, IPdfDocument } from './media/pdfjsLoader.js';
 
 /**
  * UI-178 Reader: the left column of a Reader card. It shows one document:
@@ -212,11 +212,10 @@ export class ReaderDocumentView extends Disposable {
 		status.style.fontSize = '12px';
 		const token = ++this.pdfRenderToken;
 		try {
-			const pdfjsLib = await loadPdfJs();
+			const pdf = await openPdfDocument(bytes.slice());
 			if (token !== this.pdfRenderToken) {
 				return; // the card moved to another document while loading
 			}
-			const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
 			this.pdfDoc = pdf;
 			clearNode(host);
 			this.buildPdfToolbar();
@@ -576,12 +575,11 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
 		span.style.lineHeight = '1';
 		span.style.transformOrigin = '0 0';
-		// scale the span horizontally by the text matrix's own a / d components (a ~ horizontal, d ~
-		// vertical scale), so the selected words sit on the words the canvas shows (ticket DEMOW-0121
-		// item 2: the old width / (length * fontSize * 0.5) approximation stretched the text and the
-		// selection landed on the wrong lines). Fall back to the old estimate when a / d are missing.
+		// scale the span horizontally by the text matrix's own a component (the horizontal scale), so the
+		// selected words sit on the words the canvas shows (ticket DEMOW-0121 item 2: the old
+		// width / (length * fontSize * 0.5) approximation stretched the text and the selection landed on
+		// the wrong lines). Fall back to the old estimate when a is missing.
 		const a = Array.isArray(item.transform) && item.transform[0] ? item.transform[0] : 0;
-		const d = Array.isArray(item.transform) && item.transform[3] ? item.transform[3] : 0;
 		let scaleX = 0;
 		if (a > 0 && fontSize > 0) {
 			scaleX = a / fontSize; // a already carries the font scale; dividing by fontSize normalises it

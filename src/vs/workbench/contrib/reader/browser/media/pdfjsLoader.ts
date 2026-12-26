@@ -22,24 +22,36 @@ import { createTrustedTypesPolicy } from '../../../../../base/browser/trustedTyp
  * URLs this window's Trusted Types setup refuses.
  */
 
-/** The Trusted Types policy for the PDF script and worker URLs (allowlisted in the workbench CSP). */
-const ttPolicy = createTrustedTypesPolicy('readerPdfScript', { createScriptURL: value => value });
+/** The two bundle paths the policy allows (DEMOW-0130 item 2: only the Reader's own files). */
+const PDF_SCRIPT_PATH = 'vs/workbench/contrib/reader/browser/media/pdf.min.js';
+const PDF_WORKER_PATH = 'vs/workbench/contrib/reader/browser/media/pdf.worker.min.js';
 
-/** The type of the last value the policy returned (a probe can read it back to confirm the type). */
-export let lastScriptSrcType: string | undefined;
+/** The allow-listed script paths the policy accepts (the Reader's own two bundles). */
+const ALLOWED_SCRIPT_PATHS = [PDF_SCRIPT_PATH, PDF_WORKER_PATH];
+
+/** The Trusted Types policy for the PDF script and worker URLs; only the Reader's own two bundles pass (DEMOW-0130 item 2). */
+const ttPolicy = createTrustedTypesPolicy('readerPdfScript', {
+	createScriptURL: value => {
+		const url = String(value);
+		// only the two own files are allowed; anything else is refused (a plain throw keeps the page
+		// from loading an arbitrary script into the window)
+		if (!ALLOWED_SCRIPT_PATHS.some(path => url.endsWith(path))) {
+			throw new Error(`[Reader] The PDF script URL is not one of the Reader's own bundles: ${url}`);
+		}
+		return url;
+	}
+});
 
 /** Wraps a script URL for a CSP-safe assignment when a Trusted Types policy is available. */
 function trustedScriptSrc(url: string): string | { toString(): string } {
 	// the policy returns a TrustedScriptURL object; this window only accepts that object for a
 	// script `src` (a plain string is refused), so the object itself goes through when there is one
-	const src = ttPolicy?.createScriptURL ? ttPolicy.createScriptURL(url) : url;
-	lastScriptSrcType = typeof src;
-	return src;
+	return ttPolicy?.createScriptURL ? ttPolicy.createScriptURL(url) : url;
 }
 
 /** The parts of the pdfjs UMD bundle the Reader uses (no @types/pdfjs-dist in the repo). */
 export interface IPdfJsLib {
-	getDocument(parameters: { data: Uint8Array; worker?: Worker }): { promise: Promise<IPdfDocument> };
+	getDocument(parameters: { data: Uint8Array; isEvalSupported?: boolean; worker?: Worker }): { promise: Promise<IPdfDocument> };
 	GlobalWorkerOptions?: { workerSrc?: string | { toString(): string } };
 }
 
@@ -76,19 +88,27 @@ export function loadPdfJs(): Promise<IPdfJsLib> {
 	return loadPromise;
 }
 
+/**
+ * Opens one PDF document with the Reader's safe defaults (DEMOW-0130 item 1): eval is off, so a
+ * document cannot run script through the PDF itself. Every Reader document goes through here.
+ */
+export async function openPdfDocument(data: Uint8Array): Promise<IPdfDocument> {
+	const lib = await loadPdfJs();
+	return lib.getDocument({ data, isEvalSupported: false }).promise;
+}
+
 async function doLoadPdfJs(): Promise<IPdfJsLib> {
 	const win = mainWindow as IGlobalWithPdfJs;
 	if (win.pdfjsLib) {
 		await preloadPdfWorker();
 		return win.pdfjsLib;
 	}
-	const scriptUri = FileAccess.asBrowserUri('vs/workbench/contrib/reader/browser/media/pdf.min.js');
-	const workerUri = FileAccess.asBrowserUri('vs/workbench/contrib/reader/browser/media/pdf.worker.min.js');
+	const scriptUri = FileAccess.asBrowserUri(PDF_SCRIPT_PATH);
 
 	// The library is a classic script whose src the policy wraps. The page's AMD `define` is hidden
 	// while the script runs so the UMD takes its plain branch and sets `globalThis.pdfjsLib`
 	// (and `globalThis['pdfjs-dist/build/pdf']`) synchronously; it is restored right after.
-	const { script, restoreDefine } = insertClassicScript(scriptUri.toString(true));
+	const { restoreDefine } = insertClassicScript(scriptUri.toString(true));
 
 	// Poll for the library instead of a fixed wait: the script runs asynchronously, and a
 	// TrustedScriptURL `src` assignment does not always fire the load / error events, so the events
@@ -104,16 +124,7 @@ async function doLoadPdfJs(): Promise<IPdfJsLib> {
 	}
 	restoreDefine();
 
-	const state = {
-		scriptSrc: scriptUri.toString(true),
-		workerSrc: workerUri.toString(true),
-		scriptInserted: !!script,
-		hasWinPdfjs: !!win.pdfjsLib,
-		hasGlobalPdfjs: !!lib,
-		scriptSrcType: lastScriptSrcType
-	};
-	(mainWindow as Window & { __readerPdfjsState?: unknown }).__readerPdfjsState = state;
-	mainWindow.console.log('[Reader] pdfjs load state:', JSON.stringify(state));
+	mainWindow.console.log(`[Reader] pdfjs script loaded: ${scriptUri.toString(true)} (hasGlobalPdfjs=${!!lib})`);
 
 	if (!lib) {
 		throw new Error('The PDF renderer script loaded but did not define pdfjsLib.');
@@ -134,23 +145,17 @@ async function preloadPdfWorker(): Promise<void> {
 	if (win.pdfjsWorker) {
 		return; // another card already pre-loaded it
 	}
-	const workerUri = FileAccess.asBrowserUri('vs/workbench/contrib/reader/browser/media/pdf.worker.min.js');
+	const workerUri = FileAccess.asBrowserUri(PDF_WORKER_PATH);
 	const { restoreDefine } = insertClassicScript(workerUri.toString(true));
 	for (let i = 0; i < 40 && !win.pdfjsWorker; i++) {
 		await new Promise(resolve => setTimeout(resolve, 50));
 	}
 	restoreDefine();
-	// Record what the worker ended up as, so a probe can confirm the worker global was set.
-	(mainWindow as Window & { __readerWorkerState?: unknown }).__readerWorkerState = {
-		workerSrc: workerUri.toString(true),
-		hasPdfjsWorker: !!win.pdfjsWorker,
-		trustedTypesAvailable: !!mainWindow.trustedTypes
-	};
-	mainWindow.console.log('[Reader] pdfjs worker state:', JSON.stringify((mainWindow as Window & { __readerWorkerState?: unknown }).__readerWorkerState));
+	mainWindow.console.log(`[Reader] pdfjs worker pre-loaded: ${workerUri.toString(true)} (hasPdfjsWorker=${!!win.pdfjsWorker})`);
 }
 
-/** Inserts one classic script element whose `src` the Trusted Types policy wraps; returns it with a restore function for the hidden AMD `define`. */
-function insertClassicScript(url: string): { script: HTMLScriptElement; restoreDefine: () => void } {
+/** Inserts one classic script element whose `src` the Trusted Types policy wraps; returns a restore function for the hidden AMD `define`. */
+function insertClassicScript(url: string): { restoreDefine: () => void } {
 	const win = mainWindow as Window & { define?: unknown };
 	const hadDefine = win.define;
 	// hide the page's AMD define while the UMD script runs, so it takes the plain branch
@@ -170,5 +175,5 @@ function insertClassicScript(url: string): { script: HTMLScriptElement; restoreD
 	// the policy wraps the URL; the TrustedScriptURL object is what this window accepts for src
 	(script as HTMLScriptElement & { src: unknown }).src = trustedScriptSrc(url) as string;
 	win.document.head.appendChild(script);
-	return { script, restoreDefine: restore };
+	return { restoreDefine: restore };
 }
