@@ -168,6 +168,15 @@
 	white-space: nowrap;
 }
 
+/* DEMOW-0128 item 1: the row also shows where the quote came from (`From <file>`) */
+.reader-note-row-source {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 .reader-note-row-excerpt {
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
@@ -200,6 +209,35 @@
 	font-size: 12px;
 }
 
+/* the note detail body: rendered Markdown (a note description is Markdown), readable in dark and light */
+.reader-note-detail-body {
+	color: var(--vscode-editor-foreground);
+	font-size: 12px;
+}
+
+.reader-note-detail-body.reader-doc-markdown blockquote {
+	border-left: 3px solid var(--vscode-panel-border);
+	margin: 6px 0;
+	padding: 2px 8px;
+	color: var(--vscode-descriptionForeground);
+}
+
+/* DEMOW-0128 item 3: the "Open note" button of the detail, theme colours like the other card buttons */
+.reader-note-open {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+	margin-top: 6px;
+	margin-left: 6px;
+}
+
+.reader-note-open:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
 .reader-note-goto {
 	background: var(--vscode-button-secondaryBackground);
 	color: var(--vscode-button-secondaryForeground);
@@ -222,6 +260,16 @@
 	overflow: hidden;
 	display: flex;
 	flex-direction: column;
+}
+
+/* DEMOW-0128 item 5: the docked chat fills its box (the messages take the height, the input stays inside) */
+.reader-chat-docked {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+	height: 100%;
+	overflow: hidden;
 }
 
 /* --- document view: toolbar, page label, PDF pages --- */
@@ -282,6 +330,12 @@
 	user-select: text;
 	display: block;
 	box-sizing: border-box;
+	/* pdfjs' renderTextLayer places each span with a percentage left / top (over the page), so the
+	 * span must be absolutely positioned for those offsets to take effect; transparent over the canvas
+	 * (the words are drawn once by the canvas, the layer only carries the selection, DEMOW-0125). */
+	position: absolute;
+	white-space: pre;
+	line-height: 1;
 }
 
 .reader-pdf-status {

@@ -163,3 +163,4 @@ extensions/media-preview/media/pdf.worker.min.js
 extensions/media-preview/media/pdfPreview.js
 src/vs/workbench/contrib/reader/browser/media/pdf.min.js
 src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js
+scripts/reader/reader_t2_textlayer_check.mjs
