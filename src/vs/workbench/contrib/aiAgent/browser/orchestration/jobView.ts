@@ -789,7 +789,8 @@ export class JobView extends Disposable {
 		const s = this.screen;
 		const { job, live } = s;
 		const plan = currentPlan(t);
-		const earlier = t.plans.filter(p => p !== plan);
+		// (the newest first, as the attempts of a step)
+		const earlier = t.plans.filter(p => p !== plan).reverse();
 		const differs = plan ? planWords(t, plan).differs : '';
 		const parts = childrenOf(job, t.id);
 		const partRows = parts.map(p => this.taskRow(p));

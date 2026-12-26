@@ -433,14 +433,19 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([link.tagName, v.all('.job-target').map(t => t.dataset.case)], ['A', ['T1/S1/C1']]);
 	});
 
-	test('each plan says how it differs from the one before it, and why it was given up', () => {
-		const v = show(bigJob(undefined, id()).add(1, { e: 'plan', task: 'T3', v: 3, by: 'planner', why: 'The cookie is too long.', differs: 'Only a number is in the cookie.', keeps: ['T3/S1'] }).source());
+	test('each plan says how it differs from the one before it, and why it was given up; the newest of the earlier ones comes first', () => {
+		const v = show(bigJob(undefined, id())
+			.add(1, { e: 'plan', task: 'T3', v: 3, by: 'planner', why: 'The cookie is too long.', differs: 'Only a number is in the cookie.', keeps: ['T3/S1'] })
+			.add(1, { e: 'plan', task: 'T3', v: 4, by: 'planner', why: 'The number can be guessed.', differs: 'The number is random.', keeps: ['T3/S1'] }).source());
 		v.openAll();
 		const plans = '[data-row="v:T3"] > .job-body > .job-plan';
-		assert.deepStrictEqual([v.texts('.job-plan-head'), v.texts(`${plans} > summary .job-note`), v.texts(`${plans} > .job-body > [data-fact="differs"]`)], [
-			['Plan 3: Only a number is in the cookie.'],
-			['Given up: No session library may be added.', 'Given up: The cookie is too long.'],
-			['DifferentThe cookie is signed with the crypto module of Node instead of a session library.']
+		assert.deepStrictEqual([v.texts('.job-plan-head'), v.all(plans).map(p => [p.dataset.v, textOf(p.querySelector(':scope > summary .job-note')), textOf(p.querySelector(':scope > .job-body > [data-fact="differs"]'))])], [
+			['Plan 4: The number is random.'],
+			[
+				['3', 'Given up: The number can be guessed.', 'DifferentOnly a number is in the cookie.'],
+				['2', 'Given up: The cookie is too long.', 'DifferentThe cookie is signed with the crypto module of Node instead of a session library.'],
+				['1', 'Given up: No session library may be added.', '']
+			]
 		]);
 	});
 
