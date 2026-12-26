@@ -58,6 +58,16 @@ suite('CI-140 provider adapters and reasoning strength', () => {
 		assert.strictEqual(body().reasoning_effort, 'xhigh');
 	});
 
+	test('AI-37: what a compatible server calls "reasoning" is the thinking too; with both names it is there once; it is never sent back', async () => {
+		for (const thinkingAs of [['reasoning_content'], ['reasoning'], ['reasoning', 'reasoning_content']]) {
+			const { events, transport, result } = await run(p('custom-openai', 'gpu-llm', 'http://127.0.0.1:9/v1'), 'default', [
+				{ thinking: 'I should read the ticket.', thinkingAs, tools: [{ name: 'anyagent_get_ticket_data', args: { ticket_id: 'X-1' } }] }, { text: 'done' }
+			]);
+			assert.deepStrictEqual([events.filter(e => e.kind === 'thinking').map(e => e.text), result.finalText], [['I should read the ticket.'], 'done'], thinkingAs.join());
+			assert.ok(!JSON.stringify(transport.requests[1].body).includes('I should read'), thinkingAs.join());
+		}
+	});
+
 	test('Alibaba Cloud (aliyun) older Qwen: enable_thinking + thinking_budget 1024 / 8192 / 24576; newer: reasoning_effort; endpoint of the credential', async () => {
 		const budgets = { low: 1024, medium: 8192, high: 24576 } as const;
 		for (const e of ['low', 'medium', 'high'] as const) {

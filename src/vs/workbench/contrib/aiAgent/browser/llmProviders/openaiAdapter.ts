@@ -271,6 +271,9 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	}
 }
 
+/** What servers call the part of a reply the model thinks in. */
+const THINKING_NAMES = ['reasoning_content', 'reasoning'] as const;
+
 export class OpenAiChatAdapter implements ILlmAdapter {
 	private messages: IChatMessage[];
 	/** CI-148: the earlier turns after the system message (the current user message follows them). */
@@ -475,17 +478,18 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		this.previousEnd = this.messages.length - 1;
 		// CI-175: "length": the reply was cut off at the output limit (tool arguments may end early)
 		let cutOff = false;
+		let thinkingName: typeof THINKING_NAMES[number] | undefined;
 		const parser = new SseParser(json => {
 			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
 			const delta = choice?.delta;
 			if (choice?.finish_reason === 'length') {
 				cutOff = true;
 			}
-			if (delta?.reasoning_content) {
-				ctx.onThinking(delta.reasoning_content);
-			} else if (typeof delta?.reasoning === 'string') {
-				// (the name newer servers give it: it is not shown, but a model can go round in it as well)
-				ctx.watch('thinking', delta.reasoning);
+			// (AI-37: newer servers call it "reasoning"; one that sends both names says the same twice)
+			thinkingName ??= THINKING_NAMES.find(n => delta?.[n] && typeof delta[n] === 'string');
+			const thought = thinkingName && delta?.[thinkingName];
+			if (thought) {
+				ctx.onThinking(thought);
 			}
 			if (delta?.content) {
 				text += delta.content;

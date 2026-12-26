@@ -25,7 +25,7 @@ export interface IRecordedRequest {
 
 export type ScriptedReply =
 	| { readonly status: number; readonly error: string }
-	| { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Record<string, unknown>; readonly id?: string; readonly signature?: string; /** CI-175: the argument text exactly as sent (instead of JSON of `args`) */ readonly rawArgs?: string }[]; readonly thinking?: string; readonly signature?: string; readonly usage?: { input: number; output: number; /** CI-191: cached part of input */ cached?: number }; readonly delayMs?: number; /** CI-175: the output was cut off at the output limit */ readonly cutOff?: boolean };
+	| { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Record<string, unknown>; readonly id?: string; readonly signature?: string; /** CI-175: the argument text exactly as sent (instead of JSON of `args`) */ readonly rawArgs?: string }[]; readonly thinking?: string; /** AI-37: the names an OpenAI compatible server gives it, else reasoning_content */ readonly thinkingAs?: readonly string[]; readonly signature?: string; readonly usage?: { input: number; output: number; /** CI-191: cached part of input */ cached?: number }; readonly delayMs?: number; /** CI-175: the output was cut off at the output limit */ readonly cutOff?: boolean };
 
 const argText = (t: { readonly args: Record<string, unknown>; readonly rawArgs?: string }) => t.rawArgs ?? JSON.stringify(t.args);
 
@@ -42,7 +42,7 @@ const sse = (events: readonly object[]) => events.map(e => `data: ${JSON.stringi
 export function openAiChatBody(r: Exclude<ScriptedReply, { status: number }>): string {
 	const events: object[] = [];
 	if (r.thinking) {
-		events.push({ choices: [{ index: 0, delta: { reasoning_content: r.thinking } }] });
+		events.push({ choices: [{ index: 0, delta: Object.fromEntries((r.thinkingAs ?? ['reasoning_content']).map(name => [name, r.thinking])) }] });
 	}
 	if (r.text) {
 		events.push({ choices: [{ index: 0, delta: { role: 'assistant', content: r.text } }] });
