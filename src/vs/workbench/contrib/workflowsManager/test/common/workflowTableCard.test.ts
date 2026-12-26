@@ -49,6 +49,22 @@ suite('AI-17 a Data Table card in a workflow node', () => {
 		assert.strictEqual(warnings({ tableDbPath: ' ' }).length, 1);
 	});
 
+	test('a query that reads a table nobody made is warned about too: without a file there is none', () => {
+		// (seen in a real run: "SELECT * FROM vmodel_plan ORDER BY stage" stopped the flow with "no such table: vmodel_plan")
+		const [warning, ...more] = warnings({ tableSqlQuery: 'SELECT * FROM vmodel_plan ORDER BY stage' });
+		assert.strictEqual(more.length, 0);
+		assert.match(warning, /^Card 'Documents' in node .* has no database file, so there is no table "vmodel_plan" its query could read; it fails when it runs\..*remove_card/);
+		assert.deepStrictEqual([
+			'select a.x from "plan rows" a join main.owners b on a.o = b.id', 'INSERT INTO log VALUES (1)', 'WITH p AS (SELECT 1 AS n) SELECT * FROM p, x JOIN stages',
+			// its own list, what the query builds, functions, text, comments, a variable
+			'SELECT * FROM documents', 'SELECT * FROM "Documents"', `SELECT value FROM json_each('{plan_rows}')`, 'WITH RECURSIVE a(n) AS (SELECT 1), b AS (SELECT n FROM a) SELECT * FROM b',
+			'CREATE TEMP TABLE IF NOT EXISTS t (n); INSERT INTO t VALUES (1); SELECT * FROM t', `SELECT 'taken from stock' AS note -- from here`, 'SELECT 1 WHERE 1 IS DISTINCT FROM two', 'SELECT * FROM {table}', 'SELECT * FROM (SELECT 1)', 'SELECT name FROM sqlite_master'
+		].map(tableSqlQuery => warnings({ tableSqlQuery }).map(w => /no table (.*) its query/.exec(w)?.[1])), [
+			['"plan rows", "owners"'], ['"log"'], ['"stages"'], [], [], [], [], [], [], [], [], [], []
+		]);
+		assert.deepStrictEqual(warnings({ tableSqlQuery: 'SELECT * FROM vmodel_plan', tableDbPath: 'plan.db' }), []);
+	});
+
 	test('the settings a table card does take still work', () => {
 		const r = add({ settings: { tableSqlQuery: 'SELECT 1 AS n' } });
 		assert.ok(r.ok, r.error);

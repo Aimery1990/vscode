@@ -127,6 +127,20 @@ const NODE_CARD_TYPES = [
 /** AI-17: what a Data Table card is in a node, and what to take instead. */
 const TABLE_CARD_IN_NODE = 'In a workflow node it reads a SQLite file, and only the user chooses the file, in the card on the canvas. To show a fixed list, use a Display card. For rows people work with, create a ticket whose template has a Data Table.';
 
+/**
+ * The tables an SQL text of a Data Table card without a database file reads although nothing makes them: the card then has
+ * only its own list (`own`), and what the text itself builds. Strings and comments are no SQL, and "json_each(...)" is a
+ * function; a {variable} is not known yet.
+ */
+function tablesNotThere(sql: string, own: string): string[] {
+	const text = sql.replace(/'(?:[^']|'')*'/g, `''`).replace(/--[^\n]*|\/\*[^]*?\*\//g, ' ');
+	const name = '(?:\\w+\\s*\\.\\s*)?("[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[\\p{L}\\p{N}_]+(?![\\p{L}\\p{N}_]))';
+	const names = (before: string, after: string) => [...text.matchAll(new RegExp(`${before}\\s*${name}${after}`, 'giu'))].map(m => m[1].replace(/^["`[]|["`\]]$/g, ''));
+	const key = (table: string) => table.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+	const made = new Set([own, ...names('(?:\\bwith(?:\\s+recursive)?\\b|,)', '\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:(?:not\\s+)?materialized\\s*)?\\('), ...names('\\bcreate\\s+(?:temp(?:orary)?\\s+)?(?:table|view)\\s+(?:if\\s+not\\s+exists\\b)?', '')].map(key));
+	return [...new Set(names('(?<!\\bdistinct\\s+)\\b(?:from|join|into)\\b', '(?!\\s*\\()'))].filter(t => !made.has(key(t)) && !/^(?:sqlite_|select$|values$)/i.test(t));
+}
+
 /** Cards that run as a built-in Python call (their step carries the call; see the canvas' `_syncComponentStepMetadata`). */
 const BUILTIN_CALL_TYPES = new Set(['create_tickets', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'display']);
 /** Cards with no output variable of their own. */
@@ -472,9 +486,13 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			for (const m of missing) {
 				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no ${m.prop} yet; it fails when it runs. Fill it in (update_card) or leave the node as a plan for now.` });
 			}
-			if (type === 'table' && !String(comp.tableDbPath ?? '').trim() && !String(comp.tableSqlQuery ?? '').trim()) {
-				// AI-17: without a file and without a query a run stops at this card
-				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no database file; it fails when it runs. ${TABLE_CARD_IN_NODE} Take the card out (remove_card), or tell the user to choose the file.` });
+			if (type === 'table' && !String(comp.tableDbPath ?? '').trim()) {
+				// AI-17: without a file a run stops at this card, unless its query needs none
+				const sql = String(comp.tableSqlQuery ?? '').trim();
+				const notThere = tablesNotThere(sql, String(comp.tableDbTableName || comp.label || ''));
+				if (!sql || notThere.length) {
+					warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no database file${notThere.length ? `, so there is no table ${notThere.map(t => `"${t}"`).join(', ')} its query could read` : ''}; it fails when it runs. ${TABLE_CARD_IN_NODE} Take the card out (remove_card), or tell the user to choose the file.` });
+				}
 			}
 			if (type === 'ai_agent') {
 				// CI-167: a goal that needs permissions the card does not have fails when it runs: say so with the fix
