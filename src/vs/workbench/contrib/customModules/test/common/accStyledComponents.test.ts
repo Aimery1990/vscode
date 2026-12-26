@@ -22,5 +22,8 @@ suite('accStyledComponents (UI-80)', () => {
 		assert.strictEqual(accSettingsTitle('table', componentTypeLabel('table')), 'Data table component settings');
 		assert.strictEqual(componentTypeLabel('voice_note'), 'Voice note');
 		assert.strictEqual(componentTypeLabel('some_new_type'), 'some new type');
+		// UI-178 Reader: the Reader card uses the shared settings style like media_player (T9)
+		assert.ok(ACC_STYLED_SETTINGS_TYPES.has('reader'), 'reader');
+		assert.strictEqual(accSettingsTitle('reader', componentTypeLabel('reader')), 'Reader component settings');
 	});
 });

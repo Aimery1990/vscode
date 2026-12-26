@@ -24,6 +24,18 @@ suite('ANYAG-0384 runnable card ticket values', () => {
 		for (const type of ['text', 'table', 'output', 'dynamic_list', undefined]) {
 			assert.ok(!isRunnableCardValueType(type), String(type));
 		}
+		// UI-178 Reader (T9): the reader card is a runnable card value type
+		assert.ok(isRunnableCardValueType('reader'), 'reader');
+	});
+
+	test('UI-178 Reader (T9): the reader ticket value keeps its keys, rejects unknown ones and reads a plain path', () => {
+		const value = { filePath: 'attachments/doc.pdf', fileName: 'Doc', kind: 'pdf', page: 2, zoom: 100 };
+		assert.strictEqual(check('reader', value), value);
+		assert.strictEqual(check('reader', JSON.stringify(value)), JSON.stringify(value));
+		assert.strictEqual(check('reader', 'attachments/doc.pdf'), 'attachments/doc.pdf', 'a plain text is the document path');
+		assert.throws(() => check('reader', { filePath: 'a', pages: 3 }), /unknown key\(s\) 'pages'/);
+		assert.throws(() => check('reader', { page: 'two' }), /'page' must be number/);
+		assert.deepStrictEqual(check('reader', ['attachments/a.pdf', 'attachments/b.md']), ['attachments/a.pdf', 'attachments/b.md'], 'a list of texts is the stored reader value');
 	});
 
 	test('valid full examples pass unchanged (object or JSON text)', () => {

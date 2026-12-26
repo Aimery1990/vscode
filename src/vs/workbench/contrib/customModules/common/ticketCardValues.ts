@@ -319,6 +319,21 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 		olderKeys: ['filePath', 'fileName'],
 		plainText: 'the file path'
 	},
+	// UI-178 Reader: the ticket value the reader card keeps (contrib/reader/common/reader.ts, IReaderCardValue): the
+	// document the card shows (Import copies it into the ticket's attachments/ folder), the page and zoom it last showed
+	// and the read aloud clips it made. The page writes and reads these keys; a tool may write them back as read.
+	reader: {
+		keys: {
+			filePath: { kind: 'text', note: 'the document the card shows: absolute path, or relative to the ticket folder (Import copies a file into attachments/)' },
+			fileName: { kind: 'text', note: 'name shown in the card header; default: from the path' },
+			kind: { kind: 'enum', values: ['pdf', 'markdown', 'text'], note: 'page only; the card reads it from the file name' },
+			page: { kind: 'number', note: '1-based PDF page the card last showed; default 1' },
+			zoom: { kind: 'number', note: 'zoom of the PDF view in percent; default 100' }
+		},
+		runKeys: ['audioClips'],
+		list: 'the stored reader value [{filePath, fileName, kind, page, zoom, audioClips}]',
+		plainText: 'the document path'
+	},
 	voice_note: {
 		keys: {
 			voiceClips: { kind: 'list', note: 'shown on the page only (a run plays the template\'s clips); [{id, createdAt (ms), audioFile?, audioDataUrl?, transcript?, title?, mimeType?, durationSeconds?, audioBytes?}]; this tool cannot record or add audio files', check: objectListCheck({ id: 'text', title: 'text', audioDataUrl: 'text', audioFile: 'text', audioBytes: 'number', mimeType: 'text', durationSeconds: 'number', transcript: 'text', createdAt: 'number' }, ['id']) },

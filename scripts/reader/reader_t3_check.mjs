@@ -5,13 +5,18 @@
 // notes list, Make note, Add to note, the note detail menu, the notification Open and the two Esc
 // cancels. Facts only, it does not judge. It closes its own window.
 //
+// Carried in the T9 commit (UI-178 reader): the Reader card is registered in the four shared
+// common tables (accStyledComponents / ignoreError / selfContainedInputs / ticketCardValues), and
+// this script is the real-app check that proves the card it registers still works.
+//
 //   ANYAG_DESKTOP=/Users/aimery/repos/any_agent_wt/reader node scripts/reader/reader_t3_check.mjs [dark|light]
 //
 // Results (facts.json + screenshots) go to scripts/anyag_autotest/results/reader_review/<theme>-t3/.
 //
-// Every item is its own step with its own short timeout: one item failing never hides the rest, and
-// the fact it records says what was actually seen (before / after text, the tab title, the folder
-// list), so a step can be read on its own instead of being a single click that may time out.
+// A failing step sets fail = 1 (the script exits 1) but never hides the other items: the fact each
+// step records says what was actually seen (before / after text, the tab title, the folder list), so a
+// step can be read on its own instead of being a single click that may time out. At the end the exit
+// code is the failure count: 0 when every step ran without an error, 1 when any step errored.
 import fs from 'node:fs';
 import path from 'node:path';
 import { AnyAgentHarness, sleep, makeSyntheticWorkspace, removeTempDirs } from '/Users/aimery/repos/jobs/any_agent_202607/scripts/anyag_autotest/lib/harness.mjs';
@@ -38,8 +43,9 @@ ticket(WS, `${CODE}-0001`);
 fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [CODE]: 1 }, null, 2));
 
 const facts = {};
+let fail = 0;
 const rec = async (key, fn) => {
-	try { facts[key] = await fn(); } catch (e) { facts[key] = `ERROR ${String(e).slice(0, 300)}`; }
+	try { facts[key] = await fn(); } catch (e) { facts[key] = `ERROR ${String(e).slice(0, 300)}`; fail = 1; }
 	console.log(key, JSON.stringify(facts[key]));
 	fs.writeFileSync(path.join(resultsDir, 'facts.json'), JSON.stringify(facts, null, 2));
 };
@@ -303,8 +309,10 @@ try {
 } catch (e) {
 	console.log('FAILED', e);
 	facts.fatal = String(e).slice(0, 400);
+	fail = 1;
 } finally {
 	fs.writeFileSync(path.join(resultsDir, 'facts.json'), JSON.stringify(facts, null, 2));
 	await h?.stop().catch(() => undefined);
 	removeTempDirs([src]);
+	process.exit(fail);
 }

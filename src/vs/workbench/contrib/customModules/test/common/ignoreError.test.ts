@@ -20,9 +20,13 @@ suite('Ignore error (CI-71)', () => {
 		for (const t of ['text', 'select', 'number', 'parameters', 'output', 'button_group']) {
 			assert.ok(!canIgnoreError(t), t);
 		}
+		// UI-178 Reader (T9): a display card like media_player keeps the same "Ignore error" semantics
+		assert.ok(canIgnoreError('reader'), 'reader');
+		assert.strictEqual(isIgnoreErrorOn({ type: 'reader' }), false);
+		assert.strictEqual(isIgnoreErrorOn({ type: 'reader', ignoreError: true }), true);
+		assert.strictEqual(isIgnoreErrorOn({ type: 'text', ignoreError: true }), false);
 		assert.strictEqual(isIgnoreErrorOn({ type: 'git' }), false);
 		assert.strictEqual(isIgnoreErrorOn(GIT_ON), true);
-		assert.strictEqual(isIgnoreErrorOn({ type: 'text', ignoreError: true }), false);
 		const f: { ignoreError?: boolean } = {};
 		setIgnoreError(f, true);
 		assert.deepStrictEqual(f, { ignoreError: true });

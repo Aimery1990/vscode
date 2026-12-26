@@ -24,6 +24,8 @@ export const ACC_STYLED_SETTINGS_TYPES: ReadonlySet<string> = new Set([
 	'table',
 	'attachment',
 	'media_player',
+	// UI-178 Reader: same shared settings style as media_player (a display card of the same family)
+	'reader',
 	'tts',
 	'voice_note',
 	'sub_workflow',
@@ -56,6 +58,8 @@ const TYPE_LABELS: Record<string, string> = {
 	table: 'Data table',
 	attachment: 'Attachment',
 	media_player: 'MP3 / MP4 player',
+	// UI-178 Reader: a readable name for the shared settings dialog title ("Reader component settings")
+	reader: 'Reader',
 	tts: 'Audio / TTS',
 	voice_note: 'Voice note',
 	sub_workflow: 'Call sub-workflow',

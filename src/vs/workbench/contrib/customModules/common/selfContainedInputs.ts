@@ -137,6 +137,10 @@ const VARIABLE_TEXT_KEYS: Readonly<Record<string, readonly string[]>> = {
 	table: ['tableDbPath', 'tableDbTableName', 'tableSqlQuery'],
 	tts: ['defaultContent'],
 	media_player: ['mediaFilePath'],
+	// UI-178 Reader: a card value holds the path of the imported document (readerFilePath, or filePath in the ticket's
+	// stored JSON value), like the media player holds mediaFilePath. The Reader is a display card (it runs nothing), so
+	// only its file paths are read here: the name, the kind, the page, the zoom and the audio clips are state, not text.
+	reader: ['readerFilePath', 'readerFileName', 'filePath'],
 	button_group: ['waitingPrompt'],
 	create_tickets: ['wfTicketType', 'wfTicketTitle', 'wfTicketPath', 'wfTicketParams'],
 	run_tickets: ['wfTicketTarget', 'wfTicketId', 'wfTicketVariable', 'wfTicketParams'],
@@ -151,7 +155,9 @@ const TICKET_VALUE_ALIASES: Readonly<Record<string, Readonly<Record<string, stri
 	python: { code: 'pythonCode' },
 	prompt: { preInjectedPrompt: 'defaultContent', userPrompts: 'defaultUserPrompts', userPrompt: 'defaultUserPrompt' },
 	tts: { text: 'defaultContent' },
-	browser: { url: 'defaultUrl' }
+	browser: { url: 'defaultUrl' },
+	// UI-178 Reader: the ticket's stored value uses these names for the same settings the template has
+	reader: { filePath: 'readerFilePath', fileName: 'readerFileName', kind: 'readerKind' }
 };
 
 /** Whether a card type runs something whose settings can use `{variables}` (the Output card's sources included). */

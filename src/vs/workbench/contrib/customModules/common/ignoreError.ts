@@ -58,7 +58,11 @@ const RUNNABLE_COMPONENT_TYPES: ReadonlySet<string> = new Set([
 	'prompt', 'tts', 'media_player', 'browser', 'git', 'shell', 'python', 'http_request', 'table', 'ssh',
 	'create_tickets', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'sub_workflow', 'check',
 	// CI-167: an AI Agent that did not reach its goal reports an error result
-	'ai_agent'
+	'ai_agent',
+	// UI-178 Reader: a display card, like media_player. It runs nothing itself (its Import button only copies a file
+	// into the ticket), so it is almost always successful; it keeps the switch anyway, so every card of the ticket has
+	// the same "Ignore error" semantics (a reported error result does not stop the run).
+	'reader'
 ]);
 
 /** Whether a component type can fail when run (and so offers "Ignore error"). */
@@ -118,6 +122,7 @@ function intOf(value: unknown): number | undefined {
  * - python: exit code > 0 without an uncaught exception (no "Traceback" in the output), e.g. sys.exit(2);
  * - check: the condition was not met (an incomplete Check is invalid configuration);
  * - ai_agent (CI-167): the run ended but did not reach its goal (goalNotReached); a provider error or a limit is an exception;
+ * - display cards that run nothing themselves (media_player, UI-178 reader): an exception, like AI prompt and TTS;
  * - everything else (AI prompt, TTS, browser, data table, tickets, Sub-Workflow): exception.
  */
 export function classifyStepFailure(type: string | undefined, details: IStepFailureDetails | undefined): StepFailureKind {
