@@ -6,8 +6,8 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { posix } from '../../../../base/common/path.js';
 import { blockedPathsInOutput, IBlockedAction, isInOrAt, IWriteLimit, mayWrite, mergeWriteLimits, runsLater, withAllowedFolders } from '../../../../platform/git/common/writeLimit.js';
 import { outermostFolders } from '../common/aiAgentAccessRefusal.js';
-import { gitRecordsOf, gitWords, IGitRecords, lockWords } from '../common/gitRecords.js';
-import { buildLimitRequest, changeWords, gitPlaces, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILimitGrants, limitDeniedNote, limitHint, NO_GRANTS, outsideNeeds, tooWide, writeRulesOf } from '../common/aiRunLimit.js';
+import { gitFilesWords, gitRecordsOf, gitWords, IGitRecords, lockWords } from '../common/gitRecords.js';
+import { buildLimitRequest, changeWords, gitPlaces, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILimitGrants, limitDeniedNote, limitHint, NO_GRANTS, outsideNeeds, repositoryPlaceWords, tooWide, writeRulesOf } from '../common/aiRunLimit.js';
 import { IProtectedPathHit } from '../common/codingTools.js';
 import { buildProtectedRequest, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
 
@@ -279,7 +279,7 @@ export class AiRunLimit implements IAiRunLimit {
 			const plain = inside.filter(f => !runsLater(f));
 			const hooks = inside.filter(runsLater);
 			if (plain.length) {
-				const request = buildLimitRequest({ ...this.base(run), what: 'records', paths: plain, ran, records: { ...r.of, words: gitWords(run.text) }, ...told });
+				const request = buildLimitRequest({ ...this.base(run), what: 'records', paths: plain, ran, records: { ...r.of, words: gitWords(run.text), about: [gitFilesWords(run.text), await this.repositoryPlace(r.of.top)].filter(Boolean) }, ...told });
 				const a = await this.ask(request, run, [r.of.folder]);
 				if (!isAllowAnswer(a)) {
 					return { folders: [], places: [], paths: plain, no: whyNot(a), request, answer: a, words: recordWords(run, r.of) };
@@ -324,6 +324,13 @@ export class AiRunLimit implements IAiRunLimit {
 			}
 		}
 		return { folders: [...opened, ...outer], places: [...places, ...exact], paths: files };
+	}
+
+	/** CI-281: why a repository is asked for, by the folders of the card. */
+	private async repositoryPlace(top: string): Promise<string> {
+		const { rules } = await this.withRealPaths(this.writeLimit());
+		const inside = rules.filter(r => r.write && r.path !== top && isInOrAt(r.path, top)).map(r => r.path);
+		return repositoryPlaceWords(this.host.asker, top, outermostFolders(inside), rules.some(r => !r.write && isInOrAt(top, r.path)));
 	}
 
 	/** The folder to offer for a file: its project; in a folder that may be changed: the "Read only" folder it is in. Undefined: too wide. */
@@ -405,5 +412,5 @@ function allowedNote(grants: ILimitGrants): { readonly note?: string } {
 function allowedWords(grants: ILimitGrants): string {
 	const what = [...grants.folders, ...grants.places.filter(p => !p.endsWith('.lock'))];
 	return grants.unlimited ? 'The user allowed it to run without the folder limit this one time.'
-		: what.length ? `The user allowed it to ${changeWords(what)}, so it ran again from the start.` : '';
+		: what.length ? `The user allowed it to ${changeWords(what)}, so this one command ran again.` : '';
 }

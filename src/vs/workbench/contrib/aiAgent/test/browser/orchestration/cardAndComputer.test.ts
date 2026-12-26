@@ -229,7 +229,7 @@ suite('AI-07 the card and the computer', () => {
 			}
 		});
 		assert.deepStrictEqual([r.stopReason, card.asked.map(q => q.missing).sort(), await on.text('/work/out/a.txt'), await on.text('/work/else/b.txt')], ['done', ['/work/else', '/work/out'], 'red', undefined]);
-		assert.match(noteOf(card, 'T1'), /^The user allowed it to change \/work\/out, so it ran again from the start\./);
+		assert.match(noteOf(card, 'T1'), /^The user allowed it to change \/work\/out, so this one command ran again\./);
 		assert.match(noteOf(card, 'T2'), /^AnyAgent stopped it: it wanted to change \/work\/else\/b\.txt, .*The user did not allow it\./);
 		assert.deepStrictEqual(on.ran.filter(x => !x.limit), [], 'every program has the limit');
 	});

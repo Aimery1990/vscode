@@ -178,7 +178,11 @@ export interface ILimitRequest {
 	readonly paths: readonly string[];
 	readonly what: 'files' | 'git' | 'records' | 'outside' | 'failed';
 	/** CI-281 'records': the repository whose records git wants to change, and what it does, in everyday words. */
-	readonly records?: IGitRecords & { readonly words: string };
+	readonly records?: IGitRecords & {
+		readonly words: string;
+		/** The files it adds, and why it is asked: short sentences for people. */
+		readonly about: readonly string[];
+	};
 	/** CI-281: what happened to the git lock of the stopped command. */
 	readonly locks?: string;
 	/** It ran until it was stopped; false: it did not run yet. */
@@ -187,6 +191,21 @@ export interface ILimitRequest {
 	readonly action: string;
 	/** 'failed': the words of the system. */
 	readonly error?: string;
+}
+
+/** What happens on Allow with a program that was stopped (only it runs again, not the run of the AI). */
+export function runsAgainWords(tool: string | undefined): string {
+	const it = tool === 'anyagent_run_command' ? 'command' : 'program';
+	return `AnyAgent stopped this ${it}. If you allow it, AnyAgent runs only this ${it} again. Work that is already done stays.`;
+}
+
+/** CI-281: why a repository is asked for. `inside`: the folders in it that may be changed; `readOnly`: it is in a folder that may not. */
+export function repositoryPlaceWords(asker: PermissionAsker, top: string, inside: readonly string[], readOnly: boolean): string {
+	if (readOnly) {
+		return 'This repository is in a folder that is set to "Read only".';
+	}
+	const parts = inside.slice(0, 3).map(f => `"${f.slice(top.length + 1)}"`);
+	return `This repository is not one of ${asker === 'central' ? 'Agent Central\'s' : 'this card\'s'} folders.${parts.length ? ` Only ${parts.join(', ')} in it ${parts.length > 1 ? 'are' : 'is'}.` : ''}`;
 }
 
 const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
@@ -199,7 +218,7 @@ export function buildLimitRequest(o: {
 }): IPermissionRequest {
 	const { run, paths } = o;
 	const cut = run.action.length > 260 ? `${run.action.slice(0, 257)}...` : run.action;
-	const again = (o.ran ? ' AnyAgent stopped it there. If you allow it, it runs again from the start.' : '') + (o.locks ? ` ${o.locks}` : '');
+	const again = (o.ran ? ` ${runsAgainWords(run.tool)}` : '') + (o.locks ? ` ${o.locks}` : '');
 	const base = {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action: cut, tool: run.tool ?? 'anyagent_run_component',
 		args: JSON.stringify(run.args ?? { run: run.text, ...(run.cwd ? { in: run.cwd } : {}) }, undefined, 2),
@@ -223,15 +242,15 @@ export function buildLimitRequest(o: {
 			return { ...once, label: 'your OK to change git hooks or settings', heading: 'Git hooks and settings', sentence: `${o.who} wants to ${lower(cut)}. This changes ${listed(paths)}. What is written there can start programs later by itself, so it needs your OK each time.${again}` };
 		case 'records': {
 			// (no Always allow: it would open the whole records of the project, also for programs that are not git)
-			const { words, repository, folder } = o.records!;
+			const { words, repository, about } = o.records!;
 			return {
-				...once, action: `${words.charAt(0).toUpperCase()}${words.slice(1)} in ${repository}`, label: `your OK to change the git records of ${repository}`, heading: 'Outside the folders it may change',
-				sentence: `${o.who} wants to ${words} in ${repository}. Git writes this into its own records (${folder}), which are outside the folders it may change. Git hooks and settings stay closed.${again}`,
+				...once, action: `${words.charAt(0).toUpperCase()}${words.slice(1)} in ${repository}`, label: `your OK to ${words} in ${repository}`, heading: 'Outside the folders it may change',
+				sentence: `${o.who} wants to ${words} in ${repository}. ${about.join(' ')}${again}`,
 				details: { summary: 'The files git wanted to change', text: paths.join('\n') }
 			};
 		}
 		case 'outside':
-			return { ...once, label: 'your OK to run it without the folder limit', heading: 'Leaves its folders', onceLabel: 'Allow once', sentence: `${o.who} wants to ${lower(cut)}. It wants to ${paths.join(' and to ')}, which cannot be kept to its folders. If you allow it, this one program runs without the folder limit and can change any of your files.${o.ran ? ' It then runs again from the start.' : ''}` };
+			return { ...once, label: 'your OK to run it without the folder limit', heading: 'Leaves its folders', onceLabel: 'Allow once', sentence: `${o.who} wants to ${lower(cut)}. It wants to ${paths.join(' and to ')}, which cannot be kept to its folders. If you allow it, this one program runs without the folder limit and can change any of your files.${o.ran ? ` ${runsAgainWords(run.tool)}` : ''}` };
 		case 'failed':
 			return { ...once, label: 'your OK to run it without the folder limit', heading: 'The folder limit does not work', sentence: `${o.who} wants to ${lower(cut)}. AnyAgent could not limit it to its folders, so it did not run. If you allow it, this one program runs without the limit and can change any of your files.\nOriginal error: ${o.failed ?? ''}` };
 	}

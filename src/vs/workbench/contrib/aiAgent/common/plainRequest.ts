@@ -8,7 +8,7 @@ import { classifyCommand, ICommandClass, RiskKind } from './commandKind.js';
 import { commandPathKey, IPermissionRequest, READ_TOOLS, requestFolders } from './permissionRequest.js';
 import { onlyReads, ticketOfCall, workspaceOfCall } from './requestActions.js';
 import { protectedPlaceWords } from './agentProtection.js';
-import type { ILimitRequest } from './aiRunLimit.js';
+import { ILimitRequest, runsAgainWords } from './aiRunLimit.js';
 
 /*
  * UI-210 (ANYAG-1055): a permission request in plain words, the same everywhere (the card, the notification, the chat,
@@ -250,15 +250,15 @@ function componentFacts(args: Readonly<Record<string, unknown>>, r: IPermissionR
 }
 
 /** CI-276: a program of the run was stopped outside the folders the run may change, or names a place there. */
-function limitFacts(limit: ILimitRequest): IFacts {
-	const again = [...(limit.ran ? ['AnyAgent stopped it there. If you allow it, it runs again from the start.'] : []), ...(limit.locks ? [limit.locks] : [])];
+function limitFacts(limit: ILimitRequest, tool: string): IFacts {
+	const again = [...(limit.ran ? [runsAgainWords(tool)] : []), ...(limit.locks ? [limit.locks] : [])];
 	const change = limit.paths.map(p => place('Change', p));
 	const facts = (title: string, does: readonly string[], level: PlainLevel, places: IPlainPlace[]): IFacts => ({ effects: new Set(), programs: [], places, blind: false, title, does: [...does, ...again], level });
 	const runs = `${limit.action.charAt(0).toLowerCase()}${limit.action.slice(1)}`;
 	switch (limit.what) {
 		case 'files': return facts('Wants to change files outside its folders', [`Changes files outside the folders it may change, when it ${runs.replace(/^run /, 'runs ')}.`], 'care', change);
 		case 'git': return facts('Wants to change git hooks or settings', ['Changes git hooks or settings of a project. What is written there can start programs later by itself.'], 'danger', change);
-		case 'records': return facts(`Wants to ${limit.records?.words} in ${limit.records?.repository}`, ['Changes the records git keeps for this repository. They are outside the folders it may change. Git hooks and settings stay closed.'], 'care', [place('Change', `the git records of ${limit.records?.repository}`)]);
+		case 'records': return facts(`Wants to ${limit.records?.words} in ${limit.records?.repository}`, limit.records?.about ?? [], 'care', []);
 		case 'outside': return facts(`Wants to ${limit.paths.join(' and to ')}`, ['This one program then runs without the folder limit. It can change any of your files.'], 'danger', []);
 		case 'failed': return facts('Wants to run without the folder limit', ['AnyAgent could not keep this program to its folders, so it did not run.', 'If you allow it, this one program runs without the limit. It can change any of your files.', ...(limit.error ? [`Original error: ${limit.error}`] : [])], 'danger', []);
 	}
@@ -266,7 +266,7 @@ function limitFacts(limit: ILimitRequest): IFacts {
 
 function toolFacts(r: IPermissionRequest): IFacts {
 	if (r.limit && r.kind !== 'protected') {
-		return limitFacts(r.limit);
+		return limitFacts(r.limit, r.tool);
 	}
 	const args = argsOf(r);
 	const at = (p: string) => p ? absolute(p, [], r) ?? p : '';

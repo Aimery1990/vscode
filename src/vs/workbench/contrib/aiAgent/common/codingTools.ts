@@ -738,7 +738,7 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 	}
 	if (ctx.programsLimited) {
 		// CI-276
-		lines.push('Programs you start (commands, scripts, components, the tickets you run) can change files only in the folders above that are not read only, and in the temporary folder. When one is stopped at another place, AnyAgent asks the user and runs it again from the start.');
+		lines.push('Programs you start (commands, scripts, components, the tickets you run) can change files only in the folders above that are not read only, and in the temporary folder. When one is stopped at another place, AnyAgent asks the user and, when allowed, runs that one command again.');
 	}
 	// CI-216 (ANYAG-0927): the command kinds, decided by AnyAgent from the command line
 	lines.push(`anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside ${readOnly.length ? 'these folders and that workspace' : 'these folders'}. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.`);

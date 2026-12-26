@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IBlockedAction, IWriteLimit } from '../../../../../platform/git/common/writeLimit.js';
 import { AiRunLimit } from '../../browser/aiRunLimit.js';
 import { ILimitedResult } from '../../common/aiRunLimit.js';
-import { gitRecordsOf, gitWords } from '../../common/gitRecords.js';
+import { gitFilesWords, gitRecordsOf, gitWords } from '../../common/gitRecords.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../common/permissionRequest.js';
 import { placeLine, plainRequest } from '../../common/plainRequest.js';
 
@@ -24,11 +24,11 @@ suite('CI-281 git records of a repository outside the folders', () => {
 	const repos = ['/u/me/main/.git', '/u/me/main/.git/modules/lib'];
 	const exists = new Set(repos.flatMap(r => [`${r}/HEAD`, `${r}/objects`]));
 
-	function limitOf(answers: (IPermissionAnswer['answer'])[], o: { protectedAt?: string } = {}) {
+	function limitOf(answers: (IPermissionAnswer['answer'])[], o: { protectedAt?: string; folders?: readonly string[]; asker?: 'card' | 'central' } = {}) {
 		const asked: IPermissionRequest[] = [];
 		const stored: IPermissionRequest[] = [];
 		const limit = new AiRunLimit({
-			asker: 'card', key: 'k', who: 'AI Agent "Builder"', folders: () => ({ allowed: ['/u/me/app'] }), memory: { always: [], denied: [] },
+			asker: o.asker ?? 'card', key: 'k', who: 'AI Agent "Builder"', folders: () => ({ allowed: o.folders ?? ['/u/me/app'] }), memory: { always: [], denied: [] },
 			ask: async r => { asked.push(r); return { answer: answers.shift() ?? 'deny' }; }, persist: async r => { stored.push(r); }
 		}, {
 			home: '/u/me', ignoreCase: true, enforced: true, never: [],
@@ -55,6 +55,34 @@ suite('CI-281 git records of a repository outside the folders', () => {
 		assert.ok(p.details.some(d => d.label === 'The files git wanted to change' && d.text === inside.join('\n')));
 		// the rule of a folder, not a "place": hooks and settings in it stay closed (writeLimitProfile)
 		assert.deepStrictEqual([limits[1]?.rules.filter(x => !limits[0]?.rules.some(y => y.path === x.path)), limits[1]?.places], [[{ path: '/u/me/main/.git/modules/lib', write: true }], undefined]);
+	});
+
+	test('a subfolder of the repository is a folder of the card: what is saved, where, and only saving is opened', async () => {
+		const command = 'cd /u/me/main/part && git rev-parse --is-inside-work-tree 2>/dev/null && git add a.md b.md notes/c.md d.md e.md && git commit -q -m "Save notes"';
+		const commit = { action: `Run the command: ${command}`, tool: 'anyagent_run_command', args: { command, cwd: '/u/me/main/part' }, text: command, cwd: '/u/me/main/part' };
+		const o = limitOf(['once', 'deny'], { folders: ['/u/me/main/part'] });
+		const limits: (IWriteLimit | undefined)[] = [];
+		await o.limit.run(commit, twice(stopped(['/u/me/main/.git/index.lock']), limits));
+		const p = plainRequest(o.asked[0]);
+		assert.deepStrictEqual([p.title, p.does, p.places, p.covers], ['Wants to save code changes (git commit) in the repository /u/me/main', [
+			'Adds these files: a.md, b.md, notes/c.md and 2 more.', 'This repository is not one of this card\'s folders. Only "part" in it is.',
+			'AnyAgent stopped this command. If you allow it, AnyAgent runs only this command again. Work that is already done stays.'
+		], [], 'It is only for this one time. AnyAgent asks again next time.']);
+		assert.ok(p.details.some(d => d.label === 'The whole command' && d.text === command));
+		assert.ok(![o.asked[0].sentence, ...p.does].some(t => /hooks|records|from the start/.test(t)));
+		// no "Always allow", nothing stored; the other files of the repository stay closed
+		assert.deepStrictEqual([o.asked[0].alwaysLabel, o.stored.length], ['', 0]);
+		assert.deepStrictEqual(limits[1]?.rules.filter(x => x.write && x.path.startsWith('/u/me/main')).map(x => x.path).sort(), ['/u/me/main/.git', '/u/me/main/part']);
+		await o.limit.run({ ...commit, text: 'touch ../x' }, async () => stopped([{ kind: 'write', path: '/u/me/main/x', program: 'touch' }]));
+		assert.deepStrictEqual([o.asked.length, o.asked[1].limit?.what], [2, 'files']);
+		const central = limitOf(['deny'], { asker: 'central' });
+		await central.limit.run(run, async () => stopped(['/u/me/main/.git/index.lock']));
+		assert.ok(plainRequest(central.asked[0]).does.includes('This repository is not one of Agent Central\'s folders.'));
+	});
+
+	test('the files a git line adds', () => {
+		assert.deepStrictEqual(['git add a && git commit -m x', 'git add -A', 'git add . ; git commit -m "a b"', 'git commit -qam x', 'git commit -m "add a"', 'git -C /r add -- -x', 'git commit --amend'].map(gitFilesWords),
+			['Adds this file: a.', 'Adds all changed files.', 'Adds all changed files.', 'Adds all changed files.', '', 'Adds this file: -x.', '']);
 	});
 
 	test('no: said in the same words, and not asked again in this run', async () => {

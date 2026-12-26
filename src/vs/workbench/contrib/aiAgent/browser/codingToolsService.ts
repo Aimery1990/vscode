@@ -3151,7 +3151,7 @@ export class CodingToolsService implements ICodingToolsService {
 			job.grants = end.again;
 			job.result = undefined;
 			job.shown = { stdout: '', stderr: '' };
-			job.limitNote = 'The user allowed it, so it runs again from the start.';
+			job.limitNote = 'The user allowed it, so this one command runs again. Work that was done before stays.';
 			job.finished = job.start().catch(() => undefined);
 			await raceTimeout(job.finished, BACKGROUND_FIRST_LOOK_MS);
 		}

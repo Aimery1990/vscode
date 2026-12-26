@@ -67,8 +67,8 @@ suite('CI-276: the limit of an AI run', () => {
 		assert.strictEqual(p.runs.length, 2);
 		assert.deepStrictEqual(asked.map(r => [r.kind, r.missing]), [['folder', '/u/me/other']]);
 		assert.match(asked[0].sentence, /changes \/u\/me\/other\/out\/x\.txt/);
-		assert.match(asked[0].sentence, /runs again from the start/);
-		assert.match(end.note!, /ran again from the start/);
+		assert.match(asked[0].sentence, /runs only this program again\. Work that is already done stays/);
+		assert.match(end.note!, /this one command ran again/);
 		assert.strictEqual(stored.length, 0);
 		await limit.run(run, program(['/u/me/other/out/x.txt']).start);
 		assert.strictEqual(asked.length, 2);
@@ -164,7 +164,7 @@ suite('CI-276: the limit of an AI run', () => {
 		const p = program(['/u/me/other/x']);
 		await limit.run({ ...run, approved: ['/u/me/other'] }, p.start);
 		assert.deepStrictEqual([asked.length, p.runs.length], [1, 1]);
-		assert.ok(!/stopped it there/.test(asked[0].sentence));
+		assert.ok(!/stopped this/.test(asked[0].sentence));
 		const no = limitOf(['deny']);
 		const refused = await no.limit.askFirst(run, ['/u/me/other/x']) as { text: string; isError?: boolean };
 		assert.match(refused.text, /Not run: it wants to change \/u\/me\/other\/x/);
