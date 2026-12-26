@@ -24,6 +24,8 @@ export interface IReplyNow {
 	readonly chars: number;
 	/** Since when it is so (ms): since it was asked for, or since its first piece came. */
 	readonly since: number;
+	/** AI-37: the connection was lost while it came, and the same is asked for again: since when. */
+	readonly again?: number;
 }
 
 export class RepliesNow {
@@ -39,15 +41,20 @@ export class RepliesNow {
 		if (e.kind === 'step_start') {
 			this.set(of, { place, chars: 0, since: now });
 		} else if ((e.kind === 'text_delta' || e.kind === 'thinking') && had && !had.part) {
-			this.set(of, { place, part: e.kind === 'thinking' ? 'thinking' : 'text', chars: 0, since: now });
-		} else if (e.kind === 'tool_call' || e.kind === 'usage') {
+			this.set(of, { ...had, place, part: e.kind === 'thinking' ? 'thinking' : 'text', chars: 0, since: now });
+		} else if (e.kind === 'reply_dropped' && !e.because) {
+			this.set(of, { place, chars: 0, since: now, again: now });
+		} else if (e.kind === 'tool_call' || e.kind === 'usage' || e.kind === 'reply_dropped') {
 			this.over(of);
 		}
 	}
 
-	writing(of: object, r: IReplyWriting, place: IReplyPlace): void {
+	writing(of: object, r: IReplyWriting, place: IReplyPlace, now = Date.now()): void {
 		if (r.chars) {
-			this.set(of, { place, part: r.part, chars: r.chars, since: r.since });
+			const had = this.replies.get(of);
+			// (`r.since` is the first piece of the first try)
+			const again = had?.again !== undefined && r.since < had.again ? had.again : undefined;
+			this.set(of, { place, part: r.part, chars: r.chars, since: again === undefined ? r.since : had?.part ? had.since : now, ...(again === undefined ? {} : { again }) });
 		} else {
 			this.over(of);
 		}

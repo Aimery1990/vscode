@@ -122,6 +122,38 @@ suite('UI-234: what is being done now, and since when', () => {
 		]);
 	});
 
+	test('AI-37: a reply that breaks off is waited for again, and its time and its characters begin anew', () => {
+		const replies = new RepliesNow();
+		const a = {};
+		const place = { role: 'executor' as const, task: 'T1', step: on };
+		const words = () => { const r = replies.of('executor', on); return r && [replyWords(r, true), r.since]; };
+		replies.event(a, { kind: 'step_start', step: 1 }, place, 100);
+		replies.writing(a, { step: 1, part: 'text', chars: 5000, since: 300 }, place, 900);
+		replies.event(a, { kind: 'reply_dropped', step: 1 }, place, 1000);
+		const seen = [words()];
+		// (the engine still says when the first try began)
+		replies.writing(a, { step: 1, part: 'text', chars: 1200, since: 300 }, place, 2000);
+		seen.push(words());
+		replies.writing(a, { step: 1, part: 'text', chars: 2400, since: 300 }, place, 3000);
+		seen.push(words());
+		// without a word of how far it is, the text itself says that it comes; what is told later does not change since when
+		replies.event(a, { kind: 'reply_dropped', step: 1 }, place, 4000);
+		replies.event(a, { kind: 'text_delta', step: 1, text: 'Hello' }, place, 5000);
+		replies.writing(a, { step: 1, part: 'text', chars: 1000, since: 300 }, place, 6000);
+		seen.push(words());
+		assert.deepStrictEqual(seen, [['waiting for the model', 1000], ['writing a reply, 1k characters', 2000], ['writing a reply, 2k characters', 2000], ['writing a reply, 1k characters', 5000]]);
+		// the next reply counts from its own first piece
+		replies.event(a, { kind: 'step_start', step: 2 }, place, 7000);
+		replies.writing(a, { step: 2, part: 'text', chars: 1000, since: 7500 }, place, 8000);
+		assert.deepStrictEqual(words(), ['writing a reply, 1k characters', 7500]);
+		// it went round and was ended: that reply is over, with or without a part that counts
+		for (const kept of [undefined, 'Half of it']) {
+			replies.event(a, { kind: 'step_start', step: 3 }, place, 9000);
+			replies.event(a, { kind: 'reply_dropped', step: 3, because: 'It repeated itself.', ...(kept ? { kept } : {}) }, place, 9500);
+			assert.strictEqual(words(), undefined);
+		}
+	});
+
 	test('the phone: a line for each thing that goes on, with how long; every text goes through the mask', async () => {
 		const j = job();
 		const w: IWebJob = { job: j.job, events: j.events, running: true, protectedCalls: new Set(), callText: async () => '' };
