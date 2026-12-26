@@ -25,6 +25,9 @@ const FIXED: ReadonlySet<string> = new Set([
 	'usedSettings', 'startedAt', 'savedAt', 'lastExecuted', 'restorePoints'
 ]);
 
+/** What a step that touched a protected location does not say. */
+const LEFT_OUT: ReadonlySet<string> = new Set(['act', 'got', 'target', 'madeWhat']);
+
 /**
  * A copy of a saved run (or a part of it) with `text` applied to its texts. A step of the plan's timeline that touched a
  * protected location keeps its number, item, tool, state and reason; what it did and what came back are the marker.
@@ -44,11 +47,57 @@ export function mapRecordTexts<T>(value: T, text: (t: string) => string, key = '
 		if (v && typeof v === 'object') {
 			const o = v as Record<string, unknown>;
 			const left = o.k === 'step' && o.protected;
-			return Object.fromEntries(Object.entries(o).map(([name, x]) => [name, left && x !== undefined && (name === 'act' || name === 'got' || name === 'target' || name === 'madeWhat') ? PROTECTED_NOT_RECORDED : map(x, name)]));
+			return Object.fromEntries(Object.entries(o).map(([name, x]) => [name, left && x !== undefined && LEFT_OUT.has(name) ? PROTECTED_NOT_RECORDED : map(x, name)]));
 		}
 		return v;
 	};
 	return map(value, key) as T;
+}
+
+/** A time as AnyAgent writes it: thousands of them in a long run, and nothing to mask in one. */
+const TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
+
+/**
+ * UI-236: the same rule for a large thing of which little is read: a view of it (only for reading) that applies `text` to
+ * a whole text when it is read, so nothing comes out without it, and what nobody reads costs nothing. The same object
+ * gives the same view.
+ */
+export function lazyRecordTexts<T extends object>(value: T, text: (t: string) => string): T {
+	const views = new WeakMap<object, object>();
+	const known = new Map<string, string>();
+	const masked = (t: string) => {
+		let r = known.get(t);
+		if (r === undefined) {
+			known.set(t, r = TIME.test(t) ? t : text(t));
+		}
+		return r;
+	};
+	const view = <V extends object>(o: V, key: string): V => {
+		let v = views.get(o);
+		if (!v) {
+			const list = Array.isArray(o);
+			const left = (o as { k?: unknown; protected?: unknown }).k === 'step' && !!(o as { protected?: unknown }).protected;
+			views.set(o, v = new Proxy(o, {
+				get: (of, name) => {
+					const x: unknown = Reflect.get(of, name);
+					if (typeof name === 'symbol' || typeof x === 'function' || x === undefined || x === null) {
+						return x;
+					}
+					const k = list ? key : name;
+					if (k === 'job') {
+						return x;
+					}
+					if (left && LEFT_OUT.has(k)) {
+						return PROTECTED_NOT_RECORDED;
+					}
+					return typeof x === 'string' ? FIXED.has(k) ? x : masked(x) : typeof x === 'object' ? view(x, k) : x;
+				},
+				set: () => false
+			}));
+		}
+		return v as V;
+	};
+	return view(value, '');
 }
 
 /** The answer of a run (a text, or the JSON a card asked for: any field of it may hold anything). */

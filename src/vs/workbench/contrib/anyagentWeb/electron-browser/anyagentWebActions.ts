@@ -56,7 +56,7 @@ import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, schedul
 import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
 import { IAiAgentRunRecord, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { RUN_LOG_FOLDER, runLogBase, runLogFiles } from '../../aiAgent/common/aiAgentRunLog.js';
-import { liveGraphForWeb, liveStepsForWeb } from '../../aiAgent/browser/liveStepsForWeb.js';
+import { keptCallTexts, liveGraphForWeb, liveStepsForWeb } from '../../aiAgent/browser/liveStepsForWeb.js';
 import { IWebJob, webStepsOfJob } from '../../aiAgent/common/orchestration/jobWebSteps.js';
 import { callOfSteps, formatAiAgentStep } from '../../aiAgent/common/aiAgentOutput.js';
 import { readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
@@ -340,7 +340,7 @@ export class AnyAgentWebActions {
 			await writer?.flush();
 			return writer?.file ? savedJobOfFile(this.fileService, URI.joinPath(folder, ...RUN_LOG_FOLDER, runLogFiles(writer.file).log), live.job?.job.id) : undefined;
 		};
-		return async no => (await (saved ??= read()))?.callText(no);
+		return keptCallTexts(live, async no => (await (saved ??= read()))?.callText(no));
 	}
 
 	private async savedJob(record: IAiAgentRunRecord | undefined, folder: URI): Promise<IWebJob | undefined> {
