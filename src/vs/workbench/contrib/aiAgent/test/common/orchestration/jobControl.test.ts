@@ -243,7 +243,7 @@ suite('AI-07 jobControl: what the tests say', () => {
 			passedBetween: left([look('pass no', { start: 'first' }), look('pass pass'), look('pass no')]), failedLast: left([...twice, look('pass fail')]), unclear: left([look('pass open', { start: 'first' }), look('pass open')]),
 			// another reason; the same one with other files and numbers
 			otherReason: left([twice[0], look('pass no', { why: 'The test itself changed files (a.txt), so it does not count' })]),
-			otherFiles: left([look('pass no', { start: 'first', why: 'The test itself changed files (a1.png, facts.json), so it does not count' }), look('pass no', { why: 'The test itself changed files (b.png), so it does not count' })]),
+			otherFiles: left([look('pass no', { start: 'first', why: 'The test itself changed files (a1.png, facts.json), so it does not count' }), look('pass no', { why: 'The test itself changed files (b.png, shot (1).png), so it does not count' })]),
 			// the check in between was stopped before it came to this test
 			stopped: left([twice[0], look('pass'), look('pass no')]),
 			// Continue begins anew

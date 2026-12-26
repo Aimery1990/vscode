@@ -196,7 +196,14 @@ export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly 
 const NOT_AGAIN = 'Not run again at this look';
 const isLeft = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(NOT_AGAIN);
 /** Why a test gave no result, without the files, numbers and names in it. */
-const kindOf = (r: ICaseOutcome) => (r.why ?? '').replace(/\([^()]*\)/g, '').replace(/\d+/g, '#');
+function kindOf(r: ICaseOutcome): string {
+	let [last, text] = ['', r.why ?? ''];
+	// (from the inside out: a file may be called "shot (1).png")
+	while (text !== last) {
+		[last, text] = [text, text.replace(/\([^()]*\)/g, '')];
+	}
+	return text.replace(/\d+/g, '#');
+}
 
 /**
  * AI-37: why a look in between does not run this test again; undefined: it runs. Its last two runs since Continue gave no
