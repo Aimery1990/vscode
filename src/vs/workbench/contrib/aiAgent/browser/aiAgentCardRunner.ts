@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceCancellation } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
@@ -562,14 +563,17 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		}
 	}
 	// CI-259: the contents of the files this run changes are kept, so that the agent can go back
-	const restore = allowed.has(EDIT_FILE_TOOL) ? await deps.coding?.restorePoints?.(input.cardKey, input.resume?.restorePoints).catch(() => undefined) : undefined;
+	// (AI-11: another window may still try something out with these points: Stop ends the wait for it)
+	const restore = allowed.has(EDIT_FILE_TOOL) ? await raceCancellation(deps.coding?.restorePoints?.(input.cardKey, input.resume?.restorePoints).catch(() => undefined) ?? Promise.resolve(undefined), live.cts.token) : undefined;
 	if (restore) {
 		tools.push({ ...RESTORE_POINTS_TOOL_DEF, group: 'files' });
 	}
 	const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
 		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
 		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
-	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && restore ? { ...p, restorePoints: restore.id } : p;
+	// (a round that never got them does not lose them for the next Continue)
+	const pointsId = restore?.id ?? input.resume?.restorePoints;
+	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && pointsId ? { ...p, restorePoints: pointsId } : p;
 	const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 	const baseUserMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
 	// UI-187 (ANYAG-0915): the answer language from the card's own Goal and Rules (nothing when they are mixed): every

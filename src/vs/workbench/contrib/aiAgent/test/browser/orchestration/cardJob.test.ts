@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../../base/common/event.js';
@@ -99,6 +99,8 @@ interface IWorld {
 	readonly answer?: (r: IPermissionRequest) => IPermissionAnswer | Promise<IPermissionAnswer>;
 	readonly protection?: RunLogProtection;
 	readonly resume?: IAiAgentProgress;
+	/** Another window works with the restore points of the run until then. */
+	readonly otherWindow?: Promise<void>;
 }
 
 /** The events of a job without what the log writes in its own way: when a call began and how long it took; it names a changed file once. */
@@ -201,7 +203,10 @@ class CardBench extends Disposable {
 				resolveTicketFolder: async () => undefined,
 				coding: {
 					context,
-					restorePoints: (k, id) => RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, k, id),
+					restorePoints: async (k, id) => {
+						await w.otherWindow;
+						return RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, k, id);
+					},
 					run: async (tool, args, _token, ctx) => { await this.during?.(tool, args); return this.tool(tool, args, ctx ?? context); }
 				},
 				...(w.answer ? { askPermission: async r => { this.asked.push(r); return w.answer!(r); } } : {})
@@ -730,6 +735,24 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const r = await b.run({ resume: asked.progress, roles: RED, work: { T1: [act(write('a.txt', 'dark red')), say('It is dark red.')] } });
 		assert.deepStrictEqual([endOf(r), r.job!.id === asked.job!.id, rolesOf(b), b.now().job!.job.questions.map(q => q.answer)], [{ stopReason: 'done', done: '1 of 1', continues: false }, true, 'cases check', ['The dark one']]);
 		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /The dark one/);
+	});
+
+	test('Stop while another window works with the restore points ends the run at once; the next Continue has the points and the job (AI-11)', async () => {
+		const b = bench();
+		const half = await b.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
+		const other = new DeferredPromise<void>();
+		const waiting = b.run({ resume: half.progress, otherWindow: other.p, roles: RED, work: {} });
+		await timeout(5);
+		b.stop.cancel();
+		const stopped = await raceTimeout(waiting, 2_000);
+		await other.complete();
+		assert.ok(stopped, 'Stop did nothing');
+		assert.deepStrictEqual([endOf(stopped).stopReason, b.transport.requests.length, stopped.job!.id === half.job!.id], ['cancelled', 0, true]);
+		assert.ok(half.progress!.restorePoints);
+		assert.strictEqual(stopped.progress!.restorePoints, half.progress!.restorePoints);
+
+		const goOn = await b.run({ resume: stopped.progress, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.deepStrictEqual([endOf(goOn).done, goOn.job!.id === half.job!.id, goOn.progress?.restorePoints ?? half.progress!.restorePoints], ['1 of 1', true, half.progress!.restorePoints]);
 	});
 
 	test('Continue after a limit goes on in the task; with another goal, other rules, or without the job, a new one begins that knows what was done', async () => {
