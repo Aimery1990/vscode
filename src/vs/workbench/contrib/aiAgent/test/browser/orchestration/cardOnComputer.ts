@@ -80,7 +80,7 @@ export const decide = (decision: string, more: Args = {}): ScriptedReply => json
 export const taskOf = (r: IRecordedRequest) => /YOUR TASK \((T[\d.]+)[,:)]/.exec(JSON.stringify(r.body.messages))?.[1] ?? 'T1';
 
 const API_KEY = 'key-of-the-user-1234567890';
-const creds: IAgentCredential[] = [{ id: 'c-fake', name: 'Scripted', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ['fake-max'] }];
+const creds: IAgentCredential[] = [{ id: 'c-fake', name: 'Scripted', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ['fake-max', 'fake-flash'] }];
 const credentials = new class extends mock<IAgentCredentialService>() {
 	override getCredentials = async () => creds;
 	override getDefaultModel = () => ({ providerId: 'custom-openai', modelId: 'fake-max', credentialId: 'c-fake' });

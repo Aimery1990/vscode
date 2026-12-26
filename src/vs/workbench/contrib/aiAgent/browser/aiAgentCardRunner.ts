@@ -809,11 +809,14 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	 * A conversation of this run. `name`: its own ('' for the only one). `inJob` (AI-07): a worker of the agent engine; its
 	 * call ids are unique already, and the engine checks its work and its answer.
 	 */
+	/** AI-07: how many conversations there were: what one read is not in another one, also of the same task (ICodingToolContext.reader). */
+	let conversations = 0;
 	const makeWorker = (name: string, role: string, inJob = false): ICardWorker => {
 		/** The Planner, the Verifier, the Judge: their turns are no steps of the work, and their text is for the engine. */
 		const beside = inJob && role !== 'executor';
-		/** AI-07: a task may begin a new conversation: what it read in the one before is not in it (ICodingToolContext.reader). */
-		let conversation = 0;
+		let conversation = ++conversations;
+		/** Its calls that a helper made (CI-193): this conversation gets only the summary, so it has not seen those files. */
+		const byHelper = new Set<string>();
 		/** Where its last event belongs in the job, and its calls that run. */
 		let here: IJobPlace | undefined;
 		const placeOf = new Map<string, IJobPlace>();
@@ -921,7 +924,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			// CI-247: a command may change the files the run read or changed
 			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: watchedFiles() } : {};
 			const kept = restore?.begin(name || undefined);
-			const codingContext = () => ({ ...coding.context, reader: `${name}/${conversation}`, ...watched, ...(kept ? { restore: kept } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
+			const codingContext = () => ({ ...coding.context, ...(byHelper.has(call.id) ? {} : { reader: `${name}/${conversation}` }), ...watched, ...(kept ? { restore: kept } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
 			const runIt = async (): Promise<Partial<ICodingToolRun> & IAskingRun> => ask ? runAskingPermission({
 				tool: call.name, args: call.args,
 				context: codingContext,
@@ -996,7 +999,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				// CI-208: a file the AI read (the safety net compares long retyped texts with it)
 				readFiles.add(call.args.path);
 				read.push(call.args.path);
-				shared.noteRead(name, call.args.path, readFrom);
+				if (!byHelper.has(call.id)) {
+					shared.noteRead(name, call.args.path, readFrom);
+				}
 			}
 			const touched = await judge(call, call.args, maskToolText(r.text), !!r.notRun || !!r.ask);
 			for (const file of r.file ? [r.file] : r.restored?.files ?? []) {
@@ -1520,7 +1525,11 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					tools: exploreTools,
 					allowedFolders: readableFolders(),
 					guard: exploreGuard,
-					invoke: (sub, t) => invokeJudged({ ...sub, id: `${call.id}/${sub.id}` }, t),
+					invoke: (sub, t) => {
+						const id = `${call.id}/${sub.id}`;
+						byHelper.add(id);
+						return invokeJudged({ ...sub, id }, t);
+					},
 					onStep: s => input.onProgress?.(`Step ${turn} · ${EXPLORE_TOOL} (${s.model}) · ${s.tool ?? 'answer'}`)
 				}, call.args, token, budget);
 				exploreSteps.set(call.id, run.steps);
@@ -1646,7 +1655,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				repeated: () => noProgress.repeated,
 				restart: () => { noProgress.restart(); fileReads.approachChanged(); },
 				repeating: () => noProgress.repeatsInARow > 0,
-				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); conversation++; }
+				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); conversation = ++conversations; }
 			},
 			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
 			onAnswerSentBack: () => {

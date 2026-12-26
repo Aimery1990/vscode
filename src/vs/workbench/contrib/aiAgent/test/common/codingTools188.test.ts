@@ -6,7 +6,7 @@ import assert from 'assert';
 import { posix } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { secretEnvNamesToRemove } from '../../../../../platform/git/common/secretEnv.js';
-import { aiAgentAllowedFolders, aiAgentConfigProblems, effectiveAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentAllowedFolders, aiAgentConfigProblems, effectiveAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { fileChangeItem, setFileChange } from '../../common/aiAgentChanges.js';
 import { allowedToolIds, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionsOfTool, summarizePermissions } from '../../common/aiAgentToolGroups.js';
 import { checkAiAgentToolCall } from '../../common/aiAgentGuard.js';
@@ -14,7 +14,7 @@ import {
 	applyExactEdit, CODING_TOOL_IDS, codingToolsFor, commandNamesSecretFile, commandTimeoutSec, formatCommandResult, headTail, ICodingToolContext, isLikelySecretPath, numberedLines,
 	resolveAllowedPath, unifiedDiff
 } from '../../common/codingTools.js';
-import { compactOlderToolResults, IShrinkableText, shrinkToFit } from '../../common/toolResultFit.js';
+import { compactOlderToolResults, IShrinkableText, prepareToolResultForModel, shrinkToFit } from '../../common/toolResultFit.js';
 import { AGENT_CENTRAL_TOOLS } from '../../../centeredChat/common/agentCentralTools.js';
 
 /*
@@ -91,6 +91,23 @@ suite('CI-188 coding tools', () => {
 		assert.strictEqual(n.from, 1);
 		assert.ok(n.to < 3000);
 		assert.match(n.note!, new RegExp(`Read the rest with start_line ${n.to + 1}`));
+	});
+
+	test('AI-07 read: a page is never longer than what a card gives the model, so it gets every line it is told of', () => {
+		const rows = (n: number, value: string) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: `${i}`, k: 'v', n: value })), undefined, '\t');
+		for (const text of [rows(900, 'a"b'), rows(40, '"\t\\'.repeat(200)), `${'\t'.repeat(15_000)}\nlast`, `${'"'.repeat(50_000)}\n${'x'.repeat(50_000)}\nlast`, '\u0001'.repeat(16_000)]) {
+			const all = text.split('\n');
+			let from = 1;
+			for (let pages = 0; from <= all.length; pages++) {
+				assert.ok(pages < all.length + 1, 'it gets on');
+				const n = numberedLines(text, from);
+				const result = JSON.stringify({ success: true, path: `/p/${'folder/'.repeat(30)}d.json`, lines: `${n.from}-${n.to} of ${n.total}`, content: n.text, note: n.note }, undefined, 2);
+				assert.strictEqual(prepareToolResultForModel(result, AI_AGENT_TOOL_RESULT_LIMIT).text, result, `${result.length} characters`);
+				const whole = all.slice(n.from - 1, n.to).map((l, i) => `${n.from + i}: ${l}`).join('\n');
+				assert.deepStrictEqual([n.from, n.to >= n.from, !!n.cut], [from, true, n.text !== whole]);
+				from = n.to + 1;
+			}
+		}
 	});
 
 	test('command output: head and tail with the size; timeouts', () => {

@@ -65,7 +65,7 @@ import { IProjectMapService } from './projectMapService.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
 	ANOTHER_RUN, applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
-	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
+	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, jsonChars, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	withoutMapLines, writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
 } from '../common/codingTools.js';
 
@@ -440,6 +440,8 @@ const MAX_READERS = 300;
 const BIG_FILE_OUTLINE_LINES = 150;
 const BIG_FILE_OUTLINE_CHARS = 5000;
 const BIG_FILE_FIRST_PART_CHARS = 9000;
+/** ... and as JSON (CODING_LIMITS.readMaxJsonChars). */
+const BIG_FILE_FIRST_PART_JSON_CHARS = 12000;
 
 export class CodingToolsService implements ICodingToolsService {
 	declare readonly _serviceBrand: undefined;
@@ -1569,21 +1571,25 @@ export class CodingToolsService implements ICodingToolsService {
 				}
 				const kept: string[] = [];
 				let chars = 0;
+				let size = 0;
 				for (const line of n.text.split('\n')) {
-					if (chars + line.length + 1 > BIG_FILE_FIRST_PART_CHARS && kept.length > 0) {
+					chars += line.length + 1;
+					size += jsonChars(line);
+					if (chars > BIG_FILE_FIRST_PART_CHARS || size > BIG_FILE_FIRST_PART_JSON_CHARS) {
 						break;
 					}
 					kept.push(line);
-					chars += line.length + 1;
 				}
-				const to = n.from + kept.length - 1;
-				await seen({ ...n, to });
-				return ok({
-					path: g.real, lines: `${n.from}-${to} of ${n.total}`,
-					outline: `${shown.join('\n')}${lines.length > shown.length ? `\n(${lines.length - shown.length} more: ${FILE_OUTLINE_TOOL} lists all)` : ''}`,
-					note: `Showing lines ${n.from}-${to} of ${n.total}. Read the rest with start_line ${to + 1}. The file is large: "outline" lists what it holds (kind name first-last line). Read a whole function or class with symbol: "<name>", or a part with start_line / end_line, instead of going through it page by page.`,
-					content: kept.join('\n')
-				});
+				if (kept.length) { // (else its first line needs the room of the outline)
+					const to = n.from + kept.length - 1;
+					await seen({ from: n.from, to, total: n.total });
+					return ok({
+						path: g.real, lines: `${n.from}-${to} of ${n.total}`,
+						outline: `${shown.join('\n')}${lines.length > shown.length ? `\n(${lines.length - shown.length} more: ${FILE_OUTLINE_TOOL} lists all)` : ''}`,
+						note: `Showing lines ${n.from}-${to} of ${n.total}. Read the rest with start_line ${to + 1}. The file is large: "outline" lists what it holds (kind name first-last line). Read a whole function or class with symbol: "<name>", or a part with start_line / end_line, instead of going through it page by page.`,
+						content: kept.join('\n')
+					});
+				}
 			}
 		}
 		await seen(n);

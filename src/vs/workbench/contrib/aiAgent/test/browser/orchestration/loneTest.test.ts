@@ -259,6 +259,18 @@ suite('AI-07 a test must not touch the work', () => {
 		assert.deepStrictEqual(await inPoints(t, 'data.json'), ['{"by":"the user"}', '{"fixed":true}']);
 	});
 
+	test('the command names a report it makes anew each time, with another time in it: nobody else is thought of, and no point is kept for it', async () => {
+		const t = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['report.json'] = `{"at":${1000 + n},"passed":3}`; }, { command: 'node check.js --json > report.json' });
+		assert.deepStrictEqual([t.changed(await t.run()), t.changed(await t.run()), await t.disk()], [['report.json'], ['report.json'], { 'a.txt': 'a' }]);
+		assert.deepStrictEqual([t.notes, await inPoints(t, 'report.json')], [Array(2).fill('The test C1 itself changed report.json. It was put back to what it was before the test.'), []]);
+		// it was there before the test, or its text is another one: somebody may have saved it
+		for (const [files, play] of [[{ 'report.json': '{"at":7}' }, (n: number) => `{"at":${1000 + n}}`], [{ 'a.txt': 'a' }, (n: number) => n === 1 ? 'of the user' : '{"at":1}']] as const) {
+			const other = await lone(files, (disk, n) => { disk['report.json'] = play(n); }, { command: 'node check.js --json > report.json' });
+			await other.run();
+			assert.deepStrictEqual(await inPoints(other, 'report.json'), [play(1), play(2)]);
+		}
+	});
+
 	test('what cannot be put back for another reason: nobody saved it, and nothing says so', async () => {
 		const large = await lone({ 'big.csv': 'x'.repeat(RESTORE_LIMITS.fileBytes + 1) }, disk => { disk['big.csv'] = 'short'; }, { command: 'node gen.js > big.csv' });
 		assert.deepStrictEqual([large.changed(await large.run()), await large.disk()], [['big.csv'], { 'big.csv': 'short' }]);

@@ -27,7 +27,7 @@ import { progressRowCopyTexts } from '../../common/agentCentralWebChat.js';
 suite('AI-07 two conversations in one answer of Agent Central', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	interface IRan { readonly id: string; readonly name: string; readonly outcome: IChatToolOutcome; readonly block: IAnswerPlace }
+	interface IRan { readonly id: string; readonly name: string; readonly outcome: IChatToolOutcome; readonly block: IAnswerPlace; readonly conversation: string }
 	interface IOpen {
 		/** What a tool gives back, and what it says besides (default: a file with its path in it). */
 		readonly run?: (call: IAgentToolCall, outcome: IChatToolOutcome) => string | Promise<string>;
@@ -67,8 +67,8 @@ suite('AI-07 two conversations in one answer of Agent Central', () => {
 				ignore: []
 			},
 			// (writes the block of a call like _runChatToolCall: its head before the call, the result after it)
-			runTool: async (call, _token, block, outcome) => {
-				ran.push({ id: call.id, name: call.name, outcome, block });
+			runTool: async (call, _token, block, outcome, _worker, conversation) => {
+				ran.push({ id: call.id, name: call.name, outcome, block, conversation });
 				block.write(`\n\n> **AI Invoking Tool:** \`${call.name}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${shownText(JSON.stringify(call.args), t => cutHeadForChat(t, 40), block.fullTexts).split('\n').join('\n> ')}\n> \`\`\`\n`);
 				const text = await (o.run?.(call, outcome) ?? readResult(call.args.path));
 				block.write(`>\n> **Result:**\n> \`\`\`json\n> ${text}\n> \`\`\`\n> **Tool Completed Successfully**\n\n`);
@@ -127,6 +127,19 @@ suite('AI-07 two conversations in one answer of Agent Central', () => {
 		assert.deepStrictEqual(progress.rows.filter(r => r.kind === 'tool').map(r => r.state), ['ok', 'ok', 'ok', 'running']);
 		await gates.get('T2/call_0')!.complete('result of b');
 		await next[1];
+	});
+
+	test('every conversation has a name of its own, also a later one of the same task: what one read is not in the other', async () => {
+		const { answer, a, b, ran } = open();
+		await turn(a, 1, read('a.ts'));
+		await turn(a, 2, read('b.ts'));
+		await turn(b, 1, read('a.ts'));
+		// a new loop of the same worker, and the task begun a second time
+		a.noProgress.bind(() => true);
+		await turn(a, 1, read('c.ts'));
+		await turn(answer.makeWorker('T1', 'executor'), 1, read('a.ts'));
+		const names = ran.map(r => r.conversation);
+		assert.deepStrictEqual([names.length, names[0] === names[1], new Set(names).size], [5, true, 4]);
 	});
 
 	test('the tokens of the answer are those of all its conversations', async () => {

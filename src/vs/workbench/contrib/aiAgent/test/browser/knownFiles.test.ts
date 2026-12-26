@@ -128,6 +128,53 @@ suite('AI-07 a whole file is only replaced by who has read it as it is now', () 
 		assert.deepStrictEqual([await call(write('a.md', 'short')), await on.text('a.md')], ['ok', 'short']);
 	});
 
+	test('a file it was just asked to read is not deleted and made anew instead', async () => {
+		const { on, agent, call } = await begin({ 'a.md': 'one', 'b.md': 'one\ntwo', 'c.md': 'one' });
+		const remove = (path: string): [string, Args] => [REMOVE, { path }];
+		const NOT_ALL = 'Not deleted: you have not read all of "a.md" yet. Read it first, and delete it only when nothing in it is needed.';
+		assert.deepStrictEqual([await call(write('a.md', 'two')), await call(remove('a.md')), await call(remove('a.md')), await on.text('a.md')], [NOT_READ, NOT_ALL, NOT_ALL, 'one']);
+		assert.deepStrictEqual([await call(read('a.md')), await call(remove('a.md')), await call(write('a.md', 'two'))], ['ok', 'ok', 'ok']);
+		await call(['anyagent_read_file', { path: 'b.md', start_line: 1, end_line: 1 }]);
+		assert.match(await call(write('b.md', 'short')), /you have not read lines 2 /);
+		assert.strictEqual(await call(remove('b.md')), NOT_ALL.replace('a.md', 'b.md'));
+		await on.put('b.md', 'three');
+		assert.match(await call(remove('b.md')), /is not as you last read/);
+		assert.deepStrictEqual([await call(read('b.md')), await call(remove('b.md'))], ['ok', 'ok']);
+		// another conversation was not asked anything
+		await call(write('c.md', 'two'));
+		assert.strictEqual(await agent({ reader: 'T2/1' })(remove('c.md')), 'ok');
+	});
+
+	test('the end of a very long line is not shown: that is said once, and it knows what it does when it writes all the same', async () => {
+		const long = `{"a":"${'x '.repeat(9000)}"}`;
+		const { on, call } = await begin({ 'a.md': long });
+		const CUT = 'Not written: "a.md" has a very long line, and you saw only its start ("[line cut: ...]"). The rest of it would be lost. To change only a part use anyagent_edit_file. If nothing of the rest is needed, send this call again.';
+		await call(read('a.md'));
+		await on.put('a.md', `${long.slice(0, -1)},"of_the_user":1}`);
+		assert.deepStrictEqual([await call(write('a.md', '{}')), await call(read('a.md')), await call(write('a.md', '{}')), await on.text('a.md')], [CHANGED, 'ok', CUT, `${long.slice(0, -1)},"of_the_user":1}`]);
+		assert.strictEqual(await call(edit('a.md', '{"a":"x', '{"a":"y')), 'ok');
+		assert.deepStrictEqual([await call(write('a.md', '{}')), await call(read('a.md')), await call(write('a.md', '{}')), await on.text('a.md')], [CUT, 'ok', 'ok', '{}'], 'its own change of a part shows nothing more of it');
+	});
+
+	test('it cannot read the file somebody changed: it is told so, and there is a way on', async () => {
+		const { on, agent } = await begin({ '.env': 'KEY=1' });
+		const CANNOT = ' If you cannot read it and nothing of that change is needed, send this call again.';
+		const blind = agent({ permissions: ['files.create', 'files.change', 'files.delete'] });
+		assert.strictEqual(await blind(write('a.md', 'one')), 'ok');
+		await on.put('a.md', 'of the user');
+		assert.deepStrictEqual([await blind(write('a.md', 'two')), await on.text('a.md'), await blind(write('a.md', 'two')), await on.text('a.md')], [CHANGED + CANNOT, 'of the user', 'ok', 'two']);
+		await on.put('a.md', 'of the user');
+		await blind(write('a.md', 'three'));
+		await on.put('a.md', 'of the user, and more');
+		assert.deepStrictEqual([await blind(write('a.md', 'three')), await on.text('a.md')], [CHANGED + CANNOT, 'of the user, and more'], 'a newer change is told of too');
+		assert.match(await blind([REMOVE, { path: 'a.md' }]), /^ok$/, 'told already');
+		// a file with secrets: the user filled in the key, and allows the next write
+		const allowed = agent({ approvedProtected: ['builtin:env:change'] });
+		assert.strictEqual(await allowed(write('.env', 'KEY=')), 'ok');
+		await on.put('.env', 'KEY=of-the-user');
+		assert.deepStrictEqual([await allowed(write('.env', 'KEY=\nB=1')), await on.text('.env'), await allowed(write('.env', 'KEY=\nB=1')), await on.text('.env')], [(CHANGED + CANNOT).replace('a.md', '.env'), 'KEY=of-the-user', 'ok', 'KEY=\nB=1']);
+	});
+
 	test('it changes a part of a file somebody else changed: that is no reading of the rest', async () => {
 		const { on, call } = await begin({ 'a.md': 'one\ntwo\nthree' });
 		await call(read('a.md'));

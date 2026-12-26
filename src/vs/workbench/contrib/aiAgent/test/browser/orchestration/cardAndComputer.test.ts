@@ -285,9 +285,44 @@ suite('AI-07 the card and the computer', () => {
 			assert.match(read1[1], /words of the user/, 'reading the same lines again is no repetition');
 			const calls = r.trace.filter(t => t.tool === 'anyagent_write_file' || t.tool === 'anyagent_read_file');
 			assert.deepStrictEqual(calls.map(t => [t.kind, t.isError, t.notRun?.by]), [['tool', undefined, undefined], ['blocked', undefined, 'read_first'], ['tool', undefined, undefined], ['tool', undefined, undefined]]);
-			assert.match(formatAiAgentStep(calls[1]), /Not run yet \(the AI reads the file first\): anyagent_write_file\n[^]*so that no change of yours or of another task is lost\./);
+			assert.match(formatAiAgentStep(calls[1]), /Not run yet \(the AI looks at the file first\): anyagent_write_file\n[^]*so that no change of yours or of another task is lost\./);
 		});
 	}
+
+	for (const oneLoop of [false, true]) {
+		test(`a helper on the Fast model reads the file the user changed (${oneLoop ? 'one conversation' : 'the engine'}): the AI got only its summary, so it still reads the file itself`, async () => {
+			const on = await computer({ 'a.txt': 'green' });
+			const card = store.add(new Card(on));
+			const turns = [() => act(read('a.txt')), async () => { await on.put('a.txt', 'green\nwords of the user'); return act(['anyagent_explore', { question: 'What is a.txt for?' }]); }, () => act(write('a.txt', 'red')), () => act(read('a.txt')), () => act(write('a.txt', 'red\nwords of the user'))];
+			const helper = [() => act(read('a.txt')), () => say('Answer: a.txt holds the colour.\nEvidence:\n- a.txt:1: green\nCONFIDENCE: sure')];
+			const r = await card.run({
+				oneLoop, goal: 'Make a.txt red.', config: { agentAutoModel: true },
+				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']) },
+				work: {}, model: q => (q.body.model === 'fake-flash' ? helper : turns).shift()?.() ?? say('a.txt says red. The words of the user are still in it.')
+			});
+			assert.deepStrictEqual([r.stopReason, helper.length, turns.length, await on.text('a.txt')], ['done', 0, 0, 'red\nwords of the user'], r.error);
+			assert.deepStrictEqual(r.trace.filter(t => t.tool === 'anyagent_write_file').map(t => t.notRun?.by), ['read_first', undefined]);
+		});
+	}
+
+	test('a task that was set aside begins anew: what its first conversation read is not in the new one, so it reads the file again', async () => {
+		const on = await computer({ 'a.txt': 'green\nwords of the user', 'b.txt': 'green' });
+		const card = store.add(new Card(on));
+		const blocked: [string, Record<string, unknown>] = ['report_blocked', { kind: 'other', what: 'Something is missing', why: 'Something is missing', needs: 'x', tried: 'x', text: 'Something is missing' }];
+		const r = await card.run({
+			goal: 'Do two things.',
+			roles: {
+				planner: () => plan({ title: 'Make a.txt red', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Make b.txt blue', done_when: ['b.txt says blue'], changes: ['b.txt'] }),
+				cases: r => r.includes('- a.txt says red') ? cases(['a.txt says red', 'has a.txt red']) : cases(['b.txt says blue', 'has b.txt blue']), judge: () => decide('block')
+			},
+			work: {
+				T1: [act(read('a.txt')), act(blocked), act(write('a.txt', 'red')), act(read('a.txt')), act(write('a.txt', 'red\nwords of the user')), say('It is red.')],
+				T2: [act(...rewrite('b.txt', 'blue')), say('It is blue.')]
+			}
+		});
+		assert.deepStrictEqual([r.stopReason, await on.text('a.txt')], ['done', 'red\nwords of the user'], r.error);
+		assert.match(card.readBy('T1', 3), /Not written: .*a\.txt.* exists and you have not read it/);
+	});
 
 	test('Stop while a question is open: the run ends, and the command does not run', async () => {
 		const on = await computer();

@@ -6453,7 +6453,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				outcome.failed = !!error || /^\s*\{\s*"success"\s*:\s*false\b/.test(resultContent);
 			}
 			const status = error
-				? `> **Tool Failed:** ${quotedLines(error)}`
+				// (AI-07: a file it has to look at first is no failure)
+				? `> **${outcome?.notRun?.by === 'read_first' ? 'Not run' : 'Tool Failed'}:** ${quotedLines(error)}`
 				: `> **Tool Completed Successfully**${toolMsg ? `: ${quotedLines(toolMsg)}` : ''}`;
 			// the note again under the result, next to the confirmation the user reads
 			const note = mismatch ? `\n>\n> **Different ticket:** ${mismatch}` : '';

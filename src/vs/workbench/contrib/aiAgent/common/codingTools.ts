@@ -53,6 +53,11 @@ export const CODING_LIMITS = {
 	listMaxDepth: 12,
 	readMaxLines: 2000,
 	readMaxChars: 16000,
+	/**
+	 * ... and as JSON, where a quote, a tab and a line break take two characters: with the path and the notes less than a card
+	 * gives the model of one result (AI_AGENT_TOOL_RESULT_LIMIT), so that it gets every line it is told of.
+	 */
+	readMaxJsonChars: 18500,
 	/** A file larger than this is never read whole (start_line / end_line still work on it up to readHardMaxBytes). */
 	readHardMaxBytes: 20 * 1024 * 1024,
 	searchMaxMatches: 150,
@@ -521,8 +526,22 @@ export function looksBinary(bytes: Uint8Array): boolean {
 	return false;
 }
 
-/** The lines of a file numbered "N: text", within the limits; `note` says how to read the rest. */
-export function numberedLines(content: string, startLine?: number, endLine?: number): { text: string; from: number; to: number; total: number; note?: string } {
+/** How many characters a line takes in a result. */
+export function jsonChars(line: string): number {
+	return JSON.stringify(line).length; // (its two quotes: the line break after it)
+}
+
+/** How much of a line one result can hold. */
+function shownOfLine(line: string): number {
+	let end = Math.min(line.length, CODING_LIMITS.readMaxChars);
+	for (let size = jsonChars(line.slice(0, end)); size > CODING_LIMITS.readMaxJsonChars; size = jsonChars(line.slice(0, end))) {
+		end = Math.floor(end * CODING_LIMITS.readMaxJsonChars / size);
+	}
+	return end;
+}
+
+/** The lines of a file numbered "N: text", within the limits; `note` says how to read the rest; `cut`: a line is not shown to its end. */
+export function numberedLines(content: string, startLine?: number, endLine?: number): { text: string; from: number; to: number; total: number; note?: string; cut?: boolean } {
 	const lines = content.split(/\r?\n/);
 	if (lines.length > 1 && lines[lines.length - 1] === '' && /\n$/.test(content)) {
 		lines.pop();
@@ -532,14 +551,22 @@ export function numberedLines(content: string, startLine?: number, endLine?: num
 	const wantedTo = endLine !== undefined && Number.isFinite(Number(endLine)) ? Math.min(total, Math.floor(Number(endLine))) : total;
 	const out: string[] = [];
 	let chars = 0;
+	let size = 0;
+	let cut = false;
 	let to = from - 1;
 	for (let n = from; n <= wantedTo && n - from < CODING_LIMITS.readMaxLines; n++) {
 		const line = `${n}: ${lines[n - 1]}`;
-		if (chars + line.length + 1 > CODING_LIMITS.readMaxChars && out.length > 0) {
+		chars += line.length + 1;
+		if (out.length > 0 && chars > CODING_LIMITS.readMaxChars) {
 			break;
 		}
-		out.push(line.length > CODING_LIMITS.readMaxChars ? `${line.slice(0, CODING_LIMITS.readMaxChars)} [line cut: ${line.length - CODING_LIMITS.readMaxChars} more characters]` : line);
-		chars += line.length + 1;
+		size += jsonChars(line);
+		if (out.length > 0 && size > CODING_LIMITS.readMaxJsonChars) {
+			break;
+		}
+		const shown = shownOfLine(line);
+		cut ||= shown < line.length;
+		out.push(shown < line.length ? `${line.slice(0, shown)} [line cut: ${line.length - shown} more characters]` : line);
 		to = n;
 	}
 	let note: string | undefined;
@@ -548,7 +575,7 @@ export function numberedLines(content: string, startLine?: number, endLine?: num
 	} else if (to < wantedTo) {
 		note = `Showing lines ${from}-${to} of ${total}. Read the rest with start_line ${to + 1}.`;
 	}
-	return { text: out.join('\n'), from, to, total, ...(note ? { note } : {}) };
+	return { text: out.join('\n'), from, to, total, ...(note ? { note } : {}), ...(cut ? { cut } : {}) };
 }
 
 /** Exact, unique replace (or every match with replaceAll). */

@@ -177,6 +177,7 @@ export class AgentCentralAnswer {
 	/** AI-07: the text that is the answer now. The next one that is an answer takes its place, whoever writes it. */
 	private standing = '';
 	private refusedImages = false;
+	private conversations = 0;
 	/** AI-07: what the calls gave the tickets and templates: the same value again is no change. */
 	private readonly records = new FileProgress();
 
@@ -201,6 +202,11 @@ export class AgentCentralAnswer {
 	/** The step limit now. */
 	stepLimit(): number {
 		return Math.max(this.host.maxSteps, ...this.repeats.map(r => r.stepLimit(this.host.maxSteps)));
+	}
+
+	/** The number of a conversation that begins now: what one read is not in another one, also of the same task (ICodingToolContext.reader). */
+	nextConversation(): number {
+		return ++this.conversations;
 	}
 
 	/** The number of a turn that begins now. */
@@ -264,8 +270,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 	/** The turn that runs now: its number in this conversation (the one the model knows) and in the answer. */
 	let step = 0;
 	let turn = 0;
-	/** What it read is not in the next one (ICodingToolContext.reader). */
-	let conversation = 0;
+	let conversation = answer.nextConversation();
 	/** A conversation can be several loops one after the other (a new plan): each counts its turns and tokens anew. */
 	let loop = {};
 	/** The id of a call where all conversations meet (their models give the same ids; the ids of a job are its own already). */
@@ -488,7 +493,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 		noProgress: {
 			repeated: () => repeats.repeated,
 			restart: () => repeats.approachChanged(),
-			bind: holds => { repeats.bind(holds); conversation++; }
+			bind: holds => { repeats.bind(holds); conversation = answer.nextConversation(); }
 		},
 		did: () => ({ list: facts().calls.didList(), calls: facts().calls.changeCalls() }),
 		checkText: async (text, token, budget) => {
