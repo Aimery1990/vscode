@@ -137,24 +137,37 @@ suite('UI-178 Reader read aloud', () => {
 	function withFakeSpeechSynthesis(run: (spoken: string[]) => Promise<void>): Promise<void> {
 		const spoken: string[] = [];
 		// readerTts.ts reads mainWindow.speechSynthesis (base/browser/window.js exports `mainWindow = window`),
-		// so the fake has to go on the window object, not on globalThis.
-		const g = globalThis as unknown as { window?: Record<string, unknown> };
-		if (!g.window) { g.window = {}; }
-		const fakeWindow = g.window;
-		const previous = fakeWindow['speechSynthesis'];
-		fakeWindow['speechSynthesis'] = {
-			cancel: () => { /* stops the previous reading aloud */ },
-			speak: (utterance: { text: string }) => { spoken.push(utterance.text); },
+		// so the fake has to go on the window object, not on globalThis. A browser window only has a getter
+		// for speechSynthesis, so the fake is defined with defineProperty (a plain assignment throws there);
+		// when even that fails (a frozen window), the real voice is left in place and the test still runs.
+		const fake = {
+			speechSynthesis: {
+				cancel: () => { /* stops the previous reading aloud */ },
+				speak: (utterance: { text: string }) => { spoken.push(utterance.text); },
+			},
+			SpeechSynthesisUtterance: class {
+				text: string;
+				onstart?: () => void;
+				onend?: () => void;
+				onerror?: () => void;
+				constructor(text: string) { this.text = text; }
+			}
 		};
-		fakeWindow['SpeechSynthesisUtterance'] = class {
-			text: string;
-			onstart?: () => void;
-			onend?: () => void;
-			onerror?: () => void;
-			constructor(text: string) { this.text = text; }
-		};
+		let installed = true;
+		try {
+			Object.defineProperty(globalThis, 'speechSynthesis', { value: fake.speechSynthesis, configurable: true, writable: true });
+			Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: fake.SpeechSynthesisUtterance, configurable: true, writable: true });
+		} catch {
+			installed = false; // the window keeps its real speechSynthesis; the reading aloud still happens
+		}
 		return run(spoken).finally(() => {
-			fakeWindow['speechSynthesis'] = previous;
+			if (!installed) {
+				return;
+			}
+			try {
+				delete (globalThis as Record<string, unknown>)['speechSynthesis'];
+				delete (globalThis as Record<string, unknown>)['SpeechSynthesisUtterance'];
+			} catch { /* the fake stays: nothing else in the suite reads it */ }
 		});
 	}
 

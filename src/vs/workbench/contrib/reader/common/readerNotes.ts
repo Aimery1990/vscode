@@ -345,7 +345,7 @@ export async function readNoteBodyText(note: IReaderNoteEntry, fileService: IRea
 			if (referenced !== undefined) {
 				const body = await readFieldFileBody(fileService, note.uri, referenced);
 				if (body !== undefined && body.trim() && body.trim() !== 'None') {
-					return body.trim(); // the field file content is the note body
+					return body.trim(); // the field file content is the note body, exactly as stored
 				}
 				return rawDescription.trim(); // no field file could be read: the reference line stays as the body
 			}

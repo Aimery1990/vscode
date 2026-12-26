@@ -29,7 +29,7 @@ suite('UI-178 Reader note helpers', () => {
 		const meta = parseNoteMeta('# ABC-0001\n\n- **Ticket Type**: note\n- **Title**: My reading note\n');
 		assert.ok(meta);
 		assert.strictEqual(meta!.isNote, true);
-		assert.strictEqual(meta!.title, 'ABC-0001'); // the heading line is the fallback title
+		assert.strictEqual(meta!.title, 'My reading note'); // the real - **Title**: field is the title
 	});
 
 	test('parseTicketMetaFields reads Type, ID and Title of a real ticket file', () => {
@@ -151,7 +151,7 @@ suite('UI-178 Reader note helpers', () => {
 
 		const body = await readNoteBodyText({ uri: note, id: 'ABC-0010', title: 'A long note', excerpt: '' }, files);
 
-		assert.strictEqual(body, '> The referenced quote line\n## My notes', 'the reference is replaced by the field file content');
+		assert.strictEqual(body, '> The referenced quote line<br>## My notes<br>', 'the reference is replaced by the field file content, exactly as stored');
 	});
 
 	test('readNoteBodyText falls back to the excerpt when the note has no description', async () => {

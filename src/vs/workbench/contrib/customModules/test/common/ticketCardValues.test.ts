@@ -75,7 +75,7 @@ suite('ANYAG-0384 runnable card ticket values', () => {
 	});
 
 	test('unknown keys and wrong types are errors naming the card keys', () => {
-		assert.throws(() => check('git', { gitCommand: 'add', gitPath: 'a' }), (e: Error) => /Card 'C' \(git\): unknown key\(s\) 'gitPath' \(the card would ignore them\)/.test(e.message) && /Keys: gitCommand \(status \| clone \| checkout/.test(e.message) && /gitLastResult/.test(e.message));
+		assert.throws(() => check('git', { gitCommand: 'add', gitPath: 'a' }), function (e: Error) { return /Card 'C' \(git\): unknown key\(s\) 'gitPath' \(the card would ignore them\)/.test(e.message) && /Keys: gitCommand \(status \| clone \| checkout/.test(e.message) && /gitLastResult/.test(e.message); });
 		assert.throws(() => check('git', { gitCommand: 'rebase' }), /'gitCommand' must be one of status \| clone/);
 		assert.throws(() => check('git', { gitCommand: 'add', gitPaths: ['a'] }), /'gitPaths' must be text/);
 		assert.throws(() => check('git', { gitCommand: 'push', gitRepoPath: '/r', gitBranch: '--force' }), /gitBranch may not start with '-'/);

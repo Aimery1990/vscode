@@ -25,8 +25,9 @@ import {
 // the shared helper's `setup`. Under the project's mocha (`--ui=tdd`) they are all there and nothing is
 // touched; under a bare `node --test` the missing ones come from `node:test` (a dynamic import, so the
 // file keeps the repo's import rules, which allow only vs/... imports). Only what is missing is
-// defined, so a runner that already provides a global keeps its own.
-{
+// defined, so a runner that already provides a global keeps its own. The import is wrapped in try / catch:
+// a browser runner (no `node:test`) keeps the tdd globals its page provides and the fallback is skipped.
+try {
 	const nodeTest = await import('node:test');
 	const g = globalThis as Record<string, unknown>;
 	g['suite'] ??= (name: string, body: () => void): void => { nodeTest.describe(name, body); };
@@ -36,6 +37,8 @@ import {
 	g['suiteSetup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
 	g['suiteTeardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.after(body); };
 	g['teardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.afterEach(body); };
+} catch {
+	// no `node:test` here (a browser test page): the runner's own `suite` / `test` globals are used
 }
 
 suite('UI-178 Reader helpers', () => {
