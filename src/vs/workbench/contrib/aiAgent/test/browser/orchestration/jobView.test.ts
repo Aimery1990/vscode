@@ -259,10 +259,10 @@ suite('Agent engine: the view of a job', () => {
 			progress: ['1 of 6 tasks done, 2 running, 3 waiting', 'T3 Server route: step 2 of 3, Sign a cookie with crypto (testing, 1 of 2 done)', 'T2.1 The form: step 2 of 4, Write the form with its messages (working)'],
 			filters: ['All 6', 'Running 2', 'Waiting 3', 'Done 1'],
 			tree: [
-				'R1 The user can log in1 of 3 tasks', 'T1 User tableDone', 'T2 Login pageRunning0 of 2 parts done', 'T4 Reset e-mailWaitingWaits for your answer',
+				'R1 The user can log in1 of 3 tasks', 'T1 User tableDone', 'T2 Login pageRunning0 of 2 parts done', 'T4 Reset e-mailWaiting for your answerWhich e-mail provider should send the reset mails? (For example the one that sends the invoices.)',
 				'R2 The server checks the password1 of 2 tasks', 'T1 User tablesee R1', 'T3 Server routeRunningstep 2 of 3',
 				'R3 \u5bc6\u7801\u9519\u8bef\u65f6\u663e\u793a\u4e2d\u6587\u63d0\u793a0 of 2 tasks', 'T2 Login pagesee R1',
-				`T5 Note for the team about ${LONG_WORD}WaitingNeeds T2 and T3 to be finished`
+				`T5 Note for the team about ${LONG_WORD}Waiting for T2, T3`
 			],
 			below: ['All steps (16)', 'Model use27 calls, 332k tokens', 'History83 entries']
 		});

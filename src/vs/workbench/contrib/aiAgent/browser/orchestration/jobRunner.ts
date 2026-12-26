@@ -11,7 +11,7 @@ import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
 import { withPlans } from '../../common/orchestration/howCalled.js';
 import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
-import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
+import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, SECOND_ROUND, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
 import { conditionRequest, IJobSource, intakeRequest, readCondition } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, openPoints } from '../../common/orchestration/jobText.js';
 import { CONDITION_PROMPT, INTAKE_PROMPT } from '../../common/orchestration/rolePrompts.js';
@@ -338,7 +338,7 @@ class JobRunner extends Disposable implements IJobEngine {
 			if (t.state === 'blocked' && t.blocker && t.blocker.kind !== 'user' && !this.takenUp.has(t.id)) {
 				this.takenUp.add(t.id);
 				this.starts.set(t.id, 'again');
-				store.add({ e: 'unblocked', task: t.id, why: 'The other tasks are finished: it is tried once more' });
+				store.add({ e: 'unblocked', task: t.id, why: SECOND_ROUND });
 				any = true;
 			}
 		}

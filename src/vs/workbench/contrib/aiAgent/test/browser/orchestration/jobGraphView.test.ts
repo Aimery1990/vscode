@@ -7,7 +7,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobGraphDraw, JobGraphView } from '../../../browser/orchestration/jobGraphView.js';
-import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, PROGRESS_VISUALS, REQUIREMENT_VISUALS, ROLE_VISUALS, STEP_VISUALS, stepVisual, TASK_VISUALS, taskVisual, toneClass } from '../../../browser/orchestration/jobIcons.js';
+import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, PROGRESS_VISUALS, REQUIREMENT_VISUALS, ROLE_VISUALS, STEP_VISUALS, stepVisual, TASK_VISUALS, taskVisual, toneClass, WAITS_FOR_USER } from '../../../browser/orchestration/jobIcons.js';
 import { GRAPH_BOX } from '../../../common/orchestration/jobGraphLayout.js';
 import { applyJobEvent, DECISIONS, IJob, JOB_ROLES, JobEvent, JobEventInput, NeedKind, NeedState, newJob, stepOf, TASK_STATES, taskOf, TaskState } from '../../../common/orchestration/jobModel.js';
 
@@ -140,7 +140,7 @@ suite('AI-07 JobGraphView', () => {
 			assert.deepStrictEqual(boxes().map(b => [b.tagName, b.dataset.task, b.dataset.state, b.children[0].textContent, b.children[1].textContent]), [
 				['BUTTON', 'T1', 'completed', 'T1 Table of the users', 'Done'],
 				['BUTTON', 'T2', 'running', 'T2 Login page', 'Running, step 2 of 4'],
-				['BUTTON', 'T3', 'blocked', 'T3 Reset e-mail', 'Waiting'],
+				['BUTTON', 'T3', 'blocked', 'T3 Reset e-mail', 'Waiting for T2'],
 				['BUTTON', 'T4', 'cancelled', 'T4 Remove the old page', 'Cancelled']
 			]);
 			assert.deepStrictEqual(boxes().map(b => all('.job-icon', b).map(i => i.className)), [
@@ -153,8 +153,8 @@ suite('AI-07 JobGraphView', () => {
 			const job = small();
 			add(job, { e: 'task_state', task: 'T3', state: 'blocked', why: 'Waits for T2' });
 			show(job);
-			assert.strictEqual(box('T3').getAttribute('aria-label'), 'T3 Reset e-mail. Waiting: Waits for T2. Needs T2, T1');
-			assert.strictEqual(box('T3').title, 'T3 Reset e-mail\nWaiting: Waits for T2');
+			assert.strictEqual(box('T3').getAttribute('aria-label'), 'T3 Reset e-mail. Waiting for T2. Needs T2, T1');
+			assert.strictEqual(box('T3').title, 'T3 Reset e-mail\nWaiting for T2');
 			assert.strictEqual(box('T1').getAttribute('aria-label'), 'T1 Table of the users. Done. Needed by T2, T3, T4');
 			assert.ok(all('.job-icon').every(i => i.getAttribute('aria-hidden') === 'true'));
 			assert.strictEqual(all('svg')[0].getAttribute('aria-hidden'), 'true');
@@ -196,7 +196,7 @@ suite('AI-07 JobGraphView', () => {
 		test('a job that does not run has no spinner', () => {
 			const job = small();
 			const view = show(job, 1102, { running: false });
-			assert.deepStrictEqual([all('.codicon-modifier-spin').length, box('T2').children[1].textContent], [0, 'Running, step 2 of 4']);
+			assert.deepStrictEqual([all('.codicon-modifier-spin').length, box('T2').children[1].textContent], [0, 'Interrupted, step 2 of 4']);
 			view.draw(job, { running: true });
 			assert.strictEqual(all('.codicon-modifier-spin').length, 1);
 			add(job, { e: 'end', state: 'stopped' });
@@ -522,32 +522,32 @@ suite('AI-07 JobGraphView', () => {
 		});
 
 		test('every tone has a colour', () => {
-			const tones = new Set([TASK_VISUALS, STEP_VISUALS, REQUIREMENT_VISUALS, CASE_VISUALS, ACTION_VISUALS, PROGRESS_VISUALS, ROLE_VISUALS].flatMap(t => Object.values(t)).map(v => v.tone));
-			for (const name of ['descriptionForeground', 'progressBar-background', 'textLink-foreground', 'charts-green', 'editorWarning-foreground', 'errorForeground', 'charts-blue', 'charts-purple', 'symbolIcon-classForeground']) {
+			const tones = new Set([TASK_VISUALS, STEP_VISUALS, REQUIREMENT_VISUALS, CASE_VISUALS, ACTION_VISUALS, PROGRESS_VISUALS, ROLE_VISUALS].flatMap(t => Object.values(t)).map(v => v.tone)).add(WAITS_FOR_USER.tone);
+			for (const name of ['charts-red', 'charts-yellow', 'descriptionForeground', 'progressBar-background', 'textLink-foreground', 'charts-green', 'editorWarning-foreground', 'errorForeground', 'charts-blue', 'charts-purple', 'symbolIcon-classForeground']) {
 				host.style.setProperty(`--vscode-${name}`, name);
 			}
 			const colours = [...tones].map(tone => {
 				host.className = toneClass(tone);
 				return mainWindow.getComputedStyle(host).getPropertyValue('--job-tone').trim();
 			});
-			assert.deepStrictEqual([colours.length, new Set(colours).size, colours.includes('')], [9, 9, false]);
+			assert.deepStrictEqual([colours.length, new Set(colours).size, colours.includes('')], [10, 10, false]);
 		});
 
 		test('waiting for the user, and done with something unchecked, look different', () => {
 			const job = jobOf({ id: 'T1', state: 'blocked' }, { id: 'T2', state: 'completed', steps: [2, 2] });
-			const icons = () => job.tasks.map(t => names({ x: taskVisual(t, true) }).x);
+			const icons = () => job.tasks.map(t => names({ x: taskVisual(job, t, true) }).x);
 			assert.deepStrictEqual(icons(), ['clock muted', 'pass-filled ok']);
 			add(job, { e: 'blocker', task: 'T1', kind: 'user', what: 'Which one?' }, { e: 'step_state', id: 'T2/S1', state: 'unproven' });
-			assert.deepStrictEqual(icons(), ['question warn', 'question warn']);
+			assert.deepStrictEqual(icons(), ['comment-discussion user', 'question warn']);
 			add(job, { e: 'blocker', task: 'T1', kind: 'environment', what: 'No network' });
-			assert.strictEqual(icons()[0], 'clock muted');
+			assert.strictEqual(icons()[0], 'debug-restart warn', 'UI-226: set aside, tried again later');
 		});
 
 		test('nothing spins when the job does not go on', () => {
 			const job = jobOf({ id: 'T1', state: 'running', steps: [2, 1] });
 			add(job, { e: 'step_state', id: 'T1/S2', state: 'checking' });
 			const t = taskOf(job, 'T1')!, s = stepOf(job, 'T1/S2')!;
-			assert.deepStrictEqual([taskVisual(t, true), stepVisual(s, true), taskVisual(t, false), stepVisual(s, false)].map(v => jobIcon(v).className), [
+			assert.deepStrictEqual([taskVisual(job, t, true), stepVisual(s, true), taskVisual(job, t, false), stepVisual(s, false)].map(v => jobIcon(v).className), [
 				'job-icon job-tone-run codicon codicon-loading codicon-modifier-spin', 'job-icon job-tone-run codicon codicon-loading codicon-modifier-spin',
 				'job-icon job-tone-muted codicon codicon-circle-large-outline', 'job-icon job-tone-muted codicon codicon-circle-large-outline'
 			]);

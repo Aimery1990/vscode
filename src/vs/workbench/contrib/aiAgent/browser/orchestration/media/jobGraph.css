@@ -212,13 +212,35 @@
 	font-weight: 600;
 }
 
+.job-node-full .job-node-title {
+	-webkit-line-clamp: 1;
+}
+
 .job-node-state {
 	overflow: hidden;
 	color: var(--acc-muted);
 	font-size: 11px;
 	line-height: 14px;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
+}
+
+/* UI-226: it wraps: the names of the tasks it waits for are never cut */
+.job-node-label {
+	display: block;
+}
+
+.job-node.job-tone-warn .job-node-label,
+.job-node.job-tone-user .job-node-label,
+.job-node.job-tone-bad .job-node-label {
+	color: var(--job-tone);
+	font-weight: 600;
+}
+
+.job-node-why {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
 }
 
 /* a filter is on, and this is none of its tasks */

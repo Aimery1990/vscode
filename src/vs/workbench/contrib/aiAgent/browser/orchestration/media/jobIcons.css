@@ -12,6 +12,8 @@
 /* (words have this colour too, and iconPassed is too light for them on white) */
 .job-tone-ok { --job-tone: var(--vscode-charts-green); }
 .job-tone-warn { --job-tone: var(--vscode-editorWarning-foreground); }
+/* somebody has to answer (charts-orange is half transparent in some themes): not the yellow of what is tried again */
+.job-tone-user { --job-tone: color-mix(in srgb, var(--vscode-charts-red) 45%, var(--vscode-charts-yellow)); }
 .job-tone-bad { --job-tone: var(--vscode-errorForeground); }
 .job-tone-executor { --job-tone: var(--vscode-charts-blue); }
 .job-tone-verifier { --job-tone: var(--vscode-charts-purple); }

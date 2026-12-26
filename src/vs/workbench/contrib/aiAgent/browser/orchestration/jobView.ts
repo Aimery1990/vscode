@@ -11,11 +11,11 @@ import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../..
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
-import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from '../../common/orchestration/jobModel.js';
-import { actionWords, historyLine, IHistoryLine, isNotNeeded, IWords, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, planWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskOrigin, taskStateWords } from '../../common/orchestration/jobText.js';
+import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
+import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
-import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass } from './jobIcons.js';
+import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
 import { activityWords, CALL_NOT_SAVED, callKey, callRow, callStateWords, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, lastCall, linked, linkedPart, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
@@ -66,7 +66,7 @@ interface IJobViewState {
 	/** By question. */
 	readonly answers: Map<string, IAnswer>;
 	/** Only tasks in this state. */
-	filter?: TaskState;
+	filter?: TaskGroup;
 	/** The task picked in the graph. */
 	selected?: string;
 }
@@ -193,7 +193,7 @@ const ENDS: Readonly<Record<JobEnd, readonly [IJobVisual, AccPillVariant]>> = {
 	error: [{ icon: Codicon.error, tone: 'bad' }, 'error']
 };
 /** The order of the groups of the list, and of the blocks of a bar with many tasks. */
-const POOL: readonly TaskState[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'draft', 'failed', 'completed', 'cancelled'];
+const POOL: readonly TaskGroup[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_done', 'completed', 'cancelled'];
 const NOT_LIVE = 'Interrupted';
 const HISTORY_VISUALS: Readonly<Record<IHistoryLine['kind'], IJobVisual>> = {
 	plan: { icon: Codicon.listTree, tone: 'muted' },
@@ -507,10 +507,10 @@ export class JobView extends Disposable {
 				}
 			}
 		};
-		return group(`question ${q.id}`, 'job-question', [
+		return group(`question ${q.id}`, 'job-question.job-tone-user', [
 			{
 				key: 'text', sig: sigOf(t?.title, q.question),
-				create: () => $('div.job-question-head', undefined, jobIcon({ icon: Codicon.question, tone: 'warn' }), $('div.job-question-words', undefined,
+				create: () => $('div.job-question-head', undefined, jobIcon(WAITS_FOR_USER), $('div.job-question-words', undefined,
 					$('div.job-question-who', undefined, ...(t ? [...linked(this.screen, t.id), ` ${t.title} waits for your answer`] : ['The work waits for your answer'])),
 					$('div.job-text', undefined, q.question)))
 			},
@@ -557,8 +557,8 @@ export class JobView extends Disposable {
 		const { job, live } = this.screen;
 		const line = live ? jobSummaryLine(job) : jobSummaryLine(job).replace(/ (running|analyzing)\b/g, ' interrupted');
 		// (one block per task; more than there is room for: one block per state)
-		const tones = (of: readonly IJobTask[]) => barRuns(of.map(t => taskVisual(t, live).tone));
-		const { dense, runs } = tones(leaves).dense ? tones(POOL.flatMap(state => leaves.filter(t => t.state === state))) : tones(leaves);
+		const tones = (of: readonly IJobTask[]) => barRuns(of.map(t => taskVisual(job, t, live).tone));
+		const { dense, runs } = tones(leaves).dense ? tones(POOL.flatMap(state => leaves.filter(t => taskNow(job, t).group === state))) : tones(leaves);
 		const now = live ? job.tasks.filter(t => works(t) && (!childrenOf(job, t.id).length || planSteps(t).length)) : [];
 		return group('progress', 'job-progress-part', [
 			group('line', 'job-progress-line', [
@@ -592,8 +592,8 @@ export class JobView extends Disposable {
 	}
 
 	private tools(leaves: readonly IJobTask[]): IKeyedPart {
-		const count = (state: TaskState) => leaves.filter(t => t.state === state).length;
-		const pill = (state: TaskState | undefined, words: string): IKeyedPart => ({
+		const count = (state: TaskGroup) => leaves.filter(t => taskNow(this.screen.job, t).group === state).length;
+		const pill = (state: TaskGroup | undefined, words: string): IKeyedPart => ({
 			key: state ?? 'all', sig: '',
 			create: () => {
 				const el = named('job-filter', accFilterPill('', false, { 'data-state': state ?? '' }));
@@ -628,21 +628,20 @@ export class JobView extends Disposable {
 		]);
 	}
 
-	private stateLabel(state: TaskState): string {
+	private stateLabel(state: TaskGroup): string {
 		const { job, live } = this.screen;
 		return !live && (state === 'running' || state === 'analyzing') ? NOT_LIVE
-			: state === 'cancelled' && leafTasks(job).every(t => t.state !== state || isNotNeeded(t)) ? 'Not needed' : TASK_STATE_LABELS[state];
+			: state === 'cancelled' && leafTasks(job).every(t => t.state !== state || isNotNeeded(t)) ? 'Not needed' : TASK_GROUP_LABELS[state];
 	}
 
-	private taskWords(t: IJobTask): IWords {
-		const words = taskStateWords(t);
-		return !this.screen.live && works(t) ? { ...words, label: NOT_LIVE } : words;
+	private taskWords(t: IJobTask): ITaskNow {
+		return taskNow(this.screen.job, t, this.screen.live);
 	}
 
 	/** Said when the chosen state has no task any more: the choice of the user stays. */
 	private nothingInFilter(leaves: readonly IJobTask[]): IKeyedPart[] {
 		const { filter } = this.state;
-		return filter && !leaves.some(t => t.state === filter) ? [textPart('nothing', 'job-none', `No task is in the state "${this.stateLabel(filter)}" now.`)] : [];
+		return filter && !leaves.some(t => taskNow(this.screen.job, t).group === filter) ? [textPart('nothing', 'job-none', `No task is in the state "${this.stateLabel(filter)}" now.`)] : [];
 	}
 
 	// ----- the tree -----
@@ -660,7 +659,7 @@ export class JobView extends Disposable {
 			]);
 		}
 		const { filter } = this.state;
-		const shown = (t: IJobTask): boolean => !filter || (childrenOf(job, t.id).length ? childrenOf(job, t.id).some(shown) : t.state === filter);
+		const shown = (t: IJobTask): boolean => !filter || (childrenOf(job, t.id).length ? childrenOf(job, t.id).some(shown) : taskNow(job, t).group === filter);
 		const top = job.tasks.filter(t => t.parent === undefined && shown(t));
 		const first = (t: IJobTask) => wanted.find(r => t.serves.includes(r.id));
 		return group('tree', 'job-tree', [
@@ -699,7 +698,7 @@ export class JobView extends Disposable {
 	}
 
 	private taskLink(t: IJobTask, where: string): IKeyedPart {
-		const visual = taskVisual(t, this.screen.live);
+		const visual = taskVisual(this.screen.job, t, this.screen.live);
 		return {
 			key: `see ${t.id}`, sig: sigOf(t.title, visual, where), row: true,
 			create: () => $('div.job-task-link', undefined, jobIcon(visual), $('span.job-title', { title: t.title }, idWords(t.id), ` ${t.title}`), accLink(where, () => this.reveal(t.id)))
@@ -708,13 +707,13 @@ export class JobView extends Disposable {
 
 	/** The word of its state; in colour when the user should look at it. */
 	private taskStands(t: IJobTask): Toned | string {
-		const { tone } = taskVisual(t, this.screen.live);
+		const { tone } = taskVisual(this.screen.job, t, this.screen.live);
 		const { label } = this.taskWords(t);
-		return tone === 'warn' || tone === 'bad' ? [label, tone] : label;
+		return tone === 'warn' || tone === 'user' || tone === 'bad' ? [label, tone] : label;
 	}
 
 	private taskRow(t: IJobTask): IKeyedPart {
-		const visual = taskVisual(t, this.screen.live);
+		const visual = taskVisual(this.screen.job, t, this.screen.live);
 		const { why } = this.taskWords(t);
 		const steps = planSteps(t);
 		const step = currentStep(t);
@@ -752,6 +751,7 @@ export class JobView extends Disposable {
 			...textFact(s, 'join', 'At the end', t.join && `The parts are put together: ${t.join}`),
 			// (what it really changed, as soon as that is known)
 			...fact('files', 'Files', t.files.length ? filesPart(s, t.files) : listPart(s, 'lines', t.changes.map(c => c === 'unknown' ? 'Not known yet' : c))),
+			...(['retry', 'failed'].includes(taskNow(s.job, t).group) && t.steps.some(x => x.attempts.length) ? fact('failed', 'Did not pass', listPart(s, 'lines', notPassed(s.job, t))) : []),
 			...fact('needs', 'Needs', listPart(s, 'lines', t.needs.map(n => `${needWords(n)} (${needStateWords(n)})`))),
 			...fact('gives', 'Gives', listPart(s, 'lines', t.gives.map(g => `${g}: ${given(g)}`))),
 			...textFact(s, 'priority', 'Priority', waiting.length ? `${waiting.length === 1 ? '1 task waits' : `${waiting.length} tasks wait`} for this one: ${waiting.join(', ')}` : undefined),
@@ -842,7 +842,7 @@ export class JobView extends Disposable {
 			{ key: 'columns', sig: '', create: () => $('div.job-pool-columns', { 'aria-hidden': 'true' }, $('div.job-words', undefined, ...['Task', 'Waiting', 'Steps', 'Time', 'Tokens', 'Results'].map(c => $('span', undefined, c)))) },
 			...this.nothingInFilter(leaves),
 			...POOL.filter(state => !filter || filter === state).flatMap(state => {
-				const tasks = leaves.filter(t => t.state === state);
+				const tasks = leaves.filter(t => taskNow(this.screen.job, t).group === state);
 				return tasks.length ? [group(state, 'job-pool-group', [
 					textPart('head', 'job-pool-head', `${this.stateLabel(state)} (${tasks.length})`),
 					...tasks.map(t => this.poolRow(t))
@@ -853,13 +853,14 @@ export class JobView extends Disposable {
 
 	private poolRow(t: IJobTask): IKeyedPart {
 		const { job, live } = this.screen;
-		const visual = taskVisual(t, live);
+		const visual = taskVisual(job, t, live);
 		const steps = planSteps(t);
 		const needs = isEnded(t) ? [] : openNeeds(t).map(n => n.on);
 		const waiting = job.tasks.filter(x => x.needs.some(n => n.on === t.id && n.state === 'open')).length;
 		const { why } = this.taskWords(t);
 		const time = this.time(t);
-		const waits = needs.length ? `waits for ${needs.join(', ')}` : t.blocker?.kind === 'user' ? 'waits for you' : waiting ? waiting === 1 ? '1 task waits for it' : `${waiting} tasks wait for it` : '';
+		const { label, group } = this.taskWords(t);
+		const waits = group === 'retry' || group === 'failed' || group === 'not_done' ? [label, why].filter(x => x).join('. ') : t.state === 'blocked' || t.state === 'queued' ? label : needs.length ? `waits for ${needs.join(', ')}` : waiting ? waiting === 1 ? '1 task waits for it' : `${waiting} tasks wait for it` : '';
 		const done = steps.length ? `${steps.filter(x => FINISHED_STEPS.includes(x.state)).length} of ${steps.length}` : '';
 		const tokens = t.use.calls ? formatTokens(t.use.input + t.use.output) : '';
 		const results = t.artifacts.length ? String(t.artifacts.length) : '';
@@ -900,7 +901,7 @@ export class JobView extends Disposable {
 	}
 
 	private detailHead(t: IJobTask): IKeyedPart {
-		const visual = taskVisual(t, this.screen.live);
+		const visual = taskVisual(this.screen.job, t, this.screen.live);
 		const { why } = this.taskWords(t);
 		const stands = this.taskStands(t);
 		return { key: 'head', sig: sigOf(t.title, visual, stands, why), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], [stands], why ? linked(this.screen, why) : [])) };
@@ -1031,7 +1032,7 @@ export class JobView extends Disposable {
 			return { open: [] };
 		}
 		const leaf = !childrenOf(job, t.id).length;
-		if (!leaf || t.state !== this.state.filter) {
+		if (!leaf || taskNow(this.screen.job, t).group !== this.state.filter) {
 			this.state.filter = undefined;
 		}
 		if (chosen === 'graph' && (leaf || t.join)) {

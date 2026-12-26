@@ -7,7 +7,7 @@ import { formatRunDuration } from '../../../workflowsManager/common/ticketRunHis
 import type { IRunLogLine } from '../aiAgentRunLog.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { applyJobEvent, AttemptStart, BlockedKind, BlockerKind, CaseHow, CaseKind, CaseResult, currentAttempt, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, IJob, IJobAction, IJobFile, IJobStep, IJobTask, JOB_ROLES, JobEnd, JobEvent, JobEventKind, JobPhase, JudgedBy, NeedKind, NeedState, newJob, planSteps, ProgressClass, ReportBy, RequirementState, StepState, TASK_STATES, taskOf, taskOfId } from './jobModel.js';
-import { ATTEMPT_LABELS, decisionWords, jobStateWords, jobSummaryLine, needWords, openPoints, planWords, questionLines, requirementWords, stateLine, stepFields, stepName, tasksInOrder, taskStateWords, uncheckedPoints, useLines, wholeIds, withNames } from './jobText.js';
+import { ATTEMPT_LABELS, decisionWords, jobStateWords, jobSummaryLine, needWords, openPoints, planWords, questionLines, requirementWords, stateLine, stepFields, stepName, taskNow, tasksInOrder, uncheckedPoints, useLines, wholeIds, withNames } from './jobText.js';
 import { inOneLine } from './textParts.js';
 
 /*
@@ -328,7 +328,7 @@ function stepLines(job: IJob, s: IJobStep): string[] {
 
 function taskLines(job: IJob, t: IJobTask): string[] {
 	const say = (text: string) => md(withNames(job, text, false));
-	const state = taskStateWords(t);
+	const state = taskNow(job, t);
 	const given = t.plans.filter(p => p.replaced);
 	const steps = planSteps(t);
 	const old = t.steps.filter(s => !steps.includes(s));
@@ -376,7 +376,7 @@ export function jobMarkdown(job: IJob): string[] {
 			...tasksInOrder(job).map(t => {
 				const steps = planSteps(t);
 				const ms = t.startedAt && t.endedAt ? Date.parse(t.endedAt) - Date.parse(t.startedAt) : undefined;
-				return `| ${t.id} ${md(t.title, 200)} | ${taskStateWords(t).label} | ${steps.length ? `${steps.filter(s => FINISHED_STEPS.includes(s.state)).length} of ${steps.length} done` : '-'} | ${cell(t.needs.map(needWords))} | ${ms !== undefined ? formatRunDuration(ms) : '-'} |`;
+				return `| ${t.id} ${md(t.title, 200)} | ${taskNow(job, t).label} | ${steps.length ? `${steps.filter(s => FINISHED_STEPS.includes(s.state)).length} of ${steps.length} done` : '-'} | ${cell(t.needs.map(needWords))} | ${ms !== undefined ? formatRunDuration(ms) : '-'} |`;
 			}), ''
 		] : []),
 		...tasksInOrder(job).flatMap(t => taskLines(job, t))

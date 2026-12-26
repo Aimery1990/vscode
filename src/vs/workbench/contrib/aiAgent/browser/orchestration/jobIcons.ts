@@ -5,7 +5,8 @@
 import { $ } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { CaseResult, Decision, IJobAction, IJobStep, IJobTask, JobRole, planSteps, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
+import { CaseResult, Decision, IJob, IJobAction, IJobStep, IJobTask, JobRole, planSteps, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
+import { taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
 
 /*
@@ -14,7 +15,7 @@ import './media/jobIcons.css';
  */
 
 /** What a colour says. An element with the class toneClass(tone) has the colour as `--job-tone` (media/jobIcons.css): for its text, border or background. */
-export type JobTone = 'muted' | 'run' | 'accent' | 'ok' | 'warn' | 'bad' | 'executor' | 'verifier' | 'judge';
+export type JobTone = 'muted' | 'run' | 'accent' | 'ok' | 'warn' | 'user' | 'bad' | 'executor' | 'verifier' | 'judge';
 
 export function toneClass(tone: JobTone): string {
 	return `job-tone-${tone}`;
@@ -29,7 +30,10 @@ export interface IJobVisual {
 const RUNS: IJobVisual = { icon: Codicon.loading, tone: 'run', spin: true };
 /** It was at work when the job ended or was interrupted: nothing turns any more. */
 const STOOD_STILL: IJobVisual = { icon: Codicon.circleLargeOutline, tone: 'muted' };
-const WAITS_FOR_USER: IJobVisual = { icon: Codicon.question, tone: 'warn' };
+export const WAITS_FOR_USER: IJobVisual = { icon: Codicon.commentDiscussion, tone: 'user' };
+/** UI-226: tried without success, and tried again later: not like a task that has not begun, nor like one that asks the user. */
+const RETRY_LATER: IJobVisual = { icon: Codicon.debugRestart, tone: 'warn' };
+const NEVER_TRIED: IJobVisual = { icon: Codicon.circleSlash, tone: 'muted' };
 const NOT_ALL_CHECKED: IJobVisual = { icon: Codicon.question, tone: 'warn' };
 
 export const TASK_VISUALS: Readonly<Record<TaskState, IJobVisual>> = {
@@ -101,14 +105,18 @@ export const ROLE_VISUALS: Readonly<Record<JobRole, IJobVisual>> = {
 };
 
 /** `live`: the job goes on now; without it nothing is shown as running. */
-export function taskVisual(t: IJobTask, live: boolean): IJobVisual {
-	if (t.state === 'blocked' && t.blocker?.kind === 'user') {
+export function taskVisual(job: IJob, t: IJobTask, live: boolean): IJobVisual {
+	const { group, asks } = taskNow(job, t);
+	if (asks) {
 		return WAITS_FOR_USER;
+	}
+	if (group === 'retry' || group === 'not_done') {
+		return group === 'retry' ? RETRY_LATER : NEVER_TRIED;
 	}
 	if (t.state === 'completed' && planSteps(t).some(s => s.state === 'unproven')) {
 		return NOT_ALL_CHECKED;
 	}
-	return stillOr(TASK_VISUALS[t.state], live);
+	return stillOr(TASK_VISUALS[group], live);
 }
 
 export function stepVisual(s: IJobStep, live: boolean): IJobVisual {

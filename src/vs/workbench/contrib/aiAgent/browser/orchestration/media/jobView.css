@@ -417,9 +417,9 @@
 	gap: 6px;
 	min-width: 0;
 	padding: 8px 10px;
-	border: 1px solid color-mix(in srgb, var(--acc-warning) 45%, transparent);
+	border: 1px solid color-mix(in srgb, var(--job-tone) 45%, transparent);
 	border-radius: var(--acc-radius);
-	background: color-mix(in srgb, var(--acc-warning) 8%, transparent);
+	background: color-mix(in srgb, var(--job-tone) 8%, transparent);
 }
 
 .job-question-head {

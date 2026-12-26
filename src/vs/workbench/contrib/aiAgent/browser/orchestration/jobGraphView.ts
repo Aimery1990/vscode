@@ -10,8 +10,8 @@ import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { accIconButton, accInfoButton, AccInfoLine } from '../../../customModules/browser/componentCardStyles.js';
 import { boxesAcross, GRAPH_ARROW, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
-import { childrenOf, currentStep, IJob, IJobTask, planSteps, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
-import { taskStateWords } from '../../common/orchestration/jobText.js';
+import { childrenOf, currentStep, IJob, IJobTask, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
+import { TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
 import { drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { jobIcon, taskVisual, toneClass } from './jobIcons.js';
 import './media/jobGraph.css';
@@ -34,7 +34,7 @@ export interface IJobGraphDraw {
 	/** The task whose details are shown. */
 	readonly selected?: string;
 	/** Only tasks in this state are of interest: the others step back. */
-	readonly filter?: TaskState;
+	readonly filter?: TaskGroup;
 	/** The job goes on now (nothing given: it has not ended). */
 	readonly running?: boolean;
 }
@@ -288,7 +288,7 @@ export class JobGraphView extends Disposable {
 	private paint(job: IJob): void {
 		const { filter } = this.shown;
 		/** Whether a task steps back. */
-		const back = (id: string) => filter !== undefined && taskOf(job, id)?.state !== filter;
+		const back = (id: string) => filter !== undefined && taskNow(job, taskOf(job, id)!).group !== filter;
 		this.paintLines(job, back);
 		this.paintBoxes(job, back);
 	}
@@ -359,19 +359,20 @@ export class JobGraphView extends Disposable {
 	}
 
 	private drawBox(el: HTMLElement, job: IJob, t: IJobTask, running: boolean): void {
-		const visual = taskVisual(t, running);
-		const { label, why } = taskStateWords(t);
+		const visual = taskVisual(job, t, running);
+		const { label, why } = taskNow(job, t, running);
 		const at = progressText(job, t);
 		const words = at ? `${label}, ${at}` : label;
+		el.className = `job-node ${toneClass(visual.tone)}`;
 		const needs = this.layout.edges.filter(e => e.to === t.id).map(e => e.from);
 		const waiting = this.layout.edges.filter(e => e.from === t.id).map(e => e.to);
 		el.dataset.state = t.state;
-		el.className = `job-node ${toneClass(visual.tone)}`;
+		el.classList.toggle('job-node-full', words.length + (saysWhy(t) && why ? why.length : 0) > 60);
 		el.title = [`${t.id} ${t.title}`, why ? `${words}: ${why}` : words].join('\n');
 		el.setAttribute('aria-label', [`${t.id} ${t.title}`, why ? `${words}: ${why}` : words, needs.length ? `Needs ${needs.join(', ')}` : '', waiting.length ? `Needed by ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
 		drawKeyed(el, [
 			{ key: 'title', sig: `${t.id} ${t.title} ${visual.icon.id} ${visual.tone}`, create: () => $('span.job-node-title', undefined, jobIcon(visual), $('span.job-node-id', undefined, t.id), ` ${t.title}`) },
-			{ key: 'state', sig: words, create: () => $('span.job-node-state', undefined, words) }
+			{ key: 'state', sig: `${words}\n${why ?? ''} ${visual.tone}`, create: () => $('span.job-node-state', undefined, $('span.job-node-label', undefined, words), ...(why && saysWhy(t) ? [$('span.job-node-why', undefined, why)] : [])) }
 		]);
 	}
 
@@ -435,6 +436,9 @@ function put(el: HTMLElement, r: IGraphRect): void {
 	el.style.width = `${r.width}px`;
 	el.style.height = `${r.height}px`;
 }
+
+/** Only of these the reason stands in the box: they do not go on, or not now. */
+const saysWhy = (t: IJobTask) => t.state === 'blocked' || t.state === 'failed';
 
 /** How far a task is: "step 2 of 4", "1 of 3 parts done"; empty: its state says it all. */
 function progressText(job: IJob, t: IJobTask): string {

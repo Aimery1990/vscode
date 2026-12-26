@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ticketIdsInText } from '../aiAgentChanges.js';
-import { caseId, childrenOf, currentPlan, depthOf, IJob, IJobFile, IJobNeed, IJobRequirement, IJobStep, IJobTask, isEnded, JobEventInput, JobNews, NeedKind, NeedState, planSteps, stepId, taskOf, TaskState } from './jobModel.js';
+import { caseId, childrenOf, currentPlan, depthOf, IJob, IJobFile, IJobNeed, IJobRequirement, IJobStep, IJobTask, isEnded, JobEventInput, JobNews, leafTasks, NeedKind, NeedState, planSteps, stepId, taskOf, TaskState } from './jobModel.js';
 
 /*
  * AI-07: the graph of a job. The first half turns the plan a model wrote (the intake of a request, the parts of a split
@@ -173,6 +173,18 @@ function clash(t: IJobTask, other: IJobTask): string | undefined {
 	}
 	const both = mine.find(p => its.some(q => samePlace(p, q)));
 	return both !== undefined ? `${other.id}, which also changes ${both}` : undefined;
+}
+
+/** Whether two tasks change the same place; false: they do not, or it is not known yet. */
+export function changeTheSame(a: IJobTask, b: IJobTask): boolean {
+	const its = placesOf(b);
+	return placesOf(a).some(p => isPlace(p) && its.some(q => isPlace(q) && samePlace(p, q)));
+}
+
+/** The tasks that come to an end by themselves, now or later: a task that was set aside is tried again when they have. */
+export function tasksThatGoOn(job: IJob): IJobTask[] {
+	const now = new JobNow(job);
+	return leafTasks(job).filter(t => !isEnded(t) && now.goesOn(t));
 }
 
 export function mayRunTogether(a: IJobTask, b: IJobTask): boolean {

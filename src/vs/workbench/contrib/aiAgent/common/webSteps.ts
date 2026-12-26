@@ -33,7 +33,7 @@ export interface IWebStepRow {
 }
 
 /** UI-225: how an attempt came out: `failed`: a test failed or something is broken now; `unfinished`: nothing went wrong, it is only not done yet. */
-export type WebResultState = 'done' | 'failed' | 'unfinished' | 'waiting' | 'given_up' | 'interrupted';
+export type WebResultState = 'done' | 'failed' | 'unfinished' | 'waiting' | 'retry' | 'given_up' | 'interrupted';
 
 /** UI-225: how an attempt came out: a line of its own after its last call. A call only says whether it worked itself. */
 export interface IWebStepResult {

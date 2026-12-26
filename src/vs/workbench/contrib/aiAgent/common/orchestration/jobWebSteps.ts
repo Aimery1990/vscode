@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { IWebStepResult, IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS, WebResultState } from '../webSteps.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from './jobCalls.js';
 import { IJob, IJobAttempt, JobEvent } from './jobModel.js';
-import { actionWords, changedNames, checkSummary, decisionWords, stepName } from './jobText.js';
+import { actionWords, changedNames, checkSummary, decisionWords, stepName, taskNow } from './jobText.js';
 
 /*
  * UI-223: "All steps" of the website and the phone for a run with a job: every tool call, also those made while the
@@ -43,7 +43,8 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 	/** An attempt without a call of its own (only the tests ran again) stands after what was called before it ended. */
 	const before = (at: string | undefined) => calls.reduce((n, c) => !at || c.at <= at ? Math.max(n, c.no) : n, 0);
 	const out: { readonly at: string; readonly result: IWebStepResult }[] = [];
-	for (const s of job.tasks.flatMap(t => t.steps)) {
+	for (const { t, s } of job.tasks.flatMap(t => t.steps.map(s => ({ t, s })))) {
+		const newest = t.steps.flatMap(x => x.attempts).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).at(-1);
 		let after = 0;
 		for (const a of s.attempts) {
 			after = Math.max(after, a.actions.length ? Math.max(...a.actions.map(c => c.no)) : before(a.judgment?.at ?? a.endedAt));
@@ -51,10 +52,12 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 				continue;
 			}
 			const name = [stepName(job, s.id), `"${s.title}"`].filter(x => x).join(' ');
-			const next = a.judgment && `Next: ${decisionWords(a.judgment).label}`;
+			// (the newest one says what the task does now)
+			const now = a.judgment && a === newest && (t.state === 'blocked' || t.state === 'failed') ? taskNow(job, t) : undefined;
+			const next = now ? now.group === 'retry' ? now.why : now.group === 'failed' ? '' : now.label : a.judgment && `Next: ${decisionWords(a.judgment).label}`;
 			out.push({
 				at: a.judgment?.at ?? a.endedAt ?? '',
-				result: { id: `${s.id}/a${a.n}`, after, state: resultState(a), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
+				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : resultState(a), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
 			});
 		}
 	}

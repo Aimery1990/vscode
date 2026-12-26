@@ -5,6 +5,7 @@
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { someNames } from '../restorePoints.js';
 import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
 import { inOneLine } from './textParts.js';
 
 /*
@@ -17,8 +18,10 @@ import { inOneLine } from './textParts.js';
 // ----- names -----
 
 export const TASK_STATE_LABELS: Readonly<Record<TaskState, string>> = {
-	draft: 'Planned', analyzing: 'Analyzing', blocked: 'Waiting', ready: 'Ready', queued: 'In line', running: 'Running', completed: 'Done', failed: 'Not done', cancelled: 'Cancelled'
+	draft: 'Planned', analyzing: 'Analyzing', blocked: 'Waiting', ready: 'Ready', queued: 'In line', running: 'Running', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled'
 };
+
+export const TASK_GROUP_LABELS: Readonly<Record<TaskState | 'retry' | 'not_done', string>> = { ...TASK_STATE_LABELS, retry: 'Retry later', not_done: 'Not done' };
 
 export const CASE_RESULT_LABELS: Readonly<Record<CaseResult, string>> = { pass: 'Passed', fail: 'Failed', unclear: 'Not clear', not_run: 'Not tested' };
 
@@ -77,6 +80,85 @@ export function taskStateWords(t: IJobTask): IWords {
 	}
 	return isNotNeeded(t) ? words('Not needed', why.replace(NOT_NEEDED, '')) : words(TASK_STATE_LABELS[t.state], why);
 }
+
+/** UI-226: where the user finds a task: its state; `retry`: it was tried without success and is tried again when the other tasks are done; `not_done`: nobody tried it, because what it needs was not finished. */
+export type TaskGroup = TaskState | 'retry' | 'not_done';
+
+export interface ITaskNow extends IWords {
+	readonly group: TaskGroup;
+	/** It waits for an answer of the user. */
+	readonly asks?: boolean;
+}
+
+/** Tasks in a short line; more than there is room for are counted. */
+const someTasks = (names: readonly string[]) => names.length > 5 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ');
+const TASK_ENDS_BADLY: readonly TaskState[] = ['failed', 'cancelled'];
+
+/** The attempts of a task in which somebody worked, in all of its plans. */
+const triesOf = (t: IJobTask) => t.steps.flatMap(s => s.attempts).filter(a => a.start !== 'recheck');
+
+/** What did not pass in the last attempt: the tests, or what was said about it. */
+export function notPassed(job: IJob, t: IJobTask): string[] {
+	const last = t.steps.flatMap(s => s.attempts).filter(a => a.judgment || a.check.length).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).at(-1);
+	const failed = (last?.check ?? []).filter(r => r.got === 'fail').map(r => sentence(`${caseOf(job, r.id)?.what ?? r.id}${r.why ? `: ${oneLine(r.why)}` : ''}`));
+	const why = last?.judgment?.why || t.blocker?.what || t.stateWhy;
+	return failed.length ? failed : why ? [why] : [];
+}
+
+/** UI-226: what a task is doing, or what exactly it waits for: the same words in the graph, the tree, the list, the texts and on the phone. The state of the engine stays as it is. `live`: the job goes on now. */
+export function taskNow(job: IJob, t: IJobTask, live = !job.end): ITaskNow {
+	const said = taskStateWords(t);
+	const now = (label: string, why?: string, more: Partial<ITaskNow> = {}): ITaskNow => ({ ...words(label, why), group: t.state, ...more });
+	if (t.state === 'running' || t.state === 'analyzing') {
+		const label = live ? said.label : 'Interrupted';
+		return now(t.secondRound ? `${label}, second round` : label, said.why);
+	}
+	if (t.state === 'queued') {
+		const beside = job.tasks.find(o => o !== t && ['running', 'analyzing', 'ready'].includes(o.state) && !childrenOf(job, o.id).length && !mayRunTogether(t, o));
+		return beside ? now(`Waiting for ${beside.id}: ${changeTheSame(t, beside) ? 'same file' : 'its files are not known yet'}`) : now(said.label, said.why);
+	}
+	const tries = triesOf(t).length;
+	const tried = tries ? `Tried ${tries === 1 ? 'once' : `${tries} times`}.` : '';
+	const failed = () => now(TASK_STATE_LABELS.failed, tries ? `Did not pass: ${inOneLine(notPassed(job, t))}` : said.why, { group: 'failed' });
+	const badly = [...new Set(t.needs.filter(n => TASK_ENDS_BADLY.includes(taskOf(job, n.on)?.state ?? 'draft') && n.state !== 'met' && n.kind !== 'logical').map(n => n.on))];
+	if (t.state === 'failed') {
+		return !tries && badly.length ? now(TASK_GROUP_LABELS.not_done, `It needs ${someTasks(badly)}, which ${badly.length > 1 ? 'were' : 'was'} not finished.`, { group: 'not_done' }) : failed();
+	}
+	if (t.state !== 'blocked') {
+		return now(said.label, said.why);
+	}
+	if (t.blocker?.kind === 'user') {
+		return now('Waiting for your answer', job.questions.find(q => q.id === t.blocker!.question)?.question ?? t.blocker.what, { asks: true });
+	}
+	if (t.blocker) {
+		if (t.secondRound) {
+			return failed();
+		}
+		const others = tasksThatGoOn(job).filter(o => o !== t).map(o => o.id);
+		const next = !live ? '' : others.length ? `Will try again when ${others.length > 5 ? `the ${others.length} other tasks` : listOf(others)} ${others.length > 1 ? 'are' : 'is'} done.` : 'Will try again now.';
+		return now(TASK_GROUP_LABELS.retry, [tried, next].filter(x => x).join(' '), { group: 'retry' });
+	}
+	if (badly.length) {
+		return now(`Waiting for ${someTasks(badly.map(id => `${id} (${taskNow(job, taskOf(job, id)!).label.toLowerCase()})`))}`, `This task is not done in this run, because it needs ${someTasks(badly)}.`);
+	}
+	const open = t.needs.filter(n => n.state === 'open');
+	// (what it needs is there, but is being corrected)
+	const waited = [...new Set(open.flatMap(n => taskOf(job, n.on)?.state === 'completed' ? job.tasks.filter(o => o.repairs === n.on && !isEnded(o)).map(o => o.id) : [n.on]))];
+	const on = waited.length ? waited : childrenOf(job, t.id).filter(p => !isEnded(p)).map(p => p.id);
+	if (!on.length) {
+		return now(said.label, said.why);
+	}
+	const standing = (id: string) => {
+		const o = taskOf(job, id);
+		const group = o && o.state === 'blocked' && o.blocker ? taskNow(job, o).group : undefined;
+		return group === 'retry' ? `${id} (retry later)` : group === 'failed' ? `${id} (failed)` : id;
+	};
+	const lost = on.filter(id => standing(id).endsWith('(failed)') && open.some(n => n.on === id && n.kind !== 'logical'));
+	const same = open.length > 0 && open.every(n => n.kind === 'logical' && !!taskOf(job, n.on) && changeTheSame(t, taskOf(job, n.on)!));
+	return now(`Waiting for ${someTasks(on.map(standing))}${same ? ': same file' : ''}`, lost.length ? `This task is not done in this run, because it needs ${someTasks(lost)}.` : undefined);
+}
+
+const listOf = (names: readonly string[]) => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? '';
 
 /** The condition for the task does not hold, so nothing is missing without it. */
 export function isNotNeeded(t: IJobTask): boolean {
@@ -464,13 +546,14 @@ export function jobSummaryLine(job: IJob): string {
 	}
 	if (leaves.length === 1) {
 		const steps = planSteps(leaves[0]);
-		return `${taskStateWords(leaves[0]).label}${steps.length > 1 ? `, ${steps.filter(s => FINISHED_STEPS.includes(s.state)).length} of ${steps.length} steps done` : ''}`;
+		return `${taskNow(job, leaves[0]).label}${steps.length > 1 ? `, ${steps.filter(s => FINISHED_STEPS.includes(s.state)).length} of ${steps.length} steps done` : ''}`;
 	}
-	const { states, tasks, completed } = jobCounts(job);
+	const { tasks, completed } = jobCounts(job);
+	const groups = leaves.map(t => taskNow(job, t).group);
 	const notNeeded = leaves.filter(isNotNeeded).length;
 	const unchecked = leaves.filter(t => t.state === 'completed' && planSteps(t).some(s => notChecked(s).length)).length;
-	const rest = (['running', 'analyzing', 'ready', 'queued', 'blocked', 'draft', 'failed', 'cancelled'] as const)
-		.map(s => ({ n: states[s] - (s === 'cancelled' ? notNeeded : 0), label: TASK_STATE_LABELS[s].toLowerCase() })).filter(x => x.n > 0).map(x => `${x.n} ${x.label}`);
+	const rest = (['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_done', 'cancelled'] as const)
+		.map(s => ({ n: groups.filter(g => g === s).length - (s === 'cancelled' ? notNeeded : 0), label: TASK_GROUP_LABELS[s].toLowerCase() })).filter(x => x.n > 0).map(x => `${x.n} ${x.label}`);
 	return [`${completed} of ${tasks} tasks done${unchecked ? ` (${unchecked} not all checked)` : ''}`, ...rest, ...(notNeeded ? [`${notNeeded} not needed`] : [])].join(', ');
 }
 
@@ -541,7 +624,7 @@ function stepText(job: IJob, s: IJobStep, title: string): string[] {
 }
 
 function taskText(job: IJob, t: IJobTask): string[] {
-	const state = taskStateWords(t);
+	const state = taskNow(job, t);
 	const list = (label: string, items: readonly string[]) => items.length ? [`${label}:`, ...indented(bullets(items))] : [];
 	const ms = t.startedAt && t.endedAt ? Date.parse(t.endedAt) - Date.parse(t.startedAt) : undefined;
 	return [

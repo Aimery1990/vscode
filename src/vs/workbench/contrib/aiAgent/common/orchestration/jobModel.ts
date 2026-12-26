@@ -298,6 +298,8 @@ export interface IJobTask {
 	join?: string;
 	needs: IJobNeed[];
 	state: TaskState;
+	/** It was set aside, and is tried once more now that nothing else can run; it is not tried a third time in this round. */
+	secondRound?: boolean;
 	stateWhy?: string;
 	readonly at: string;
 	startedAt?: string;
@@ -563,6 +565,9 @@ function addUse(to: ITokenUse, u: Partial<ITokenUse>): ITokenUse {
 	return to;
 }
 
+/** Why a task that was set aside is taken up again (also in the logs of before). */
+export const SECOND_ROUND = 'The other tasks are finished: it is tried once more';
+
 // ----- the one place that changes a job -----
 
 /**
@@ -577,6 +582,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.model = ev.model ?? job.model;
 			job.end = undefined;
 			job.phase = job.tasks.length ? 'working' : 'planning';
+			job.tasks.forEach(t => t.secondRound = undefined);
 			endAttempts(job, ev.at);
 			return true;
 		case 'own_rules':
@@ -749,6 +755,9 @@ function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 
 			return true;
 		case 'unblocked':
 			t.blocker = undefined;
+			if (ev.why === SECOND_ROUND) {
+				t.secondRound = true;
+			}
 			return true;
 		case 'plan': {
 			if (t.plans.some(p => p.v === ev.v)) {
