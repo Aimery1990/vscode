@@ -379,8 +379,8 @@ function tellsNoWorkspace(o: { readonly tool: string; readonly args: Readonly<Re
 }
 
 /** CI-202: the request of an AI Agent card call that is outside its change scope (needs "Whole workspace"). */
-export function buildScopeRequest(o: { readonly id: string; readonly key: string; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly error: string }): IPermissionRequest {
-	const action = permissionActionText(o.tool, o.args);
+export function buildScopeRequest(o: { readonly id: string; readonly key: string; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly error: string; readonly workspace?: string }): IPermissionRequest {
+	const action = permissionActionText(o.tool, o.args, o.workspace);
 	let argsText: string;
 	try {
 		argsText = JSON.stringify(o.args, undefined, 2);
@@ -390,6 +390,7 @@ export function buildScopeRequest(o: { readonly id: string; readonly key: string
 	return {
 		id: o.id, key: o.key, asker: 'card', who: o.who, action, kind: 'scope', missing: 'workspace', label: 'Tickets the agent may change: Whole workspace',
 		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is outside the tickets it may change, so it needs "Tickets the agent may change" set to "Whole workspace". (${o.error})`,
+		...tellsNoWorkspace(o, o.workspace),
 		tool: o.tool, args: argsText,
 		alwaysLabel: 'Always allow: whole workspace',
 		alwaysTitle: 'Set "Tickets the agent may change" to "Whole workspace" on this card',

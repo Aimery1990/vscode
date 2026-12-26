@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { permissionsOfTool } from './aiAgentToolGroups.js';
+import { refNames } from './realPlaces.js';
 
 /*
  * CI-281 (ANYAG-1115): what a call of a ticket, workflow, template, workspace or memory tool wants, in everyday words and
@@ -38,7 +39,8 @@ export function onlyReads(tool: string): boolean {
 
 /** The ticket a call is about ("" when it names none). */
 export function ticketOfCall(args: Args): string {
-	return named(args.ticket_id) || named(args.ticket_id_or_path) || named(args.ticket);
+	const ticket = args.ticket && typeof args.ticket === 'object' ? refNames(args.ticket)[0] : args.ticket;
+	return named(args.ticket_id) || named(args.ticket_id_or_path) || named(ticket);
 }
 
 /** The workspace a call names, as given. */

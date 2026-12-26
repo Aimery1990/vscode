@@ -63,7 +63,7 @@ suite('CI-281 its own workspace, and requests that say what they act on', () => 
 		assert.deepStrictEqual(await withRealWorkspace(c, 'GET_TICKETS', { workspace_uri: inner }), { workspace_uri: '/spaces/DEMOW', path: inner });
 		assert.deepStrictEqual(await withRealWorkspace(c, 'anyagent_create_ticket', { workspace_id: inner, parent_ticket: '/', title: 't' }), { workspace_id: 'DEMOW', parent_ticket: 'DEMOW-0116', title: 't' });
 		const up = { workspace_uri: inner, target_path: '../../OTHER' };
-		assert.strictEqual(await withRealWorkspace(c, 'CREATE_TICKETS', up), up, 'out of the workspace: left as it is');
+		assert.deepStrictEqual(await withRealWorkspace(c, 'CREATE_TICKETS', up), { workspace_uri: '/spaces/OTHER', target_path: '' }, 'out of the workspace: said so (CI-282)');
 		assert.match((await checkAiAgentToolCall(c, 'CREATE_TICKETS', up))!, /own workspace/);
 	});
 
@@ -77,12 +77,12 @@ suite('CI-281 its own workspace, and requests that say what they act on', () => 
 		assert.match((await checkAiAgentToolCall(ctx(), 'CREATE_TICKETS', { workspace_uri: '/spaces/DEMOW/DEMOW-0200', title: 't' }))!, /outside this AI Agent's change scope/);
 	});
 
-	test('a ticket of another workspace: the ticket, the workspace and its folder; the model does not get those back', () => {
+	test('a ticket of another workspace: the ticket, the workspace and its folder; the model does not get those back', async () => {
 		const args = { workspace_id: 'OTHER', ticket_id: 'OTHER-0001' };
-		assert.strictEqual(otherWorkspaceNamed(ctx(), args), 'OTHER');
-		assert.strictEqual(otherWorkspaceNamed(ctx(), { ticket_id: 'OTHER-0001' }), 'OTHER');
-		assert.strictEqual(otherWorkspaceNamed(ctx(), { workspace_uri: 'file:///spaces/OTHER' }), '/spaces/OTHER');
-		assert.strictEqual(otherWorkspaceNamed(ctx(), { ticket_id: 'DEMOW-0001' }), undefined);
+		assert.strictEqual(await otherWorkspaceNamed(ctx(), 'anyagent_get_ticket_data', args), 'OTHER');
+		assert.strictEqual(await otherWorkspaceNamed(ctx(), 'anyagent_get_ticket_data', { ticket_id: 'OTHER-0001' }), 'OTHER');
+		assert.strictEqual(await otherWorkspaceNamed(ctx(), 'anyagent_get_ticket_data', { workspace_uri: 'file:///spaces/OTHER' }), '/spaces/OTHER');
+		assert.strictEqual(await otherWorkspaceNamed(ctx(), 'anyagent_get_ticket_data', { ticket_id: 'DEMOW-0001' }), undefined);
 		const base = { id: 'r', key: 'k', asker: 'card' as const, who: 'AI Agent "Reader"', args, workspace: 'the workspace Shop (/spaces/OTHER)' };
 		const read = buildPermissionRequest({ ...base, tool: 'anyagent_get_ticket_data', refusal: { kind: 'permission', missing: 'workspaces.read', whereToAdd: 'w', error: 'e' } });
 		const p = plainRequest(read);

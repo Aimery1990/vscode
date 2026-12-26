@@ -7138,10 +7138,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					}
 				},
 				workspaceWords: async ref => {
-					const w = (await this.workspacesExplorerService.getWorkspaces()).find(x => ref.startsWith('/') || /^[A-Za-z]:/.test(ref)
-						? isEqualOrParent(URI.file(ref), x.uri) : (x.code ?? '').replace(/-0000$/i, '').toLowerCase() === ref.toLowerCase());
+					const w = await this._workspaceOf(ref);
 					return w && `the workspace ${w.name} (${w.uri.fsPath})`;
 				},
+				// CI-282: a protected location stays closed, also as (or in) another workspace
+				workspaceFolderOf: async code => (await this._workspaceOf(code))?.uri.fsPath,
+				protectedPlace: async (path, access) => !!await this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService)).protectedHit(path, coding?.context.allowedFolders ?? [], `AI Agent "${fieldLabel || 'AI Agent'}"`, undefined, access, wsFolder),
 				resolveTicketFolder: async ref => {
 					if (!wsUri) {
 						return undefined;
@@ -7201,6 +7203,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const ticketValue = valueAfterRun(record);
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
+	}
+
+	/** The open workspace with this code, or the one a folder lies in (CI-282: by its real place too). */
+	private async _workspaceOf(ref: string): Promise<{ readonly name: string; readonly uri: URI } | undefined> {
+		const isPath = ref.startsWith('/') || /^[A-Za-z]:/.test(ref);
+		const all = await this.workspacesExplorerService.getWorkspaces();
+		const named = all.find(w => isPath ? isEqualOrParent(URI.file(ref), w.uri) : (w.code ?? '').replace(/-0000$/i, '').toLowerCase() === ref.toLowerCase());
+		for (const w of named || !isPath ? [] : all) {
+			const real = await this.fileService.realpath(w.uri).catch(() => undefined);
+			if (real && isEqualOrParent(URI.file(ref), real)) {
+				return w;
+			}
+		}
+		return named;
 	}
 
 	/** CI-254: where the log of an AI Agent card's run goes: below its ticket, or below the workflow of its node. */

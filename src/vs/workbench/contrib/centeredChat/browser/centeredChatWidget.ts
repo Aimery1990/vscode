@@ -43,7 +43,9 @@ import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
-import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { PROTECTED_PLACE_TEXT } from '../../aiAgent/common/aiAgentGuard.js';
+import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain, withAiRunLimit } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -439,6 +441,8 @@ const answerStoppers = new Map<string, () => void>();
 /** UI-212: what Try again needs, by the id of the failed answer (the newest ones; every window part shares it). */
 const tryAgainOf = new LRUCache<string, ITryAgain>(20);
 /** CI-223: the computer's message when the user sends while it answers a message from AnyAgent Web in the same chat. */
+/** CI-282: for a call nobody can be asked about. */
+const NOT_IN_A_WORKSPACE = 'Not run: this place is outside all of the user\'s workspaces, and nobody can be asked here. Use a ticket or folder of an open workspace.';
 const WEB_ANSWER_RUNNING_TEXT = 'This chat is answering a message from AnyAgent Web. Send yours when that answer is done (or press Stop on it).';
 /** AI-07: the same for an answer that the other Agent Central of this window (the side bar or the floating one) is writing. */
 const DESKTOP_ANSWER_RUNNING_TEXT = 'This chat is still being answered. Send your message when that answer is done.';
@@ -7114,6 +7118,39 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/**
+	 * CI-282: where a ticket or template tool call really works. `folder`: outside of all open workspaces (the user is
+	 * asked); `refused`: that place is protected. `args`: with the real place of a new ticket.
+	 */
+	private async centralPlace(toolId: string, args: Record<string, unknown>): Promise<{ readonly args: Record<string, unknown>; readonly folder?: string; readonly refused?: string }> {
+		const needs = permissionsOfTool(toolId);
+		if (!needs.some(p => p.subject === 'tickets' || p.subject === 'templates')) {
+			return { args };
+		}
+		const workspaces = ((await this.workspacesExplorerService.getWorkspaces()) ?? []).filter(w => w.uri?.scheme === 'file').map(w => w.uri.fsPath);
+		const text = (v: unknown) => typeof v === 'string' ? v : undefined;
+		const ws = text(args.workspace_id) ?? text(args.workspace_uri);
+		const root = (ws && plainPath(ws)) ?? (await this.ticketDataEngine.findWorkspaceUri(ws, text(args.ticket_id)).catch(() => undefined))?.fsPath;
+		if (!root) {
+			return { args };
+		}
+		const realpath = async (p: string) => { try { return (await this.fileService.realpath(URI.file(p)))?.fsPath; } catch { return undefined; } };
+		const findTicket = async (ref: string) => {
+			if (toolId !== 'GET_TICKET' && toolId !== 'GET_OUTPUTS') {
+				return undefined;
+			}
+			const t = await this.instantiationService.invokeFunction(a => a.get(ITicketWorkflowRuntimeService)).getTicket(root, ref).catch(() => undefined);
+			return t?.success && t.entityUri ? URI.parse(t.entityUri).fsPath : undefined;
+		};
+		const place = await placeOutsideAll({ root, realpath, findTicket }, toolId, args, workspaces);
+		if (!place.folder) {
+			return place;
+		}
+		const folders = (await this.centralCodingContext(undefined)).allowedFolders;
+		const hit = await this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService)).protectedHit(place.folder, folders, 'Agent Central', undefined, needs.some(p => p.changes) ? 'change' : 'read');
+		return hit ? { args, refused: PROTECTED_PLACE_TEXT } : place;
+	}
+
+	/**
 	 * CI-203 / CI-204: every other tool call of Agent Central, asking the user where it needs their OK:
 	 * 1. D4: deleting a ticket the user did not ask to delete (their own message names no deleting): Allow once / Don't allow;
 	 * 2. CI-204: files to attach (anyagent_create_ticket attachments, anyagent_manage_attachments add) only from Agent
@@ -7137,12 +7174,32 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return asText(last);
 		};
 		if (!ask) {
-			await invokeOnce(withoutToolApproval(args));
+			const place = await this.centralPlace(toolId, args);
+			const no = place.refused ?? (place.folder ? NOT_IN_A_WORKSPACE : undefined);
+			if (no) {
+				return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: no }) }], toolResultError: no };
+			}
+			await invokeOnce(withoutToolApproval(place.args));
 			return last!;
 		}
 		if (toolId === DELETE_TICKET_TOOL && !userAskedToDelete(userWords)) {
 			// D4: the AI decided on its own to delete
 			const request = buildOnceRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, action: `Delete the ticket ${typeof args.ticket_id === 'string' ? args.ticket_id : ''}`.trim(), why: 'You did not ask to delete it in your message, so it needs your OK.', needs: 'your OK to delete this ticket' });
+			const a = await this.askInChat(ask, request, token);
+			if (!isAllowAnswer(a)) {
+				const refused = refusedRun(request, a);
+				ask.onNotRun?.(refused.notRun);
+				return { content: [{ kind: 'text', value: refused.text }], toolResultError: String(JSON.parse(refused.text).error) };
+			}
+		}
+		// CI-282: a ticket or folder outside of all workspaces (also by `..` or a link)
+		const place = await this.centralPlace(toolId, args);
+		args = place.args;
+		if (place.refused) {
+			return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: place.refused }) }], toolResultError: place.refused };
+		}
+		if (place.folder) {
+			const request = buildOnceRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, workspace: `the folder ${place.folder}`, why: 'This is outside all of your workspaces, so it needs your OK for this one call.', needs: 'your OK' });
 			const a = await this.askInChat(ask, request, token);
 			if (!isAllowAnswer(a)) {
 				const refused = refusedRun(request, a);
@@ -7576,7 +7633,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			routing,
 			tools: allTools,
 			allowedFolders: exploreFolders,
-			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.languageModelToolsService.invokeTool({ callId: generateUuid(), toolId, parameters: args, context: undefined }, async text => Math.ceil(text.length / 4), t),
+			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.readUnasked(generateUuid(), toolId, args, t),
 			judge,
 			repeats: text => protection.repeats(text),
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
@@ -7870,6 +7927,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 	}
 
+	/** CI-282: nobody is asked here, so a place outside of all workspaces is not read. */
+	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
+		const place = await this.centralPlace(toolId, args);
+		const no = place.refused ?? (place.folder ? NOT_IN_A_WORKSPACE : undefined);
+		return no ? { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: no }) }], toolResultError: no }
+			: this.languageModelToolsService.invokeTool({ callId, toolId, parameters: place.args, context: undefined }, async text => Math.ceil(text.length / 4), token);
+	}
+
 	/** AI-07: a tool that only reads, for the roles of a job (the plan, a check): with every check of Agent Central, never asking the user, and not shown in the answer. */
 	private async readForJob(call: IAgentToolCall, token: CancellationToken, chatId: string | undefined): Promise<IAgentToolOutcome> {
 		const memory = MEMORY_TOOL_IDS.includes(call.name) || call.name === CHAT_HISTORY_SEARCH_TOOL_ID ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
@@ -7878,7 +7943,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		try {
 			const r = isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)
 				? await this.runCentralCodingTool(call.name, call.args, token, undefined, undefined, chatId)
-				: await this.languageModelToolsService.invokeTool({ callId, toolId: call.name, parameters: call.args, context: undefined }, async text => Math.ceil(text.length / 4), token);
+				: await this.readUnasked(callId, call.name, call.args, token);
 			const error = r.toolResultError ? (typeof r.toolResultError === 'string' ? r.toolResultError : 'The tool failed.') : undefined;
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || (error ? `Error: ${error}` : '');
 			// CI-272: an old AI Agent result, or a work log with one, may hold what came from a protected location

@@ -115,6 +115,10 @@ export interface IAiAgentCardDeps {
 	realpath?(path: string): Promise<string | undefined>;
 	/** CI-281: another workspace in words for the user ("the workspace Shop (/w/shop)"), by its code or a folder in it. */
 	workspaceWords?(ref: string): Promise<string | undefined>;
+	/** CI-282: the folder of a workspace, by its code. */
+	workspaceFolderOf?(code: string): Promise<string | undefined>;
+	/** CI-282: whether a place (real path) is a protected location the user has not opened. */
+	protectedPlace?(path: string, access: 'read' | 'change'): Promise<boolean>;
 	/**
 	 * CI-141: runs anyagent_run_ticket / anyagent_execute_workflow with this agent on the call chain (so the runs it
 	 * starts know who started them: recursion and nesting guard). Undefined for other tools (they go to `tools`).
@@ -420,7 +424,7 @@ function emptyRecord(stopReason: AgentStopReason, error: string, startedAt: numb
 export function guardGrantRequest(grant: GuardGrant, o: { readonly id: string; readonly key: string; readonly who: string; readonly tool: string; readonly args: Record<string, unknown>; readonly error: string; readonly workspace?: string; readonly otherWorkspace?: string }): IPermissionRequest {
 	switch (grant.kind) {
 		case 'scope':
-			return buildScopeRequest({ id: o.id, key: o.key, who: o.who, tool: o.tool, args: o.args, error: o.error });
+			return buildScopeRequest({ id: o.id, key: o.key, who: o.who, tool: o.tool, args: o.args, error: o.error, ...(o.otherWorkspace ? { workspace: o.otherWorkspace } : {}) });
 		case 'otherWorkspace': {
 			const own = o.workspace ? ` (${o.workspace.replace(/-0000$/i, '')})` : '';
 			return buildOnceRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, ...(o.otherWorkspace ? { workspace: o.otherWorkspace } : {}), why: `This is in another workspace, not the one this card works in${own}, so it needs your OK for this one call. (${o.error})`, needs: 'your OK to work in another workspace (this call only)' });
@@ -602,6 +606,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		startedWorkflowRunIds,
 		resolveTicketFolder: (ref: string) => deps.resolveTicketFolder(ref),
 		...(deps.realpath ? { realpath: (path: string) => deps.realpath!(path) } : {}),
+		...(deps.workspaceFolderOf ? { workspaceFolderOf: (code: string) => deps.workspaceFolderOf!(code) } : {}),
+		...(deps.protectedPlace ? { protectedPlace: (path: string, access: 'read' | 'change') => deps.protectedPlace!(path, access) } : {}),
 		templateExists: deps.templateExists ? (moduleId: string) => deps.templateExists!(moduleId) : undefined
 	};
 	const trace: IAiAgentTraceEntry[] = live.trace;
@@ -1370,10 +1376,10 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const grants = refused && deps.askPermission ? await guardGrantsNeeded(guardCtx, call.name, call.args) : undefined;
 			if (refused && grants && deps.askPermission) {
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
-				const other = otherWorkspaceNamed(guardCtx, call.args);
-				const otherWorkspace = other ? await deps.workspaceWords?.(other) ?? `the workspace ${other}` : undefined;
 				// (a folder of its own workspace given as the workspace is not called a workspace in the request either)
 				const args = await withRealWorkspace(guardCtx, call.name, call.args);
+				const other = await otherWorkspaceNamed(guardCtx, call.name, args);
+				const otherWorkspace = other ? await deps.workspaceWords?.(other) ?? `the ${other.startsWith('/') ? 'folder' : 'workspace'} ${other}` : undefined;
 				for (const grant of grants) {
 					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args, error: refused, workspace: input.workspace?.code, ...(otherWorkspace ? { otherWorkspace } : {}) });
 					const a = await askOnCard(request, token, call.why, turn, placeOf.get(call.id));
