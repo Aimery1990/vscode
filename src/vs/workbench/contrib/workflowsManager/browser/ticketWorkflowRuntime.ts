@@ -7138,6 +7138,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const logPlace = this._aiAgentRunLogPlace(field.id || fieldLabel, where);
 		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
 		let record: IAiAgentRunRecord;
+		let stopped = false;
 		try {
 			record = await runAiAgentCard({
 				credentials: services.credentials,
@@ -7230,9 +7231,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					onLogProblem: err => this.logService.warn(`[TicketWorkflowRuntime] The log of AI Agent '${fieldLabel}' misses an entry: ${err instanceof Error ? err.message : String(err)}`)
 				} : {})
 			});
+			stopped = record.stopReason === 'cancelled';
 		} finally {
 			mainWindow.clearInterval(poll);
-			cts.dispose();
+			// (Stop on the card ends the run itself: what goes on beside it, like the check above, ends with it)
+			cts.dispose(stopped);
 			// CI-257: also when the run failed before its end (nothing to do after a normal end)
 			await coding?.endCommands?.();
 			await runLog?.end();
