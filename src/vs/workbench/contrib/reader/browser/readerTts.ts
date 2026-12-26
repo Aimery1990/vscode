@@ -11,24 +11,26 @@ import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+import { IAgentCredential, IAgentCredentialService, isNonChatModelId } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsModelFor, defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
+import { ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { IQuickNotesConversionService, ITextTicketResult } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { makeNoteTitle, quoteSelection, readerSourceLabel, readerAudioFileName, readerAudioRelativePath, READER_AUDIO_FOLDER, IReaderAudioClip } from '../common/reader.js';
 
 /**
- * UI-178 Reader: "Read aloud". Two paths, one behaviour rule.
+ * UI-178 Reader: "Read aloud". Pick a speech model, fall back to the browser voice (DEMOW-0137).
  *
- * With a speech model (the user's Default Model, `IAgentCredentialService.getDefaultModel()`):
- * `synthesizeSpeech` makes the audio, the wav is written into the ticket's `attachments/reader-audio/`
- * (inside `withTicketAttachmentChange`, so it is logged like any other attachment), the card gets a
- * playable clip row (codicon play / pause + the text it speaks) and a Note child ticket is made that
- * carries the audio as a real attachment (B4, DEMOW-0123 / 0129).
+ * Speech model first: the Default Model when it is itself a speech model, else the first configured key that can do
+ * TTS (a chat-only key is skipped), using that provider's default TTS model and voice. `synthesizeSpeech` makes the
+ * audio, the wav is written into the ticket's `attachments/reader-audio/` (inside `withTicketAttachmentChange`, so it
+ * is logged like any other attachment), the card gets a playable clip row (codicon play / pause + the text it speaks)
+ * and a Note child ticket is made that carries the audio as a real attachment (B4, DEMOW-0123 / 0129).
  *
- * Without a speech model: the browser's own voice (Web Speech API) reads the selected text and the
- * card shows a text clip row with the browser-voice flag. Nothing is faked: no generated tone file,
- * no Note ticket. The user is told plainly that a Default Model is missing and where to set it
- * (DEMOW-0131).
+ * Fallback: when there is no speech model, or the generation fails, the browser's own voice (Web Speech API) reads the
+ * selected text and the card shows a text clip row with the browser-voice flag (and, on a generation failure, the
+ * original error in its status line). Nothing is faked: no generated tone file, no Note ticket. The user is told
+ * plainly why the browser voice is used and where to set a speech model (DEMOW-0131 / 0137).
  *
  * Every failure path tells the user first in plain words, then carries the original error.
  */
@@ -70,63 +72,110 @@ export class ReaderTts extends Disposable {
 			this.options.notificationService.info('Select some text first to read it aloud.');
 			return undefined;
 		}
-		const model = this.options.credentialService.getDefaultModel();
-		if (!model) {
-			// No speech model is configured: the browser's own voice (Web Speech API) reads the text.
-			// No fake audio file is generated and no Note ticket is made (DEMOW-0131); the user is
-			// told plainly what is missing and where to set it.
-			if (typeof mainWindow !== 'undefined' && mainWindow.speechSynthesis) {
-				this.speakWithBrowserVoice(trimmed);
-				const clip: IReaderAudioClip = {
-					fileName: '',
+		// DEMOW-0137: pick a speech model the user actually configured. The Default Model is only used when
+		// it is itself a speech model; a chat model (or no Default Model at all) is NOT tried for speech.
+		const speech = await this.pickSpeechModel();
+		if (speech) {
+			try {
+				const result = await this.options.credentialService.synthesizeSpeech({
 					text: trimmed,
-					source,
-					page,
-					createdAt: Date.now(),
-					browserVoice: true
-				};
-				this.options.onClipSaved(clip);
-				this.options.notificationService.info('No Default Model is set, so the browser voice reads the text now. To get a saved audio file and a note with it, set a Default Model in Settings > AI LLM Providers.');
-				return clip;
-			}
-			// Neither a speech model nor the browser voice: say what is missing, make nothing.
-			this.options.notificationService.info('No speech model is set up, so Read aloud cannot make audio. The browser here cannot speak either. Set a Default Model in Settings > AI LLM Providers to read selections aloud.');
-			return undefined;
-		}
-		try {
-			const result = await this.options.credentialService.synthesizeSpeech({
-				text: trimmed,
-				modelId: model.modelId,
-				providerId: model.providerId,
-				credentialId: model.credentialId,
-				format: 'wav'
-			});
-			if (!result.success || !result.audioBuffer) {
-				this.options.notificationService.error(`Could not generate audio. Original error: ${result.error || 'the speech service returned no audio'}`);
+					modelId: speech.modelId,
+					providerId: speech.providerId,
+					credentialId: speech.credentialId,
+					voice: speech.voice,
+					format: 'wav'
+				});
+				if (result.success && result.audioBuffer) {
+					return await this.saveClip(trimmed, source, page, result.audioBuffer);
+				}
+				// A speech model exists but the generation failed: fall back to the browser voice and keep the
+				// original error visible (DEMOW-0137 item 2), instead of only reporting the error.
+				const reason = result.error || 'the speech service returned no audio';
+				if (this.speakWithBrowserVoice(trimmed)) {
+					const clip = this.makeBrowserVoiceClip(trimmed, source, page, `Speech model ${speech.modelId} failed. ${reason}`);
+					this.options.notificationService.info(`Could not generate audio with the speech model, so the browser voice reads the text now. Original error: ${reason}`);
+					return clip;
+				}
+				// The browser here cannot speak either: one plain sentence, then the original error.
+				this.options.notificationService.error(`Could not generate audio and the browser cannot speak either. Original error: ${reason}`);
+				return undefined;
+			} catch (err) {
+				const reason = (err as Error | undefined)?.message || String(err);
+				if (this.speakWithBrowserVoice(trimmed)) {
+					const clip = this.makeBrowserVoiceClip(trimmed, source, page, `Speech model ${speech.modelId} failed. ${reason}`);
+					this.options.notificationService.info(`Could not generate audio with the speech model, so the browser voice reads the text now. Original error: ${reason}`);
+					return clip;
+				}
+				this.options.notificationService.error(`Could not generate audio and the browser cannot speak either. Original error: ${reason}`);
 				return undefined;
 			}
-			const fileName = readerAudioFileName(trimmed);
-			const dir = URI.joinPath(this.options.ticketFolder, 'attachments', READER_AUDIO_FOLDER);
-			await withTicketAttachmentChange(this.options.fileService, this.options.ticketFolder, 'User', async () => {
-				if (!(await this.options.fileService.exists(dir))) {
-					await this.options.fileService.createFolder(dir);
-				}
-				await this.options.fileService.writeFile(URI.joinPath(dir, fileName), VSBuffer.wrap(result.audioBuffer!));
-			});
-			const clip: IReaderAudioClip = { fileName, text: trimmed, source, page, createdAt: Date.now() };
-			this.options.onClipSaved(clip);
-			// B4: a Note child ticket with the text and the audio as a real attachment; a failure is
-			// not silent: one plain sentence first, then the original error (DEMOW-0131). makeNoteTicket
-			// hands the clip back with the note's folder once the note exists, so the card stores it and
-			// a re-opened card can still open the note this read aloud made (DEMOW-0123).
-			this.noteTicketDone = this.makeNoteTicket(clip).then(() => undefined).catch(err => {
-				this.options.notificationService.error(`Could not make the note for the read aloud. Original error: ${(err as Error | undefined)?.message || String(err)}`);
-			});
-			return clip;
-		} catch (err) {
-			this.options.notificationService.error(`Could not generate audio. Original error: ${(err as Error | undefined)?.message || String(err)}`);
-			return undefined;
 		}
+		// No speech model is configured (no speech-capable key, or a chat-only Default Model): the browser's own
+		// voice (Web Speech API) reads the text. No fake audio file and no Note ticket (DEMOW-0131); the user is
+		// told plainly what is missing and where to set a speech model (a path they can actually follow).
+		if (this.speakWithBrowserVoice(trimmed)) {
+			const clip = this.makeBrowserVoiceClip(trimmed, source, page);
+			this.options.onClipSaved(clip);
+			this.options.notificationService.info('No speech model is set up, so the browser voice reads the text now. To save an audio file and get a note with it, add a provider key with a text-to-speech model in Settings > AI LLM Providers, or pick a speech model as the Default Model there.');
+			return clip;
+		}
+		// Neither a speech model nor the browser voice: say what is missing, make nothing.
+		this.options.notificationService.info('No speech model is set up, so Read aloud cannot make audio, and the browser here cannot speak either. Add a provider key with a text-to-speech model in Settings > AI LLM Providers to read selections aloud.');
+		return undefined;
+	}
+
+	/**
+	 * The speech model to read with: the user's Default Model when it is a speech model, else the first configured
+	 * key that can do TTS (a chat-only key is skipped), using that provider's default TTS model and voice.
+	 * Undefined when no key can speak (DEMOW-0137 item 1: never try a chat model to make speech).
+	 */
+	private async pickSpeechModel(): Promise<{ providerId: string; modelId: string; voice: string; credentialId?: string } | undefined> {
+		let creds: IAgentCredential[] = [];
+		try {
+			creds = await this.options.credentialService.getCredentials();
+		} catch {
+			creds = []; // no keys could be read: the browser voice path still works
+		}
+		const enabled = creds.filter(c => c.isEnabled !== false);
+		// 1. the Default Model, only when it is itself a speech model (a chat model cannot make speech)
+		const def = this.options.credentialService.getDefaultModel();
+		if (def && isNonChatModelId(def.modelId)) {
+			return { providerId: def.providerId, modelId: def.modelId, voice: defaultTtsVoiceFor(def.providerId), credentialId: def.credentialId };
+		}
+		// 2. the first key that can speak: a speech model among its cached models, else the provider's default TTS model
+		for (const cred of enabled) {
+			const cached = (cred.cachedModels || []).map(m => m.replace(/^models\//, '').trim()).filter(Boolean);
+			const model = cached.find(isNonChatModelId) ?? defaultTtsModelFor(cred.providerId);
+			const voices = ttsVoicesFor(cred.providerId);
+			return { providerId: cred.providerId, modelId: model, voice: voices[0] ?? defaultTtsVoiceFor(cred.providerId), credentialId: cred.id };
+		}
+		return undefined; // no key at all: the browser voice reads the text
+	}
+
+	/** A clip for a browser-voice reading (no audio file); `reason` explains why the speech model was not used. */
+	private makeBrowserVoiceClip(text: string, source: string | undefined, page: number | undefined, reason?: string): IReaderAudioClip {
+		return { fileName: '', text, source, page, createdAt: Date.now(), browserVoice: true, ...(reason ? { fallbackReason: reason } : {}) };
+	}
+
+	/** Writes a synthesized wav under the ticket attachments, stores the clip and makes the Note child ticket. */
+	private async saveClip(text: string, source: string | undefined, page: number | undefined, audio: Uint8Array): Promise<IReaderAudioClip> {
+		const fileName = readerAudioFileName(text);
+		const dir = URI.joinPath(this.options.ticketFolder, 'attachments', READER_AUDIO_FOLDER);
+		await withTicketAttachmentChange(this.options.fileService, this.options.ticketFolder, 'User', async () => {
+			if (!(await this.options.fileService.exists(dir))) {
+				await this.options.fileService.createFolder(dir);
+			}
+			await this.options.fileService.writeFile(URI.joinPath(dir, fileName), VSBuffer.wrap(audio));
+		});
+		const clip: IReaderAudioClip = { fileName, text, source, page, createdAt: Date.now() };
+		this.options.onClipSaved(clip);
+		// B4: a Note child ticket with the text and the audio as a real attachment; a failure is not silent: one
+		// plain sentence first, then the original error (DEMOW-0131). makeNoteTicket hands the clip back with the
+		// note's folder once the note exists, so the card stores it (DEMOW-0123).
+		this.noteTicketDone = this.makeNoteTicket(clip).then(() => undefined).catch(err => {
+			this.options.notificationService.error(`Could not make the note for the read aloud. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+		});
+		return clip;
 	}
 
 	/** Resolves when the read aloud Note child ticket (and its audio attachment copy) is done. */
@@ -134,14 +183,18 @@ export class ReaderTts extends Disposable {
 		return this.noteTicketDone ?? Promise.resolve();
 	}
 
-	/** Speaks `text` with the browser's own voice (Web Speech API). Never throws at the caller. */
-	private speakWithBrowserVoice(text: string): void {
+	/** Speaks `text` with the browser's own voice (Web Speech API). True when it really spoke, false when the browser refused. */
+	private speakWithBrowserVoice(text: string): boolean {
 		try {
+			if (typeof mainWindow === 'undefined' || !mainWindow.speechSynthesis) {
+				return false; // no Web Speech API here: the caller reports that the browser cannot speak
+			}
 			const synth = mainWindow.speechSynthesis;
 			synth.cancel(); // a previous reading aloud stops first
 			synth.speak(new SpeechSynthesisUtterance(text));
+			return true;
 		} catch {
-			// the browser refused to speak: the clip row still lists the text
+			return false; // the browser refused to speak: the caller falls back to an error notice
 		}
 	}
 
@@ -261,7 +314,7 @@ export class ReaderAudioPlayer extends Disposable {
 		this.originLine.textContent = origin || (clip.browserVoice ? 'Browser voice reading' : clip.fileName);
 
 		this.statusLine = append(this.body, $('div.reader-audio-status'));
-		this.statusLine.textContent = clip.browserVoice ? 'Browser voice (no audio file saved)' : clip.fileName;
+		this.statusLine.textContent = clip.browserVoice ? this.browserVoiceStatus() : clip.fileName;
 
 		this._register(addDisposableListener(this.playButton, EventType.CLICK, () => {
 			this.plays += 1; // the row records that this press started a playback (a real check reads it)
@@ -305,8 +358,8 @@ export class ReaderAudioPlayer extends Disposable {
 	async load(ticketFolder: URI): Promise<void> {
 		if (this.clip.browserVoice) {
 			// No audio file: the browser voice speaks the text on demand, and the row says so plainly
-			// instead of pretending an audio file exists (DEMOW-0131).
-			this.statusLine.textContent = `Browser voice (no audio file saved): ${this.clip.text.replace(/\s+/g, ' ').trim().slice(0, 60)}${this.clip.text.length > 60 ? '...' : ''}`;
+			// instead of pretending an audio file exists (DEMOW-0131). With a fallbackReason it also says why.
+			this.statusLine.textContent = this.browserVoiceStatus();
 			return;
 		}
 		const token = ++this.loadToken;
@@ -373,14 +426,23 @@ export class ReaderAudioPlayer extends Disposable {
 		// the status line says what is happening now, in plain words (B4)
 		if (playing) {
 			this.statusLine.textContent = this.clip.browserVoice
-				? 'Playing with the browser voice'
+				? (this.clip.fallbackReason ? `Playing with the browser voice. ${this.clip.fallbackReason}` : 'Playing with the browser voice')
 				: `Playing ${this.clip.fileName}`;
 			this.showTime();
 		} else if (this.clip.browserVoice) {
-			this.statusLine.textContent = `Browser voice (no audio file saved)`;
+			this.statusLine.textContent = this.browserVoiceStatus();
 		} else {
 			this.statusLine.textContent = this.clip.fileName;
 		}
+	}
+
+	/** The status line text of a browser-voice clip: says why the browser voice is used (DEMOW-0137). */
+	private browserVoiceStatus(): string {
+		if (this.clip.fallbackReason) {
+			// a speech model existed but failed: one plain sentence, then the original error (UI rule)
+			return `Browser voice. ${this.clip.fallbackReason}`;
+		}
+		return 'Browser voice (no audio file saved)';
 	}
 
 	/** Shows how far the audio has played (`0:03 / 0:21`), so a real playback is visible in the row. */

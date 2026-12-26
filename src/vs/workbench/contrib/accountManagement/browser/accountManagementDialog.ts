@@ -895,15 +895,20 @@ export class AccountManagementDialog extends Disposable {
 				const actionCell = append(tr, $('td.aas-col-action'));
 				if (def) {
 					append(actionCell, settingsPill('Default', 'info'));
-				} else if (row.chat) {
-					const btn = append(actionCell, settingsButton('Set default', 'secondary', { small: true }));
+				} else {
+					// A text button on every model row, including a speech (non-chat) model: the Default Model is
+					// used wherever a model can be chosen but was not, so a speech model can be the default too
+					// (DEMOW-0137 item 3: the setting path the Read aloud hint names must be doable). A chat model
+					// gets the same button; a non-chat model is marked so the user sees what it is.
+					const btn = append(actionCell, settingsButton('Set default', 'secondary', { small: true, title: row.chat ? 'Use this model by default' : 'Use this speech model by default' }));
 					btn.onclick = async () => {
 						this.agentCredentialService.setDefaultModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
 						this.notificationService.status(`Default model set to ${row.id}.`, { hideAfter: 3000 });
 						await this.renderContent(container, targetDocument);
 					};
-				} else {
-					append(actionCell, $('span.aas-muted', undefined, 'non-chat'));
+					if (!row.chat) {
+						append(actionCell, $('span.aas-muted', undefined, 'non-chat'));
+					}
 				}
 			}
 

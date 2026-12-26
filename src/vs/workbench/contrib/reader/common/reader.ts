@@ -27,6 +27,12 @@ export interface IReaderAudioClip {
 	readonly page?: number;
 	/** Set when no speech model is configured: the card speaks the text with the browser's own voices (Web Speech API) instead of a saved file. */
 	readonly browserVoice?: boolean;
+
+	/**
+	 * Why the browser voice was used instead of a speech model (DEMOW-0137): the generation error when a speech model
+	 * existed but failed, or a short reason when none was configured. Shown in the clip's status line.
+	 */
+	readonly fallbackReason?: string;
 	/**
 	 * The Note child ticket made for this clip (DEMOW-0123 / 0129: a read aloud keeps a note with the spoken
 	 * text and the audio). Its folder path, so the card can open the note again later; empty for a browser
@@ -226,6 +232,8 @@ export function stringifyReaderCardValue(value: IReaderCardValue | undefined): s
 			// a clip without a file is a browser-voice reading aloud; keep the flag so the card
 			// still speaks it with the Web Speech API after a re-open (DEMOW-0131)
 			...(clip.browserVoice ? { browserVoice: true } : {}),
+			// why the browser voice was used instead of a speech model (DEMOW-0137), so a re-opened clip can explain it
+			...(clip.fallbackReason ? { fallbackReason: clip.fallbackReason } : {}),
 			// the page of the document the selection came from, so a re-opened card shows where it was read from
 			...(typeof clip.page === 'number' && clip.page > 0 ? { page: Math.floor(clip.page) } : {}),
 			// the Note child ticket of the clip, so a re-opened card can still open the note it made
@@ -262,6 +270,9 @@ function parseAudioClips(raw: unknown): readonly IReaderAudioClip[] | undefined 
 			// only a real browser-voice clip carries the flag; a normal clip has no key at all, so a
 			// deepStrictEqual round-trip comparison is not tripped by `browserVoice: undefined`
 			...(item['browserVoice'] === true ? { browserVoice: true } : {}),
+			// why the browser voice was used instead of a speech model (DEMOW-0137), read back so a re-opened
+			// clip can still explain it in its status line
+			...(typeof item['fallbackReason'] === 'string' && item['fallbackReason'] ? { fallbackReason: item['fallbackReason'] } : {}),
 			// the Note child ticket of the clip, read back so a re-opened card can still open the note it made
 			...(typeof item['noteTicket'] === 'string' && item['noteTicket'] ? { noteTicket: item['noteTicket'] } : {}),
 		}))
