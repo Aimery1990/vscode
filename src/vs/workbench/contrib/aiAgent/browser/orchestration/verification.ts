@@ -675,11 +675,13 @@ export class Verification {
 
 	private async runCase(c: Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'>, token: CancellationToken, as?: TryingAs): Promise<Run> {
 		const { host } = this.e;
+		// (asked for once: Agent Central gives none any more when the right is taken back while the test waits, and then the command itself says so)
+		const { runCheck: runIt } = host;
 		let began = Date.now();
 		if (c.how === 'file') {
 			return { r: { id: c.id, ...fileCaseResult(await host.readFile(c.file!, token), c) }, broken: false, began };
 		}
-		if (!host.runCheck) {
+		if (!runIt) {
 			return { r: { id: c.id, got: 'not_run', why: 'This run may not run commands' }, broken: false, began };
 		}
 		let runs = 0;
@@ -687,7 +689,7 @@ export class Verification {
 			if (runs++) {
 				this.tell(c.id, 'again');
 			}
-			return host.runCheck!(...args);
+			return runIt(...args);
 		};
 		const alone = () => {
 			began = Date.now();
@@ -715,7 +717,11 @@ export class Verification {
 				this.inRow.splice(this.inRow.indexOf(taskOfId(c.id)), 1);
 			}
 		};
-		const r = await (reads ? alone() : inRow());
+		const r = await (reads ? alone() : inRow()).catch((err: unknown) => {
+			// (whoever catches it goes on: no test may look as if it still ran)
+			this.tell(c.id, 'over');
+			throw err;
+		});
 		const evidence = r.output.replace(NODE_FRAMES, '').trim().slice(-EVIDENCE_CHARS);
 		/** (the same run works on with the whole text: two failures that look the same once they are masked are not the same) */
 		const result = (got: Got['got'], says?: string): Got => {

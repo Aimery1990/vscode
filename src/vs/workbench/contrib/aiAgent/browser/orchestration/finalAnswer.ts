@@ -162,6 +162,10 @@ export class FinalAnswer {
 			}
 			return answerTool ? result.finalText : withDoubt(why ? written : result.finalText, doubt);
 		} finally {
+			if (store.job.asking.some(a => a.role === 'writer')) {
+				// (a request that failed counts no tokens, and that would have ended it)
+				store.add({ e: 'use', role: 'writer', what: 'write the answer', calls: 0, input: 0, output: 0, ms: Date.now() - started });
+			}
 			worker.dispose();
 		}
 	}

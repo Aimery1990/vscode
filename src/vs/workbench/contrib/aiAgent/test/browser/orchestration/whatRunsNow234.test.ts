@@ -4,10 +4,11 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../../base/common/async.js';
+import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
-import { JobEvent } from '../../../common/orchestration/jobModel.js';
-import { CASES_AGAIN_PROMPT } from '../../../common/orchestration/rolePrompts.js';
+import { JobEvent, jobOfEvents } from '../../../common/orchestration/jobModel.js';
+import { CASES_AGAIN_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { act, EngineBench, IScript, planOf, proof, say, write } from './engineBench.js';
 
 /** UI-234: whoever looks at a job sees which test runs now, and which role is at work, from its beginning on. */
@@ -163,6 +164,64 @@ suite('UI-234 what runs now', () => {
 		const d = disposables.add(new EngineBench({ 'a.txt': 'blue', 'b.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } }, {}, cut));
 		assert.strictEqual((await d.run()).stopReason, 'done', d.story().join('\n'));
 		none(d);
+	});
+
+	test('a test ends with an error of the host, the right to run commands is taken back while one waits: no test looks as if it still ran', async () => {
+		let asks = 0;
+		const b = bench({ judge: () => ({ causes: ['environment: no commands'], progress: 'none', decision: 'block', why: 'No test may run', evidence: ['C1'], next: '', wrong_cases: [], expected: [], keep: true, question: '' }) }, {
+			runCheck: async command => {
+				if (asks++) {
+					throw new Error('disk full');
+				}
+				return { ...b['runCheck'](command), ms: 1 };
+			}
+		});
+		const still: string[] = [];
+		disposables.add(b.store.onDidAdd(e => { if (e.e === 'judge' || e.e === 'task_state') { still.push(...b.store.job.tasks.flatMap(t => t.steps.flatMap(s => s.trying ? [`${e.e}: ${s.trying.id}`] : []))); } }));
+		await b.run();
+		assert.deepStrictEqual([asks > 1, still], [true, []], b.story().join('\n'));
+		none(b);
+
+		// (Agent Central gives no runCheck any more once the user has taken the tick away)
+		let allowed = true;
+		const c: EngineBench = bench({
+			planner: () => two(), cases: user => ({ cases: user.includes('b.txt is whole') ? [proof('b.txt is whole', 'has b.txt whole')] : [proof('a.txt says red', 'has a.txt red')] }),
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.')], T2: [act(write('b.txt', 'whole')), say('It is whole.')] }
+		}, Object.defineProperty({ ...limits }, 'runCheck', {
+			enumerable: true, get: () => !allowed ? undefined : async (command: string) => {
+				await until(c, e => e.e === 'trying' && e.as === 'waits');
+				allowed = false;
+				await timeout(5);
+				allowed = true;
+				return { ...c['runCheck'](command), ms: 1 };
+			}
+		}) as Partial<IJobHost>);
+		await c.run();
+		assert.ok(!c.store.events.some(e => JSON.stringify(e).includes('is not a function')), c.story().join('\n'));
+		none(c);
+	});
+
+	test('the Writer gets no answer from the server: its beginning has an end all the same', async () => {
+		const b: EngineBench = bench({
+			planner: () => two(), cases: user => ({ cases: user.includes('b.txt is whole') ? [proof('b.txt is whole', 'has b.txt whole')] : [proof('a.txt says red', 'has a.txt red')] }),
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.')], T2: [act(write('b.txt', 'whole')), say('It is whole.')] }
+		}, {
+			transport: {
+				request: async (options, token) => (options.data as string).includes(JSON.stringify(WRITER_PROMPT).slice(1, 200))
+					? { res: { statusCode: 400, headers: {} }, stream: bufferToStream(VSBuffer.fromString('{"error":{"message":"bad request"}}')) } : b.server.request(options, token)
+			}
+		});
+		await b.run();
+		assert.deepStrictEqual(calls(b).filter(c => c.startsWith('writer')), ['writer begins: write the answer', 'writer ends: write the answer'], calls(b).join('\n'));
+		none(b);
+	});
+
+	test('a record that ends in the middle of a test (AnyAgent was ended by force): what is read from it does not say that the test runs', async () => {
+		const b = bench({});
+		await b.run();
+		const cut = b.store.events.slice(0, b.store.events.findIndex(e => e.e === 'trying') + 1);
+		const job = jobOfEvents(cut)!;
+		assert.deepStrictEqual([cut.at(-1)?.e, job.tasks[0].steps[0].trying, job.asking], ['trying', undefined, []]);
 	});
 
 	test('the host fails in a call of a role: its beginning has an end', async () => {

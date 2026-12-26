@@ -764,13 +764,16 @@ function endAttempt(a: IJobAttempt | undefined, at: string): void {
 	}
 }
 
+/** Nothing is tested and nobody is asked. (Also a job read from a log: whoever wrote it may have been ended in the middle of a test.) */
+function nobodyAtWork(job: IJob): void {
+	job.asking.length = 0;
+	job.tasks.forEach(t => t.steps.forEach(s => { s.trying = undefined; }));
+}
+
 /** Stop, a crash, the next round: no attempt goes on (its task gets a new one), and no test or model call. */
 function endAttempts(job: IJob, at: string): void {
-	job.asking.length = 0;
-	job.tasks.forEach(t => t.steps.forEach(s => {
-		s.trying = undefined;
-		endAttempt(currentAttempt(s), at);
-	}));
+	nobodyAtWork(job);
+	job.tasks.forEach(t => t.steps.forEach(s => endAttempt(currentAttempt(s), at)));
 }
 
 /** Tells whether the user still asks for the same: the texts themselves are cut and masked in the log. */
@@ -935,6 +938,7 @@ export class JobStore extends Disposable {
 			this._events.push(ev);
 			applyJobEvent(this.job, ev);
 		}
+		nobodyAtWork(this.job);
 	}
 
 	add({ inFull, ...input }: JobNews): JobEvent {
@@ -956,5 +960,6 @@ export function jobOfEvents(events: readonly JobEvent[]): IJob | undefined {
 	for (const ev of events) {
 		applyJobEvent(job, ev);
 	}
+	nobodyAtWork(job);
 	return job;
 }
