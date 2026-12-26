@@ -15,7 +15,7 @@ import { IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, requestFolders
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
 import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
-import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
+import { basename as resourceBasename, isEqualOrParent, relativePath } from '../../../../base/common/resources.js';
 import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
 import { ISubtitleDocument, matchSubtitleDocument, toTimedText } from '../../voiceModels/common/subtitles.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
@@ -6888,6 +6888,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const ticketConfigAtStart: IAiAgentConfig = JSON.parse(JSON.stringify(ticketConfig));
 		const valueAfterRun = (record: IAiAgentRunRecord) => aiAgentValueAfterRun(storedValue, ticketConfigAtStart, ticketConfig, record, freestyleCard);
 		const templateConfig = split ? split.config : pickAiAgentConfig(field);
+		// CI-284: "Always allow" clicked after the card's last run ended
+		this._aiAgentGrantsAfterRun.get(where.cardKey)?.forEach(apply => apply(ticketConfig, effectiveAiAgentConfig(templateConfig, ticketConfig)));
+		this._aiAgentGrantsAfterRun.delete(where.cardKey);
 		const resolved = effectiveAiAgentConfig(templateConfig, ticketConfig);
 		// CI-171: in a workflow node (no ticket of its own) a card works on the whole workspace, so its default permissions
 		// (create and run tickets) can work. CI-203 (ANYAG-0879, B3): also when it names "this ticket" / "and its children"
@@ -6976,6 +6979,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		// CI-188: the file and command tools with the card's "Folders the agent may use"; CI-189: and the component tools
 		let coding: IAiAgentCardDeps['coding'];
 		let persistGrant: IAiAgentCardDeps['persistGrant'];
+		let runEnded = false;
 		let logProtection: RunLogProtection | undefined;
 		try {
 			const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
@@ -7012,7 +7016,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}, () => context);
 			context = { ...context, limit };
 			agentChain = withAiRunLimit(agentChain, limit);
-			const allowFolders = (added: readonly string[]) => {
+			const allowFolders = (request: IPermissionRequest) => {
+				const added = requestFolders(request);
+				if (request.looks) {
+					// CI-281: only looking was allowed: "Read only", also for the programs of the run
+					const f = foldersAfterAlways({ agentFolders: [...context.allowedFolders], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, added, true);
+					context = { ...context, allowedFolders: f.agentFolders ?? [], ...(f.agentReadOnlyFolders ? { readOnlyFolders: f.agentReadOnlyFolders } : {}) };
+					return;
+				}
 				context = {
 					...context, allowedFolders: [...new Set([...context.allowedFolders, ...added])],
 					...(context.readOnlyFolders ? { readOnlyFolders: foldersAfterAlways({ agentReadOnlyFolders: [...context.readOnlyFolders] }, added).agentReadOnlyFolders } : {})
@@ -7039,12 +7050,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				checkAttachments: (toolId, args, ctx) => codingService.checkAttachments(toolId, args, ctx),
 				// CI-216: grants per project (shared with Agent Central) and protected locations (identity check first)
 				applySharedAnswer: (request, answer) => codingService.applySharedAnswer(request, answer),
-				confirmAnswer: (request, answer, who) => codingService.confirmAnswer(request, answer, who)
+				confirmAnswer: (request, answer, who) => codingService.confirmAnswer(request, answer, who),
+				// CI-284: the repositories of the folders this card may change
+				ownPush: codingService.ownPushCheck(() => context.allowedFolders.filter(f => !context.readOnlyFolders?.includes(f))),
+				ownApi: codingService.ownApiCheck(() => context.workspaceFolder)
 			};
 			// CI-202 (ANYAG-0873): "Always allow" ticks the permission / adds the folder on the card (saved with the run's value)
 			persistGrant = async request => {
 				if (request.kind === 'scope') {
 					// CI-203: "Always allow: whole workspace" sets the card's change scope (it was ticked as a permission before)
+					if (runEnded) {
+						this._aiAgentGrantsAfterRun.set(where.cardKey, [...this._aiAgentGrantsAfterRun.get(where.cardKey) ?? [], c => { c.agentScope = 'workspace'; }]);
+					}
 					ticketConfig.agentScope = 'workspace';
 					return;
 				}
@@ -7056,11 +7073,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// (shown on the card afterwards); the run goes on with it right away
 					const f = where.node.field as IRuntimeCustomField & { agentFolders?: string[]; agentTools?: AiAgentPermissionId[]; agentToolsVersion?: number };
 					const patch: Record<string, unknown> = request.kind === 'folder'
-						? { ...foldersAfterAlways({ agentFolders: Array.isArray(f.agentFolders) ? f.agentFolders : [...config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request)) }
+						? { ...foldersAfterAlways({ agentFolders: Array.isArray(f.agentFolders) ? f.agentFolders : [...config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request), request.looks) }
 						: { agentTools: [...new Set([...(Array.isArray(f.agentTools) ? f.agentTools : config.agentTools), request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
 					Object.assign(f, patch);
 					if (request.kind === 'folder') {
-						allowFolders(requestFolders(request));
+						allowFolders(request);
 					} else {
 						context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					}
@@ -7070,10 +7087,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				if (freestyleCard && where.ticket) {
 					// CI-236: a Freestyle card keeps Always allow in its structure (its one set of settings), not in the value
 					const patch: IAiAgentConfig = request.kind === 'folder'
-						? foldersAfterAlways({ agentFolders: [...pickAiAgentConfig(field).agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request))
+						? foldersAfterAlways({ agentFolders: [...pickAiAgentConfig(field).agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request), request.looks)
 						: { agentTools: [...new Set([...config.agentTools, request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
 					if (request.kind === 'folder') {
-						allowFolders(requestFolders(request));
+						allowFolders(request);
 					} else {
 						context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					}
@@ -7087,12 +7104,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					}
 					return;
 				}
+				const add = (c: IAiAgentConfig, now: ReturnType<typeof effectiveAiAgentConfig>, readOnly: readonly string[]) => {
+					if (request.kind === 'folder') {
+						Object.assign(c, foldersAfterAlways({ agentFolders: [...c.agentFolders ?? now.agentFolders ?? []], agentReadOnlyFolders: [...readOnly] }, requestFolders(request), request.looks));
+					} else {
+						c.agentTools = [...new Set([...(c.agentTools ?? now.agentTools), request.missing as AiAgentPermissionId])];
+						c.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
+					}
+				};
+				if (runEnded) {
+					// CI-284: the ticket's value is written already: the next run (or Continue) starts with it and saves it
+					this._aiAgentGrantsAfterRun.set(where.cardKey, [...this._aiAgentGrantsAfterRun.get(where.cardKey) ?? [], (c, now) => add(c, now, now.agentReadOnlyFolders)]);
+					return;
+				}
+				add(ticketConfig, config, context.readOnlyFolders ?? []);
 				if (request.kind === 'folder') {
-					Object.assign(ticketConfig, foldersAfterAlways({ agentFolders: [...ticketConfig.agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request)));
-					allowFolders(requestFolders(request));
+					allowFolders(request);
 				} else {
-					ticketConfig.agentTools = [...new Set([...(ticketConfig.agentTools ?? config.agentTools), request.missing as AiAgentPermissionId])];
-					ticketConfig.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
 					context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 				}
 			};
@@ -7136,6 +7164,21 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						return undefined;
 					}
 				},
+				// CI-281: a folder in the own workspace given as the workspace; another workspace in words for the user
+				realpath: async path => {
+					try {
+						return (await this.fileService.realpath(URI.file(path)))?.fsPath;
+					} catch {
+						return undefined;
+					}
+				},
+				workspaceWords: async ref => {
+					const w = await this._workspaceOf(ref);
+					return w && `the workspace ${w.name} (${w.uri.fsPath})`;
+				},
+				// CI-282: a protected location stays closed, also as (or in) another workspace
+				workspaceFolderOf: async code => (await this._workspaceOf(code))?.uri.fsPath,
+				protectedPlace: async (path, access) => !!await this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService)).protectedHit(path, coding?.context.allowedFolders ?? [], `AI Agent "${fieldLabel || 'AI Agent'}"`, undefined, access, wsFolder),
 				resolveTicketFolder: async ref => {
 					if (!wsUri) {
 						return undefined;
@@ -7160,6 +7203,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				workspace: { folder: wsFolder, code: wsCode },
 				goal,
 				instructions,
+				// CI-283: (a card an AI set up can have a goal the AI wrote)
+				userWords: [templateConfig, ticketConfig].some(c => c.agentToolsGrantedBy?.length || c.limitsSetBy) ? [] : [config.agentGoal ?? '', config.agentInstructions ?? ''],
 				// CI-209: card values come in through {card title} in the goal (effectiveAiAgentConfig turns an old list into those)
 				contextCards: [],
 				// CI-197: "Read memory" ticked: the memory list of the user and the workspace (the Agent Central block)
@@ -7192,10 +7237,28 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			await where.saver?.end();
 		}
 		this.logService.info(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': ${summarizeAiAgentRun(record)}`);
+		runEnded = true;
 		const ticketValue = valueAfterRun(record);
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
 	}
+
+	/** The open workspace with this code, or the one a folder lies in (CI-282: by its real place too). */
+	private async _workspaceOf(ref: string): Promise<{ readonly name: string; readonly uri: URI } | undefined> {
+		const isPath = ref.startsWith('/') || /^[A-Za-z]:/.test(ref);
+		const all = await this.workspacesExplorerService.getWorkspaces();
+		const named = all.find(w => isPath ? isEqualOrParent(URI.file(ref), w.uri) : (w.code ?? '').replace(/-0000$/i, '').toLowerCase() === ref.toLowerCase());
+		for (const w of named || !isPath ? [] : all) {
+			const real = await this.fileService.realpath(w.uri).catch(() => undefined);
+			if (real && isEqualOrParent(URI.file(ref), real)) {
+				return w;
+			}
+		}
+		return named;
+	}
+
+	/** CI-284: what the user always allowed after the last run of a card ended, by its key. */
+	private readonly _aiAgentGrantsAfterRun = new Map<string, ((ticketConfig: IAiAgentConfig, now: ReturnType<typeof effectiveAiAgentConfig>) => void)[]>();
 
 	/** CI-254: where the log of an AI Agent card's run goes: below its ticket, or below the workflow of its node. */
 	private _aiAgentRunLogPlace(cardId: string, where: { readonly ticket?: { readonly folder: URI; readonly currentFolder?: () => Promise<URI | undefined> }; readonly node?: { readonly workflowUri: URI; readonly nodeId: string } }): { base: string; folder: () => Promise<URI | undefined> } | undefined {
@@ -8727,9 +8790,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						this.logService.info('[TicketWorkflowRuntime] Shell script confirmed by a person in the Confirm request.');
 						options.onConfirmed?.(await computeShellConfirmationHash(getShellConfirmationKey(storage), config));
 					} else {
-						return shellFailureResult(config, answer.answer === 'deny'
-							? `Not run: the user did not confirm the Shell script (${options.confirmWhere}), so this step did not run. Go on without it; do not run the script another way.`
-							: `Not run: the run stopped while it waited for a person to confirm the Shell script (${options.confirmWhere}).`, { needsConfirmation: true });
+						return shellFailureResult(config, answer.answer === 'timeout'
+							? `Not run: nobody answered within ${answer.waitedSec ?? 0} s whether the Shell script may run (${options.confirmWhere}). The user did not say no. Go on without it; do not run the script another way.`
+							: answer.answer === 'deny'
+								? `Not run: the user did not confirm the Shell script (${options.confirmWhere}), so this step did not run. Go on without it; do not run the script another way.`
+								: `Not run: the run stopped while it waited for a person to confirm the Shell script (${options.confirmWhere}).`, { needsConfirmation: true });
 					}
 				} else if (!confirmed) {
 					return shellFailureResult(config, shellNeedsConfirmationMessage(options.confirmWhere), { needsConfirmation: true });

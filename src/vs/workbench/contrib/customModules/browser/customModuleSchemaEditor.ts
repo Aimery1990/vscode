@@ -104,7 +104,7 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
+import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
@@ -4599,7 +4599,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							return { ...liveRunViewState(nodeLive), ...place };
 						}
 						if (nodeLive?.result && nodeLive.result.lastExecuted > (nodeAgentRun?.record.lastExecuted ?? '')) {
-							return { running: false, maxSteps, trace: [], notices: [], record: nodeLive.result, ...place };
+							return { running: false, maxSteps, trace: [], notices: [], record: nodeLive.result, notAllowed: notAllowedOf(nodeLive), ...place };
 						}
 						return {
 							running: false, maxSteps, trace: [], notices: [], record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed, emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'],

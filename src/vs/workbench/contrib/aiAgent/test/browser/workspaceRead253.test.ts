@@ -226,8 +226,8 @@ suite('CI-253 a card reads the workspace of its ticket; one request names every 
 		assert.strictEqual(once.asked.length, 1);
 		assert.deepStrictEqual(requestFolders(once.asked[0]), ['/x', '/y', '/home/u']);
 		assert.match(once.asked[0].sentence, /needs these 3 folders:\n1\. \/x\n2\. \/y\n3\. \/home\/u$/);
-		assert.strictEqual(once.asked[0].alwaysLabel, 'Always allow: add these 3 folders (read and change)');
-		assert.match(once.asked[0].alwaysTitle, /can then also change files there, as far as the ticked tools allow/);
+		assert.strictEqual(once.asked[0].alwaysLabel, 'Always allow looking at files in these 3 folders');
+		assert.match(once.asked[0].alwaysTitle, /as "Read only"\. The agent can then look at files there, but not change them/);
 		assert.deepStrictEqual([once.result.isError, ran.length, once.folders], [false, 1, ['/a', '/b']], 'nothing is kept');
 		const always = await asking(coding, 'anyagent_run_command', args, { answer: 'always' });
 		assert.deepStrictEqual([always.asked.length, always.result.isError, always.folders], [1, false, ['/a', '/b', '/x', '/y', '/home/u']]);

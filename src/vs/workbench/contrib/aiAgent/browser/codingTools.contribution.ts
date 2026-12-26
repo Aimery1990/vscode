@@ -80,7 +80,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			minimum: 0,
 			maximum: 120,
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('anyagentAgentCentralCoding.protectedWait', "Seconds a card about protected items waits for your answer. A command or search that would leave protected items out of its result then runs with them left out; a call that needs a protected location is then not run, and the AI goes on without it. A click on the card or its Pause button stops the countdown. 0: no card and no wait: the first runs at once with the items left out, the second is not run. Other permission requests always wait for you. Also in Settings > Workspace Permissions.")
+			description: localize('anyagentAgentCentralCoding.protectedWait', "Seconds a permission request waits for your answer. Then AnyAgent decides for this one call. Allowed once: reading outside the project where nothing is protected, and a plain git push of the card's own repository to its own branch. Not allowed: everything else (protected locations, changes elsewhere, deleting, sending data, anything unclear); the AI goes on without it. A command that would leave protected items out of its result runs with them left out. A click on the request or its Pause button stops the countdown. 0: other requests wait until you answer, and for protected items there is no request (left out, or not run). Also in Settings > Workspace Permissions.")
 		},
 		[CENTRAL_CODING_FOLDERS_SETTING]: {
 			type: 'array',

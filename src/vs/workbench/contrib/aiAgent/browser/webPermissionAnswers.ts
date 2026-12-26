@@ -14,7 +14,7 @@ import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredReques
 import { answeredNote, answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionState, mayAnswerWithoutCall, parseWebAccessChoice, parseWebPrivateChoice, webRequestWithoutCall, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../../centeredChat/common/agentCentralWebPermission.js';
 import { webHideHomeFolder, webSafeText } from '../../centeredChat/common/agentCentralWebChat.js';
 import { onceMark, ProtectedGrantLength } from '../common/agentProtection.js';
-import { ILeftOutCall, leftOutCallOf } from '../common/leftOutCalls.js';
+import { allowNotAllowed, ILeftOutCall, leftOutCallOf, notAllowedCallOf, notAllowedOnWeb } from '../common/leftOutCalls.js';
 import { countsDown, endedByItselfText, IPermissionAnswer, IPermissionRequest } from '../common/permissionRequest.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
 import { aiAgentLiveRuns, IRunWithProtection } from './aiAgentLiveRuns.js';
@@ -81,7 +81,7 @@ class WebPermissionAnswers {
 	/** The chat or card a request (waiting or the last one answered) or a left-out call of a card belongs to. */
 	keyOf(target: WebAccessTarget): string | undefined {
 		if (target.type === 'request') {
-			return permissionRequests.all().find(r => r.id === target.id)?.key ?? [...this.answered].find(([, a]) => a.id === target.id)?.[0];
+			return notAllowedCallOf(target.id)?.request.key ?? permissionRequests.all().find(r => r.id === target.id)?.key ?? [...this.answered].find(([, a]) => a.id === target.id)?.[0];
 		}
 		return [...aiAgentLiveRuns.running()].find(k => this.leftOutOf(k).includes(target.id));
 	}
@@ -92,12 +92,20 @@ class WebPermissionAnswers {
 	 */
 	state(key: string, home: string | undefined, mask: (text: string) => string = t => t): IWebPermissionState {
 		const r = permissionRequests.waitingFor(key);
+		if (r) {
+			// CI-284: the website has it now
+			permissionRequests.shown(r.id);
+		}
 		const answered = this.answered.get(key);
 		const leftOut = this.leftOutOf(key);
+		// CI-284: (a card: of its last run only)
+		const live = aiAgentLiveRuns.get(key);
+		const notAllowed = notAllowedOnWeb(key).filter(n => !live || live.notAllowed?.includes(n.key)).map(n => ({ key: n.key, text: webSafeText(n.text, home), label: webSafeText(n.label, home) }));
 		return {
 			...(r ? { permission: webPermissionRequest(r, permissionRequests.countdownEnd(r.id), Date.now(), t => webSafeText(mask(t), home), permissionRequests.aiWords(r.id)) } : {}),
 			...(answered ? { permission_answered: answered } : {}),
-			...(leftOut.length ? { left_out: leftOut } : {})
+			...(leftOut.length ? { left_out: leftOut } : {}),
+			...(notAllowed.length ? { not_allowed: notAllowed } : {})
 		};
 	}
 
@@ -133,7 +141,11 @@ class WebPermissionAnswers {
 	}
 
 	/** A button of a request tapped on the website (or Pause); the first answer wins. */
-	answer(key: string, requestId: string, action: string): { answered: true } | { paused: true } {
+	answer(key: string, requestId: string, action: string): { answered: true } | { paused: true } | Promise<{ answered: true; status: string }> {
+		if (action === 'always' && notAllowedOnWeb(key).some(n => n.key === requestId)) {
+			// CI-284: a request nobody answered, allowed now for the next time
+			return allowNotAllowed(requestId).then(status => ({ answered: true, status }));
+		}
 		const r = this.waiting(key, requestId);
 		if (action === 'pause' && countsDown(r)) {
 			// CI-246: the countdown stops here, so every view of the request waits

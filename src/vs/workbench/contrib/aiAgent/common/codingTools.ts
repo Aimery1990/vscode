@@ -413,6 +413,10 @@ export interface IPathRefusal {
 	readonly refusal?: IAccessRefusal;
 	/** CI-216: the path is in a protected location (the error and refusal are those of a path outside the folders). */
 	readonly protectedHit?: IProtectedPathHit;
+	/** CI-284: the path is private: only the user opens it. */
+	readonly closed?: boolean;
+	/** CI-281: the real path, when the only reason is that it lies outside the folders (nothing protected, private or secret). */
+	readonly outsidePath?: string;
 }
 
 export interface IResolvedPath {
@@ -497,13 +501,13 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	const closed = closedPathOf(p, ctx.closedPaths, final);
 	if (closed) {
 		const error = `Refused: "${text}" is private, so ${ctx.who} may read it only after the user allows it.`;
-		return { error, refusal: { kind: 'folder', missing: closed.folder, whereToAdd: ctx.whereToAdd, error } };
+		return { error, refusal: { kind: 'folder', missing: closed.folder, whereToAdd: ctx.whereToAdd, error }, closed: true };
 	}
 	const allowed = folders.find(f => isInsideFolder(p, final, f));
 	const own = allowed || access !== 'read' ? undefined : await ctx.ownWrites?.(final);
 	const folder = allowed ?? own;
 	if (!folder) {
-		return outside();
+		return { ...outside(), outsidePath: final };
 	}
 	if (!ctx.protectedCheck && isLikelySecretPath(final)) {
 		return { error: `Refused: "${text}" leads to a file that likely holds secrets, so ${ctx.who} never reads, writes or deletes it.` };
@@ -736,7 +740,7 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 	}
 	if (ctx.programsLimited) {
 		// CI-276
-		lines.push('Programs you start (commands, scripts, components, the tickets you run) can change files only in the folders above that are not read only, and in the temporary folder. When one is stopped at another place, AnyAgent asks the user and runs it again from the start.');
+		lines.push('Programs you start (commands, scripts, components, the tickets you run) can change files only in the folders above that are not read only, and in the temporary folder. When one is stopped at another place, AnyAgent asks the user and, when allowed, runs that one command again.');
 	}
 	// CI-216 (ANYAG-0927): the command kinds, decided by AnyAgent from the command line
 	lines.push(`anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside ${readOnly.length ? 'these folders and that workspace' : 'these folders'}. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.`);

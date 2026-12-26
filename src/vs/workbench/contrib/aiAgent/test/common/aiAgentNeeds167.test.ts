@@ -104,7 +104,7 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 		// changes stay in the own workspace even with "Use other workspaces"
 		assert.match((await checkAiAgentToolCall(ctx({ permissions: ['tickets.read', 'tickets.change', 'workspaces.read'] }), 'anyagent_update_ticket', { workspace_id: 'AIMER', ticket_id: 'AIMER-0001', updates: {} }))!, /only change tickets of its own workspace/);
 		// unknown own workspace: nothing limited here
-		assert.strictEqual(otherWorkspaceProblem(ctx({ workspaceCode: undefined, workspaceFolder: undefined }), 'anyagent_get_ticket_data', { ticket_id: 'ANYAG-0012' }), undefined);
+		assert.strictEqual(await otherWorkspaceProblem(ctx({ workspaceCode: undefined, workspaceFolder: undefined }), 'anyagent_get_ticket_data', { ticket_id: 'ANYAG-0012' }), undefined);
 		assert.strictEqual(summarizePermissions(['tickets.read', 'workspaces.read']), 'Tickets: read \u00b7 Use other workspaces');
 	});
 

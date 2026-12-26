@@ -62,6 +62,14 @@ export interface IGitExecResult {
 	readonly blocked?: readonly IBlockedAction[];
 	/** CI-276: the limit could not be put on, so the program did not run: the words of the system. */
 	readonly limitFailed?: string;
+	/** CI-281: git locks a command that the limit stopped left behind: AnyAgent took it away, or it is still there. */
+	readonly gitLocks?: readonly IGitLockLeft[];
+}
+
+/** CI-281: an `index.lock` a stopped git command left. `removed`: certain that it was its own, so it is gone. */
+export interface IGitLockLeft {
+	readonly path: string;
+	readonly removed: boolean;
 }
 
 /** CI-263: what one program used, as far as it was seen (a look every few seconds). Memory: what is in RAM (RSS). */

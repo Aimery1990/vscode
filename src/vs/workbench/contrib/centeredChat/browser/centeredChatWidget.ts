@@ -31,11 +31,12 @@ import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOW
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, DELETE_FILE_TOOL, EDIT_FILE_TOOL, ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, WRITE_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { WATCHED_FILES_MAX } from '../../aiAgent/common/fileProgress.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, countdownText, countsDown, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
+import { typedPart, withUserWords } from '../../aiAgent/common/userSaid.js';
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
-import { permissionRequests, registerLeftOut, renderPermissionRequest, SECONDARY_BUTTON_STYLE } from '../../aiAgent/browser/permissionRequests.js';
+import { isRequestVisible, permissionRequests, registerLeftOut, renderPermissionRequest, SECONDARY_BUTTON_STYLE } from '../../aiAgent/browser/permissionRequests.js';
 import { fillRequestWords } from '../../aiAgent/browser/requestWordsRunner.js';
 import { maskToolText } from '../../aiAgent/browser/runLogProtection.js';
 import { IRunLogCall } from '../../aiAgent/common/aiAgentRunRecorder.js';
@@ -43,7 +44,9 @@ import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
-import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { PROTECTED_PLACE_TEXT } from '../../aiAgent/common/aiAgentGuard.js';
+import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain, withAiRunLimit } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -155,6 +158,9 @@ import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.j
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
+import type { OwnApiCheck } from '../../aiAgent/common/ownApiCard.js';
+import type { OwnPushCheck } from '../../aiAgent/common/ownPushCheck.js';
+import { notAllowedForWeb, registerNotAllowed } from '../../aiAgent/common/leftOutCalls.js';
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
 import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
 import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, resolveChatModel, sameChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
@@ -441,6 +447,8 @@ const answerStoppers = new Map<string, () => void>();
 /** UI-212: what Try again needs, by the id of the failed answer (the newest ones; every window part shares it). */
 const tryAgainOf = new LRUCache<string, ITryAgain>(20);
 /** CI-223: the computer's message when the user sends while it answers a message from AnyAgent Web in the same chat. */
+/** CI-282: for a call nobody can be asked about. */
+const NOT_IN_A_WORKSPACE = 'Not run: this place is outside all of the user\'s workspaces, and nobody can be asked here. Use a ticket or folder of an open workspace.';
 const WEB_ANSWER_RUNNING_TEXT = 'This chat is answering a message from AnyAgent Web. Send yours when that answer is done (or press Stop on it).';
 /** AI-07: the same for an answer that the other Agent Central of this window (the side bar or the floating one) is writing. */
 const DESKTOP_ANSWER_RUNNING_TEXT = 'This chat is still being answered. Send your message when that answer is done.';
@@ -500,6 +508,8 @@ export interface IChatMessageRecord {
 	intent?: IIntentTimeline;
 	/** AI-07: the job of this answer: all of it is in its file beside the pictures of the chat (agentCentralJobFile.ts) */
 	job?: IJobRecord;
+	/** CI-283: a message of the user: what he typed himself (without filled-in texts, the context, files); none in older chats */
+	typed?: string;
 	/** UI-212: the answer ended because its model could not be reached: it has Try again (while it is the last message) */
 	tryAgain?: TryAgainMark;
 }
@@ -526,7 +536,9 @@ interface ICentralAsk {
 	/** CI-216: a short note for the call's step row. */
 	readonly onNote?: (note: string) => void;
 	/** CI-216: a read outside the project the user allowed (listed at the end of the answer). */
-	readonly onOutside?: (request: IPermissionRequest) => void;
+	readonly onOutside?: (request: IPermissionRequest, alone?: boolean) => void;
+	/** CI-284: AnyAgent decided a request nobody answered in time. */
+	readonly onAlone?: (request: IPermissionRequest, a: IPermissionAnswer) => void;
 	/** CI-216: a request of this answer waits (true) / was answered (false). */
 	readonly onWait?: (waiting: boolean) => void;
 	/** CI-217: the result left protected items out (the key of the call, for the step's "Allow access…"). */
@@ -576,6 +588,8 @@ interface IAnswerExtras {
 	readonly onIntent?: () => void;
 	/** CI-216: the reads outside the project the user allowed in this answer (listed at its end) */
 	outsideReads?: string[];
+	/** CI-284: what was decided in this answer when nobody answered a request (listed at its end) */
+	decidedAlone?: string[];
 	/** CI-216: a permission request of this answer waits / was answered (the steps and AnyAgent Web say so) */
 	onPermissionWait?: (waiting: boolean) => void;
 	/** UI-212: the calls of this answer that ran, with their results (Try again goes on from them); first those of the answer it tries again */
@@ -707,6 +721,8 @@ export class CenteredChatWidget extends Disposable {
 	private lastIdentityState: AnyAgentIdentityState | undefined;
 	private readonly signedInHold = this._register(new SignedInSuccessHold());
 	private inputField: HTMLTextAreaElement | undefined;
+	/** CI-283: what the program put into the input for the message that is written now: the user did not type it. */
+	private filledIn: string[] = [];
 	private attachmentsContainer: HTMLElement | undefined;
 	private micBtn: HTMLElement | undefined;
 	private recordingIndicator: HTMLElement | undefined;
@@ -2896,7 +2912,7 @@ export class CenteredChatWidget extends Disposable {
 					});
 				}
 				if (initialContext.prompt !== undefined && this.inputField) {
-					this.inputField.value = initialContext.prompt;
+					this.fillInput(initialContext.prompt);
 				}
 				if (initialContext.autoSend) {
 					setTimeout(() => {
@@ -3287,7 +3303,7 @@ export class CenteredChatWidget extends Disposable {
 				});
 			}
 			if (initialContext.prompt && this.inputField) {
-				this.inputField.value = initialContext.prompt;
+				this.fillInput(initialContext.prompt);
 			}
 			if (initialContext.autoSend) {
 				setTimeout(() => {
@@ -3387,7 +3403,7 @@ export class CenteredChatWidget extends Disposable {
 					});
 				}
 				if (initialContext.prompt !== undefined && this.inputField) {
-					this.inputField.value = initialContext.prompt;
+					this.fillInput(initialContext.prompt);
 				}
 				if (initialContext.autoSend) {
 					setTimeout(() => {
@@ -3731,7 +3747,7 @@ export class CenteredChatWidget extends Disposable {
 			throw new Error('The computer is still answering the last message. Wait for the answer first.');
 		}
 		const content = forModel?.block ? (clean ? `${clean}\n\n${forModel.block}` : forModel.block) : clean;
-		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content, timestamp: time(), locatorTag: 'AnyAgent Web', ...(keptImages.length ? { images: keptImages } : {}) };
+		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content, ...(clean ? { typed: clean } : {}), timestamp: time(), locatorTag: 'AnyAgent Web', ...(keptImages.length ? { images: keptImages } : {}) };
 		this.appendMessageToSession(session.id, userMessage);
 		if (session.messages.length === 1 && session.source === 'web' && sent.length) {
 			// the chat is named after the user's words (or its first file), never after the "Attached files:" part
@@ -4064,7 +4080,7 @@ export class CenteredChatWidget extends Disposable {
 	 * UI-194: a permission request of a chat answered on the website, "Allow access…" there (the PIN is checked on this
 	 * computer) and the access panel's choice: the code shared with the AI Agent cards (webPermissionAnswers.ts).
 	 */
-	public answerWebPermission(sessionId: string, requestId: string, action: string): { answered: true } | { paused: true } {
+	public answerWebPermission(sessionId: string, requestId: string, action: string): ReturnType<typeof webPermissionAnswers.answer> {
 		this.assertChatsAllowed();
 		return webPermissionAnswers.answer(`central:${sessionId}`, requestId, action);
 	}
@@ -4768,12 +4784,13 @@ export class CenteredChatWidget extends Disposable {
 				const job = running();
 				if (job) {
 					job.store.add({ e: 'reply', id: question.id, reply: text });
+					this.noteTyped(sessionId, text);
 				} else if (this.inputField && !this.isStreaming && !this.isSending && sessionId === this.currentSessionId) {
 					if (this.hasDraft) {
 						throw new Error('Your message box is not empty. Send or remove what is in it first.');
 					}
 					// (the job is over: the answer of the user is the next message of the chat)
-					this.inputField.value = `${question.question}\n${text}`;
+					this.fillInput(question.question, `\n${text}`);
 					await this.sendMessage();
 				} else {
 					throw new Error('Agent Central is answering another message. Send your answer when it is done.');
@@ -5596,6 +5613,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
+	/** Puts a text of the program into the input, and what the user typed in another place after it. */
+	private fillInput(text: string, typed = ''): void {
+		if (this.inputField) {
+			this.filledIn.push(text);
+			this.inputField.value = text + typed;
+		}
+	}
+
+	/** CI-283: an answer the user typed into a question of the running answer belongs to his newest message. */
+	private noteTyped(sessionId: string, text: string): void {
+		const session = this.sessions.find(s => s.id === sessionId);
+		const message = session?.messages.filter(m => m.role === 'user').at(-1);
+		if (message) {
+			message.typed = [message.typed, text].filter(Boolean).join('\n');
+		}
+	}
+
+	/** CI-283: what the user typed in a chat, oldest first. */
+	private typedIn(sessionId: string | undefined): readonly string[] {
+		return this.sessions.find(s => s.id === sessionId)?.messages.flatMap(m => m.role === 'user' && m.typed ? [m.typed] : []) ?? [];
+	}
+
 	/** The user is preparing a message: one that the program sends for him now would take its place, and its files along. */
 	private get hasDraft(): boolean {
 		return !!this.inputField?.value.trim() || this.activeAttachments.length > 0 || this.isRecording || this.isTranscribing;
@@ -5660,6 +5699,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userBadge = append(userHeader, $('.centered-chat-msg-user-badge'));
 		userBadge.textContent = 'You';
 
+		const typed = typedPart(text, this.filledIn);
+		this.filledIn = [];
 		let fullPrompt = text;
 		let displayText = text;
 		let locatorSummary = '';
@@ -5985,6 +6026,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		this.appendMessageToCurrentSession({
 			role: 'user',
 			content: fullPrompt,
+			...(typed ? { typed } : {}),
 			timestamp: userTimeFormatted,
 			locatorTag: locatorSummary || undefined,
 			...(keptImages.length ? { images: keptImages } : {})
@@ -6340,17 +6382,25 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const onToken = (t: string) => block.write(t);
 		let askedProtected = false;
 		/** The reads outside the project the user allowed for this call. */
-		const outside: IPermissionRequest[] = [];
+		const outside: { readonly request: IPermissionRequest; readonly alone?: boolean }[] = [];
+		const alone: { readonly request: IPermissionRequest; readonly a: IPermissionAnswer }[] = [];
 		/** CI-264: looks at the call that ended; the line of its block when it touched something protected, or repeats what came from there. */
 		const protectedLine = async (result: string) => {
 			const isProtected = await caller.judge({ tool: toolId, args, result, ...(outcome?.notRun ? { notRun: true } : {}), ...(askedProtected ? { protected: true } : {}) }).catch(() => true);
 			if (outcome) {
 				outcome.protected = isProtected;
 			}
-			for (const r of outside.splice(0)) {
+			const plain = (line: string) => caller.protection.mask(line).split(PROTECTED_IN_TEXT).join('a file you allowed');
+			for (const { request, a } of alone.splice(0)) {
+				const line = decidedAloneLine(isProtected && !request.neutral ? { ...request, neutral: { action: 'A call that names a file or folder of yours', needs: '' } } : request, a);
+				if (line) {
+					(extras!.decidedAlone ??= []).push(plain(line));
+				}
+			}
+			for (const { request: r, alone: byItself } of outside.splice(0)) {
 				// (it stands in the answer, which the website, the phone and the next answer of the AI read: with no word that something is protected)
-				const line = outsideReadLine(isProtected ? { action: 'Read a file or folder you allowed', why: r.why } : r);
-				(extras!.outsideReads ??= []).push(caller.protection.mask(line).split(PROTECTED_IN_TEXT).join('a file you allowed'));
+				const line = outsideReadLine(isProtected ? { action: 'Read a file or folder you allowed', why: r.why } : r, byItself);
+				(extras!.outsideReads ??= []).push(plain(line));
 			}
 			const line = isProtected ? PROTECTED_CALL_LINE : [JSON.stringify(args), result].some(t => caller.protection.repeats(t)) ? PROTECTED_TEXT_LINE : '';
 			return line && `>\n> ${line}\n`;
@@ -6378,17 +6428,45 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		memory?.setCallContext(callId, {
 			chat: memorySource,
 			ref: chatSessionId ? this.chatMemory.ref(chatSessionId) : undefined,
-			askPrivate: chatSessionId && toolId === MEMORY_READ_TOOL_ID ? (label, count, why) => this.askPrivateMemory(caller.asks, chatSessionId, label, count, why, token, extras?.permissionHost, onToken, sayWhy) : undefined,
+			askPrivate: chatSessionId && toolId === MEMORY_READ_TOOL_ID ? (label, count, why) => this.askPrivateMemory(caller.asks, chatSessionId, label, count, why, token, extras?.permissionHost, onToken, sayWhy, (request, a) => alone.push({ request, a })) : undefined,
 			notePlace: chatSessionId ? (ws: string) => { this.chatMemory.notePlace(chatSessionId, ws); if (chatSessionId === this.currentSessionId) { void this.memoryChip?.refresh(); } } : undefined
 		});
 		try {
+			// CI-284: how the repositories are set up is noted before the first call
+			await this.ownWorkOf(chatSessionId)?.push.start();
 			// CI-216: the AI's reason for the call goes into a request; a read outside the project is listed at the end
 			const ask = extras?.permissionHost && chatSessionId ? {
 				queue: caller.asks, host: extras.permissionHost, sessionId: chatSessionId, onToken, why: outcome?.why, sayWhy,
 				onNote: (note: string) => { if (outcome) { outcome.note = note; } },
 				onNotRun: (notRun: INotRun | undefined) => { if (outcome) { outcome.notRun = notRun; } },
 				onMade: (made: Parameters<NonNullable<ICentralAsk['onMade']>>[0]) => { if (outcome) { outcome.made = made; } },
-				onOutside: (request: IPermissionRequest) => { outside.push(request); },
+				onOutside: (request: IPermissionRequest, byItself?: boolean) => { outside.push({ request, ...(byItself ? { alone: true } : {}) }); },
+				onAlone: (request: IPermissionRequest, a: IPermissionAnswer) => {
+					alone.push({ request, a });
+					if (a.alone) {
+						if (!request.outside && !request.ownPush && !request.ownApi) {
+							outside.push({ request, alone: true });
+						}
+						return;
+					}
+					// the step keeps "Always allow", also on the website
+					const service = this.instantiationService.invokeFunction(x => x.get(ICodingToolsService));
+					const key = registerNotAllowed({
+						request,
+						allow: async () => {
+							if (!(await service.applySharedAnswer(request, { answer: 'always' }))) {
+								await service.applyCentralAnswer(request, { answer: 'always' });
+							}
+							return 'Allowed for the next time. Write "go on" to let the AI try again.';
+						}
+					});
+					if (key) {
+						if (outcome) {
+							outcome.leftOutKey = key;
+						}
+						void notAllowedForWeb(key, caller.protection);
+					}
+				},
 				onWait: (waiting: boolean) => extras.onPermissionWait?.(waiting),
 				onLeftOut: (key: string) => {
 					if (outcome) {
@@ -6422,7 +6500,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				copyNotes = prepared.notes;
 				args = prepared.args;
 			}
-			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords);
+			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
@@ -6665,7 +6743,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * CI-222: the AI asks to read the private memories of a place: the request in the chat (the website shows it too),
 	 * "Allow…" (PIN / Touch ID), then Once or For this chat. True when allowed.
 	 */
-	private async askPrivateMemory(queue: AskQueue, sessionId: string, label: string, count: number, why: string, token: CancellationToken, host: HTMLElement | undefined, onToken: (t: string) => void, sayWhy: NonNullable<ICentralAsk['sayWhy']>): Promise<boolean> {
+	private async askPrivateMemory(queue: AskQueue, sessionId: string, label: string, count: number, why: string, token: CancellationToken, host: HTMLElement | undefined, onToken: (t: string) => void, sayWhy: NonNullable<ICentralAsk['sayWhy']>, onAlone: NonNullable<ICentralAsk['onAlone']>): Promise<boolean> {
 		const what = `${count} private ${count === 1 ? 'memory' : 'memories'} in ${label}`;
 		const request: IPermissionRequest = {
 			id: generateUuid(), key: `central:${sessionId}`, asker: 'central', who: 'Agent Central', kind: 'private', missing: label, label: 'your PIN or Touch ID',
@@ -6673,7 +6751,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			sentence: `Agent Central wants to read ${what}. Only you can allow it, with your PIN or Touch ID.`,
 			tool: MEMORY_READ_TOOL_ID, args: JSON.stringify({ private: true, reason: why }), alwaysLabel: '', alwaysTitle: '', offerAll: false
 		};
-		const a = await queue.ask(request, token, () => this.showRequest({ host, sayWhy }, request, token));
+		const a = await this.askWithCountdown({ queue, host, sayWhy, onAlone }, request, token);
 		onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}\n`);
 		if (a.answer === 'always') {
 			const s = this.sessions.find(x => x.id === sessionId);
@@ -7032,32 +7110,94 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-202 / CI-203: shows a permission request in this answer and waits for the user's click. */
-	private async askInChat(ask: Pick<ICentralAsk, 'queue' | 'host' | 'onToken' | 'onWait' | 'sayWhy' | 'onProtected'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
+	private async askInChat(ask: Pick<ICentralAsk, 'queue' | 'host' | 'onToken' | 'onWait' | 'sayWhy' | 'onProtected' | 'onAlone'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		if (request.kind === 'protected') {
 			ask.onProtected?.();
 		}
-		const a = await ask.queue.ask(request, token, () => this.showRequest(ask, request, token));
+		const a = await this.askWithCountdown(ask, request, token);
 		ask.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}\n`);
 		return a;
+	}
+
+	/** CI-284: per chat, from its first answer here: how the repositories of its folders were set up (its git push), and the web requests its workspace had. */
+	private readonly ownWork = new Map<string, { readonly push: OwnPushCheck; readonly api: OwnApiCheck }>();
+
+	private ownWorkOf(sessionId: string | undefined): { readonly push: OwnPushCheck; readonly api: OwnApiCheck } | undefined {
+		if (!sessionId) {
+			return undefined;
+		}
+		const known = this.ownWork.get(sessionId);
+		if (known) {
+			return known;
+		}
+		try {
+			const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+			const workspace = async () => this.isWebAnswer(sessionId) ? undefined : this.focusedWorkspaceFolder(sessionId);
+			const check = {
+				push: service.ownPushCheck(async () => {
+					const focused = await workspace();
+					const f = service.centralFolders(focused ? [focused] : []);
+					return f.allowed.filter(x => !f.readOnly.includes(x));
+				}),
+				api: service.ownApiCheck(workspace)
+			};
+			this.ownWork.set(sessionId, check);
+			return check;
+		} catch {
+			return undefined; // no files and commands here
+		}
+	}
+
+	/** CI-284: asks when it is its turn; a request nobody answers is decided when the wait of the setting is over. */
+	private async askWithCountdown(ask: Pick<ICentralAsk, 'queue' | 'onWait' | 'sayWhy' | 'onAlone'> & { readonly host: HTMLElement | undefined }, asked: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
+		const own = this.ownWorkOf(asked.key.replace(/^central:/, ''));
+		const ownWork = async (): Promise<Pick<IPermissionRequest, 'ownPush' | 'ownApi'>> =>
+			asked.kind === 'risk' && asked.push && asked.tool === RUN_COMMAND_TOOL && await own?.push.allows(asked.command, asked.place?.cwd) ? { ownPush: true }
+				: await own?.api.allows(asked) ? { ownApi: true } : {};
+		const request = withCountdown({ ...asked, ...await ownWork() }, this.protectedWaitMs());
+		return ask.queue.ask(request, token, async () => {
+			let a = await this.showRequest(ask, request, token);
+			if (a.alone && (request.ownPush || request.ownApi) && !Object.keys(await ownWork()).length) {
+				// something changed while it waited
+				a = { answer: 'timeout', ...(a.waitedSec !== undefined ? { waitedSec: a.waitedSec } : {}) };
+			}
+			if (request.kind !== 'wait' && (a.alone || a.answer === 'timeout')) {
+				ask.onAlone?.(request, a);
+			}
+			return a;
+		});
 	}
 
 	/** Shows a request in the answer (it is its turn) and waits for the click. */
 	private showRequest(ask: { readonly host: HTMLElement | undefined } & Pick<ICentralAsk, 'onWait' | 'sayWhy'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		const view = ask.host && renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
 		this.showPermissionCard(view);
-		const hint = view && !view.isConnected ? this.sayWhereItWaits(request) : undefined;
-		const asked = permissionRequests.ask(request, token);
+		const web = this.isWebAnswer(request.key.replace(/^central:/, ''));
+		let hint: INotificationHandle | undefined;
+		// CI-284: the countdown begins when the request is on the screen, in a notification or on the website (its next poll)
+		const asked = permissionRequests.ask(request, token, true);
+		const show = () => {
+			if (permissionRequests.isWaiting(request.id)) {
+				hint = isRequestVisible(request.id) ? undefined : this.sayWhereItWaits(request, web);
+				permissionRequests.shown(request.id);
+			}
+		};
+		// (a website that is not open any more does not ask for it: then the computer says it)
+		const later = web ? mainWindow.setTimeout(() => { if (!permissionRequests.isShown(request.id)) { show(); } }, 5000) : undefined;
+		if (!web) {
+			show();
+		}
 		ask.sayWhy?.(request, token);
-		return this.whileRequestShown(asked, ask).finally(() => { view?.remove(); hint?.close(); });
+		return this.whileRequestShown(asked, ask).finally(() => { mainWindow.clearTimeout(later); view?.remove(); hint?.close(); });
 	}
 
 	/** AI-07: an answer asks in a chat that is not on the screen: without a word it would wait there for ever. */
-	private sayWhereItWaits(request: IPermissionRequest): INotificationHandle | undefined {
+	private sayWhereItWaits(request: IPermissionRequest, web: boolean): INotificationHandle | undefined {
 		const session = this.sessions.find(s => `central:${s.id}` === request.key);
-		if (!session || this.isWebAnswer(session.id)) {
-			return undefined; // (a web answer: the website shows the request)
+		if (!session) {
+			return undefined;
 		}
-		return this.notificationService.prompt(Severity.Info, `Agent Central needs your permission to go on in the chat "${chatDisplayName(session)}".`, [{
+		return this.notificationService.prompt(Severity.Info, `Agent Central needs your permission to go on in the chat "${chatDisplayName(session)}"${web ? ' (asked from AnyAgent Web)' : ''}.${countsDown(request) ? ` ${countdownText(request, request.autoAnswerMs!)}.` : ''}`, [{
 			label: 'Open the chat',
 			run: () => {
 				if (!this.element) {
@@ -7134,6 +7274,39 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/**
+	 * CI-282: where a ticket or template tool call really works. `folder`: outside of all open workspaces (the user is
+	 * asked); `refused`: that place is protected. `args`: with the real place of a new ticket.
+	 */
+	private async centralPlace(toolId: string, args: Record<string, unknown>): Promise<{ readonly args: Record<string, unknown>; readonly folder?: string; readonly refused?: string }> {
+		const needs = permissionsOfTool(toolId);
+		if (!needs.some(p => p.subject === 'tickets' || p.subject === 'templates')) {
+			return { args };
+		}
+		const workspaces = ((await this.workspacesExplorerService.getWorkspaces()) ?? []).filter(w => w.uri?.scheme === 'file').map(w => w.uri.fsPath);
+		const text = (v: unknown) => typeof v === 'string' ? v : undefined;
+		const ws = text(args.workspace_id) ?? text(args.workspace_uri);
+		const root = (ws && plainPath(ws)) ?? (await this.ticketDataEngine.findWorkspaceUri(ws, text(args.ticket_id)).catch(() => undefined))?.fsPath;
+		if (!root) {
+			return { args };
+		}
+		const realpath = async (p: string) => { try { return (await this.fileService.realpath(URI.file(p)))?.fsPath; } catch { return undefined; } };
+		const findTicket = async (ref: string) => {
+			if (toolId !== 'GET_TICKET' && toolId !== 'GET_OUTPUTS') {
+				return undefined;
+			}
+			const t = await this.instantiationService.invokeFunction(a => a.get(ITicketWorkflowRuntimeService)).getTicket(root, ref).catch(() => undefined);
+			return t?.success && t.entityUri ? URI.parse(t.entityUri).fsPath : undefined;
+		};
+		const place = await placeOutsideAll({ root, realpath, findTicket }, toolId, args, workspaces);
+		if (!place.folder) {
+			return place;
+		}
+		const folders = (await this.centralCodingContext(undefined)).allowedFolders;
+		const hit = await this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService)).protectedHit(place.folder, folders, 'Agent Central', undefined, needs.some(p => p.changes) ? 'change' : 'read');
+		return hit ? { args, refused: PROTECTED_PLACE_TEXT } : place;
+	}
+
+	/**
 	 * CI-203 / CI-204: every other tool call of Agent Central, asking the user where it needs their OK:
 	 * 1. D4: deleting a ticket the user did not ask to delete (their own message names no deleting): Allow once / Don't allow;
 	 * 2. CI-204: files to attach (anyagent_create_ticket attachments, anyagent_manage_attachments add) only from Agent
@@ -7142,7 +7315,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * 4. B5: an AI-written Shell script of a ticket it runs: the Confirm request.
 	 * On the user's OK the SAME call runs; Don't allow: the model reads that the user said no and goes on.
 	 */
-	private async runCentralAskingTool(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined, userWords: string | undefined): Promise<IToolResult> {
+	private async runCentralAskingTool(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined, userWords: string | undefined, typed: readonly string[]): Promise<IToolResult> {
 		let last: IToolResult | undefined;
 		const asText = (r: IToolResult) => {
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') ?? '';
@@ -7151,13 +7324,18 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const key = ask ? `central:${ask.sessionId}` : '';
 		const askShell = ask ? (shell: IShellConfirmAsk) => this.askInChat(ask, buildShellConfirmRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, shell }), token) : undefined;
 		const limit = await this.centralLimit(token, ask, ask?.sessionId);
-		const invokeOnce = async (params: Record<string, unknown>) => {
+		const invokeOnce = (given: Record<string, unknown>) => withUserWords(given, typed, async params => {
 			last = await (this.centralRunTicket(toolId, params, token, limit, askShell) ?? runNoting(limit, l => limitsOfToolCalls.during(callId, l,
 				() => this.languageModelToolsService.invokeTool({ callId, toolId, parameters: params, context: undefined }, async t => Math.ceil(t.length / 4), token))));
 			return asText(last);
-		};
+		});
 		if (!ask) {
-			await invokeOnce(withoutToolApproval(args));
+			const place = await this.centralPlace(toolId, args);
+			const no = place.refused ?? (place.folder ? NOT_IN_A_WORKSPACE : undefined);
+			if (no) {
+				return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: no }) }], toolResultError: no };
+			}
+			await invokeOnce(withoutToolApproval(place.args));
 			return last!;
 		}
 		if (toolId === DELETE_TICKET_TOOL && !userAskedToDelete(userWords)) {
@@ -7170,12 +7348,29 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				return { content: [{ kind: 'text', value: refused.text }], toolResultError: String(JSON.parse(refused.text).error) };
 			}
 		}
+		// CI-282: a ticket or folder outside of all workspaces (also by `..` or a link)
+		const place = await this.centralPlace(toolId, args);
+		args = place.args;
+		if (place.refused) {
+			return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: place.refused }) }], toolResultError: place.refused };
+		}
+		if (place.folder) {
+			const request = buildOnceRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, workspace: `the folder ${place.folder}`, why: 'This is outside all of your workspaces, so it needs your OK for this one call.', needs: 'your OK' });
+			// (centralPlace looked: nothing there is protected)
+			const a = await this.askInChat(ask, { ...request, knownPlace: true }, token);
+			if (!isAllowAnswer(a)) {
+				const refused = refusedRun(request, a);
+				ask.onNotRun?.(refused.notRun);
+				return { content: [{ kind: 'text', value: refused.text }], toolResultError: String(JSON.parse(refused.text).error) };
+			}
+		}
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		const invokeAsking = (params: Record<string, unknown>) => runAskingToolApproval({
 			args: params, run: invokeOnce,
 			ask: async need => {
-				const a = await this.askInChat(ask, toolApprovalRequest(need, { id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args: params }), token);
-				return a.answer === 'cancelled' ? 'cancelled' : isAllowAnswer(a) ? 'allow' : 'deny';
+				const request = toolApprovalRequest(need, { id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args: params });
+				const a = await this.askInChat(ask, request, token);
+				return a.answer === 'timeout' ? { refused: refusedRun(request, a) } : a.answer === 'cancelled' ? 'cancelled' : isAllowAnswer(a) ? 'allow' : 'deny';
 			}
 		});
 		const r: IAskingRun = attachmentPathsOf(toolId, args).length > 0 ? await runAskingPermission({
@@ -7343,6 +7538,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-216: a change in a project, a high-risk command, a protected location and a read outside the project ask too
 		const key = ask ? `central:${ask.sessionId}` : '';
 		const limit = await this.centralLimit(token, ask, sessionId);
+		let offered: Promise<void> | undefined;
+		const offerAccess = async (entries: readonly string[], note?: string, level?: 'read' | 'change') => {
+			const chat = ask!.sessionId;
+			const workspace = this.answerWorkspaceCode(chat);
+			ask!.onLeftOut?.(registerLeftOut({
+				entries, who: 'Agent Central', ...(note ? { note } : {}), ...(level ? { level } : {}), ...(workspace ? { workspace } : {}),
+				project: (await this.centralCodingContext(chat)).allowedFolders.find(f => typeof args.cwd === 'string' ? args.cwd.startsWith(f) : true),
+				rerun: once => this.rerunWithAccess(chat, toolId, args, once, ask!.ranAgain, caller?.judge)
+			}));
+		};
 		const runIt = (): Promise<Partial<ICodingToolRun> & IAskingRun> => runAskingPermission({
 			tool: toolId, args,
 			// CI-217: a call the user ran again after opening access: those entries allowed for it
@@ -7365,7 +7570,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				id: generateUuid(), key, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args, why: ask.why,
 				folders: await foldersToOffer(refusal, folder => service.suggestFolder(folder))
 			}) : undefined,
-			ask: request => ask!.queue.ask(request, token, () => this.showRequest(ask!, request, token)),
+			ask: request => this.askWithCountdown(ask!, request, token),
 			confirm: (request, a) => service.confirmAnswer(request, a, 'Agent Central'),
 			persist: async (request, a) => {
 				if (!(await service.applySharedAnswer(request, a))) {
@@ -7385,7 +7590,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 				ask?.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}\n`);
 				if (request.outside && isAllowAnswer(a)) {
-					ask?.onOutside?.(request);
+					ask?.onOutside?.(request, a.alone);
+				}
+				if (request.kind === 'protected' && a.answer === 'timeout' && request.hit) {
+					// CI-284: "Allow access…" stays there for it
+					offered = offerAccess([request.hit.entry], 'Not allowed (nobody answered): something in a protected location.', request.hit.access);
 				}
 			}
 		});
@@ -7422,15 +7631,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const overwritten = (r.commandFiles ?? []).filter(f => f.before !== undefined && f.before !== f.after).map(f => f.path);
 			ask?.onMade?.({ ...(changedFiles.length ? { changedFiles } : {}), ...(overwritten.length ? own?.met(r.beside).length ? { overwrittenBeside: overwritten } : { overwritten } : {}), ...(r.commits?.length ? { commits: r.commits } : {}), ...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {}) });
 		}
+		await offered;
 		if (r.leftOut?.length && ask) {
 			// CI-217: protected items were left out: the step offers the user "Allow access…" and "Run again"
-			const sessionId = ask.sessionId;
-			ask.onLeftOut?.(registerLeftOut({
-				entries: r.leftOut, who: 'Agent Central',
-				...(this.answerWorkspaceCode(sessionId) ? { workspace: this.answerWorkspaceCode(sessionId) } : {}),
-				project: (await this.centralCodingContext(sessionId)).allowedFolders.find(f => typeof args.cwd === 'string' ? args.cwd.startsWith(f) : true),
-				rerun: once => this.rerunWithAccess(sessionId, toolId, args, once, ask.ranAgain, caller?.judge)
-			}));
+			await offerAccess(r.leftOut);
 		}
 		let error: string | undefined;
 		if (r.isError) {
@@ -7471,7 +7675,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return 'Ran again. The AI gets the new result in its next step.';
 		}
 		if (this.inputField && !this.isStreaming && !this.isSending && !this.hasDraft) {
-			this.inputField.value = 'Go on with the result of the call I ran again.';
+			this.fillInput('Go on with the result of the call I ran again.');
 			void this.sendMessage();
 			return 'Ran again. The AI goes on with the new result.';
 		}
@@ -7519,6 +7723,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const runningId = options.chatSessionId;
 		if (runningId) {
 			this.runningAnswers.set(runningId, undefined);
+			void this.ownWorkOf(runningId)?.push.start();
 			try {
 				this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).newLimitAnswer(`central:${runningId}`);
 			} catch { /* no files and commands here */ }
@@ -7595,7 +7800,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			routing,
 			tools: allTools,
 			allowedFolders: exploreFolders,
-			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.languageModelToolsService.invokeTool({ callId: generateUuid(), toolId, parameters: args, context: undefined }, async text => Math.ceil(text.length / 4), t),
+			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.readUnasked(generateUuid(), toolId, args, t),
 			judge,
 			repeats: text => protection.repeats(text),
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
@@ -7864,6 +8069,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (outsideSummary) {
 			onToken(`\n\n${outsideSummary}`);
 		}
+		// CI-284: what was decided without the user
+		const decidedAlone = decidedAloneSummary(options.extras?.decidedAlone ?? []);
+		if (decidedAlone) {
+			onToken(`\n\n${decidedAlone}`);
+		}
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
 			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, answer.isBuilding, !!conclusion, isMostlyChinese(options.extras?.userWords ?? prompt))}`);
@@ -7883,6 +8093,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 	}
 
+	/** CI-282: nobody is asked here, so a place outside of all workspaces is not read. */
+	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
+		const place = await this.centralPlace(toolId, args);
+		const no = place.refused ?? (place.folder ? NOT_IN_A_WORKSPACE : undefined);
+		return no ? { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: no }) }], toolResultError: no }
+			: this.languageModelToolsService.invokeTool({ callId, toolId, parameters: place.args, context: undefined }, async text => Math.ceil(text.length / 4), token);
+	}
+
 	/** AI-07: a tool that only reads, for the roles of a job (the plan, a check): with every check of Agent Central, never asking the user, and not shown in the answer. */
 	private async readForJob(call: IAgentToolCall, token: CancellationToken, chatId: string | undefined): Promise<IAgentToolOutcome> {
 		const memory = MEMORY_TOOL_IDS.includes(call.name) || call.name === CHAT_HISTORY_SEARCH_TOOL_ID ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
@@ -7891,7 +8109,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		try {
 			const r = isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)
 				? await this.runCentralCodingTool(call.name, call.args, token, undefined, undefined, chatId)
-				: await this.languageModelToolsService.invokeTool({ callId, toolId: call.name, parameters: call.args, context: undefined }, async text => Math.ceil(text.length / 4), token);
+				: await this.readUnasked(callId, call.name, call.args, token);
 			const error = r.toolResultError ? (typeof r.toolResultError === 'string' ? r.toolResultError : 'The tool failed.') : undefined;
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || (error ? `Error: ${error}` : '');
 			// CI-272: an old AI Agent result, or a work log with one, may hold what came from a protected location

@@ -9,7 +9,7 @@ import type { IWebChatProgress } from './agentCentralProgress.js';
 import { chatDisplayName, IAgentCentralSessionUse, lastUsedAt, sessionsByRecentUse } from './agentCentralSessions.js';
 import { splitAnswerAndSteps } from './agentCentralConclusion.js';
 import type { IWebChatAttachmentShown } from './agentCentralWebAttachments.js';
-import type { IWebPermissionAnswered, IWebPermissionRequest } from './agentCentralWebPermission.js';
+import type { IWebNotAllowed, IWebPermissionAnswered, IWebPermissionRequest } from './agentCentralWebPermission.js';
 import type { MemoryScope } from './agentMemory.js';
 
 /**
@@ -139,6 +139,7 @@ export interface IWebChatPollResult {
 	readonly permission_answered?: IWebPermissionAnswered;
 	/** UI-194: the left-out calls of the chat's latest answers (the step note's "Allow access…") */
 	readonly left_out?: readonly string[];
+	readonly not_allowed?: readonly IWebNotAllowed[];
 	/** CI-222: where this chat's memories go (the "Memory: ..." chip) */
 	readonly memory_location?: IWebChatMemoryLocation;
 	/** UI-196: the chat's Thinking level (quick / standard / deep) */
@@ -428,6 +429,7 @@ export interface IWebChatOpenResult {
 	readonly permission?: IWebPermissionRequest;
 	readonly permission_answered?: IWebPermissionAnswered;
 	readonly left_out?: readonly string[];
+	readonly not_allowed?: readonly IWebNotAllowed[];
 	readonly memory_location?: IWebChatMemoryLocation;
 	/** UI-196: the chat's Thinking level (quick / standard / deep) */
 	readonly thinking?: string;

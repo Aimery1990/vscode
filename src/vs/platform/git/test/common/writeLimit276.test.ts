@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { blockedPathsInOutput, mayWrite, mergeWriteLimits, readReport, runsLater, tagOfReport, withAllowedFolders, writeLimitProfile } from '../../common/writeLimit.js';
+import { blockedPathsInOutput, mayWrite, mergeWriteLimits, readLockReport, readReport, runsLater, tagOfReport, withAllowedFolders, writeLimitProfile } from '../../common/writeLimit.js';
 
 suite('CI-276 write limit (pure parts)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -49,6 +49,16 @@ suite('CI-276 write limit (pure parts)', () => {
 		assert.strictEqual(readReport('Sandbox: open(1) deny(1) lsopen\nT')?.kind, 'app');
 		assert.strictEqual(readReport('Sandbox: x(1) deny(1) file-write-data /dev/dtracehelper\nT'), undefined);
 		assert.strictEqual(readReport('something else'), undefined);
+	});
+
+	test('CI-281: reports about a git lock where it is allowed', () => {
+		const empty = { temp: [], caches: [], rules: [{ path: '/r', write: true }], gitAllow: [], gitDeny: [], places: [], own: [], never: [] };
+		assert.ok(writeLimitProfile(empty, 'T').includes('(allow file-write-create file-write-unlink (require-all (require-any (subpath "/r")) (regex "/\\\\.[gG][iI][tT]/(.+/)?index\\\\.lock$")) (with report) (with message "T"))'));
+		assert.deepStrictEqual(readLockReport('Sandbox: git(71) allow file-write-create /r a/.git/index.lock\nT'), { made: true, path: '/r a/.git/index.lock', program: 'git', pid: 71 });
+		assert.strictEqual(readLockReport('Sandbox: git(71) allow file-write-unlink /r/.git/index.lock\nT')?.made, false);
+		assert.strictEqual(readLockReport('Sandbox: touch(71) allow file-write-create /r/.git/index.lock\nT'), undefined, 'not made by git');
+		assert.strictEqual(readLockReport('Sandbox: git(71) deny(1) file-write-create /r/.git/index.lock\nT'), undefined);
+		assert.strictEqual(readReport('Sandbox: git(71) allow file-write-create /r/.git/index.lock\nT'), undefined);
 	});
 
 	test('paths in the words of programs', () => {

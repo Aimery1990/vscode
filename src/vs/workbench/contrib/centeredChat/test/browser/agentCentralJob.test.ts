@@ -546,7 +546,7 @@ suite('AI-07 what the website gets of a call that uses a protected location', ()
 	function open(protection: AnswerProtection, ran: IRan = {}) {
 		const toolExchanges = new Map<string, IAgentToolExchange[]>();
 		const chat: IChat = Object.assign(Object.create(CenteredChatWidget.prototype), {
-			toolExchanges, copyReadFiles: new Map(), runningAnswers: new Map([['s1', { protection, judge: protection.judge.bind(protection) }]]),
+			toolExchanges, copyReadFiles: new Map(), ownWorkOf: () => undefined, runningAnswers: new Map([['s1', { protection, judge: protection.judge.bind(protection) }]]),
 			instantiationService: { invokeFunction: () => ({ answer: async (t: string) => t }) },
 			readCopySource: async () => ({ error: ran.error ?? '' }), copySeenTexts: async () => [],
 			runCentralCodingTool: async (...[, , , ask]: Parameters<IChat['runCentralCodingTool']>) => {

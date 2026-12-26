@@ -7,8 +7,8 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import { basename, dirname, join, resolve } from '../../../base/common/path.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { IGitExecResult } from '../common/localGitService.js';
-import { blockedPathsInOutput, IBlockedAction, INSIDE_LIMIT_ENV, runsLater, IResolvedWriteLimit, isInOrAt, IWriteLimit, mayWrite, readReport, tagOfReport, TOOL_CACHE_FOLDERS, USER_CACHE_FOLDERS, writeLimitProfile } from '../common/writeLimit.js';
+import { IGitExecResult, IGitLockLeft } from '../common/localGitService.js';
+import { blockedPathsInOutput, IBlockedAction, IGitLockStep, INSIDE_LIMIT_ENV, runsLater, IResolvedWriteLimit, isInOrAt, IWriteLimit, mayWrite, readLockReport, readReport, tagOfReport, TOOL_CACHE_FOLDERS, USER_CACHE_FOLDERS, writeLimitProfile } from '../common/writeLimit.js';
 
 /*
  * CI-276 (ANYAG-1093): puts the write limit of an AI run (common/writeLimit.ts) on a program, macOS only: the program is
@@ -88,6 +88,74 @@ export async function gitPlacesOf(folder: string): Promise<{ readonly allow: str
 	}
 }
 
+/** CI-281: a git lock a limited program made and did not take away, and when (ms). */
+export interface IGitLockMade extends IGitLockStep {
+	readonly at: number;
+}
+
+/** How far the time on the file may be from that of the system's report about making it. */
+const SAME_MOMENT_MS = 250;
+
+function isRunning(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+	}
+}
+
+/** Whether a program has the file open; undefined: cannot be told. */
+function isOpen(path: string): Promise<boolean | undefined> {
+	return new Promise(done => cp.execFile('/usr/sbin/lsof', ['-t', '--', path], { timeout: 5000 }, (err, out, stderr) => {
+		done(out.trim() ? true : err && err.code === 1 && !err.killed && !stderr.trim() ? false : undefined);
+	}));
+}
+
+/**
+ * CI-281: takes away the lock a stopped git command left, so the next one can run. Only when it is certainly its own: the
+ * system reported that this command made it, the file is from that very moment, the git that made it has ended, and no
+ * program has it open. True: it is gone; false: it stays.
+ */
+export async function removeOwnLock(lock: IGitLockMade): Promise<boolean> {
+	try {
+		const same = async () => {
+			const s = await fs.lstat(lock.path);
+			return s.isFile() && Math.abs(s.birthtimeMs - lock.at) <= SAME_MOMENT_MS && await fs.realpath(lock.path) === lock.path ? s.ino : undefined;
+		};
+		const before = await same();
+		if (before === undefined || isRunning(lock.pid) || await isOpen(lock.path) !== false || await same() !== before) {
+			return false;
+		}
+		await fs.unlink(lock.path);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === 'ENOENT';
+	}
+}
+
+async function madeSince(path: string, since: number): Promise<boolean> {
+	return fs.lstat(path).then(s => s.birthtimeMs >= since, () => false);
+}
+
+/** The `index.lock` of the repository a folder is in (it may not exist). */
+async function indexLockOf(folder: string): Promise<string | undefined> {
+	for (let dir = await realOf(folder); ; dir = dirname(dir)) {
+		const git = join(dir, '.git');
+		try {
+			if ((await fs.lstat(git)).isDirectory()) {
+				return join(git, 'index.lock');
+			}
+			const at = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(git, 'utf8'))?.[1];
+			return at ? join(await realOf(resolve(dir, at)), 'index.lock') : undefined;
+		} catch {
+			if (dirname(dir) === dir) {
+				return undefined;
+			}
+		}
+	}
+}
+
 export interface ILimitPlaces {
 	readonly home: string;
 	readonly temp: readonly string[];
@@ -139,6 +207,8 @@ export class LimitReports {
 	private process: cp.ChildProcess | undefined;
 	private ready: Promise<boolean> | undefined;
 	private readonly found = new Map<string, Map<string, IBlockedAction>>();
+	/** CI-281: by tag and path, the git locks a program made and did not take away yet. */
+	private readonly locks = new Map<string, Map<string, IGitLockMade>>();
 	private readonly waiting = new Map<string, () => void>();
 	private users = 0;
 	private awakeAt = 0;
@@ -151,6 +221,7 @@ export class LimitReports {
 		this.users++;
 		clearTimeout(this.idle);
 		this.found.set(tag, new Map());
+		this.locks.set(tag, new Map());
 		this.ready ??= this.start();
 		const ready = await this.ready;
 		if (ready) {
@@ -185,14 +256,15 @@ export class LimitReports {
 		return now;
 	}
 
-	/** After it ended: what the system stopped. */
-	async end(tag: string): Promise<IBlockedAction[]> {
+	/** After it ended: what the system stopped, and the git locks it left. */
+	async end(tag: string): Promise<{ readonly blocked: IBlockedAction[]; readonly locks: IGitLockMade[] }> {
 		if (await this.ready) {
 			// the reports come in order: what was stopped before this mark is here when the mark is
 			await this.mark(1500);
 		}
-		const found = [...this.found.get(tag)?.values() ?? []];
+		const found = { blocked: [...this.found.get(tag)?.values() ?? []], locks: [...this.locks.get(tag)?.values() ?? []] };
 		this.found.delete(tag);
+		this.locks.delete(tag);
 		if (--this.users === 0) {
 			this.idle = setTimeout(() => this.stop(), this.idleMs);
 		}
@@ -246,8 +318,9 @@ export class LimitReports {
 			return;
 		}
 		let message: unknown;
+		let at: unknown;
 		try {
-			message = JSON.parse(line).eventMessage;
+			({ eventMessage: message, timestamp: at } = JSON.parse(line));
 		} catch {
 			return;
 		}
@@ -256,6 +329,17 @@ export class LimitReports {
 			return;
 		}
 		this.waiting.get(tag)?.();
+		const lock = readLockReport(message as string);
+		if (lock) {
+			const locks = this.locks.get(tag);
+			if (lock.made) {
+				// "2026-12-25 10:11:12.123456-0500"
+				locks?.set(lock.path, { ...lock, at: Date.parse(String(at).replace(' ', 'T').replace(/(\.\d{3})\d*/, '$1').replace(/([+-]\d\d)(\d\d)$/, '$1:$2')) });
+			} else {
+				locks?.delete(lock.path);
+			}
+			return;
+		}
 		const found = this.found.get(tag);
 		const action = found && readReport(message as string);
 		if (action && found.size < 500) {
@@ -308,6 +392,7 @@ export class LimitedPrograms {
 		const tag = `${TAG_PREFIX}${generateUuid()}`;
 		let resolved: IResolvedWriteLimit | undefined;
 		let reporting: Promise<boolean> | undefined;
+		let started = 0;
 		return {
 			// (git status and the like do not refresh the index of a repository on the way)
 			env: { [INSIDE_LIMIT_ENV]: '1', GIT_OPTIONAL_LOCKS: '0' },
@@ -321,6 +406,7 @@ export class LimitedPrograms {
 					}
 					reporting = this.reports.begin(tag);
 					await reporting;
+					started = Date.now();
 					return { executable: this.sandboxExec, args: ['-p', writeLimitProfile(resolved, tag), executable, ...args] };
 				} catch (err) {
 					return { error: err instanceof Error ? err.message : String(err) };
@@ -332,7 +418,7 @@ export class LimitedPrograms {
 					return result;
 				}
 				await reporting;
-				const reported = await this.reports.end(tag);
+				const { blocked: reported, locks } = await this.reports.end(tag);
 				const r = resolved;
 				const closed = [...r.gitDeny, ...r.never];
 				const open = [...r.temp, ...r.caches, ...r.gitAllow, ...r.places, ...r.own];
@@ -345,9 +431,22 @@ export class LimitedPrograms {
 					}
 				}
 				const blocked = [...reported, ...said];
+				const gitLocks: IGitLockLeft[] = [];
+				if (blocked.length) {
+					for (const l of locks) {
+						if (await fs.lstat(l.path).then(() => true, () => false)) {
+							gitLocks.push({ path: l.path, removed: await removeOwnLock(l) });
+						}
+					}
+					// a new lock the system said nothing about: maybe of this command, maybe of another program
+					const own = cwd ? await indexLockOf(cwd) : undefined;
+					if (own && !gitLocks.some(l => l.path === own) && await madeSince(own, started)) {
+						gitLocks.push({ path: own, removed: false });
+					}
+				}
 				// (it accepted this profile before, and does not now)
 				const refused = [64, 65, 71].includes(result.exitCode) && /^sandbox-exec: (?!execvp)/.test(result.stderr) ? result.stderr.trim() : undefined;
-				return { ...result, ...(blocked.length ? { blocked } : {}), ...(refused ? { exitCode: -1, limitFailed: refused, error: refused } : {}) };
+				return { ...result, ...(blocked.length ? { blocked } : {}), ...(gitLocks.length ? { gitLocks } : {}), ...(refused ? { exitCode: -1, limitFailed: refused, error: refused } : {}) };
 			}
 		};
 	}

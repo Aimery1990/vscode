@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { userAllowsPermission } from './userSaid.js';
 import { AI_AGENT_SCOPE_LABELS, AiAgentScope, IAiAgentToolGrant, normalizeToolGrants } from './aiAgentConfig.js';
 import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionById } from './aiAgentToolGroups.js';
 
@@ -292,7 +293,7 @@ export interface IAiAgentGrantOptions {
 	readonly inWorkflowNode: boolean;
 	/** What was ticked before this change (a new card: the default). */
 	readonly before: readonly AiAgentPermissionId[];
-	/** The user's own words in the chat that allow what the calling AI ticked (needed for high-risk permissions). */
+	/** What the user typed, looked up by the tool (provenUserSaid); a high-risk tick stays when it allows that permission. */
 	readonly userSaid?: string;
 	/**
 	 * CI-203 (ANYAG-0879, D5): the user allowed the high-risk permissions of this change in a permission request (their
@@ -304,12 +305,15 @@ export interface IAiAgentGrantOptions {
 	readonly now?: string;
 }
 
+/** CI-283: what counts as the user's words (userSaid.ts). */
+const EXACT_WORDS = 'a sentence the user typed, copied exactly, that allows the permission by its name; AnyAgent looks it up and asks the user when it is not there or not clear';
+
 /** Why a high-risk permission was not ticked, and what the calling AI does now (CI-171). */
 function highRiskReason(id: AiAgentPermissionId): string {
 	const label = permissionById(id)?.label ?? id;
 	return ASK_USER_FIRST_PERMISSIONS.includes(id)
-		? `"${label}" is high-risk and the user has not allowed it in this chat: STOP and ask the user in the chat whether this card may ${PERMISSION_VERBS[id]}. When they confirm, go on right away: update_card with this permission and "user_said" (their words).`
-		: `"${label}" is high-risk: the AI ticks it only when the user allowed it in this chat (then give their words in "user_said"). Otherwise explain to the user why the card needs it and ask them to press the button on the card, or to allow it in the chat (then call update_card again with "user_said").`;
+		? `"${label}" is high-risk and the user has not allowed it in this chat: STOP and ask the user in the chat whether this card may ${PERMISSION_VERBS[id]}. When they confirm, go on right away: update_card with this permission and "user_said" (${EXACT_WORDS}).`
+		: `"${label}" is high-risk: the AI ticks it only when the user allowed it in this chat (then give "user_said": ${EXACT_WORDS}). Otherwise explain to the user why the card needs it and ask them to press the button on the card, or to allow it in the chat (then call update_card again with "user_said").`;
 }
 
 /** What the goal ("the goal says ...") or the rules ask for this permission, as the "because" of a grant. */
@@ -322,7 +326,7 @@ function needReason(needs: readonly IAiAgentNeed[], permission: AiAgentPermissio
  * CI-169: called by anyagent_edit_workflow after an AI Agent card was added or its goal / rules / permissions changed
  * (`card` is the stored card and is changed in place):
  * 1. low-risk permissions its goal / rules need that are not ticked are ticked;
- * 2. high-risk permissions the calling AI ticked in this change stay only with `userSaid` (the user's words), else they
+ * 2. high-risk permissions the calling AI ticked in this change stay only when `userSaid` (what the user typed) allows them, else they
  *    are unticked again and listed in notGranted; high-risk permissions the text needs are never ticked (notGranted:
  *    the card keeps its warning and the one-click button for a person);
  * 3. in a workflow node, a card that may now change tickets gets agentScope "workspace";
@@ -336,7 +340,9 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	const tools = new Set<AiAgentPermissionId>(ticked(card.agentTools));
 	const before = new Set<AiAgentPermissionId>(options.before);
 	const userSaid = (options.userSaid ?? '').replace(/\s+/g, ' ').trim();
-	const youSaid = userSaid ? `you said "${shorten(userSaid, 160)}"` : options.approvedByUser ? 'you allowed it in the permission request' : '';
+	const youSaid = userSaid ? `you said "${shorten(userSaid, 160)}"` : '';
+	// CI-283: the words count only for a permission they allow by its name; the user's click in the request for the rest
+	const allowedHow = (id: AiAgentPermissionId) => userSaid && userAllowsPermission(userSaid, id) ? youSaid : options.approvedByUser ? 'you allowed it in the permission request' : '';
 	// CI-196: no permission is guessed from goal words any more; only card type names written as tools (structural)
 	const needs: readonly IAiAgentNeed[] = [];
 	const cardNameNeeds = aiAgentCardNameUses(goal, rules).filter(c => c.permission);
@@ -346,7 +352,7 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	const notGranted: (IAiAgentGrantItem & { reason: string; askUserNow?: boolean })[] = [];
 	// 2. high-risk ticked by the calling AI in this change
 	for (const id of [...tools]) {
-		if (!before.has(id) && !isLowRiskPermission(id) && !youSaid) {
+		if (!before.has(id) && !isLowRiskPermission(id) && !allowedHow(id)) {
 			tools.delete(id);
 			notGranted.push({ permission: id, label: label(id), because: reasonFor(id) ?? 'the AI ticked it', reason: highRiskReason(id), ...(ASK_USER_FIRST_PERMISSIONS.includes(id) ? { askUserNow: true } : {}) });
 		}
@@ -385,7 +391,7 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 		if (before.has(id)) {
 			continue;
 		}
-		const because = (isLowRiskPermission(id) ? reasonFor(id) : undefined) ?? (youSaid || reasonFor(id) || AI_GAVE_NO_REASON);
+		const because = (isLowRiskPermission(id) ? reasonFor(id) : undefined) ?? (allowedHow(id) || (isLowRiskPermission(id) ? youSaid : '') || reasonFor(id) || AI_GAVE_NO_REASON);
 		granted.push({ permission: id, label: label(id), because });
 		const i = records.findIndex(g => g.permission === id);
 		const record: IAiAgentToolGrant = { permission: id, by, because, at };

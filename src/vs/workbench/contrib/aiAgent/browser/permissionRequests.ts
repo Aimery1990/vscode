@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { leftOutCallOf } from '../common/leftOutCalls.js';
+import { allowNotAllowed, leftOutCallOf, notAllowedCallOf } from '../common/leftOutCalls.js';
 import { $, append, isHTMLElement } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { toAction } from '../../../../base/common/actions.js';
@@ -13,6 +13,7 @@ import { INotificationHandle, INotificationService, NotificationPriority, Severi
 import { mainWindow } from '../../../../base/browser/window.js';
 import { closeOnEscapeAndOutsideClick, overlayHostOf } from '../../../browser/overlayHost.js';
 import { countdownAnswer, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT } from '../common/permissionRequest.js';
+import { allowedAlone } from '../common/unanswered.js';
 import { IPlainPlace, placeLine, PLACES_IN_NOTE, plainRequest, shortPlace, showAllLabel } from '../common/plainRequest.js';
 import { dropRequestViewState, renderAsks, renderCovers, renderDetails, renderFacts, renderWants, requestViewState } from './plainRequestView.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
@@ -35,7 +36,8 @@ interface IPending {
 
 class PermissionRequests {
 	private readonly pending = new Map<string, IPending>();
-	private readonly timers = new Map<string, { readonly handle: number; readonly end: number }>();
+	/** The countdowns. CI-284: without `start` it has not begun: the request is not shown to anybody yet. */
+	private readonly timers = new Map<string, { readonly wait: number; start?: { readonly handle: number; readonly end: number } }>();
 	private readonly _onDidChange = new Emitter<IPermissionRequest>();
 	/** Fires with a request when it is shown and when it is answered. */
 	readonly onDidChange: Event<IPermissionRequest> = this._onDidChange.event;
@@ -62,8 +64,11 @@ class PermissionRequests {
 		return this.said.get(id);
 	}
 
-	/** Shows the request and waits for the answer ("cancelled" when `token` is cancelled first). */
-	ask(request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
+	/**
+	 * Shows the request and waits for the answer ("cancelled" when `token` is cancelled first). CI-284 `whenSeen`: the
+	 * countdown begins when the caller says that the user can see the request ({@link shown}).
+	 */
+	ask(request: IPermissionRequest, token: CancellationToken, whenSeen = false): Promise<IPermissionAnswer> {
 		if (token.isCancellationRequested) {
 			return Promise.resolve({ answer: 'cancelled' });
 		}
@@ -77,7 +82,7 @@ class PermissionRequests {
 			// CI-217: the 10 s card runs by itself (protected items left out) when nobody answers it. CI-246: a protected
 			// location is not run
 			if (wait !== undefined) {
-				this.timers.set(request.id, { handle: mainWindow.setTimeout(() => this.endByItself(request), wait), end: Date.now() + wait });
+				this.timers.set(request.id, { wait });
 			}
 			this.pending.set(request.id, {
 				request, resolve: a => {
@@ -86,8 +91,26 @@ class PermissionRequests {
 					resolve(a);
 				}
 			});
+			if (!whenSeen) {
+				this.shown(request.id);
+			}
 			this._onDidChange.fire(request);
 		});
+	}
+
+	/** CI-284: the user can see the request somewhere (the card, a notification, the phone): its countdown begins. */
+	shown(id: string): void {
+		const t = this.timers.get(id);
+		const p = this.pending.get(id);
+		if (t && p && !t.start) {
+			t.start = { handle: mainWindow.setTimeout(() => this.endByItself(p.request), t.wait), end: Date.now() + t.wait };
+		}
+	}
+
+	/** CI-284: whether its countdown began (or it has none any more). */
+	isShown(id: string): boolean {
+		const t = this.timers.get(id);
+		return !t || !!t.start;
 	}
 
 	private endByItself(request: IPermissionRequest): void {
@@ -104,14 +127,15 @@ class PermissionRequests {
 	holdCountdown(id: string): void {
 		const t = this.timers.get(id);
 		if (t !== undefined) {
-			mainWindow.clearTimeout(t.handle);
+			mainWindow.clearTimeout(t.start?.handle);
 			this.timers.delete(id);
 		}
 	}
 
 	/** CI-217: when the countdown of a 10 s card ends (undefined: not counting). */
 	countdownEnd(id: string): number | undefined {
-		return this.timers.get(id)?.end;
+		const t = this.timers.get(id);
+		return t && (t.start?.end ?? Date.now() + t.wait);
 	}
 
 	/** CI-217: whether the countdown of a 10 s card still runs. */
@@ -224,6 +248,9 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	}
 	if (r.kind === 'private') {
 		renderPrivateButtons(box, row, controls, setEnabled, a => { answered = true; onAnswer(a); }, () => answered);
+		if (countdown) {
+			renderCountdown(box, countdown, row, r);
+		}
 		return box;
 	}
 	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
@@ -232,6 +259,9 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		button('anyagent-permission-always', 'Always allow', r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
 	}
 	button('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => ({ answer: 'deny' }));
+	if (countdown) {
+		renderCountdown(box, countdown, row, r);
+	}
 	return box;
 }
 
@@ -252,7 +282,7 @@ function renderCountdown(box: HTMLElement, line: HTMLElement, row: HTMLElement, 
 		const waiting = permissionRequests.isWaiting(r.id);
 		waited ||= waiting;
 		if (waiting || !waited) {
-			const text = !waiting ? countdownText(r.kind, r.autoAnswerMs ?? 0) : end !== undefined ? countdownText(r.kind, end - Date.now()) : PAUSED_TEXT;
+			const text = !waiting ? countdownText(r, r.autoAnswerMs ?? 0) : end !== undefined ? countdownText(r, end - Date.now()) : PAUSED_TEXT;
 			if (line.textContent !== text) {
 				line.textContent = text;
 			}
@@ -489,7 +519,8 @@ export function isRequestVisible(id: string): boolean {
  * Waits for the first click.
  */
 export function askCardPermission(notifications: INotificationService | undefined, request: IPermissionRequest, token: CancellationToken, checkEveryMs = 1500): Promise<IPermissionAnswer> {
-	const answered = permissionRequests.ask(request, token);
+	// CI-284: the countdown begins when the card or the notification is there
+	const answered = permissionRequests.ask(request, token, !!notifications);
 	if (!notifications) {
 		return answered;
 	}
@@ -516,14 +547,15 @@ export function askCardPermission(notifications: INotificationService | undefine
 			...(plain.unclear ? [plain.unclear] : []),
 			plain.covers,
 			counting()
-				? request.kind === 'wait' ? `If you do not answer in ${seconds} s, it runs with the protected items left out.` : `If you do not answer in ${seconds} s, it is not run and the AI goes on without it.`
+				? request.kind === 'wait' ? `If you do not answer in ${seconds} s, it runs with the protected items left out.`
+					: allowedAlone(request) ? `If you do not answer in ${seconds} s, it is allowed once.` : `If you do not answer in ${seconds} s, it is not run and the AI goes on without it.`
 				: `${countsDown(request) ? 'Paused. ' : ''}The run waits for your answer.`
 		].join('\n');
 	};
 	const review = () => { permissionRequests.holdCountdown(request.id); openPermissionRequestDialog(request); };
 	const pause = { label: 'Pause', keepOpen: true, run: () => { permissionRequests.holdCountdown(request.id); showPaused(); } };
 	/** the buttons without "Pause", once the countdown is stopped */
-	let afterPause: { readonly label: string; readonly run: () => void }[] = [];
+	let afterPause: { readonly label: string; readonly keepOpen?: boolean; readonly run: () => void }[] = [];
 	let toldCounting = false;
 	const showPaused = () => {
 		const h = handle;
@@ -532,7 +564,7 @@ export function askCardPermission(notifications: INotificationService | undefine
 		}
 		toldCounting = false;
 		h.updateMessage(message());
-		h.updateActions({ primary: afterPause.map(c => toAction({ id: `anyagent.permission.${c.label}`, label: c.label, run: () => { c.run(); h.close(); } })) });
+		h.updateActions({ primary: afterPause.map(c => toAction({ id: `anyagent.permission.${c.label}`, label: c.label, run: () => { c.run(); if (!c.keepOpen) { h.close(); } } })) });
 	};
 	const update = () => {
 		if (!permissionRequests.isWaiting(request.id)) {
@@ -540,6 +572,9 @@ export function askCardPermission(notifications: INotificationService | undefine
 		}
 		showPaused();
 		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
+		if (seen) {
+			permissionRequests.shown(request.id);
+		}
 		if (!seen && !handle && !dismissed) {
 			// UI-210: the plain words, the first places and the buttons; "Show all" and "Details" open the whole request
 			// CI-216: a protected location needs the identity check: "Review" opens the request in a small dialog
@@ -549,14 +584,15 @@ export function askCardPermission(notifications: INotificationService | undefine
 			] : request.kind === 'wait' ? [
 				{ label: 'Run now', run: answer({ answer: 'once' }) },
 				{ label: 'Allow access…', run: review }
-			] : [];
-			toldCounting = counting();
-			handle = notifications.prompt(Severity.Warning, message(), afterPause.length ? [...afterPause, ...(toldCounting ? [pause] : [])] : [
+			] : [
 				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
 				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
 				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },
-				{ label: 'Details', keepOpen: true, run: () => openPermissionRequestDialog(request, 'details') }
-			], { priority: NotificationPriority.URGENT, plainLines: { links: showAll ? [{ label: showAll, href: showAllHref(request.id), title: 'Show everything this would touch' }] : [] } });
+				{ label: 'Details', keepOpen: true, run: () => { permissionRequests.holdCountdown(request.id); showPaused(); openPermissionRequestDialog(request, 'details'); } }
+			];
+			toldCounting = counting();
+			handle = notifications.prompt(Severity.Warning, message(), [...afterPause, ...(toldCounting ? [pause] : [])], { priority: NotificationPriority.URGENT, plainLines: { links: showAll ? [{ label: showAll, href: showAllHref(request.id), title: 'Show everything this would touch' }] : [] } });
+			permissionRequests.shown(request.id);
 			const h = handle;
 			const closed = h.onDidClose(() => {
 				closed.dispose();
@@ -596,12 +632,41 @@ export const LEFT_OUT_NOTE = 'Some protected items were left out of this result.
 
 /** CI-217: the note and its "Allow access…" text button, for a step row (Agent Central and the AI Agent card). */
 export function renderLeftOutNote(parent: HTMLElement, key: string): HTMLElement {
+	if (notAllowedCallOf(key)) {
+		return renderNotAllowedNote(parent, key);
+	}
 	const box = append(parent, $('span.anyagent-left-out', { style: 'display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; opacity: 0.85; flex-wrap: wrap;' }));
 	append(box, $(`span${ThemeIcon.asCSSSelector(Codicon.lock)}`, { 'aria-hidden': 'true' }));
-	append(box, $('span.anyagent-left-out-text', undefined, LEFT_OUT_NOTE));
+	append(box, $('span.anyagent-left-out-text', undefined, leftOutCallOf(key)?.note ?? LEFT_OUT_NOTE));
 	const b = append(box, $<HTMLButtonElement>('button.anyagent-left-out-allow', { type: 'button', title: 'See what was left out (after your PIN or Touch ID) and allow access to it', style: `${SECONDARY} font-size: 11.5px; padding: 1px 8px;` }));
 	append(b, $('span', undefined, 'Allow access…'));
 	b.onclick = e => { e.preventDefault(); e.stopPropagation(); openAllowAccessDialog(key); };
+	return box;
+}
+
+/** CI-284: a request nobody answered, not allowed: what it was, and "Always allow" for the next time. */
+function renderNotAllowedNote(parent: HTMLElement, key: string): HTMLElement {
+	const call = notAllowedCallOf(key)!;
+	const box = append(parent, $('span.anyagent-not-allowed', { role: 'status', style: 'display: inline-flex; align-items: flex-start; gap: 6px; font-size: 11.5px; min-width: 0;' }));
+	append(box, $(`span${ThemeIcon.asCSSSelector(Codicon.circleSlash)}`, { 'aria-hidden': 'true', style: 'color: inherit; opacity: 0.85; flex: none;' }));
+	const main = append(box, $('span', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0;' }));
+	const text = append(main, $('span.anyagent-not-allowed-text', { style: 'opacity: 0.85; overflow-wrap: anywhere; min-width: 0;' }));
+	const b = append(main, $<HTMLButtonElement>('button.anyagent-not-allowed-allow', { type: 'button', title: `${call.request.alwaysLabel}. ${call.request.alwaysTitle}`, style: `${SECONDARY} font-size: 11.5px; padding: 1px 8px;` }));
+	append(b, $('span', undefined, 'Always allow'));
+	const draw = () => {
+		text.textContent = `${call.done ? 'Was not allowed' : 'Not allowed'} (nobody answered): ${call.request.action}${call.done ? `. ${call.done}` : ''}`;
+		b.style.display = call.done ? 'none' : '';
+	};
+	draw();
+	b.onclick = e => {
+		e.preventDefault();
+		e.stopPropagation();
+		b.disabled = true;
+		allowNotAllowed(key).then(draw, err => {
+			b.disabled = false;
+			text.textContent = `It could not be allowed. Original error: ${err instanceof Error ? err.message : String(err)}`;
+		});
+	};
 	return box;
 }
 
@@ -628,7 +693,7 @@ export function openAllowAccessDialog(key: string): void {
 		append(panel, $('div', undefined, 'This result can no longer be run again. Run the request again instead.'));
 		return;
 	}
-	append(panel, $('div', { style: 'line-height: 1.45;' }, `${LEFT_OUT_NOTE} Confirm it is you to see what was left out and allow access to it. ${call.who} sees it only after you allow it and run the call again.`));
+	append(panel, $('div', { style: 'line-height: 1.45;' }, `${call.note ?? LEFT_OUT_NOTE} Confirm it is you to see what was left out and allow access to it. ${call.who} sees it only after you allow it and run the call again.`));
 	const status = append(panel, $('div.anyagent-allow-access-status', { role: 'status', style: 'opacity: 0.9;' }));
 	void renderAccessPanel(panel, service, { entries: call.entries, project: call.project, workspace: call.workspace, level: call.level ?? 'read', who: call.who, reason: 'see what was left out' }).then(result => {
 		if (!result) {

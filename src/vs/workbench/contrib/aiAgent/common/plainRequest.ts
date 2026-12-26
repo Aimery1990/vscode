@@ -5,9 +5,10 @@
 import { posix, win32 } from '../../../../base/common/path.js';
 import { CommandEffect, ICommandAct } from './commandActs.js';
 import { classifyCommand, ICommandClass, RiskKind } from './commandKind.js';
-import { IPermissionRequest, READ_TOOLS, requestFolders } from './permissionRequest.js';
+import { commandPathKey, IPermissionRequest, READ_TOOLS, requestFolders } from './permissionRequest.js';
+import { onlyReads, ticketOfCall, workspaceOfCall } from './requestActions.js';
 import { protectedPlaceWords } from './agentProtection.js';
-import type { ILimitRequest } from './aiRunLimit.js';
+import { ILimitRequest, runsAgainWords } from './aiRunLimit.js';
 
 /*
  * UI-210 (ANYAG-1055): a permission request in plain words, the same everywhere (the card, the notification, the chat,
@@ -153,7 +154,15 @@ function unique(places: readonly IPlainPlace[]): IPlainPlace[] {
 	return [...out.values()].map((p, i) => ({ p, i })).sort((a, b) => order.indexOf(a.p.verb) - order.indexOf(b.p.verb) || a.i - b.i).map(x => x.p);
 }
 
-function commandFacts(command: string, r: Pick<IPermissionRequest, 'place'>): IFacts {
+/**
+ * CI-281: whether the request is about places only: then what is only looked at and allowed already is left out of its
+ * list. Where the whole command is asked for (it sends data, runs a program ...) all it reads stays named.
+ */
+function aboutPlaces(r: Pick<IPermissionRequest, 'kind' | 'risks' | 'limit'>): boolean {
+	return !r.limit && (r.kind === 'folder' || r.kind === 'protected' || (r.kind === 'risk' && !!r.risks?.length && r.risks.every(k => k === 'outside')));
+}
+
+function commandFacts(command: string, r: Pick<IPermissionRequest, 'place' | 'kind' | 'missing' | 'folders' | 'risks' | 'limit'>): IFacts {
 	const windows = /^[A-Za-z]:[\\/]/.test(r.place?.cwd ?? r.place?.home ?? '');
 	const cls: ICommandClass = classifyCommand(command, windows);
 	const acts: readonly ICommandAct[] = cls.acts.length ? cls.acts : cls.kind === 'read' ? [{ effect: 'look' }] : [{ effect: 'run' }];
@@ -161,6 +170,7 @@ function commandFacts(command: string, r: Pick<IPermissionRequest, 'place'>): IF
 	const places: IPlainPlace[] = [];
 	let blind = acts.some(a => a.blind || a.effect === 'run' || a.effect === 'admin');
 	const isUrl = (t: string) => /^[a-z]+:\/\//i.test(t);
+	const free = new Set(aboutPlaces(r) ? r.place?.free : []);
 	for (const p of cls.paths) {
 		if (p.role === 'cd' || p.role === 'repo' || isUrl(p.path)) {
 			continue;
@@ -170,7 +180,10 @@ function commandFacts(command: string, r: Pick<IPermissionRequest, 'place'>): IF
 			blind = true;
 			continue;
 		}
-		places.push(place(p.does === 'delete' ? (p.role === 'list' ? 'Delete in' : 'Delete') : p.does === 'look' || p.role !== 'write' ? 'Look at' : 'Change', full));
+		const verb: PlaceVerb = p.does === 'delete' ? (p.role === 'list' ? 'Delete in' : 'Delete') : p.does === 'look' || p.role !== 'write' ? 'Look at' : 'Change';
+		if (verb !== 'Look at' || !free.has(commandPathKey(p))) {
+			places.push(place(verb, full));
+		}
 	}
 	for (const a of acts) {
 		if (a.sends) {
@@ -182,6 +195,13 @@ function commandFacts(command: string, r: Pick<IPermissionRequest, 'place'>): IF
 		const here = a.here ? absolute('.', a.here, r) : undefined;
 		if (here && a.effect !== 'look' && a.effect !== 'push') {
 			places.push(place(a.effect === 'delete' ? 'Delete in' : a.effect === 'change' || a.effect === 'undo' || a.effect === 'history' ? 'Change' : a.effect === 'download' ? 'Change' : 'Run in', here));
+		}
+	}
+	if (r.kind === 'folder' && !r.limit) {
+		// (the folder the command runs in, or one it only goes into)
+		const bare = requestFolders(r).map(f => f.replace(/[\\/]+$/, '') || f);
+		for (const f of bare.filter(f => !places.some(p => p.text === f || p.text.startsWith(`${f}${windows ? '\\' : '/'}`)))) {
+			places.push(place(effects.size === 1 && effects.has('look') ? 'Look at' : 'Run in', f));
 		}
 	}
 	const touches = (verbs: readonly PlaceVerb[]) => places.some(p => verbs.includes(p.verb));
@@ -213,7 +233,7 @@ function argsOf(r: Pick<IPermissionRequest, 'args'>): Record<string, unknown> {
 	}
 }
 
-function componentFacts(args: Readonly<Record<string, unknown>>, r: Pick<IPermissionRequest, 'place'>): IFacts {
+function componentFacts(args: Readonly<Record<string, unknown>>, r: IPermissionRequest): IFacts {
 	const config = args.config && typeof args.config === 'object' ? args.config as Record<string, unknown> : {};
 	const type = str(args.type);
 	if (str(config.shellScript)) {
@@ -230,14 +250,15 @@ function componentFacts(args: Readonly<Record<string, unknown>>, r: Pick<IPermis
 }
 
 /** CI-276: a program of the run was stopped outside the folders the run may change, or names a place there. */
-function limitFacts(limit: ILimitRequest): IFacts {
-	const again = limit.ran ? ['AnyAgent stopped it there. If you allow it, it runs again from the start.'] : [];
+function limitFacts(limit: ILimitRequest, tool: string): IFacts {
+	const again = [...(limit.ran ? [runsAgainWords(tool)] : []), ...(limit.locks ? [limit.locks] : [])];
 	const change = limit.paths.map(p => place('Change', p));
 	const facts = (title: string, does: readonly string[], level: PlainLevel, places: IPlainPlace[]): IFacts => ({ effects: new Set(), programs: [], places, blind: false, title, does: [...does, ...again], level });
 	const runs = `${limit.action.charAt(0).toLowerCase()}${limit.action.slice(1)}`;
 	switch (limit.what) {
 		case 'files': return facts('Wants to change files outside its folders', [`Changes files outside the folders it may change, when it ${runs.replace(/^run /, 'runs ')}.`], 'care', change);
 		case 'git': return facts('Wants to change git hooks or settings', ['Changes git hooks or settings of a project. What is written there can start programs later by itself.'], 'danger', change);
+		case 'records': return facts(`Wants to ${limit.records?.words} in ${limit.records?.repository}`, limit.records?.about ?? [], 'care', []);
 		case 'outside': return facts(`Wants to ${limit.paths.join(' and to ')}`, ['This one program then runs without the folder limit. It can change any of your files.'], 'danger', []);
 		case 'failed': return facts('Wants to run without the folder limit', ['AnyAgent could not keep this program to its folders, so it did not run.', 'If you allow it, this one program runs without the limit. It can change any of your files.', ...(limit.error ? [`Original error: ${limit.error}`] : [])], 'danger', []);
 	}
@@ -245,7 +266,7 @@ function limitFacts(limit: ILimitRequest): IFacts {
 
 function toolFacts(r: IPermissionRequest): IFacts {
 	if (r.limit && r.kind !== 'protected') {
-		return limitFacts(r.limit);
+		return limitFacts(r.limit, r.tool);
 	}
 	const args = argsOf(r);
 	const at = (p: string) => p ? absolute(p, [], r) ?? p : '';
@@ -282,7 +303,12 @@ function toolFacts(r: IPermissionRequest): IFacts {
 		case 'anyagent_run_ticket': case 'anyagent_execute_workflow': return own('Wants to run a ticket', 'Runs a ticket with all its steps.', 'care', [place('Run', `ticket ${ticket}${inWorkspace}`)]);
 	}
 	// AnyAgent's own words of the request ("Unlock the canvas of DEMO-0007 and change it")
-	const words = `${r.action.charAt(0).toLowerCase()}${r.action.slice(1)}`.replace(/^use anyagent_(\w+)/, (_m, t: string) => `use "${t.replace(/_/g, ' ')}"`);
+	const words = `${r.action.charAt(0).toLowerCase()}${r.action.slice(1)}`;
+	const about = ticketOfCall(args);
+	const from = workspaceOfCall(args);
+	if (onlyReads(r.tool)) {
+		return own(`Wants to ${words}`, ONLY_LOOKS, 'safe', about ? [place('Look at', `ticket ${about}${from ? ` (workspace ${from})` : ''}`)] : from ? [place('Look at', `workspace ${from}`)] : []);
+	}
 	return own(`Wants to ${words}`, `${words.charAt(0).toUpperCase()}${words.slice(1)}.`, 'care', ticket ? [place('Change', `ticket ${ticket}${inWorkspace}`)] : []);
 }
 
@@ -311,7 +337,7 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 			if (r.limit || r.readOnly) {
 				return `"Always allow" covers: changing files in ${requestFolders(r).join(', ')}. For ${whom}, until you set the folder to "Read only" or remove it in its settings.`;
 			}
-			return `"Always allow" covers: ${r.outside ? 'looking at and changing files in' : 'using'} ${requestFolders(r).join(', ')}. For ${whom}, until you remove the folder in its settings.`;
+			return `"Always allow" covers: ${r.looks || r.outside ? 'looking at files in' : 'using'} ${requestFolders(r).join(', ')}. For ${whom}, until you remove the folder in its settings.`;
 		case 'scope':
 			return `"Always allow" covers: changing every ticket of the card's own workspace. For ${whom}, until you change it in its settings.`;
 		case 'project':
@@ -325,7 +351,7 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 		}
 		case 'permission': {
 			const what: Readonly<Record<string, string>> = {
-				'files.read': 'looking at files', 'files.create': 'making new files', 'files.change': 'changing files', 'files.delete': 'deleting files', 'commands.run': 'running every command', 'ssh.run': 'working on other computers (SSH)', 'web.request': 'sending data to web addresses', 'components.run': 'running components'
+				'files.read': 'looking at files', 'files.create': 'making new files', 'files.change': 'changing files', 'files.delete': 'deleting files', 'commands.run': 'running every command', 'ssh.run': 'working on other computers (SSH)', 'web.request': 'sending data to web addresses', 'components.run': 'running components', 'workspaces.read': 'looking at the tickets and templates of all your other workspaces'
 			};
 			const where = r.missing.startsWith('files.') ? ' in the folders it may use' : '';
 			return `"Always allow" covers: ${what[r.missing] ?? `"${r.label ?? r.missing}"`}${where}, not only this time. For ${whom}, until you turn it off in its settings.`;

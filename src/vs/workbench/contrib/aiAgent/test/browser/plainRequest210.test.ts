@@ -57,7 +57,7 @@ suite('UI-210 permission requests in plain words', () => {
 		const outside = plainRequest({ ...buildPermissionRequest({ ...base, refusal: { kind: 'folder', missing: '/Users/me/Downloads', whereToAdd: 'w', error: 'e' }, tool: 'anyagent_read_file', args: { path: '~/Downloads/bill.txt' } }), place: at });
 		assert.deepStrictEqual([outside.asks, outside.title, outside.level, outside.does, outside.places.map(placeLine), outside.covers], [
 			'AI Agent "Reader" asks for your permission', 'Wants to look at a file outside this project', 'safe', ['Only looks at files outside this project. Nothing is changed.'], ['Look at: /Users/me/Downloads/bill.txt'],
-			'"Always allow" covers: looking at and changing files in /Users/me/Downloads. For this AI Agent card, until you remove the folder in its settings.'
+			'"Always allow" covers: looking at files in /Users/me/Downloads. For this AI Agent card, until you remove the folder in its settings.'
 		]);
 		const ticket = plainRequest(buildOnceRequest({ ...base, tool: 'anyagent_create_ticket', args: { title: 'Pay the bill', workspace_id: 'HOME-0000' }, why: 'w', needs: 'n' }));
 		assert.deepStrictEqual([ticket.title, ticket.does, ticket.places.map(placeLine), ticket.covers], ['Wants to make a new ticket in another workspace', ['Makes one new ticket. Nothing else is changed.'], ['Make: ticket "Pay the bill" (workspace HOME-0000)'], 'AnyAgent asks every time for this.']);

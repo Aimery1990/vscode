@@ -66,7 +66,7 @@ suite('CI-141 AI Agent tools, changes, answer check', () => {
 		assert.match((await checkAiAgentToolCall(ctx(), 'anyagent_execute_workflow', { workflow_uri: '/ws/ANYAG-0001/ANYAG-0002' }))!, /cannot run the ticket it runs in/);
 		assert.strictEqual(await checkAiAgentToolCall(ctx(), 'anyagent_execute_workflow', { workflow_uri: 'file:///ws/ANYAG-0001/ANYAG-0002/ANYAG-0003' }), undefined);
 		assert.match((await checkAiAgentToolCall(ctx(), 'anyagent_execute_workflow', { workflow_uri: '/ws/ANYAG-0010' }))!, /running the workflow 'ANYAG-0010' is outside/);
-		assert.match((await checkAiAgentToolCall(ctx({ scope: 'workspace' }), 'anyagent_execute_workflow', { workflow_uri: '/elsewhere/WF' }))!, /outside this AI Agent's change scope \(the whole workspace\)/);
+		assert.match((await checkAiAgentToolCall(ctx({ scope: 'workspace' }), 'anyagent_execute_workflow', { workflow_uri: '/elsewhere/WF' }))!, /may only change tickets of its own workspace \(ANYAG\), not '\/elsewhere\/WF'/);
 		// continue / stop: only the runs it started itself
 		assert.match((await checkAiAgentToolCall(ctx({ scope: 'workspace' }), 'anyagent_stop_workflow', { run_id: 'r1' }))!, /only continue or stop workflow runs it started itself.*'r1'/);
 		assert.strictEqual(await checkAiAgentToolCall(ctx({ startedWorkflowRunIds: new Set(['r1']) }), 'anyagent_resume_workflow_step', { run_id: 'r1' }), undefined);

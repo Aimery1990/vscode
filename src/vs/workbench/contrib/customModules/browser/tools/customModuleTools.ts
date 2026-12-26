@@ -30,6 +30,7 @@ import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, miss
 import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
 import { addVariablesToInputs, ambiguousVariablesSentence, findUndefinedCardVariables, inputCandidateNames, setInCodeSentences, usedByMap, variableKey } from '../../common/selfContainedInputs.js';
 import { templateModelCards } from '../../../workflowsManager/common/workflowModelCards.js';
+import { provenUserSaid, userWordsOf } from '../../../aiAgent/common/userSaid.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -872,7 +873,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		try {
-			const params = invocation.parameters as IGenerateCustomModuleParameters;
+			// CI-283: a user_said the user did not type is taken out
+			const params = provenUserSaid(invocation.parameters, userWordsOf(invocation.parameters)) as IGenerateCustomModuleParameters;
 			if (!params || !params.module_id) {
 				return toolError('Missing required parameter: \'module_id\' must be provided.');
 			}

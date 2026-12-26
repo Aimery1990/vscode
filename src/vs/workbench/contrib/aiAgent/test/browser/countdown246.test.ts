@@ -32,7 +32,7 @@ import { effectiveAiAgentConfig, failedAiAgentRunRecord, IAiAgentRunRecord, IAiA
 import { formatAiAgentLog, formatAiAgentStep } from '../../common/aiAgentOutput.js';
 import { INotRun } from '../../common/notRun.js';
 import { resultSentence } from '../../common/intentPlan.js';
-import { buildOnceRequest, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildRiskRequest, buildWaitRequest, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT, permissionNoteText, runAskingPermission } from '../../common/permissionRequest.js';
+import { withCountdown, buildOnceRequest, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildRiskRequest, buildWaitRequest, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT, permissionNoteText, runAskingPermission } from '../../common/permissionRequest.js';
 import { IAgentCredential, IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
@@ -45,7 +45,7 @@ import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
 /*
  * CI-246 (ANYAG-1015): a card about protected items can be paused; a protected location nobody answers is not run (and
- * nothing is allowed); no other request ends by itself; a repeated read is "Skipped", not "Not allowed".
+ * nothing is allowed); a repeated read is "Skipped", not "Not allowed".
  */
 suite('CI-246 countdown, pause, no answer, skipped reads', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -119,7 +119,7 @@ suite('CI-246 countdown, pause, no answer, skipped reads', () => {
 				void permissionRequests.ask(r, CancellationToken.None).then(a => got = a);
 				const box = draw(r);
 				const other = draw(r);
-				assert.match(line(box)!, r.kind === 'wait' ? /^Running in 1 s with them left out\.$/ : /^Not run in 1 s if you do not answer; the AI goes on without it\.$/);
+				assert.match(line(box)!, r.kind === 'wait' ? /^Running in 1 s with them left out\.$/ : /^Not allowed in 1 s$/);
 				assert.strictEqual(pauseOf(box).textContent, 'Pause');
 				act(box);
 				assert.strictEqual(line(box), PAUSED_TEXT);
@@ -144,7 +144,7 @@ suite('CI-246 countdown, pause, no answer, skipped reads', () => {
 		assert.ok(permissionRequests.isCounting(r.id));
 	});
 
-	test('nobody answers: the 10 s card runs, a protected location ends with "timeout"; 0 s: at once, never allowed; other kinds never end', async () => {
+	test('nobody answers: the 10 s card runs, a protected location ends with "timeout"; 0 s: at once, never allowed; without the wait of the setting the other kinds never end', async () => {
 		assert.deepStrictEqual(await permissionRequests.ask(wait('t1', 20), CancellationToken.None), { answer: 'once' });
 		assert.deepStrictEqual(await permissionRequests.ask(prot('t2', 20), CancellationToken.None), { answer: 'timeout', waitedSec: 0 });
 		assert.deepStrictEqual(await permissionRequests.ask(prot('t3', 0), CancellationToken.None), { answer: 'timeout', waitedSec: 0 });
@@ -158,11 +158,11 @@ suite('CI-246 countdown, pause, no answer, skipped reads', () => {
 			{ ...prot('o6'), kind: 'private' }
 		];
 		for (const r of others) {
-			// even with a wait set by mistake
-			const forced = { ...r, autoAnswerMs: 10 };
-			assert.strictEqual(countsDown(forced), false, r.kind);
-			void permissionRequests.ask(forced, CancellationToken.None);
-			assert.strictEqual(draw(forced).querySelector('.anyagent-permission-pause'), null);
+			// (CI-284: 0 in the setting)
+			const waits = withCountdown(r, 0);
+			assert.strictEqual(countsDown(waits), false, r.kind);
+			void permissionRequests.ask(waits, CancellationToken.None);
+			assert.strictEqual(draw(waits).querySelector('.anyagent-permission-pause'), null);
 		}
 		await sleep(60);
 		assert.strictEqual(permissionRequests.all().length, others.length, 'all of them still wait');

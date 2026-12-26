@@ -62,12 +62,12 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		assert.deepStrictEqual(r1.notGranted.map(g => g.permission), ['tickets.delete']);
 		assert.strictEqual(noWords.agentToolsGrantedBy, undefined);
 		const words: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Delete the old tickets.', agentTools: ['tickets.read', 'tickets.delete'] };
-		const r2 = grant(words, '请你删除旧的工单');
+		const r2 = grant(words, '请允许它 Delete tickets。');
 		assert.deepStrictEqual(words.agentTools, ['tickets.read', 'tickets.delete']);
-		assert.deepStrictEqual(r2.granted, [{ permission: 'tickets.delete', label: 'Delete tickets', because: 'you said "请你删除旧的工单"' }]);
+		assert.deepStrictEqual(r2.granted, [{ permission: 'tickets.delete', label: 'Delete tickets', because: 'you said "请允许它 Delete tickets。"' }]);
 		assert.deepStrictEqual(r2.notGranted, []);
 		const ws: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Use anyagent_list_workspaces to find the client.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'workspaces.read'] };
-		assert.deepStrictEqual(grant(ws, 'yes, it may look at the other workspaces').granted.map(g => g.permission), ['workspaces.read']);
+		assert.deepStrictEqual(grant(ws, 'yes, it may use other workspaces').granted.map(g => g.permission), ['workspaces.read']);
 		// a high-risk permission a person ticked before stays
 		const person: Record<string, unknown> = { type: 'ai_agent', agentGoal: 'Delete the old tickets.', agentTools: ['tickets.read', 'tickets.delete'], agentScope: 'workspace' };
 		const r3 = grant(person, undefined, ['tickets.read', 'tickets.delete']);
@@ -120,9 +120,9 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		// CI-196: no warning guessed from the goal words
 		assert.deepStrictEqual(checkWorkflowGraph(r.data).filter(w => w.problem === 'agent_missing_permission'), []);
 		// the user allowed deleting in the chat: update_card with user_said keeps it
-		const r2 = applyWorkflowEdits(r.data, [{ op: 'update_card', node: 'clean', card: 'Cleaner', settings: { agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.delete'] }, user_said: '请你删除旧工单' }], { newId });
+		const r2 = applyWorkflowEdits(r.data, [{ op: 'update_card', node: 'clean', card: 'Cleaner', settings: { agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.delete'] }, user_said: '请允许它 Delete tickets。' }], { newId });
 		assert.ok(r2.ok, r2.error);
-		assert.deepStrictEqual(r2.granted!.map(g => [g.permission, g.because]), [['tickets.delete', 'you said "请你删除旧工单"']]);
+		assert.deepStrictEqual(r2.granted!.map(g => [g.permission, g.because]), [['tickets.delete', 'you said "请允许它 Delete tickets。"']]);
 		// a title-only update does not touch permissions; limits_reason without limits and user_said on another card type are errors
 		assert.strictEqual(applyWorkflowEdits(r2.data, [{ op: 'update_card', node: 'make', card: 'Make Doc', title: 'Make the doc' }], { newId }).granted, undefined);
 		assert.match(applyWorkflowEdits(r2.data, [{ op: 'update_card', node: 'make', card: 'Make Doc', title: 'X', limits_reason: 'why' }], { newId }).error!, /"limits_reason" goes with the limit settings/);
