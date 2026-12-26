@@ -1,0 +1,274 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { URI } from '../../../../../base/common/uri.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ReaderTts } from '../../browser/readerTts.js';
+import { IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
+import { IQuickNotesConversionService, ITextTicketOptions } from '../../../quickNotes/browser/quickNotesConversionService.js';
+import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IReaderAudioClip } from '../../common/reader.js';
+
+/**
+ * Unit tests of the Reader "Read aloud" (B4, DEMOW-0123 / 0129 / 0131) with fake services:
+ * - a failed synthesis tells the user one plain sentence plus the original error;
+ * - without a speech model the browser voice reads the text and the user is told where to set a
+ *   Default Model; no audio file is written and no Note ticket is made (no fake beep);
+ * - with a speech model the wav is written under attachments/reader-audio/ and a Note child ticket
+ *   carrying the audio as a real attachment is made.
+ */
+
+/** Records what the test wrote to the ticket, so the assertions can look at it. */
+interface IFileWrite { readonly path: string; readonly bytes: number }
+
+class FakeFileService {
+	readonly writes: IFileWrite[] = [];
+	readonly folders: string[] = [];
+	/** The bytes a fake synthesis result gave; re-served when the note ticket copies the audio. */
+	audioBytes: Uint8Array | undefined;
+
+	async exists(uri: URI): Promise<boolean> {
+		return this.writes.some(w => w.path === uri.toString()) || this.folders.includes(uri.toString());
+	}
+
+	async createFolder(uri: URI): Promise<void> {
+		this.folders.push(uri.toString());
+	}
+
+	async writeFile(uri: URI, data: VSBuffer | Uint8Array): Promise<void> {
+		this.writes.push({ path: uri.toString(), bytes: data.byteLength });
+	}
+
+	async readFile(uri: URI): Promise<{ value: VSBuffer }> {
+		// the integrity wrapper reads and writes the manifest; give it a valid empty one so the
+		// baseline pass does not warn, and serve the audio bytes when the note copies the audio.
+		// The real IFileService.readFile resolves to an object with `value` (IFileContent).
+		if (uri.path.endsWith('attachments.manifest.json')) {
+			return { value: VSBuffer.fromString(JSON.stringify({ version: 1, entries: {} })) };
+		}
+		const write = this.writes.find(w => w.path === uri.toString());
+		if (write && this.audioBytes) {
+			return { value: VSBuffer.wrap(this.audioBytes) };
+		}
+		return { value: VSBuffer.wrap(new Uint8Array(8)) };
+	}
+
+	async resolve(_uri: URI): Promise<IFileStatWithMetadata> {
+		// one plain file child so the reconcile pass sees the attachments folder as non-empty
+		return {
+			name: 'x.wav',
+			isDirectory: false,
+			isSymbolicLink: false,
+			size: 8,
+			mtime: new Date(0),
+			children: []
+		} as unknown as IFileStatWithMetadata;
+	}
+}
+
+interface ICredentialOptions {
+	readonly defaultModel?: { providerId: string; modelId: string; credentialId?: string } | undefined;
+	readonly synthesis?: { success: boolean; audioBuffer?: Uint8Array; error?: string };
+}
+
+function makeCredentialService(options: ICredentialOptions): IAgentCredentialService {
+	return {
+		_serviceBrand: undefined,
+		onDidChangeCredentials: undefined as never,
+		onDidChangeDefaultModel: undefined as never,
+		getCredentials: async () => [],
+		getDefaultModel: () => options.defaultModel,
+		setDefaultModel: () => { /* not needed here */ },
+		addCredential: async () => ({ id: 'x', name: 'x', providerId: 'x', createdAt: 0 }),
+		updateCredential: async () => { /* not needed here */ },
+		removeCredential: async () => { /* not needed here */ },
+		getCredential: async () => undefined,
+		getApiKey: async () => undefined,
+		testConnection: async () => ({ success: true, message: 'ok' }),
+		fetchModels: async () => [],
+		refreshCredential: async () => { /* not needed here */ },
+		executePrompt: async () => ({ success: true, text: '' }),
+		synthesizeSpeech: async () => options.synthesis ?? { success: true, audioBuffer: new Uint8Array([1, 2, 3, 4]) },
+	} as unknown as IAgentCredentialService;
+}
+
+interface IConversionRecord { readonly options: ITextTicketOptions; readonly folder: URI }
+
+function makeConversionService(records: IConversionRecord[]): IQuickNotesConversionService {
+	return {
+		_serviceBrand: undefined,
+		getTicketTypes: async () => [{ id: 'note', name: 'Note' }, { id: 'task', name: 'Task' }],
+		getStatusOptions: async () => [],
+		polishNote: async () => { /* not needed here */ },
+		convertNote: async () => { /* not needed here */ },
+		editDefaultConversion: async () => { /* not needed here */ },
+		createNoteFromTicket: async () => undefined,
+		openLink: async () => { /* not needed here */ },
+		createTicketFromText: async (options: ITextTicketOptions) => {
+			const folder = URI.joinPath(options.parent, options.title.replace(/[^A-Za-z0-9]+/g, '-').slice(0, 20) || 'note');
+			records.push({ options, folder });
+			return { ticketId: 'NEW-1', folder, status: 'Todo' };
+		},
+	} as unknown as IQuickNotesConversionService;
+}
+
+interface INotice { readonly severity: string; readonly message: string }
+
+function makeNotificationService(notices: INotice[]): INotificationService {
+	return {
+		_serviceBrand: undefined,
+		notify: (notice: { severity: string; message: string }) => { notices.push({ severity: notice.severity, message: notice.message }); },
+		info: (message: string) => { notices.push({ severity: 'info', message }); },
+		warn: (message: string) => { notices.push({ severity: 'warning', message }); },
+		error: (err: Error | string) => { notices.push({ severity: 'error', message: typeof err === 'string' ? err : err.message }); },
+		status: (message: string) => { notices.push({ severity: 'info', message }); },
+		prompt: () => { /* not needed here */ },
+	} as unknown as INotificationService;
+}
+
+suite('UI-178 Reader read aloud', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	/** The fake speechSynthesis: every spoken text is recorded, so "the browser voice spoke it" is checkable. */
+	function withFakeSpeechSynthesis(run: (spoken: string[]) => Promise<void>): Promise<void> {
+		const spoken: string[] = [];
+		// readerTts.ts reads mainWindow.speechSynthesis (base/browser/window.js exports `mainWindow = window`),
+		// so the fake has to go on the window object, not on globalThis.
+		const g = globalThis as { window?: Record<string, unknown> };
+		if (!g.window) { g.window = {}; }
+		const fakeWindow = g.window;
+		const previous = fakeWindow['speechSynthesis'];
+		fakeWindow['speechSynthesis'] = {
+			cancel: () => { /* stops the previous reading aloud */ },
+			speak: (utterance: { text: string }) => { spoken.push(utterance.text); },
+		};
+		fakeWindow['SpeechSynthesisUtterance'] = class {
+			text: string;
+			onstart?: () => void;
+			onend?: () => void;
+			onerror?: () => void;
+			constructor(text: string) { this.text = text; }
+		};
+		return run(spoken).finally(() => {
+			fakeWindow['speechSynthesis'] = previous;
+		});
+	}
+
+	test('Read aloud failure shows one plain sentence with the original error', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		const notes: IConversionRecord[] = [];
+		const clips: IReaderAudioClip[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-1'),
+			credentialService: makeCredentialService({ defaultModel: { providerId: 'openai', modelId: 'tts-1' }, synthesis: { success: false, error: 'qwen endpoint said: quota exceeded' } }),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: clip => { clips.push(clip); },
+		});
+		const clip = await tts.readAloud('Some passage to read aloud.');
+		assert.strictEqual(clip, undefined, 'a failed synthesis makes no clip');
+		assert.strictEqual(clips.length, 0, 'no clip is stored when synthesis fails');
+		assert.strictEqual(notes.length, 0, 'no note ticket is made when synthesis fails');
+		assert.strictEqual(notices.length, 1, 'exactly one notice');
+		// one plain sentence first, then the original error (UI rule)
+		const message = notices[0].message;
+		assert.ok(message.startsWith('Could not generate audio.'), `starts with a plain sentence, got: ${message}`);
+		assert.ok(message.includes('Original error:'), `carries the original error marker, got: ${message}`);
+		assert.ok(message.includes('quota exceeded'), `includes the original error, got: ${message}`);
+		tts.dispose();
+	});
+
+	test('Read aloud without a speech model speaks with the browser voice and asks for a Default Model', async () => {
+		await withFakeSpeechSynthesis(async spoken => {
+			const notices: INotice[] = [];
+			const files = new FakeFileService();
+			const notes: IConversionRecord[] = [];
+			const clips: IReaderAudioClip[] = [];
+			const tts = new ReaderTts({
+				ticketFolder: URI.file('/tickets/T-1'),
+				credentialService: makeCredentialService({ defaultModel: undefined }),
+				fileService: files as unknown as IFileService,
+				notificationService: makeNotificationService(notices),
+				conversionService: makeConversionService(notes),
+				onClipSaved: clip => { clips.push(clip); },
+			});
+			const clip = await tts.readAloud('The quick brown fox jumps over the lazy dog.', 'fox.txt');
+			assert.ok(clip, 'a browser-voice clip is returned');
+			assert.strictEqual(clip!.browserVoice, true, 'the clip is marked as a browser voice reading');
+			assert.strictEqual(clip!.fileName, '', 'no audio file name: nothing is generated');
+			assert.deepStrictEqual(spoken, ['The quick brown fox jumps over the lazy dog.'], 'the browser voice speaks the selected text');
+			assert.strictEqual(files.writes.length, 0, 'no audio file is written (no fake tone)');
+			assert.strictEqual(notes.length, 0, 'no note ticket is made without a speech model');
+			assert.strictEqual(notices.length, 1, 'exactly one notice');
+			assert.ok(notices[0].message.includes('No Default Model is set'), `says what is missing, got: ${notices[0].message}`);
+			assert.ok(notices[0].message.includes('Settings > AI LLM Providers'), `says where to set it, got: ${notices[0].message}`);
+			assert.ok(notices[0].message.includes('Default Model'), `names the Default Model, got: ${notices[0].message}`);
+			tts.dispose();
+		});
+	});
+
+	test('Read aloud with a speech model saves wav and makes a note with the audio attachment', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]); // "RIFF..." like a wav header
+		const notes: IConversionRecord[] = [];
+		const clips: IReaderAudioClip[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-1'),
+			credentialService: makeCredentialService({ defaultModel: { providerId: 'openai', modelId: 'tts-1' }, synthesis: { success: true, audioBuffer: files.audioBytes } }),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: clip => { clips.push(clip); },
+		});
+		const clip = await tts.readAloud('A passage with a speech model set.', 'doc.md');
+		assert.ok(clip, 'a clip is returned');
+		assert.ok(clip!.fileName.endsWith('.wav'), 'the clip is a wav file');
+		assert.notStrictEqual(clip!.browserVoice, true, 'a real synthesis is not a browser voice clip');
+		assert.strictEqual(clips.length, 1, 'the clip is stored on the card');
+		// the wav is written under the ticket attachments/reader-audio/
+		const audioWrites = files.writes.filter(w => w.path.includes('/attachments/reader-audio/'));
+		assert.ok(audioWrites.length >= 1, `the wav is written under attachments/reader-audio/, writes: ${JSON.stringify(files.writes.map(w => w.path))}`);
+		assert.ok(audioWrites.some(w => w.path.endsWith(clip!.fileName)), 'the write is the clip file itself');
+		assert.ok(audioWrites.some(w => w.bytes === files.audioBytes!.length), 'the write carries the synthesized bytes');
+		// a Note child ticket is made and carries the audio as a real attachment; wait for it
+		// deterministically (no setTimeout guessing): the getter resolves when it is done
+		await tts.noteTicketMade;
+		assert.strictEqual(notes.length, 1, 'exactly one note child ticket is made');
+		const note = notes[0];
+		assert.strictEqual(note.options.ticketType, 'note', 'the child ticket is a note');
+		assert.ok(note.options.title.length > 0, 'the note has a title');
+		assert.ok(note.options.description.includes('Read aloud'), 'the description says it is a read aloud note');
+		assert.ok(note.options.description.includes('attachments/reader-audio/'), 'the description points at the audio folder');
+		assert.ok(note.options.description.includes('## My notes'), 'the description has the empty My notes section');
+		// the audio copy into the note folder went through the file service too
+		const noteAudioWrites = files.writes.filter(w => w.path.startsWith(note.folder.toString()) && w.path.includes('/attachments/reader-audio/'));
+		assert.strictEqual(noteAudioWrites.length, 1, 'the note carries the audio as an attachment file');
+		assert.ok(noteAudioWrites[0].path.endsWith(clip!.fileName), 'the note attachment is the same audio file');
+		assert.strictEqual(notices.length, 0, 'a successful reading aloud needs no error notice');
+		tts.dispose();
+	});
+
+	test('an empty selection asks for text first', async () => {
+		const notices: INotice[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-1'),
+			credentialService: makeCredentialService({ defaultModel: { providerId: 'openai', modelId: 'tts-1' } }),
+			fileService: new FakeFileService() as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService([]),
+			onClipSaved: () => { /* not needed here */ },
+		});
+		const clip = await tts.readAloud('   ');
+		assert.strictEqual(clip, undefined);
+		assert.strictEqual(notices.length, 1);
+		assert.ok(notices[0].message.includes('Select some text'), 'asks for a selection first');
+		tts.dispose();
+	});
+});

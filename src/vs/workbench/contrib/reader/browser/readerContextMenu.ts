@@ -129,7 +129,7 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 	 * B6: appends a chat answer to a note: the selected chat text becomes the quote of a new note
 	 * whose description ends with the answer, so the note carries both the question context and the answer.
 	 */
-	private async addToNote(context: IReaderSelectionContext, ticketFolder: URI, selectedText: string, answer: string): Promise<void> {
+	private async addToNote(context: IReaderSelectionContext, ticketFolder: URI, selectedText: string, answer: string): Promise<string | undefined> {
 		try {
 			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
 			const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];

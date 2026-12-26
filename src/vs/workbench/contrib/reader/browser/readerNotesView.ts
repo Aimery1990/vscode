@@ -9,15 +9,14 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { IReaderSelectionContext } from './readerDocumentView.js';
-import { IReaderNoteEntry, readNoteChildren, readNoteBodyText } from '../common/readerNotes.js';
+import type { IReaderSelectionContext } from './readerDocumentView.js';
+import { IReaderNoteEntry, IParsedNoteMeta, readNoteChildren, readNoteBodyText } from '../common/readerNotes.js';
 
 // The note reading logic (real ticket fields, any workspace code) lives in common/readerNotes.ts so the
 // Node unit tests can drive it without a DOM. It is re-exported here because the widget, the menu and
-// the browser tests use these names from this file.
+// the browser tests use these names from this file. Interfaces are re-exported with `export type` so a
+// transpile-only build (esbuild) does not emit them as runtime values.
 export {
-	IReaderNoteEntry,
-	IParsedNoteMeta,
 	InMemoryNoteFileService,
 	TICKET_FILE_CANDIDATES,
 	firstExcerptLine,
@@ -33,6 +32,7 @@ export {
 	readNoteTitle,
 	stripTicketFrontMatter
 } from '../common/readerNotes.js';
+export type { IReaderNoteEntry, IParsedNoteMeta, IReaderNoteFileService } from '../common/readerNotes.js';
 
 /**
  * UI-178 Reader: the right column's upper half — the reading notes of this ticket. A note is a

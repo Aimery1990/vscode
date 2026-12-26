@@ -24,6 +24,12 @@ export interface IReaderChatHostOptions {
 	readonly onContextMenu?: (context: IReaderSelectionContext, x: number, y: number) => void;
 }
 
+/** The minimal shape of the chat widget's session records "Add to note" reads (the widget keeps them private). */
+type ChatSessionShape = {
+	sessions?: Array<{ id: string; messages: Array<{ role: string; content: string }> }>;
+	currentSessionId?: string;
+};
+
 export class ReaderChatHost extends Disposable {
 
 	private readonly widget: CenteredChatWidget;
@@ -70,14 +76,11 @@ export class ReaderChatHost extends Disposable {
 	/** B6: the text of the latest chat answer, for "Add to note"; the chat keeps its own history. */
 	latestAnswer(): string | undefined {
 		try {
-			// read the current chat session's messages straight off the widget (a minimal shape, so this
-			// file does not depend on the chat's internal record types): the last assistant message is the
-			// latest answer. The old getLatestResponse() did not exist on the widget, so "Add to note"
-			// never got an answer (ticket DEMOW-0122).
-			const w = this.widget as CenteredChatWidget & {
-				sessions?: Array<{ messages?: Array<{ role?: string; content?: string }> }>;
-				currentSessionId?: string;
-			};
+			// read the current chat session's messages straight off the widget: the last assistant message
+			// is the latest answer. The widget keeps its sessions in private members, so the shape goes
+			// through `unknown` (a plain cross type would collapse to never). The old getLatestResponse()
+			// did not exist on the widget, so "Add to note" never got an answer (ticket DEMOW-0122).
+			const w = this.widget as unknown as ChatSessionShape;
 			const session = w.sessions?.find(s => s.id === w.currentSessionId);
 			const messages = session?.messages ?? [];
 			for (let i = messages.length - 1; i >= 0; i--) {

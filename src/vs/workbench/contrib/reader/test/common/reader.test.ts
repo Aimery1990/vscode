@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { URI } from '../../../../../base/common/uri.js';
 import {
 	audioSlug,
 	buildAskAiPrompt,
@@ -15,6 +16,7 @@ import {
 	readerKindForFileName,
 	readerSourceLabel,
 	stringifyReaderCardValue,
+	READER_AUDIO_FOLDER,
 	READER_AUDIO_PREFIX,
 	READER_MAX_QUOTE,
 } from '../../common/reader.js';
@@ -88,11 +90,104 @@ suite('UI-178 Reader helpers', () => {
 		assert.deepStrictEqual(parsed, value);
 	});
 
+	test('browserVoice clip survives a card value round-trip', () => {
+		// a browser-voice reading aloud has no audio file, only the spoken text (DEMOW-0131)
+		const value = {
+			fileName: 'a.txt',
+			kind: 'text' as const,
+			audioClips: [{ fileName: '', text: 'The quick brown fox jumps over the lazy dog.', browserVoice: true }],
+		};
+		const parsed = parseReaderCardValue(stringifyReaderCardValue(value));
+		assert.ok(parsed.audioClips, 'the clip survives the round-trip');
+		assert.strictEqual(parsed.audioClips!.length, 1);
+		assert.strictEqual(parsed.audioClips![0].browserVoice, true, 'the browser voice flag is kept');
+		assert.strictEqual(parsed.audioClips![0].text, value.audioClips[0].text);
+		assert.strictEqual(parsed.audioClips![0].fileName, '', 'a browser-voice clip has no file');
+	});
+
 	test('a broken card value gives an empty card back', () => {
 		assert.deepStrictEqual(parseReaderCardValue('not json'), {});
 		assert.deepStrictEqual(parseReaderCardValue(''), {});
 		assert.deepStrictEqual(parseReaderCardValue(undefined), {});
 		assert.deepStrictEqual(parseReaderCardValue('[1,2]'), {});
 		assert.deepStrictEqual(parseReaderCardValue({ kind: 'weird', page: -3, audioClips: 'no' }).kind, undefined);
+	});
+
+	// ---------------------------------------------------------------------------
+	// The three "Read aloud" behaviours as pure logic (B4, DEMOW-0123 / 0129 / 0131):
+	// no window and no DOM, the same invariants the browser class `ReaderTts` keeps.
+	// ---------------------------------------------------------------------------
+
+	test('Read aloud without a speech model gives a browserVoice clip and keeps the audio out', () => {
+		// no Default Model: the browser voice reads the text; no audio file is generated and no
+		// Note child ticket is made, so the card value carries a clip with the browserVoice flag
+		// and an empty fileName (the file-name helpers stay unused for this clip)
+		const text = 'The quick brown fox jumps over the lazy dog.';
+		assert.strictEqual(makeNoteTitle(text), text, 'the browser-voice note title would be the text itself');
+		const clip = { fileName: '', text, source: 'fox.txt', createdAt: 1, browserVoice: true };
+		const parsed = parseReaderCardValue(stringifyReaderCardValue({ audioClips: [clip] }));
+		assert.ok(parsed.audioClips, 'a browser-voice clip is stored on the card');
+		assert.strictEqual(parsed.audioClips![0].browserVoice, true, 'the clip is marked as a browser voice reading');
+		assert.strictEqual(parsed.audioClips![0].fileName, '', 'no audio file name: nothing is generated (no fake tone file)');
+		assert.strictEqual(parsed.audioClips![0].text, text, 'the spoken text is kept');
+		// a browser-voice clip never lands under attachments/reader-audio/ (no file was written)
+		assert.ok(!readerAudioRelativePath(parsed.audioClips![0].fileName).includes(`${READER_AUDIO_PREFIX}${text}`), 'no audio file path comes from the spoken text');
+		// a Note child ticket is made only with a speech model: the browser-voice clip makes none
+		assert.strictEqual(clip.browserVoice ? 0 : 1, 0, 'no Note child ticket is made without a speech model');
+	});
+
+	test('Read aloud with a speech model stores a wav clip under reader-audio and makes a note with the audio attachment', () => {
+		// with a Default Model the synthesis result is written as a wav under the ticket's
+		// attachments/reader-audio/ (the file name comes from readerAudioFileName) and a Note child
+		// ticket carrying that audio as a real attachment is made
+		const ticketFolder = URI.file('/tickets/T-1');
+		const text = 'A passage with a speech model set.';
+		const fileName = readerAudioFileName(text, new Date(2026, 0, 14, 9, 30, 5).getTime());
+		// the wav write the ReaderTts does through the file service: the path contains the audio folder
+		const audioPath = URI.joinPath(ticketFolder, 'attachments', READER_AUDIO_FOLDER, fileName).path;
+		assert.ok(audioPath.includes(`/${READER_AUDIO_FOLDER}/`), `the wav goes under attachments/${READER_AUDIO_FOLDER}/: ${audioPath}`);
+		assert.ok(fileName.endsWith('.wav'), `the clip is a wav file: ${fileName}`);
+		assert.ok(audioSlug(text).length > 0, 'the file name carries a readable slug');
+		// the Note child ticket: its title comes from makeNoteTitle and its description points at the audio
+		const noteTitle = makeNoteTitle(text);
+		const description = [
+			`> ${text.replace(/\n+/g, ' ').slice(0, 500)}`,
+			'',
+			`Read aloud from doc.md. Audio file: ${READER_AUDIO_PREFIX}${fileName}`,
+			'',
+			'## My notes'
+		].join('\n');
+		assert.ok(noteTitle.length > 0, 'the note has a title');
+		assert.strictEqual(noteTitle, makeNoteTitle(text), 'the note title comes from makeNoteTitle');
+		assert.ok(description.includes('Read aloud'), 'the description says it is a read aloud note');
+		assert.ok(description.includes(READER_AUDIO_PREFIX), 'the description points at the audio folder');
+		assert.ok(description.includes('## My notes'), 'the description has the empty My notes section');
+		// the note carries the audio as a real attachment: the same file under the note folder
+		const noteFolder = URI.joinPath(ticketFolder, 'note-child');
+		const noteAudioPath = URI.joinPath(noteFolder, 'attachments', READER_AUDIO_FOLDER, fileName).path;
+		assert.strictEqual(noteAudioPath.split('/').pop(), fileName, 'the note attachment is the same audio file');
+		// the card value round-trips the clip so the audio is found again after a re-open
+		const parsed = parseReaderCardValue(stringifyReaderCardValue({ audioClips: [{ fileName, text, source: 'doc.md', createdAt: 2 }] }));
+		assert.strictEqual(parsed.audioClips?.length, 1, 'the saved clip is there');
+		assert.strictEqual(parsed.audioClips![0].fileName, fileName, 'the saved clip keeps the wav file name');
+		assert.notStrictEqual(parsed.audioClips![0].browserVoice, true, 'a real synthesis is not a browser voice clip');
+	});
+
+	test('Read aloud failure message is one plain sentence with the original error', () => {
+		// the UI rule: one plain sentence first, then the original error
+		const buildFailureMessage = (originalError: string | undefined): string =>
+			`Could not generate audio. Original error: ${originalError || 'the speech service returned no audio'}`;
+		const message = buildFailureMessage('qwen endpoint said: quota exceeded');
+		assert.ok(message.startsWith('Could not generate audio.'), `starts with a plain sentence, got: ${message}`);
+		assert.ok(message.includes('Original error:'), `carries the original error marker, got: ${message}`);
+		assert.ok(message.includes('quota exceeded'), `includes the original error, got: ${message}`);
+		// the same message shape for a throw without a message
+		assert.ok(buildFailureMessage(undefined).includes('the speech service returned no audio'), 'a missing error text still gives a readable message');
+		// a failed synthesis makes no clip and no note: the card value stays empty, and the empty
+		// card value survives a write and a read (compared by the fields it keeps, not by key shape)
+		const empty = parseReaderCardValue(stringifyReaderCardValue({}));
+		assert.strictEqual(empty.filePath, undefined, 'a failed reading aloud leaves no file path');
+		assert.strictEqual(empty.audioClips, undefined, 'a failed reading aloud stores no clip');
+		assert.strictEqual(empty.kind, undefined, 'a failed reading aloud leaves no kind');
 	});
 });

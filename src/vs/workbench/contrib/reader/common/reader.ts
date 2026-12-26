@@ -215,6 +215,9 @@ export function stringifyReaderCardValue(value: IReaderCardValue | undefined): s
 			text: clip.text,
 			...(clip.source ? { source: clip.source } : {}),
 			...(typeof clip.createdAt === 'number' ? { createdAt: clip.createdAt } : {}),
+			// a clip without a file is a browser-voice reading aloud; keep the flag so the card
+			// still speaks it with the Web Speech API after a re-open (DEMOW-0131)
+			...(clip.browserVoice ? { browserVoice: true } : {}),
 		}));
 	}
 	return JSON.stringify(result);
@@ -239,7 +242,10 @@ function parseAudioClips(raw: unknown): readonly IReaderAudioClip[] | undefined 
 			text: typeof item['text'] === 'string' ? item['text'] : '',
 			source: typeof item['source'] === 'string' ? item['source'] : undefined,
 			createdAt: positiveInteger(item['createdAt']),
+			// only a real browser-voice clip carries the flag; a normal clip has no key at all, so a
+			// deepStrictEqual round-trip comparison is not tripped by `browserVoice: undefined`
+			...(item['browserVoice'] === true ? { browserVoice: true } : {}),
 		}))
-		.filter(clip => !!clip.fileName);
+		.filter(clip => !!clip.fileName || !!clip.text); // a browser-voice clip has no file but keeps its text
 	return clips.length ? clips : undefined;
 }

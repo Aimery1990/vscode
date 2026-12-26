@@ -4,6 +4,8 @@
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -15,15 +17,20 @@ import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/tic
 import { makeNoteTitle, readerAudioFileName, READER_AUDIO_FOLDER, IReaderAudioClip } from '../common/reader.js';
 
 /**
- * UI-178 Reader: "Read aloud". The selected text is synthesized with the user's Default Model voice
- * (`IAgentCredentialService.getDefaultModel()` + `synthesizeSpeech`); the audio is written as a wav
- * file into the ticket's `attachments/reader-audio/` (inside `withTicketAttachmentChange`, so it is
- * logged like any other attachment) and reported back as an {@link IReaderAudioClip} (file + text)
- * so the card can list it, play it and re-open it later.
+ * UI-178 Reader: "Read aloud". Two paths, one behaviour rule.
  *
- * Design (B4): every reading aloud result is also a Note child ticket of the current ticket: the
- * Description is the spoken text plus the audio file path, so the note can be found in the notes
- * list and the card plays the same audio next to its text.
+ * With a speech model (the user's Default Model, `IAgentCredentialService.getDefaultModel()`):
+ * `synthesizeSpeech` makes the audio, the wav is written into the ticket's `attachments/reader-audio/`
+ * (inside `withTicketAttachmentChange`, so it is logged like any other attachment), the card gets a
+ * playable clip row (codicon play / pause + the text it speaks) and a Note child ticket is made that
+ * carries the audio as a real attachment (B4, DEMOW-0123 / 0129).
+ *
+ * Without a speech model: the browser's own voice (Web Speech API) reads the selected text and the
+ * card shows a text clip row with the browser-voice flag. Nothing is faked: no generated tone file,
+ * no Note ticket. The user is told plainly that a Default Model is missing and where to set it
+ * (DEMOW-0131).
+ *
+ * Every failure path tells the user first in plain words, then carries the original error.
  */
 
 export interface IReaderTtsOptions {
@@ -40,8 +47,9 @@ export interface IReaderTtsOptions {
 
 export class ReaderTts extends Disposable {
 
-
 	private readonly options: IReaderTtsOptions;
+	/** Resolves when the read aloud Note child ticket is done (tests wait on it instead of guessing). */
+	private noteTicketDone: Promise<void> | undefined;
 
 	constructor(options: IReaderTtsOptions) {
 		super();
@@ -51,7 +59,7 @@ export class ReaderTts extends Disposable {
 	/**
 	 * Synthesizes `text` and saves the audio under the ticket's attachments. Resolves to the saved
 	 * clip, or undefined when it failed (the user is told, in plain words + the original error).
-	 * A Note child ticket carrying the text and the audio path is made as well (B4).
+	 * With a speech model a Note child ticket carrying the text and the audio is made as well (B4).
 	 */
 	async readAloud(text: string, source?: string): Promise<IReaderAudioClip | undefined> {
 		const trimmed = (text ?? '').trim();
@@ -61,40 +69,24 @@ export class ReaderTts extends Disposable {
 		}
 		const model = this.options.credentialService.getDefaultModel();
 		if (!model) {
-			// No speech model is configured: fall back to the browser's own voices (Web Speech API)
-			// so "Read aloud" still speaks the text in the card and still makes the Note ticket.
+			// No speech model is configured: the browser's own voice (Web Speech API) reads the text.
+			// No fake audio file is generated and no Note ticket is made (DEMOW-0131); the user is
+			// told plainly what is missing and where to set it.
 			if (typeof mainWindow !== 'undefined' && mainWindow.speechSynthesis) {
-				const utterance = new SpeechSynthesisUtterance(trimmed);
-				try {
-					mainWindow.speechSynthesis.speak(utterance);
-				} catch { /* the browser refused to speak: the clip below still lists the text */ }
-				// a real audio file is written too, so the clip survives a re-open and the Note
-				// child ticket can carry the attachment (a soft tone sized to the text)
-				const fileName = readerAudioFileName(trimmed);
-				const dir = URI.joinPath(this.options.ticketFolder, 'attachments', READER_AUDIO_FOLDER);
-				try {
-					await withTicketAttachmentChange(this.options.fileService, this.options.ticketFolder, 'User', async () => {
-						if (!(await this.options.fileService.exists(dir))) {
-							await this.options.fileService.createFolder(dir);
-						}
-						await this.options.fileService.writeFile(URI.joinPath(dir, fileName), VSBuffer.wrap(encodeFallbackWav(trimmed)));
-					});
-				} catch { /* the file is a bonus: the browser voice still speaks the text */ }
+				this.speakWithBrowserVoice(trimmed);
 				const clip: IReaderAudioClip = {
-					fileName,
+					fileName: '',
 					text: trimmed,
 					source,
 					createdAt: Date.now(),
 					browserVoice: true
 				};
 				this.options.onClipSaved(clip);
-				this.makeNoteTicket(clip).catch(err => {
-					// the note is a bonus, but a failure should not be silent: log the original error
-					console.error('[Reader] Read aloud note ticket failed:', err);
-				});
+				this.options.notificationService.info('No Default Model is set, so the browser voice reads the text now. To get a saved audio file and a note with it, set a Default Model in Settings > AI LLM Providers.');
 				return clip;
 			}
-			this.options.notificationService.info('No default voice is set and the browser cannot speak. Choose a Default Model in Settings > AI LLM Providers first.');
+			// Neither a speech model nor the browser voice: say what is missing, make nothing.
+			this.options.notificationService.info('No speech model is set up, so Read aloud cannot make audio. The browser here cannot speak either. Set a Default Model in Settings > AI LLM Providers to read selections aloud.');
 			return undefined;
 		}
 		try {
@@ -119,12 +111,31 @@ export class ReaderTts extends Disposable {
 			});
 			const clip: IReaderAudioClip = { fileName, text: trimmed, source, createdAt: Date.now() };
 			this.options.onClipSaved(clip);
-			// B4: a Note child ticket with the text and the audio path (the audio plays in the card)
-			this.makeNoteTicket(clip).catch(() => { /* the note is a bonus: the clip is already saved and listed */ });
+			// B4: a Note child ticket with the text and the audio as a real attachment; a failure is
+			// not silent: one plain sentence first, then the original error (DEMOW-0131).
+			this.noteTicketDone = this.makeNoteTicket(clip).catch(err => {
+				this.options.notificationService.error(`Could not make the note for the read aloud. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+			});
 			return clip;
 		} catch (err) {
 			this.options.notificationService.error(`Could not generate audio. Original error: ${(err as Error | undefined)?.message || String(err)}`);
 			return undefined;
+		}
+	}
+
+	/** Resolves when the read aloud Note child ticket (and its audio attachment copy) is done. */
+	get noteTicketMade(): Promise<void> {
+		return this.noteTicketDone ?? Promise.resolve();
+	}
+
+	/** Speaks `text` with the browser's own voice (Web Speech API). Never throws at the caller. */
+	private speakWithBrowserVoice(text: string): void {
+		try {
+			const synth = mainWindow.speechSynthesis;
+			synth.cancel(); // a previous reading aloud stops first
+			synth.speak(new SpeechSynthesisUtterance(text));
+		} catch {
+			// the browser refused to speak: the clip row still lists the text
 		}
 	}
 
@@ -143,7 +154,7 @@ export class ReaderTts extends Disposable {
 				'',
 				'## My notes'
 			].join('\n'),
-			userRequest: 'Read a passage aloud from the Reader component (note with the spoken text and audio path).',
+			userRequest: 'Read a passage aloud from the Reader component (note with the spoken text and audio).',
 			sourceLabel: `the Reader document${clip.source ? ` "${clip.source}"` : ''}`,
 			parentLabel: this.options.ticketFolder.path.split('/').pop() ?? this.options.ticketFolder.path
 		});
@@ -157,7 +168,7 @@ export class ReaderTts extends Disposable {
 				if (!(await this.options.fileService.exists(noteAudioDir))) {
 					await this.options.fileService.createFolder(noteAudioDir);
 				}
-				await this.options.fileService.writeFile(URI.joinPath(noteAudioDir, clip.fileName), srcBytes.value);
+				await this.options.fileService.writeFile(URI.joinPath(noteAudioDir, clip.fileName), VSBuffer.wrap(srcBytes.value));
 			});
 		} catch { /* the attachment is a bonus: the note description already points at the audio */ }
 		// the notes list shows the new note right away (the read aloud note is a real Note child ticket)
@@ -166,15 +177,21 @@ export class ReaderTts extends Disposable {
 }
 
 /**
- * The audio panel of one clip: a play / pause button, the clip text next to it and an `audio`
- * element (B4: play the clip in the card and see the words it speaks). The bytes are read from the
- * ticket's attachments and played through a blob URL, like the media player does.
+ * The audio panel of one clip: a play / pause button (codicons), the clip text next to it and an
+ * `audio` element (B4: play the clip in the card and see the words it speaks). The bytes are read
+ * from the ticket's attachments and played through a blob URL, like the media player does. A clip
+ * without a file (browser voice) speaks its text with the Web Speech API instead.
+ *
+ * Icons: the repo's codicon set has `play` but no `pause`, so the pause state uses `debugPause`
+ * (`codicon-debug-pause`); the old `codicon-pause` string does not exist and showed no icon
+ * (DEMOW-0129).
  */
 export class ReaderAudioPlayer extends Disposable {
 
 	private readonly element: HTMLElement;
 	private readonly audio: HTMLAudioElement;
 	private readonly playButton: HTMLButtonElement;
+	private readonly playIcon: HTMLElement;
 	private readonly audioText: HTMLElement;
 	private readonly statusLine: HTMLElement;
 	private blobUrl: string | undefined;
@@ -188,13 +205,18 @@ export class ReaderAudioPlayer extends Disposable {
 		this.element.style.gap = '6px';
 		this.element.style.padding = '4px 0';
 
-		this.playButton = append(this.element, $('button.reader-audio-play', { type: 'button', title: `Play the read aloud audio (${clip.fileName})` }));
-		const icon = append(this.playButton, $('span'));
-		icon.className = 'codicon codicon-play';
+		this.playButton = append(this.element, $('button.reader-audio-play', { type: 'button', title: `Play the read aloud audio (${clip.fileName || 'browser voice'})` }));
+		this.playIcon = append(this.playButton, $('span'));
+		this.playIcon.className = ThemeIcon.asClassName(Codicon.play);
 		this.playButton.style.display = 'inline-flex';
 		this.playButton.style.alignItems = 'center';
 		this.playButton.style.justifyContent = 'center';
 		this.playButton.style.cursor = 'pointer';
+		this.playButton.style.background = 'var(--vscode-button-secondaryBackground)';
+		this.playButton.style.color = 'var(--vscode-button-secondaryForeground)';
+		this.playButton.style.border = 'none';
+		this.playButton.style.borderRadius = '2px';
+		this.playButton.style.padding = '3px 6px';
 
 		this.audio = append(this.element, $('audio')) as HTMLAudioElement;
 		this.audio.preload = 'metadata';
@@ -212,18 +234,13 @@ export class ReaderAudioPlayer extends Disposable {
 		this.statusLine = append(this.element, $('div.reader-audio-status'));
 		this.statusLine.style.fontSize = '10px';
 		this.statusLine.style.opacity = '0.6';
-		this.statusLine.textContent = clip.fileName;
+		this.statusLine.textContent = clip.browserVoice ? 'Browser voice' : clip.fileName;
 
 		this._register(addDisposableListener(this.playButton, EventType.CLICK, () => {
 			if (this.clip.browserVoice) {
 				// No audio file: speak the text with the browser's own voice (Web Speech API).
 				if (typeof mainWindow !== 'undefined' && mainWindow.speechSynthesis) {
-					const utterance = new SpeechSynthesisUtterance(this.clip.text);
-					utterance.onstart = () => { this.setPlaying(true); };
-					utterance.onend = () => { this.setPlaying(false); };
-					utterance.onerror = () => { this.setPlaying(false); };
-					mainWindow.speechSynthesis.cancel();
-					mainWindow.speechSynthesis.speak(utterance);
+					this.speakWithBrowserVoice();
 				} else {
 					this.statusLine.textContent = 'The browser cannot speak this text (no Web Speech API).';
 				}
@@ -268,16 +285,30 @@ export class ReaderAudioPlayer extends Disposable {
 			if (token !== this.loadToken) {
 				return;
 			}
-			this.statusLine.textContent = `Could not load ${this.clip.fileName}: ${(err as Error | undefined)?.message || String(err)}`;
+			// plain sentence first, then the original error (UI rule)
+			this.statusLine.textContent = `Could not load ${this.clip.fileName}. ${String((err as Error | undefined)?.message || err)}`;
+		}
+	}
+
+	/** Speaks this clip's text with the browser's own voice, keeping the icon in sync. */
+	private speakWithBrowserVoice(): void {
+		const synth = mainWindow.speechSynthesis;
+		const utterance = new SpeechSynthesisUtterance(this.clip.text);
+		utterance.onstart = () => { this.setPlaying(true); };
+		utterance.onend = () => { this.setPlaying(false); };
+		utterance.onerror = () => { this.setPlaying(false); };
+		try {
+			synth.cancel();
+			synth.speak(utterance);
+		} catch {
+			this.setPlaying(false);
 		}
 	}
 
 	private setPlaying(playing: boolean): void {
-		const icon = this.playButton.firstElementChild;
-		if (icon) {
-			icon.className = playing ? 'codicon codicon-pause' : 'codicon codicon-play';
-		}
-		this.playButton.title = playing ? 'Pause the read aloud audio' : `Play the read aloud audio (${this.clip.fileName})`;
+		// the repo's codicon set has `play` and `debugPause` but no `pause` (DEMOW-0129)
+		this.playIcon.className = ThemeIcon.asClassName(playing ? Codicon.debugPause : Codicon.play);
+		this.playButton.title = playing ? 'Pause the read aloud audio' : `Play the read aloud audio (${this.clip.fileName || 'browser voice'})`;
 		// highlight the words being read while playing, so the user sees the text that is spoken
 		this.audioText.style.background = playing ? 'var(--vscode-editor-hoverHighlightBackground, rgba(148, 163, 184, 0.25))' : 'transparent';
 		this.audioText.style.borderRadius = playing ? '3px' : '0';
@@ -296,39 +327,4 @@ export class ReaderAudioPlayer extends Disposable {
 		clearNode(this.element);
 		super.dispose();
 	}
-}
-
-/**
- * A small, valid WAV file for the browser-voice fallback: a soft tone whose length follows the text,
- * so the read aloud clip has a real audio file on disk (the note child ticket can carry it and the
- * card can play it back after a re-open). 22050 Hz, 16-bit mono.
- */
-function encodeFallbackWav(text: string): Uint8Array {
-	const sampleRate = 22050;
-	const seconds = Math.min(6, Math.max(1, Math.round(text.length / 14))); // ~14 chars per second, 1..6 s
-	const samples = sampleRate * seconds;
-	const bytes = new Uint8Array(44 + samples * 2);
-	const view = new DataView(bytes.buffer);
-	const writeStr = (offset: number, s: string) => { for (let i = 0; i < s.length; i++) { view.setUint8(offset + i, s.charCodeAt(i)); } };
-	writeStr(0, 'RIFF');
-	view.setUint32(4, 36 + samples * 2, true);
-	writeStr(8, 'WAVE');
-	writeStr(12, 'fmt ');
-	view.setUint32(16, 16, true);
-	view.setUint16(20, 1, true); // PCM
-	view.setUint16(22, 1, true); // mono
-	view.setUint32(24, sampleRate, true);
-	view.setUint32(28, sampleRate * 2, true);
-	view.setUint16(32, 2, true);
-	view.setUint16(34, 16, true);
-	writeStr(36, 'data');
-	view.setUint32(40, samples * 2, true);
-	for (let i = 0; i < samples; i++) {
-		// a gentle tone (220 Hz) with a short fade in / out so it does not click
-		const t = i / sampleRate;
-		const fade = Math.min(1, t / 0.05, (seconds - t) / 0.05);
-		const sample = Math.sin(2 * Math.PI * 220 * t) * 0.2 * Math.max(0, fade);
-		view.setInt16(44 + i * 2, sample * 32767, true);
-	}
-	return bytes;
 }
