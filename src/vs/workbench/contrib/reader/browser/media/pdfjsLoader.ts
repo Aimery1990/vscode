@@ -63,9 +63,9 @@ export interface IPdfDocument {
 
 /** One page of a loaded PDF (the parts of a PDFPageProxy the Reader uses). */
 export interface IPdfPage {
-	getViewport(options: { scale: number }): { width: number; height: number; scale: number };
+	getViewport(options: { scale: number }): { width: number; height: number; scale: number; rawDims: { pageWidth: number; pageHeight: number; pageX: number; pageY: number } };
 	render(parameters: { canvasContext: CanvasRenderingContext2D | null; viewport: { width: number; height: number } }): { promise: Promise<void> };
-	getTextContent(): Promise<{ items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number }> }>;
+	getTextContent(): Promise<{ items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> }>;
 }
 
 /** The globals the UMD bundles put the library and the worker on. */

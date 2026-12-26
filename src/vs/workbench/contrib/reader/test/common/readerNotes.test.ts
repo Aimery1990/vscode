@@ -33,32 +33,30 @@ import {
  * back to `describe` when `suite` is not there.
  */
 
-// The suite runs under the project's mocha (`--ui=tdd`, where `suite` / `test` are globals) and under
-// a bare `node --test`. Under mocha `suite` is used as it is; under a bare node the suite and its test
-// wrapper come from `node:test`, taken with a dynamic import (the file keeps the repo's import rules,
-// which allow only vs/... imports). `ensureNoDisposablesAreLeakedInTestSuite` is called only when it
-// is there, and the hooks it needs are provided by the runner.
-const tdd = await import('node:test');
-const suiteFn: (name: string, body: () => void) => void =
-	typeof suite === 'function' ? suite : (name: string, body: () => void) => tdd.describe(name, body);
-const testFn: (name: string, body: () => void | Promise<void>) => void =
-	typeof test === 'function' ? test : (name: string, body: () => void | Promise<void>) => { void tdd.test(name, body); };
-// a bare `node --test` run has no `setup` hook, which ensureNoDisposablesAreLeakedInTestSuite calls; the
-// hooks are taken from node:test and only the missing ones are provided, so mocha keeps its own and the
-// assignment does not recurse into itself
-const g = globalThis as Record<string, unknown>;
-g['setup'] ??= (body: () => void | Promise<void>): void => { tdd.before(body); };
-g['suiteSetup'] ??= (body: () => void | Promise<void>): void => { tdd.before(body); };
-g['suiteTeardown'] ??= (body: () => void | Promise<void>): void => { tdd.after(body); };
-g['teardown'] ??= (body: () => void | Promise<void>): void => { tdd.afterEach(body); };
+// Minimal tdd shell: the compiled file is an ES module that calls the tdd globals `suite` / `test` and
+// the shared helper's `setup`. Under the project's mocha (`--ui=tdd`) they are all there and nothing is
+// touched; under a bare `node --test` the missing ones come from `node:test` (a dynamic import, so the
+// file keeps the repo's import rules, which allow only vs/... imports). Only what is missing is
+// defined, so a runner that already provides a global keeps its own.
+{
+	const nodeTest = await import('node:test');
+	const g = globalThis as Record<string, unknown>;
+	g['suite'] ??= (name: string, body: () => void): void => { nodeTest.describe(name, body); };
+	g['test'] ??= (name: string, body: () => void | Promise<void>): void => { void nodeTest.test(name, body); };
+	// the hooks ensureNoDisposablesAreLeakedInTestSuite uses
+	g['setup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteSetup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteTeardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.after(body); };
+	g['teardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.afterEach(body); };
+}
 
-suiteFn('UI-178 Reader notes from real ticket files', () => {
+suite('UI-178 Reader notes from real ticket files', () => {
 	// the disposable-leak check is optional: it runs under mocha and stays quiet under a bare node
 	if (typeof ensureNoDisposablesAreLeakedInTestSuite === 'function') {
 		ensureNoDisposablesAreLeakedInTestSuite();
 	}
 
-	testFn('readNoteChildren finds a Note child by its real Ticket Type field (ABC- prefix, not DEMOW-)', async () => {
+	test('readNoteChildren finds a Note child by its real Ticket Type field (ABC- prefix, not DEMOW-)', async () => {
 		const root = URI.file('/tmp/reader-test/workspace');
 		const note = URI.joinPath(root, 'ABC-0117');
 		const task = URI.joinPath(root, 'ABC-0118');
@@ -105,7 +103,7 @@ suiteFn('UI-178 Reader notes from real ticket files', () => {
 		assert.ok(URI.isUri(entry.uri) && entry.uri.path.endsWith('ABC-0117'));
 	});
 
-	testFn('readNoteMeta returns undefined for a folder that is not a note', async () => {
+	test('readNoteMeta returns undefined for a folder that is not a note', async () => {
 		const task = URI.file('/tmp/reader-test/workspace/ABC-0118');
 		const files = new InMemoryNoteFileService({
 			[task.path + '/.agents/ticket.md']: '# ABC-0118\n\n- **Ticket Type**: task\n- **Title**: A task\n',
@@ -114,7 +112,7 @@ suiteFn('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(meta, undefined, 'a task child is not a note');
 	});
 
-	testFn('readNoteBodyText decodes the real Description field (one line with <br> tokens)', async () => {
+	test('readNoteBodyText decodes the real Description field (one line with <br> tokens)', async () => {
 		const note = URI.file('/tmp/reader-test/workspace/ABC-0117');
 		const files = new InMemoryNoteFileService({
 			[note.path + '/.agents/README.md']: '# ABC-0117\n\n- **Ticket Type**: note\n- **Title**: A note\n- **Description**: First line of the note<br>Second line<br>Third\n',
@@ -124,7 +122,7 @@ suiteFn('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(body, 'First line of the note\nSecond line\nThird', 'the <br> tokens become real line breaks');
 	});
 
-	testFn('readNoteBodyText resolves the @file(.agents/fields/...) Description form', async () => {
+	test('readNoteBodyText resolves the @file(.agents/fields/...) Description form', async () => {
 		const note = URI.file('/tmp/reader-test/workspace/ABC-0120');
 		// the real form a long Description is stored in: the field value is a reference whose value file
 		// holds the text (the reference format needs a 64 hex digit sha256 and the UTF-16 char count, see
@@ -144,7 +142,7 @@ suiteFn('UI-178 Reader notes from real ticket files', () => {
 		assert.ok(!body.startsWith('@file('), 'the raw reference line is not shown as the body');
 	});
 
-	testFn('readNoteBodyText falls back to the reference line when the field file cannot be read', async () => {
+	test('readNoteBodyText falls back to the reference line when the field file cannot be read', async () => {
 		const note = URI.file('/tmp/reader-test/workspace/ABC-0122');
 		// only the ticket file exists: the field file the Description references is not written, so the
 		// body falls back to the reference line instead of an empty note
@@ -157,7 +155,7 @@ suiteFn('UI-178 Reader notes from real ticket files', () => {
 		assert.ok(body.startsWith('@file(.agents/fields/missing.txt)'), `the raw reference stays when the field file is missing, got: ${body}`);
 	});
 
-	testFn('readNoteBodyText falls back to the excerpt when the note has no description', async () => {
+	test('readNoteBodyText falls back to the excerpt when the note has no description', async () => {
 		const note = URI.file('/tmp/reader-test/workspace/ABC-0121');
 		const files = new InMemoryNoteFileService({
 			[note.path + '/.agents/README.md']: '# ABC-0121\n\n- **Ticket Type**: note\n- **Title**: Empty note\n- **Description**: None\n',
@@ -167,20 +165,20 @@ suiteFn('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(body, 'fallback line', 'the excerpt is shown when the Description is None');
 	});
 
-	testFn('parseNoteMeta reads the real ticket file: a note is one with the Ticket Type field', () => {
+	test('parseNoteMeta reads the real ticket file: a note is one with the Ticket Type field', () => {
 		const meta = parseNoteMeta('# ABC-0001\n\n- **Ticket Type**: note\n- **Title**: My reading note\n');
 		assert.ok(meta);
 		assert.strictEqual(meta!.isNote, true);
 		assert.strictEqual(meta!.title, 'My reading note'); // the real - **Title**: field is the title
 	});
 
-	testFn('parseNoteMeta is not a note without the Ticket Type field', () => {
+	test('parseNoteMeta is not a note without the Ticket Type field', () => {
 		const meta = parseNoteMeta('# Some task\n- **Ticket Type**: task\n');
 		assert.ok(meta);
 		assert.strictEqual(meta!.isNote, false);
 	});
 
-	testFn('parseTicketMetaFields reads Type, ID and Title of a real ticket file', () => {
+	test('parseTicketMetaFields reads Type, ID and Title of a real ticket file', () => {
 		const fields = parseTicketMetaFields('# X-9\n\n- **Workspace ID**: X-0000\n- **Ticket ID**: X-9\n- **Ticket Type**: note\n- **Title**: Chapter notes\n');
 		assert.ok(fields);
 		assert.strictEqual(fields!.type, 'note');
@@ -188,18 +186,18 @@ suiteFn('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(fields!.title, 'Chapter notes');
 	});
 
-	testFn('parseTicketMetaFields is undefined for a file without the fields', () => {
+	test('parseTicketMetaFields is undefined for a file without the fields', () => {
 		assert.strictEqual(parseTicketMetaFields('just some text\nno fields at all\n'), undefined);
 	});
 
-	testFn('firstExcerptLine and firstNonEmptyLine pick the right first line', () => {
+	test('firstExcerptLine and firstNonEmptyLine pick the right first line', () => {
 		assert.strictEqual(firstExcerptLine('> first quote\n> second quote\nplain'), 'first quote');
 		assert.strictEqual(firstExcerptLine('no quotes here'), '');
 		assert.strictEqual(firstNonEmptyLine('\n\n  a note line  \nmore'), 'a note line');
 		assert.strictEqual(firstNonEmptyLine(''), '');
 	});
 
-	testFn('pageMentionIn and stripTicketFrontMatter behave on real bodies', () => {
+	test('pageMentionIn and stripTicketFrontMatter behave on real bodies', () => {
 		assert.strictEqual(pageMentionIn('From book.pdf, page 7'), 7);
 		assert.strictEqual(pageMentionIn('no page mention'), undefined);
 		assert.strictEqual(stripTicketFrontMatter('---\nmeta: here\n---\nBody text'), 'Body text');

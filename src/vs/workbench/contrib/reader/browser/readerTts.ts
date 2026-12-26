@@ -168,7 +168,7 @@ export class ReaderTts extends Disposable {
 				if (!(await this.options.fileService.exists(noteAudioDir))) {
 					await this.options.fileService.createFolder(noteAudioDir);
 				}
-				await this.options.fileService.writeFile(URI.joinPath(noteAudioDir, clip.fileName), VSBuffer.wrap(srcBytes.value));
+				await this.options.fileService.writeFile(URI.joinPath(noteAudioDir, clip.fileName), srcBytes.value);
 			});
 		} catch { /* the attachment is a bonus: the note description already points at the audio */ }
 		// the notes list shows the new note right away (the read aloud note is a real Note child ticket)
@@ -196,6 +196,8 @@ export class ReaderAudioPlayer extends Disposable {
 	private readonly statusLine: HTMLElement;
 	private blobUrl: string | undefined;
 	private loadToken = 0;
+	/** True while the browser voice reads this clip (a clip without an audio file). */
+	private speaking = false;
 
 	constructor(parent: HTMLElement, private readonly clip: IReaderAudioClip, private readonly fileService: IFileService) {
 		super();
@@ -212,11 +214,13 @@ export class ReaderAudioPlayer extends Disposable {
 		this.playButton.style.alignItems = 'center';
 		this.playButton.style.justifyContent = 'center';
 		this.playButton.style.cursor = 'pointer';
-		this.playButton.style.background = 'var(--vscode-button-secondaryBackground)';
-		this.playButton.style.color = 'var(--vscode-button-secondaryForeground)';
-		this.playButton.style.border = 'none';
+		// theme colours, so the button is readable in dark and in light (B9)
+		this.playButton.style.background = 'var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.25))';
+		this.playButton.style.color = 'var(--vscode-button-secondaryForeground, currentColor)';
+		this.playButton.style.border = '1px solid var(--vscode-button-border, transparent)';
 		this.playButton.style.borderRadius = '2px';
 		this.playButton.style.padding = '3px 6px';
+		this.playButton.style.minWidth = '26px';
 
 		this.audio = append(this.element, $('audio')) as HTMLAudioElement;
 		this.audio.preload = 'metadata';
@@ -238,11 +242,18 @@ export class ReaderAudioPlayer extends Disposable {
 
 		this._register(addDisposableListener(this.playButton, EventType.CLICK, () => {
 			if (this.clip.browserVoice) {
-				// No audio file: speak the text with the browser's own voice (Web Speech API).
+				// No audio file: the browser's own voice (Web Speech API) reads the text. Pressing the
+				// button again stops the reading, so the icon always shows what the next press does.
+				if (this.speaking) {
+					this.stopBrowserVoice();
+					return;
+				}
+				// No speech model is configured: the browser voice reads the text and the user is told
+				// plainly what is missing and where to set it (DEMOW-0131); no tone file is generated.
 				if (typeof mainWindow !== 'undefined' && mainWindow.speechSynthesis) {
 					this.speakWithBrowserVoice();
 				} else {
-					this.statusLine.textContent = 'The browser cannot speak this text (no Web Speech API).';
+					this.statusLine.textContent = 'The browser cannot speak this text (no Web Speech API). Set a Default Model in Settings > AI LLM Providers to save an audio file.';
 				}
 				return;
 			}
@@ -300,9 +311,23 @@ export class ReaderAudioPlayer extends Disposable {
 		try {
 			synth.cancel();
 			synth.speak(utterance);
+			// the icon follows the press at once: a browser without a sound device never fires onstart,
+			// and the user must see that the reading aloud is running and can stop it (DEMOW-0129)
+			this.speaking = true;
+			this.setPlaying(true);
 		} catch {
+			this.speaking = false;
 			this.setPlaying(false);
 		}
+	}
+
+	/** Stops the browser voice reading of this clip (the second press of the play button). */
+	private stopBrowserVoice(): void {
+		try {
+			mainWindow.speechSynthesis?.cancel();
+		} catch { /* the browser refused to stop: the icon goes back anyway */ }
+		this.speaking = false;
+		this.setPlaying(false);
 	}
 
 	private setPlaying(playing: boolean): void {

@@ -10,7 +10,7 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IReaderSelectionContext } from './readerDocumentView.js';
-import { IReaderNoteEntry, IParsedNoteMeta, readNoteChildren, readNoteBodyText } from '../common/readerNotes.js';
+import { IReaderNoteEntry, readNoteChildren, readNoteBodyText } from '../common/readerNotes.js';
 
 // The note reading logic (real ticket fields, any workspace code) lives in common/readerNotes.ts so the
 // Node unit tests can drive it without a DOM. It is re-exported here because the widget, the menu and

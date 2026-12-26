@@ -138,7 +138,7 @@ suite('UI-178 Reader read aloud', () => {
 		const spoken: string[] = [];
 		// readerTts.ts reads mainWindow.speechSynthesis (base/browser/window.js exports `mainWindow = window`),
 		// so the fake has to go on the window object, not on globalThis.
-		const g = globalThis as { window?: Record<string, unknown> };
+		const g = globalThis as unknown as { window?: Record<string, unknown> };
 		if (!g.window) { g.window = {}; }
 		const fakeWindow = g.window;
 		const previous = fakeWindow['speechSynthesis'];

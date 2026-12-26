@@ -6,7 +6,7 @@ import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { noteDescription } from '../../browser/readerContextMenu.js';
-import { InMemoryNoteFileService, parseNoteMeta, parseTicketMetaFields, firstExcerptLine, firstNonEmptyLine, pageMentionIn, readNoteBodyText, readNoteChildren, stripTicketFrontMatter, IParsedNoteMeta } from '../../browser/readerNotesView.js';
+import { InMemoryNoteFileService, parseNoteMeta, parseTicketMetaFields, firstExcerptLine, firstNonEmptyLine, pageMentionIn, readNoteBodyText, readNoteChildren, stripTicketFrontMatter } from '../../browser/readerNotesView.js';
 
 suite('UI-178 Reader note helpers', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

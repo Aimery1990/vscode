@@ -65,7 +65,7 @@ export const FIELD_FILE_CANDIDATES = ['description.txt', 'title.txt'];
  */
 export async function readNoteChildren(ticketFolder: URI, fileService: IReaderNoteFileService): Promise<IReaderNoteEntry[]> {
 	const entries: IReaderNoteEntry[] = [];
-	let children;
+	let children: IFileStatWithMetadata['children'];
 	try {
 		const resolved = await fileService.resolve(ticketFolder);
 		children = resolved.children ?? [];
@@ -182,7 +182,7 @@ async function resolveTicketFileContentOf(fileService: IReaderNoteFileService, f
 	}
 	const folder = ticketFolderOfFile(fileUri);
 	const values = new Map<string, string>();
-	for (const { field, value } of referencesOf(content)) {
+	for (const { value } of referencesOf(content)) {
 		const key = referenceKeyOf(value);
 		if (!key || values.has(key)) {
 			continue;
@@ -290,11 +290,6 @@ function replaceFieldValues(content: string, valueOf: (span: IFieldSpan) => stri
 		}
 	}
 	return result.join(eol);
-}
-
-/** The last segment of a path (its file or folder name). */
-function lastSegment(path: string): string {
-	return path.split('/').pop() ?? path;
 }
 
 /**

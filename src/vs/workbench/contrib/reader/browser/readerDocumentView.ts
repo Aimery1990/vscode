@@ -394,7 +394,8 @@ export class ReaderDocumentView extends Disposable {
 				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
 					continue;
 				}
-				renderTextLayerSafe(textContent, textLayer, viewport);
+				// the page counts as rendered only after the text layer is laid out (the spans exist)
+				await renderTextLayerSafe(textContent, textLayer, viewport);
 				pageHost.dataset.rendered = 'true';
 				delete pageHost.dataset.rendering;
 			} catch (err) {
@@ -548,8 +549,8 @@ function selectionTextIn(root: HTMLElement): string {
  * words it shows.
  */
 let textLayerStyle: HTMLStyleElement | undefined;
-function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> }, textLayer: HTMLElement, viewport: { width: number; height: number; scale: number }): void {
-	const lib = mainWindow as Window & { pdfjsLib?: { renderTextLayer?: (options: Record<string, unknown>) => void } };
+function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> }, textLayer: HTMLElement, viewport: { width: number; height: number; scale: number; rawDims?: { pageWidth: number; pageHeight: number; pageX: number; pageY: number }; convertToViewportPoint?: (x: number, y: number) => number[] }): Promise<void> {
+	const lib = mainWindow as Window & { pdfjsLib?: { renderTextLayer?: (options: Record<string, unknown>) => { promise?: Promise<void> } | void } };
 	const renderTextLayer = lib.pdfjsLib?.renderTextLayer;
 	// a CSS rule so EVERY span the text layer holds (pdfjs nests its own spans) is transparent over the
 	// canvas: the words are drawn once by the canvas, the layer only carries the selection (DEMOW-0125).
@@ -562,14 +563,33 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 	}
 	if (typeof renderTextLayer === 'function' && Array.isArray(textContent.items)) {
 		try {
-			renderTextLayer({ textContent, container: textLayer, viewport, textDivs: [] });
+			// pdfjs 3.11.174: the container needs the `textLayer` class and the `--scale-factor`
+			// variable equal to viewport.scale (TextLayerRenderTask reads both); the task fills the
+			// container with transparent spans and resolves its promise when the page is laid out.
+			textLayer.classList.add('textLayer');
+			textLayer.style.setProperty('--scale-factor', String(viewport.scale));
+			const task = renderTextLayer({ textContent, container: textLayer, viewport, textDivs: [] });
 			styleTextLayer(textLayer, viewport);
-			return;
+			if (task && task.promise && typeof task.promise.then === 'function') {
+				// the page counts as rendered only after the text layer is laid out; give every span
+				// pdfjs made the Reader's text-layer class too, so the layer holds one kind of span
+				// (the check counts .reader-textlayer-item) whatever path built it
+				return task.promise.then(() => {
+					markTextLayerSpans(textLayer);
+				}).catch(() => undefined);
+			}
+			markTextLayerSpans(textLayer);
+			return Promise.resolve();
 		} catch {
-			// fall through to the manual layout
+			// fall through to the manual layout below
 		}
 	}
+	// manual layout (no pdfjs renderTextLayer, or it threw): place every text item over the canvas with
+	// the same viewport, so the selection sits on the words the canvas shows.
 	const scale = viewport.scale ?? 1;
+	const toPoint = typeof viewport.convertToViewportPoint === 'function'
+		? (x: number, y: number) => viewport.convertToViewportPoint!(x, y)
+		: (x: number, y: number) => [x * scale, viewport.height - y * scale];
 	for (const item of textContent.items) {
 		if (!item.str || !item.transform) {
 			continue;
@@ -577,9 +597,11 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		const span = appendTo(textLayer, $('span.reader-textlayer-item'));
 		span.textContent = item.str;
 		const fontSize = (item.height && item.height > 0 ? item.height : 12) * scale;
+		// the item's origin in viewport coordinates (PDF y grows up, the DOM y grows down)
+		const [px, py] = toPoint(item.transform[4], item.transform[5]);
 		span.style.position = 'absolute';
-		span.style.left = `${item.transform[4] * scale}px`;
-		span.style.top = `${(viewport.height - item.transform[5]) * scale - fontSize * 0.8}px`;
+		span.style.left = `${px}px`;
+		span.style.top = `${py - fontSize * 0.8}px`;
 		span.style.fontSize = `${fontSize}px`;
 		span.style.whiteSpace = 'pre';
 		span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
@@ -600,6 +622,7 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 			span.style.transform = `scaleX(${Math.max(0.01, Math.min(4, scaleX))})`;
 		}
 	}
+	return Promise.resolve();
 }
 
 /** pdfjs text layer CSS: transparent spans over the canvas so the mouse selects the words. */
@@ -623,6 +646,22 @@ function styleTextLayer(textLayer: HTMLElement, viewport: { width: number; heigh
 	textLayer.style.overflow = 'hidden';
 	textLayer.style.lineHeight = '1';
 	textLayer.style.opacity = '1';
+}
+
+/**
+ * Gives every span the text layer holds the Reader's text-layer class, so the layer holds one kind of
+ * span whatever built it (pdfjs' renderTextLayer makes plain spans; the manual layout makes
+ * `.reader-textlayer-item` spans). A check that counts `.reader-textlayer-item` then sees the layer's
+ * words on both paths, and the transparent colour keeps the words drawn once by the canvas (B2, DEMOW-0125).
+ */
+function markTextLayerSpans(textLayer: HTMLElement): void {
+	// the words of the layer are its direct children (no selector: the lint prefers direct access, the
+	// same way styleTextLayer walks the layer above)
+	for (let el = textLayer.firstElementChild; el; el = el.nextElementSibling) {
+		if (isHTMLElement(el)) {
+			el.classList.add('reader-textlayer-item');
+		}
+	}
 }
 
 /** Appends a toolbar button (codicon glyph + title) and returns it. */
