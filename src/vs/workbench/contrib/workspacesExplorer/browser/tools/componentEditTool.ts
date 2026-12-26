@@ -14,7 +14,7 @@ import { ICustomField } from '../../../entityPersistence/common/entityPersistenc
 import { cardThinkingStates } from '../../../aiAgent/common/cardThinking.js';
 import { parseThinkingStrength } from '../../../aiAgent/common/thinkingLevels.js';
 import { AI_AGENT_SETTING_NAMES, aiAgentSettingsFromAi } from '../../../aiAgent/common/aiAgentCardSettings.js';
-import { AI_AGENT_CONFIG_KEYS, aiAgentTicks, cardAiAgentConfig, floorAiSetAgentLimits, goalWithCardReferences, IAiAgentConfig, IAiLimitAdjustment, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig, ticketContextCardsMarker } from '../../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, AI_AGENT_NO_LIMIT, aiAgentTicks, cardAiAgentConfig, floorAiSetAgentLimits, goalWithCardReferences, IAiAgentConfig, IAiLimitAdjustment, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig, ticketContextCardsMarker } from '../../../aiAgent/common/aiAgentConfig.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { grantAiAgentPermissions, IAiAgentGrantResult } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
@@ -190,8 +190,8 @@ export class EditComponentsTool implements IToolImpl {
 
 	/**
 	 * The rules for what an AI may set on an AI Agent card (the same as anyagent_edit_workflow): high-risk permissions
-	 * only with the user's words or the user's Allow in the permission request (CI-203), else not ticked; lower limits
-	 * the same, else raised. `settings` is changed in place.
+	 * only with the user's words or the user's Allow in the permission request (CI-203), else not ticked; limits the
+	 * same, else left out. `settings` is changed in place.
 	 */
 	private agentRules(settings: Record<string, unknown>, before: { config: Record<string, unknown>; ticks: readonly AiAgentPermissionId[] }, userSaid: string | undefined, card: string, approved: boolean): { grant?: IAiAgentGrantResult; limits: IAiLimitAdjustment[] } {
 		let grant: IAiAgentGrantResult | undefined;
@@ -209,10 +209,12 @@ export class EditComponentsTool implements IToolImpl {
 	}
 
 	/**
-	 * CI-203: the permission request (nothing is saved yet) when this call would leave out high-risk permissions or lower
-	 * limits the user has not allowed in their own words, and the host can ask; undefined: go on.
+	 * CI-203: the permission request (nothing is saved yet) when this call would leave out high-risk permissions or limits
+	 * the user has not allowed in their own words, and the host can ask; undefined: go on. AI-18: a number of seconds is
+	 * left out without a question: nobody wants to be asked about a limit he did not think of (the result says it).
 	 */
-	private askFirst(approval: IApproval, grants: readonly IAiAgentGrantResult[], limits: readonly IAiLimitAdjustment[], where: string): IToolResult | undefined {
+	private askFirst(approval: IApproval, grants: readonly IAiAgentGrantResult[], leftOut: readonly IAiLimitAdjustment[], where: string): IToolResult | undefined {
+		const limits = leftOut.filter(l => l.field !== 'agentTimeLimitSec' || l.asked === AI_AGENT_NO_LIMIT);
 		const notGranted = grants.flatMap(g => g.notGranted);
 		if (!approval.canAsk || approval.answer !== undefined || (!notGranted.length && !limits.length)) {
 			return undefined;

@@ -16,7 +16,7 @@ import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadable
 import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
-import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, INamedText, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
+import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { commandIn } from './checkCommand.js';
 import { IJobHost, IJobWorkerHost } from './jobHost.js';
@@ -682,7 +682,7 @@ export class Verification {
 			const why = `The check gave no usable result: ${failed}`;
 			return token.isCancellationRequested ? undefined : { results: cases.map(c => ({ id: c.id, got: 'not_run', why })), doubt: why, failed };
 		}
-		const read = [diff, ...files.map(f => f.text), text ?? report ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])];
+		const read = [diff, ...files.map(f => f.text), text ?? report ?? '', ...quotable(known).map(k => k.text), ...(reply.seen ?? [])];
 		const results = cases.map((c): Got => {
 			const r = value.results.find(x => x.id === c.id);
 			if (!r) {
@@ -723,7 +723,7 @@ export class Verification {
 			files: this.notTold(files),
 			missing: step.files.map(shown).filter(f => !files.some(x => x.path === f)),
 			commands: tests.commands, ...this.whereCommandsRun(tests.folder), ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
-			documents: [...known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })), ...(await this.readAll(named, FILE_CHARS, FILE_CHARS, token)).map(d => ({ name: d.path, text: d.text }))]
+			terms: termsOf(known), documents: [...partOfRequest(known).map(k => ({ name: k.name, text: k.text })), ...(await this.readAll(named, FILE_CHARS, FILE_CHARS, token)).map(d => ({ name: d.path, text: d.text }))]
 		};
 	}
 
@@ -738,7 +738,7 @@ export class Verification {
 		const all = await this.readAll([...paths, ...facts.readPaths()], FINISHED_FILE_CHARS, FINISHED_CHARS, token);
 		const full = all.reduce((n, f) => n + f.text.length, 0) >= FINISHED_CHARS;
 		return {
-			files: this.notTold(all), documents: known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })),
+			files: this.notTold(all), terms: termsOf(known), documents: partOfRequest(known).map(k => ({ name: k.name, text: k.text })),
 			missing: paths.filter(p => { const f = all.find(x => x.path === p); return f ? CUT.test(f.text) : full; }),
 			commands: [], ...this.whereCommandsRun((await host.testsOf(paths, token).catch(() => undefined))?.folder), shell: host.shell ?? 'the shell of this computer', programs: host.programs
 		};

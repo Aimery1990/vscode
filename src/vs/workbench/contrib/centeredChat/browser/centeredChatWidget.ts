@@ -73,7 +73,7 @@ import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissions
 import { AgentCentralAnswerText, IAnswerPlace } from '../common/agentCentralAnswerText.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
-import { agentCentralLimits, agentCentralTimeLimitMessage, ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV, CENTRAL_CONCURRENT_TASKS_SETTING, centralWorkers, testTimeLimitMsOf } from '../common/agentCentralLimits.js';
+import { agentCentralMaxSteps, ANYAGENT_AUTOTEST_CENTRAL_MAX_STEPS_ENV, CENTRAL_CONCURRENT_TASKS_SETTING, centralWorkers } from '../common/agentCentralLimits.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { env as processEnv } from '../../../../base/common/process.js';
@@ -3770,7 +3770,7 @@ export class CenteredChatWidget extends Disposable {
 					prompt: content,
 					apiKey: model.apiKey || '',
 					customUrl: model.cred.customUrl,
-					// CI-193 / CI-212: the key (automatic model choice; own server: no step limit, the 60 minute time limit)
+					// CI-193 / CI-212: the key (automatic model choice; own server: no limit)
 					credential: model.cred,
 					chatSessionId: webSessionId,
 					cancellationTokenSource: cts,
@@ -7486,7 +7486,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		customUrl?: string;
 		/** CI-193: the key of the model (its Fast model does the look-ups when the model is chosen automatically) */
 		credential?: IAgentCredential;
-		/** CI-212: the model's key runs on the user's own server (no step limit, a time limit); default: from `credential` */
+		/** CI-212: the model's key runs on the user's own server (no limit); default: from `credential` */
 		ownServer?: boolean;
 		/** CI-161: the chat being answered (a memory written in it gets this chat as source) */
 		chatSessionId?: string;
@@ -7544,12 +7544,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			options.progress.level = think.level;
 		}
 		let systemPrompt = think.fullSystemPrompt ? await this.getDynamicSystemPrompt(web, options.chatSessionId) : '';
-		// CI-188: with files and commands on, a coding answer may take many steps
+		// CI-188: with files and commands on, an answer reads long results
 		const codingOn = think.tools && this.centralCodingTools().includes('anyagent_run_command');
-		// CI-212: a model on the user's own server (no per-token cost): no step limit, a time limit (AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS)
-		// CI-223: the same limits for a chat sent from AnyAgent Web
-		const limits = agentCentralLimits({ ownServer: options.ownServer ?? isOwnServerKey(options.credential), coding: codingOn, testTimeLimitMs: this.testCentralTimeLimitMs() });
-		const centralMaxSteps = limits.maxSteps;
+		// CI-212: no limit with a model on the user's own server (no per-token cost)
+		// CI-223: the same for a chat sent from AnyAgent Web
+		const centralMaxSteps = agentCentralMaxSteps(options.ownServer ?? isOwnServerKey(options.credential), this.centralMaxStepsForTests());
 		// CI-218: short descriptions and slim schemas (the full guide of each tool comes from anyagent_tool_help);
 		// UI-196: Quick sends no tools at all
 		const allTools = (think.tools ? this.chatToolData() : []).map(slimAgentTool);
@@ -7747,8 +7746,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				provider: mainProvider,
 				userMessage: prompt,
 				maxSteps: centralMaxSteps,
-				// CI-212: own server: the time limit (the wrap-up and the tools-off steps then come near it)
-				...(limits.timeLimitMs ? { timeLimitMs: limits.timeLimitMs } : {}),
 				// UI-188: the items asked for and their order first; every tool call says its item, why and the last verdict
 				// UI-196: Quick has no plan; Standard asks only Reason + Expected (a one-item plan has no gate); Deep the 7 parts
 				...(parts.intent ? { intent: parts.intent } : {})
@@ -7765,7 +7762,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					const wrong = await worker.checkText(text, token, budget);
 					return wrong ? { retry: wrong, backToTools: true } : checkAnswer(text, budget, token);
 				},
-				stepLimit: () => answer.stepLimit(),
 				// CI-247: the calls only repeat what the AI already read: one change of approach, then (UI-187) tools off and it answers
 				noProgress: { once: true, ...worker.noProgress },
 				takeToolExchanges: worker.takeToolExchanges,
@@ -7795,7 +7791,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 				const { result, unwritten } = await runCentralJob({
 					transport: this.requestService, provider: mainProvider, answer, loop,
-					maxSteps: centralMaxSteps, timeLimitMs: limits.timeLimitMs,
+					maxSteps: centralMaxSteps,
 					maxWorkers: centralWorkers(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_CONCURRENT_TASKS_SETTING)),
 					verifyAnswersByReading: think.plan === 'full',
 					request, userMessage: prompt,
@@ -7866,9 +7862,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
 			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, answer.isBuilding, !!conclusion, isMostlyChinese(options.extras?.userWords ?? prompt))}`);
-		} else if (result.stopReason === 'timeout' && limits.timeLimitMs) {
-			// CI-212: own server: stopped at the time limit (the answer above, if any, is from what was read)
-			onToken(`\n\n${agentCentralTimeLimitMessage(limits.timeLimitMs, !!conclusion || !!splitAnswerAndSteps(shown.text).answer.trim(), isMostlyChinese(options.extras?.userWords ?? prompt))}`);
 		}
 		if (empty && !conclusion) {
 			// CI-165: the model replied with nothing twice after using tools (it was told once to go on)
@@ -7905,11 +7898,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
-	/** CI-212: dev builds only (automated tests): a short own-server time limit for Agent Central. */
-	private testCentralTimeLimitMs(): number | undefined {
+	/** Dev builds only (automated tests): a low step limit for Agent Central. */
+	private centralMaxStepsForTests(): string | undefined {
 		try {
 			const built = this.instantiationService.invokeFunction(a => a.get(IWorkbenchEnvironmentService).isBuilt);
-			return built ? undefined : testTimeLimitMsOf(processEnv[ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV]);
+			return built ? undefined : processEnv[ANYAGENT_AUTOTEST_CENTRAL_MAX_STEPS_ENV];
 		} catch {
 			return undefined;
 		}

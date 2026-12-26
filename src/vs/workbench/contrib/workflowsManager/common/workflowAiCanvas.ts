@@ -22,6 +22,7 @@
 import { isMarkerNode } from './workflowFlowShape.js';
 import { getComponentSpec, getAiConfigProps, IComponentConfigProp } from '../../customModules/common/componentRegistry.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
+import { pythonLocalNames, variableKey } from '../../customModules/common/selfContainedInputs.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { canonicalTicketType, findTicketTypeTemplate, isVariableTicketType, ITicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
@@ -123,6 +124,9 @@ const NODE_CARD_TYPES = [
 	'sub_workflow', 'table', 'tts', 'display', 'run_tickets', 'create_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'schedule'
 ];
 
+/** AI-17: what a Data Table card is in a node, and what to take instead. */
+const TABLE_CARD_IN_NODE = 'In a workflow node it reads a SQLite file, and only the user chooses the file, in the card on the canvas. To show a fixed list, use a Display card. For rows people work with, create a ticket whose template has a Data Table.';
+
 /** Cards that run as a built-in Python call (their step carries the call; see the canvas' `_syncComponentStepMetadata`). */
 const BUILTIN_CALL_TYPES = new Set(['create_tickets', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'display']);
 /** Cards with no output variable of their own. */
@@ -191,7 +195,7 @@ export interface IAiWorkflowLink {
 }
 
 export interface IAiWorkflowWarning {
-	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle' | 'agent_missing_permission' | 'bad_condition';
+	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle' | 'agent_missing_permission' | 'bad_condition' | 'unknown_variable';
 	readonly message: string;
 	readonly node?: string;
 	readonly link?: string;
@@ -468,6 +472,10 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			for (const m of missing) {
 				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no ${m.prop} yet; it fails when it runs. Fill it in (update_card) or leave the node as a plan for now.` });
 			}
+			if (type === 'table' && !String(comp.tableDbPath ?? '').trim() && !String(comp.tableSqlQuery ?? '').trim()) {
+				// AI-17: without a file and without a query a run stops at this card
+				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no database file; it fails when it runs. ${TABLE_CARD_IN_NODE} Take the card out (remove_card), or tell the user to choose the file.` });
+			}
 			if (type === 'ai_agent') {
 				// CI-167: a goal that needs permissions the card does not have fails when it runs: say so with the fix
 				const problem = aiAgentPermissionProblem(comp, true, String(comp.label || 'AI Agent'), id);
@@ -488,6 +496,24 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 	}
 	// CI-174: a condition a run cannot work out stops the run there (NameError / SyntaxError)
 	const known = workflowVariableKeys(data);
+	// AI-24: a Display card is Python too: a name nothing sets stops the run there (NameError). All Python of a run shares
+	// its names: functions, imports and loop names of a Python card count, and so do the names every run starts with.
+	const python = new Set(['context', 'ticket_context', 'any_agent_context']);
+	for (const step of data.nodes.flatMap(n => Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord)) {
+		const code = isRecord(step.component) && step.component.type === 'python' ? String(step.component.pythonCode ?? step.component.defaultContent ?? '') : '';
+		pythonLocalNames(`${String(step.expression ?? '')}\n${code}`).forEach(name => python.add(name));
+	}
+	for (const n of data.nodes) {
+		const cards = (Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord).filter(s => s.disabled !== true && isRecord(s.component) && s.component.disabled !== true);
+		for (const step of cards) {
+			const comp = step.component as Json;
+			const wrong = String(comp.type) === 'display' ? displayVariables(String(comp.wfDisplayValue ?? '')).filter(v => !known.has(variableKey(v)) && !python.has(variableKey(v))) : [];
+			if (wrong.length) {
+				const here = cards.filter(s => s !== step).map(s => cardOfStep(s)?.variable).filter(v => !!v).map(v => `{${v}}`);
+				warnings.push({ problem: 'unknown_variable', node: String(n.id), message: `Card '${String(comp.label || '')}' in node ${title(String(n.id))} shows ${wrong.map(v => `{${v}}`).join(', ')}, but nothing in this workflow sets ${wrong.length > 1 ? 'them' : 'it'}: a run stops at this card. Correct the name (update_card, wfDisplayValue).${here.length ? ` The cards of this node set ${here.join(', ')}.` : ''}` });
+			}
+		}
+	}
 	for (const l of data.links) {
 		const cond = String(l.label ?? '').trim();
 		const bad = cond && byId.has(String(l.from)) ? checkLinkCondition(cond, known) : undefined;
@@ -555,7 +581,7 @@ export interface IWorkflowEditResult {
 	readonly limitsAdjusted?: IWorkflowLimitAdjustment[];
 }
 
-/** CI-176: one AI Agent limit raised to its default (see floorAiSetAgentLimits). */
+/** CI-176: one AI Agent limit the AI set and the user did not ask for: it is not used (see floorAiSetAgentLimits). */
 export interface IWorkflowLimitAdjustment extends IAiLimitAdjustment {
 	readonly node: string;
 	readonly card: string;
@@ -598,9 +624,9 @@ export const CARD_LIMIT_SETTINGS = ['agentMaxSteps', 'agentTimeLimitSec', 'agent
 
 /**
  * CI-170: the AI gave limits in `settings` (and its reason in op.limits_reason): record them on the card (limitsSetBy,
- * shown on the AI Agent card while the values stay) and list them in the result. CI-176: on an AI Agent card a limit
- * below the default is raised to the default unless op.user_said quotes the user asking for it (floorAiSetAgentLimits);
- * `before` holds the card's values before this operation (a value sent again unchanged is not lowered by the AI).
+ * shown on the AI Agent card while the values stay) and list them in the result. CI-176: on an AI Agent card a limit is
+ * only kept when op.user_said quotes the user asking for it (floorAiSetAgentLimits); `before` holds the card's values
+ * before this operation (a value sent again unchanged is not set by the AI).
  */
 function recordCardLimits(node: Json, comp: Json, op: Json, before: Record<string, unknown> = {}): void {
 	const given = isRecord(op.settings) ? Object.keys(op.settings).filter(k => CARD_LIMIT_SETTINGS.includes(k)) : [];
@@ -612,24 +638,24 @@ function recordCardLimits(node: Json, comp: Json, op: Json, before: Record<strin
 		return;
 	}
 	const userSaid = op.user_said === undefined || op.user_said === null ? '' : String(op.user_said).replace(/\s+/g, ' ').trim();
-	const floor = String(comp.type) === 'ai_agent' ? floorAiSetAgentLimits(comp, given, { userSaid, before }) : { adjusted: [], userAsked: [] };
+	const floor = String(comp.type) === 'ai_agent' ? floorAiSetAgentLimits(comp, given, { userSaid, before }) : { adjusted: [], userAsked: [], leftOut: [] };
+	const where = { node: String(node.id), card: String(comp.label || comp.id) };
+	for (const a of floor.adjusted) {
+		currentGrants?.limitsAdjusted.push({ ...where, ...a });
+	}
 	const values: Record<string, number> = {};
 	for (const k of given) {
-		if (typeof comp[k] === 'number' && Number.isFinite(comp[k])) {
+		if (!floor.leftOut.includes(k) && typeof comp[k] === 'number' && Number.isFinite(comp[k])) {
 			values[k] = comp[k] as number;
 		}
 	}
 	if (Object.keys(values).length === 0) {
 		return;
 	}
-	const where = { node: String(node.id), card: String(comp.label || comp.id) };
-	for (const a of floor.adjusted) {
-		currentGrants?.limitsAdjusted.push({ ...where, ...a });
-	}
 	const oldRec = isRecord(comp.limitsSetBy) ? comp.limitsSetBy : {};
 	const old = isRecord(oldRec.values) ? oldRec.values as Record<string, number> : {};
 	const oldAdjusted = Array.isArray(oldRec.adjusted) ? (oldRec.adjusted as Json[]).filter(a => isRecord(a) && !given.includes(String(a.field))) : [];
-	const adjusted = [...oldAdjusted, ...floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }))];
+	const adjusted = [...oldAdjusted, ...floor.adjusted.filter(a => values[a.field] !== undefined).map(a => ({ field: a.field, asked: a.asked, now: a.now }))];
 	const because = reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON);
 	comp.limitsSetBy = { by: 'AI (workflow builder)', because, at: new Date().toISOString(), values: { ...old, ...values }, ...(adjusted.length ? { adjusted } : {}) };
 	currentGrants?.limitsSet.push({ ...where, values, because });
@@ -827,6 +853,23 @@ export function displayExpression(value: string): string {
 	return text ? `f${JSON.stringify(raw)}` : bare;
 }
 
+/**
+ * AI-24: the variables a Display card reads for certain: {x}, {x.y}, {x[0]}, {x:.2f} in its text, or a name alone. What is
+ * worked out in another way (a call, a comprehension with names of its own) is left to the run.
+ */
+export function displayVariables(value: string): string[] {
+	const expression = displayExpression(value);
+	if (/^[A-Za-z_]\w*$/.test(expression)) {
+		return PY_WORDS.has(expression) ? [] : [expression];
+	}
+	if (!/^f/i.test(expression) && /^\w?["']/.test(expression)) {
+		// a plain text: nothing is filled in
+		return [];
+	}
+	const text = (/^f["']/i.test(expression) ? expression : value).replace(/\{\{|\}\}/g, '');
+	return [...new Set([...text.matchAll(/\{\s*([A-Za-z_]\w*)\s*(?:[.[:!][^{}]*)?\}/g)].map(m => m[1]))];
+}
+
 /** The step fields the canvas derives from its card (`_syncComponentStepMetadata`). */
 function syncStep(step: Json): void {
 	const comp = step.component as Json;
@@ -882,6 +925,9 @@ function cardDefaults(type: string, newId: (p: string) => string): Json {
 	}
 }
 
+/** What of a Data Table card only the user sets, in the card on the canvas. */
+const TABLE_CARD_BY_USER: readonly string[] = ['tableColumns', 'tableRows', 'tableDbPath', 'tableDbTableName'];
+
 /**
  * Applies the card `settings` the AI gave: the writable settings of the type (validated like the template tool: secrets
  * only as {{credential:...}} or {variables}) plus the structured lists `parameters` (Inputs), `outputSpecs` (Output) and
@@ -899,6 +945,9 @@ function applySettings(comp: Json, type: string, settings: unknown, newId: (p: s
 		if (k === 'allowAiPress') {
 			// CI-145: only a person decides whether the AI may press the buttons
 			throw new EditError('"allowAiPress" ("Let the AI press these buttons") can only be set by a person in the card\'s settings; the AI cannot set it. Leave it out (default off) and tell the user they can turn it on.');
+		}
+		if (type === 'table' && TABLE_CARD_BY_USER.includes(k)) {
+			throw new EditError(`"${k}" of a Data Table card cannot be set with this tool. ${TABLE_CARD_IN_NODE}`);
 		}
 		if (k === 'parameters' && type === 'parameters') {
 			if (!Array.isArray(v)) {
@@ -2554,7 +2603,7 @@ export const WORKFLOW_BUILD_GUIDE = [
 	'DOCUMENTS FROM A TEMPLATE: an AI Prompt card writes the text ({"type": "prompt", "title": "Write Spec", "variable": "spec_text", "settings": {"defaultContent": "Write the requirement spec of {project}"}}), then a Create Tickets card in the same step creates the ticket: {"type": "create_tickets", "title": "Create Spec Ticket", "settings": {"wfTicketType": "<template id>", "wfTicketTitle": "...", "wfTicketParams": {"<template input>": "{spec_text}"}}}. When no existing template fits, create one first with anyagent_generate_custom_module (with an Inputs card for the values a ticket needs and an Output card for its result), then use its id. A ticket made this way must run on its own: after each save, the {variables} its template\'s runnable cards use but do not define are added to that template\'s Inputs (templates_updated / tell_the_user say so); give their values in wfTicketParams or as workflow variables of the same name.',
 	PREFER_FIXED_CARDS_GUIDE,
 	'AI AGENT CARDS (type ai_agent): only for steps that need open-ended multi-step judgement, or when the user asks for one. It gets only the tools of its permissions: settings agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read", "memory.read"]; memory.read gives it the saved memories list and the tools to read them, leave it out for a card that must not use memory) and agentScope (in a workflow node, without agentScope it works on the whole workspace). Decide what each card must read, create, change, delete or run and set agentTools in the same add_card / add_node / update_card. When the user\'s message asks for or allows an action ("create templates or tickets as needed", "delete ..."), tick that permission and give "user_said" with their words quoted. Low-risk needs (tickets.change, templates.create, templates.change) are ticked for you with the reason (permissions_granted). Deleting tickets or templates without the user\'s words: not ticked (permissions_not_granted): ask the user. Other workspaces or adding workspaces without the user\'s words: STOP and ask the user before you go on (stop_and_ask_the_user). A card that writes code needs files.read, files.create, files.change (files.delete) and commands.run (high-risk: only with user_said) and agentFolders = the project folder (a folder it only looks things up in also goes into agentReadOnlyFolders); running components directly needs components.run (+ commands.run / ssh.run / web.request by type).',
-	'LIMITS: on AI Agent cards set agentTimeLimitSec to fit the task (default 1200 s, up to 86400) and leave agentMaxSteps and agentMaxTokens out: they have no limit by default (a step or token limit only stops the run before it is done). A step or token number, a time below 1200 or a time of 0 (no limit) only with user_said quoting the user. On other cards set shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs. Give "limits_reason" on that card with your estimate (e.g. "the test run takes about 15 min, so 1800 s"). The aim is a usable result, not a run that ends with nothing produced.',
+	'LIMITS: on AI Agent cards leave agentTimeLimitSec, agentMaxSteps and agentMaxTokens out: a limit only stops the run before it is done, and AnyAgent has its own rule for the time (none on the user\'s own server, 2 hours on a paid model). Set one only with user_said quoting the user. On other cards set shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs, with "limits_reason" on that card: your estimate (e.g. "the test run takes about 15 min, so 1800 s"). The aim is a usable result, not a run that ends with nothing produced.',
 	'CARD SETTINGS TO GET RIGHT: Inputs (parameters) {"parameters": [{"name": "project", "default_value": "My Site"}]}; Output (output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Display (display) wfDisplayValue is a Python expression: show text with an f-string, e.g. f"Created {spec_ticket}", never plain words. A later node reads a card\'s result as {variable}. AI Prompt and AI Agent cards: leave targetProvider / targetModel out (the card then uses the user\'s own model); on an AI Agent card they are kept only when user_said quotes the user naming that model (a person can pick another model on the card).',
 	'COVER WHAT THE USER DID NOT SAY, where it fits: a failure branch (a link with condition "fail" to a step that reports the error), a check for empty input, retries with a limit (counter + "attempt < 3" back / "attempt >= 3" out), an exit for every loop, a person approving risky or irreversible steps (an Action Buttons card: {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "..."} and links @review == \'Approve\'), timeouts on long steps, telling the user the result at the end, and steps that are safe to run again. Whether the AI may press Action Buttons is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`IN THE ANSWER, under "${WHAT_I_ADDED_HEADING}": every AI Prompt / AI Agent card you used and why a fixed card could not do it, every permission ticked on an AI Agent card (permissions_granted: card, permission, why) and every limit you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.`

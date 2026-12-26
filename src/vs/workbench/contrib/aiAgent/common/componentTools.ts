@@ -226,3 +226,25 @@ export const AGENT_WORK_GUIDE = [
 	'Read a component\'s settings with anyagent_get_component_spec before you use it the first time. Prefer tickets for anything the user may want to see later.',
 	'Prefer doing it yourself with your tools; only ask the user to do something by hand when no tool can do it or the user asked to do it themselves.'
 ].join('\n');
+
+/**
+ * AI-13: what things are called in AnyAgent, for the roles of the agent engine that plan and check (they do not get the
+ * guide above). Without it "design me a flow" was planned, tested and accepted as a folder of documents: 0 of 10 plans of a
+ * mid-size model spoke of a workflow. It says how things are, not what to do. The second line is there because without it
+ * half of the plans for code ("make an import flow for the web page", "write a pipeline that reads orders.csv") got a
+ * Workflow ticket nobody had asked for. Measure both kinds again when a sentence changes (flow_words.mjs, intake_accuracy.py).
+ * AI-19: the last line. Nearly every plan of a flow asked that it "can be run", and whoever tested or judged the work then
+ * wanted a real run: the AI started the user's flow, and waited at a button that only a person can press.
+ */
+export const ANYAGENT_TERMS = [
+	'- A workspace holds tickets. A flow or process of work (steps that people or AIs go through in order, or that the user will repeat) is a Workflow ticket: its steps stand on a canvas, and the user starts it when it is needed. It is no document, unless the user asks for a document.',
+	'- A flow or pipeline that is part of a program (pages of a website, a script, a job of a server) is code of the project: it needs no ticket.',
+	'- A form, report or document of a step is a ticket made from a template when the flow runs.',
+	'- What a ticket holds (title, fields, cards, canvas) is read, changed and checked with the ticket tools. The files in its folder .agents belong to the program: no result, no test and no list of changes names one of them.',
+	'- A flow is finished when its canvas is: every step has its cards, and there are no warnings. A run of it makes tickets, uses the model and waits for people at its buttons. So nobody runs it to try it, and no result, test or decision asks for a run, unless the request itself asks to run or try it. That it was not run yet is no fault; the user is told so. A button for a person is never changed to get a run through.'
+].join('\n');
+
+/** The terms for a run with these tools: one that can make no ticket and no flow has no use for them. */
+export function anyAgentTermsFor(has: (tool: string) => boolean): string | undefined {
+	return ['anyagent_create_ticket', 'anyagent_edit_workflow'].some(has) ? ANYAGENT_TERMS : undefined;
+}

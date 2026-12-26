@@ -59,7 +59,7 @@ export class JobBudget {
 
 	/** For runAgentLoop: the step limit of this loop now (Infinity: none). */
 	stepLimitFor(worker: string): number {
-		const max = this.maxTurns;
+		const max = this.limits.maxSteps;
 		return this.all.turns >= max ? 0 : max - this.all.turns + (this.own.get(worker) ?? NOTHING).turns;
 	}
 
@@ -85,14 +85,10 @@ export class JobBudget {
 	reached(): AgentStopReason | undefined {
 		return tokensTowardLimit(this.all) >= this.maxTokens ? 'token_budget'
 			: this.elapsedMs >= this.maxMs ? 'timeout'
-				: this.all.turns >= this.maxTurns ? 'max_steps' : undefined;
+				: this.all.turns >= this.limits.maxSteps ? 'max_steps' : undefined;
 	}
 
 	// Infinity: this limit is not set
-
-	private get maxTurns(): number {
-		return this.limits.stepLimit?.() ?? this.limits.maxSteps;
-	}
 
 	private get maxTokens(): number {
 		return this.limits.maxTotalTokens ?? Infinity;

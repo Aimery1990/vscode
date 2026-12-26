@@ -10,7 +10,7 @@ import { AI_AGENT_TOOL_RESULT_LIMIT } from '../../common/aiAgentConfig.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
 import { ICodingToolContext, READ_FILE_TOOL } from '../../common/codingTools.js';
-import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
+import { anyAgentTermsFor, RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
 import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
@@ -183,7 +183,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		}
 	} : undefined;
 	const knowledgeWith = (ctx: () => ICodingToolContext) => jobKnowledge({
-		request: input.goal, rules: input.instructions, values: input.contextCards, files: files && { ...files, context: ctx },
+		request: input.goal, rules: input.instructions, values: input.contextCards, terms: anyAgentTermsFor(t => allowed.has(t)), files: files && { ...files, context: ctx },
 		...(allowed.has(GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => run.readQuietly({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
 		...(coding?.overview ? { overview: () => coding.overview!() } : {}),
 		...(coding?.checkReferences ? { findFiles: query => coding.checkReferences!(query) } : {})

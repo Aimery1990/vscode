@@ -808,7 +808,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	refreshPermissionWarning();
 
 	// 6. Limits
-	// CI-191: each limit is the user's choice and can be "No limit" (steps and tokens have none by default)
+	// CI-191: each limit is the user's choice and can be "No limit" (steps and tokens have none by default; AI-18: the
+	// time 2 hours, and none on the user's own server)
 	// UI-183: the explanation, the allowed ranges and the limits an AI set are behind the "i" next to the title
 	const limitsBox = field(root, 'Limits', undefined, { label: 'About the limits', role: 'ai-agent-limits-info', lines: () => limitsInfoLines() });
 	const limitsRow = append(limitsBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
@@ -816,10 +817,10 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const ranges = () => aiAgentLimitsFor(permissions());
 	const limitInputs: { key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'; input: HTMLInputElement }[] = [];
 	const limitShows: (() => void)[] = [];
-	/** CI-212: steps or tokens the card and its template did not set, with a model on the user's own server: No limit. */
-	const ownServerFree = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens') => key !== 'agentTimeLimitSec' && fb[key] === undefined && !!runningChoice()?.ownServer;
+	/** CI-212, AI-18: a limit the card and its template did not set, with a model on the user's own server: No limit. */
+	const ownServerFree = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens') => fb[key] === undefined && !!runningChoice()?.ownServer;
 	/** CI-191: the number a limit gets when "No limit" is unticked and nothing else gives one. */
-	const SUGGESTED_LIMIT: Readonly<Record<'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', number>> = { agentMaxSteps: 100, agentTimeLimitSec: 1200, agentMaxTokens: 2000000 };
+	const SUGGESTED_LIMIT: Readonly<Record<'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', number>> = { agentMaxSteps: 100, agentTimeLimitSec: AI_AGENT_DEFAULTS.agentTimeLimitSec, agentMaxTokens: 2000000 };
 	const limit = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', label: string) => {
 		const r0 = ranges()[key];
 		const box = append(limitsRow, $('div.ai-agent-limit', { 'data-limit-box': key, style: 'display: flex; flex-direction: column; gap: 2px; flex: 1 1 130px; font-size: 11px; min-width: 0;' }));
@@ -890,7 +891,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const choice = runningChoice();
 		const on = !!choice?.ownServer;
 		ownServerLine.style.display = on ? '' : 'none';
-		ownServerLine.textContent = on ? `${choice!.name} runs on your own server (no per-token cost), so steps and tokens have no limit unless you set one. The time limit stays.` : '';
+		ownServerLine.textContent = on ? `${choice!.name} runs on your own server (no per-token cost), so a run has no limit unless you set one.` : '';
 		limitShows.forEach(f => f());
 	};
 	refreshOwnServerLimits();

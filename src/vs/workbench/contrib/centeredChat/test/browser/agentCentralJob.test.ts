@@ -14,6 +14,7 @@ import { SharedFiles } from '../../../aiAgent/browser/orchestration/sharedFiles.
 import { permissionRequests } from '../../../aiAgent/browser/permissionRequests.js';
 import { IAgentLoopTool, IAgentToolCall, IAgentToolExchange } from '../../../aiAgent/common/agentLoop.js';
 import { pathFlavor } from '../../../aiAgent/common/agentProtection.js';
+import { ANYAGENT_TERMS } from '../../../aiAgent/common/componentTools.js';
 import { ICodingToolContext } from '../../../aiAgent/common/codingTools.js';
 import { JobStore } from '../../../aiAgent/common/orchestration/jobModel.js';
 import { buildPermissionRequest, buildProtectedRequest, IPermissionRequest } from '../../../aiAgent/common/permissionRequest.js';
@@ -173,6 +174,15 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.deepStrictEqual([b.job.record, b.job.timeline.items.map(i => [i.title, i.state])], [{ id: 'job1', tasks: 1, done: 1 }, [['What is the capital of France?', 'answered']]]);
 	});
 
+	test('AI-13: a chat that can make tickets tells the Planner what a flow is, one that cannot does not', async () => {
+		const planned = async (tools: readonly string[]) => {
+			const b = open({ work: [say('Paris.')], over: { loop: { systemPrompt: 'You are Agent Central.', tools: tools.map(tool), effort: 'default' } } });
+			await b.run();
+			return b.transport.roleRequests[0].read.includes(`=== WHAT THINGS ARE CALLED HERE (it asks for nothing) ===\n${ANYAGENT_TERMS}`);
+		};
+		assert.deepStrictEqual([await planned([READ, 'anyagent_create_ticket']), await planned([READ, WRITE, COMMAND, TICKET])], [true, false]);
+	});
+
 	test('an answer that is wrong goes back with the reason; the user reads only the corrected one', async () => {
 		const b = open({
 			files: { 'a.txt': 'Paris' },
@@ -225,12 +235,6 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const asks = open({ roles: { judge: () => block }, work: [use('report_blocked', { kind: 'user', why: 'There are two reds.', needs: 'Which red?' })] });
 		const end = await asks.run();
 		assert.deepStrictEqual([end.unwritten, end.result.stopReason, asks.reads() === end.result.finalText, asks.reads().includes('Light red or dark red?')], [undefined, 'no_progress', true, true]);
-	});
-
-	test('the time is over while the answer is checked: the answer stands, the chat says the rest', async () => {
-		const b = open({ work: [say('Paris.'), { ...say('Too late.'), delayMs: 5000 }], over: { timeLimitMs: 700 }, roles: { check: () => ({ ...say('{}'), delayMs: 5000 }) } });
-		const end = await b.run();
-		assert.deepStrictEqual([end.result.stopReason, end.unwritten, b.reads()], ['timeout', undefined, 'Paris.']);
 	});
 
 	test('a final answer that was found wrong, and whose correction failed, is given with what is wrong in it', async () => {

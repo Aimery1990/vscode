@@ -7,7 +7,7 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
 import { ICodingToolContext, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
-import { RUN_COMPONENT_TOOL } from '../../aiAgent/common/componentTools.js';
+import { anyAgentTermsFor, RUN_COMPONENT_TOOL } from '../../aiAgent/common/componentTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { IJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
@@ -55,7 +55,6 @@ export interface ICentralJobDeps {
 	/** What every conversation gets: system prompt, tools, thinking, history, pictures ... */
 	readonly loop: IJobHost['loop'];
 	readonly maxSteps: number;
-	readonly timeLimitMs?: number;
 	/** How many tasks at the same time (the setting). */
 	readonly maxWorkers: number;
 	/** Deep: the Verifier looks the facts of an answer up itself. */
@@ -227,7 +226,7 @@ function isStoppedByLimit(reason: AgentStopReason): boolean {
 }
 
 export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProgress?: IJobHost['onProgress']): Promise<IJobHost> {
-	const { answer, coding, protection, shared } = d;
+	const { coding, protection, shared } = d;
 	// what the calls of the program itself may do is asked anew before they run: the user allows things while the answer runs
 	let ctx: ICodingToolContext = await d.access(CancellationToken.None);
 	const now = async (token: CancellationToken) => { ctx = await d.access(token); };
@@ -244,7 +243,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		}
 	};
 	const knowledgeWith = (context: () => ICodingToolContext) => jobKnowledge({
-		request: d.request, rules: d.rules, files: files && { ...files, context },
+		request: d.request, rules: d.rules, terms: anyAgentTermsFor(name => d.loop.tools.some(t => t.name === name)), files: files && { ...files, context },
 		...(d.loop.tools.some(t => t.name === GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => d.read({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
 		...(coding ? { overview: () => coding.projectOverview(ctx), findFiles: query => coding.checkReferences(ctx, query) } : {})
 	});
@@ -263,7 +262,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 	});
 	return {
 		transport: d.transport, provider: d.provider, loop: d.loop,
-		limits: { maxSteps: d.maxSteps, stepLimit: () => answer.stepLimit(), timeLimitMs: d.timeLimitMs },
+		limits: { maxSteps: d.maxSteps },
 		options: { maxWorkers: d.maxWorkers, verifyAnswersByReading: d.verifyAnswersByReading, writesStuckAnswer: true },
 		request: d.request, userMessage: d.userMessage, rules: d.rules, context: d.context, language: d.language,
 		gather: async token => {

@@ -24,7 +24,7 @@ suite('AI-07 JobBudget', () => {
 
 	suite('no limit', () => {
 		test('Infinity and undefined end nothing, however much is used', () => {
-			for (const limits of [{ maxSteps: Infinity }, { maxSteps: Infinity, timeLimitMs: Infinity, maxTotalTokens: Infinity, stepLimit: () => undefined }] satisfies IJobLimits[]) {
+			for (const limits of [{ maxSteps: Infinity }, { maxSteps: Infinity, timeLimitMs: Infinity, maxTotalTokens: Infinity }] satisfies IJobLimits[]) {
 				const b = new JobBudget(limits);
 				turns(b, 'T1', 5000);
 				b.addTokens({ input: 1e12, output: 1e9 }, 'T1');
@@ -59,17 +59,6 @@ suite('AI-07 JobBudget', () => {
 			b.addTurn('T1');
 			b.addTurn('T1', 5);
 			assert.deepStrictEqual([b.stepLimitFor('T1'), b.stepLimitFor('T2')], [10, 4]);
-		});
-
-		test('the limit is asked anew (Agent Central raises it while it builds)', () => {
-			let now: number | undefined = 5;
-			const b = new JobBudget({ maxSteps: 3, stepLimit: () => now });
-			turns(b, 'T1', 5);
-			assert.deepStrictEqual([b.stepLimitFor('T1'), b.reached()], [0, 'max_steps']);
-			now = 20;
-			assert.deepStrictEqual([b.stepLimitFor('T1'), b.stepLimitFor('T2'), b.reached()], [20, 15, undefined]);
-			now = undefined;
-			assert.deepStrictEqual([b.stepLimitFor('T2'), b.reached()], [0, 'max_steps'], 'undefined: maxSteps');
 		});
 
 		test('a limit of 0 lets nothing begin', () => {

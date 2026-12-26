@@ -38,6 +38,7 @@ import { IAiAgentRunInProgress } from '../../../common/aiAgentRunInProgress.js';
 import { wrapUpNotice } from '../../../common/agentLongRun.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
 import { filesOfCommand } from '../../../common/commandFiles.js';
+import { ANYAGENT_TERMS } from '../../../common/componentTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
 import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
@@ -302,6 +303,15 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual(r.intent!.items.map(x => [x.title, x.state, x.evidence]), [['What does a.txt say?', 'answered', 'It says green.']]);
 		const { saved, live } = await b.eventsOf(r);
 		assert.deepStrictEqual(saved, live, 'every event is in the log');
+	});
+
+	test('AI-13: a card that may make tickets tells the Planner what a flow is, one with files and commands only does not', async () => {
+		const planned = async (config: IAiAgentConfig) => {
+			const b = bench();
+			await b.run({ goal: 'What does a.txt say?', files: { 'a.txt': 'green' }, work: { T1: [act(read('a.txt')), say('It says green.')] }, config });
+			return b.transport.roleRequests[0].read.includes(`=== WHAT THINGS ARE CALLED HERE (it asks for nothing) ===\n${ANYAGENT_TERMS}`);
+		};
+		assert.deepStrictEqual([await planned({}), await planned({ agentTools: ['files.read', 'files.create', 'files.change', 'commands.run', 'tickets.create'] })], [false, true]);
 	});
 
 	test('a change: tested before and after the work; a failed test goes back with what came out', async () => {

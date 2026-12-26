@@ -24,15 +24,12 @@ export const AGENT_CENTRAL_TOOLS: readonly { readonly id: string; readonly use: 
 export const AGENT_CENTRAL_ONLY_TOOL_IDS: readonly string[] = CENTRAL_ONLY_TOOLS.map(t => t.id);
 
 /**
- * CI-140: model calls of one Agent Central answer (the shared agent loop's step limit). CI-144: 8 (was 5): building a
- * workflow reads its context and canvas, edits it, may fix a warning, then answers. CI-146: 20, the AI Agent card's
- * default (AI_AGENT_DEFAULTS.agentMaxSteps): building, running and watching a workflow took more than 8; when the limit
- * is reached the answer says so and "continue" goes on (agentCentralStepLimitMessage).
+ * CI-140: model calls of one Agent Central answer (the shared agent loop's step limit), with a model that costs money
+ * per token (agentCentralMaxSteps). AI-18 (ANYAG-1125): 300 for every answer: a lower number stopped it when the money
+ * was spent and there was no result yet. When it is reached, the answer says so and "continue" goes on
+ * (agentCentralStepLimitMessage).
  */
-export const AGENT_CENTRAL_MAX_STEPS = 40; // CI-170: was 20
-
-/** CI-188: the step limit when Agent Central may run commands ("Files and Commands": full): writing code takes many steps. */
-export const AGENT_CENTRAL_CODING_MAX_STEPS = 200;
+export const AGENT_CENTRAL_MAX_STEPS = 300;
 
 /** The fixed tool IDs, in the order the model sees them. */
 export const AGENT_CENTRAL_TOOL_IDS: readonly string[] = AGENT_CENTRAL_TOOLS.map(t => t.id);
