@@ -321,6 +321,8 @@ const SLOW_GIT_STATE_MS = 2000;
 const MAX_TEXTS_BEFORE = 8 * 1024 * 1024;
 /** CI-258: a syntax check that takes longer is left out of the result. */
 const SYNTAX_CHECK_WAIT_MS = 2000;
+/** AI-39: a list of files is stopped after this time, and says so. */
+const LIST_WAIT_MS = 10_000;
 /** Stands for a text that is not read: a file that may hold secrets. */
 const NOT_READ = '(not shown: it may hold secrets)';
 
@@ -1575,15 +1577,23 @@ export class CodingToolsService implements ICodingToolsService {
 		const depth = Number.isFinite(depthRaw) && depthRaw >= 1 ? Math.min(CODING_LIMITS.listMaxDepth, Math.floor(depthRaw)) : CODING_LIMITS.listDefaultDepth;
 		const pattern = str(args.glob)?.trim();
 		const includeSkipped = args.include_skipped === true || args.include_skipped === 'true';
-		let root: IFileStat;
+		// AI-39: with a large depth a very large folder takes minutes, and nobody waits that long for a list of a few hundred entries
+		const until = Date.now() + LIST_WAIT_MS;
+		const open = (folder: URI) => raceTimeout(this.fileService.resolve(folder, { resolveMetadata: true }), Math.max(0, until - Date.now()));
+		let root: IFileStat | undefined;
 		try {
-			root = await this.fileService.resolve(URI.file(g.real), { resolveMetadata: true });
+			root = await open(URI.file(g.real));
 		} catch (err) {
 			return fail(`Could not open the folder "${String(args.folder ?? g.real)}". Original error: ${errText(err)}`);
+		}
+		if (!root) {
+			return fail(`The folder "${String(args.folder ?? g.real)}" could not be opened within ${LIST_WAIT_MS / 1000} seconds: it holds very many files, or its disk does not answer.`);
 		}
 		if (!root.isDirectory) {
 			return fail(`"${String(args.folder)}" is a file, not a folder. Read it with anyagent_read_file.`);
 		}
+		/** The folders nobody had time to open. */
+		const closed: string[] = [];
 		const entries: string[] = [];
 		let more = 0;
 		const skipped = new Set<string>();
@@ -1618,7 +1628,10 @@ export class CodingToolsService implements ICodingToolsService {
 					if (level < depth) {
 						let full: IFileStat | undefined;
 						try {
-							full = await this.fileService.resolve(child.resource, { resolveMetadata: true });
+							full = Date.now() < until ? await open(child.resource) : undefined;
+							if (!full) {
+								closed.push(rel);
+							}
 						} catch {
 							full = undefined;
 						}
@@ -1640,7 +1653,8 @@ export class CodingToolsService implements ICodingToolsService {
 		const listed = ok({
 			folder: g.real,
 			entries,
-			...(more > 0 ? { note: `${more} more entries not shown. List a subfolder, use a glob, or a smaller depth.` } : {}),
+			...(closed.length ? { not_all: `The list was stopped after ${LIST_WAIT_MS / 1000} seconds. ${closed.length} folder${closed.length === 1 ? ' was' : 's were'} not opened, so what is in there is missing here: ${closed.slice(0, 10).join(', ')}${closed.length > 10 ? ', ...' : ''}. List one of them, or use a smaller depth.` } : {}),
+			...(more > 0 ? { note: `${closed.length ? 'At least ' : ''}${more} more entries not shown. List a subfolder, use a glob, or a smaller depth.` } : {}),
 			...(skipped.size > 0 ? { skipped_folders: `Not listed: ${[...skipped].join(', ')} (set include_skipped to true to list them).` } : {})
 		});
 		return leftOut.size ? { ...listed, leftOut: [...leftOut] } : listed;

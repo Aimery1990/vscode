@@ -14,7 +14,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IFileService, IResolveMetadataFileOptions } from '../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
@@ -610,6 +610,30 @@ suite('CI-192 project map tools and notes', () => {
 		assert.ok(String((await t.run(FIND_SYMBOL_TOOL, { name: 'nobodyHasThis' }, ctx)).note).endsWith(` Not searched: /other. ${none}`));
 		assert.ok(waits.length > 5 && waits.every(ms => ms === 10_000));
 	});
+
+	test('AI-39 a list of a very large folder ends after some seconds: what was seen, and which folders were not opened', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		for (const p of ['a/one/x.ts', 'a/two/y.ts', 'b/z.ts', 'c/w.ts', 'last.txt']) {
+			await t.write(`/big/${p}`, 'x\n');
+		}
+		const ctx = { ...t.ctx, allowedFolders: ['/big'] };
+		const resolve = t.files.resolve.bind(t.files);
+		let ms = 0;
+		t.files.resolve = (async (uri: URI, options: IResolveMetadataFileOptions) => { await timeout(uri.path.startsWith('/big') ? ms : 0); return resolve(uri, options); }) as typeof t.files.resolve;
+		const list = async (args: Record<string, unknown> = {}) => {
+			const started = Date.now();
+			const { success, entries, not_all, error } = await t.run('anyagent_list_files', { folder: '/big', depth: 12, ...args }, ctx);
+			assert.ok(Date.now() - started <= 10_500, `${Date.now() - started} ms`);
+			return [success, (entries as string[] | undefined)?.map(e => e.replace(/ \(.*/, '')), not_all ?? error];
+		};
+		const all = ['a/', 'a/one/', 'a/one/x.ts', 'a/two/', 'a/two/y.ts', 'b/', 'b/z.ts', 'c/', 'c/w.ts', 'last.txt'];
+		assert.deepStrictEqual(await list(), [true, all, undefined]);
+		ms = 2_800;
+		assert.deepStrictEqual(await list(), [true, ['a/', 'a/one/', 'a/one/x.ts', 'a/two/', 'b/', 'c/', 'last.txt'], 'The list was stopped after 10 seconds. 3 folders were not opened, so what is in there is missing here: a/two, b, c. List one of them, or use a smaller depth.']);
+		assert.deepStrictEqual(await list({ depth: 1 }), [true, ['a/', 'b/', 'c/', 'last.txt'], undefined]);
+		ms = 60_000;
+		assert.deepStrictEqual(await list(), [false, undefined, 'The folder "/big" could not be opened within 10 seconds: it holds very many files, or its disk does not answer.']);
+	}));
 
 	test('AI-39 the computer\'s folder for temporary files: no map by itself, all the room for the others; searched and mapped only when it is named', async () => {
 		const t = await setup();
