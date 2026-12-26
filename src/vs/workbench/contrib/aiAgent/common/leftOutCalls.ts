@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { IPermissionRequest } from './permissionRequest.js';
+import { plainRequest } from './plainRequest.js';
 
 // CI-217: the calls whose result left protected items out (kept here, in common/, so the run code that records them
 // does not load the browser views of permissionRequests.ts).
@@ -47,9 +48,16 @@ export interface INotAllowedCall {
 	/** Stores what "Always allow" of the request stores; what to say then. */
 	readonly allow: () => Promise<string>;
 	/** What the website shows of it (undefined: only the computer shows it). */
-	webText?: string;
+	web?: { readonly text: string; readonly covers: string };
 	/** Set when the user allowed it. */
 	done?: string;
+	/** UI-233: draws the lines of it on this computer again: it can be allowed in another place, or on the website. */
+	views?: readonly (() => void)[];
+}
+
+/** `draw` is called when the user allowed the request, wherever that was (the newest ten: a line is drawn anew now and then). */
+export function whenAllowed(call: INotAllowedCall, draw: () => void): void {
+	call.views = [...(call.views ?? []), draw].slice(-10);
 }
 
 const notAllowedCalls = new Map<string, INotAllowedCall>();
@@ -75,14 +83,15 @@ export function notAllowedCallOf(key: string): INotAllowedCall | undefined {
 export async function notAllowedForWeb(key: string, run: { masker(): Promise<(text: string) => string>; isNamedIn(r: IPermissionRequest): Promise<boolean> }): Promise<void> {
 	const call = notAllowedCalls.get(key);
 	if (call && !await run.isNamedIn(call.request).catch(() => true)) {
-		call.webText = (await run.masker())(call.request.action);
+		const mask = await run.masker();
+		call.web = { text: mask(call.request.action), covers: mask(plainRequest(call.request).covers) };
 	}
 }
 
 /** The ones of a chat or card the website may show and the user has not allowed yet (the latest five). */
-export function notAllowedOnWeb(requestKey: string): { readonly key: string; readonly text: string; readonly label: string }[] {
-	return [...notAllowedCalls].filter(([, c]) => c.request.key === requestKey && c.webText !== undefined && !c.done)
-		.slice(-5).map(([key, c]) => ({ key, text: c.webText!, label: c.request.alwaysLabel }));
+export function notAllowedOnWeb(requestKey: string): { readonly key: string; readonly text: string; readonly label: string; readonly covers: string }[] {
+	return [...notAllowedCalls].filter(([, c]) => c.request.key === requestKey && c.web !== undefined && !c.done)
+		.slice(-5).map(([key, c]) => ({ key, text: c.web!.text, label: c.request.alwaysLabel, covers: c.web!.covers }));
 }
 
 /** The user's click on "Always allow" of such a request. */
@@ -91,5 +100,11 @@ export async function allowNotAllowed(key: string): Promise<string> {
 	if (!call) {
 		return 'This can no longer be allowed here. Run it again: it asks then.';
 	}
-	return call.done ??= await call.allow();
+	if (call.done === undefined) {
+		const done = await call.allow();
+		call.done ??= done;
+		call.views?.forEach(draw => draw());
+		call.views = undefined;
+	}
+	return call.done;
 }

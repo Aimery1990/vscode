@@ -120,6 +120,8 @@ export interface IWebNotAllowed {
 	readonly text: string;
 	/** What "Always allow" allows. */
 	readonly label: string;
+	/** UI-233: the same in the words of the request: what, where, until when. */
+	readonly covers: string;
 }
 
 /** The permission state of one chat or card for the website (chat.poll / chat.open, getRunState). */

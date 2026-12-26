@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { allowNotAllowed, notAllowedForWeb, notAllowedOnWeb, registerNotAllowed } from '../../common/leftOutCalls.js';
+import { allowNotAllowed, notAllowedCallOf, notAllowedForWeb, notAllowedOnWeb, registerNotAllowed, whenAllowed } from '../../common/leftOutCalls.js';
 import {
 	buildOnceRequest, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildRiskRequest, buildShellConfirmRequest, countdownText, decidedAloneLine, decidedAloneSummary,
 	endedByItselfText, IPermissionRequest, permissionNoteText, refusedRun, withCountdown
@@ -155,11 +155,17 @@ suite('CI-284 a request nobody answers', () => {
 		await notAllowedForWeb(key, run(false));
 		const shown = webPermissionAnswers.state('k284', undefined).not_allowed!;
 		assert.deepStrictEqual([shown.length, shown[0].key, shown[0].text.includes('SECRET')], [1, key, false]);
+		// UI-233: what "Always allow" covers, in the words of the request
+		assert.match(shown[0].covers, /^"Always allow" covers: .*\/other.* until you /);
+		assert.ok(!shown[0].covers.includes('SECRET'));
 		assert.strictEqual(webPermissionAnswers.keyOf({ type: 'request', id: key }), 'k284');
 		assert.throws(() => webPermissionAnswers.answer('another', key, 'always'));
 		assert.throws(() => webPermissionAnswers.answer('k284', key, 'once'));
+		let drawn = '';
+		whenAllowed(notAllowedCallOf(key)!, () => drawn += notAllowedCallOf(key)!.done);
 		assert.deepStrictEqual(await webPermissionAnswers.answer('k284', key, 'always'), { answered: true, status: 'Allowed.' });
 		assert.deepStrictEqual([await allowNotAllowed(key), stored, notAllowedOnWeb('k284')], ['Allowed.', 1, []], 'stored once');
+		assert.strictEqual(drawn, 'Allowed.', 'the line on the computer says it too');
 		const named = registerNotAllowed({ request: folder('anyagent_write_file', { path: '/other/b.md', content: 'x' }), allow })!;
 		await notAllowedForWeb(named, run(true));
 		assert.deepStrictEqual(notAllowedOnWeb('k284'), [], 'it names a protected location: only on the computer');

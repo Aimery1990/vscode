@@ -100,7 +100,7 @@ class WebPermissionAnswers {
 		const leftOut = this.leftOutOf(key);
 		// CI-284: (a card: of its last run only)
 		const live = aiAgentLiveRuns.get(key);
-		const notAllowed = notAllowedOnWeb(key).filter(n => !live || live.notAllowed?.includes(n.key)).map(n => ({ key: n.key, text: webSafeText(n.text, home), label: webSafeText(n.label, home) }));
+		const notAllowed = notAllowedOnWeb(key).filter(n => !live || live.notAllowed?.includes(n.key)).map(n => ({ key: n.key, text: webSafeText(n.text, home), label: webSafeText(n.label, home), covers: webSafeText(n.covers, home) }));
 		return {
 			...(r ? { permission: webPermissionRequest(r, permissionRequests.countdownEnd(r.id), Date.now(), t => webSafeText(mask(t), home), permissionRequests.aiWords(r.id)) } : {}),
 			...(answered ? { permission_answered: answered } : {}),
