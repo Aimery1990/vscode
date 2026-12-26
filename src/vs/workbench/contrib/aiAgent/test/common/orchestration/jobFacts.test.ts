@@ -334,6 +334,33 @@ suite('Agent engine: what the calls of a job really did', () => {
 		return facts;
 	}
 
+	test('AI-36: a file of results is older than the code until the command that wrote it ran again, also when it wrote the same; once that was told, any command counts', () => {
+		const FILE = '/p/results/total.json', makes = { changedFiles: [FILE] };
+		const old = (c: Calls, task = 'T1') => c.facts.isOlderThanCode(FILE, task);
+		const c = calls();
+		assert.strictEqual(old(c), false, 'nothing was changed');
+		c.edit('sum.js');
+		assert.deepStrictEqual([old(c), old(c, 'T2')], [true, false], 'never written by the task');
+		c.run('node sum.js', 0, '', makes);
+		assert.strictEqual(old(c), false);
+		c.edit('notes.md').edit('sum.js').run('node check.js', 0);
+		assert.strictEqual(old(c), true, 'another command says nothing of it');
+		c.run('node sum.js', 1);
+		assert.strictEqual(old(c), true, 'it did not get to its end');
+		c.run('node sum.js', 0);
+		assert.strictEqual(old(c), false, 'it wrote the same bytes, so no change was seen');
+		c.edit('sum.js').run('sh all.sh', 0);
+		assert.strictEqual(old(c), true);
+		c.facts.tellOld([FILE]);
+		assert.strictEqual(old(c), true, 'only what comes after it was told');
+		c.edit('sum.js');
+		assert.strictEqual(old(c), true);
+		c.run('sh all.sh', 0);
+		assert.strictEqual(old(c), false);
+		c.edit('sum.js');
+		assert.strictEqual(old(c), true, 'the code changed once more');
+	});
+
 	test('Continue: what the round before did, also when the job was read from its log', () => {
 		for (const facts of [firstRound(false), firstRound(true)]) {
 			assert.deepStrictEqual([facts.did('T1', 5000).split('\n'), facts.did('T2', 5000).split('\n')], [[

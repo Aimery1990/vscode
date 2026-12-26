@@ -10,6 +10,7 @@ import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
+import { HAS_TO_BRING } from './testResults.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -287,7 +288,8 @@ function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[
 			c?.covers && plain(c.covers) !== plain(c.what) ? `  It has to show: ${c.covers}` : '',
 			c?.how === 'command' ? `  Command: ${c.command}` : c?.how === 'file' ? `  File: ${c.file}${c.contains ? ` must contain: ${c.contains}` : ' must be there'}` : '',
 			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '',
-			r.why && !(c?.how === 'command' && r.evidence) ? `  ${r.why}` : ''
+			// (a command that prints "ok" does not say that a file is missing)
+			r.why && (!(c?.how === 'command' && r.evidence) || r.why.includes(HAS_TO_BRING)) ? `  ${r.why}` : ''
 		].filter(x => x).join('\n');
 	});
 }

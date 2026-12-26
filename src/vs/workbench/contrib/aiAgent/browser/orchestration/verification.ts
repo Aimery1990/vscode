@@ -24,7 +24,7 @@ import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
-import { isAskedFor, maybeResult } from '../../common/orchestration/testResults.js';
+import { isAskedFor, isNamedFor, maybeResult } from '../../common/orchestration/testResults.js';
 import { commandIn } from './checkCommand.js';
 import { IJobHost, IJobWorkerHost } from './jobHost.js';
 import { ILeftFile, ILoneResult, ITestResults, runTestAlone } from './loneTest.js';
@@ -82,8 +82,8 @@ type Run = {
 	readonly began: number;
 	/** AI-36: what it wrote in files of results. */
 	readonly left?: readonly ILeftFile[];
-	/** AI-36: it failed only because a file the work has to bring is not there, or not as the program gives it now. */
-	readonly lacks?: true;
+	/** AI-36: it failed only because a file the work has to bring is not there, or is older than the code. */
+	readonly lacks?: 'missing' | 'old';
 };
 
 /** A test that failed, and how. */
@@ -110,6 +110,8 @@ export class Verification {
 	private readonly cannotRun = new Set<string>();
 	/** ILoneTest.toldBeside. */
 	private readonly toldBeside = new Set<string>();
+	/** AI-36: what each command wrote another way than the work left it (ILacks.differ). */
+	private readonly differ = new Map<string, readonly string[]>();
 	/** AI-36: ITestResults.written, for each command. */
 	private readonly written = new Map<string, ITestResults['written']>();
 	/** Tests of two tasks at the same moment would take each other's files for their own (and a port, a database). One that only reads need not wait. */
@@ -593,7 +595,8 @@ export class Verification {
 		for (const c of cases) {
 			const run = c.command && ran.get(c.command) || await this.runCase(c, token);
 			ran.set(c.command ?? c.id, run);
-			const r = { ...run.r, id: c.id };
+			// (AI-36: "save what it gives now, then change it" leaves an older file on purpose, and nobody is sent to write over it by rule: filesThatDiffer)
+			const r: Got = { ...run.r, id: c.id, ...(run.lacks === 'old' ? { got: 'not_run' as const } : {}) };
 			if (token.isCancellationRequested) {
 				break;
 			}
@@ -769,11 +772,17 @@ export class Verification {
 			const [masked, inFull] = [texts(host.mask), texts(host.maskSecrets)];
 			return { id: c.id, got, ...masked, ms: r.ms, ...(masked.why !== inFull.why || masked.evidence !== inFull.evidence ? { inFull } : {}) };
 		};
-		if (r.lacks?.fails && !r.notRun && !r.timedOut) {
-			const { why } = r.lacks;
-			return { r: result('fail', [r.exitCode ? `Exit code ${r.exitCode}` : '', `${why[0].toUpperCase()}${why.slice(1)}`].filter(x => x).join('. ')), broken: false, lacks: true, began, left: r.left };
+		const { lacks } = r;
+		this.differ.set(c.command!, (lacks?.differ ?? []).map(host.mask));
+		/** A command that ends with a fault although it made the files anew: the work is wrong, whatever is in them. */
+		const isFault = !!r.exitCode && !!lacks?.alone;
+		if (lacks?.fails && !r.notRun && !r.timedOut) {
+			this.e.facts.tellOld(lacks.old);
+			if (!isFault) {
+				return { r: result('fail', [r.exitCode ? `Exit code ${r.exitCode}` : '', lacks.why].filter(x => x).join('. ')), broken: false, lacks: lacks.onlyOld ? 'old' : 'missing', began, left: r.left };
+			}
 		}
-		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${r.lacks ? `: ${r.lacks.why}` : ''}` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
+		const notRun = r.changed.length && !isFault ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${lacks ? `: ${lacks.why}` : ''}` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
 		if (notRun) {
 			return { r: result('not_run', notRun), broken: false, began, left: r.left };
 		}
@@ -781,7 +790,13 @@ export class Verification {
 		if (unreadable) {
 			return { r: result('not_run', `The shell cannot read the command of this test: ${unreadable}`), broken: true, unreadable: true, began, left: r.left };
 		}
-		return { r: r.exitCode ? result('fail', [`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began, left: r.left };
+		return { r: r.exitCode ? result('fail', [[`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': '), lacks?.fails ? lacks.why : ''].filter(x => x).join('. ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began, left: r.left };
+	}
+
+	/** AI-36: files the work brought, and a test that still counts wrote them with something else in them when it ran the last time. Whether that is right only the request can say. */
+	filesThatDiffer(): string[] {
+		const counted = new Set(leafTasks(this.e.store.job).filter(t => t.state === 'completed').flatMap(t => planSteps(t).flatMap(countedCases)).map(c => c.command));
+		return [...new Set([...this.differ].flatMap(([command, files]) => counted.has(command) ? files : []))];
 	}
 
 	/** AI-36: which files a test wrote are only what the program found, and which of them the work may have to bring. */
@@ -789,15 +804,21 @@ export class Verification {
 		const { store, facts, host, known } = this.e;
 		const task = taskOf(store.job, taskOfId(c.id));
 		// (not what the Verifier says of its own test: it names the file there because the test writes it)
-		const linesOf = (t: IJobTask) => [t.title, ...t.doneWhen, ...t.changes, ...t.gives, ...t.steps.flatMap(s => [s.title, ...s.expected, ...s.files])];
+		const ofStep = (s: IJobStep) => [s.title, ...s.expected, ...s.files];
+		const linesOf = (t: IJobTask) => [t.title, ...t.doneWhen, ...t.changes, ...t.gives, ...t.steps.flatMap(ofStep)];
 		const lines = [...(task ? linesOf(task) : []), c.covers].join('\n');
 		const words = [
 			host.request, ...partOfRequest(known).map(k => k.text), ...store.job.requirements.flatMap(r => [r.quote, ...r.doneWhen]), ...store.job.tasks.flatMap(linesOf), c.covers
 		].join('\n');
+		// (a file a later step brings is not missing yet)
+		const steps = task ? planSteps(task) : [];
+		const until = steps.findIndex(s => s.id === stepOfId(c.id)) + 1;
+		const due = !until || until === steps.length ? lines : [...steps.slice(0, until).flatMap(ofStep), c.covers].join('\n');
 		return {
 			isResult: path => maybeResult(path, host.folders?.() ?? []) && !facts.writtenByTool(path),
 			isAskedFor: path => isAskedFor(path, words, lines),
-			isOld: path => !task || facts.isOlderThanCode(path, task.id),
+			isNamed: path => isNamedFor(path, due),
+			isOld: path => task && facts.isOlderThanCode(path, task.id),
 			written: getOrSet(this.written, c.command!, { paths: new Set(), shapes: new Map() })
 		};
 	}

@@ -76,16 +76,45 @@ export function isAskedFor(path: string, words: string, lines: string): boolean 
 		|| KINDS.some(([folder, said]) => own.some(p => folder.test(p)) && said.test(lines));
 }
 
+// allow-any-unicode-next-line
+const NOT_THERE = /\b(?:no|not|never|without|nothing|none|cannot|ignor\w*|delet\w*|remov\w*|clean\w*)\b|n['\u2019]t\b|不|没|无|勿|别|删|清/i;
+/** Right before a name: somebody reads this file, so nobody has to bring it. */
+// allow-any-unicode-next-line
+const IS_READ = /(?:\b(?:reads?|reading|loads?|opens?|imports?|uses?|using|parses?|from)\b|读|读取|打开|导入|根据|从)\s*(?:the\s+)?(?:files?\s+)?["'`\u201c\u300c]?$/i;
+
+/**
+ * Whether one of these lines surely asks for this very file: by its name, and not in a sentence that says "not" or that only
+ * reads it. (isAskedFor says yes in doubt, and that is right as long as it only means that a test proves nothing. A test
+ * that FAILS because the file is not there needs more: "do not put anything into results/" names the folder as well.)
+ */
+export function isNamedFor(path: string, lines: string): boolean {
+	const at = path.replaceAll('\\', '/');
+	const name = at.slice(at.lastIndexOf('/') + 1);
+	const named = new RegExp(`(?<![A-Za-z0-9_-])((?:[\\w.@~-]*/)*)${escapeRegExpCharacters(name)}(?![A-Za-z0-9_-]|\\.[A-Za-z])`, 'gi');
+	// (a whole path may have spaces in it)
+	return lines.replaceAll('\\', '/').replaceAll(at, name).split(/\r?\n|(?<=[.;!?])\s+|(?<=[\u3002\uff1b\uff01\uff1f])/).some(line => !NOT_THERE.test(line.replaceAll(name, '')) && [...line.matchAll(named)].some(m => {
+		const folder = m[1].replace(/^(?:\.{0,2}\/|~\/)+/, '');
+		return `/${at}`.endsWith(`/${folder}${name}`) && !IS_READ.test(line.slice(0, m.index));
+	}));
+}
+
+/** So begins why a test failed only because of a file: the command itself found no fault. */
+export const HAS_TO_BRING = 'The work has to bring this file';
+
 /** A text without what is another one every time a program runs. The order of the lines does not count either. */
 export function shapeOf(text: string): string {
 	return text.split(/\r?\n/).map(line => line.replace(/\w+/g, word => /\d/.test(word) ? '#' : word).replace(/#(?:[-:.,+/ ]*#)+/g, '#')).sort().join('\n');
 }
 
+/** An id in base64 or as nanoid makes it: long, with small and capital letters and digits, and perhaps marks in it. */
+const AN_ID = '(?=[A-Za-z+/_-]{0,60}\\d)(?=[a-z\\d+/_-]{0,60}[A-Z])(?=[A-Z\\d+/_-]{0,60}[a-z])[\\w+/-]{16,}={0,2}';
+const A_WORD = new RegExp(`\\d{4}-\\d\\d-\\d\\d[T ]\\d\\d:\\d\\d(?::\\d\\d)?(?:\\.\\d+)?(?:Z|[+-]\\d\\d:?\\d\\d)?|\\d{1,2}:\\d\\d(?::\\d\\d)?(?:\\.\\d+)?|${AN_ID}|[\\w.]*\\w|[^\\w\\s]`, 'g');
+
 /**
  * A time is one word, and so is a number or an id: only then two texts of the same program have the same number of words.
  * The lines in a fixed order: a program can write them as they are ready.
  */
-const wordsOf = (text: string): readonly string[] => inOrder(text).match(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?|\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)?|[\w.]*\w|[^\w\s]/g) ?? [];
+const wordsOf = (text: string): readonly string[] => inOrder(text).match(A_WORD) ?? [];
 
 const inOrder = (text: string) => text.split(/\r?\n/).map((line): readonly [string, string] => [shapeOf(line), line]).sort((a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) ? -1 : 1).map(([, line]) => line).join('\n');
 

@@ -5,6 +5,7 @@
 import { plain, quotedIn } from './jobGraph.js';
 import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
 import { progressWords } from './jobText.js';
+import { HAS_TO_BRING } from './testResults.js';
 
 /*
  * AI-07: how the work on a step goes on (section 9 of the specification). What the tests can say is never asked from a
@@ -94,7 +95,12 @@ export const failureText = (text: string) => RUNNER_TIMES.reduce((t, r) => t.rep
 	.replace(/\(\d+(?:[.,]\d+)? ?[KMG]i?B?\)/g, '')
 	.replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?Z?/g, '').replace(/\[\d\d:\d\d:\d\d(?:[.,]\d+)?\]/g, '')
 	.replace(/\s+/g, ' ').trim();
-const shown = (r: ICaseOutcome) => failureText(whole(r).evidence || whole(r).why || '');
+/** (the command itself may print the same "ok" while another file is missing) */
+const shown = (r: ICaseOutcome) => {
+	const { evidence, why = '' } = whole(r);
+	const at = evidence ? why.indexOf(HAS_TO_BRING) : -1;
+	return failureText([evidence || why, at < 0 ? '' : why.slice(at)].join('\n'));
+};
 
 export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 	// (a text that claims nothing false is no result of the work: it neither counts as a gain nor as something broken)

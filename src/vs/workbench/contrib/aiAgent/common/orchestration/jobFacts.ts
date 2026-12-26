@@ -261,6 +261,8 @@ export class JobFacts {
 	private readonly gone = new Set<number>();
 	/** What the commands in the background work on by name (background_id). */
 	private readonly background = new Map<string, IsNamed>();
+	/** AI-36: files that were told to be older than the code, and after which call the first time. */
+	private readonly toldOld = new Map<string, number>();
 	/** The builds in the commands of tests, and whether each surely ran to its end. */
 	private readonly testBuilds: (IMoment & { readonly command: string; readonly done: boolean })[] = [];
 
@@ -486,11 +488,24 @@ export class JobFacts {
 		return build && { files, command: build.command, no: Math.max(0, half?.no ?? 0, ...newer.map(x => x.no)), ...(half ? { half: true } : {}) };
 	}
 
-	/** AI-36: the task changed its code, or that went back, after a call of it wrote this file the last time (or none did): what is in it can be of the work before. */
+	/**
+	 * AI-36: the task changed its code, or that went back, after a call of it wrote this file the last time (or none did):
+	 * what is in it can be of the work before. A command that writes the same again changes nothing, so nobody sees it: the
+	 * same command after the last change counts, and once this was told, any command (else nothing the worker does could help).
+	 */
 	isOlderThanCode(path: string, task: string): boolean {
 		const mine = this.list(task).filter(f => !this.gone.has(f.no));
-		const wrote = mine.findLast(f => f.files.some(p => isSameFile(p, path))) ?? { no: 0 };
-		return [...mine, ...this.back.filter(b => b.task === task)].some(x => isLater(x, wrote) && this.codeOf(x.files).length > 0);
+		const wrote = mine.findLast(f => f.files.some(p => isSameFile(p, path)));
+		const newer = [...mine, ...this.back.filter(b => b.task === task)].filter(x => (!wrote || isLater(x, wrote)) && this.codeOf(x.files).length > 0);
+		const told = this.toldOld.get(path);
+		return newer.length > 0 && !mine.some(f => f.tool === RUN_COMMAND_TOOL && f.ok && newer.every(x => isLater(f, x))
+			&& ((!!wrote && wrote.tool === RUN_COMMAND_TOOL && f.call === wrote.call) || (told !== undefined && f.no > told)));
+	}
+
+	/** The worker is told that these are older than the code. */
+	tellOld(paths: readonly string[]): void {
+		const { no } = this.now();
+		paths.filter(p => !this.toldOld.has(p)).forEach(p => this.toldOld.set(p, no));
 	}
 
 	/** Whether a file was written by a tool that is given its content, not by a command. */

@@ -685,6 +685,8 @@ export interface IAcceptMaterial {
 	readonly files?: readonly INamedText[];
 	/** Of the changed files, the ones no call wrote (JobFacts.asides). */
 	readonly asides?: readonly IAside[];
+	/** AI-36: files of the work that say something else than what a test wrote just now, one line each. */
+	readonly differ?: readonly string[];
 	readonly known: readonly IJobSource[];
 	/** The tests of the project that name a changed file, and how they ran. */
 	readonly tests: readonly { readonly file: string; readonly ran: string }[];
@@ -706,6 +708,9 @@ function tasksText(job: IJob): string {
 	}).join('\n');
 }
 
+/** AI-36. (Seen in a play of a whole job: the numbers "as they were before the change" were written over with those after it, because a rule called the file out of date.) */
+const DIFFER = 'A test started the program once more, and it wrote these files with something else in them. They were put back, so they are as the work left them. That is right when a file has to keep what was so at an earlier time, when the test gave the program something else to work on, or when every run writes something else or adds to it. It is a fault when the request wants the file to show what the finished work gives: then it is out of date, its requirement is not met, and "missing" names the file.';
+
 export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	const told = onlyTold(job).map(r => r.id);
 	return ask([
@@ -715,6 +720,7 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 		section('THE FINAL ANSWER', told.length ? `Nobody wrote it yet: it is made after your check, from the results of the tasks. So "the answer does not say it in one place" is no fault. When all that is missing of ${listed(told)} is something the user has to be told (a fact that no result gives, or that a result gives wrongly), "missing" begins with ANSWER: and names that fact. When something in the files is missing or wrong, it does not begin so.` : ''),
 		section('THE TASKS, WHAT THEY GAVE AND HOW THEY WERE TESTED', tasksText(job)),
 		section('EXISTING TESTS THAT NAME A CHANGED FILE', bullets(o.tests.map(t => `${t.file}: ${t.ran}`))),
+		section('FILES OF THE WORK THAT A TEST WROTE ANOTHER WAY JUST NOW', o.differ?.length ? `${DIFFER}\n${bullets(o.differ)}` : ''),
 		section('CHANGED BY THE WAY', bullets((o.asides ?? []).map(a => `${a.path}: ${asideText(a)}`))),
 		section('THE CHANGES', o.diff || (o.files?.length ? 'What stood in these files before the work is not known. They are shown as they are now.' : '(no file was changed)')), ...filesNow(o.files)
 	], 'Check it now (JSON only).');

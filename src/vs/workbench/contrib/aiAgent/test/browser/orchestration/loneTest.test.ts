@@ -29,7 +29,7 @@ suite('AI-07 a test must not touch the work', () => {
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
 	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[] } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
@@ -83,8 +83,8 @@ suite('AI-07 a test must not touch the work', () => {
 			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ms: 1 };
 		};
 		const toldBeside = new Set<string>();
-		const [asked, old] = [o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
-		const results: ITestResults | undefined = o.results && { isResult: p => maybeResult(p, ['/p']), written: { paths: new Set(), shapes: new Map() }, isAskedFor: asked, isOld: old };
+		const [asked, named, old] = [o.results?.asked, o.results?.named ?? o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
+		const results: ITestResults | undefined = o.results && { isResult: p => maybeResult(p, ['/p']), written: { paths: new Set(), shapes: new Map() }, isAskedFor: asked, isNamed: named, isOld: old };
 		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, ...(o.isWork ? { isWork: o.isWork } : {}), results }, stop.token);
 		const index = async () => parseRestoreIndex((await read(`/points/${restore.id}/index.json`))!)!;
 		return { id: restore.id, host, index, write: (name: string, text: string) => write(`/p/${name}`, text), run, change, points, stop, notes, disk: all, runs: () => runs, changed: (r: ICheckCommandResult) => r.changed.map(p => p.replace('/p/', '')) };
@@ -696,17 +696,25 @@ suite('AI-07 a test must not touch the work', () => {
 			const facts = (n: number, total = 1234, more = '') => `{"ms": ${n * 3}, "at": "2026-12-26 10:11:0${n}", "id": "a${n}f", "total": ${total}}${more}`;
 			const play: Play = (disk, n) => { disk[FILE] = facts(n); };
 			const lack = (r: ILoneResult) => r.lacks && `${r.lacks.fails ? '' : 'NOT SURE: '}${r.lacks.why.replace('/p/', '')}`;
-			for (const [brought, not] of [
-				[facts(9), undefined],
-				[undefined, 'it is not there: only the test makes it (results/facts.json)'],
+			const other = 'NOT SURE: the file that is there says something else than the one the test made, so the test does not show whether it is right (results/facts.json: ';
+			const old = 'the one that is there was made before the last change of the code. The program gives something else now (results/facts.json: ';
+			for (const [brought, isOld, isNamed, not] of [
+				[facts(9), false, true, undefined],
+				[facts(9), true, true, undefined],
+				[undefined, false, true, 'it is not there: only the test makes it (results/facts.json)'],
+				// (the words only name the folder or the kind of file: perhaps nobody has to bring it)
+				[undefined, false, false, 'NOT SURE: this file is only there when the test makes it, so the test does not show what the work brought (results/facts.json)'],
 				// (made of a part of the orders only: the test finds the number it made itself)
-				[facts(9, 12), 'the one that is there does not say what the program gives now (results/facts.json: ", total : 12 }", and now it gives ", total : 1234 }")'],
-				[facts(9, 1234, ' and an error'), 'the one that is there does not say what the program gives now (results/facts.json: "total : 1234 } and an error", and now it gives "total : 1234 }")']
+				[facts(9, 12), true, true, `${old}", total : 12 }", and the test made ", total : 1234 }")`],
+				[facts(9, 1234, ' and an error'), true, true, `${old}"total : 1234 } and an error", and the test made "total : 1234 }")`],
+				// (made after the last change of the code: the test can have an input of its own, or the program adds a line at every run)
+				[facts(9, 12), false, true, `${other}", total : 12 }", and the test made ", total : 1234 }")`],
+				[facts(9, 12), true, false, 'NOT SURE: the file that is there was made before the last change of the code, so the test does not show whether it is right (results/facts.json: ", total : 12 }", and the test made ", total : 1234 }")']
 			] as const) {
-				const t = await lone({ [FILE]: brought }, play, { results: { asked: [FILE] } });
+				const t = await lone({ [FILE]: brought }, play, { results: { asked: [FILE], ...(isNamed ? {} : { named: [] }), ...(isOld ? { old: [FILE] } : {}) } });
 				for (const runs of [2, brought ? 4 : 3]) {
 					const r = await t.run();
-					assert.deepStrictEqual([t.changed(r), t.runs(), lack(r)?.replace('the work has to bring such a file, and ', ''), r.left], [not ? [FILE] : [], runs, not, undefined], t.notes.join('\n'));
+					assert.deepStrictEqual([t.changed(r), t.runs(), lack(r)?.replace('The work has to bring this file, and ', ''), r.left], [not ? [FILE] : [], runs, not, undefined], t.notes.join('\n'));
 					assert.deepStrictEqual(await t.disk(), brought ? { [FILE]: brought } : {});
 				}
 			}
@@ -722,6 +730,16 @@ suite('AI-07 a test must not touch the work', () => {
 			}
 		});
 
+		test('all files that are missing are told at once, each with its reason, and whether anything else changed', async () => {
+			const names = ['a', 'b', 'c', 'd', 'e'].map(n => `results/${n}.json`);
+			for (const spoils of [false, true]) {
+				const t = await lone({ 'a.txt': 'a', [names[4]]: '{"n": 1}' }, disk => { names.forEach(n => { disk[n] = '{"n": 2}'; }); disk['a.txt'] = spoils ? 'spoiled' : 'a'; return { exitCode: 1 }; }, { results: { asked: names, old: names.slice(4) } });
+				const { lacks, exitCode } = await t.run();
+				assert.deepStrictEqual([exitCode, lacks?.fails, lacks?.old, lacks?.onlyOld, lacks?.alone], [1, true, [`/p/${names[4]}`], false, !spoils], lacks?.why);
+				assert.strictEqual(lacks?.why.replaceAll('/p/', ''), [...names.slice(0, 3).map(n => `The work has to bring this file, and it is not there: only the test makes it (${n})`), 'The same goes for 2 more'].join('. '));
+			}
+		});
+
 		test('what differs each time is found out anew when the work brought another text: a number the repair made right may not be wrong in the file it brought', async () => {
 			const FILE = 'reports/summary.json';
 			const texts: Record<string, string> = { [FILE]: '{"total": 412}' };
@@ -730,14 +748,14 @@ suite('AI-07 a test must not touch the work', () => {
 			assert.deepStrictEqual([(await t.run()).lacks, t.runs()], [undefined, 2]);
 			isRepaired = true;
 			const r = await t.run();
-			assert.deepStrictEqual([t.changed(r), t.runs(), r.lacks?.why.includes('"{ total : 412 }", and now it gives "{ total : 1234 }"')], [[FILE], 4, true], r.lacks?.why);
+			assert.deepStrictEqual([t.changed(r), t.runs(), r.lacks?.why.includes('"{ total : 412 }", and the test made "{ total : 1234 }"')], [[FILE], 4, true], r.lacks?.why);
 			// (the same text: nothing to try out)
 			await t.write(FILE, '{"total": 1234}');
 			assert.deepStrictEqual([t.changed(await t.run()), t.runs()], [[], 5]);
 		});
 
 		test('a name with the time in it, a file the test takes away, and a time of the clock: nobody is told to bring what is there', async () => {
-			const stamp = await lone({ 'reports/2026-12-26-154001.json': '{"total": 7}' }, (disk, n) => { disk[`reports/2026-12-26-15400${n + 1}.json`] ??= '{"total": 7}'; }, { results: { asked: ['reports/2026-12-26-154002.json', 'reports/2026-12-26-154003.json'] } });
+			const stamp = await lone({ 'reports/2026-12-26-154001.json': '{"total": 7}' }, (disk, n) => { disk[`reports/2026-12-26-15400${n + 1}.json`] ??= '{"total": 7}'; }, { results: { asked: ['reports/2026-12-26-154002.json', 'reports/2026-12-26-154003.json'], named: [] } });
 			const gone = await lone({ 'results/run-1.json': '{}' }, disk => { disk['results/run-1.json'] = undefined; }, { results: { asked: ['results/run-1.json'] } });
 			for (const [t, why] of [[stamp, 'this file is only there when the test makes it, so the test does not show what the work brought'], [gone, 'the test itself takes this file away, so it does not show what the work did with it']] as const) {
 				const r = await t.run();

@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { isAskedFor, maybeResult, otherThan, placesThatVary } from '../../../common/orchestration/testResults.js';
+import { isAskedFor, isNamedFor, maybeResult, otherThan, placesThatVary } from '../../../common/orchestration/testResults.js';
 
 suite('AI-36: what a test leaves', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -53,6 +53,31 @@ suite('AI-36: what a test leaves', () => {
 		asks('reports/a.json', 'It reports an error when the file is missing'), asks('logs/a.txt', 'The button logs the user out'), asks('shots/1.png', 'The page shows a picture of the user'),
 		// allow-any-unicode-next-line
 		asks('results/a.json', '搜索结果正确'), asks('results/a.json', 'The page shows the results')], new Array(9).fill(false));
+	});
+
+	test('that a file is missing is a fault only where a line surely asks for this very file', () => {
+		const surely = (lines: string, path = '/w/shop_202612/results/q3.json') => isNamedFor(path, lines);
+		assert.deepStrictEqual([
+			'node sum.js writes the total to results/q3.json', '/w/shop_202612/results/q3.json', 'q3.json has the total', './results/q3.json is there', 'The sum is right.\nresults\\q3.json has it', 'Nothing else is changed. "results/q3.json" has the total',
+			// allow-any-unicode-next-line
+			'程序把总数写到results/q3.json', '不要改别的。总数在q3.json里'
+		].filter(l => !surely(l)), []);
+		assert.deepStrictEqual([
+			'', 'The results are saved', 'Do not write results/q3.json', 'q3.json is not there after a run', 'results/q3.json is removed at the end', 'node show.js reads results/q3.json', 'The page is made from q3.json', 'old/q3.json has the total', 'q3.jsonl is there', 'my-q3.json is there', 'results/q3.json.bak is there',
+			// allow-any-unicode-next-line
+			'不要写results/q3.json', '页面读取results/q3.json'
+		].filter(l => surely(l)), []);
+		assert.ok(surely('/w/my shop/results/a.json', '/w/my shop/results/a.json'));
+	});
+
+	test('an id with marks in it is one word, so a program that writes another one each time gives the same file', () => {
+		const text = (id: string, total = 30) => `{"id": "${id}", "total": ${total}}`;
+		for (const [brought, one, two] of [['smZUPsQ+w7DEuxAl3PV7iw==', 'JUnwwn++7NMY7tunPNzbUA==', 'aB/3dEfGh+jKlMnOpQ/sTu=='], ['YioWZxVZ-krkecfl_9DQC', 'dBsXUpKbLY-41Dsy8YXIn', '9_xKp-Vt3Lm-QwErTyUiO']]) {
+			const vary = placesThatVary(text(one), text(two));
+			assert.deepStrictEqual([otherThan(text(brought), text(two), vary), otherThan(text(brought, 12), text(two), vary)?.brought.endsWith('total : 12 }')], [undefined, true]);
+		}
+		// (a path and a long name are no ids)
+		assert.ok(otherThan('results/summary/of-the-day/a.json', 'results/summary/of-the-week/a.json', undefined)?.brought.includes('day'));
 	});
 
 	test('what the work brought and what a test makes: only the places that are others each time may differ', () => {
