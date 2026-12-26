@@ -189,7 +189,7 @@ suite('CI-252 review of the finished work', () => {
 		});
 		assert.deepStrictEqual([reviews.length, agent.length], [2, work.length + 3]);
 		assert.deepStrictEqual([record.intent!.items[0].state, record.intent!.items[0].unchecked], ['unchecked', 'open a .txt file (tried in step 8)']);
-		assert.strictEqual(aiAgentRunStatus(record).label, 'Finished, not all checked');
+		assert.strictEqual(aiAgentRunStatus(record).label, 'Done conditionally');
 	});
 
 	test('small tasks and answers get no review call', async () => {

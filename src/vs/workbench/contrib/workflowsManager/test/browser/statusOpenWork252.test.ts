@@ -163,7 +163,7 @@ suite('CI-252 the status after a run with work that is not done or not checked',
 			seen[end] = status;
 			assert.strictEqual(run.status, end === 'failed' ? 'failed' : 'completed', run.error);
 			const statusLine = run.logs.map(x => x.message).find(m => m.startsWith('Status after run:'));
-			assert.strictEqual(/not all of the work is done or checked: "Builder": Finished, not all/.test(statusLine ?? ''), end === 'unchecked' || end === 'leftOut', statusLine);
+			assert.strictEqual(/not all of the work is done or checked: "Builder": (Finished, not all done|Done conditionally)/.test(statusLine ?? ''), end === 'unchecked' || end === 'leftOut', statusLine);
 			assert.strictEqual(said.at(-1)?.includes('completed successfully'), end === 'done', said.at(-1));
 		}
 		assert.deepStrictEqual(seen, { done: 'Done', unchecked: 'In Progress', leftOut: 'In Progress', failed: 'Blocked' });

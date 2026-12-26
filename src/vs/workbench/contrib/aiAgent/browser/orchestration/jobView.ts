@@ -198,7 +198,7 @@ const ENDS: Readonly<Record<JobEnd, readonly [IJobVisual, AccPillVariant]>> = {
 	error: [{ icon: Codicon.error, tone: 'bad' }, 'error']
 };
 /** The order of the groups of the list, and of the blocks of a bar with many tasks. */
-const POOL: readonly TaskGroup[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_done', 'completed', 'cancelled'];
+const POOL: readonly TaskGroup[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_done', 'conditional', 'completed', 'cancelled'];
 const NOT_LIVE = 'Interrupted';
 const HISTORY_VISUALS: Readonly<Record<IHistoryLine['kind'], IJobVisual>> = {
 	plan: { icon: Codicon.listTree, tone: 'muted' },
@@ -658,9 +658,10 @@ export class JobView extends Disposable {
 		if (leaves.length < 2) {
 			const only = leaves[0];
 			const now = only && this.taskWords(only);
-			const why = now && (now.detail ?? now.why);
+			const why = now && !now.open && (now.detail ?? now.why);
 			return group('tree', 'job-tree', [
 				...wanted.map(r => group(`r ${r.id}`, 'job-req', [this.requirementHead(r), ...this.requirementWhy(r)], { 'data-req': r.id, 'data-state': r.state })),
+				...(only ? this.judged(only) : []),
 				...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []),
 				...(only ? this.work(only) : [])
 			]);
@@ -738,7 +739,13 @@ export class JobView extends Disposable {
 	// ----- a task, opened -----
 
 	private taskBody(t: IJobTask): IKeyedPart[] {
-		return [...this.startButton(t), group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t)];
+		return [...this.judged(t), ...this.startButton(t), group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t)];
+	}
+
+	/** UI-229: the first thing in the details of a task that is done conditionally: how many checks passed, and what could not be judged and why. */
+	private judged(t: IJobTask): IKeyedPart[] {
+		const { open, detail } = this.taskWords(t);
+		return open ? [group('judged', 'job-judged', [linkedPart(this.screen, 'words', 'job-text', detail!), ...listPart(this.screen, 'open', open)])] : [];
 	}
 
 	// ----- a task begins now (UI-227) -----
@@ -747,7 +754,7 @@ export class JobView extends Disposable {
 	private startOf(t: IJobTask): { readonly label: string; readonly note: string; readonly can: boolean } | undefined {
 		const { job, live } = this.screen;
 		const { group } = this.taskWords(t);
-		if (!live || !this.host.startNow || t.startNow || works(t) || ['ready', 'completed', 'failed', 'not_done', 'cancelled'].includes(group) || childrenOf(job, t.id).length) {
+		if (!live || !this.host.startNow || t.startNow || works(t) || ['ready', 'completed', 'conditional', 'failed', 'not_done', 'cancelled'].includes(group) || childrenOf(job, t.id).length) {
 			return undefined;
 		}
 		const { why, again } = canStartNow(job, t.id);
@@ -805,10 +812,10 @@ export class JobView extends Disposable {
 			const from = t.artifacts.find(a => a.name === name)?.from;
 			return !from ? 'not yet' : planSteps(t).length > 1 ? `done, the result of ${from}` : 'done';
 		};
-		const { detail } = this.taskWords(t);
+		const { detail, open } = this.taskWords(t);
 		return [
 			// (its row says it in a few words)
-			...textFact(s, 'now', 'Now', detail),
+			...textFact(s, 'now', 'Now', open ? undefined : detail),
 			...textFact(s, 'why', 'Why', t.why),
 			...textFact(s, 'from', 'Origin', origin && origin.charAt(0).toUpperCase() + origin.slice(1)),
 			...fact('done', 'Done when', listPart(s, 'lines', t.doneWhen)),

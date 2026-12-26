@@ -520,7 +520,7 @@ function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Tone
 	const decision = decisionToned(a);
 	switch (step.state) {
 		case 'running': case 'checking': return said<string | Toned>(waits ? 'not finished' : s.live ? activityWords(s.job, step) : 'interrupted', tries);
-		case 'unproven': return said<string | Toned>(tests, ['not all of it could be checked', 'warn'], tries);
+		case 'unproven': return said<string | Toned>(tests, 'done conditionally', tries);
 		case 'failed': return said<string | Toned>(tests, decision || ['not finished', 'bad'], tries);
 		default: return said<string | Toned>(tests, decision, a ? tries : 'not started');
 	}

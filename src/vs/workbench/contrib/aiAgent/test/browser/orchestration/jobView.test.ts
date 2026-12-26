@@ -485,9 +485,21 @@ suite('Agent engine: the view of a job', () => {
 
 	test('a job that ended with a question: only the box asks it; the words of the states are those of the tasks; the attempt before is one click away', () => {
 		const v = show(played(samples.bigJob()));
-		assert.deepStrictEqual([v.texts('.job-state'), v.all('.job-question').length, v.all('.job-end-why').length, v.texts('.job-filter')], [['Not finished'], 1, 0, ['All 7', 'Waiting 2', 'Done 4', 'Not needed 1']]);
+		assert.deepStrictEqual([v.texts('.job-state'), v.all('.job-question').length, v.all('.job-end-why').length, v.texts('.job-filter')], [['Not finished'], 1, 0, ['All 7', 'Waiting 2', 'Done conditionally 1', 'Done 3', 'Not needed 1']]);
 		v.view.reveal('T1/S1');
 		assert.deepStrictEqual(v.texts('.job-target > .job-body > .job-attempt > summary').map(t => t.replace(/ at [\d:]{8}/, ' ')), ['Attempt 1 First try 1 of 2 tests passedTry again']);
+	});
+
+	test('done conditionally: the row says only that; its details begin with the numbers and what could not be judged (UI-229)', () => {
+		const v = show(endedJob(undefined, id()).source());
+		v.openAll();
+		const task = '.job-tree .job-task[data-task="T2.1"]';
+		assert.match(textOf(v.one(`${task} > summary`)), /^T2\.1 The form ?Done conditionally$/);
+		assert.ok(v.one(`${task} > summary .codicon-pass`)!.classList.contains(toneClass('ok')));
+		const body = v.one(`${task} > .job-body`)!;
+		assert.deepStrictEqual([body.firstElementChild!.className, textOf(body.querySelector('.job-judged > .job-text')), Array.from(body.querySelectorAll('.job-judged li')).map(textOf)],
+			['job-judged', '1 of 2 checks passed. 1 could not be judged:', ['The page looks the same in Safari (There is no Safari here)']]);
+		assert.match(v.texts('.job-progress-text').join(), /^3 of 6 tasks done, 1 conditionally, /);
 	});
 
 	test('only the tasks in one state; the graph and the list show the same tasks', () => {

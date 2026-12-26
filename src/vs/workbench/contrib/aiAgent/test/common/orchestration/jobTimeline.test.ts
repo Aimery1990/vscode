@@ -74,7 +74,7 @@ suite('Agent engine: a job as the timeline of the older readers', () => {
 			{ changes: ['weather.js'], checks: ['node test/weather.mjs', 'npm test', 'node test/degrees.mjs 27', 'node test/sky.mjs'], found: [] }, 'The word is easy to understand (Nobody can say here how people read it)', undefined,
 			{ title: 'Keep the last 7 days', doneWhen: 'data/days.json has at most 7 days' }, 'saveDay() in src/save.js writes the day.', 'the service needs no key', 'Not needed: the service needs no key'
 		]);
-		assert.deepStrictEqual([overallProgress(t).text, runShortfall(t), notDoneItems(t), planOfCappedRun(t)], ['5 of 8 items done', 'Finished, not all checked', [], undefined]);
+		assert.deepStrictEqual([overallProgress(t).text, runShortfall(t), notDoneItems(t), planOfCappedRun(t)], ['5 of 8 items done', 'Done conditionally', [], undefined]);
 	});
 
 	test('the chain of a step: the reason and the check of its attempt, what is not known is left out', () => {
@@ -90,7 +90,7 @@ suite('Agent engine: a job as the timeline of the older readers', () => {
 
 	test('the second round: the question is answered, everything is done', () => {
 		const t = timelineOfJob(store.add(secondRound(big())).job);
-		assert.deepStrictEqual([overallProgress(t).text, runShortfall(t), entriesOf(t, 2).slice(-3), entriesOf(t, 6)], ['7 of 8 items done', 'Finished, not all checked', ['aside: Only the user knows which of the two addresses the page is for', '13 met forward continue', 'done'], ['14 met forward continue', 'done']]);
+		assert.deepStrictEqual([overallProgress(t).text, runShortfall(t), entriesOf(t, 2).slice(-3), entriesOf(t, 6)], ['7 of 8 items done', 'Done conditionally', ['aside: Only the user knows which of the two addresses the page is for', '13 met forward continue', 'done'], ['14 met forward continue', 'done']]);
 	});
 
 	// ----- one task in every state -----

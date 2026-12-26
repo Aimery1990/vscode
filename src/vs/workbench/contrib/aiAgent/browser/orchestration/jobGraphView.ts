@@ -362,15 +362,17 @@ export class JobGraphView extends Disposable {
 
 	private drawBox(el: HTMLElement, job: IJob, t: IJobTask, running: boolean): void {
 		const visual = taskVisual(job, t, running);
-		const { label, second, detail, why } = taskNow(job, t, running);
+		const now = taskNow(job, t, running);
+		const { label, second, open } = now;
+		const more = open ? [now.detail, ...open.map(x => `- ${x}`)].join('\n') : now.detail ?? now.why;
 		const at = progressText(job, t);
 		const words = at ? `${label}, ${at}` : label;
 		el.className = `job-node ${toneClass(visual.tone)}`;
 		const needs = this.layout.edges.filter(e => e.to === t.id).map(e => e.from);
 		const waiting = this.layout.edges.filter(e => e.from === t.id).map(e => e.to);
 		el.dataset.state = t.state;
-		el.title = [`${t.id} ${t.title}`, words, second, detail ?? why].filter(x => x).join('\n');
-		el.setAttribute('aria-label', [`${t.id} ${t.title}`, [words, second, detail ?? why].filter(x => x).join('. ').replace(/\.\. /g, '. ').replace(/\.$/, ''), needs.length ? `Needs ${needs.join(', ')}` : '', waiting.length ? `Needed by ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
+		el.title = [`${t.id} ${t.title}`, words, second, more].filter(x => x).join('\n');
+		el.setAttribute('aria-label', [`${t.id} ${t.title}`, [words, second, more?.replace(/\n- /g, ' ')].filter(x => x).join('. ').replace(/\.\. /g, '. ').replace(/\.$/, ''), needs.length ? `Needs ${needs.join(', ')}` : '', waiting.length ? `Needed by ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
 		drawKeyed(el, [
 			{ key: 'title', sig: `${t.id} ${t.title} ${visual.icon.id} ${visual.tone}`, create: () => $('span.job-node-title', undefined, jobIcon(visual), $('span.job-node-id', undefined, t.id), ` ${t.title}`) },
 			{ key: 'state', sig: `${words}\n${second ?? ''} ${visual.tone}`, create: () => $('span.job-node-state', undefined, $('span.job-node-label', undefined, fitTasks(words, LINE)), ...(second ? [$('span.job-node-second', undefined, fitTasks(second, LINE))] : [])) }

@@ -102,7 +102,7 @@ export function runShortfall(t: IIntentTimeline | undefined): string | undefined
 	if (!t?.ended) {
 		return undefined;
 	}
-	return t.items.some(leftOutOpen) ? 'Finished, not all done' : t.items.some(it => it.state === 'unchecked') || t.testsNotRun?.length ? 'Finished, not all checked' : undefined;
+	return t.items.some(leftOutOpen) ? 'Finished, not all done' : t.items.some(it => it.state === 'unchecked') || t.testsNotRun?.length ? 'Done conditionally' : undefined;
 }
 
 /** What is said under the final answer (also saved with it, so the ticket and the web show it); undefined: nothing. */

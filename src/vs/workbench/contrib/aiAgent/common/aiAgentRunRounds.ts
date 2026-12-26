@@ -49,8 +49,8 @@ const MAX_SUMMARY_CHARS = 6000;
 
 const str = (v: unknown) => typeof v === 'string' ? v : undefined;
 const num = (v: unknown) => typeof v === 'number' && isFinite(v) ? v : undefined;
-/** Only the words of the card, whatever a log says. */
-const openWork = (v: unknown) => v === 'Finished, not all done' || v === 'Finished, not all checked' || v === 'Goal not reached' ? v : undefined;
+/** Only the words of the card, whatever a log says (a log from before UI-229 has the older ones). */
+const openWork = (v: unknown) => v === 'Finished, not all checked' ? 'Done conditionally' : v === 'Finished, not all done' || v === 'Done conditionally' || v === 'Goal not reached' ? v : undefined;
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** Reads the lines of a log one after the other; a scan gives only the fields it needs. */

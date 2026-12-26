@@ -69,6 +69,14 @@
 	white-space: pre-wrap;
 }
 
+/* what of a finished task could not be judged (UI-229) */
+.job-judged {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
 /* a task that can begin now (UI-227), and why one did not */
 .job-start {
 	display: flex;

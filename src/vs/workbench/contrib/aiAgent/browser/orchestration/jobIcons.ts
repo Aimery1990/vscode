@@ -5,7 +5,7 @@
 import { $ } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { CaseResult, Decision, IJob, IJobAction, IJobStep, IJobTask, JobRole, planSteps, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
+import { CaseResult, Decision, IJob, IJobAction, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
 import { taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
 
@@ -34,7 +34,8 @@ export const WAITS_FOR_USER: IJobVisual = { icon: Codicon.commentDiscussion, ton
 /** UI-226: tried without success, and tried again later: not like a task that has not begun, nor like one that asks the user. */
 const RETRY_LATER: IJobVisual = { icon: Codicon.debugRestart, tone: 'warn' };
 const NEVER_TRIED: IJobVisual = { icon: Codicon.circleSlash, tone: 'muted' };
-const NOT_ALL_CHECKED: IJobVisual = { icon: Codicon.question, tone: 'warn' };
+/** UI-229: done, but something could not be judged: green like Done, an open circle, nothing like Retry later. */
+const CONDITIONAL: IJobVisual = { icon: Codicon.pass, tone: 'ok' };
 
 export const TASK_VISUALS: Readonly<Record<TaskState, IJobVisual>> = {
 	draft: { icon: Codicon.circleLargeOutline, tone: 'muted' },
@@ -53,7 +54,7 @@ export const STEP_VISUALS: Readonly<Record<StepState, IJobVisual>> = {
 	running: RUNS,
 	checking: RUNS,
 	accepted: { icon: Codicon.passFilled, tone: 'ok' },
-	unproven: NOT_ALL_CHECKED,
+	unproven: CONDITIONAL,
 	failed: { icon: Codicon.error, tone: 'bad' },
 	replaced: { icon: Codicon.circleSlash, tone: 'muted' }
 };
@@ -113,8 +114,8 @@ export function taskVisual(job: IJob, t: IJobTask, live: boolean): IJobVisual {
 	if (group === 'retry' || group === 'not_done') {
 		return group === 'retry' ? RETRY_LATER : NEVER_TRIED;
 	}
-	if (t.state === 'completed' && planSteps(t).some(s => s.state === 'unproven')) {
-		return NOT_ALL_CHECKED;
+	if (group === 'conditional') {
+		return CONDITIONAL;
 	}
 	return stillOr(TASK_VISUALS[group], live);
 }

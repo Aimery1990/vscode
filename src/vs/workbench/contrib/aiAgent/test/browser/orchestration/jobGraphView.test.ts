@@ -538,7 +538,7 @@ suite('AI-07 JobGraphView', () => {
 			const icons = () => job.tasks.map(t => names({ x: taskVisual(job, t, true) }).x);
 			assert.deepStrictEqual(icons(), ['clock muted', 'pass-filled ok']);
 			add(job, { e: 'blocker', task: 'T1', kind: 'user', what: 'Which one?' }, { e: 'step_state', id: 'T2/S1', state: 'unproven' });
-			assert.deepStrictEqual(icons(), ['comment-discussion user', 'question warn']);
+			assert.deepStrictEqual(icons(), ['comment-discussion user', 'pass ok']);
 			add(job, { e: 'blocker', task: 'T1', kind: 'environment', what: 'No network' });
 			assert.strictEqual(icons()[0], 'debug-restart warn', 'UI-226: set aside, tried again later');
 		});

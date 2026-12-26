@@ -312,9 +312,12 @@ suite('Agent engine: the words about a job', () => {
 		};
 		const j = unproven('Not checked: File 1 is there (no disk)', { 1: ['not_run', 'no disk.'] });
 		assert.deepStrictEqual([notChecked(step(j)), taskStateWords(j.job.tasks[0]), uncheckedPoints(j.job), openPoints(j.job), jobSummaryLine(j.job)], [
-			['File 1 is there (no disk)'], { label: 'Done, not all checked', why: 'File 1 is there (no disk)' }, ['"Do 1" could not be checked completely: File 1 is there (no disk).'], [], 'Done, not all checked'
+			['File 1 is there (no disk)'], { label: 'Done conditionally', why: 'File 1 is there (no disk)' }, ['"Do 1" could not be checked completely: File 1 is there (no disk).'], [], 'Done conditionally'
 		]);
-		assert.strictEqual(historyLine(j.job, j.events.at(-2)!)!.text, 'Taken, but not everything could be checked: File 1 is there (no disk)');
+		assert.strictEqual(historyLine(j.job, j.events.at(-2)!)!.text, 'Done conditionally: File 1 is there (no disk)');
+		// (UI-229: the number of the checks, then each open one with its reason, also in the copied text)
+		assert.deepStrictEqual(taskNow(j.job, j.job.tasks[0]), { label: 'Done conditionally', group: 'conditional', detail: '0 of 1 check passed. 1 could not be judged:', open: ['File 1 is there (no disk)'] });
+		assert.ok(jobPlainText(j.job).includes('[Done conditionally]\n  0 of 1 check passed. 1 could not be judged:\n  - File 1 is there (no disk)\n'), jobPlainText(j.job));
 		assert.deepStrictEqual([undefined, 'Not checked: the model was not there'].map(why => notChecked(step(unproven(why, { 1: 'pass' })))), [['the check could not run'], ['the model was not there']]);
 		assert.deepStrictEqual(notChecked(step(begun())), []);
 	});
@@ -377,7 +380,7 @@ suite('Agent engine: the words about a job', () => {
 			unblocked: [[{ e: 'unblocked', task: 'T1', why: 'You answered' }, 'state: T1: goes on: You answered']],
 			plan: [[{ e: 'plan', task: 'T1', v: 1, by: 'planner' }, 'plan: T1: plan with 2 steps: 1. Do 1; 2. Do 2'], [{ e: 'plan', task: 'T1', v: 1, by: 'program' }, undefined], [{ e: 'plan', task: 'T1', v: 2, by: 'planner', differs: 'Simple' }, 'plan: T1: new plan (version 2). What is different: Simple.']],
 			step: [[{ e: 'step', id: on, title: 'Do 1', expected: [] }, undefined], [{ e: 'step', id: on, title: 'Do 1', expected: [], revised: 'too much' }, 'plan: T1, step 1: the step was corrected: too much']],
-			step_state: [[{ e: 'step_state', id: on, state: 'running' }, undefined], [{ e: 'step_state', id: on, state: 'failed', why: 'no way' }, 'state: T1, step 1: not finished: no way'], [{ e: 'step_state', id: on, state: 'unproven' }, 'test: T1, step 1: taken, but not everything could be checked']],
+			step_state: [[{ e: 'step_state', id: on, state: 'running' }, undefined], [{ e: 'step_state', id: on, state: 'failed', why: 'no way' }, 'state: T1, step 1: not finished: no way'], [{ e: 'step_state', id: on, state: 'unproven' }, 'test: T1, step 1: done conditionally']],
 			case: [
 				[{ e: 'case', id: `${on}/C2`, covers: '', what: 'It is good', how: 'look', kind: 'new', by: 'verifier' }, 'test: T1, step 1: test written before the work: It is good'],
 				[{ e: 'case', id: `${on}/C5`, covers: '', what: 'It names the day', how: 'answer', kind: 'new', by: 'criteria' }, 'test: T1, step 1: what the answer is checked for: It names the day'],
@@ -435,13 +438,13 @@ suite('Agent engine: the words about a job', () => {
 		const first = big();
 		const { job } = first;
 		assert.deepStrictEqual([jobSummaryLine(job), openPoints(job), uncheckedPoints(job), questionLines(job)], [
-			'4 of 7 tasks done (1 not all checked), 2 waiting, 1 not needed',
+			'4 of 7 tasks done, 1 conditionally, 2 waiting, 1 not needed',
 			['"Show the weather on the page" waits for your answer: Which address should the page use, the one in the north or the one in the south?', '"Write the guide" waits for "Show the weather on the page".'],
 			['"Take the word from the field "main"" could not be checked completely: The word is easy to understand (Nobody can say here how people read it).'],
 			['How often should the page ask the service? Not said, so this was taken: once an hour.', 'Which address should the page use, the one in the north or the one in the south? Not answered yet.']
 		]);
 		const second = store.add(secondRound(first)).job;
-		assert.deepStrictEqual([jobSummaryLine(second), openPoints(second), questionLines(second)[1]], ['6 of 7 tasks done (1 not all checked), 1 not needed', [], 'Which address should the page use, the one in the north or the one in the south? Your answer: The one in the south.']);
+		assert.deepStrictEqual([jobSummaryLine(second), openPoints(second), questionLines(second)[1]], ['6 of 7 tasks done, 1 conditionally, 1 not needed', [], 'Which address should the page use, the one in the north or the one in the south? Your answer: The one in the south.']);
 		assert.deepStrictEqual(useLines(second), ['Planner: 1 call, 2,100 tokens in, 800 out, 1.5 s', 'Verifier: 1 call, 3,000 tokens in, 500 out, 1.5 s', 'Judge: 1 call, 1,800 tokens in, 200 out, 1.5 s', 'Writer: 1 call, 2,500 tokens in, 600 out, 1.5 s', 'Together: 4 calls, 9,400 tokens in, 2,100 out, 6.0 s']);
 	});
 
