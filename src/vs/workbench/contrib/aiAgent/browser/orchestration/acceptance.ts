@@ -9,7 +9,7 @@ import { diffsText } from '../../common/orchestration/jobFacts.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, ICaseOutcome, IJobCase, IJobRequirement, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
-import { acceptRequest, IAcceptReply, readAccept } from '../../common/orchestration/jobPrompts.js';
+import { acceptRequest, IAcceptReply, quotable, readAccept } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, onlyTold } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine, oneLine, wordsOf } from '../../common/orchestration/textParts.js';
@@ -330,7 +330,7 @@ export class Acceptance {
 			return undefined;
 		}
 		// asked for is only what the user, or a document of the request, really says
-		const request = [job.request, host.rules ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])].join('\n');
+		const request = [job.request, host.rules ?? '', ...quotable(known).map(k => k.text), ...(reply.seen ?? [])].join('\n');
 		return {
 			requirements: reply.value.requirements.map(r => r.quote && !quotedIn(r.quote, request) ? { ...r, quote: '' } : r), leftOut: reply.value.leftOut.filter(l => quotedIn(l.quote, request)),
 			changed: reply.value.changed.map(c => ({ what: c.what, was: host.mask(c.was), files: files.filter(f => tookOut(c.was, f)).map(f => f.path) })).filter(c => !c.files.every(isTestCode))

@@ -7,7 +7,7 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
 import { ICodingToolContext, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
-import { RUN_COMPONENT_TOOL } from '../../aiAgent/common/componentTools.js';
+import { anyAgentTermsFor, RUN_COMPONENT_TOOL } from '../../aiAgent/common/componentTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { IJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
@@ -220,7 +220,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		}
 	};
 	const knowledgeWith = (context: () => ICodingToolContext) => jobKnowledge({
-		request: d.request, rules: d.rules, files: files && { ...files, context },
+		request: d.request, rules: d.rules, terms: anyAgentTermsFor(name => d.loop.tools.some(t => t.name === name)), files: files && { ...files, context },
 		...(d.loop.tools.some(t => t.name === GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => d.read({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
 		...(coding ? { overview: () => coding.projectOverview(ctx), findFiles: query => coding.checkReferences(ctx, query) } : {})
 	});

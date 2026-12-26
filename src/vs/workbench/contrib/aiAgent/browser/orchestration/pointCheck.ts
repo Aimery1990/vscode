@@ -4,7 +4,7 @@
 
 import { Sequencer } from '../../../../../base/common/async.js';
 import { leafTasks } from '../../common/orchestration/jobModel.js';
-import { IClaim, IMaterial, IPointReply, pointsAgainRequest, pointsCheckRequest, pointsRequest, readPointCheck, readPoints } from '../../common/orchestration/jobPrompts.js';
+import { IClaim, IMaterial, IPointReply, partOfRequest, pointsAgainRequest, pointsCheckRequest, pointsRequest, readPointCheck, readPoints } from '../../common/orchestration/jobPrompts.js';
 import { POINTS_CHECK_PROMPT, POINTS_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { numberedPoints, oneLine } from '../../common/orchestration/textParts.js';
 import { commandIn } from './checkCommand.js';
@@ -52,7 +52,7 @@ export class PointCheck {
 		if (!host.runCheck || !files.length || this.e.ends() || !leafTasks(job).every(t => t.state === 'completed' || t.state === 'cancelled')) {
 			return [];
 		}
-		const documents = [{ name: THE_REQUEST, text: job.request }, ...known.filter(k => k.kind !== 'project')]
+		const documents = [{ name: THE_REQUEST, text: job.request }, ...partOfRequest(known)]
 			.map(({ name, text }) => ({ name, points: numberedPoints(text) })).filter(d => d.points.length >= LEAST_POINTS);
 		const todo = (await Promise.all(documents.map(async d => ({ ...d, asked: await this.asked(d.name, d.points) })))).filter(d => d.asked.length);
 		if (!todo.length || token.isCancellationRequested) {

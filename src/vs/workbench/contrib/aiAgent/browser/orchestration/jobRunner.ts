@@ -10,9 +10,9 @@ import { AgentStopReason, describeStopReason, IAgentLoopResult } from '../../com
 import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
 import { withPlans } from '../../common/orchestration/howCalled.js';
-import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
+import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, needEvents, nextTasks, quotedIn, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
-import { conditionRequest, IJobSource, intakeRequest, readCondition } from '../../common/orchestration/jobPrompts.js';
+import { conditionRequest, IJobSource, intakeRequest, quotable, readCondition, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, openPoints } from '../../common/orchestration/jobText.js';
 import { CONDITION_PROMPT, INTAKE_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { Acceptance } from './acceptance.js';
@@ -202,7 +202,12 @@ class JobRunner extends Disposable implements IJobEngine {
 			role: 'planner', what: 'plan the job', system: INTAKE_PROMPT,
 			user: intakeRequest({ request: host.request, rules: host.rules, context: host.context, known: this.known, language: host.language }),
 			read: json => {
-				last = checkIntake(readIntake(json), host.request, [host.rules ?? '', ...this.known.map(k => `${k.name}\n${k.text}`)].join('\n'));
+				const said = [host.rules ?? '', ...quotable(this.known).map(k => `${k.name}\n${k.text}`)].join('\n');
+				const terms = termsOf(this.known);
+				const read = readIntake(json);
+				// (a model sometimes copies a sentence about AnyAgent as if the user had set that limit)
+				const constraints = read.constraints.filter(c => !quotedIn(c, terms) || quotedIn(c, `${host.request}\n${said}`));
+				last = checkIntake({ ...read, constraints }, host.request, said);
 				return last.problems.length ? last.problems.join('\n') : last.intake;
 			}
 		}, this.cts.token);

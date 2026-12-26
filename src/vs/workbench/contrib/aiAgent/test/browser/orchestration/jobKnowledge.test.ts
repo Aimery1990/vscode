@@ -137,6 +137,13 @@ suite('AI-07 what a host knows without a model', () => {
 			assert.deepStrictEqual(ticketsRead, []);
 		});
 
+		test('AI-13: what things are called in AnyAgent stands first, also when nothing else is known', async () => {
+			const { gather } = await setup({}, { overview: async () => 'PROJECT OVERVIEW: /p' });
+			const terms = { kind: 'terms', name: 'Where the work is done: AnyAgent', text: 'A flow is a Workflow ticket.' };
+			assert.deepStrictEqual(await gather('hi', { terms: 'A flow is a Workflow ticket.' }), [terms, { kind: 'project', name: 'The project', text: 'PROJECT OVERVIEW: /p' }]);
+			assert.deepStrictEqual(await gather('hi', { terms: 'A flow is a Workflow ticket.', overview: undefined }), [terms]);
+		});
+
 		test('what is not there, or may not be read, is told, with the same words for every closed place; nobody is asked', async () => {
 			const { gather, permissions } = await setup({ '/other/o.md': 'OTHER', '/p/closed/plan.md': 'PLAN', '/p/img/logo.png': 'a\u0000b', '/p/data/x.md': 'DATA', '/p/ok.md': '' }, { ctx: { protectedFolders: ['/p/data'] } });
 			assert.strictEqual(await permissions.addEntry('/p/closed', '/p'), '');

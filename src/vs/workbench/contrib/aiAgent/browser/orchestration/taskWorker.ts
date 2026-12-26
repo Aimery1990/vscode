@@ -15,7 +15,7 @@ import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestrati
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
-import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
+import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
@@ -766,7 +766,7 @@ export class TaskWorker {
 			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: 'It was corrected and the Verifier still does not agree: the answer is given together with that doubt', causes: [], evidence: [] };
 		}
 		// what the tickets and documents of the request say is as good as the request
-		const rules = [host.rules ?? '', ...known.filter(k => k.kind !== 'project').map(k => k.text)].join('\n');
+		const rules = [host.rules ?? '', ...partOfRequest(known).map(k => k.text)].join('\n');
 		const reply = await this.e.roles.ask<IJudgeReply>({
 			role: 'judge', what: 'decide', task: this.task.id, on: step.id, system: JUDGE_PROMPT,
 			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), known, language: this.host.language }),

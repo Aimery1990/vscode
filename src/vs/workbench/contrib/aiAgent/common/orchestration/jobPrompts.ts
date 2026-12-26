@@ -32,13 +32,21 @@ const LIMITS = {
 
 /** A text the program read before the plan. */
 export interface IJobSource {
-	/** values: what a card gives the agent beside its goal. project: background, not part of what was asked for. */
-	readonly kind: 'ticket' | 'file' | 'values' | 'project';
+	/** values: what a card gives the agent beside its goal. project: background, not part of what was asked for. terms: what things are called where the work is done; it asks for nothing and proves nothing. */
+	readonly kind: 'ticket' | 'file' | 'values' | 'project' | 'terms';
 	/** `SHOP-7 "Weather service" (Todo)`, the path of the file, or a title such as "The project". */
 	readonly name: string;
 	readonly text: string;
 }
 
+/** What is as good as the request itself: the tickets, documents and values that belong to it. */
+export const partOfRequest = (known: readonly IJobSource[]): IJobSource[] => known.filter(k => k.kind !== 'project' && k.kind !== 'terms');
+/** What can be quoted as said, or shows how something is. */
+export const quotable = (known: readonly IJobSource[]): IJobSource[] => known.filter(k => k.kind !== 'terms');
+/** The words of AnyAgent for whoever plans or checks; '': this run has no use for them. */
+export const termsOf = (known: readonly IJobSource[]): string => known.filter(k => k.kind === 'terms').map(k => k.text.trim()).join('\n');
+
+const theTerms = (terms: string | undefined) => section('WHAT THINGS ARE CALLED HERE (it asks for nothing)', terms ?? '');
 const ask = (parts: readonly string[], last: string) => [...parts.filter(p => p), last].join('\n\n');
 const write = (fields: string, language: string | undefined) => language ? ` Write ${fields} in ${language}.` : '';
 const theRequest = (job: IJob) => section('THE REQUEST', cutMiddle(job.request, LIMITS.request));
@@ -62,6 +70,8 @@ export function intakeRequest(o: { readonly request: string; readonly rules?: st
 export interface IMaterial {
 	/** What the request rests on: the tickets and documents it names. */
 	readonly documents: readonly { readonly name: string; readonly text: string }[];
+	/** What things are called where the work is done. */
+	readonly terms?: string;
 	/** The step's files and what belongs to them, as they are now. */
 	readonly files: readonly { readonly path: string; readonly text: string }[];
 	/** Files of the step that are not there yet. */
@@ -120,7 +130,7 @@ function earlierSteps(t: IJobTask, step: IJobStep): string {
 function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
 	const alone = leafTasks(job).length === 1 && planSteps(t).length <= 1;
 	return [
-		theRequest(job), theRules(job), ...documentParts(m.documents),
+		theRequest(job), theRules(job), ...documentParts(m.documents), theTerms(m.terms),
 		alone ? '' : section('THE TASK (the step is one part of it)', `${t.title}\nWhy: ${t.why}\nDone when:\n${bullets(t.doneWhen)}`),
 		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, callsOf(step), step.files.length ? `Files: ${step.files.join(', ')}` : '', laterSteps(t, step, 'not there yet when your tests run')].filter(x => x).join('\n')),
 		callsBefore(job, t), earlierSteps(t, step),
@@ -292,9 +302,9 @@ const filesNow = (files: readonly INamedText[] | undefined) => (files ?? []).map
 /** `task` undefined: a text about the whole job. */
 export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], o: ICheckMaterial): string {
 	const points = cases.map(c => `${step ? caseRef(step, c.id) : c.id}: ${c.what}${plain(c.what) === plain(c.covers) ? '' : `\n  It has to show: ${c.covers}`}`).join('\n');
-	const known = o.known.filter(k => k.kind !== 'project').map(k => `--- ${k.name} ---\n${k.text.trim()}`).join('\n\n');
+	const known = partOfRequest(o.known).map(k => `--- ${k.name} ---\n${k.text.trim()}`).join('\n\n');
 	return ask([
-		theRequest(job), theRules(job), section('WHAT IS KNOWN', cutMiddle(known, LIMITS.documents)),
+		theRequest(job), theRules(job), section('WHAT IS KNOWN', cutMiddle(known, LIMITS.documents)), theTerms(termsOf(o.known)),
 		section('THE POINTS (fixed before the work began)', points || '(none: only look for a false claim and at the language)'),
 		section('WHAT THE RUN REALLY DID', o.facts.did(t?.id, LIMITS.did) || 'Nothing: no tool was called and nothing was changed.'),
 		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
@@ -346,7 +356,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 	const asides = o.facts.asides(t.id);
 	const byItself = (path: string) => asides.filter(x => x.path === path).map(x => `; ${asideText(x)}`).join('');
 	return ask([
-		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts((o.known ?? []).filter(k => k.kind !== 'project'), 'PART OF THE REQUEST: '),
+		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts(partOfRequest(o.known ?? []), 'PART OF THE REQUEST: '), theTerms(termsOf(o.known ?? [])),
 		section('THE TASK AND THE STEP', [
 			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, ...t.needs.map(n => needLine(job, n)),
 			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, callsOf(step), step.files.length ? `Files: ${step.files.join(', ')}` : '',
@@ -604,7 +614,7 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	const told = onlyTold(job).map(r => r.id);
 	return ask([
 		theRequest(job), section('THE RULES', cutMiddle(bullets(job.constraints), LIMITS.rules)),
-		...o.known.filter(k => k.kind !== 'project').map(k => section(`DOCUMENT ${k.name}`, cutMiddle(k.text, LIMITS.document))),
+		...partOfRequest(o.known).map(k => section(`DOCUMENT ${k.name}`, cutMiddle(k.text, LIMITS.document))), theTerms(termsOf(o.known)),
 		section('THE REQUIREMENTS', job.requirements.map(r => [`${r.id}: ${r.title}`, ...r.doneWhen.map(d => `   done when: ${d}`)].join('\n')).join('\n')),
 		section('THE FINAL ANSWER', told.length ? `Nobody wrote it yet: it is made after your check, from the results of the tasks. So "the answer does not say it in one place" is no fault. When all that is missing of ${listed(told)} is something the user has to be told (a fact that no result gives, or that a result gives wrongly), "missing" begins with ANSWER: and names that fact. When something in the files is missing or wrong, it does not begin so.` : ''),
 		section('THE TASKS, WHAT THEY GAVE AND HOW THEY WERE TESTED', tasksText(job)),

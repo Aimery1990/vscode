@@ -226,3 +226,20 @@ export const AGENT_WORK_GUIDE = [
 	'Read a component\'s settings with anyagent_get_component_spec before you use it the first time. Prefer tickets for anything the user may want to see later.',
 	'Prefer doing it yourself with your tools; only ask the user to do something by hand when no tool can do it or the user asked to do it themselves.'
 ].join('\n');
+
+/**
+ * AI-13: what things are called in AnyAgent, for the roles of the agent engine that plan and check (they do not get the
+ * guide above). Without it "design me a flow" was planned, tested and accepted as a folder of documents: 0 of 10 plans of a
+ * mid-size model spoke of a workflow, with it 10 of 10; plans for code stayed as good (intake_accuracy.py). It says how
+ * things are, not what to do. Measure again when a sentence changes.
+ */
+export const ANYAGENT_TERMS = [
+	'- A workspace holds tickets. A flow, process or pipeline (steps in order, or work the user will repeat) is a Workflow ticket: its steps stand on a canvas and it can be run. It is no document, unless the user asks for a document.',
+	'- A form, report or document of a step is a ticket made from a template when the flow runs.',
+	'- What a ticket holds (title, fields, cards, canvas) is read, changed and checked with the ticket tools. The files in its folder .agents belong to the program: no result, no test and no list of changes names one of them.'
+].join('\n');
+
+/** The terms for a run with these tools: one that can make no ticket and no flow has no use for them. */
+export function anyAgentTermsFor(has: (tool: string) => boolean): string | undefined {
+	return ['anyagent_create_ticket', 'anyagent_edit_workflow'].some(has) ? ANYAGENT_TERMS : undefined;
+}

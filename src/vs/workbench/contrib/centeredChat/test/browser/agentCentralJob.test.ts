@@ -14,6 +14,7 @@ import { SharedFiles } from '../../../aiAgent/browser/orchestration/sharedFiles.
 import { permissionRequests } from '../../../aiAgent/browser/permissionRequests.js';
 import { IAgentLoopTool, IAgentToolCall, IAgentToolExchange } from '../../../aiAgent/common/agentLoop.js';
 import { pathFlavor } from '../../../aiAgent/common/agentProtection.js';
+import { ANYAGENT_TERMS } from '../../../aiAgent/common/componentTools.js';
 import { ICodingToolContext } from '../../../aiAgent/common/codingTools.js';
 import { JobStore } from '../../../aiAgent/common/orchestration/jobModel.js';
 import { buildPermissionRequest, buildProtectedRequest, IPermissionRequest } from '../../../aiAgent/common/permissionRequest.js';
@@ -170,6 +171,15 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.match(plan, /=== THE REQUEST[^\n]*\nWhat is the capital of France\?\n/);
 		assert.match(plan, /What goes with the message[^\n]*\n<focus>/);
 		assert.deepStrictEqual([b.job.record, b.job.timeline.items.map(i => [i.title, i.state])], [{ id: 'job1', tasks: 1, done: 1 }, [['What is the capital of France?', 'answered']]]);
+	});
+
+	test('AI-13: a chat that can make tickets tells the Planner what a flow is, one that cannot does not', async () => {
+		const planned = async (tools: readonly string[]) => {
+			const b = open({ work: [say('Paris.')], over: { loop: { systemPrompt: 'You are Agent Central.', tools: tools.map(tool), effort: 'default' } } });
+			await b.run();
+			return b.transport.roleRequests[0].read.includes(`--- Where the work is done: AnyAgent ---\n${ANYAGENT_TERMS}`);
+		};
+		assert.deepStrictEqual([await planned([READ, 'anyagent_create_ticket']), await planned([READ, WRITE, COMMAND, TICKET])], [true, false]);
 	});
 
 	test('an answer that is wrong goes back with the reason; the user reads only the corrected one', async () => {

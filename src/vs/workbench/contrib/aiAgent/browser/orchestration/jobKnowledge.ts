@@ -35,6 +35,8 @@ export interface IJobKnowledgeDeps {
 	readonly rules?: string;
 	/** A card: the values the agent is given beside its goal, as they stand in its message. */
 	readonly values?: readonly { readonly label: string; readonly value: string }[];
+	/** What things are called where the work is done (anyAgentTermsFor). */
+	readonly terms?: string;
 	/** The file tools (ICodingToolsService.run) with the context of the run now; undefined: the run has none. */
 	readonly files?: Pick<ICheckCommandDeps, 'run' | 'context'>;
 	/**
@@ -97,6 +99,7 @@ async function gather(deps: IJobKnowledgeDeps, files: RunFiles, token: Cancellat
 	]);
 	const values = deps.values?.filter(v => v.value.trim()).map(v => `### ${v.label}\n${v.value.trim()}`).join('\n\n');
 	return fitted([
+		{ kind: 'terms' as const, name: 'Where the work is done: AnyAgent', text: deps.terms ?? '', most: MOST.file },
 		...tickets,
 		...named,
 		{ kind: 'values' as const, name: 'Card values the agent is given', text: values ?? '', most: MOST.document },
