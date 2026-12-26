@@ -2,9 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { shownBy } from './attemptChange.js';
 import { plain, quotedIn } from './jobGraph.js';
-import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId } from './jobModel.js';
+import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
 import { progressWords } from './jobText.js';
 
 /*
@@ -50,6 +49,20 @@ export interface IAttemptGain {
 	readonly closer: boolean;
 }
 
+/**
+ * What a failure says, without what is different in every run: the name of a temporary folder, the number of a log file, the
+ * line of a file, how long a test ran, when it ran, the size of a folder. All of the text counts: one of several failures
+ * inside a test can be gone while its beginning is the same. (AI-31, seen in a real run: 27 of 30 were longer than the 200
+ * characters that were compared.) A number the test itself measured ("seen after 4.9 s") stays: another one is news.
+ */
+export const failureText = (text: string) => text
+	.replace(/(\/(?:T|tmp)\/)[^\s/'":]+/g, '$1').replace(/\/\d+(\.(?:log|txt|out)\b)/g, '/$1')
+	.replace(/(\.[a-z]\w{0,4})(?::\d+(?::\d+)?|\(\d+,\d+\))/gi, '$1')
+	.replace(/\(\d+(?:[.,]\d+)? ?(?:m?s|[KMG]i?B?)\)/g, '').replace(/\b(in|took|duration(?:_ms)?:?|time:) \d+(?:\.\d+)?(?: ?m?s\b)?/gi, '$1')
+	.replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?Z?/g, '').replace(/\[\d\d:\d\d:\d\d(?:[.,]\d+)?\]/g, '')
+	.replace(/\s+/g, ' ').trim();
+const shown = (r: ICaseOutcome) => failureText(whole(r).evidence || whole(r).why || '');
+
 export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 	// (a text that claims nothing false is no result of the work: it neither counts as a gain nor as something broken)
 	const auto = new Set(step.cases.filter(c => c.how === 'auto').map(c => c.id));
@@ -69,7 +82,7 @@ export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 		broken: ids(failed.filter(r => !auto.has(r.id) && (worked.has(r.id) || !ofStep(r)))),
 		same: ids(failed.filter(r => {
 			const was = outcomeOf(earlier[earlier.length - 1], r.id);
-			return was?.got === 'fail' && shownBy(was) === shownBy(r);
+			return was?.got === 'fail' && shown(was) === shown(r);
 		})),
 		...(best !== undefined ? { best } : {}),
 		closer: passed.length > 0 || (best !== undefined && passing.length > best)
@@ -111,6 +124,21 @@ function withoutGain(step: IJobStep, attempt: IJobAttempt, checkpoints = true): 
 		}
 	}
 	return row;
+}
+
+/**
+ * AI-31: the work was sent back, and now every failing test fails exactly as then and nothing newly passed: what was taken
+ * for the cause is not the cause. (Seen in a real run: the same three tests failed four times, each time after another
+ * guess. Of three such steps that were sent back once more none came closer.) Work that was only looked at in between was
+ * not sent back, and the same work tested once more is no try.
+ */
+export function sameAgain(step: IJobStep, attempt: IJobAttempt): boolean {
+	const ran = step.attempts.filter(a => a.n < attempt.n && a.check.length);
+	const sent = ran.findLast(a => a.judgment && a.judgment.decision !== 'continue');
+	const since = sent && step.attempts.filter(a => a.n > sent.n && a.n <= attempt.n);
+	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail');
+	return sent?.judgment?.decision === 'retry' && failed.length > 0 && !since!.some(a => a.start === 'resume' || a.start === 'recheck' || gainOf(step, a).closer)
+		&& failed.every(r => { const was = outcomeOf(sent, r.id); return was?.got === 'fail' && shown(was) === shown(r); });
 }
 
 export function progressOf(step: IJobStep, attempt: IJobAttempt): ProgressClass {
@@ -173,7 +201,8 @@ function plansWithoutGain(task: IJobTask): number {
 	return row;
 }
 
-export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt): Decision[] {
+/** `oldBuild`: the tests tried the program as it was before the last change, so they say nothing about it. */
+export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt, oldBuild = false): Decision[] {
 	const by = attempt.report?.by;
 	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail').length;
 	const row = withoutGain(step, attempt);
@@ -181,7 +210,8 @@ export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, att
 	const moves = row <= CONTROL.checkpointsWithoutGain && (!failed || gainOf(step, attempt).same.length < failed);
 	const open: Readonly<Record<Decision, boolean>> = {
 		continue: by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed,
-		retry: withoutGain(step, attempt, false) < CONTROL.attemptsWithoutGain,
+		// (with an old program once more, not for ever: perhaps nothing had to be built)
+		retry: withoutGain(step, attempt, false) < CONTROL.attemptsWithoutGain + (oldBuild ? 1 : 0) && (oldBuild || !sameAgain(step, attempt)),
 		revise: step.attempts.filter(a => a.judgment?.decision === 'revise').length < CONTROL.revisionsPerStep,
 		replan: plansWithoutGain(task) < CONTROL.plansWithoutGain,
 		block: true,
@@ -251,7 +281,7 @@ function cannotRun(c: IJobCase, r: ICaseOutcome | undefined): boolean {
 const SHORTEST_QUOTE = 4;
 
 /** Why the way that was gone cannot be gone once more, for the model. */
-const noRetry = (step: IJobStep, attempt: IJobAttempt) => ` "retry" is not open any more: ${withoutGain(step, attempt, false)} attempts in a row passed no new test. What you found still counts: put it into "why" and "next" of the decision you take.`;
+const noRetry = (step: IJobStep, attempt: IJobAttempt) => ` "retry" is not open any more: ${sameAgain(step, attempt) ? 'it was sent back already, and exactly the same failed again' : `${withoutGain(step, attempt, false)} attempts in a row passed no new test`}. What you found still counts: put it into "why" and "next" of the decision you take.`;
 
 /** What is wrong with a reply (empty: usable), for the model. `rules`: the rules of the host, a quote may come from there. */
 export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], rules = ''): string[] {
@@ -290,6 +320,9 @@ export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, ste
 	}
 	if (decision === 'abort' && !reply.evidence.length) {
 		problems.push('"evidence" is missing: name what proves that it cannot be done.');
+	}
+	if (decision === 'replan' && !reply.evidence.length && !reply.causes.some(c => c.why)) {
+		problems.push('"evidence" is missing: name what shows that the old way does not work.');
 	}
 	return problems;
 }
@@ -346,7 +379,8 @@ export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt,
 	const open = allowed.includes(wants);
 	const isNew = !!reply.next && !step.attempts.some(a => a.judgment?.next && sameApproach(a.judgment.next, reply.next));
 	const goesOn = open && (wants === 'retry' || wants === 'replan');
-	const oneMore = !goesOn && !allowed.includes('retry') && (wants === 'retry' || wants === 'revise') && isNew && !hadOneMore(step);
+	// (the same failed twice: with a new plan its new idea is tried, not in the same way once more)
+	const oneMore = !goesOn && !(sameAgain(step, attempt) && allowed.includes('replan')) && !allowed.includes('retry') && (wants === 'retry' || wants === 'revise') && isNew && !hadOneMore(step);
 	const other = fallbackJudgment(step, attempt, allowed, '');
 	const decision = goesOn ? wants : oneMore ? 'retry' : other.decision;
 	const next = reply.next || (decision === other.decision ? other.next ?? '' : '');

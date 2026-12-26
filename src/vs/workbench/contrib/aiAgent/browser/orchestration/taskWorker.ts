@@ -7,7 +7,7 @@ import { AgentLoopEvent, AgentStopReason, IAgentLoopResult, IAgentLoopTool, IAge
 import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
-import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
@@ -21,7 +21,7 @@ import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePromp
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
-import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -101,6 +101,13 @@ interface IDecided extends Omit<IJudgment, 'at'> {
 	readonly reply?: IJudgeReply;
 }
 
+/** What goBack could do. */
+interface IWentBack {
+	readonly files: readonly string[];
+	readonly left: readonly string[];
+	readonly problem: string | undefined;
+}
+
 const NOT_AFTER_THE_END = 'Not run: everything is accepted and tested, so nothing is changed any more. Reply with your final text.';
 
 const allPass = (step: IJobStep, attempt: IJobAttempt | undefined) => !!attempt?.check.length && countedCases(step).every(c => outcomeOf(attempt, c.id)?.got === 'pass') && attempt.check.every(r => r.got === 'pass' || !!step.cases.find(c => c.id === r.id)?.out);
@@ -124,6 +131,8 @@ export class TaskWorker {
 	private readonly toldPlaces = new Set<string>();
 	/** Why the plan before was given up, and the new way. Until there is a new plan. */
 	private givenUp: { readonly why: string; readonly next: string; readonly basis: string } | undefined;
+	/** AI-31: commands in the background that were started to find out why, by background_id: the point from before each of them. */
+	private readonly lookedFrom = new Map<string, string>();
 	/** The whole work is accepted; the Executor only commits or writes the final answer (`final`). */
 	private closing: { readonly final: boolean; readonly commit: readonly string[]; asked: boolean; turns: number } | undefined;
 	private planRefused = 0;
@@ -455,7 +464,9 @@ export class TaskWorker {
 		}
 		const changes = this.host.changes(call);
 		const step = this.step;
-		if (!step && !this.closing && changes) {
+		// (a way was given up: why it failed is found out by running something, and what that changes goes back)
+		const looks = !step && !this.closing && !!this.givenUp && call.name === RUN_COMMAND_TOOL && !!this.host.points;
+		if (!step && !this.closing && changes && !(looks && changes === 'files')) {
 			return { text: NOT_BEFORE_PLAN, isError: true, notRun: { by: 'rule' } };
 		}
 		if (this.closing && changes && !(this.closing.commit.length && call.name === RUN_COMMAND_TOOL)) {
@@ -481,7 +492,13 @@ export class TaskWorker {
 		const started = Date.now();
 		const ref = this.closing && changes ? await this.host.points?.keep('before the commit') : undefined;
 		// (a question for a permission says what the call is for)
-		const run = () => this.worker.invokeTool({ ...call, why: call.why ?? step?.title ?? this.task.title }, token, budget);
+		const tool = () => this.worker.invokeTool({ ...call, why: call.why ?? step?.title ?? this.task.title }, token, budget);
+		let back: IWentBack | undefined;
+		const run = !looks ? tool : async () => {
+			const r = await this.lookForCause(call, !!changes, tool);
+			back = r.back;
+			return r.outcome;
+		};
 		// (undefined: Stop came while it waited for a test of another task)
 		const outcome = await (changes ? this.e.gate.write(this.task.id, run, token) : run()) ?? { text: 'Stopped.', isError: true, notRun: { by: 'skipped' as const } };
 		if (outcome.subSteps) {
@@ -493,11 +510,40 @@ export class TaskWorker {
 		files.forEach(f => this.changedNow.add(f));
 		this.changedSinceCheck ||= changed.length > 0 || !!outcome.commits?.length;
 		this.e.facts.add(this.task.id, call, outcome, no, !changes);
+		if (back) {
+			this.e.facts.putBack(back.files, this.task.id, back.left.length ? undefined : no);
+			return { ...outcome, text: `${outcome.text}\n\n${putBackBeforePlan(back.files, back.left, back.problem)}` };
+		}
 		if (this.closing && files.length) {
 			const harm = await this.changedAtTheEnd(files, ref, token);
 			return harm ? { ...outcome, text: `${outcome.text}\n\n${harm}` } : outcome;
 		}
 		return outcome;
+	}
+
+	/**
+	 * AI-31: a command that is run before there is a new plan, to find out why the old way failed. It is allowed what every
+	 * command of this task is. What it changed goes back at once, also when it was stopped: no test and no other task sees it.
+	 */
+	private async lookForCause(call: IAgentToolCall, changes: boolean, tool: () => Promise<IAgentToolOutcome>): Promise<{ readonly outcome: IAgentToolOutcome; readonly back?: IWentBack }> {
+		const from = changes ? await this.host.points!.keep('before a look for the cause') : this.lookedFrom.get(String(call.args.background_id));
+		if (changes && from === undefined) {
+			return { outcome: { text: NOT_BEFORE_PLAN, isError: true, notRun: { by: 'rule' } } };
+		}
+		const outcome = await tool();
+		const id = changes ? backgroundIdOf(call.args, outcome.text) : undefined;
+		if (id) {
+			this.lookedFrom.set(id, from!);
+		}
+		return { outcome, ...(from !== undefined && outcome.changedFiles?.length ? { back: await this.goBack(from, outcome.changedFiles) } : {}) };
+	}
+
+	/** These files go back to what they were at the point: which did, and why not all of them. */
+	private async goBack(point: string, files: readonly string[]): Promise<IWentBack> {
+		const points = this.host.points!;
+		const problem = await points.putBack(point, files);
+		const left = problem ? (await points.since(point, files)).map(f => f.path) : [];
+		return { files: files.filter(f => !left.includes(f)), left, problem };
 	}
 
 	/** A command changed files after everything was accepted (a commit that formats them): the tests must still pass, else they go back. */
@@ -509,9 +555,8 @@ export class TaskWorker {
 			await this.noteChanges(step, currentAttempt(step)!);
 			return undefined;
 		}
-		const problem = await this.host.points.putBack(ref, files);
-		const left = problem ? (await this.host.points.since(ref, files)).map(f => f.path) : [];
-		this.e.facts.putBack(files.filter(f => !left.includes(f)));
+		const { files: back, left, problem } = await this.goBack(ref, files);
+		this.e.facts.putBack(back, this.task.id);
 		return `This changed ${files.join(', ')}, and after it a test failed (${failed.c.what}). ${left.length ? `Not all of it could be put back (${problem}). Tell the user so, and` : 'The files were put back:'} change nothing any more.`;
 	}
 
@@ -776,7 +821,7 @@ export class TaskWorker {
 		if (rule) {
 			return { by: 'rule', progress: rule.progress, decision: rule.decision, why: rule.why, causes: [], evidence: [] };
 		}
-		const allowed = allowedDecisions(job, this.task, step, attempt);
+		const allowed = allowedDecisions(job, this.task, step, attempt, !!this.e.facts.oldBuild(this.task.id));
 		if (host.options.writesStuckAnswer && report.by === 'stall' && !allowed.includes('retry') && this.task.output === 'answer' && this.e.single() && !this.task.steps.some(s => s.attempts.some(a => a.files.length))) {
 			// (it only reads: with another plan it reads the same again)
 			return { by: 'rule', progress: progressOf(step, attempt), decision: 'abort', why: report.text === SILENT ? 'The AI stopped without an answer, also after it was asked to go on' : 'It was told that its calls bring nothing new, and it only repeated them again', causes: [], evidence: [] };
@@ -1016,15 +1061,14 @@ export class TaskWorker {
 		if (keep !== false || !attempt.before || !paths.length || !this.host.points) {
 			return;
 		}
-		const problem = await this.host.points.putBack(attempt.before, paths);
-		const left = problem ? (await this.host.points.since(attempt.before, paths)).map(f => f.path) : [];
+		const { files: back, left, problem } = await this.goBack(attempt.before, paths);
 		if (problem) {
 			this.store.add({ e: 'note', text: `Not everything could be put back for ${this.task.id}: ${problem}` });
 		}
 		if (left.length) {
 			this.store.add({ e: 'not_back', on: step.id, n: attempt.n, paths: left });
 		}
-		this.e.facts.putBack(paths.filter(p => !left.includes(p)));
+		this.e.facts.putBack(back, this.task.id);
 	}
 
 	/** The files of this task that are not committed, when the job commits. */

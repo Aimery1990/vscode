@@ -87,8 +87,20 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual([now()?.files, now('T2')?.files], [['/p/src/b.ts'], ['/p/src/c.ts']]);
 		c.run('make', 0, '', {}, 'T2');
 		assert.deepStrictEqual([now(), now('T2')], [undefined, undefined]);
+		// AI-31: a file that went back is not in the program either, and a build whose files went back is none
+		c.facts.putBack(['/p/src/b.ts', '/p/README.md'], 'T1');
+		assert.deepStrictEqual([now(), now('T2')], [{ files: ['/p/src/b.ts'], command: 'make', no: 11 }, undefined]);
+		c.run('npm run build', 0);
+		assert.strictEqual(now(), undefined);
+		c.facts.putBack(['/p/out/a.js'], 'T1', 12);
+		assert.deepStrictEqual(now(), { files: ['/p/src/b.ts'], command: 'make', no: 11 });
 		c.run('sed -i s/a/b/ src/a.ts', 0, '', { changedFiles: ['/p/src/a.ts'] });
-		assert.deepStrictEqual(now(), { files: ['/p/src/a.ts'], command: 'make', no: 12 });
+		assert.deepStrictEqual(now(), { files: ['/p/src/a.ts', '/p/src/b.ts'], command: 'make', no: 13 });
+		// (a test built after files went back, without a call in between: it built them)
+		c.facts.builtByTest('make', true);
+		assert.strictEqual(now(), undefined);
+		c.facts.putBack(['/p/src/b.ts'], 'T1');
+		assert.deepStrictEqual(now()?.files, ['/p/src/b.ts']);
 		// a project in the temporary folder has code like every other
 		const inTemp = (folders: string[]) => { const x = new Calls(new JobFacts(false, () => folders)); x.run('make', 0).add(EDIT, { path: 'a.ts' }, { text: '{}', changedFiles: ['/private/tmp/shop/a.ts'], realChange: true }); return x.facts.oldBuild('T1')?.files; };
 		assert.deepStrictEqual([inTemp(['/tmp/shop']), inTemp(['/p'])], [['/private/tmp/shop/a.ts'], undefined]);
@@ -103,8 +115,8 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual(now(), { files: ['/p/src/c.ts'], command: 'npm run build && node t.js', no: 4 });
 		c.facts.builtByTest('make && node t.js', false);
 		assert.deepStrictEqual([now(), now('T2'), c.facts.halfBuilt()], [{ files: ['/p/src/c.ts'], command: 'make && node t.js', no: 4, half: true }, { files: [], command: 'make && node t.js', no: 4, half: true }, 'make && node t.js']);
-		assert.match(buildFirstMessage(now()!), /did not surely run to its end, so the built program may be part old, part new\. You also changed \/p\/src\/c\.ts since/);
-		assert.ok(!buildFirstMessage(now('T2')!).includes('You also changed'));
+		assert.match(buildFirstMessage(now()!), /did not surely run to its end, so the built program may be part old, part new\. \/p\/src\/c\.ts changed since/);
+		assert.ok(!buildFirstMessage(now('T2')!).includes('changed since'));
 		// (a build of a call that failed changes nothing, and no other command does)
 		c.run('make', 2).run('npm test', 0);
 		assert.strictEqual(c.facts.halfBuilt(), 'make && node t.js');

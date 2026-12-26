@@ -26,11 +26,14 @@ export const REPORT_BLOCKED_TOOL = 'report_blocked';
 export const PLAN_FIRST = `There is no plan yet. Look at what you still need to know, then call ${SUBMIT_PLAN_TOOL} with your steps.`;
 export const NOT_BEFORE_PLAN = `Not run yet: this changes something, and there is no plan. First call ${SUBMIT_PLAN_TOOL} with your steps.`;
 
+/** AI-31: a command that was run to find out why the old way failed. */
+export const putBackBeforePlan = (back: readonly string[], left: readonly string[], problem: string | undefined) => `This changed ${someNames([...back, ...left], 6)}. There is no plan yet, so nothing is changed: ${left.length ? `${someNames(left, 6)} could not be put back (${problem}): say in the plan what happens to that` : 'it was put back'}. To try something that has to be built, build and run it in one command.`;
+
 export const PLAN_NOW = `Stop looking: the last calls brought nothing new, or you have read for a long time. Call ${SUBMIT_PLAN_TOOL} now with what you know; what is still open is part of the steps.`;
 /** AI-28, AI-34. (How it goes on is said by whoever sends it.) */
 export const buildFirstMessage = (old: IOldBuild) => old.half
-	? `The last build was in a test (${oneLine(old.command, 200)}) and did not surely run to its end, so the built program may be part old, part new.${old.files.length ? ` You also changed ${someNames(old.files, 6)} since the last build that did.` : ''} Build it now and make sure that the build ends without an error; only when nothing uses the built program, leave it as it is.`
-	: `You changed ${someNames(old.files, 6)} after the program was built the last time (${oneLine(old.command, 200)}). A test that uses the built program would still try the old one. Build it now; only when nothing built uses ${old.files.length > 1 ? 'these files' : 'this file'}, leave it as it is.`;
+	? `The last build was in a test (${oneLine(old.command, 200)}) and did not surely run to its end, so the built program may be part old, part new.${old.files.length ? ` ${someNames(old.files, 6)} changed since the last build that did.` : ''} Build it now and make sure that the build ends without an error; only when nothing uses the built program, leave it as it is.`
+	: `${someNames(old.files, 6)} changed after the program was built the last time (${oneLine(old.command, 200)}). A test that uses the built program would still try the old one. Build it now; only when nothing built uses ${old.files.length > 1 ? 'these files' : 'this file'}, leave it as it is.`;
 export const PLANNED_BY_PROGRAM = 'You gave no plan, so the whole task is one step now. Do the work with what you have read. When it is done, say in a few sentences what you did.';
 
 /** Steps a plan may have: more are a sign that the task should be split, or that looking things up was planned. */
@@ -183,7 +186,7 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	const rules = section('RULES FOR ALL THE WORK', bullets(job.constraints));
 	const assumed = section('TAKEN FOR GRANTED, BECAUSE NOBODY SAID IT', bullets(job.questions.filter(q => q.assume && q.answer === undefined).map(q => `${q.question} We take: ${q.assume}`)));
 	const answers = section('THE USER ANSWERED', bullets(job.questions.filter(q => q.answer !== undefined).map(q => `${q.question} Answer: ${q.answer}`)));
-	const first = own && o.gone ? `Change nothing yet. Call ${SUBMIT_PLAN_TOOL} with steps for the new way, and say in "differs" what is different this time.`
+	const first = own && o.gone ? `Change nothing yet. When nothing above shows why the old way failed, find that out first: run the program or a small part of it, measure, read the raw error and the log. Then call ${SUBMIT_PLAN_TOOL} with steps for the new way, and say in "differs" what is different this time and what you saw that speaks for it.`
 		: own && !currentPlan(t) ? `First look at what you need to know and change nothing yet, then call ${SUBMIT_PLAN_TOOL}.` : children.length ? `What is left for you: ${t.join || 'put the parts together'}. See that every line of "It is done when" holds for the whole, and correct what does not fit together.` : '';
 	if (o.single && !own && !earlier) {
 		return paragraphs(`It is done when:\n${bullets(t.doneWhen)}\nSomebody else tests your work against these lines.`, rules, assumed, answers);
@@ -297,6 +300,9 @@ function takenBack(attempt: IJobAttempt): string {
 	].filter(x => x).join(' ');
 }
 
+/** AI-22, AI-31. (Seen in a real run: "the window was not ready in time" three times, while the program ended at once with an error nobody read.) */
+const FIND_THE_CAUSE = 'First make sure of the cause. An output that only says that something failed, was stopped or was not ready does not say why: then do not guess, and do not run the same again. Start the program itself in the smallest way with nothing of its output hidden, read what it prints, its log and its exit code, or print the values at the place where it goes wrong. Change something only when you can name what shows the cause.';
+
 /** RETRY: what failed and what has to be done now. */
 export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
 	const failed = failedLines(t, step, attempt);
@@ -306,6 +312,7 @@ export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttemp
 		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now${step.calledLike?.length ? ' (where it says something else than "Called like this", it counts)' : ''}:\n${bullets(step.expected)}` : '',
 		failed.length ? `NOT DONE YET. ${passed} of ${tests.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
 		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
+		failed.length ? FIND_THE_CAUSE : '',
 		// (seen in a real run: the user read "the row now explains ..., I ran the exact checker command from the failure")
 		`Correct it, try it yourself, then ${reportAgain(t)}.${currentPlan(t)?.by === 'planner' ? '' : ' Whoever reads it has seen neither your last reply nor these tests: write the whole result as it is now, and no word about what was corrected.'}`
 	);

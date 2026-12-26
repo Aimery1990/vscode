@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { allowedDecisions, atOdds, caseNamed, correctedLines, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
 import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -227,7 +227,7 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			nothingFailed: 'continue retry revise replan block',
 			twoWithoutGain: 'revise replan block',
 			twoButCloser: 'retry revise replan block',
-			afterACloserOne: 'retry revise replan block',
+			afterACloserOne: 'revise replan block',
 			revisedOnce: 'retry revise replan block',
 			revisedTwice: 'retry revise replan block',
 			revisedThreeTimes: 'retry replan block',
@@ -237,6 +237,39 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			answer: 'revise replan block',
 			answerWithAFact: 'revise replan block abort'
 		});
+	});
+
+	test('AI-31: two failures are the same when only what is different in every run differs, wherever it stands', () => {
+		const long = Array.from({ length: 40 }, (_, i) => `ok ${i + 1} a test that passed`).join('\n');
+		const same = (a: string, b: string) => failureText(a) === failureText(b);
+		assert.deepStrictEqual({
+			same: [
+				same('/var/folders/89/x/T/tmp.p4PAdH7Vhw/run.mjs:2:31 failed', '/var/folders/89/x/T/tmp.Ylyua2B8PK/run.mjs:7:3 failed'), same('see /private/tmp/249.log', 'see /private/tmp/262.log'), same('all of it: /logs/249.log', 'all of it: /logs/262.log'),
+				same('src/a.ts(79,5): error TS1070', 'src/a.ts(81,5): error TS1070'), same('1) opens the note (12ms)', '1) opens the note (1.3 s)'), same('cache (60K) removed', 'cache (48K)  removed'), same('3 failed in 1.24s', '3 failed in 0.98s'),
+				same('2026-12-26T01:02:03.123Z error [01:02:03] no page', '2026-12-26 02:12:43 error [02:12:43] no page')
+			],
+			different: [
+				same(`${long}\nFAIL the title\nFAIL the date`, `${long}\nok the title\nFAIL the date`), same('seen after 4.9 s, allowed 0.5 s', 'seen after 2.1 s, allowed 0.5 s'), same('shown: 09:05:7', 'shown: 09:15:7'),
+				same('expected 4, got 3', 'expected 4, got 5'), same('2 of 7 lines', '3 of 7 lines'), same('page 3.5 of 4', 'page 3.7 of 4')
+			]
+		}, { same: Array(8).fill(true), different: Array(6).fill(false) });
+	});
+
+	test('AI-31: exactly the same failed after the work was sent back', () => {
+		const same = (...tries: readonly (string | ITry)[]) => { const { step, attempt } = played(tries); return sameAgain(step, attempt); };
+		const look = (got: string, decision: Decision = 'continue'): ITry => ({ got, by: 'checkpoint', decision, start: 'more' });
+		assert.deepStrictEqual({
+			yes: [same('fail:a fail:b', 'fail:a fail:b'), same('pass fail:b', 'pass fail:b'), same('fail:a fail:b', look('fail:a fail:b'), 'fail:a fail:b'), same('fail:at_/T/tmp.x1/run.mjs(12ms)', 'fail:at_/T/tmp.y2/run.mjs(7ms)')],
+			first: [same(''), same('fail:a fail:b')],
+			anotherFailure: [same('fail:a fail:b', 'fail:a fail:c'), same('fail:a', 'fail:a fail:b')],
+			closer: [same('fail:a fail:b', 'pass fail:b'), same('fail:a fail:b', look('pass fail:b'), 'fail:a fail:b')],
+			// looked at in between, tested once more after a test was corrected, or the user pressed Continue: it was not sent back for this
+			notSentBack: [same(look('fail:a fail:b'), 'fail:a fail:b'), same({ got: 'fail:a fail:b', decision: 'revise' }, { got: 'fail:a fail:b', start: 'recheck' }), same('fail:a fail:b', { got: 'fail:a fail:b', start: 'resume' })]
+		}, { yes: [true, true, true, true], first: [false, false], anotherFailure: [false, false], closer: [false, false], notSentBack: [false, false, false] });
+
+		// the tests tried an old program: they say nothing about the change, but that does not go on for ever
+		const old = (...tries: readonly string[]) => { const { job, task, step, attempt } = played(tries); return allowedDecisions(job, task, step, attempt, true).includes('retry'); };
+		assert.deepStrictEqual([old('fail fail'), old('fail fail', 'fail fail'), old('fail fail', 'fail fail', 'fail fail')], [true, true, false]);
 	});
 
 	test('a new plan only while plans bring something, or the user wants it to go on', () => {
@@ -449,12 +482,15 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			const h = heldTo({ ...REPLY, ...reply }, step, attempt, allowed.length ? allowed : ['revise', 'replan', 'block']);
 			return h && [h.by, h.decision, h.why, h.next, h.corrected];
 		};
-		const stuck = ['fail fail', 'fail fail'];
+		const stuck = ['fail:a fail:b', 'fail:c fail:d'];
 		const says = (decision: Decision, corrected: string, next: string | undefined = 'Write the names') => ['judge', decision, 'The names are missing', next, corrected];
 		const more = 'the Judge stayed with "retry" after it was told that nothing new had passed: the step gets this one more try';
 		const other = (decision: Decision) => `the Judge stayed with "${decision}", which is not open here`;
 		assert.deepStrictEqual({
 			oneMore: held({}, stuck),
+			// (the same failed twice: its idea is tried with a new plan)
+			failedTheSame: held({}, ['fail fail', 'fail fail']),
+			failedTheSameNoPlanLeft: held({}, ['fail fail', 'fail fail'], 'revise', 'block'),
 			hadIt: held({}, [...stuck, 'fail fail']),
 			saidBefore: held({}, [{ got: 'fail fail', next: 'Write the names' }, 'fail fail']),
 			nothingToDo: held({ next: '' }, stuck),
@@ -466,15 +502,14 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			whichTestAgain: held({ decision: 'revise' }, [...stuck, 'fail fail']),
 			noReason: held({ why: '' }, stuck)
 		}, {
-			oneMore: says('retry', more), hadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
+			oneMore: says('retry', more), failedTheSame: says('replan', other('retry')), failedTheSameNoPlanLeft: says('retry', more), hadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
 			goesOn: says('replan', other('continue')), onlyWait: says('retry', other('continue')), waited: says('block', other('continue')),
 			detail: says('replan', 'something was missing in the reply of the Judge, what it found counts'), whichTest: says('retry', 'the Judge said "revise", but not what that needs, so it is "retry": what it found counts'),
 			whichTestAgain: says('replan', 'the Judge said "revise", but not what that needs, so it is "replan": what it found counts'), noReason: undefined
 		});
-		const { job, task, step, attempt } = played(stuck);
-		assert.deepStrictEqual(judgeProblems(REPLY, job, task, step, attempt, ['revise', 'replan']), [
-			'"decision" must be one of: revise, replan. "retry" is not open any more: 2 attempts in a row passed no new test. What you found still counts: put it into "why" and "next" of the decision you take.'
-		]);
+		const refused = (tries: readonly string[]) => { const { job, task, step, attempt } = played(tries); return judgeProblems(REPLY, job, task, step, attempt, ['revise', 'replan']); };
+		const why = (text: string) => [`"decision" must be one of: revise, replan. "retry" is not open any more: ${text}. What you found still counts: put it into "why" and "next" of the decision you take.`];
+		assert.deepStrictEqual([refused(stuck), refused(['fail fail', 'fail fail'])], [why('2 attempts in a row passed no new test'), why('it was sent back already, and exactly the same failed again')]);
 	});
 
 	test('the ways that were tried, and whether one is the same again', () => {

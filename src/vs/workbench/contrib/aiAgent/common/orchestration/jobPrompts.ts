@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
-import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
+import { atOdds, gainOf, IJudgeReply, sameAgain } from './jobControl.js';
 import { asideText, IAside, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
@@ -414,7 +414,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW', oldBuild(o.facts, t.id)),
 		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
-		section('WHERE WE ARE', whereWeAre(job, t, step, a)),
+		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id) })),
 		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${DECISION_MEANS[d]}`)))
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
 }
@@ -506,7 +506,7 @@ function othersNow(job: IJob, t: IJobTask, since: string): string {
 	return others.length ? `Other tasks are being worked on at the same time and are not finished: ${others.join('; ')}.` : '';
 }
 
-function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt): string {
+function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: { readonly oldBuild: boolean }): string {
 	const passed = a.check.filter(r => r.got === 'pass').length;
 	const c = gainOf(step, a);
 	const names = (ids: readonly string[]) => ids.map(id => caseRef(step, id)).join(', ');
@@ -517,6 +517,8 @@ function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt): str
 		ran && c.broken.length ? `Worked before and fails now: ${names(c.broken)}.` : '',
 		ran && c.same.length ? `Exactly the same failure as in the attempt before: ${names(c.same)}.` : '',
 		...(ran ? atOdds(step, a) : []).slice(0, 2).map(p => `${caseRef(step, p.passed)} and ${caseRef(step, p.failed)} were never passed together: attempt ${p.at} passed ${caseRef(step, p.passed)} and failed ${caseRef(step, p.failed)}, and when that was corrected ${caseRef(step, p.passed)} failed. Perhaps they contradict each other, and no work can pass both. Work out from the words of the request, one step after the other, which of them is right. If one is wrong: revise. Do not send the worker back to what was there before.`),
+		ran && sameAgain(step, a) && !o.oldBuild ? 'It was sent back for this before, and every failing test fails exactly as then: what was taken for the cause is not the cause. Say what it is now, with what shows it: the test is wrong (revise), the work is wrong at another place than was thought or this way cannot work (replan). When nothing you see shows it, take replan, and "next" begins with what has to be measured or read to find it.' : '',
+		ran ? a.files.length ? `Changed in this attempt: ${someNames(a.files.map(f => f.path), 8)}.` : 'Nothing was changed in this attempt.' : '',
 		a.files.length ? a.before ? 'The files of this attempt can be put back to what they were before it.' : 'The files cannot be put back.' : '',
 		othersNow(job, t, a.at),
 		`Tokens used for this task: ${(t.use.input + t.use.output).toLocaleString('en-US')}.`

@@ -9,9 +9,6 @@ import { ICaseOutcome, IJobAttempt, IJobStep, outcomeOf, whole } from './jobMode
  * compared with the last attempt that was tested, by the results alone; no model is asked.
  */
 
-/** The beginning of what a test printed, without the names of temporary folders. gainOf() steers the engine with it; what is shown to the user compares all of the text: printedBy(). */
-export const shownBy = (r: ICaseOutcome) => (whole(r).evidence || whole(r).why || '').replace(/(\/(?:T|tmp)\/)[^\s/'":]+/g, '$1').replace(/\s+/g, ' ').trim().slice(0, 200);
-
 export interface IAttemptChange {
 	/** The number of the attempt it is compared with: not always the one just before, which may have no tests. */
 	readonly with: number;

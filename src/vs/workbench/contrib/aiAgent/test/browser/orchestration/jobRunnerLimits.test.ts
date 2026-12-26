@@ -6,6 +6,7 @@ import assert from 'assert';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
+import { IAgentToolCall } from '../../../common/agentLoop.js';
 import { wrapUpNotice } from '../../../common/agentLongRun.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
@@ -77,7 +78,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, b.count('judge'), b.count('T1'), b.files.get('a.txt')], ['done', 1, 7, 'red']);
 		assert.deepStrictEqual(b.store.job.tasks[0].plans.map(p => [p.by, p.why, p.differs]), [['planner', undefined, undefined], ['planner', 'Painting over does not work', 'It is written anew']], b.story().join('\n'));
-		for (const part of ['Way 1: Paint a.txt\n  Given up because: Painting over does not work', 'The new way: Write the file anew', 'Call submit_plan with steps for the new way']) {
+		for (const part of ['Way 1: Paint a.txt\n  Given up because: Painting over does not work', 'The new way: Write the file anew', 'call submit_plan with steps for the new way']) {
 			assert.ok(b.readBy('T1', 3).includes(part), b.readBy('T1', 3));
 		}
 	});
@@ -357,28 +358,31 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.deepStrictEqual([tool.includes('Then call submit_step_result again.'), text.includes('Then give your report again.'), looked.includes('src/list.js uses'), looked.includes('src/other.js uses')], [true, true, false, true]);
 	});
 
+	const runs = (command: string) => ({ name: RUN_COMMAND_TOOL, args: { command } });
+	const build = runs('npm run build');
 	/** A project that is built: `npm run build` copies a.js to out/a.js, and that is what the tests try. */
 	const built = (work: readonly WorkTurn[], script: Partial<IScript> = {}, over: Partial<IJobHost> = {}) => {
 		const tools = ['read_file', 'write_file', RUN_COMMAND_TOOL].map(tool);
 		const b = bench({ 'a.js': 'blue', 'out/a.js': 'blue' }, {
 			planner: () => planOf([{ title: 'Make it red', done_when: ['it is red'], changes: ['a.js'] }]), cases: () => ({ cases: [proof('it is red', 'has out/a.js red')] }), ...script, work: { T1: work }
-		}, { loop: { systemPrompt: 'THE WORKER', effort: 'default', tools }, changes: call => call.name === 'write_file' || call.name === RUN_COMMAND_TOOL ? 'files' : undefined, ...over });
+		}, { loop: { systemPrompt: 'THE WORKER', effort: 'default', tools }, changes: call => call.name === 'write_file' || (call.name === RUN_COMMAND_TOOL && !call.args.background_id) ? 'files' : undefined, ...over });
 		const { invoke } = b;
 		b.invoke = call => {
 			if (call.name !== RUN_COMMAND_TOOL) {
 				return invoke.call(b, call);
 			}
-			b.save('out/a.js', b.files.get('a.js'));
+			if (call.args.command === build.args.command) {
+				b.save('out/a.js', b.files.get('a.js'));
+			}
 			return { text: JSON.stringify({ success: true, status: 'succeeded', exit_code: 0, stdout: 'done' }) };
 		};
 		return b;
 	};
-	const build = { name: RUN_COMMAND_TOOL, args: { command: 'npm run build' } };
 
 	test('AI-28: a report about work that is newer than the built program: it is built first, and only then tested (once: it may be right that nothing has to be built)', async () => {
 		const b = built([act(build), act(write('a.js', 'red')), say('It is red.'), act(build), say('It is red.')]);
 		await b.run();
-		assert.match(b.readBy('T1', 3), /You changed a\.js after the program was built the last time \(npm run build\)[^]* Then give your report again\.$/);
+		assert.match(b.readBy('T1', 3), /a\.js changed after the program was built the last time \(npm run build\)[^]* Then give your report again\.$/);
 		assert.deepStrictEqual([b.store.job.end?.state, b.story('attempt', 'judge'), b.commands], ['done', ['attempt T1/S1#1 first', 'rule: continue, progress'], ['has out/a.js red', 'has out/a.js red']]);
 
 		// (it does not build: then it is tested as it is, and the Judge knows that the old program failed)
@@ -410,6 +414,58 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.match(b.readBy('judge'), /=== THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW ===\nThe last build was in a test \(npm run build && has out\/a\.js red\) and did not surely run to its end/);
 		assert.strictEqual(b.readBy('judge').split('when this one uses the built program, that may be part old, part new').length, 3, 'also a test that only reads');
 		assert.match(b.readBy('T1', 3), /^The last build was in a test .* Build it now and make sure that the build ends without an error/);
+	});
+
+	test('AI-31: after a way was given up something may be run to find out why, before there is a new plan', async () => {
+		const step = (title: string) => ({ title, why: 'It is needed', expected: ['it is red'], files: ['a.js'], called_like: [] });
+		const b = built([
+			act(plan(step('Paint it'))), act(build), act(write('a.js', 'green')), act(build), say('It is painted.'),
+			act(runs('node paint.js')), act(runs('node try.js')), act(write('a.js', 'red')), act({ name: 'submit_plan', args: { steps: [step('Write it anew')], differs: 'It is written anew: the paint was green' } }), act(write('a.js', 'red')), act(build), say('It is red.')
+		], { planner: () => planOf([{ title: 'Make it red', done_when: ['it is red'], changes: ['a.js'], size: 'large' }]), judge: () => judged('replan', { next: 'Write it anew', why: 'Painting does not work' }) });
+		const { invoke } = b;
+		b.invoke = call => {
+			if (call.args.command !== 'node paint.js') {
+				return invoke.call(b, call);
+			}
+			b.save('a.js', 'blue');
+			return { text: JSON.stringify({ success: true, status: 'succeeded', exit_code: 0, stdout: 'it paints blue' }), changedFiles: ['a.js'] };
+		};
+		await b.run();
+		const replies = [6, 7, 8].map(n => b.readBy('T1', n));
+		assert.match(replies[0], /it paints blue[^]*This changed a\.js\. There is no plan yet, so nothing is changed: it was put back\./);
+		assert.match(replies[1], /"stdout":"done"\}$/);
+		assert.match(replies[2], /Not run yet: this changes something, and there is no plan\./);
+		assert.deepStrictEqual([b.store.job.end?.state, b.files.get('a.js'), b.store.job.tasks[0].plans.length], ['done', 'red', 2]);
+	});
+
+	test('AI-31: what a look for the cause changed goes back also when it was stopped, or ran in the background', async () => {
+		const step = (title: string) => ({ title, why: 'It is needed', expected: ['it is red'], files: ['a.js'], called_like: [] });
+		const look = async (calls: readonly IAgentToolCall['args'][], stopAt?: string) => {
+			const b = built([
+				act(plan(step('Paint it'))), act(build), act(write('a.js', 'green')), act(build), say('It is painted.'),
+				...calls.map(args => act({ name: RUN_COMMAND_TOOL, args })), act({ name: 'submit_plan', args: { steps: [step('Write it anew')], differs: 'It is written anew: the paint was green' } }), act(write('a.js', 'red')), act(build), say('It is red.')
+			], { planner: () => planOf([{ title: 'Make it red', done_when: ['it is red'], changes: ['a.js'], size: 'large' }]), judge: () => judged('replan', { next: 'Write it anew', why: 'Painting does not work' }) });
+			const { invoke } = b;
+			const seen: (string | undefined)[] = [];
+			b.invoke = call => {
+				const { command, background, background_id: id } = call.args;
+				if (command !== 'node paint.js' && !id) {
+					return invoke.call(b, call);
+				}
+				b.save('a.js', 'pink');
+				if (stopAt !== undefined && command === stopAt) {
+					b.stop.cancel();
+				}
+				return { text: JSON.stringify({ success: true, status: background ? 'running' : 'succeeded', ...(background ? { background_id: 'bg1' } : {}), stdout: 'it paints pink' }, undefined, 2), ...(background ? {} : { changedFiles: ['a.js'] }) };
+			};
+			disposables.add(b.store.onDidAdd(e => { if (e.e === 'plan') { seen.push(b.files.get('a.js')); } }));
+			await b.run();
+			return [b.store.job.end?.state, b.files.get('a.js'), ...seen];
+		};
+		assert.deepStrictEqual({
+			stopped: await look([{ command: 'node paint.js' }], 'node paint.js'),
+			inBackground: await look([{ command: 'node paint.js', background: true }, { background_id: 'bg1' }])
+		}, { stopped: ['stopped', 'green', 'blue'], inBackground: ['done', 'red', 'blue', 'green'] });
 	});
 
 	test('a plan that makes new code and does not say how it is called comes back once', async () => {

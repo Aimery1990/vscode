@@ -241,6 +241,13 @@ export interface IOldBuild {
 	readonly half?: true;
 }
 
+/** When something happened that is no call: after which call, and in which order after the same call. */
+interface IMoment {
+	readonly no: number;
+	readonly nth?: number;
+}
+const isLater = (a: IMoment, b: IMoment) => a.no !== b.no ? a.no > b.no : (a.nth ?? 0) > (b.nth ?? 0);
+
 /** At least so much of a result is shown, else it is left out. */
 const LEAST = 400;
 
@@ -249,10 +256,13 @@ export class JobFacts {
 	private readonly evidence: RunEvidence;
 	/** The names of the files that went back to what they were, until they are changed again. */
 	private readonly undone = new Set<string>();
+	/** Files that went back, and the calls whose own changes went back (what they built is gone). */
+	private readonly back: (IMoment & { readonly task: string; readonly files: readonly string[] })[] = [];
+	private readonly gone = new Set<number>();
 	/** What the commands in the background work on by name (background_id). */
 	private readonly background = new Map<string, IsNamed>();
-	/** The builds in the commands of tests: after which call, and whether each surely ran to its end. */
-	private readonly testBuilds: { readonly no: number; readonly command: string; readonly done: boolean }[] = [];
+	/** The builds in the commands of tests, and whether each surely ran to its end. */
+	private readonly testBuilds: (IMoment & { readonly command: string; readonly done: boolean })[] = [];
 
 	/** `folders`: those the run works in. */
 	constructor(windows = false, private readonly folders: () => readonly string[] = () => []) {
@@ -288,8 +298,13 @@ export class JobFacts {
 		};
 	}
 
-	/** These files are again as they were before: nobody may say that they were changed. */
-	putBack(paths: readonly string[]): void {
+	/** These files are again as they were before: nobody may say that they were changed. `call`: only what this call changed. */
+	putBack(paths: readonly string[], task: string, call?: number): void {
+		if (call !== undefined) {
+			this.gone.add(call);
+		} else {
+			this.back.push({ task, files: paths, ...this.now() });
+		}
 		// (a sentence names a file by its last part: another changed file of this name keeps it true)
 		paths.filter(p => !this.changedPaths().some(o => o !== p && lastPart(o) === lastPart(p))).forEach(p => this.undone.add(lastPart(p)));
 	}
@@ -433,13 +448,17 @@ export class JobFacts {
 
 	/** AI-34: a test built the program. `done`: the build surely ran to its end. */
 	builtByTest(command: string, done: boolean): void {
-		this.testBuilds.push({ no: Math.max(0, ...this.facts.map(f => f.no)), command: oneLine(command), done });
+		this.testBuilds.push({ ...this.now(), command: oneLine(command), done });
+	}
+
+	private now(): IMoment {
+		return { no: Math.max(0, ...this.facts.map(f => f.no)), nth: this.back.length + this.testBuilds.length + 1 };
 	}
 
 	/** The last build that ran to its end, of a call or of a test, and one of a test after it that may have stopped in the middle. */
-	private builds(): { readonly done?: { readonly no: number; readonly command: string }; readonly half?: { readonly no: number; readonly command: string } } {
-		const call = this.facts.findLast(f => f.tool === RUN_COMMAND_TOOL && f.ok && buildsProgram(f.call));
-		const since = this.testBuilds.filter(b => b.no >= (call?.no ?? 0));
+	private builds(): { readonly done?: IMoment & { readonly command: string }; readonly half?: IMoment & { readonly command: string } } {
+		const call = this.facts.findLast(f => f.tool === RUN_COMMAND_TOOL && f.ok && buildsProgram(f.call) && !this.gone.has(f.no));
+		const since = this.testBuilds.filter(b => !call || isLater(b, call));
 		const last = since.at(-1);
 		return { done: since.findLast(b => b.done) ?? (call && { no: call.no, command: call.call }), ...(last && !last.done ? { half: last } : {}) };
 	}
@@ -449,21 +468,22 @@ export class JobFacts {
 		return this.builds().half?.command;
 	}
 
-	/** The code of the program a call wrote. (What a build makes is no code of its own.) */
-	private codeOf(f: IFact): string[] {
-		return f.tool === RUN_COMMAND_TOOL && buildsProgram(f.call) ? [] : f.files.filter(p => isOwnCode(p) && !isTemporary(p, this.folders()));
+	private codeOf(files: readonly string[]): string[] {
+		return files.filter(p => isOwnCode(p) && !isTemporary(p, this.folders()));
 	}
 
 	/**
-	 * Why the built program is not the work of a task as it is now: code it changed after the last build (of any task or
-	 * test), or a build that may have stopped in the middle. Undefined: nothing is newer, or no build was seen.
+	 * Why the built program is not the work of a task as it is now: code it changed, or that went back, after the last build
+	 * (of any task or test), or a build that may have stopped in the middle. Undefined: nothing is newer, or no build was seen.
 	 */
 	oldBuild(task: string): IOldBuild | undefined {
 		const { done, half } = this.builds();
-		const newer = done ? this.list(task).filter(f => f.no > done.no && this.codeOf(f).length) : [];
-		const files = [...new Set(newer.flatMap(f => this.codeOf(f)))];
+		// (what a build makes is no code of its own)
+		const wrote = this.list(task).filter(f => !this.gone.has(f.no) && !(f.tool === RUN_COMMAND_TOOL && buildsProgram(f.call)));
+		const newer = done ? [...wrote, ...this.back.filter(b => b.task === task)].filter(x => isLater(x, done) && this.codeOf(x.files).length) : [];
+		const files = [...new Set(newer.flatMap(x => this.codeOf(x.files)))];
 		const build = half ?? (files.length ? done : undefined);
-		return build && { files, command: build.command, no: Math.max(newer.at(-1)?.no ?? 0, half?.no ?? 0), ...(half ? { half: true } : {}) };
+		return build && { files, command: build.command, no: Math.max(0, half?.no ?? 0, ...newer.map(x => x.no)), ...(half ? { half: true } : {}) };
 	}
 
 	/** Whether a file was written by a tool that is given its content, not by a command. */
