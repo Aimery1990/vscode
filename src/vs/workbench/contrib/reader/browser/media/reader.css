@@ -9,21 +9,35 @@
 
 /* --- the card body: two columns, fixed height (design section 1) --- */
 .reader-widget {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	height: 560px;
+	min-height: 0;
+	box-sizing: border-box;
 	background: var(--vscode-editor-background);
 	color: var(--vscode-editor-foreground);
 }
 
 /* --- toolbar row: file select + Import --- */
 .reader-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	flex-shrink: 0;
 	border-bottom: 1px solid var(--vscode-panel-border);
 }
 
 .reader-toolbar-label {
 	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	font-weight: 600;
 }
 
 /* the file dropdown: theme colours, readable in dark and light (B9) */
 .reader-file-select {
+	min-width: 180px;
 	background: var(--vscode-dropdown-background);
 	color: var(--vscode-dropdown-foreground);
 	border: 1px solid var(--vscode-dropdown-border);
@@ -33,6 +47,9 @@
 
 /* the Import button: theme colours (B9) */
 .reader-import-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 	background: var(--vscode-button-secondaryBackground);
 	color: var(--vscode-button-secondaryForeground);
 	border: none;
@@ -46,7 +63,18 @@
 }
 
 /* --- the two columns --- */
+.reader-columns {
+	display: flex;
+	gap: 10px;
+	flex: 1;
+	min-height: 0;
+}
+
 .reader-left {
+	flex: 58;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
 	background: var(--vscode-editor-background);
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
@@ -54,23 +82,18 @@
 }
 
 .reader-right {
-	min-width: 0;
-}
-
-.reader-notes-host {
-	background: var(--vscode-editor-background);
-	border: 1px solid var(--vscode-panel-border);
-	border-radius: 6px;
-	overflow: hidden;
-}
-
-.reader-chat-host {
-	border: 1px solid var(--vscode-panel-border);
-	border-radius: 6px;
-	overflow: hidden;
+	flex: 42;
+	min-width: 260px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
 }
 
 .reader-audio-host {
+	flex-shrink: 0;
+	max-height: 30%;
+	overflow-y: auto;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
 	background: var(--vscode-editor-background);
@@ -79,6 +102,126 @@
 .reader-audio-title {
 	color: var(--vscode-descriptionForeground);
 	font-weight: 600;
+}
+
+.reader-notes-host {
+	flex: 1;
+	min-height: 120px;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+.reader-notes-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.reader-notes-title {
+	color: var(--vscode-editor-foreground);
+	font-weight: 600;
+}
+
+/* the notes refresh button: theme colours so the codicon glyph is visible in dark AND light (B9) */
+.reader-notes-refresh {
+	margin-left: auto;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 6px;
+	cursor: pointer;
+}
+
+.reader-notes-refresh:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-notes-list {
+	overflow: auto;
+	flex: 1;
+	min-height: 0;
+}
+
+.reader-note-row {
+	padding: 5px 6px;
+	border-radius: 4px;
+	cursor: pointer;
+	border: 1px solid transparent;
+}
+
+.reader-note-row:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.reader-note-row-title {
+	color: var(--vscode-editor-foreground);
+	font-weight: 600;
+}
+
+.reader-note-row-page {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	white-space: nowrap;
+}
+
+.reader-note-row-excerpt {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.reader-notes-empty {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.reader-notes-detail {
+	border-top: 1px solid var(--vscode-panel-border);
+	padding-top: 6px;
+	max-height: 45%;
+	overflow: auto;
+	flex-shrink: 0;
+}
+
+.reader-note-detail-title {
+	color: var(--vscode-editor-foreground);
+	font-weight: 700;
+}
+
+.reader-note-detail-body {
+	color: var(--vscode-editor-foreground);
+	white-space: pre-wrap;
+	font-size: 12px;
+}
+
+.reader-note-goto {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+	margin-top: 6px;
+}
+
+.reader-note-goto:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-chat-host {
+	flex: 1;
+	min-height: 220px;
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
 }
 
 /* --- document view: toolbar, page label, PDF pages --- */

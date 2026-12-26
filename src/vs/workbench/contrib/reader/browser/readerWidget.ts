@@ -64,6 +64,18 @@ export interface IReaderWidgetOptions {
 	readonly fileDialogService: IFileDialogService;
 }
 
+/** The workbench theme colours the Reader card controls use (B9: readable in dark AND light). */
+const READER_THEME = {
+	dropdownBackground: 'var(--vscode-dropdown-background)',
+	dropdownForeground: 'var(--vscode-dropdown-foreground)',
+	dropdownBorder: 'var(--vscode-dropdown-border)',
+	buttonSecondaryBackground: 'var(--vscode-button-secondaryBackground)',
+	buttonSecondaryForeground: 'var(--vscode-button-secondaryForeground)',
+	labelForeground: 'var(--vscode-descriptionForeground)',
+	panelBorder: 'var(--vscode-panel-border)',
+	editorBackground: 'var(--vscode-editor-background)'
+};
+
 export class ReaderWidget extends Disposable {
 
 
@@ -91,36 +103,22 @@ export class ReaderWidget extends Disposable {
 		this.value = value;
 
 		this.element = append(parent, $('div.reader-widget'));
-		this.element.style.display = 'flex';
-		this.element.style.flexDirection = 'column';
-		this.element.style.gap = '8px';
 		// A5: a fixed height (the design suggests 560px); a long document scrolls inside the card
-		// instead of stretching it (the mount host gives no height of its own)
-		this.element.style.height = '560px';
-		this.element.style.minHeight = '0';
-		this.element.style.boxSizing = 'border-box';
+		// instead of stretching it (the mount host gives no height of its own). The fixed height,
+		// the two columns and the theme colours live in media/reader.css (B9).
 
-		// --- toolbar row: file select + Import (B9: theme colors) ---
+		// --- toolbar row: file select + Import (B9: theme colors live in media/reader.css) ---
 		const toolbar = append(this.element, $('div.reader-toolbar'));
-		toolbar.style.display = 'flex';
-		toolbar.style.alignItems = 'center';
-		toolbar.style.gap = '8px';
-		toolbar.style.flexWrap = 'wrap';
-		toolbar.style.flexShrink = '0';
 
 		const fileLabel = append(toolbar, $('span.reader-toolbar-label', undefined, 'File:'));
-		fileLabel.style.fontSize = '11px';
-		fileLabel.style.fontWeight = '600';
-		fileLabel.style.color = 'var(--vscode-descriptionForeground)';
+		fileLabel.style.color = READER_THEME.labelForeground;
 
 		this.fileSelect = append(toolbar, $('select.reader-file-select') as HTMLSelectElement);
 		this.fileSelect.style.minWidth = '180px';
-		// B9: theme colors, readable in dark and light themes (no hard-coded white)
-		this.fileSelect.style.background = 'var(--vscode-dropdown-background)';
-		this.fileSelect.style.color = 'var(--vscode-dropdown-foreground)';
-		this.fileSelect.style.border = '1px solid var(--vscode-dropdown-border)';
-		this.fileSelect.style.borderRadius = '2px';
-		this.fileSelect.style.padding = '2px 4px';
+		// B9: theme colours, readable in dark and light themes (no hard-coded white)
+		this.fileSelect.style.background = READER_THEME.dropdownBackground;
+		this.fileSelect.style.color = READER_THEME.dropdownForeground;
+		this.fileSelect.style.border = `1px solid ${READER_THEME.dropdownBorder}`;
 		this._register(addDisposableListener(this.fileSelect, EventType.CHANGE, () => {
 			const name = this.fileSelect.value;
 			const found = this.knownFiles.find(f => f.name === name);
@@ -133,70 +131,29 @@ export class ReaderWidget extends Disposable {
 		const importIcon = append(importBtn, $('span'));
 		importIcon.className = ThemeIcon.asClassName(Codicon.add);
 		append(importBtn, $('span.reader-import-label', undefined, 'Import'));
-		importBtn.style.display = 'inline-flex';
-		importBtn.style.alignItems = 'center';
-		importBtn.style.gap = '4px';
-		// B9: theme colors for the Import button too
-		importBtn.style.background = 'var(--vscode-button-secondaryBackground)';
-		importBtn.style.color = 'var(--vscode-button-secondaryForeground)';
-		importBtn.style.border = 'none';
-		importBtn.style.borderRadius = '2px';
-		importBtn.style.padding = '3px 8px';
-		importBtn.style.cursor = 'pointer';
+		// B9: theme colours for the Import button too
+		importBtn.style.background = READER_THEME.buttonSecondaryBackground;
+		importBtn.style.color = READER_THEME.buttonSecondaryForeground;
 		this._register(addDisposableListener(importBtn, EventType.CLICK, () => { void this.importDocument(); }));
 
 		// --- two columns ---
 		const columns = append(this.element, $('div.reader-columns'));
-		columns.style.display = 'flex';
-		columns.style.gap = '10px';
-		columns.style.flex = '1';
-		columns.style.minHeight = '0';
 
 		this.leftPane = append(columns, $('div.reader-left'));
-		this.leftPane.style.flex = '58';
-		this.leftPane.style.minWidth = '0';
-		this.leftPane.style.display = 'flex';
-		this.leftPane.style.flexDirection = 'column';
-		this.leftPane.style.border = '1px solid var(--vscode-panel-border)';
-		this.leftPane.style.borderRadius = '6px';
-		this.leftPane.style.overflow = 'hidden';
-		this.leftPane.style.background = 'var(--vscode-editor-background)';
+		this.leftPane.style.border = `1px solid ${READER_THEME.panelBorder}`;
+		this.leftPane.style.background = READER_THEME.editorBackground;
 
 		this.rightPane = append(columns, $('div.reader-right'));
-		this.rightPane.style.flex = '42';
-		this.rightPane.style.minWidth = '260px';
-		this.rightPane.style.display = 'flex';
-		this.rightPane.style.flexDirection = 'column';
-		this.rightPane.style.gap = '8px';
-		this.rightPane.style.minHeight = '0';
 
 		// B4: the read aloud clips (audio + text) sit under the notes, in their own scroll box
 		this.audioHost = append(this.rightPane, $('div.reader-audio-host'));
-		this.audioHost.style.flexShrink = '0';
-		this.audioHost.style.maxHeight = '30%';
-		this.audioHost.style.overflowY = 'auto';
-		this.audioHost.style.border = '1px solid var(--vscode-panel-border)';
-		this.audioHost.style.borderRadius = '6px';
-		this.audioHost.style.padding = '4px 8px';
-		this.audioHost.style.boxSizing = 'border-box';
-		this.audioHost.style.display = 'none';
 
 		this.notesHost = append(this.rightPane, $('div.reader-notes-host'));
-		this.notesHost.style.flex = '1';
-		this.notesHost.style.minHeight = '120px';
-		this.notesHost.style.border = '1px solid var(--vscode-panel-border)';
-		this.notesHost.style.borderRadius = '6px';
-		this.notesHost.style.overflow = 'hidden';
-		this.notesHost.style.background = 'var(--vscode-editor-background)';
+		this.notesHost.style.border = `1px solid ${READER_THEME.panelBorder}`;
+		this.notesHost.style.background = READER_THEME.editorBackground;
 
 		this.chatHost = append(this.rightPane, $('div.reader-chat-host'));
-		this.chatHost.style.flex = '1';
-		this.chatHost.style.minHeight = '220px';
-		this.chatHost.style.border = '1px solid var(--vscode-panel-border)';
-		this.chatHost.style.borderRadius = '6px';
-		this.chatHost.style.overflow = 'hidden';
-		this.chatHost.style.display = 'flex';
-		this.chatHost.style.flexDirection = 'column';
+		this.chatHost.style.border = `1px solid ${READER_THEME.panelBorder}`;
 
 		// --- the parts ---
 		this.documentView = new ReaderDocumentView(this.leftPane, {
