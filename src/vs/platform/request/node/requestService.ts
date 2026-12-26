@@ -290,7 +290,15 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 			reject(new CancellationError());
 		});
 
-		req.on('response', () => cancellationListener.dispose());
+		req.on('response', (res: http.IncomingMessage) => {
+			if (options.endsReply) {
+				for (const over of ['end', 'error', 'close', 'aborted']) {
+					res.on(over, () => cancellationListener.dispose());
+				}
+			} else {
+				cancellationListener.dispose();
+			}
+		});
 		req.on('error', () => cancellationListener.dispose());
 	});
 }

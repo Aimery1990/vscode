@@ -55,6 +55,11 @@ export interface IRequestOptions {
 	 * Use "NO_FETCH_TELEMETRY" to opt out of request telemetry.
 	 */
 	callSite: string;
+	/**
+	 * AI-37: a cancel also ends a request whose reply is being read (else only one whose reply has not begun), so the
+	 * server hears that nobody reads it any more. Not supported in all implementations.
+	 */
+	endsReply?: boolean;
 }
 
 export interface IRequestContext {
