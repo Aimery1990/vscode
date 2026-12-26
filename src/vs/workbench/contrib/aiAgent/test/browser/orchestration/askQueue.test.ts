@@ -144,14 +144,18 @@ suite('AI-07 permission questions of several tasks', () => {
 		return got ?? 'asked';
 	}
 
+	const ASKED_ONCE = /^(?:the same(?: command(?:, asked by another task)?| call| script| high-risk command| protected file)?|private memories|the 10 s card)$/;
+
 	async function check(rows: readonly (readonly [string, IPermissionRequest, IPermissionRequest, deny: boolean, always: boolean])[]): Promise<void> {
 		for (const [name, asked, next, deny, always] of rows) {
 			assert.deepStrictEqual({ name, deny: await afterAnswer(asked, 'deny', next), always: await afterAnswer(asked, 'always', next) },
 				{ name, deny: deny ? { answer: 'deny' } : 'asked', always: always ? { answer: 'always' } : 'asked' });
 			// these are never for another call
-			for (const answer of ['once', 'timeout', 'cancelled', '15m', '1h', 'today'] as const) {
+			for (const answer of ['once', 'cancelled', '15m', '1h', 'today'] as const) {
 				assert.strictEqual(await afterAnswer(asked, answer, next), 'asked', `${name}: ${answer}`);
 			}
+			// CI-284: nobody answered: the same question is not asked again
+			assert.deepStrictEqual(await afterAnswer(asked, 'timeout', next), ASKED_ONCE.test(name) ? { answer: 'timeout' } : 'asked', `${name}: nobody answered`);
 		}
 	}
 
@@ -255,6 +259,25 @@ suite('AI-07 permission questions of several tasks', () => {
 			await card.answer('c', 'once');
 			await card.done();
 		}
+	});
+
+	test('CI-284: nobody answered: the same question gets the same answer later too, an allowed one asks again', async () => {
+		card.ask('a', risk('git push'));
+		await settled();
+		await card.answer('a', { answer: 'timeout', waitedSec: 10 });
+		card.ask('b', risk('git push'));
+		card.ask('c', risk('git push --force'));
+		await settled();
+		assert.deepStrictEqual([card.got.get('b'), card.onCard], [{ answer: 'timeout', waitedSec: 10 }, 'c']);
+		await card.answer('c', 'deny');
+		card.ask('d', folder('/x/a', '/x'));
+		await settled();
+		await card.answer('d', { answer: 'once', alone: true, waitedSec: 10 });
+		card.ask('e', folder('/x/a', '/x'));
+		await settled();
+		assert.strictEqual(card.onCard, 'e');
+		await card.answer('e', 'deny');
+		await card.done();
 	});
 
 	suite('Stop', () => {

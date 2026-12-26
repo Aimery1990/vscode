@@ -258,10 +258,13 @@ export function buildLimitRequest(o: {
 
 const GO_ON = 'Go on with the rest of the task without it. Do not try it another way and do not run it again. At the end, say what you could not do because of it.';
 
+/** Why a program did not get a place: `nobody`: nobody can be asked; `no_answer` (CI-284): the user was asked and did not answer in time. */
+export type LimitDenied = 'deny' | 'cancelled' | 'nobody' | 'no_answer' | 'before';
+
 /** What the AI reads after a "no", or when nobody can be asked. */
-export function limitDeniedNote(what: string, reason: 'deny' | 'cancelled' | 'nobody' | 'before', ran: boolean): string {
+export function limitDeniedNote(what: string, reason: LimitDenied, ran: boolean): string {
 	const start = ran ? `AnyAgent stopped it: it wanted to ${what}, and that is outside the folders this run may change.` : `Not run: it wants to ${what}, and that is outside the folders this run may change.`;
-	const said = reason === 'deny' ? ' The user did not allow it.' : reason === 'before' ? ' The user did not allow this before in this run.' : reason === 'cancelled' ? ' The run stopped while it waited for the user.' : ' Nobody could be asked.';
+	const said = reason === 'deny' ? ' The user did not allow it.' : reason === 'before' ? ' The user did not allow this before in this run.' : reason === 'cancelled' ? ' The run stopped while it waited for the user.' : reason === 'no_answer' ? ' The user was asked and nobody answered in time; the user did not say no.' : ' Nobody could be asked.';
 	return `${start}${said}${ran ? ' What it did before that stays done.' : ''} ${GO_ON}`;
 }
 

@@ -14,7 +14,7 @@
  */
 
 import { IReachState, reachStatusText } from '../../aiAgent/common/modelReach.js';
-import { IWebPermissionAnswered, IWebPermissionRequest, IWebPermissionState } from '../../centeredChat/common/agentCentralWebPermission.js';
+import { IWebNotAllowed, IWebPermissionAnswered, IWebPermissionRequest, IWebPermissionState } from '../../centeredChat/common/agentCentralWebPermission.js';
 
 /** The cards a web user can run, with the words of their Run button on the computer. */
 export const WEB_RUNNABLE_CARD_BUTTONS: Readonly<Record<string, string>> = Object.freeze({
@@ -138,6 +138,8 @@ export interface IWebCardRunState {
 	/** UI-209: who answered the card's last request; its calls that left protected items out ("Allow access…") */
 	permission_answered?: IWebPermissionAnswered;
 	left_out?: readonly string[];
+	/** CI-284: requests nobody answered ("Always allow") */
+	not_allowed?: readonly IWebNotAllowed[];
 	/** AI Agent card: the stopped run saved its progress, so Continue can go on from it */
 	can_continue?: boolean;
 	/** the web may stop this run now */
@@ -145,11 +147,12 @@ export interface IWebCardRunState {
 }
 
 /** UI-209: the permission state of an AI Agent card in its run state (`permission` is the older label there). */
-export function cardPermissionForWeb(state: IWebPermissionState): Pick<IWebCardRunState, 'request' | 'permission_answered' | 'left_out'> {
+export function cardPermissionForWeb(state: IWebPermissionState): Pick<IWebCardRunState, 'request' | 'permission_answered' | 'left_out' | 'not_allowed'> {
 	return {
 		...(state.permission ? { request: state.permission } : {}),
 		...(state.permission_answered ? { permission_answered: state.permission_answered } : {}),
-		...(state.left_out ? { left_out: state.left_out } : {})
+		...(state.left_out ? { left_out: state.left_out } : {}),
+		...(state.not_allowed ? { not_allowed: state.not_allowed } : {})
 	};
 }
 

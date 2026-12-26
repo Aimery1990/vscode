@@ -11,6 +11,7 @@ import { protectedPlaceWords } from './agentProtection.js';
 import { toolActionText } from './requestActions.js';
 import { INotRun, noAnswerWords } from './notRun.js';
 import type { ILimitRequest } from './aiRunLimit.js';
+import { allowedAlone } from './unanswered.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -90,9 +91,16 @@ export interface IPermissionRequest {
 	readonly limit?: ILimitRequest;
 	/** CI-217 protected: the level the user chose (set with the answer, for the same call). */
 	readonly level?: 'read' | 'change';
+	/** CI-284: the place is private (private memories): nobody but the user allows it, also not for reading. */
+	readonly closed?: boolean;
+	/** CI-284: another workspace whose folder is known and holds nothing protected at the place of the call. */
+	readonly knownPlace?: boolean;
+	/** CI-284 risk: this git push goes only where the repository was set up to push before the run (ownPushCheck.ts). */
+	readonly ownPush?: boolean;
 	/**
-	 * CI-217 wait: answered by itself with "Run now" after this many ms (the countdown). CI-246 protected: ends by itself
-	 * with "timeout" (the call is not run, nothing is allowed); 0: at once. No other kind of request counts down.
+	 * The countdown (ms). CI-217 wait: then "Run now". CI-246 protected: then not run (0: at once, without a card).
+	 * CI-284: every other request too, set by withCountdown: allowed once or not allowed (unanswered.ts). Undefined: it
+	 * waits for the user.
 	 */
 	readonly autoAnswerMs?: number;
 	/** CI-217 wait: the protected entries (ids) the call would leave out. */
@@ -134,17 +142,23 @@ export interface IPermissionAnswer {
 	readonly marks?: readonly string[];
 	/** CI-217 wait: "Don't ask again in this chat". */
 	readonly noWaitAgain?: boolean;
-	/** CI-246 timeout: how long the request waited (seconds; 0: the setting says not to wait). */
+	/** CI-246 / CI-284: nobody answered: how long the request waited (seconds; 0: the setting says not to wait). */
 	readonly waitedSec?: number;
+	/** CI-284 once: AnyAgent allowed it when nobody answered (unanswered.ts). */
+	readonly alone?: boolean;
 	/** "all": also SSH components / web requests that send data (ticked in the request). */
 	readonly ssh?: boolean;
 	readonly web?: boolean;
 }
 
+function lowerFirst(t: string): string {
+	return t.charAt(0).toLowerCase() + t.slice(1);
+}
+
 /** The words of an answer for the chat / the steps ("Allowed once by you"). */
 export function permissionAnswerWords(a: IPermissionAnswer): string {
 	switch (a.answer) {
-		case 'once': return 'Allowed once by you';
+		case 'once': return a.alone ? `Allowed once without you (${lowerFirst(noAnswerWords(a.waitedSec))})` : 'Allowed once by you';
 		case 'always': return 'Always allowed by you';
 		case 'all': return `Allowed all for Agent Central by you${a.ssh || a.web ? ` (also ${[a.ssh ? 'SSH components' : '', a.web ? 'web requests that send data' : ''].filter(Boolean).join(' and ')})` : ''}`;
 		case 'deny': return 'Not allowed by you';
@@ -441,6 +455,9 @@ export function deniedResultText(r: IPermissionRequest): string {
 	}, undefined, 2);
 }
 
+/** CI-284: what the AI does after a request nobody answered (not a "no" of the user). */
+const NO_ANSWER_ADVICE = 'Go on with the task without it, or in another way that does not need this permission. Do not do the same thing with other tools, Shell, Python or other components, and do not make this call again in this run. At the end, say what you could not do because nobody answered.';
+
 /**
  * CI-246: the tool result when nobody answered in time (a protected location): not run, and not a "no" of the user. Like
  * every text of such a request it does not say that the location is protected (CI-216).
@@ -453,7 +470,7 @@ export function noAnswerResultText(r: IPermissionRequest, a: Pick<IPermissionAns
 			? `Not run: nobody answered the permission request in ${a.waitedSec} s ${what}. The user did not say no; they may be away.`
 			: `Not run: this needs the user's permission ${what}, and their settings say not to wait for an answer. The user did not say no.`,
 		user_answer: 'no answer',
-		what_to_do: 'Go on with the task another way that does not use this location. Do not try to reach the same location with other tools, Shell, Python or other components, and do not make this call again in this run. At the end, say what you could not do because nobody answered.'
+		what_to_do: r.kind !== 'protected' && r.kind !== 'folder' ? NO_ANSWER_ADVICE : 'Go on with the task another way that does not use this location. Do not try to reach the same location with other tools, Shell, Python or other components, and do not make this call again in this run. At the end, say what you could not do because nobody answered.'
 	}, undefined, 2);
 }
 
@@ -738,14 +755,14 @@ export function shortRequestSentence(r: Pick<IPermissionRequest, 'who' | 'action
 }
 
 /** CI-216: one line of the "Read outside this project" summary: what was read and the AI's reason. */
-export function outsideReadLine(r: Pick<IPermissionRequest, 'action' | 'why'>): string {
-	return `${r.action}${r.why ? ` (the AI's reason: ${r.why})` : ''}`;
+export function outsideReadLine(r: Pick<IPermissionRequest, 'action' | 'why'>, alone?: boolean): string {
+	return `${r.action}${r.why ? ` (the AI's reason: ${r.why})` : ''}${alone ? ' (allowed once, nobody answered)' : ''}`;
 }
 
 /** CI-216: the summary of every read outside the project in a run ('' when there was none). Numbered, one per line. */
 export function outsideReadsSummary(lines: readonly string[]): string {
 	const unique = [...new Set(lines)];
-	return unique.length ? `Read outside this project (allowed by you):\n${unique.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : '';
+	return unique.length ? `Read outside this project:\n${unique.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : '';
 }
 
 /**
@@ -768,28 +785,55 @@ export function buildWaitRequest(o: { readonly id: string; readonly key: string;
 
 export const PAUSED_TEXT = 'Paused. Waiting for your choice.';
 
-/** Whether a request ends by itself when nobody answers: only the 10 s card and a protected location, never another kind. */
-export function countsDown(r: Pick<IPermissionRequest, 'kind' | 'autoAnswerMs'>): boolean {
-	return r.autoAnswerMs !== undefined && (r.kind === 'wait' || r.kind === 'protected');
+/**
+ * CI-284: the request with the countdown of the setting (`waitMs`; undefined or 0: it waits for the user, nothing is
+ * decided without them). A protected location and the 10 s card bring their own.
+ */
+export function withCountdown(r: IPermissionRequest, waitMs: number | undefined): IPermissionRequest {
+	return r.autoAnswerMs !== undefined || !waitMs || r.kind === 'wait' || r.kind === 'protected' ? r : { ...r, autoAnswerMs: waitMs };
 }
 
-/** The answer a request gets when its countdown ends. A protected location is never allowed by it. */
-export function countdownAnswer(r: Pick<IPermissionRequest, 'kind' | 'autoAnswerMs'>): IPermissionAnswer {
-	return r.kind === 'wait' ? { answer: 'once' } : { answer: 'timeout', waitedSec: Math.round((r.autoAnswerMs ?? 0) / 1000) };
+/** Whether a request ends by itself when nobody answers. */
+export function countsDown(r: Pick<IPermissionRequest, 'autoAnswerMs'>): boolean {
+	return r.autoAnswerMs !== undefined;
+}
+
+/** The answer a request gets when its countdown ends: AnyAgent's own (unanswered.ts), for this one call. */
+export function countdownAnswer(r: IPermissionRequest): IPermissionAnswer {
+	if (r.kind === 'wait') {
+		return { answer: 'once' };
+	}
+	const waitedSec = Math.round((r.autoAnswerMs ?? 0) / 1000);
+	return allowedAlone(r) ? { answer: 'once', alone: true, waitedSec } : { answer: 'timeout', waitedSec };
 }
 
 /** The countdown line of a request; "{s}" stands for the seconds left. */
-export function countdownTemplate(kind: IPermissionRequest['kind']): string {
-	return kind === 'wait' ? 'Running in {s} s with them left out.' : 'Not run in {s} s if you do not answer; the AI goes on without it.';
+export function countdownTemplate(r: IPermissionRequest): string {
+	return r.kind === 'wait' ? 'Running in {s} s with them left out.' : allowedAlone(r) ? 'Allowed once in {s} s' : 'Not allowed in {s} s';
 }
 
-/** The countdown line with the seconds left ("Not run in 8 s if you do not answer; the AI goes on without it."). */
-export function countdownText(kind: IPermissionRequest['kind'], leftMs: number): string {
-	return countdownTemplate(kind).replace('{s}', String(Math.max(0, Math.ceil(leftMs / 1000))));
+/** The countdown line with the seconds left ("Not allowed in 8 s"). */
+export function countdownText(r: IPermissionRequest, leftMs: number): string {
+	return countdownTemplate(r).replace('{s}', String(Math.max(0, Math.ceil(leftMs / 1000))));
 }
 
 /** What happened to a request that ended by itself, for AnyAgent Web. */
-export function endedByItselfText(r: Pick<IPermissionRequest, 'kind' | 'autoAnswerMs'>): string {
+export function endedByItselfText(r: IPermissionRequest): string {
 	const words = noAnswerWords(Math.round((r.autoAnswerMs ?? 0) / 1000));
-	return r.kind === 'wait' ? `${words}, so it ran with the protected items left out.` : `${words}, so it was not run.`;
+	return r.kind === 'wait' ? `${words}, so it ran with the protected items left out.` : allowedAlone(r) ? `${words}, so it was allowed once.` : `${words}, so it was not run.`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-284: what was decided without the user
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One line of the list ("Not allowed: Run the command: npm publish"); a protected location in its neutral words. */
+export function decidedAloneLine(r: IPermissionRequest, a: IPermissionAnswer): string | undefined {
+	return a.alone ? `Allowed once: ${r.neutral?.action ?? r.action}` : a.answer === 'timeout' ? `Not allowed: ${r.neutral?.action ?? r.action}` : undefined;
+}
+
+/** The list at the end of a run ('' when there was nothing). Numbered, one per line. */
+export function decidedAloneSummary(lines: readonly string[]): string {
+	const unique = [...new Set(lines)];
+	return unique.length ? `Decided without you (nobody answered in time):\n${unique.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : '';
 }

@@ -413,6 +413,8 @@ export interface IPathRefusal {
 	readonly refusal?: IAccessRefusal;
 	/** CI-216: the path is in a protected location (the error and refusal are those of a path outside the folders). */
 	readonly protectedHit?: IProtectedPathHit;
+	/** CI-284: the path is private: only the user opens it. */
+	readonly closed?: boolean;
 	/** CI-281: the real path, when the only reason is that it lies outside the folders (nothing protected, private or secret). */
 	readonly outsidePath?: string;
 }
@@ -499,7 +501,7 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	const closed = closedPathOf(p, ctx.closedPaths, final);
 	if (closed) {
 		const error = `Refused: "${text}" is private, so ${ctx.who} may read it only after the user allows it.`;
-		return { error, refusal: { kind: 'folder', missing: closed.folder, whereToAdd: ctx.whereToAdd, error } };
+		return { error, refusal: { kind: 'folder', missing: closed.folder, whereToAdd: ctx.whereToAdd, error }, closed: true };
 	}
 	const allowed = folders.find(f => isInsideFolder(p, final, f));
 	const own = allowed || access !== 'read' ? undefined : await ctx.ownWrites?.(final);

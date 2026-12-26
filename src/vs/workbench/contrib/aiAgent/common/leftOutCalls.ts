@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IPermissionRequest } from './permissionRequest.js';
+
 // CI-217: the calls whose result left protected items out (kept here, in common/, so the run code that records them
 // does not load the browser views of permissionRequests.ts).
 
@@ -16,6 +18,8 @@ export interface ILeftOutCall {
 	/** The level the call needed ("change": a command that changes things). */
 	readonly level?: 'read' | 'change';
 	readonly who: string;
+	/** CI-284: what to say instead of "Some protected items were left out of this result." */
+	readonly note?: string;
 	/** Runs the same call again with these entries allowed once (and any grant just made); the sentence to show. */
 	readonly rerun: (once: readonly string[]) => Promise<string>;
 }
@@ -35,4 +39,57 @@ export function registerLeftOut(call: ILeftOutCall): string {
 /** CI-217: the call kept under this key, if still kept. */
 export function leftOutCallOf(key: string): ILeftOutCall | undefined {
 	return leftOutCalls.get(key);
+}
+
+/** CI-284: a request nobody answered in time, which was not allowed: the user may allow it now for later calls. */
+export interface INotAllowedCall {
+	readonly request: IPermissionRequest;
+	/** Stores what "Always allow" of the request stores; what to say then. */
+	readonly allow: () => Promise<string>;
+	/** What the website shows of it (undefined: only the computer shows it). */
+	webText?: string;
+	/** Set when the user allowed it. */
+	done?: string;
+}
+
+const notAllowedCalls = new Map<string, INotAllowedCall>();
+
+/** Keeps such a request; returns its key. Undefined: it has no "Always allow" (it can only be allowed when it asks). */
+export function registerNotAllowed(call: INotAllowedCall): string | undefined {
+	if (!call.request.alwaysLabel || call.request.kind === 'protected' || call.request.kind === 'private') {
+		return undefined;
+	}
+	const key = `notallowed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+	notAllowedCalls.set(key, call);
+	while (notAllowedCalls.size > 200) {
+		notAllowedCalls.delete(notAllowedCalls.keys().next().value!);
+	}
+	return key;
+}
+
+export function notAllowedCallOf(key: string): INotAllowedCall | undefined {
+	return notAllowedCalls.get(key);
+}
+
+/** Lets the website show it too, unless it names a protected location (`run`: what the run knows of these). */
+export async function notAllowedForWeb(key: string, run: { masker(): Promise<(text: string) => string>; isNamedIn(r: IPermissionRequest): Promise<boolean> }): Promise<void> {
+	const call = notAllowedCalls.get(key);
+	if (call && !await run.isNamedIn(call.request).catch(() => true)) {
+		call.webText = (await run.masker())(call.request.action);
+	}
+}
+
+/** The ones of a chat or card the website may show and the user has not allowed yet (the latest five). */
+export function notAllowedOnWeb(requestKey: string): { readonly key: string; readonly text: string; readonly label: string }[] {
+	return [...notAllowedCalls].filter(([, c]) => c.request.key === requestKey && c.webText !== undefined && !c.done)
+		.slice(-5).map(([key, c]) => ({ key, text: c.webText!, label: c.request.alwaysLabel }));
+}
+
+/** The user's click on "Always allow" of such a request. */
+export async function allowNotAllowed(key: string): Promise<string> {
+	const call = notAllowedCalls.get(key);
+	if (!call) {
+		return 'This can no longer be allowed here. Run it again: it asks then.';
+	}
+	return call.done ??= await call.allow();
 }

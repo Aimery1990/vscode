@@ -98,7 +98,7 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
@@ -20760,7 +20760,7 @@ ${rawErr}
 				}
 				// CI-245: the limit the run uses (the same rule as a run), not the raw setting
 				const maxSteps = live?.maxSteps ?? shownAiAgentMaxSteps(templateConfig, ticketConfig);
-				return running && live ? { ...liveRunViewState(live, maxSteps), title: fieldLabel } : { running: false, startError: start?.error, maxSteps, trace: [], notices: [], record, interrupted, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
+				return running && live ? { ...liveRunViewState(live, maxSteps), title: fieldLabel } : { running: false, startError: start?.error, maxSteps, trace: [], notices: [], record, interrupted, notAllowed: notAllowedOf(live), emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
 			/** UI-218: the corner of the card while the run it shows is this card's own (a run of the whole ticket writes its progress there itself). */
 			let corner: 'Starting...' | 'Running...' | undefined;

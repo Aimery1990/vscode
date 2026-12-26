@@ -114,12 +114,13 @@ export interface IApprovalRun {
 /**
  * CI-203: the host side: runs the call; when its result asks for the user's OK, `ask` shows the request (Allow / Don't
  * allow) and the SAME call runs again with the answer (at most 2 requests per call). `ask` returns undefined when nobody
- * can be asked: the tool's own answer is then returned.
+ * can be asked: the tool's own answer is then returned. CI-284: `refused`: the result when nobody answered in time (the
+ * tool is not run again; it is not a "no" of the user).
  */
 export async function runAskingToolApproval<R extends IApprovalRun>(o: {
 	readonly args: Readonly<Record<string, unknown>>;
 	readonly run: (args: Record<string, unknown>) => Promise<R>;
-	readonly ask: (need: IToolApprovalNeed) => Promise<ToolApprovalAnswer | 'cancelled' | undefined>;
+	readonly ask: (need: IToolApprovalNeed) => Promise<ToolApprovalAnswer | 'cancelled' | { readonly refused: IApprovalRun } | undefined>;
 }): Promise<R | IApprovalRun> {
 	const args = withoutToolApproval(o.args);
 	let result: R | IApprovalRun = await o.run({ ...args, [USER_APPROVAL_PARAM]: CAN_ASK_USER });
@@ -131,6 +132,9 @@ export async function runAskingToolApproval<R extends IApprovalRun>(o: {
 		const answer = await o.ask(need);
 		if (answer === undefined) {
 			break;
+		}
+		if (typeof answer === 'object') {
+			return answer.refused;
 		}
 		if (answer === 'cancelled') {
 			return { text: JSON.stringify({ success: false, error: `Not run: the run stopped while it waited for the user's OK (${need.action}).` }, undefined, 2), isError: true };

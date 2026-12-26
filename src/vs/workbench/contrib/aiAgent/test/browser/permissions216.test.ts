@@ -117,7 +117,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		for (const r of [p, push, prot, out, write, buildPermissionRequest({ ...base, asker: 'central', who: 'Agent Central', refusal: { kind: 'permission', missing: 'files.read', whereToAdd: 'w', error: 'x' } })]) {
 			assert.strictEqual(r.offerAll, false, `${r.kind}: "Allow all for Agent Central" is in Settings now`);
 		}
-		assert.strictEqual(outsideReadsSummary([outsideReadLine(out), outsideReadLine({ action: 'Read /o/x.md', why: 'compare' })]), 'Read outside this project (allowed by you):\n1. Read /p/private/secret.txt\n2. Read /o/x.md (the AI\'s reason: compare)');
+		assert.strictEqual(outsideReadsSummary([outsideReadLine(out), outsideReadLine({ action: 'Read /o/x.md', why: 'compare' })]), 'Read outside this project:\n1. Read /p/private/secret.txt\n2. Read /o/x.md (the AI\'s reason: compare)');
 		assert.strictEqual(outsideReadsSummary([]), '');
 	});
 

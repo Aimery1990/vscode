@@ -32,7 +32,8 @@ import { countdownAnswer, countsDown, IPermissionAnswer, IPermissionRequest, req
  * the user picked).
  *
  * Nothing is remembered for questions that come later: the user can take a permission back, so only the settings say
- * what is allowed then.
+ * what is allowed then. CI-284: only what nobody answered in time is not asked twice in a run: the same call gets the
+ * same "not allowed" at once.
  */
 
 interface IWaitingAsk {
@@ -45,6 +46,8 @@ export class AskQueue {
 	/** The questions that wait for their turn, the oldest first. */
 	private waiting: IWaitingAsk[] = [];
 	private busy = false;
+	/** CI-284: the questions nobody answered in this run (a queue belongs to one run or one answer of a chat). */
+	private readonly unanswered: { readonly request: IPermissionRequest; readonly answer: IPermissionAnswer }[] = [];
 
 	/**
 	 * Waits for the turn of the request, then asks with `show`. The next one is asked when `show` is over, so the card
@@ -55,6 +58,10 @@ export class AskQueue {
 		if (token.isCancellationRequested) {
 			return { answer: 'cancelled' };
 		}
+		const known = this.unanswered.find(u => sameQuestion(u.request, request));
+		if (known) {
+			return known.answer;
+		}
 		const early = this.busy ? await this.turn(request, token) : undefined;
 		if (early) {
 			return early;
@@ -62,6 +69,9 @@ export class AskQueue {
 		this.busy = true;
 		try {
 			const answer = await show();
+			if (answer.answer === 'timeout') {
+				this.unanswered.push({ request, answer });
+			}
 			for (const w of this.waiting) {
 				const same = answerFor(w.request, request, answer);
 				if (same) {
@@ -103,15 +113,24 @@ export class AskQueue {
 }
 
 /** What the answer to `asked` says about `next`, which waited meanwhile. Undefined: the user has to be asked. */
-function answerFor(next: IPermissionRequest, asked: IPermissionRequest, { answer, noWaitAgain }: IPermissionAnswer): IPermissionAnswer | undefined {
+function answerFor(next: IPermissionRequest, asked: IPermissionRequest, { answer, noWaitAgain, waitedSec }: IPermissionAnswer): IPermissionAnswer | undefined {
 	if (next.kind !== asked.kind || next.asker !== asked.asker || next.key !== asked.key) {
 		return undefined;
+	}
+	if (answer === 'timeout') {
+		return sameQuestion(next, asked) ? { answer, ...(waitedSec !== undefined ? { waitedSec } : {}) } : undefined;
 	}
 	if (next.kind === 'wait') {
 		return noWaitAgain ? countdownAnswer(next) : undefined;
 	}
 	const counts = answer === 'deny' ? sameDenied(next, asked) : answer === 'always' && sameAllowed(next, asked);
 	return counts ? { answer } : undefined;
+}
+
+/** CI-284: the same call with the same question. */
+function sameQuestion(a: IPermissionRequest, b: IPermissionRequest): boolean {
+	return a.kind === b.kind && a.asker === b.asker && a.key === b.key && a.tool === b.tool && a.args === b.args && a.missing === b.missing && sameFolders(a, b)
+		&& equals([...a.limit?.paths ?? []], [...b.limit?.paths ?? []]) && question(a) === question(b);
 }
 
 function sameDenied(next: IPermissionRequest, asked: IPermissionRequest): boolean {

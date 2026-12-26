@@ -10,6 +10,7 @@ import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IAiAgentRunInProgress, interruptedRunText } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { leftOutCallOf } from '../../aiAgent/common/leftOutCalls.js';
 import { DrawBudget, drawKeyed, IKeyedPart, objectSig } from '../../aiAgent/browser/liveDraw.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
@@ -977,6 +978,8 @@ export interface IAiAgentRunViewState {
 	readonly reach?: IReachState;
 	/** CI-217: calls of the running run that left protected items out (each shows the note with "Allow access…"). */
 	readonly leftOut?: readonly string[];
+	/** CI-284: requests nobody answered that were not allowed (also of the run that ended last): each offers "Always allow". */
+	readonly notAllowed?: readonly string[];
 	readonly step?: number;
 	readonly maxSteps: number;
 	readonly toolCalls?: number;
@@ -1031,12 +1034,19 @@ export interface IAiAgentRunViewState {
 	readonly earlierSteps?: number;
 }
 
+/** CI-284: what a run going on or the last one was not allowed because nobody answered (kept until the card runs again). */
+export function notAllowedOf(live: IAiAgentLiveRun | undefined): string[] | undefined {
+	// (a protected location nobody answered for has its "Allow access…" there, also after the run)
+	const all = [...(live?.result ? (live.leftOut ?? []).filter(k => leftOutCallOf(k)?.note) : []), ...live?.notAllowed ?? []];
+	return all.length ? all : undefined;
+}
+
 /** UI-218: the view state of a run going on (the ticket's card and the settings of a workflow node). */
 export function liveRunViewState(live: IAiAgentLiveRun, maxSteps = live.maxSteps): IAiAgentRunViewState {
 	return {
 		running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
 		trace: [...live.trace], notices: [...live.notices], usedSettings: live.usedSettings, streamingText: live.text, changes: live.changes, permissionRequest: live.permissionRequest, reach: live.reach,
-		leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent, job: live.job, earlierSteps: live.earlierSteps
+		leftOut: live.leftOut ? [...live.leftOut] : undefined, notAllowed: notAllowedOf(live), intent: live.intent, job: live.job, earlierSteps: live.earlierSteps
 	};
 }
 
@@ -1645,11 +1655,11 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 	};
 	(state.running ? state.notices : (rec?.notices ?? [])).forEach((n, i) => parts.push(still(`notice${i}`, n, () => {
 		const answerWarning = n.startsWith('Check the answer:');
-		return $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
+		return $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; white-space: pre-line; overflow-wrap: anywhere; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
 			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), noticeText(n));
 	})));
 	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
-	(state.running ? state.leftOut ?? [] : []).forEach((key, i) => parts.push(still(`left${i}`, key, () => {
+	[...(state.running ? state.leftOut ?? [] : []), ...state.notAllowed ?? []].forEach((key, i) => parts.push(still(`left${i}`, key, () => {
 		const el = $('div.ai-agent-left-out', { style: 'display: flex; align-items: center;' });
 		renderLeftOutNote(el, key);
 		return el;

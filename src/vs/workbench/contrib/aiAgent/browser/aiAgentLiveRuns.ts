@@ -50,6 +50,8 @@ export interface IAiAgentLiveRun {
 	permissionRequest?: IPermissionRequest;
 	/** CI-217: calls whose result left protected items out (keys of registerLeftOut; the card offers "Allow access…"). */
 	leftOut?: string[];
+	/** CI-284: the requests nobody answered that were not allowed (keys of registerNotAllowed; the card offers "Always allow"). */
+	notAllowed?: string[];
 	/** UI-212: the model cannot be reached now; the run waits and tries the same call again. */
 	reach?: IReachState;
 	/** UI-188: the plan of the run and its timeline so far. */

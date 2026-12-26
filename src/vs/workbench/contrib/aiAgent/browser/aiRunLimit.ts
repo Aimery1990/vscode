@@ -7,7 +7,7 @@ import { posix } from '../../../../base/common/path.js';
 import { blockedPathsInOutput, IBlockedAction, isInOrAt, IWriteLimit, mayWrite, mergeWriteLimits, runsLater, withAllowedFolders } from '../../../../platform/git/common/writeLimit.js';
 import { outermostFolders } from '../common/aiAgentAccessRefusal.js';
 import { gitFilesWords, gitRecordsOf, gitWords, IGitRecords, lockWords } from '../common/gitRecords.js';
-import { buildLimitRequest, changeWords, gitPlaces, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILimitGrants, limitDeniedNote, limitHint, NO_GRANTS, outsideNeeds, repositoryPlaceWords, tooWide, writeRulesOf } from '../common/aiRunLimit.js';
+import { buildLimitRequest, changeWords, gitPlaces, IAiRunLimit, ILimitedEnd, LimitDenied, ILimitedResult, ILimitedRun, ILimitGrants, limitDeniedNote, limitHint, NO_GRANTS, outsideNeeds, repositoryPlaceWords, tooWide, writeRulesOf } from '../common/aiRunLimit.js';
 import { IProtectedPathHit } from '../common/codingTools.js';
 import { buildProtectedRequest, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
 
@@ -154,7 +154,7 @@ export class AiRunLimit implements IAiRunLimit {
 			return note ? { note } : {};
 		}
 		const ran = !needs.failed;
-		const denied = (what: string, reason: 'deny' | 'cancelled' | 'nobody' | 'before') => ({ denied: true, note: [limitDeniedNote(what, reason, ran), locks, hint].filter(Boolean).join(' ') });
+		const denied = (what: string, reason: LimitDenied) => ({ denied: true, note: [limitDeniedNote(what, reason, ran), locks, hint].filter(Boolean).join(' ') });
 		if (needs.failed) {
 			const a = await this.ask(buildLimitRequest({ ...this.base(run), what: 'failed', paths: [], ran: false, failed: needs.failed }), run);
 			return isAllowAnswer(a) ? { again: { ...next, unlimited: true } }
@@ -226,7 +226,7 @@ export class AiRunLimit implements IAiRunLimit {
 	}
 
 	/** The folders (or exact files) to allow for files outside, after the user's answer. `byGit`: those git itself wanted. */
-	private async askFiles(run: ILimitedRun, files: readonly string[], ran: boolean, byGit: readonly string[] = [], locks?: string): Promise<{ readonly words?: string; readonly folders: readonly string[]; readonly places: readonly string[]; readonly paths: readonly string[]; readonly no?: 'deny' | 'cancelled' | 'nobody' | 'before'; readonly request?: IPermissionRequest; readonly answer?: IPermissionAnswer }> {
+	private async askFiles(run: ILimitedRun, files: readonly string[], ran: boolean, byGit: readonly string[] = [], locks?: string): Promise<{ readonly words?: string; readonly folders: readonly string[]; readonly places: readonly string[]; readonly paths: readonly string[]; readonly no?: LimitDenied; readonly request?: IPermissionRequest; readonly answer?: IPermissionAnswer }> {
 		const told = locks ? { locks } : {};
 		// CI-281: the records of a repository, by their folder
 		const records = new Map<string, { readonly of: IGitRecords; readonly files: string[] }>();
@@ -395,8 +395,8 @@ export class AiRunLimit implements IAiRunLimit {
 
 const GO_ON_SHORT = 'Go on with the rest of the task without it, and say so at the end.';
 
-function whyNot(a: IPermissionAnswer): 'deny' | 'cancelled' | 'nobody' {
-	return a.answer === 'deny' ? 'deny' : a.answer === 'cancelled' ? 'cancelled' : 'nobody';
+function whyNot(a: IPermissionAnswer): LimitDenied {
+	return a.answer === 'deny' ? 'deny' : a.answer === 'cancelled' ? 'cancelled' : a.waitedSec ? 'no_answer' : 'nobody';
 }
 
 function recordWords(run: ILimitedRun, of: IGitRecords): string {

@@ -42,10 +42,10 @@ suite('UI-194: permission requests answered from AnyAgent Web', () => {
 		assert.strictEqual(w.countdown, undefined, 'no wait given: it waits until it is answered');
 		// CI-246: with the wait: an older website reads the countdown in the sentence and never "Running in ..." (no countdown_ms)
 		const c = webPermissionRequest({ ...r, autoAnswerMs: 10_000 }, 9_000, 1_500, safe);
-		assert.match(c.sentence, /shows what it is\. Not run in 8 s if you do not answer; the AI goes on without it\.$/);
+		assert.match(c.sentence, /shows what it is\. Not allowed in 8 s$/);
 		assert.strictEqual(c.countdown_ms, undefined);
-		assert.deepStrictEqual([c.countdown?.ms, c.countdown?.text], [7_500, 'Not run in {s} s if you do not answer; the AI goes on without it.']);
-		assert.ok(!/Not run/.test(c.countdown!.sentence));
+		assert.deepStrictEqual([c.countdown?.ms, c.countdown?.text], [7_500, 'Not allowed in {s} s']);
+		assert.ok(!/Not allowed/.test(c.countdown!.sentence));
 		assert.deepStrictEqual(webPermissionAnswer(r, 'deny'), { answer: 'deny' });
 	});
 
