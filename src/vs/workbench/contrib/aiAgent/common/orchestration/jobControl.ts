@@ -18,9 +18,11 @@ export const CONTROL = {
 	/** replan: only with fewer plan versions in a row without a finished step. */
 	plansWithoutGain: 3,
 	revisionsPerStep: 3,
-	/** A look at the work after so many model turns, or input tokens, of one attempt; no limit, the work goes on. */
+	/**
+	 * A look at the work after so many model turns of one attempt; no limit, the work goes on. (AI-36: the tokens do not count.
+	 * Each turn sends the whole conversation, so a long one was looked at every 6 turns, and every look runs all the tests.)
+	 */
 	checkpointTurns: 40,
-	checkpointTokens: 1_500_000,
 	/** continue at a checkpoint: at most so many attempts in a row without a newly passed case. */
 	checkpointsWithoutGain: 4
 } as const;

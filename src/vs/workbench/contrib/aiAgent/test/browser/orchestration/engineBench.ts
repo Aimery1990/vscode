@@ -83,8 +83,11 @@ export class EngineBench {
 	readonly store: JobStore;
 	readonly stop = new CancellationTokenSource();
 	readonly events: { readonly event: AgentLoopEvent; readonly place: IJobPlace }[] = [];
+	/** The tokens the model reads in every turn. */
+	input = 100;
 	private readonly counts = new Map<string, number>();
-	private readonly kept: Map<string, string>[] = [];
+	/** The files at each restore point. */
+	readonly kept: Map<string, string>[] = [];
 	/** The calls that run now, and the most that ever ran at once, per kind of thing. */
 	readonly most = { requests: 0 };
 	private now = 0;
@@ -165,7 +168,7 @@ export class EngineBench {
 		this.asked.push({ by, text: last });
 		const n = this.counts.get(by) ?? 0;
 		this.counts.set(by, n + 1);
-		const usage = { input: 100, output: 10 };
+		const usage = { input: this.input, output: 10 };
 		if (!role) {
 			const turn = this.script.work[by]?.[n];
 			const now = typeof turn === 'function' ? turn(last, first) : turn;
