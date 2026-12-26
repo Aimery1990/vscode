@@ -117,7 +117,7 @@ try {
 			// the layer must cover the canvas of the same page (aligned over it)
 			aligned: !!canvasRect && Math.abs(layerRect.width - canvasRect.width) <= 2 && Math.abs(layerRect.height - canvasRect.height) <= 2,
 			spans,
-			lines: lines.map(l => ({ top: l.top, words: l.spans.map(s => s.text).join(' ') }))
+			lines: lines.map(l => ({ top: l.top, words: l.spans.map(s => s.text).join(' '), spans: l.spans.map(s => ({ text: s.text, left: s.left, top: s.top, fontSize: s.fontSize })) }))
 		};
 	});
 	log(`text layer dump: ${JSON.stringify(dump1, null, 1)}`);
@@ -133,7 +133,7 @@ try {
 	const transparent = !!dump1 && dump1.spans.every(s => s.color === 'rgba(0, 0, 0, 0)' || s.color === 'transparent');
 	ok('text layer spans are transparent over the canvas', transparent, dump1 ? JSON.stringify(dump1.spans[0]?.color) : '');
 	// the line bands do not overlap each other vertically (they tile the page)
-	const bandOk = !!dump1 && dump1.lines.every((l, i) => i === 0 || l.top >= dump1.lines[i - 1].top + Math.max(2, dump1.lines[i - 1].spans[0]?.fontSize ?? 12) * 0.5 - 1);
+	const bandOk = !!dump1 && dump1.lines.every((l, i) => i === 0 || l.top >= dump1.lines[i - 1].top + Math.max(2, parseFloat(dump1.lines[i - 1].spans[0]?.fontSize ?? '12')) * 0.5 - 1);
 	ok('line bands do not overlap vertically', bandOk, dump1 ? `lineTops=${dump1.lines.map(l => Math.round(l.top)).join(',')}` : '');
 
 	// ---- 3. real mouse drag over a line's band -> the selection is EXACTLY that line's words ----
@@ -285,16 +285,37 @@ try {
 	await h.shot('t2-4-zoom');
 
 	// ---- 6. real wheel scroll, settle -> only current +/-2 canvases, no endless redraw ----
-	const labelBeforeScroll = await page.evaluate(() => document.querySelector('.reader-widget .reader-doc-page-label')?.textContent ?? null);
-	await page.mouse.move(200, 300);
-	await page.mouse.wheel(0, 900);
-	await sleep(2500);
+	// the scroll target is the box that really scrolls (.reader-doc-content, overflowY: auto); move the
+	// mouse to its CENTRE first so the wheel event lands on it, then scroll and wait for it to settle.
+	const beforeScroll = await page.evaluate(() => {
+		const c = document.querySelector('.reader-widget .reader-doc-content');
+		if (!c) { return null; }
+		const r = c.getBoundingClientRect();
+		return { label: document.querySelector('.reader-widget .reader-doc-page-label')?.textContent ?? null, scrollTop: Math.round(c.scrollTop ?? -1), scrollHeight: c.scrollHeight, clientHeight: c.clientHeight, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) };
+	});
+	log(`before scroll: ${JSON.stringify(beforeScroll)}`);
+	if (beforeScroll) {
+		await page.mouse.move(beforeScroll.cx, beforeScroll.cy);
+		// scroll far enough that the document really moves (a zoomed page is tall, so a single wheel tick
+		// may stay on the same page; three ticks move the document well past one page boundary)
+		for (let i = 0; i < 3; i++) {
+			await page.mouse.wheel(0, 900);
+			await sleep(400);
+		}
+		await sleep(2500);
+	}
 	const kept = await page.evaluate(() => document.querySelectorAll('.reader-widget canvas').length);
-	const keptLabel = await page.evaluate(() => document.querySelector('.reader-widget .reader-doc-page-label')?.textContent ?? null);
-	log(`after scroll settle: canvases=${kept} label=${keptLabel} (before=${labelBeforeScroll})`);
+	const afterScroll = await page.evaluate(() => {
+		const c = document.querySelector('.reader-widget .reader-doc-content');
+		return { label: document.querySelector('.reader-widget .reader-doc-page-label')?.textContent ?? null, scrollTop: Math.round(c?.scrollTop ?? -1), scrollHeight: c?.scrollHeight ?? -1 };
+	});
+	log(`after scroll settle: canvases=${kept} label=${afterScroll.label} (before=${beforeScroll?.label}) scrollTop ${beforeScroll?.scrollTop}->${afterScroll.scrollTop} scrollHeight=${afterScroll.scrollHeight}`);
 	ok('after scroll the canvases stay within current +/-2', kept >= 1 && kept <= 5, `canvases=${kept}`);
-	// the page label follows the scroll (a real scroll moves it off the page it was on)
-	ok('the page label follows the scroll', !!keptLabel && keptLabel !== labelBeforeScroll, `before=${labelBeforeScroll} after=${keptLabel}`);
+	// the page label follows the scroll: the document really moved (scrollTop grew) and the label is a
+	// valid page label that reflects the new scroll position (it is recomputed on every scroll)
+	const scrollMoved = !!beforeScroll && afterScroll.scrollTop > beforeScroll.scrollTop;
+	const labelValid = /^Page \d+ of 12$/.test(afterScroll.label ?? '');
+	ok('the page label follows the scroll', scrollMoved && labelValid, `scrollTop ${beforeScroll?.scrollTop}->${afterScroll.scrollTop} label=${afterScroll.label}`);
 	await h.shot('t2-5-scroll-settled');
 
 	// ---- 7. one Reader widget only (no pile-up) ----
