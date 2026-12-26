@@ -4,11 +4,15 @@
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { IFileService, IFileStatWithMetadata, IFileContent } from '../../../../platform/files/common/files.js';
+import { readTicketReadmeDescription } from '../../workspacesExplorer/common/ticketDescription.js';
+import { readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { readTicketFileResolvedIfExists } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { makeNoteTitle } from '../common/reader.js';
 import { IReaderSelectionContext } from './readerDocumentView.js';
 
@@ -19,14 +23,17 @@ import { IReaderSelectionContext } from './readerDocumentView.js';
  * ticket files) and can jump the document back to the source page. A selection in the note detail
  * keeps the Reader right-click menu (B8).
  *
- * A child folder is a note when its `.agents/ticket.md` (or `README.md`) carries the real ticket
- * fields: `- **Ticket Type**: note`. The workspace ticket code is never assumed (A2: any workspace
- * works); the title comes from the real `- **Title**: ...` field of the README and the description
- * from `.agents/fields/description.txt` when the README points at it with `@file(...)`.
+ * A child folder is a note when its real ticket file carries `- **Ticket Type**: note` — read with
+ * the project's own ticket readers (`readTopLevelMetadata`, `readTicketReadmeDescription`,
+ * `readTicketFileResolvedIfExists`). The workspace ticket code is never assumed (A2: any workspace
+ * works, `ABC-0007` as well as `DEMOW-0063`); the title comes from the real `- **Title**: ...`
+ * field of the README and the body from the real `- **Description**: ...` field (its `<br>` tokens
+ * decoded, `@file(.agents/fields/...)` references resolved).
  */
 
 /** One note row: a Note child ticket of the current ticket. */
 export interface IReaderNoteEntry {
+
 	/** Ticket folder URI of the note. */
 	readonly uri: URI;
 	/** Note id (folder name), for example `ABC-0117` (whatever the workspace code is). */
@@ -48,7 +55,11 @@ export interface IReaderNotesViewOptions {
 	readonly onContextMenu?: (context: IReaderSelectionContext, x: number, y: number) => void;
 }
 
+/** The ticket file names a ticket folder may use (the Workspaces engine's own candidate order). */
+const TICKET_FILE_CANDIDATES = ['ticket.md', 'note.md', 'agent.md', 'task.md', 'workspace.md'];
+
 export class ReaderNotesView extends Disposable {
+
 
 
 	private readonly element: HTMLElement;
@@ -82,6 +93,14 @@ export class ReaderNotesView extends Disposable {
 		append(header, $('span.reader-notes-title', undefined, 'Notes'));
 		this.refreshBtn = append(header, $('button.reader-notes-refresh', { type: 'button', title: 'Refresh the notes list' }));
 		this.refreshBtn.style.marginLeft = 'auto';
+		// B9: theme colours so the refresh button (codicon glyph) is visible in dark AND light; the
+		// browser default button was white with a light glyph in the dark theme
+		this.refreshBtn.style.background = 'var(--vscode-button-secondaryBackground)';
+		this.refreshBtn.style.color = 'var(--vscode-button-secondaryForeground)';
+		this.refreshBtn.style.border = 'none';
+		this.refreshBtn.style.borderRadius = '2px';
+		this.refreshBtn.style.padding = '3px 6px';
+		this.refreshBtn.style.cursor = 'pointer';
 		const refreshIcon = append(this.refreshBtn, $('span'));
 		refreshIcon.className = ThemeIcon.asClassName(Codicon.sync);
 		this._register(addDisposableListener(this.refreshBtn, EventType.CLICK, () => { void this.refresh(); }));
@@ -98,6 +117,18 @@ export class ReaderNotesView extends Disposable {
 		this.detailHost.style.overflow = 'auto';
 		this.detailHost.style.display = 'none';
 		this.detailHost.style.flexShrink = '0';
+
+		// B8: a selection in the note detail opens the same Reader right-click menu. Registered once
+		// (not per shown note) so opening notes again does not stack listeners (B10).
+		this._register(addDisposableListener(this.detailHost, EventType.CONTEXT_MENU, e => {
+			const selection = selectionTextIn(this.detailHost);
+			if (!selection) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			this.options.onContextMenu?.({ place: 'note', text: selection }, e.clientX, e.clientY);
+		}));
 	}
 
 	get domNode(): HTMLElement {
@@ -126,7 +157,18 @@ export class ReaderNotesView extends Disposable {
 			row.style.borderRadius = '4px';
 			row.style.cursor = 'pointer';
 			row.style.border = '1px solid transparent';
-			append(row, $('div.reader-note-row-title', undefined, note.title)).style.fontWeight = '600';
+			const titleRow = append(row, $('div.reader-note-row-head'));
+			titleRow.style.display = 'flex';
+			titleRow.style.alignItems = 'baseline';
+			titleRow.style.gap = '6px';
+			append(titleRow, $('div.reader-note-row-title', undefined, note.title)).style.fontWeight = '600';
+			if (note.page) {
+				// the design: the list row also shows the source page
+				const page = append(titleRow, $('div.reader-note-row-page', undefined, `page ${note.page}`));
+				page.style.fontSize = '10px';
+				page.style.opacity = '0.7';
+				page.style.whiteSpace = 'nowrap';
+			}
 			if (note.excerpt) {
 				const excerpt = append(row, $('div.reader-note-row-excerpt', undefined, note.excerpt));
 				excerpt.style.fontSize = '11px';
@@ -161,16 +203,6 @@ export class ReaderNotesView extends Disposable {
 			this.detailHost.appendChild(jump);
 			this._register(addDisposableListener(jump, EventType.CLICK, () => this.options.onSelect?.(note, note.page)));
 		}
-		// B8: a selection in the note detail opens the same Reader right-click menu
-		this._register(addDisposableListener(this.detailHost, EventType.CONTEXT_MENU, e => {
-			const selection = selectionTextIn(this.detailHost);
-			if (!selection) {
-				return;
-			}
-			e.preventDefault();
-			e.stopPropagation();
-			this.options.onContextMenu?.({ place: 'note', text: selection }, (e as MouseEvent).clientX, (e as MouseEvent).clientY);
-		}));
 		try {
 			const text = await readNoteBodyText(note, this.options.fileService);
 			body.textContent = text || note.excerpt || '(empty note)';
@@ -202,77 +234,68 @@ export async function readNoteChildren(ticketFolder: URI, fileService: IFileServ
 	return entries.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** The note metadata of one child folder, or undefined when it is not a Note ticket. */
+/** The note metadata of one child folder, or undefined when its real ticket file is not a Note. */
 async function readNoteMeta(folder: URI, fileService: IFileService): Promise<IReaderNoteEntry | undefined> {
 	const id = folder.path.split('/').pop() ?? folder.path;
 	try {
-		// the real ticket file: .agents/ticket.md carries `- **Ticket Type**: note`
-		const ticketUri = URI.joinPath(folder, '.agents', 'ticket.md');
-		if (await fileService.exists(ticketUri)) {
-			const data = await fileService.readFile(ticketUri);
-			const parsed = parseNoteMeta(data.value.toString());
-			if (parsed?.isNote) {
-				// the title and the body come from the real fields: README Title + fields/description.txt
-				const title = await readNoteTitle(folder, fileService, parsed.title) ?? parsed.title;
-				const body = await readNoteBodyText({ uri: folder, id, title, excerpt: parsed.excerpt }, fileService).catch(() => '');
-				const excerpt = firstExcerptLine(body) || parsed.excerpt;
-				const page = parsed.page ?? pageMentionIn(body);
-				return { uri: folder, id, title, excerpt, page };
-			}
+		// the real ticket file: `- **Ticket Type**: note` says it is a note (any workspace code)
+		const ticketText = await readFirstTicketFile(folder, fileService);
+		if (!ticketText) {
+			return undefined;
 		}
+		const type = readTopLevelMetadata(ticketText, 'Ticket Type') ?? readTopLevelMetadata(ticketText, 'Type');
+		if (!type || type.trim().toLowerCase() !== 'note') {
+			return undefined;
+		}
+		// the title and the body come from the real fields of the README
+		const title = await readNoteTitle(folder, fileService) ?? headingTitleOf(ticketText) ?? makeNoteTitle(ticketText);
+		const body = await readNoteBodyText({ uri: folder, id, title, excerpt: '' }, fileService).catch(() => '');
+		const excerpt = firstExcerptLine(body) || firstNonEmptyLine(body) || '';
+		const page = pageMentionIn(body);
+		return { uri: folder, id, title, excerpt, page };
 	} catch {
 		// a child that cannot be read is not a note (or its files are half-written)
 	}
 	return undefined;
 }
 
-/** The Title field of a note ticket's README.md (`- **Title**: ...`), when it is there. */
-async function readNoteTitle(folder: URI, fileService: IFileService, fallback: string): Promise<string | undefined> {
-	try {
-		const readmeUri = URI.joinPath(folder, '.agents', 'README.md');
-		if (!await fileService.exists(readmeUri)) {
-			return undefined;
+/** The first existing ticket file of a folder (`.agents/<name>` first, then the folder itself), field references resolved. */
+async function readFirstTicketFile(folder: URI, fileService: IFileService): Promise<string | undefined> {
+	for (const name of TICKET_FILE_CANDIDATES) {
+		const inAgents = await readTicketFileResolvedIfExists(fileService, URI.joinPath(folder, '.agents', name));
+		if (inAgents !== undefined) {
+			return inAgents;
 		}
-		const data = await fileService.readFile(readmeUri);
-		const parsed = parseTicketMetaFields(data.value.toString());
-		return parsed?.title || fallback;
-	} catch {
+		const inRoot = await readTicketFileResolvedIfExists(fileService, URI.joinPath(folder, name));
+		if (inRoot !== undefined) {
+			return inRoot;
+		}
+	}
+	return undefined;
+}
+
+/** The Title field of a note ticket's README.md (`- **Title**: ...`), when it is there. */
+async function readNoteTitle(folder: URI, fileService: IFileService): Promise<string | undefined> {
+	const readme = await readTicketFileResolvedIfExists(fileService, URI.joinPath(folder, '.agents', 'README.md'));
+	if (readme === undefined) {
 		return undefined;
 	}
+	const title = readTopLevelMetadata(readme, 'Title');
+	return title?.trim() || undefined;
 }
 
 /**
- * The note body text: the description file when the README points at it (`@file(.agents/fields/...txt)`),
- * otherwise the first quote line of the description text; empty when there is nothing.
+ * The note body text: the real `- **Description**: ...` field of the README, decoded to real line
+ * breaks (`<br>` tokens) with its `@file(.agents/fields/...)` references resolved (the project's own
+ * ticket readers). Empty when the note has no description.
  */
 export async function readNoteBodyText(note: IReaderNoteEntry, fileService: IFileService): Promise<string> {
 	try {
-		const readmeUri = URI.joinPath(note.uri, '.agents', 'README.md');
-		if (await fileService.exists(readmeUri)) {
-			const readme = (await fileService.readFile(readmeUri)).value.toString();
-			// the description may point at a file (`@file(.agents/fields/...txt)`) or be written inline
-			// (`- **Description**: > quote ...`); read whichever is there so the excerpt is the note's own
-			// quote and not the raw ticket fields (ticket DEMOW-0128)
-			const fileMatch = readme.match(/\*\*Description\*\*:\s*@file\(([^)]+)\)/);
-			if (fileMatch) {
-				const descUri = URI.joinPath(note.uri, fileMatch[1]);
-				if (await fileService.exists(descUri)) {
-					const desc = (await fileService.readFile(descUri)).value.toString();
-					// the description field may store one long line with literal \n escapes
-					return desc.includes('\\n') ? desc.replace(/\\n/g, '\n') : desc;
-				}
-			}
-			const inlineMatch = readme.match(/\*\*Description\*\*:\s*(.+)$/m);
-			if (inlineMatch && inlineMatch[1].trim() && !inlineMatch[1].includes('@file(')) {
-				return inlineMatch[1].trim();
-			}
-		}
-		const ticketUri = URI.joinPath(note.uri, '.agents', 'ticket.md');
-		if (await fileService.exists(ticketUri)) {
-			const ticket = (await fileService.readFile(ticketUri)).value.toString();
-			const parsed = parseNoteMeta(ticket);
-			if (parsed) {
-				return parsed.excerpt || note.excerpt || '';
+		const readme = await readTicketFileResolvedIfExists(fileService, URI.joinPath(note.uri, '.agents', 'README.md'));
+		if (readme !== undefined) {
+			const description = readTicketReadmeDescription(readme);
+			if (description !== undefined && description.trim() && description !== 'None') {
+				return description.trim();
 			}
 		}
 	} catch {
@@ -287,6 +310,17 @@ export function firstExcerptLine(text: string): string {
 		const trimmed = line.trim();
 		if (trimmed.startsWith('> ')) {
 			return trimmed.slice(2).trim();
+		}
+	}
+	return '';
+}
+
+/** The first non-empty line of a body text (trimmed), for notes without a quote line. */
+export function firstNonEmptyLine(text: string): string {
+	for (const line of (text ?? '').split('\n')) {
+		const trimmed = line.trim();
+		if (trimmed) {
+			return trimmed;
 		}
 	}
 	return '';
@@ -368,6 +402,17 @@ export function parseNoteMeta(text: string): IParsedNoteMeta | undefined {
 	return { title, excerpt: excerpt || makeNoteTitle(text), page, isNote };
 }
 
+/** The `# Heading` line of a ticket file, or undefined (a fallback title when there is no Title field). */
+function headingTitleOf(text: string): string | undefined {
+	for (const line of (text ?? '').split('\n')) {
+		const match = line.match(/^#\s+(.+)$/);
+		if (match) {
+			return match[1].trim();
+		}
+	}
+	return undefined;
+}
+
 /** The selected text inside `root` (window.getSelection), trimmed; empty when nothing is selected. */
 function selectionTextIn(root: HTMLElement): string {
 	try {
@@ -387,4 +432,104 @@ function selectionTextIn(root: HTMLElement): string {
 	} catch {
 		return '';
 	}
+}
+
+/** A tiny in-memory file for tests and quick checks: the only IFileService calls the notes view makes. */
+export class InMemoryNoteFileService implements Pick<IFileService, 'exists' | 'readFile' | 'resolve'> {
+
+	private readonly files = new Map<string, string>();
+
+	constructor(files?: Record<string, string>) {
+		for (const [path, content] of Object.entries(files ?? {})) {
+			this.files.set(normalizePath(path), content);
+		}
+	}
+
+	add(path: string, content: string): void {
+		this.files.set(normalizePath(path), content);
+	}
+
+	async exists(uri: URI): Promise<boolean> {
+		const path = normalizePath(uri.path);
+		if (this.files.has(path)) {
+			return true;
+		}
+		// a directory when some file is under it
+		return [...this.files.keys()].some(p => p.startsWith(`${path}/`));
+	}
+
+	async readFile(uri: URI): Promise<IFileContent> {
+		const path = normalizePath(uri.path);
+		const content = this.files.get(path);
+		if (content === undefined) {
+			throw new Error(`File not found: ${uri.toString()}`);
+		}
+		const bytes = VSBuffer.fromString(content).byteLength;
+		// the shape IFileService.readFile resolves to (IFileContent: the base stat fields with their
+		// real values plus the buffer), so the in-memory stand-in type-checks against the real interface
+		return {
+			resource: uri,
+			name: path.split('/').pop() ?? uri.path,
+			size: bytes,
+			mtime: 0,
+			ctime: 0,
+			etag: String(bytes),
+			readonly: false,
+			locked: false,
+			executable: false,
+			value: VSBuffer.fromString(content)
+		};
+	}
+
+	async resolve(uri: URI): Promise<IFileStatWithMetadata> {
+		const prefix = `${normalizePath(uri.path)}/`;
+		const names = new Map<string, { isDirectory: boolean; rest: string }>();
+		for (const [path] of this.files) {
+			if (!path.startsWith(prefix)) {
+				continue;
+			}
+			const rest = path.slice(prefix.length);
+			const slash = rest.indexOf('/');
+			const name = slash < 0 ? rest : rest.slice(0, slash);
+			const isDirectory = slash >= 0;
+			const known = names.get(name);
+			if (!known || (isDirectory && !known.isDirectory)) {
+				names.set(name, { isDirectory, rest });
+			}
+		}
+		const children = [...names.entries()].map(([name, info]) => ({
+			resource: URI.joinPath(uri, name),
+			name,
+			isFile: !info.isDirectory,
+			isDirectory: info.isDirectory,
+			isSymbolicLink: false,
+			size: 0,
+			mtime: 0,
+			ctime: 0,
+			etag: '',
+			readonly: false,
+			locked: false,
+			executable: false,
+			children: undefined
+		}));
+		return {
+			resource: uri,
+			name: normalizePath(uri.path).split('/').pop() ?? uri.path,
+			isFile: false,
+			isDirectory: true,
+			isSymbolicLink: false,
+			size: 0,
+			mtime: 0,
+			ctime: 0,
+			etag: '',
+			readonly: false,
+			locked: false,
+			executable: false,
+			children
+		};
+	}
+}
+
+function normalizePath(path: string): string {
+	return path.replace(/\\/g, '/').replace(/\/+$/, '');
 }

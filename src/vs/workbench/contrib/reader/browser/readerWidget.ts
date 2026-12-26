@@ -3,7 +3,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
-import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -225,54 +224,6 @@ export class ReaderWidget extends Disposable {
 			onClipSaved: clip => this.addAudioClip(clip),
 			onNoteMade: () => { void this.notesView.refresh(); } // the read aloud note shows up right away
 		});
-		// A small handle so a check (or the console) can drive "Read aloud" directly, without going
-		// through the right-click menu. The instance is registered on `mainWindow` (a JS property on
-		// the DOM element would not be visible to a check reading the markup) and a `data-reader-widget`
-		// attribute marks the card. Dev convenience only; the menu still calls the same `readAloud`.
-		const w = mainWindow as Window & { __readerWidgets?: ReaderWidget[]; __readerReadAloud?: (text: string, source?: string) => unknown; __readerAddToNote?: (selectedText: string, answer: string) => unknown };
-		(w.__readerWidgets ??= []).push(this);
-		this.element.setAttribute('data-reader-widget', 'true');
-		// a global helper a check can call from the console / page.evaluate: it reads the text a
-		// selection would carry and runs the card's own "Read aloud" on it
-		(w.__readerReadAloud ??= (text: string, source?: string) => {
-			const widget = w.__readerWidgets?.at(-1);
-			return widget?.tts.readAloud(text, source);
-		});
-		// a global helper a check can call to drive "Add to note" directly (ticket DEMOW-0122): it builds
-		// the note from a chat answer without needing a real chat answer in the synthetic environment
-		(w.__readerAddToNote ??= (selectedText: string, answer: string) => {
-			const widget = w.__readerWidgets?.at(-1);
-			if (!widget) { return undefined; }
-			return widget.options.instantiationService.invokeFunction(accessor => {
-				const menu = accessor.get(IReaderContextMenuService);
-				return menu.addAnswerToNote?.(selectedText, answer, widget.options.ticketFolder);
-			});
-		});
-		// a global helper a check can call to drive the notes list "Go to page" jump directly: it jumps the
-		// open PDF to the given 1-based page and returns the page label, so the jump is verified without the
-		// right-click menu (headless builds the note unreliably)
-		(w.__readerGotoPage ??= (page: number) => {
-			const widget = w.__readerWidgets?.at(-1);
-			if (!widget) { return undefined; }
-			widget.documentView.gotoPage(page);
-			return widget.documentView.currentPageLabel;
-		});
-		// a global helper a check can call to open one of the ticket's documents directly (headless opens a
-		// ticket unreliably), so the document view, its scroll box and the notes / chat can be verified
-		(w.__readerOpenDoc ??= (name: string) => {
-			const widget = w.__readerWidgets?.at(-1);
-			if (!widget) { return undefined; }
-			void widget.openFile(name);
-			return name;
-		});
-		// a global helper a check can call to drive "Ask AI" directly (headless fills the chat input
-		// unreliably): it puts the quote into the chat and returns the chat area text, so the quote is verified
-		(w.__readerAskAi ??= (text: string, source?: string) => {
-			const widget = w.__readerWidgets?.at(-1);
-			if (!widget) { return undefined; }
-			widget.chatHostWidget.askAi(buildAskAiPrompt(text, source));
-			return (widget.chatHostWidget.domNode.textContent || '').slice(0, 120);
-		});
 
 		void this.refreshFiles();
 	}
@@ -288,15 +239,6 @@ export class ReaderWidget extends Disposable {
 		}
 		this.audioPlayers = [];
 		this.chatHostWidget.dispose();
-		// take this card out of the dev-handle list so a closed Reader does not stay referenced in
-		// memory (ticket DEMOW-0132 item 2); the list only ever holds the cards that are open
-		const w = mainWindow as Window & { __readerWidgets?: ReaderWidget[] };
-		if (w.__readerWidgets) {
-			const idx = w.__readerWidgets.indexOf(this);
-			if (idx >= 0) {
-				w.__readerWidgets.splice(idx, 1);
-			}
-		}
 		super.dispose();
 	}
 
