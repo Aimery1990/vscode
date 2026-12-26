@@ -25,7 +25,7 @@ suite('AI-37 endless replies in a job', () => {
 	test('a role: it is asked once more though it has one turn only, and then its reply is used', async () => {
 		const plan = planOf([{ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }]);
 		const { b, r } = await run({ planner: (_u, n) => n ? plan : ROUND, cases: (_u, n) => n > 1 ? { cases: [proof('a.txt says red', 'has a.txt red')] } : ROUND, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
-		// (twice in a row: the second one is a reply that could not be used, and that is asked for once more as ever)
-		assert.deepStrictEqual([r.stopReason, b.count('planner'), b.count('cases'), b.readBy('planner', 1).includes(WORD), b.readBy('cases', 2).includes('it was empty')], ['done', 2, 3, true, true]);
+		// (twice in a row: what the second one said before it went round could not be used, and that is asked for once more as ever)
+		assert.deepStrictEqual([r.stopReason, b.count('planner'), b.count('cases'), b.readBy('planner', 1).includes(WORD), b.readBy('cases', 2).includes('Your reply could not be used: there is no JSON object in it.')], ['done', 2, 3, true, true]);
 	});
 });
