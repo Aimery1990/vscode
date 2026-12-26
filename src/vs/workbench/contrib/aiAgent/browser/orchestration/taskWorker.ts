@@ -111,6 +111,9 @@ interface IWentBack {
 /** Whether the answer to a look at a command in the background says that it is over. */
 const hasEnded = (text: string) => /"exit_code":/.test(text);
 
+/** What an attempt changed is noted at its first change, and then after so long when more files were changed. */
+const NOTE_CHANGES_MS = 120_000;
+
 const NOT_AFTER_THE_END = 'Not run: everything is accepted and tested, so nothing is changed any more. Reply with your final text.';
 
 const allPass = (step: IJobStep, attempt: IJobAttempt | undefined) => !!attempt?.check.length && countedCases(step).every(c => outcomeOf(attempt, c.id)?.got === 'pass') && attempt.check.every(r => r.got === 'pass' || !!step.cases.find(c => c.id === r.id)?.out);
@@ -150,6 +153,8 @@ export class TaskWorker {
 	private toldToBuild = -1;
 	/** The files changed in the attempt so far, and since the last check. */
 	private changedNow = new Set<string>();
+	/** How many of them the job knows already, and when it was told. */
+	private noted = { files: 0, at: 0 };
 	private changedSinceCheck = false;
 
 	constructor(private readonly e: IJobEngine, private readonly task: IJobTask, private start: WorkStart) {
@@ -366,6 +371,7 @@ export class TaskWorker {
 		if (this.over || this.leaving) {
 			return { stop: true };
 		}
+		await this.noteInBetween();
 		const repeated = this.worker.repeated();
 		if (this.closing && (repeated || ++this.closing.turns > CLOSING_TURNS)) {
 			// the work itself is accepted: nothing is worth more turns now
@@ -744,6 +750,7 @@ export class TaskWorker {
 			}
 		} else {
 			this.changedNow = new Set();
+			this.noted = { files: 0, at: 0 };
 			this.worker.approachChanged();
 			if (start === 'first') {
 				void this.e.checks.early(this.task, step, this.worker, this.e.token);
@@ -1033,6 +1040,14 @@ export class TaskWorker {
 			? (await this.host.points.since(attempt.before, paths)).map(f => ({ path: f.path, change: f.before === undefined ? 'created' : f.after === undefined ? 'deleted' : 'changed' }))
 			: paths.map(path => ({ path, change: 'changed' }));
 		this.store.add({ e: 'changed', on: step.id, n: attempt.n, files });
+	}
+
+	/** The same while the work goes on, now and then: when AnyAgent itself is ended nobody notes anything any more, and Continue has only what is in the log. */
+	private async noteInBetween(): Promise<void> {
+		if (this.changedNow.size > this.noted.files && Date.now() - this.noted.at > NOTE_CHANGES_MS) {
+			this.noted = { files: this.changedNow.size, at: Date.now() };
+			await this.noteOpenWork();
+		}
 	}
 
 	/** The work is broken off (Stop, a limit, an error) before anybody looked at it. Continue begins a new attempt, so what this one changed is noted now: else no test and no reader would know of it. */

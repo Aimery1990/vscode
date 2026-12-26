@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { PLAN_NOW, SUBMIT_STEP_TOOL } from '../../../common/orchestration/workerText.js';
 import { act, EngineBench, IScript, planOf, proof, read, say, WorkTurn, write } from './engineBench.js';
 
@@ -61,6 +62,17 @@ suite('AI-36 long work', () => {
 		// (else the reader sees b.txt alone, and the task does not count as one that changed a.txt)
 		const next = await run([act(write('b.txt', 'red')), say('It is red.')], { cases, check }, first);
 		assert.deepStrictEqual([of(next)[0], next.store.job.tasks[0].files.map(f => f.path).sort(), next.readBy('check').includes('a.txt')], [['a.txt changed'], ['a.txt', 'b.txt'], true]);
+	});
+
+	test('AnyAgent itself is ended in the middle of the work: Continue knows what it changed all the same', async () => {
+		let left: readonly JobEvent[] = [];
+		const first: EngineBench = bench([act(write('a.txt', 'red')), ...reads(5), () => { left = [...first.store.events]; first.stop.cancel(); return act(read('a.txt')); }]);
+		await first.run();
+		assert.deepStrictEqual(left.filter(e => e.e === 'changed' || e.e === 'end').map(e => e.e), ['changed']);
+		const next: EngineBench = disposables.add(new EngineBench(Object.fromEntries(first.files), { cases: () => ({ cases: [proof('a.txt says red', 'has a.txt red')] }), work: { T1: [act(write('b.txt', 'red')), say('It is red.')] } }, {}, left));
+		next.kept.push(...first.kept);
+		await next.run();
+		assert.deepStrictEqual(next.store.job.tasks[0].files.map(f => f.path).sort(), ['a.txt', 'b.txt']);
 	});
 
 	test('when everything is accepted nobody is told to plan any more, however many turns there were', async () => {
