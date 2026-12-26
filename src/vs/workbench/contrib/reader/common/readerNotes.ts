@@ -342,20 +342,43 @@ export async function readNoteBodyText(note: IReaderNoteEntry, fileService: IRea
 			if (rawDescription === undefined || !rawDescription.trim() || rawDescription === 'None') {
 				continue; // this ticket file has no usable description: try the next one
 			}
-			// the `@file(...)` references of the Description are replaced by the text of the field files
-			const resolved = await resolveTicketFileContentOf(fileService, URI.joinPath(note.uri, '.agents', name), raw);
-			const resolvedLine = readDescriptionLine(resolved);
-			const resolvedStored = resolvedLine !== undefined ? decodeTicketDescription(resolvedLine) : readTicketReadmeDescription(resolved);
-			const description = decodeTicketFieldText(resolvedStored ?? '') ?? resolvedStored;
-			if (description !== undefined && description.trim() && description !== 'None') {
-				return description.trim();
+			// a Description stored as an `@file(.agents/fields/<key>.txt) ...` reference always goes through the
+			// field files: the reference text is a pointer, not the body, so it is replaced by the text of the
+			// field files even when the decoded reference itself reads as text. The sha256 and the chars count of
+			// the reference are not a condition for reading it: a placeholder sha still reads the file.
+			const referenced = rawStored !== undefined ? referenceKeyOf(rawStored) : undefined;
+			if (referenced !== undefined) {
+				const body = await readFieldFileBody(fileService, note.uri, referenced);
+				if (body !== undefined && body.trim() && body.trim() !== 'None') {
+					return body.trim(); // the field file content is the note body
+				}
+				return rawDescription.trim(); // no field file could be read: the reference line stays as the body
 			}
-			return rawDescription.trim(); // the reference could not be resolved: keep the raw line
+			// a plain Description (no reference): its decoded text is the body
+			return rawDescription.trim();
 		}
 	} catch {
 		// fall through: the caller shows the excerpt
 	}
 	return note.excerpt || '';
+}
+
+/**
+ * The text of one `@file(.agents/fields/<key>.txt)` field file of a note, or undefined when it cannot be read. The path
+ * of the reference is taken as it is written (relative to the note folder); a reference without an extension gets the
+ * usual field file names tried (description.txt, then title.txt).
+ */
+async function readFieldFileBody(fileService: IReaderNoteFileService, noteUri: URI, reference: string): Promise<string | undefined> {
+	const path = reference.trim();
+	const names = path.toLowerCase().endsWith('.txt') ? [path] : [`${path}.txt`, ...FIELD_FILE_CANDIDATES];
+	for (const name of names) {
+		try {
+			return (await fileService.readFile(URI.joinPath(noteUri, name))).value.toString();
+		} catch {
+			// the next candidate name; when none reads, undefined gives the caller the raw reference line
+		}
+	}
+	return undefined;
 }
 
 /** The raw value of the first `- **Description**: ...` line of a ticket file, or undefined when there is none. */
