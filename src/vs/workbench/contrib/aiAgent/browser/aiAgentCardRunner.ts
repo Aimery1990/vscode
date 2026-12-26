@@ -69,6 +69,7 @@ import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isChecke
 import { DeliveryCheck } from './deliveryCheckRunner.js';
 import { deliveryText, IDeliveryVerdict, runShortfall } from '../common/deliveryState.js';
 import { notAllowedForWeb, registerLeftOut, registerNotAllowed } from '../common/leftOutCalls.js';
+import type { OwnApiCheck } from '../common/ownApiCard.js';
 import type { OwnPushCheck } from '../common/ownPushCheck.js';
 import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredRequests.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
@@ -160,6 +161,8 @@ export interface IAiAgentCardDeps {
 		setLimitAsker?(ask: (request: IPermissionRequest, stopped?: () => boolean) => Promise<IPermissionAnswer>): void;
 		/** CI-284: judges a git push nobody answers (ownPushCheck.ts); one for the run. */
 		readonly ownPush?: OwnPushCheck;
+		/** CI-284: judges a web request nobody answers. */
+		readonly ownApi?: OwnApiCheck;
 		/** CI-259: the restore points of this run (`id`: of the run Continue goes on with). */
 		restorePoints?(key: string, id: string | undefined): Promise<RestorePointRun>;
 		/** CI-216: stores a grant Agent Central and the cards share (a project's changes, git push); true when it was one. */
@@ -708,14 +711,17 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const seenInJob = new SeenInToolResults();
 	const changedInJob = new ChangeEvidence();
 	const refusedInJob = new AccessRefusalTracker();
+	/** CI-284: the push or web request of its own work that may be done once when nobody answers. */
+	const ownWork = async (r: IPermissionRequest): Promise<Pick<IPermissionRequest, 'ownPush' | 'ownApi'>> =>
+		r.kind === 'risk' && r.push && r.tool === RUN_COMMAND_TOOL && await pushRules?.allows(r.command, r.place?.cwd) ? { ownPush: true }
+			: deps.askPermission && await deps.coding?.ownApi?.allows(r) ? { ownApi: true } : {};
 	/**
 	 * CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. `turn`: of
 	 * the call that asks (not known: the newest). Every question of the run comes through here.
 	 */
 	const askOnCard = async (asked: IPermissionRequest, token: CancellationToken, why?: string, turn?: number, place?: IJobPlace, grant?: GuardGrant): Promise<IPermissionAnswer> => {
 		// CI-284: a request nobody answers is decided when the wait is over
-		const ownPush = asked.kind === 'risk' && !!asked.push && asked.tool === RUN_COMMAND_TOOL && !!await pushRules?.allows(asked.command, asked.place?.cwd);
-		const request = withCountdown(ownPush ? { ...asked, ownPush } : asked, deps.coding?.context.protectedWaitMs);
+		const request = withCountdown({ ...asked, ...await ownWork(asked) }, deps.coding?.context.protectedWaitMs);
 		return asks.ask(request, token, async () => {
 			const a = await showOnCard(request, token, why, turn, place);
 			noteAlone(request, a, grant);
@@ -729,7 +735,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		}
 		decidedAlone.push(line);
 		if (a.alone) {
-			if (!request.outside && !request.ownPush) {
+			if (!request.outside && !request.ownPush && !request.ownApi) {
 				outsideReads.push(outsideReadLine({ action: request.neutral?.action ?? request.action, why: request.why }, true));
 			}
 			return;
@@ -771,7 +777,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		let a: IPermissionAnswer = { answer: 'cancelled' };
 		try {
 			a = deps.askPermission ? await deps.askPermission(request, token) : a;
-			if (a.alone && request.ownPush && !await pushRules?.allows(request.command, request.place?.cwd)) {
+			if (a.alone && (request.ownPush || request.ownApi) && !Object.keys(await ownWork(request)).length) {
 				// CI-284: something changed while it waited
 				a = { answer: 'timeout', ...(a.waitedSec !== undefined ? { waitedSec: a.waitedSec } : {}) };
 			}

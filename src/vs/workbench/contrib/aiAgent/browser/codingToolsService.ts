@@ -59,6 +59,7 @@ import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/co
 import { runComponentToolById } from './componentToolsRun.js';
 import { IWriteTarget, OwnWrites, writeTargetsOf } from './ownWrites.js';
 import { IFileNow, ILinesRead, KnownFiles } from './knownFiles.js';
+import { OwnApiCheck } from '../common/ownApiCard.js';
 import { OwnPushCheck } from '../common/ownPushCheck.js';
 import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
@@ -163,6 +164,8 @@ export interface ICodingToolsService {
 	createRunLimit(host: Omit<IAiRunLimitHost, 'memory'>, ctx: () => Pick<ICodingToolContext, 'allowedFolders' | 'who' | 'workspaceCode' | 'protectedWaitMs'>): Promise<IAiRunLimit>;
 	/** CI-284: judges a git push nobody answers; `folders`: what the run may change now. One for a run (or a chat). */
 	ownPushCheck(folders: () => readonly string[] | Promise<readonly string[]>): OwnPushCheck;
+	/** CI-284: judges a web request nobody answers; `folder`: the run's own workspace. Made when the run (or the chat) starts. */
+	ownApiCheck(folder: () => string | undefined | Promise<string | undefined>): OwnApiCheck;
 	/** CI-276: a new answer of a chat: what the user did not allow before can be asked for again. */
 	newLimitAnswer(key: string): void;
 	/** CI-276: Agent Central's folders now, from the settings and the open folders. */
@@ -803,6 +806,26 @@ export class CodingToolsService implements ICodingToolsService {
 				}
 			}
 		}, folders, this.path);
+	}
+
+	ownApiCheck(folder: () => string | undefined | Promise<string | undefined>): OwnApiCheck {
+		return new OwnApiCheck({
+			list: async p => {
+				try {
+					return ((await this.fileService.resolve(URI.file(p), { resolveMetadata: true })).children ?? []).filter(c => !c.isSymbolicLink).map(c => ({ name: c.name, folder: c.isDirectory, mtime: c.mtime, size: c.size }));
+				} catch {
+					return [];
+				}
+			},
+			text: async p => {
+				try {
+					const f = await this.fileService.readFile(URI.file(p));
+					return { text: f.value.toString(), mtime: f.mtime };
+				} catch {
+					return undefined;
+				}
+			}
+		}, folder, Date.now(), this.path);
 	}
 
 	newLimitAnswer(key: string): void {

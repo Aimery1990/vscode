@@ -97,6 +97,8 @@ export interface IPermissionRequest {
 	readonly knownPlace?: boolean;
 	/** CI-284 risk: this git push goes only where the repository was set up to push before the run (ownPushCheck.ts). */
 	readonly ownPush?: boolean;
+	/** CI-284 permission: this web request is a card of the run's own workspace that is older than the run (ownApiCard.ts). */
+	readonly ownApi?: boolean;
 	/**
 	 * The countdown (ms). CI-217 wait: then "Run now". CI-246 protected: then not run (0: at once, without a card).
 	 * CI-284: every other request too, set by withCountdown: allowed once or not allowed (unanswered.ts). Undefined: it

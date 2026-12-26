@@ -7038,7 +7038,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				applySharedAnswer: (request, answer) => codingService.applySharedAnswer(request, answer),
 				confirmAnswer: (request, answer, who) => codingService.confirmAnswer(request, answer, who),
 				// CI-284: the repositories of the folders this card may change
-				ownPush: codingService.ownPushCheck(() => context.allowedFolders.filter(f => !context.readOnlyFolders?.includes(f)))
+				ownPush: codingService.ownPushCheck(() => context.allowedFolders.filter(f => !context.readOnlyFolders?.includes(f))),
+				ownApi: codingService.ownApiCheck(() => context.workspaceFolder)
 			};
 			// CI-202 (ANYAG-0873): "Always allow" ticks the permission / adds the folder on the card (saved with the run's value)
 			persistGrant = async request => {

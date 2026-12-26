@@ -16,11 +16,14 @@ import type { IPermissionRequest } from './permissionRequest.js';
  * | only reads (files, tickets, a read-only command) in another place          | allowed once        |
  * | git push of the branch it is on, from its own code to a known remote       | allowed once        |
  * | (ownPush.ts)                                                               |                     |
+ * | a web request of an HTTP Request card of its own workspace, older than the | allowed once        |
+ * | run (ownApiCard.ts)                                                        |                     |
  * | everything else: changes, deleting, sending, protected or private places,  | not allowed         |
  * | sudo, a person's Confirm, a missing permission, and all that is not clear  |                     |
  */
 
 const RUN_COMMAND = 'anyagent_run_command';
+const RUN_COMPONENT = 'anyagent_run_component';
 /** The tools that read files (READ_TOOLS of permissionRequest.ts, which imports this file). */
 const READS_FILES: readonly string[] = ['anyagent_read_file', 'anyagent_list_files', 'anyagent_search_files', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline'];
 
@@ -43,6 +46,9 @@ export function allowedAlone(r: IPermissionRequest, windows = isWindows): boolea
 	}
 	if (r.limit || r.readOnly || r.closed || r.hit) {
 		return false;
+	}
+	if (r.ownApi === true) {
+		return r.kind === 'permission' && r.missing === 'web.request' && r.tool === RUN_COMPONENT;
 	}
 	let args: Record<string, unknown>;
 	try {
