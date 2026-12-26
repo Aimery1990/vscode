@@ -349,7 +349,7 @@ export interface IAgentLoopResult {
 export const EMPTY_ANSWER_NUDGE = 'You stopped without giving an answer. Continue the task: call the tools you still need, or give your final answer to the user now.';
 
 /** AI-37: said to a model whose last reply went round and round and was ended. */
-export const endlessReplyMessage = (says: string) => `Your last reply was stopped, for it only said the same again and again${says ? `, at the end: "${says}"` : ''}. Nothing of it was used. Go on from where you were before it, and come to the point in few words. When a file really needs many lines like that, let a program write them.`;
+export const endlessReplyMessage = (says: string) => `Your last reply was stopped, for it only said the same again and again${says ? `: "${says}"` : ''}. Nothing of it was used. Go on from where you were before it, and come to the point in few words. When a file really needs many lines like that, let a program write them.`;
 
 /** The same for the user. */
 export const endlessReplyNotice = (again: boolean) => again

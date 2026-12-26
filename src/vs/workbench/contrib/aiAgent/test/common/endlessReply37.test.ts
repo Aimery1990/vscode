@@ -42,7 +42,8 @@ suite('AI-37 endless replies', () => {
 
 	test('a word that never ends, and a line without spaces', () => {
 		within('a'.repeat(300_000), 16_000, 150_000);
-		within('ab-'.repeat(100_000), 16_000, 30_000, 'arguments');
+		within('ab-'.repeat(100_000), 16_000, 30_000);
+		within('ab-'.repeat(100_000), 64_000, 80_000, 'arguments');
 	});
 
 	test('a loop with a slip now and then is one too', () => {
@@ -79,13 +80,48 @@ suite('AI-37 endless replies', () => {
 		assert.strictEqual(noticed(`${'#'.repeat(120)}\n${of(60, () => `#${'.'.repeat(118)}#\n`)}${'#'.repeat(120)}\n`, 'arguments'), undefined);
 	});
 
+	test('a long file whose rows differ only in how a few values come together goes on; so does an empty table', () => {
+		const d = dice(), one = (...a: string[]) => a[d(a.length)];
+		const flags = of(4000, () => `{"open": ${one('true', 'false')}, "day": "${one('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')}", "level": ${d(4)}, "color": "${one('red', 'green', 'blue')}"},\n`);
+		const table = of(3000, () => `<tr><td class="cell">${one('yes', 'no', '-')}</td><td class="cell">${one('yes', 'no', '-')}</td><td class="cell">${d(10)}</td></tr>\n`);
+		const empty = of(400, () => '<tr><td class="cell"></td><td class="cell"></td><td class="cell"></td></tr>\n');
+		assert.deepStrictEqual([noticed(flags), noticed(flags, 'arguments'), noticed(table), noticed(table, 'arguments'), noticed(empty, 'arguments')], [undefined, undefined, undefined, undefined, undefined]);
+	});
+
+	test('a few sentences in any order: in thoughts that is a loop', () => {
+		const d = dice();
+		within(of(4000, () => `${['Let me check it again.', 'Actually, wait.', 'I will write the file now.', 'Is that right?'][d(4)]} `), 16_000, 40_000, 'thinking');
+	});
+
+	test('blanks and empty lines without end; not those between two parts of a file', () => {
+		within(`Here it is.\n${'\n'.repeat(100_000)}`, 16_000, 17_000);
+		within(`{"path": "a.txt",${' \n'.repeat(50_000)}`, 16_000, 17_000, 'arguments');
+		assert.strictEqual(noticed(of(40, i => `${WORDS[i]} ${i}${' '.repeat(9000)}`), 'arguments'), undefined);
+		const reply = new EndlessReply();
+		reply.push('text', `Done.${'\n'.repeat(20_000)}`);
+		assert.strictEqual(reply.repeats?.says, '');
+	});
+
+	test('the sample begins where a sentence or a line begins, and says that it goes on: a value that has blanks in it is not cut at its beginning', () => {
+		const NAME = 'Anna Maria Schmidt-Weber';
+		for (const line of [`The name of the owner is ${NAME} and I check that again now. `, `owner: ${NAME}, checked again and again, as before\n`]) {
+			const all = of(3000, () => line);
+			for (let cut = 0; cut < line.length; cut++) {
+				const reply = new EndlessReply();
+				assert.ok(reply.push('thinking', all.slice(0, 60_000 + cut)));
+				const { says } = reply.repeats!;
+				assert.ok(says.length <= 123 && /^(The name|owner:)/.test(says) && !/Schmidt|Weber/.test(says.split(NAME).join('').replace(/Anna( Maria( Schmidt)?)?\.\.\.$/, '')), `${cut}: ${says}`);
+			}
+		}
+	});
+
 	test('what it says at the end can be shown', () => {
 		const reply = new EndlessReply();
 		assert.strictEqual(reply.repeats, undefined);
 		const all = of(3000, () => 'I will check the\nwindow again. ');
 		assert.strictEqual(reply.push('text', all), true);
 		const { part, chars, says } = reply.repeats!;
-		assert.deepStrictEqual([part, chars, says.endsWith('I will check the window again.'), says.length <= 160], ['text', all.length, true, true], says);
+		assert.deepStrictEqual([part, chars, says.startsWith('I will check the window again. I will'), says.endsWith('...'), says.length <= 123], ['text', all.length, true, true, true], says);
 	});
 
 	test('the sample has only whole words: half of a key would not be known as one, and be shown', () => {

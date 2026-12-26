@@ -100,6 +100,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { modelTransport } from '../../aiAgent/browser/llmProviders/modelTransport.js';
 import { aiAgentValueForGoal, unresolvedCardTitles } from '../../aiAgent/common/aiAgentGoalValues.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -6842,7 +6843,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 		return this.instantiationService.invokeFunction(accessor => {
 			try {
-				return new RequestChannelClient(accessor.get(IMainProcessService).getChannel('request'));
+				return modelTransport(accessor.get(IMainProcessService).getChannel('request'));
 			} catch {
 				return accessor.get(IRequestService);
 			}
