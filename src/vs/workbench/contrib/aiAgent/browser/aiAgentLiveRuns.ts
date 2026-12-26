@@ -56,6 +56,8 @@ export interface IAiAgentLiveRun {
 	intent?: IIntentTimeline;
 	/** AI-07: the job of the run: its tasks, steps, tests and decisions as they happen (`intent` is made from it). */
 	job?: JobStore;
+	/** UI-223: the numbers of its calls that touched a protected place (for whoever sends the calls of `job`). */
+	protectedCalls?: ReadonlySet<number>;
 	/** UI-218: a card of a workflow node: the folder of its workflow (node ids repeat in other workflows). */
 	workflow?: string;
 	/** CI-264: its masker takes out what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */

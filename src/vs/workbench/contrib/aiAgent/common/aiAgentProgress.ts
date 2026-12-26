@@ -39,6 +39,8 @@ export interface IJobRecord extends IJobRef {
 	/** The tasks that are worked on themselves (jobCounts), and how many of them are done. */
 	readonly tasks: number;
 	readonly done: number;
+	/** UI-223: how many tool calls it made, also outside of the steps (missing: saved before that was counted). */
+	readonly calls?: number;
 }
 
 /** What a stopped run saves so "Continue" can go on from it. */
@@ -97,8 +99,8 @@ function pickJobRef(v: unknown): IJobRef | undefined {
 /** AI-07: the job a saved run names (undefined: a run without one, or not usable). */
 export function pickJobRecord(v: unknown): IJobRecord | undefined {
 	const ref = pickJobRef(v);
-	const { tasks, done } = fieldsOf(v);
-	return ref && { ...ref, tasks: Math.floor(num(tasks)), done: Math.floor(num(done)) };
+	const { tasks, done, calls } = fieldsOf(v);
+	return ref && { ...ref, tasks: Math.floor(num(tasks)), done: Math.floor(num(done)), ...(num(calls) >= 1 ? { calls: Math.floor(num(calls)) } : {}) };
 }
 
 /** The saved progress of a card value (undefined: none, or not usable). */

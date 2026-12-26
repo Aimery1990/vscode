@@ -17,6 +17,7 @@ import { pathFlavor } from '../../../aiAgent/common/agentProtection.js';
 import { ICodingToolContext } from '../../../aiAgent/common/codingTools.js';
 import { JobStore } from '../../../aiAgent/common/orchestration/jobModel.js';
 import { buildPermissionRequest, buildProtectedRequest, IPermissionRequest } from '../../../aiAgent/common/permissionRequest.js';
+import { webStepsOfJob } from '../../../aiAgent/common/orchestration/jobWebSteps.js';
 import { webStepsOf } from '../../../aiAgent/common/webSteps.js';
 import { FakeLlmTransport, FakeRole, IRecordedRequest, jsonReply, ScriptedReply } from '../../../aiAgent/test/browser/fakeLlmTransport.js';
 import { AgentCentralAnswer, IChatToolOutcome } from '../../browser/agentCentralConversation.js';
@@ -191,7 +192,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			work: [use(WRITE, { path: 'a.txt', content: 'red' }), say('The first is done.'), use(WRITE, { path: 'b.txt', content: 'blue' }), say('The second is done.')]
 		});
 		const { result } = await b.run();
-		assert.deepStrictEqual([b.reads(), result.finalText, [...b.files], b.job.record], ['a.txt is red and b.txt is blue.', 'a.txt is red and b.txt is blue.', [['a.txt', 'red'], ['b.txt', 'blue']], { id: 'job1', tasks: 2, done: 2 }]);
+		assert.deepStrictEqual([b.reads(), result.finalText, [...b.files], b.job.record], ['a.txt is red and b.txt is blue.', 'a.txt is red and b.txt is blue.', [['a.txt', 'red'], ['b.txt', 'blue']], { id: 'job1', tasks: 2, done: 2, calls: 2 }]);
 		assert.strictEqual(b.shown.text.split('AI Invoking Tool').length - 1, 2, 'what a role read is not in the answer');
 		assert.deepStrictEqual(b.whys, ['Make a.txt red', 'Make b.txt blue'], 'the reason in a request for a permission');
 		assert.deepStrictEqual(b.rows(), [
@@ -304,6 +305,9 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		await b.run();
 		const steps = b.job.timeline.entries.flatMap(e => e.k === 'step' ? [[e.protected, JSON.stringify(e).includes('taxes.txt')]] : []);
 		assert.deepStrictEqual(steps, [[true, false], [undefined, false]]);
+		// UI-223: every call for the phone
+		const all = JSON.stringify(await Promise.all([{}, { full: true }, { step: 1 }].map(r => webStepsOfJob(b.job.forWeb, r, t => b.job.mask(t)))));
+		assert.deepStrictEqual([/taxes\.txt|184220/.test(all), all.includes('a.txt'), b.job.calls, b.job.record.calls], [false, true, 2, 2]);
 		assert.deepStrictEqual([JSON.stringify(b.job.timeline).includes('184220'), JSON.stringify(b.progress.toWeb()).includes('184220'), looked.filter(p => p === TAXES).length], [false, false, 1]);
 	});
 

@@ -23,6 +23,8 @@ export interface ISavedJob {
 	readonly job: IJob;
 	/** What happened in it, the oldest first (IJobHost.earlier). */
 	readonly events: readonly JobEvent[];
+	/** The numbers of the calls that touched a protected place: the log does not have them. */
+	readonly protectedCalls: ReadonlySet<number>;
 	/** The arguments and the result of a tool call, by its number in the job, as the log has them. Undefined: it touched a protected place. */
 	callText(no: number): Promise<string | undefined>;
 }
@@ -159,9 +161,13 @@ async function readJob(fileService: IFileService, file: URI, id: string | undefi
 	const more = new Map<unknown, IPlace[]>();
 	/** (these lines name the step of the log, and each log counts its own) */
 	const noOf = new Map<string, unknown>();
+	const protectedCalls = new Set<number>();
 	for (const { line, place } of lines) {
 		if ((line.t === 'step_started' || line.t === 'step') && line.no !== undefined) {
 			calls.set(line.no, place);
+			if (typeof line.no === 'number' && line.call === PROTECTED_NOT_RECORDED) {
+				protectedCalls.add(line.no);
+			}
 			noOf.set(`${place.file} ${line.step}`, line.no);
 		}
 		if (line.t === 'sub_step' || line.t === 'permission_wait' && line.phase === 'end') {
@@ -169,7 +175,7 @@ async function readJob(fileService: IFileService, file: URI, id: string | undefi
 			more.set(no, [...more.get(no) ?? [], place]);
 		}
 	}
-	return { job, events, callText: no => callTextAt(fileService, calls.get(no), more.get(no) ?? [], no) };
+	return { job, events, protectedCalls, callText: no => callTextAt(fileService, calls.get(no), more.get(no) ?? [], no) };
 }
 
 async function lineAt(fileService: IFileService, { file, position, length }: IPlace): Promise<IRunLogLine | undefined> {

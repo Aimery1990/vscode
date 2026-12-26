@@ -173,7 +173,7 @@ suite('AI-07 the file of an answer\'s job', () => {
 		}
 		const saved = (): ISavedJob => {
 			const { store } = disposables.add(smallJob());
-			return { job: store.job, events: store.events, callText: async () => undefined };
+			return { job: store.job, events: store.events, protectedCalls: new Set(), callText: async () => undefined };
 		};
 
 		test('the job is read when the answer is near, and shown', async () => {

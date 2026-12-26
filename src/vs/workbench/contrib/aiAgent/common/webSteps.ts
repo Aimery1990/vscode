@@ -28,6 +28,8 @@ export interface IWebStepRow {
 	/** Its reason and result on one line. */
 	readonly text: string;
 	readonly tool: string;
+	/** UI-223: the task or step it belongs to (a run with a job): "Planning T3". */
+	readonly place?: string;
 }
 
 export interface IWebSteps {
@@ -42,10 +44,10 @@ export interface IWebSteps {
 	readonly text?: string;
 }
 
-const MAX_ROWS = 500;
-const MAX_ROW_TEXT = 300;
+export const MAX_ROWS = 500;
+export const MAX_ROW_TEXT = 300;
 /** Characters of one answer (some take 3 bytes). */
-const MAX_PART_CHARS = 1_000_000;
+export const MAX_PART_CHARS = 1_000_000;
 
 export function webStepsOf(t: IIntentTimeline | undefined, stepText: (index: number) => string | undefined, running: boolean, request: IWebStepsRequest, safe: (text: string) => string): IWebSteps {
 	const steps = (t?.entries ?? []).map((e, index) => ({ e, index })).filter((x): x is { e: IIntentStepEntry; index: number } => x.e.k === 'step').map((x, i) => ({ ...x, no: x.e.no ?? i + 1 }));

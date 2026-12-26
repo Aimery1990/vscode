@@ -13,6 +13,7 @@ import { IJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { countedCases, currentAttempt, IJob, IJobStep, IJobTask, JobEvent, JobStore, outcomeOf, planSteps, stepOf, taskOf } from '../../aiAgent/common/orchestration/jobModel.js';
 import { CASE_RESULT_LABELS, decisionWords, requirementWords } from '../../aiAgent/common/orchestration/jobText.js';
+import { IWebJob } from '../../aiAgent/common/orchestration/jobWebSteps.js';
 import { timelineOfJob, withProtected } from '../../aiAgent/common/orchestration/jobTimeline.js';
 import { mapRecordTexts } from '../../aiAgent/common/protectedRecord.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
@@ -95,6 +96,8 @@ export class CentralAnswerJob {
 	private made: { readonly version: string; readonly mask?: AnswerProtection['mask']; readonly timeline: IIntentTimeline } | undefined;
 	/** The numbers of the calls that touched something protected. */
 	readonly protectedCalls = new Set<number>();
+	private readonly numbers = new Set<number>();
+	private counted = 0;
 
 	/** `callText`: what a tool call was made with and gave, by its number in the job. */
 	constructor(readonly store: JobStore, readonly callText: (no: number) => Promise<string | undefined>, private readonly protection?: Pick<AnswerProtection, 'mask'>) { }
@@ -116,7 +119,28 @@ export class CentralAnswerJob {
 
 	/** What the saved message keeps of it (the rest is in the file of the answer). */
 	get record(): IJobRecord {
-		return jobRecordOf(this.store.job, undefined);
+		return { ...jobRecordOf(this.store.job, undefined), ...(this.calls ? { calls: this.calls } : {}) };
+	}
+
+	/** UI-223: how many tool calls there are, also outside of the steps. */
+	get calls(): number {
+		for (; this.counted < this.store.events.length; this.counted++) {
+			const ev = this.store.events[this.counted];
+			if (ev.e === 'action') {
+				this.numbers.add(ev.no);
+			}
+		}
+		return this.numbers.size;
+	}
+
+	/** Its calls for the website and the phone, while the answer is being written. */
+	get forWeb(): IWebJob {
+		return { job: this.store.job, events: this.store.events, running: true, hideOpen: true, protectedCalls: this.protectedCalls, callText: this.callText };
+	}
+
+	/** What came from a protected location taken out of a text. */
+	mask(text: string): string {
+		return this.protection ? this.protection.mask(text) : text;
 	}
 }
 

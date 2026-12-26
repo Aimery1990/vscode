@@ -102,6 +102,7 @@ import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, Agent
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
 import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, unsureClaimMessage } from '../../aiAgent/common/completionCheck.js';
 import { ICommitMade } from '../../aiAgent/common/runEvidence.js';
+import { webStepsOfJob } from '../../aiAgent/common/orchestration/jobWebSteps.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
 import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../aiAgent/common/answerLanguage.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
@@ -468,6 +469,8 @@ interface IWebReply {
 	readonly permissionHost: HTMLElement;
 	/** UI-208: the answer's timeline so far */
 	readonly intent: () => IIntentTimeline | undefined;
+	/** UI-223: the job of the answer (Standard and Deep) */
+	readonly job: () => CentralAnswerJob | undefined;
 	/** CI-223: redraws its bubble on the computer (set while the chat is shown) */
 	onProgress?: () => void;
 }
@@ -3747,7 +3750,7 @@ export class CenteredChatWidget extends Disposable {
 		// website and in this reply's bubble on the computer; the first answer wins), the same limits and no time-out
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
-		const reply: IWebReply = { messageId: again?.replaces?.id ?? generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: [], badge, cts, permissionHost: $('.centered-chat-permission-requests'), intent: () => timelineOf(webExtras) };
+		const reply: IWebReply = { messageId: again?.replaces?.id ?? generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: [], badge, cts, permissionHost: $('.centered-chat-permission-requests'), intent: () => timelineOf(webExtras), job: () => webExtras.job };
 		const webExtras: IAnswerExtras = { answerId: reply.messageId, memoryChanges: [], foundChats: [], fullTexts: reply.fullTexts, claimGuard: new AgentCentralClaimGuard(), permissionHost: reply.permissionHost, userWords: again?.userWords ?? content, ...this.againExtras(session.id, again) };
 		this.webReplies.set(session.id, reply);
 		webAnsweringSessions.add(session.id);
@@ -4104,7 +4107,7 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	/** UI-208: the steps of one answer (also of the one being written) for the website. */
-	public webChatSteps(sessionId: string, messageId: string, request: IWebStepsRequest, home: string | undefined): IWebSteps {
+	public async webChatSteps(sessionId: string, messageId: string, request: IWebStepsRequest, home: string | undefined): Promise<IWebSteps> {
 		this.assertChatsAllowed();
 		this.ensureSessionsLoaded();
 		const session = this.sessions.find(s => s.id === sessionId && (s.source === 'web' || hasChatMessages(s)));
@@ -4114,9 +4117,21 @@ export class CenteredChatWidget extends Disposable {
 		if (!session || (!live && !saved)) {
 			throw new Error('This answer is not on the computer any more.');
 		}
+		// UI-223: an answer with a job: every call of it, as in the chat of the computer (`calls`: the number the page shows; an answer from before that has the ones of its steps)
+		const safe = (t: string) => webSafeText(webImagePlaceholders(t), home);
+		const liveJob = live?.job();
+		if (liveJob) {
+			return webStepsOfJob(liveJob.forWeb, request, t => safe(liveJob.mask(t)));
+		}
+		const ref = pickJobRecord(saved?.job);
+		const file = ref?.calls && saved?.id ? centralJobFile(this.chatImagesRoot, sessionId, saved.id) : undefined;
+		const job = file && await savedJobOfFile(this.fileService, file, ref!.id);
+		if (job) {
+			return webStepsOfJob({ ...job, running: false }, request, safe);
+		}
 		const timeline = live ? live.intent() : readIntentTimeline(saved?.intent);
 		const texts = timeline ? stepCallTexts(timeline, webToolBlockTexts(webWithoutProtected(expandFullTexts(live?.text ?? saved?.content ?? '', live?.fullTexts ?? saved?.fullTexts))), true) : undefined;
-		return webStepsOf(timeline, i => texts?.get(i), !!live, request, t => webSafeText(webImagePlaceholders(t), home));
+		return webStepsOf(timeline, i => texts?.get(i), !!live, request, safe);
 	}
 
 	/** The messages of a saved chat as the website shows them, with the reply the computer is writing now. */
@@ -4129,7 +4144,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		// UI-160: complete texts for the website's Copy (home as ~, secrets masked, pictures as placeholders)
 		const safe = (t: string) => webSafeText(webImagePlaceholders(t), home);
-		const stepCount = (t: IIntentTimeline | undefined) => { const n = t?.entries.filter(e => e.k === 'step').length; return n ? { step_count: n } : {}; };
+		const stepCount = (t: IIntentTimeline | undefined, calls: number | undefined) => { const n = calls || t?.entries.filter(e => e.k === 'step').length; return n ? { step_count: n } : {}; };
 		const live = this.webReplies.get(sessionId);
 		const last = session.messages[session.messages.length - 1];
 		const again = tryAgainQuestion(session.messages, last?.id, !!last?.id && tryAgainOf.has(last.id)) !== undefined;
@@ -4149,7 +4164,7 @@ export class CenteredChatWidget extends Disposable {
 				id: webMessageId(m, i), role: m.role, text, ...(copy !== undefined ? { copy_text: copy } : {}), done: true, ...(attachments ? { attachments } : {}),
 				...(again && m === last ? { try_again: true as const } : {}),
 				...(m.timestamp ? { time: m.timestamp } : {}), ...(m.locatorTag ? { tag: webSafeText(m.locatorTag, home) } : {}),
-				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {}), ...stepCount(readIntentTimeline(m.intent))
+				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {}), ...stepCount(readIntentTimeline(m.intent), pickJobRecord(m.job)?.calls)
 			};
 		});
 		const reply = live;
@@ -4159,7 +4174,7 @@ export class CenteredChatWidget extends Disposable {
 				messages.pop(); // UI-212: the failed answer it takes the place of
 			}
 			// UI-154: what the computer is doing right now (status line, step rows); UI-160: the rows' whole texts so far
-			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe), ...stepCount(reply.intent()) });
+			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe), ...stepCount(reply.intent(), reply.job()?.calls) });
 		}
 		// CI-160: a failed compression is shown on the web above the answer it concerns (the saved answer is not changed)
 		const failure = session.summaryFailure;

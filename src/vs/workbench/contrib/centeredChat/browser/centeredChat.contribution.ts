@@ -257,7 +257,7 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 			return this.widget.readWebChatImage(String(args?.session_id ?? ''), String(args?.file ?? ''));
 		}));
 		// UI-208: the steps of one answer for the website
-		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, (accessor, args?: { session_id?: string; message_id?: string; request?: IWebStepsRequest }): IWebSteps => {
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, (accessor, args?: { session_id?: string; message_id?: string; request?: IWebStepsRequest }): Promise<IWebSteps> => {
 			return this.widget.webChatSteps(String(args?.session_id ?? ''), String(args?.message_id ?? ''), args?.request ?? {}, webHome(accessor));
 		}));
 		// CI-223: Stop of a chat's running answer from the website

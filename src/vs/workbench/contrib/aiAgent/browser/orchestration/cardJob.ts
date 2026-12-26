@@ -97,6 +97,7 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 	const store = new JobStore(generateUuid(), input.goal, earlier?.events);
 	try {
 		live.job = store;
+		live.protectedCalls = run.protectedCalls;
 		showAsTimeline(live, store, run.protectedCalls);
 		const usage = { input: 0, output: 0 };
 		disposables.add(store.onDidAdd(ev => {

@@ -55,11 +55,15 @@ import { IWebAudioPath, looksLikeAudio, WEB_AUDIO_FOLDER, webAudioFileRefusal, w
 import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
 import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
 import { IAiAgentRunRecord, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { RUN_LOG_FOLDER, runLogBase, runLogFiles } from '../../aiAgent/common/aiAgentRunLog.js';
+import { IWebJob, webStepsOfJob } from '../../aiAgent/common/orchestration/jobWebSteps.js';
 import { callOfSteps, formatAiAgentStep } from '../../aiAgent/common/aiAgentOutput.js';
 import { readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
 import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
-import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { runLogWriterOf } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { ISavedJob, savedJobOfFile, savedJobOfRun } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { mapRecordTexts } from '../../aiAgent/common/protectedRecord.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { permissionRequests } from '../../aiAgent/browser/permissionRequests.js';
@@ -291,16 +295,39 @@ export class AnyAgentWebActions {
 		if (!card || (card.type || '').toLowerCase() !== 'ai_agent') {
 			throw new Error(`Ticket ${t.ticketId} has no AI Agent card '${cardId}'.`);
 		}
-		const live = aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, card.id || card.label || ''));
+		const id = card.id || card.label || '';
+		const live = aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id));
 		const running = !!live && !live.result;
 		const record = running ? undefined : live?.result ?? await this.oldRuns.answer(await this.storedAgentRecord(t, card), undefined, t.folder);
 		// CI-264: a running card's steps still hold what came from protected locations: it never leaves this computer
 		const mask = running ? await live.protection?.masker() : undefined;
+		// UI-223: a run with a job: every call of it, as on the computer (its log is gone: the short timeline)
+		const job = running ? this.liveJob(live, t.folder, runLogBase(id)) : await this.savedJob(record, t.folder);
+		if (job) {
+			return webStepsOfJob(job, request, x => maskSecretsInTextForWeb(mask ? mask(x) : x));
+		}
 		const shown = readIntentTimeline(running ? live.intent : record?.intent);
 		const timeline = mask ? mapRecordTexts(shown, mask) : shown;
 		const trace = running ? live.trace : record?.trace ?? [];
 		const calls = timeline ? callOfSteps(timeline, trace) : undefined;
 		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, running, request, t => maskSecretsInTextForWeb(mask ? mask(t) : t));
+	}
+
+	private liveJob(live: IAiAgentLiveRun, folder: URI, base: string): IWebJob | undefined {
+		const store = live.job;
+		let saved: Promise<ISavedJob | undefined> | undefined;
+		// (what is written by now, without what is protected)
+		const read = async () => {
+			const writer = await runLogWriterOf(folder, base);
+			await writer?.flush();
+			return writer?.file ? savedJobOfFile(this.fileService, URI.joinPath(folder, ...RUN_LOG_FOLDER, runLogFiles(writer.file).log), store?.job.id) : undefined;
+		};
+		return store && { job: store.job, events: store.events, running: true, protectedCalls: live.protectedCalls ?? new Set(), callText: async no => (await (saved ??= read()))?.callText(no) };
+	}
+
+	private async savedJob(record: IAiAgentRunRecord | undefined, folder: URI): Promise<IWebJob | undefined> {
+		const saved = record?.job && await savedJobOfRun(this.fileService, folder, record.job);
+		return saved && { ...saved, running: false };
 	}
 
 	async storedAgentRecord(t: IFoundTicket, card: IWebRunnableCard): Promise<IAiAgentRunRecord | undefined> {

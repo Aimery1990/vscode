@@ -1,0 +1,79 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { JobCalls } from '../../../common/orchestration/jobCalls.js';
+import { IWebJob, webStepsOfJob } from '../../../common/orchestration/jobWebSteps.js';
+import { PROTECTED_NOT_RECORDED } from '../../../common/protectedRecord.js';
+import { bigJob, PlayedJob, read, secondRound, smallJob } from './jobSamples.js';
+
+suite('UI-223: all steps of a job for the phone', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const of = (j: PlayedJob, more: Partial<IWebJob> = {}): IWebJob => ({ job: j.job, events: j.events, running: !j.job.end, protectedCalls: new Set(), callText: async no => `text of ${no}`, ...more });
+	const same = (t: string) => t;
+
+	test('the same calls and the same number as on the computer, in all rounds; each says where it belongs', async () => {
+		const first = store.add(bigJob());
+		for (const j of [first, store.add(secondRound(first)), store.add(smallJob())]) {
+			const calls = new JobCalls();
+			j.events.forEach(e => calls.add(e));
+			const got = await webStepsOfJob(of(j), {}, same);
+			assert.deepStrictEqual([got.total, got.rows?.map(r => r.no)], [calls.count, calls.all().map(c => c.call.no)]);
+			assert.ok(got.rows!.every(r => r.text && r.place), JSON.stringify(got.rows));
+		}
+	});
+
+	test('a call outside of the steps: while planning, and after the last step', async () => {
+		const j = store.add(new PlayedJob('Read the files'));
+		j.add({ e: 'task', id: 'T1', title: 'Read', why: 'asked', serves: [], output: 'answer', doneWhen: [], size: 'small', by: 'plan' }, { e: 'task_state', task: 'T1', state: 'analyzing' });
+		j.begin('T1', 0, read('a.ts'))();
+		j.add({ e: 'plan', task: 'T1', v: 1, by: 'planner' }, { e: 'step', id: 'T1/S1', title: 'Read b', why: 'it is needed', expected: [] });
+		j.attempt('T1/S1', 1, { calls: [read('b.ts')], report: 'read' });
+		j.add({ e: 'step_state', id: 'T1/S1', state: 'accepted' });
+		j.begin('T1', 0, read('c.ts'))();
+		assert.deepStrictEqual((await webStepsOfJob(of(j), {}, same)).rows!.map(r => [r.no, r.place]), [[1, 'Planning'], [2, 'the step'], [3, 'After the last step']]);
+	});
+
+	test('what touched a protected place: neither its target nor its text; a call nobody has looked at yet: only its tool', async () => {
+		const j = store.add(new PlayedJob('Read the files'));
+		j.begin('T1', 0, read('/secret/taxes.txt'))();
+		j.begin('T1', 0, read('/secret/open.txt'));
+		const w = of(j, { running: true, protectedCalls: new Set([1]), hideOpen: true, callText: async () => '/secret/ 184220' });
+		const all = JSON.stringify([await webStepsOfJob(w, {}, same), await webStepsOfJob(w, { full: true }, same), await webStepsOfJob(w, { step: 1 }, same), await webStepsOfJob(w, { step: 2 }, same)]);
+		assert.ok(!/secret|184220/.test(all), all);
+		assert.ok(all.includes(PROTECTED_NOT_RECORDED) && all.includes('The call has not ended yet.'), all);
+	});
+
+	test('one step in full; a step that is not there; every text goes through `safe`', async () => {
+		const w = of(store.add(smallJob()));
+		const one = await webStepsOfJob(w, { step: 1 }, t => `<${t}>`);
+		assert.deepStrictEqual([one.text, one.lines!.every(l => /^<(?:Step|Belongs to|Reason|Result|Changed): .+>$/s.test(l)), one.rows], ['<text of 1>', true, undefined]);
+		assert.deepStrictEqual(await webStepsOfJob(w, { step: 99 }, same), { total: one.total, running: w.running });
+	});
+
+	test('thousands of steps: small parts, quickly', async () => {
+		const j = store.add(new PlayedJob('Read the files'));
+		const long = `src/${'folder/'.repeat(80)}`;
+		for (let i = 0; i < 3000; i++) {
+			j.begin('T1', 0, read(`${long}${i}.ts`))();
+		}
+		const w = of(j, { callText: async () => 'x'.repeat(2000) });
+		const started = Date.now();
+		const first = await webStepsOfJob(w, {}, same);
+		const ms = Date.now() - started;
+		const size = JSON.stringify(first).length;
+		assert.deepStrictEqual([first.total, first.rows?.length, first.next], [3000, 500, 500]);
+		assert.ok(size < 250_000 && ms < 1000, `${size} characters, ${ms} ms`);
+		const last = await webStepsOfJob(w, { from: 2995 }, same);
+		assert.deepStrictEqual([last.rows?.length, last.next, JSON.stringify(last).length < 3000], [5, undefined, true]);
+		let copied = '', at: number | undefined = 0;
+		for (let parts = 0; at !== undefined && parts < 50; parts++) {
+			const part = await webStepsOfJob(w, { full: true, from: at }, same);
+			copied += `${part.text}\n\n`;
+			at = part.next;
+		}
+		assert.strictEqual(copied.match(/^--- Step \d+ ---$/gm)?.length, 3000);
+	});
+});
