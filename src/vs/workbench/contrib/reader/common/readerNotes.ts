@@ -527,7 +527,7 @@ export class InMemoryNoteFileService implements IReaderNoteFileService {
 		this.files.set(normalizePath(path), content);
 	}
 
-	// The rest of IFileService is not used by the notes view; these are the three it calls.
+	// The rest of IFileService is not used by the notes view; these are the calls it and the menu make.
 
 	async exists(uri: URI): Promise<boolean> {
 		const path = normalizePath(uri.path);
@@ -559,6 +559,20 @@ export class InMemoryNoteFileService implements IReaderNoteFileService {
 			executable: false,
 			value: VSBuffer.fromString(content)
 		};
+	}
+
+	/**
+	 * Writes a file (the menu writes a note's Description back with it); parent folders are created on the fly.
+	 * The content is the text itself (a string) or a buffer with a `toString()` / `value.toString()`, so both the
+	 * real IFileService call shape and a plain string work.
+	 */
+	async writeFile(uri: URI, contents: string | { toString(): string } | { value: { toString(): string } }): Promise<void> {
+		const text = typeof contents === 'string'
+			? contents
+			: typeof (contents as { value?: unknown }).value === 'object' && (contents as { value?: { toString(): string } }).value !== undefined
+				? (contents as { value: { toString(): string } }).value.toString()
+				: (contents as { toString(): string }).toString();
+		this.files.set(normalizePath(uri.path), text);
 	}
 
 	async resolve(uri: URI): Promise<IFileStatWithMetadata> {

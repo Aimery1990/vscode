@@ -23,14 +23,19 @@ import { ReaderChatHost } from './readerChatHost.js';
 import { ReaderTts, ReaderAudioPlayer } from './readerTts.js';
 import { IReaderCardValue, IReaderAudioClip, readerKindForFileName } from '../common/reader.js';
 
+import { IReaderMenuHost } from './readerContextMenu.js';
+import type { IReaderNoteEntry } from '../common/readerNotes.js';
+
 /** The Reader selection menu, registered in the workbench (see reader.contribution.ts). */
 export const IReaderContextMenuService = createDecorator<IReaderContextMenuService>('readerContextMenuService');
 
 export interface IReaderContextMenuService {
 	readonly _serviceBrand: undefined;
-	show(context: IReaderSelectionContext, host: { ticketFolder: URI; chatHost: ReaderChatHost; tts: ReaderTts; refreshNotes?: () => void; latestChatAnswer?: () => string | undefined }, x: number, y: number): void;
-	/** Builds a note from a chat answer (ticket DEMOW-0122); resolves to the created ticket id. */
-	addAnswerToNote?(selectedText: string, answer: string, ticketFolder: URI): Promise<string | undefined>;
+	show(context: IReaderSelectionContext, host: IReaderMenuHost, x: number, y: number): void;
+	/** Appends a chat answer to one note (B6); resolves to the note's ticket id. */
+	addAnswerToNote?(selectedText: string, answer: string, host: IReaderMenuHost): Promise<string | undefined>;
+	/** The note list of one ticket (a driven check can call it). */
+	listNotes?(host: IReaderMenuHost): Promise<IReaderNoteEntry[]>;
 }
 
 /**
@@ -295,6 +300,7 @@ export class ReaderWidget extends Disposable {
 			const menu = accessor.get(IReaderContextMenuService);
 			menu.show(ctx, {
 				ticketFolder: this.options.ticketFolder,
+				fileService: this.options.fileService,
 				chatHost: this.chatHostWidget,
 				tts: this.tts,
 				refreshNotes: () => { void this.notesView.refresh(); }, // B5: refresh right after Make note

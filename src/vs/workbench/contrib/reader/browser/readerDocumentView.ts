@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, EventType, clearNode, isHTMLElement } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, EventType, clearNode } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -627,7 +627,7 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		span.textContent = item.str;
 		const fontSize = (item.height && item.height > 0 ? item.height : 12) * scale;
 		// the item's origin in viewport coordinates (PDF y grows up, the DOM y grows down)
-		const [px, py] = toPoint(item.transform[4], item.transform[5]);
+		const [, py] = toPoint(item.transform[4], item.transform[5]);
 		// a full-width block line: the line spans the whole page width and its height is the line's own
 		// height (the text height plus a little leading), so consecutive lines tile the page and the
 		// gaps between words and lines are still selectable (B2)

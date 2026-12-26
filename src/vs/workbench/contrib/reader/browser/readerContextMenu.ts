@@ -7,7 +7,9 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
@@ -15,6 +17,8 @@ import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNote
 import { orderSelectionTicketTypes } from '../../quickNotes/common/selectionTicket.js';
 import { revealResourceInPane } from '../../workspacesExplorer/browser/workspaceRevealInPane.js';
 import { buildAskAiPrompt, makeNoteTitle } from '../common/reader.js';
+import { IReaderNoteEntry, TICKET_FILE_CANDIDATES, readNoteChildren, readNoteBodyText } from '../common/readerNotes.js';
+import { encodeTicketDescription, replaceTicketReadmeDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { IReaderSelectionContext } from './readerDocumentView.js';
 import { ReaderChatHost } from './readerChatHost.js';
 import { ReaderTts } from './readerTts.js';
@@ -32,6 +36,7 @@ import { IReaderContextMenuService } from './readerWidget.js';
 /** Everything a selection menu needs to know (plus the widget parts it acts on). */
 export interface IReaderMenuHost {
 	readonly ticketFolder: URI;
+	readonly fileService: IFileService;
 	readonly chatHost: ReaderChatHost;
 	readonly tts: ReaderTts;
 	/** Refreshes the notes list (called right after a note was made, B5). */
@@ -78,7 +83,7 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 		if (context.place === 'chat' && latestAnswer) {
 			items.push(new Separator());
 			items.push(new Action('reader.addToNote', 'Add to note', ThemeIcon.asClassName(Codicon.add), true, async () => {
-				await this.addToNote(context, host.ticketFolder, text, latestAnswer!);
+				await this.addToNote(context, host, text, latestAnswer);
 			}));
 		}
 		items.push(new Separator());
@@ -126,34 +131,123 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 	}
 
 	/**
-	 * B6: appends a chat answer to a note: the selected chat text becomes the quote of a new note
-	 * whose description ends with the answer, so the note carries both the question context and the answer.
+	 * B6: appends a chat answer to ONE existing note: a quick pick of the notes of this ticket (the real
+	 * Note child tickets, read with readNoteChildren) plus a "New note" entry when the ticket has no note
+	 * yet. The answer goes under a `## Answer from the chat` section of the chosen note's description, so the
+	 * note keeps its quote and the user's own notes and gains the answer. Resolves to the note's ticket id.
 	 */
-	private async addToNote(context: IReaderSelectionContext, ticketFolder: URI, selectedText: string, answer: string): Promise<string | undefined> {
+	private async addToNote(context: IReaderSelectionContext, host: IReaderMenuHost, selectedText: string, answer: string): Promise<string | undefined> {
 		try {
-			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
-			const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
-			const description = `${buildAskAiPrompt(selectedText, context.fileName, context.page).replace(/\n+$/, '')}\n\n## Answer from the chat\n\n${answer.trim()}\n\n## My notes\n`;
-			const result = await this.conversionService.createTicketFromText({
-				parent: ticketFolder,
-				ticketType: noteType?.id ?? 'note',
-				title: makeNoteTitle(selectedText),
-				description,
-				userRequest: 'Add a chat answer to a note from the Reader component.',
-				sourceLabel: `the Reader chat${context.fileName ? ` with "${context.fileName}"` : ''}`,
-				parentLabel: basename(ticketFolder)
-			});
-			this.notificationService.info(`Note ${result.ticketId} created with the chat answer.`);
-			return result.ticketId;
+			const notes = await readNoteChildren(host.ticketFolder, host.fileService);
+			const target = await this.pickNoteTarget(notes);
+			if (!target) {
+				return undefined; // the picker was cancelled: nothing is made (A4 the same way)
+			}
+			if (target.kind === 'existing') {
+				await this.appendToNote(host, target.note, selectedText, answer, context);
+				return target.note.id;
+			}
+			return await this.makeNoteFromAnswer(host, selectedText, answer, context);
 		} catch (err) {
 			this.notificationService.error(`Could not add the answer to a note. Original error: ${(err as Error | undefined)?.message || String(err)}`);
 			return undefined;
 		}
 	}
 
-	/** Builds a note from a chat answer without a context menu (ticket DEMOW-0122 dev hook); the created ticket id. */
-	async addAnswerToNote(selectedText: string, answer: string, ticketFolder: URI): Promise<string | undefined> {
-		return this.addToNote({ place: 'chat', text: selectedText }, ticketFolder, selectedText, answer);
+	/** The quick pick of "Add to note": one entry per existing note, plus "New note" when there is none yet. */
+	private async pickNoteTarget(notes: readonly IReaderNoteEntry[]): Promise<
+		{ kind: 'existing'; note: IReaderNoteEntry } | { kind: 'new' } | undefined
+	> {
+		interface INoteItem extends IQuickPickItem { readonly noteId?: string; readonly isNew?: boolean }
+		const items: INoteItem[] = notes.map(note => ({
+			label: note.title,
+			description: note.excerpt || note.id,
+			detail: note.id,
+			noteId: note.id
+		}));
+		if (!notes.length) {
+			items.push({ label: 'New note', description: 'This ticket has no note yet; a new note is made', isNew: true });
+		}
+		const picked = await this.quickInputService.pick(items, {
+			title: 'Add to note',
+			placeHolder: 'Add the chat answer to which note?'
+		});
+		if (!picked) {
+			return undefined;
+		}
+		const item = picked as INoteItem;
+		if (item.isNew) {
+			return { kind: 'new' };
+		}
+		const note = notes.find(n => n.id === item.noteId);
+		return note ? { kind: 'existing', note } : undefined;
+	}
+
+	/** Appends the answer to one existing note: its body plus the answer section, written back to the note's own ticket file. */
+	private async appendToNote(host: IReaderMenuHost, note: IReaderNoteEntry, selectedText: string, answer: string, context: IReaderSelectionContext): Promise<void> {
+		const body = await readNoteBodyText(note, host.fileService);
+		const description = `${body.trim()}\n\n${answerSection(selectedText, answer, context)}`;
+		// the note keeps its title and gains the answer in its Description; the work log says what happened
+		await this.writeNoteDescription(host, note, description);
+		host.refreshNotes?.(); // B5: the list shows the updated note right away
+		this.notifyOpenedTicket(`The chat answer was added to note ${note.id}.`, note.uri);
+	}
+
+	/**
+	 * Writes a note's Description back to its own ticket file with the file service: the `- **Description**: ...`
+	 * line of the first ticket file that has one (README.md first, then ticket.md and the other names of
+	 * {@link TICKET_FILE_CANDIDATES}), stored with the project's own {@link replaceTicketReadmeDescription} so the
+	 * one-line `<br>` form every ticket reader decodes is kept. When no ticket file has a Description line yet, the
+	 * first ticket file gets one added after its heading. A note folder with no ticket file at all gets a README.md
+	 * with the real fields.
+	 */
+	private async writeNoteDescription(host: IReaderMenuHost, note: IReaderNoteEntry, description: string): Promise<void> {
+		for (const name of TICKET_FILE_CANDIDATES) {
+			for (const base of [URI.joinPath(note.uri, '.agents', name), URI.joinPath(note.uri, name)]) {
+				if (!await host.fileService.exists(base)) {
+					continue;
+				}
+				const content = (await host.fileService.readFile(base)).value.toString();
+				const replaced = replaceTicketReadmeDescription(content, description);
+				// the project's reader writes the one-line `<br>` form; when the file has no Description line the
+				// content is unchanged (found=false), so one line is added after the heading instead
+				const updated = replaced.found ? replaced.content : addDescriptionLine(content, description);
+				await host.fileService.writeFile(base, VSBuffer.fromString(updated));
+				return;
+			}
+		}
+		// no ticket file at all: the note is listed from its folder, so write a README.md with the real fields
+		const readme = `# ${note.id}\n\n- **Ticket ID**: ${note.id}\n- **Ticket Type**: note\n- **Title**: ${note.title}\n- **Description**: ${encodeTicketDescription(description)}\n`;
+		await host.fileService.writeFile(URI.joinPath(note.uri, '.agents', 'README.md'), VSBuffer.fromString(readme));
+	}
+
+	/** Makes a new note from the chat answer when the ticket has no note yet (the picker offered "New note"). */
+	private async makeNoteFromAnswer(host: IReaderMenuHost, selectedText: string, answer: string, context: IReaderSelectionContext): Promise<string | undefined> {
+		const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
+		const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
+		const description = `${buildAskAiPrompt(selectedText, context.fileName, context.page).replace(/\n+$/, '')}\n\n${answerSection(selectedText, answer, context)}`;
+		const result = await this.conversionService.createTicketFromText({
+			parent: host.ticketFolder,
+			ticketType: noteType?.id ?? 'note',
+			title: makeNoteTitle(selectedText),
+			description,
+			userRequest: 'Add a chat answer to a note from the Reader component.',
+			sourceLabel: `the Reader chat${context.fileName ? ` with "${context.fileName}"` : ''}`,
+			parentLabel: basename(host.ticketFolder)
+		});
+		host.refreshNotes?.(); // B5: the new note shows up right away
+		this.notificationService.info(`Note ${result.ticketId} created with the chat answer.`);
+		return result.ticketId;
+	}
+
+	/** Builds a note from a chat answer without a context menu (a driven check can call it); the created note's id. */
+	async addAnswerToNote(selectedText: string, answer: string, host: IReaderMenuHost): Promise<string | undefined> {
+		return this.addToNote({ place: 'chat', text: selectedText }, host, selectedText, answer);
+	}
+
+	/** The note list of one ticket, read with the real ticket readers (a driven check can call it). */
+	async listNotes(host: IReaderMenuHost): Promise<IReaderNoteEntry[]> {
+		return readNoteChildren(host.ticketFolder, host.fileService);
 	}
 
 	/** Makes a ticket of a workspace template type from the selection (quick pick of the types). */
@@ -208,4 +302,26 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 export function noteDescription(text: string, fileName?: string, page?: number): string {
 	const quote = buildAskAiPrompt(text, fileName, page).replace(/\n+$/, '');
 	return `${quote}\n\n## My notes\n`;
+}
+
+/**
+ * The answer section appended to a note by "Add to note" (B6): the question context as a quote, then the answer
+ * under `## Answer from the chat`, then an empty `## My notes` section for the user's own words.
+ */
+export function answerSection(selectedText: string, answer: string, context: IReaderSelectionContext): string {
+	const quote = buildAskAiPrompt(selectedText, context.fileName, context.page).replace(/\n+$/, '');
+	return `${quote}\n\n## Answer from the chat\n\n${(answer ?? '').trim()}\n\n## My notes\n`;
+}
+
+/**
+ * Adds a `- **Description**: ...` line to a ticket file that has none: after its heading line when there is one,
+ * otherwise at the top. The value uses the project's one-line `<br>` form ({@link encodeTicketDescription}).
+ */
+export function addDescriptionLine(content: string, description: string): string {
+	const eol = content.includes('\r\n') ? '\r\n' : '\n';
+	const lines = (content ?? '').split(/\r?\n/);
+	const heading = lines.findIndex(line => /^#{1,6}\s/.test(line.trim()));
+	const at = heading >= 0 ? heading + 1 : 0;
+	const line = `- **Description**: ${encodeTicketDescription(description)}`;
+	return [...lines.slice(0, at), line, ...lines.slice(at)].join(eol);
 }

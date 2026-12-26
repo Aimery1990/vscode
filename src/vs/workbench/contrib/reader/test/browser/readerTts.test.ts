@@ -137,9 +137,10 @@ suite('UI-178 Reader read aloud', () => {
 	function withFakeSpeechSynthesis(run: (spoken: string[]) => Promise<void>): Promise<void> {
 		const spoken: string[] = [];
 		// readerTts.ts reads mainWindow.speechSynthesis (base/browser/window.js exports `mainWindow = window`),
-		// so the fake has to go on the window object, not on globalThis. A browser window only has a getter
-		// for speechSynthesis, so the fake is defined with defineProperty (a plain assignment throws there);
-		// when even that fails (a frozen window), the real voice is left in place and the test still runs.
+		// so the fake has to go on the window object the module sees. Under a browser test that is the real
+		// window (a getter-only property, so defineProperty is used); under a bare `node --test` the shim puts
+		// a plain window object on globalThis, so the same defineProperty works there. When even that fails
+		// (a frozen window), the real voice is left in place and the test still runs.
 		const fake = {
 			speechSynthesis: {
 				cancel: () => { /* stops the previous reading aloud */ },
@@ -153,21 +154,32 @@ suite('UI-178 Reader read aloud', () => {
 				constructor(text: string) { this.text = text; }
 			}
 		};
-		let installed = true;
-		try {
-			Object.defineProperty(globalThis, 'speechSynthesis', { value: fake.speechSynthesis, configurable: true, writable: true });
-			Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: fake.SpeechSynthesisUtterance, configurable: true, writable: true });
-		} catch {
-			installed = false; // the window keeps its real speechSynthesis; the reading aloud still happens
+		const targets: Array<Record<string, unknown>> = [];
+		const g = globalThis as unknown as { window?: Record<string, unknown> };
+		if (g.window && typeof g.window === 'object') {
+			targets.push(g.window); // the window the module's mainWindow is (browser and node shim alike)
+		}
+		targets.push(globalThis as unknown as Record<string, unknown>); // and globalThis, when it is the window
+		let installed = false;
+		for (const target of targets) {
+			try {
+				Object.defineProperty(target, 'speechSynthesis', { value: fake.speechSynthesis, configurable: true, writable: true });
+				Object.defineProperty(target, 'SpeechSynthesisUtterance', { value: fake.SpeechSynthesisUtterance, configurable: true, writable: true });
+				installed = true;
+			} catch {
+				// this target keeps its real speechSynthesis; the reading aloud still happens
+			}
 		}
 		return run(spoken).finally(() => {
 			if (!installed) {
 				return;
 			}
-			try {
-				delete (globalThis as Record<string, unknown>)['speechSynthesis'];
-				delete (globalThis as Record<string, unknown>)['SpeechSynthesisUtterance'];
-			} catch { /* the fake stays: nothing else in the suite reads it */ }
+			for (const target of targets) {
+				try {
+					delete target['speechSynthesis'];
+					delete target['SpeechSynthesisUtterance'];
+				} catch { /* the fake stays: nothing else in the suite reads it */ }
+			}
 		});
 	}
 
