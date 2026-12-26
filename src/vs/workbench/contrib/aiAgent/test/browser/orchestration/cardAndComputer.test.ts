@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -14,7 +15,7 @@ import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
 import { formatAiAgentStep } from '../../../common/aiAgentOutput.js';
 import { limitsOfToolCalls } from '../../../common/aiRunLimit.js';
 import { jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
-import { act, Card, cases, command, Computer, decide, edit, ICardWorld, IHeld, plan, read, rewrite, say, taskOf, write } from './cardOnComputer.js';
+import { act, Card, cases, command, Computer, decide, edit, ICardWorld, IHeld, pictureOf, plan, read, rewrite, say, taskOf, write } from './cardOnComputer.js';
 
 suite('AI-07 the card and the computer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -25,7 +26,7 @@ suite('AI-07 the card and the computer', () => {
 		resetCurrentAnyAgentAccountForTests();
 	});
 
-	const computer = async (files: Readonly<Record<string, string>> = { 'a.txt': 'green', 'b.txt': 'green' }, git = true) => {
+	const computer = async (files: Readonly<Record<string, string | VSBuffer>> = { 'a.txt': 'green', 'b.txt': 'green' }, git = true) => {
 		const on = store.add(new Computer());
 		if (!git) {
 			on.commit = undefined;
@@ -695,6 +696,31 @@ suite('AI-07 the card and the computer', () => {
 			work: { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] }
 		});
 		assert.deepStrictEqual(await stateOf(on, r.stopReason), ['done', 'red', 'theirs too', 'theirs']);
+	});
+
+	test('AI-36: a committed picture that a test draws anew goes back, byte by byte; one whose old content nobody knows for certain stays as it is, and a protected one is not read', async () => {
+		const SHOT = 'results/shot.png';
+		const run = async (world: (on: Computer) => void | Promise<void>, line = 'shoot new') => {
+			const on = await computer({ 'a.txt': 'green', [SHOT]: pictureOf('old') });
+			await world(on);
+			const card = store.add(new Card(on));
+			const r = await card.run({
+				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', `${line} && has a.txt red`]) },
+				work: { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] }
+			});
+			const now = (await on.files.readFile(URI.file(`/p/${SHOT}`))).value;
+			return { end: r.stopReason, now: now.equals(pictureOf('old')) ? 'old' : now.equals(pictureOf('new')) ? 'new' : now.toString(), read: [...new Set(on.bytesRead)], notes: r.notices.join('\n') };
+		};
+		const back = await run(() => { });
+		assert.deepStrictEqual([back.end, back.now, back.read, /shot\.png\. It was put back/.test(back.notes)], ['done', 'old', [SHOT], true], back.notes);
+		// (the command names it, so it was looked at before; both pictures have the same size)
+		const named = await run(() => { }, `draw ${SHOT} new`);
+		assert.deepStrictEqual([named.end, named.now, named.read, /shot\.png\. It was put back/.test(named.notes)], ['done', 'old', [], true], named.notes);
+		// (the commit has only what stands for the picture: that must never come into its place)
+		const large = await run(on => { on.filter = 'lfs'; });
+		assert.deepStrictEqual([large.end, large.now, large.read, /Not put back: results\/shot\.png: its content at point \d+ was not kept/.test(large.notes)], ['done', 'new', [], true], large.notes);
+		const locked = await run(on => on.permissions.addEntry('/p/results').then(() => undefined));
+		assert.deepStrictEqual([locked.end, locked.now, locked.read, locked.notes.includes('shot')], ['done', 'new', [], false], locked.notes);
 	});
 
 	test('another program writes files while a command of the Executor runs that does not name them: they stay when the attempt goes back, and what the command names goes back', async () => {

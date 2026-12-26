@@ -33,12 +33,12 @@ import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { INotRun } from '../common/notRun.js';
 import { IAgentImage } from '../common/agentLoop.js';
-import { openedOnScreen, openShowsTheUser, PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, pictureArea, pictureTypeOf } from '../common/pictures.js';
+import { openedOnScreen, openShowsTheUser, isPictureName, PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, pictureArea, pictureTypeOf } from '../common/pictures.js';
 import { openPicture } from './modelImage.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
-import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
+import { bytesInCommit, filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, ShellRead, textInCommit } from './repoEvidence.js';
 import { endInterruptedTries, IBroughtBack, IRestoreHost, RestorePointRun } from './restorePointRun.js';
-import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
+import { RESTORE_LIMITS, RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
@@ -313,6 +313,8 @@ const READING_TOOLS: readonly string[] = [LIST_FILES_TOOL, READ_FILE_TOOL, SEARC
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 /** CI-251: at most this many files of a repository are compared around a command. */
 const MAX_COMPARED_REPO_FILES = 200;
+/** AI-36: so many pictures (and other files that are no plain text) a command changed are read from git, each with programs of its own. */
+const MAX_BYTES_BEFORE = 20;
 /** AI-07: at most this many files a command names are compared around it. */
 const MAX_NAMED_FILES = 20;
 /** CI-251: a repository that takes longer to ask for its state is not asked again. */
@@ -2071,7 +2073,8 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			const c = await this.fileService.readFile(uri);
 			ctx?.restore?.hold(path, c.value.buffer, stat.executable);
-			return looksBinary(c.value.buffer) ? `[binary file, ${stat.size} bytes]` : c.value.toString();
+			// (another picture can have just as many bytes)
+			return looksBinary(c.value.buffer) ? `[binary file, ${stat.size} bytes, sha1 ${(await hashAsync(c.value)).slice(0, 10)}]` : c.value.toString();
 		} catch {
 			return undefined;
 		}
@@ -2091,7 +2094,7 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/** CI-258: what the result says about a change that was just written (changeFeedback.ts); a file that likely holds secrets: nothing. */
 	private async feedbackOn(path: string, before: string | undefined, after: string, rewrite: boolean, ctx: ICodingToolContext): Promise<Record<string, unknown>> {
-		if (isLikelySecretPath(path) || (rewrite && (before === undefined || /^\[(?:large|binary) file, \d+ bytes\]$/.test(before)))) {
+		if (isLikelySecretPath(path) || (rewrite && (before === undefined || /^\[(?:large|binary) file, \d+ bytes(?:, sha1 \w+)?\]$/.test(before)))) {
 			return {};
 		}
 		let syntax: ISyntaxCheckResult | undefined;
@@ -2755,6 +2758,14 @@ export class CodingToolsService implements ICodingToolsService {
 				return undefined;
 			}
 		};
+		const shell: ShellRead = async script => {
+			try {
+				return await svc.execShell(generateUuid(), { shell: 'sh', script, cwd: before.root, timeoutMs: 5000, maxOutputBytes: 2 * RESTORE_LIMITS.fileBytes, ...insideLimit(ctx) });
+			} catch {
+				return undefined;
+			}
+		};
+		let read = 0;
 		const moved = now.head !== before.state.head;
 		const log = moved ? await git(GIT_HEAD_LOG_ARGS) : undefined;
 		const commits = log?.exitCode === 0 ? newCommits(log.stdout, before.state.head) : [];
@@ -2781,6 +2792,13 @@ export class CodingToolsService implements ICodingToolsService {
 				: secret ? NOT_READ
 					: stamp === undefined ? await textInCommit(git, before.state.head, rel)
 						: before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE;
+			if (ctx.restore && stamp === undefined && old !== undefined && !secret && (isPictureName(rel) || old.includes('\uFFFD')) && read++ < MAX_BYTES_BEFORE) {
+				// AI-36: this is not its text, and a restore point has to know what it was
+				const bytes = await bytesInCommit(git, shell, before.state.head, rel);
+				if (bytes) {
+					ctx.restore.hold(path, bytes.buffer);
+				}
+			}
 			const was = s.stamp ? undefined : now.files.get(rel)?.was;
 			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path);
 			if (!sameText(old, text)) {
