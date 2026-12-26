@@ -417,14 +417,19 @@ export class Verification {
 		const earlier = before.filter(c => c.how === 'command' || c.how === 'file');
 		// (a test that was taken out after its step was done, and is read now: nobody looked yet)
 		const owed = before.filter(c => c.how === 'look' && c.late && !task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass')));
-		/** It passed at an attempt of this task, or a test it was written instead of did. (The model names that one: only what was there before it counts, or two could name each other.) */
-		const passedBefore = (c: IJobCase, cases: readonly IJobCase[]): boolean => {
+		/**
+		 * It passed at an attempt of this task, or a test it was written instead of did. (The model names that one: only what was
+		 * there before it counts, or two could name each other. And when it gave nothing in its own step, that step was taken with it.)
+		 */
+		const passedBefore = (c: IJobCase, home: IJobStep | undefined): boolean => {
+			const cases = home?.cases ?? [];
 			const [at, old] = [cases.indexOf(c), cases.findIndex(x => x.id === c.replaces)];
-			return task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass')) || (old >= 0 && old < at && passedBefore(cases[old], cases));
+			return task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass'))
+				|| (old >= 0 && old < at && !home?.attempts.some(a => outcomeOf(a, c.id)) && passedBefore(cases[old], home));
 		};
 		const addTested = (r: Got) => {
 			const c = r.got === 'pass' || r.got === 'fail' ? undefined : earlier.find(x => x.id === r.id);
-			add(c && passedBefore(c, plan.find(s => s.cases.includes(c))?.cases ?? []) ? { ...r, worked: true } : r);
+			add(c && passedBefore(c, plan.find(s => s.cases.includes(c))) ? { ...r, worked: true } : r);
 		};
 		let failed = false;
 		const told = (r: Got) => {

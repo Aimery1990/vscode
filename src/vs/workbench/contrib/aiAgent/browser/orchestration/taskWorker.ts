@@ -11,7 +11,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
-import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
+import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
@@ -893,8 +893,10 @@ export class TaskWorker {
 		if (reply.value?.decision === 'block' && !reply.value.question && this.start === 'again' && (report.by === 'text' || report.by === 'tool') && onlyDoubts(this.task, step, attempt)) {
 			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: `Nobody can make this answer better, so it is given together with the doubt. The Judge: ${reply.value.why}`, causes: [], evidence: [] };
 		}
-		// (what the program may do without a Judge: a step is only taken when everything passed twice, with the program as it is now, and when the Judge did not say something else)
-		const asTheTests = allPassedTwice(step, attempt) && !this.e.facts.oldBuild(this.task.id) && (!said || said.decision === 'continue');
+		// (what the program may do without a Judge: a step is only taken when everything passed twice, with the program as it is now, and when the Judge did not say something else, now or since the first of the two)
+		const first = lookBefore(step, attempt);
+		const named = !!first && step.attempts.some(a => a.n >= first.n && a.n < attempt.n && !!a.judgment?.next);
+		const asTheTests = allPassedTwice(step, attempt) && !named && !this.e.facts.oldBuild(this.task.id) && (!said || said.decision === 'continue');
 		const open = takesAsItIs(this.task, step, attempt) && !asTheTests ? allowed.filter(d => d !== 'continue') : allowed;
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }

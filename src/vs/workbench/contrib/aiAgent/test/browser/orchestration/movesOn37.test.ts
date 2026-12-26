@@ -398,6 +398,18 @@ suite('AI-37 going on only while something moves', () => {
 		assert.ok(told[1].includes('all tests of this step pass') && told[1].includes('Then finish the step'), told[1]);
 	});
 
+	test('the Judge said "go on" and named what is missing, and its next reply cannot be used: the program does not take the step in its place', async () => {
+		// (the second look: everything passes again, the last word of the Judge is still open)
+		for (const silent of [false, true]) {
+			let asked = 0;
+			const last = silent ? [act(write('a.txt', 'red ok')), ...reads(3), say(''), say('')] : [act(write('a.txt', 'red ok')), ...reads(39)];
+			const { b, story } = await run([act(write('a.txt', 'red')), ...reads(39), act(write('a.txt', 'half')), ...reads(39), ...last, ...reads(40), say('Both are there.')], {
+				cases: easy, judge: () => ++asked === 1 ? judge('continue', { next: '' }) : asked === 2 ? judge('continue', { next: 'Write docs.md, it was asked for' }) : 'I cannot say.'
+			});
+			assert.deepStrictEqual(story.slice(0, 4), ['rule: continue, progress', 'judge: continue, regression', 'judge: continue, progress', 'program: retry, progress'], b.story().join('\n'));
+		}
+	});
+
 	test('the Judge says "not finished" and forgets to say why: that counts, and the program does not take the step in its place', async () => {
 		for (const more of [{ causes: [{ cause: 'executor', why: 'Chapters 5 to 12 are missing' }], next: 'Write chapters 5 to 12' }, { causes: [], next: '' }]) {
 			const { b, story } = await run([act(write('a.txt', 'red')), ...reads(79), act(write('a.txt', 'red, all of it')), say('It is red.')], { cases: easy, judge: () => judge('retry', { ...more, why: '' }) });
@@ -455,6 +467,23 @@ suite('AI-37 going on only while something moves', () => {
 		for (const usable of [true, false]) {
 			const { b, asked, told, taken } = await hangsLater(all => all.length === 1 ? judge('revise', { wrong_cases: [{ id: 'S1/C1', why: 'It is written wrongly', quote: '' }] }) : usable ? judge(/The work is finished: continue/.test(all.at(-1)!) ? 'continue' : 'retry', { next: `Look why the window hangs, ${all.length}` }) : 'I cannot say.', [proof(SEEN, 'win a.txt again', { replaces: 'C1' })]);
 			assert.deepStrictEqual([b.store.job.tasks[0].steps.flatMap(x => x.cases).some(c => c.replaces === 'T1/S1/C1'), taken, told, asked.some(a => a.includes('Everything passes'))], [true, [], [], false], b.story().join('\n'));
+		}
+	});
+
+	test('the test of a step before was found wrong while that step was open, and the new one never gave a result: that step was taken with it, so it holds up nothing after it', async () => {
+		const RED = 'b.txt says red', LONG = 'a.txt is long';
+		const steps = [{ title: 'A', why: 'x', expected: [SEEN, LONG], files: ['a.txt'] }, { title: 'B', why: 'x', expected: [RED], files: ['b.txt'] }];
+		const hand = act({ name: 'submit_step_result', args: { result: 'a is there' } });
+		for (const silent of [true, false]) {
+			let asked = 0;
+			const { b } = await run([
+				act({ name: 'submit_plan', args: { steps } }), act(write('a.txt', 'good')), hand, act(write('a.txt', 'fine long')), hand, hand, act(write('b.txt', 'red')), ...(silent ? Array(8).fill(say('')) : reads(200))
+			], {
+				planner: () => planOf([{ title: 'Both', done_when: [SEEN, LONG, RED], size: 'large', changes: ['a.txt', 'b.txt'] }]),
+				cases: user => ({ cases: /It is written wrongly/.test(user) ? [proof(SEEN, 'hangs a.txt long', { replaces: 'C1' })] : /=== THE STEP ===[^=]*Expected:\n- b\.txt/.test(user) ? [proof(RED, 'has b.txt red')] : [proof(SEEN, 'has a.txt good'), proof(LONG, 'has a.txt long')] }),
+				judge: user => ++asked === 1 ? judge('retry', { next: 'It has to be long' }) : asked === 2 ? judge('revise', { wrong_cases: [{ id: 'C1', why: 'It is written wrongly', quote: SEEN }] }) : judge(/^- continue:/m.test(user) ? 'continue' : 'retry', { next: '' })
+			});
+			assert.deepStrictEqual([ends(b).slice(0, 2), ends(b)[2]?.split(' ').slice(0, 2), b.store.events.some(e => e.e === 'got' && !!e.worked)], [['completed', 'T1/S1 unproven 3'], ['T1/S2', 'unproven'], false], b.story().join('\n'));
 		}
 	});
 
