@@ -86,16 +86,30 @@ export type TaskGroup = TaskState | 'retry' | 'not_done';
 
 export interface ITaskNow extends IWords {
 	readonly group: TaskGroup;
+	/** The second and last short line of a state: "Tried 5 times · after T3, T5". */
+	readonly second?: string;
+	/** What it waits for in whole sentences: for the details and the tooltip. */
+	readonly detail?: string;
 	/** It waits for an answer of the user. */
 	readonly asks?: boolean;
 }
 
-/** Tasks in a short line; more than there is room for are counted. */
-const someTasks = (names: readonly string[]) => names.length > 5 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ');
+/** A line that may end with the ids of tasks, in `max` characters: as many ids as there is room for, never half of one. */
+export function fitTasks(line: string, max: number): string {
+	let text = line;
+	while (text.length + (text === line ? 0 : 3) > max && /, T[\d.]+$/.test(text)) {
+		text = text.slice(0, text.lastIndexOf(', '));
+	}
+	return text === line ? line : `${text}...`;
+}
+
+/** "Waits for T1 and T3": the label says that already. */
+const SAYS_ONLY_WHAT_FOR = /^waits for (its turn|(T[\d.]+(, | and )?)+)\.?$/i;
+
 const TASK_ENDS_BADLY: readonly TaskState[] = ['failed', 'cancelled'];
 
-/** The attempts of a task in which somebody worked, in all of its plans. */
-const triesOf = (t: IJobTask) => t.steps.flatMap(s => s.attempts).filter(a => a.start !== 'recheck');
+/** How often a task was tried: the attempts the steps show, of all of its plans, without the steps that were finished. */
+const triesOf = (t: IJobTask) => t.steps.filter(s => !FINISHED_STEPS.includes(s.state)).reduce((n, s) => n + s.attempts.length, 0);
 
 /** What did not pass in the last attempt: the tests, or what was said about it. */
 export function notPassed(job: IJob, t: IJobTask): string[] {
@@ -108,55 +122,57 @@ export function notPassed(job: IJob, t: IJobTask): string[] {
 /** UI-226: what a task is doing, or what exactly it waits for: the same words in the graph, the tree, the list, the texts and on the phone. The state of the engine stays as it is. `live`: the job goes on now. */
 export function taskNow(job: IJob, t: IJobTask, live = !job.end): ITaskNow {
 	const said = taskStateWords(t);
-	const now = (label: string, why?: string, more: Partial<ITaskNow> = {}): ITaskNow => ({ ...words(label, why), group: t.state, ...more });
+	const now = (label: string, more: Partial<ITaskNow> = {}): ITaskNow => ({ label, group: t.state, ...more });
+	const ids = (names: readonly string[]) => names.join(', ');
 	if (t.state === 'running' || t.state === 'analyzing') {
-		const label = live ? said.label : 'Interrupted';
-		return now(t.secondRound ? `${label}, second round` : label, said.why);
+		return { ...now(live ? said.label : 'Interrupted', t.secondRound ? { second: 'Second round' } : {}), ...(said.why ? { why: said.why } : {}) };
 	}
 	if (t.state === 'queued') {
 		const beside = job.tasks.find(o => o !== t && ['running', 'analyzing', 'ready'].includes(o.state) && !childrenOf(job, o.id).length && !mayRunTogether(t, o));
-		return beside ? now(`Waiting for ${beside.id}: ${changeTheSame(t, beside) ? 'same file' : 'its files are not known yet'}`) : now(said.label, said.why);
+		return beside ? now(`Waiting for ${beside.id}`, { detail: changeTheSame(t, beside) ? `${beside.id} changes the same file.` : `It is not known yet whether ${beside.id} changes the same files.` })
+			: now(said.label, said.why && !SAYS_ONLY_WHAT_FOR.test(said.why) ? { detail: said.why } : {});
 	}
-	const tries = triesOf(t).length;
-	const tried = tries ? `Tried ${tries === 1 ? 'once' : `${tries} times`}.` : '';
-	const failed = () => now(TASK_STATE_LABELS.failed, tries ? `Did not pass: ${inOneLine(notPassed(job, t))}` : said.why, { group: 'failed' });
+	const tries = triesOf(t);
+	const tried = tries ? `tried ${tries === 1 ? 'once' : `${tries} times`}` : '';
+	const failed = () => now([TASK_STATE_LABELS.failed, tried].filter(x => x).join(' \u00b7 '), { group: 'failed', ...(said.why ? { detail: said.why } : {}) });
 	const badly = [...new Set(t.needs.filter(n => TASK_ENDS_BADLY.includes(taskOf(job, n.on)?.state ?? 'draft') && n.state !== 'met' && n.kind !== 'logical').map(n => n.on))];
+	const notInThisRun = (on: readonly string[]) => `It is not done in this run: it needs ${listOf(on)}, which ${on.length > 1 ? 'were' : 'was'} not finished.`;
 	if (t.state === 'failed') {
-		return !tries && badly.length ? now(TASK_GROUP_LABELS.not_done, `It needs ${someTasks(badly)}, which ${badly.length > 1 ? 'were' : 'was'} not finished.`, { group: 'not_done' }) : failed();
+		return !tries && badly.length ? now(TASK_GROUP_LABELS.not_done, { group: 'not_done', detail: notInThisRun(badly) }) : failed();
 	}
 	if (t.state !== 'blocked') {
-		return now(said.label, said.why);
+		return { ...now(said.label), ...(said.why ? { why: said.why } : {}) };
 	}
 	if (t.blocker?.kind === 'user') {
-		return now('Waiting for your answer', job.questions.find(q => q.id === t.blocker!.question)?.question ?? t.blocker.what, { asks: true });
+		return now('Waiting for your answer', { asks: true, detail: job.questions.find(q => q.id === t.blocker!.question)?.question ?? t.blocker.what });
 	}
 	if (t.blocker) {
 		if (t.secondRound) {
 			return failed();
 		}
-		const others = tasksThatGoOn(job).filter(o => o !== t).map(o => o.id);
-		const next = !live ? '' : others.length ? `Will try again when ${others.length > 5 ? `the ${others.length} other tasks` : listOf(others)} ${others.length > 1 ? 'are' : 'is'} done.` : 'Will try again now.';
-		return now(TASK_GROUP_LABELS.retry, [tried, next].filter(x => x).join(' '), { group: 'retry' });
+		const others = live ? tasksThatGoOn(job).filter(o => o !== t).map(o => o.id) : [];
+		const second = [tried, others.length ? `after ${ids(others)}` : ''].filter(x => x).join(' \u00b7 ');
+		return now(TASK_GROUP_LABELS.retry, {
+			group: 'retry', ...(second ? { second: second.charAt(0).toUpperCase() + second.slice(1) } : {}),
+			detail: !live ? 'It was set aside. The run is not going on now.' : others.length ? `It is tried again in another way when ${listOf(others)} ${others.length > 1 ? 'have' : 'has'} ended.` : 'It is tried again in another way now.'
+		});
 	}
 	if (badly.length) {
-		return now(`Waiting for ${someTasks(badly.map(id => `${id} (${taskNow(job, taskOf(job, id)!).label.toLowerCase()})`))}`, `This task is not done in this run, because it needs ${someTasks(badly)}.`);
+		return now(`Waiting for ${ids(badly)}`, { detail: notInThisRun(badly) });
 	}
 	const open = t.needs.filter(n => n.state === 'open');
 	// (what it needs is there, but is being corrected)
 	const waited = [...new Set(open.flatMap(n => taskOf(job, n.on)?.state === 'completed' ? job.tasks.filter(o => o.repairs === n.on && !isEnded(o)).map(o => o.id) : [n.on]))];
 	const on = waited.length ? waited : childrenOf(job, t.id).filter(p => !isEnded(p)).map(p => p.id);
 	if (!on.length) {
-		return now(said.label, said.why);
+		return now(said.label, said.why && !SAYS_ONLY_WHAT_FOR.test(said.why) ? { detail: said.why } : {});
 	}
-	const standing = (id: string) => {
-		const o = taskOf(job, id);
-		const group = o && o.state === 'blocked' && o.blocker ? taskNow(job, o).group : undefined;
-		return group === 'retry' ? `${id} (retry later)` : group === 'failed' ? `${id} (failed)` : id;
-	};
-	const lost = on.filter(id => standing(id).endsWith('(failed)') && open.some(n => n.on === id && n.kind !== 'logical'));
-	const same = open.length > 0 && open.every(n => n.kind === 'logical' && !!taskOf(job, n.on) && changeTheSame(t, taskOf(job, n.on)!));
-	return now(`Waiting for ${someTasks(on.map(standing))}${same ? ': same file' : ''}`, lost.length ? `This task is not done in this run, because it needs ${someTasks(lost)}.` : undefined);
+	const lost = open.filter(n => n.kind !== 'logical' && taskOf(job, n.on)?.state === 'blocked' && taskOf(job, n.on)!.blocker && taskNow(job, taskOf(job, n.on)!, live).group === 'failed').map(n => n.on);
+	return now(`Waiting for ${ids(on)}`, lost.length ? { detail: notInThisRun([...new Set(lost)]) } : said.why && !SAYS_ONLY_WHAT_FOR.test(said.why) ? { detail: said.why } : {});
 }
+
+/** Why a task is in its state, as a line of a text. */
+export const taskReason = (now: ITaskNow): string[] => now.detail ? [now.second ? `${now.second}. ${now.detail}` : now.detail] : stateLine(now);
 
 const listOf = (names: readonly string[]) => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? '';
 
@@ -630,7 +646,7 @@ function taskText(job: IJob, t: IJobTask): string[] {
 	return [
 		`${t.id} ${t.title} [${state.label}]`,
 		...indented([
-			...stateLine(state),
+			...taskReason(state),
 			...(t.why ? [`Why: ${t.why}`] : []),
 			...(taskOrigin(t) ? [`Origin: ${taskOrigin(t)}`] : []),
 			...(t.join ? [`Put together at the end: ${t.join}`] : []),

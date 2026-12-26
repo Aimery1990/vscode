@@ -54,7 +54,7 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 			const name = [stepName(job, s.id), `"${s.title}"`].filter(x => x).join(' ');
 			// (the newest one says what the task does now)
 			const now = a.judgment && a === newest && (t.state === 'blocked' || t.state === 'failed') ? taskNow(job, t) : undefined;
-			const next = now ? now.group === 'retry' ? now.why : now.group === 'failed' ? '' : now.label : a.judgment && `Next: ${decisionWords(a.judgment).label}`;
+			const next = now ? now.group === 'retry' || now.group === 'failed' ? now.second : now.label : a.judgment && `Next: ${decisionWords(a.judgment).label}`;
 			out.push({
 				at: a.judgment?.at ?? a.endedAt ?? '',
 				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : resultState(a), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }

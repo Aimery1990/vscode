@@ -7,7 +7,7 @@ import { formatRunDuration } from '../../../workflowsManager/common/ticketRunHis
 import type { IRunLogLine } from '../aiAgentRunLog.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { applyJobEvent, AttemptStart, BlockedKind, BlockerKind, CaseHow, CaseKind, CaseResult, currentAttempt, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, IJob, IJobAction, IJobFile, IJobStep, IJobTask, JOB_ROLES, JobEnd, JobEvent, JobEventKind, JobPhase, JudgedBy, NeedKind, NeedState, newJob, planSteps, ProgressClass, ReportBy, RequirementState, StepState, TASK_STATES, taskOf, taskOfId } from './jobModel.js';
-import { ATTEMPT_LABELS, decisionWords, jobStateWords, jobSummaryLine, needWords, openPoints, planWords, questionLines, requirementWords, stateLine, stepFields, stepName, taskNow, tasksInOrder, uncheckedPoints, useLines, wholeIds, withNames } from './jobText.js';
+import { ATTEMPT_LABELS, decisionWords, jobStateWords, jobSummaryLine, needWords, openPoints, planWords, questionLines, requirementWords, stepFields, stepName, taskNow, taskReason, tasksInOrder, uncheckedPoints, useLines, wholeIds, withNames } from './jobText.js';
 import { inOneLine } from './textParts.js';
 
 /*
@@ -334,7 +334,7 @@ function taskLines(job: IJob, t: IJobTask): string[] {
 	const old = t.steps.filter(s => !steps.includes(s));
 	return [
 		`### ${t.id} ${md(t.title, 200)}: ${state.label}`, '',
-		...stateLine(state).map(x => `- ${say(x)}`),
+		...taskReason(state).map(x => `- ${say(x)}`),
 		...(t.why ? [`- Why: ${say(t.why)}`] : []),
 		...(t.doneWhen.length ? [`- Done when: ${inOneLine(t.doneWhen.map(l => say(l)))}`] : []),
 		...given.map(p => {

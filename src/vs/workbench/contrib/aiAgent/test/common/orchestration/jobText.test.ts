@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { formatAbsoluteRunTime, formatClockTime } from '../../../../workflowsManager/common/ticketRunHistory.js';
 import { applyJobEvent, AttemptStart, BlockedKind, BlockerKind, CaseHow, CaseResult, Decision, FailureCause, IJob, IJobCase, IJobNeed, IJudgment, JobEnd, JobEvent, JobEventInput, JobEventKind, JobPhase, JudgedBy, newJob, ProgressClass, ReportBy, RequirementState, SECOND_ROUND, stepOf, taskOf, TaskState } from '../../../common/orchestration/jobModel.js';
-import { caseBeforeWords, caseHowWords, changedNames, decisionWords, historyLine, IStepField, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notChecked, notPassed, openPoints, progressWords, questionLines, requirementWords, stateLine, stepFields, stepName, taskNow, taskStateWords, uncheckedPoints, useLines, withNames } from '../../../common/orchestration/jobText.js';
+import { caseBeforeWords, caseHowWords, changedNames, decisionWords, fitTasks, historyLine, IStepField, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notChecked, notPassed, openPoints, progressWords, questionLines, requirementWords, stateLine, stepFields, stepName, taskNow, taskStateWords, uncheckedPoints, useLines, withNames } from '../../../common/orchestration/jobText.js';
 import { bigJob, PlayedJob, secondRound, smallJob } from './jobSamples.js';
 
 /** What `of` gives for each word of a type (a word that is missing in `words` is a compile error). */
@@ -68,7 +68,8 @@ suite('Agent engine: the words about a job', () => {
 
 	test('UI-226: every kind of waiting says what for; tried without success is not like not begun', () => {
 		const j = begun(6);
-		const now = (id: string) => { const { group, label, why, asks } = taskNow(j.job, taskOf(j.job, id)!); return [group, label, ...(why ? [why] : []), ...(asks ? ['asks'] : [])]; };
+		const now = (id: string) => { const { group, label, second, asks } = taskNow(j.job, taskOf(j.job, id)!); return [group, label, ...(second ? [second] : []), ...(asks ? ['asks'] : [])]; };
+		const detail = (id: string) => taskNow(j.job, taskOf(j.job, id)!).detail;
 		const state = (task: string, s: TaskState, why?: string) => j.add({ e: 'task_state', task, state: s, ...(why ? { why } : {}) });
 		const need = (task: string, on: string, kind: 'data' | 'logical' | 'completion' = 'completion') => j.add({ e: 'need', task, on, kind, state: 'open' });
 		// T2 needs what is not done yet, T4 only the same file
@@ -82,37 +83,45 @@ suite('Agent engine: the words about a job', () => {
 		j.attempt('T1/S1', 2, { report: 'x', got: { 1: ['fail', 'still no file'] }, judge: ['judge', 'none', 'block', 'it does not work'] });
 		j.add({ e: 'blocker', task: 'T1', kind: 'aside', what: 'it does not work' });
 		state('T1', 'blocked', 'it does not work');
-		assert.deepStrictEqual([now('T1'), now('T2')], [['retry', 'Retry later', 'Tried 2 times. Will try again when T3, T4, T5 and T6 are done.'], ['blocked', 'Waiting for T1 (retry later), T3']]);
+		assert.deepStrictEqual([now('T1'), now('T2')], [['retry', 'Retry later', 'Tried 2 times \u00b7 after T3, T4, T5, T6'], ['blocked', 'Waiting for T1, T3']]);
+		assert.strictEqual(detail('T1'), 'It is tried again in another way when T3, T4, T5 and T6 have ended.');
 		assert.deepStrictEqual([notPassed(j.job, taskOf(j.job, 'T1')!), jobSummaryLine(j.job)], [['File 1 is there: still no file.'], '0 of 6 tasks done, 1 waiting, 1 retry later, 4 planned']);
 		// the user
 		j.add({ e: 'question', id: 'Q1', question: 'Which red?', task: 'T3' }, { e: 'blocker', task: 'T3', kind: 'user', what: 'Which red?', question: 'Q1' });
 		state('T3', 'blocked', 'Which red?');
-		assert.deepStrictEqual([now('T3'), now('T1')[2]], [['blocked', 'Waiting for your answer', 'Which red?', 'asks'], 'Tried 2 times. Will try again when T4, T5 and T6 are done.']);
+		assert.deepStrictEqual([now('T3'), now('T1')[2]], [['blocked', 'Waiting for your answer', 'asks'], 'Tried 2 times \u00b7 after T4, T5, T6']);
+		assert.strictEqual(detail('T3'), 'Which red?');
 		// the second round, and given up
 		j.add({ e: 'unblocked', task: 'T1', why: SECOND_ROUND });
 		state('T1', 'running');
-		assert.deepStrictEqual(now('T1'), ['running', 'Running, second round']);
+		assert.deepStrictEqual(now('T1'), ['running', 'Running', 'Second round']);
 		j.attempt('T1/S1', 3, { report: 'x', got: { 1: ['fail', 'never'] }, judge: ['judge', 'none', 'block', 'no way'] });
 		j.add({ e: 'blocker', task: 'T1', kind: 'aside', what: 'no way' });
 		state('T1', 'blocked', 'no way');
-		assert.deepStrictEqual([now('T1'), now('T2')], [['failed', 'Failed', 'Did not pass: File 1 is there: never.'], ['blocked', 'Waiting for T1 (failed), T3', 'This task is not done in this run, because it needs T1.']]);
+		assert.deepStrictEqual([now('T1'), now('T2')], [['failed', 'Failed \u00b7 tried 3 times'], ['blocked', 'Waiting for T1, T3']]);
+		assert.strictEqual(detail('T2'), 'It is not done in this run: it needs T1, which was not finished.');
 		// the engine writes that at the end
 		state('T1', 'failed', 'no way');
 		state('T2', 'failed', 'Needs T1, which was not finished');
-		assert.deepStrictEqual([now('T1')[1], now('T2')], ['Failed', ['not_done', 'Not done', 'It needs T1, which was not finished.']]);
+		assert.deepStrictEqual([now('T1')[1], now('T2')], ['Failed \u00b7 tried 3 times', ['not_done', 'Not done']]);
+		assert.deepStrictEqual([detail('T1'), detail('T2')], ['no way', 'It is not done in this run: it needs T1, which was not finished.']);
 	});
 
 	test('UI-226: a free place, the same file, a part, many tasks', () => {
 		const j = begun(1);
 		const task = (id: string, changes: string[]) => j.add({ e: 'task', id, title: id, why: 'So', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan', changes });
-		const label = (id: string) => taskNow(j.job, taskOf(j.job, id)!).label;
+		const now = (id: string) => taskNow(j.job, taskOf(j.job, id)!);
+		const label = (id: string) => now(id).label;
 		['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'].forEach((id, i) => task(id, [i < 2 ? 'a.ts' : `${id}.ts`]));
 		j.add({ e: 'task_state', task: 'T2', state: 'running' }, { e: 'task_state', task: 'T3', state: 'queued', why: 'Waits for T2, which also changes a.ts' }, { e: 'task_state', task: 'T4', state: 'queued', why: 'Waits for its turn' });
-		assert.deepStrictEqual([label('T3'), label('T4')], ['Waiting for T2: same file', 'In line']);
+		assert.deepStrictEqual([label('T3'), label('T4')], ['Waiting for T2', 'In line']);
+		assert.strictEqual(now('T3').detail, 'T2 changes the same file.');
 		j.add({ e: 'need', task: 'T3', on: 'T2', kind: 'logical', state: 'open' }, { e: 'task_state', task: 'T3', state: 'blocked', why: 'Waits for T2 (it also changes a.ts)' });
 		for (const on of ['T2', 'T3', 'T4', 'T5', 'T6', 'T7']) { j.add({ e: 'need', task: 'T8', on, kind: 'completion', state: 'open' }); }
 		j.add({ e: 'task_state', task: 'T8', state: 'blocked' });
-		assert.deepStrictEqual([label('T3'), label('T8')], ['Waiting for T2: same file', 'Waiting for T2, T3, T4, T5 and 2 more']);
+		assert.deepStrictEqual([label('T3'), label('T8')], ['Waiting for T2', 'Waiting for T2, T3, T4, T5, T6, T7']);
+		assert.deepStrictEqual([27, 200, 5].map(max => fitTasks(label('T8'), max)), ['Waiting for T2, T3, T4...', label('T8'), 'Waiting for T2...'], 'never half of a name');
+		assert.strictEqual(fitTasks('Running, 10 of 12 parts done', 27), 'Running, 10 of 12 parts done', 'only names of tasks are left out');
 	});
 
 	test('how a test looks at the work, and what it gave before', () => {

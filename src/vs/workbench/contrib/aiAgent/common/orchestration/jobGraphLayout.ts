@@ -66,7 +66,7 @@ export interface IJobGraphLayout {
 	readonly conditions: readonly IGraphCondition[];
 }
 
-export const GRAPH_BOX = { width: 164, height: 86 } as const;
+export const GRAPH_BOX = { width: 164, height: 78 } as const;
 export const GRAPH_ARROW = 7;
 /** Free room around the whole graph, for borders, the focus ring and a scroll bar that lies on it. */
 const PAD = 12;

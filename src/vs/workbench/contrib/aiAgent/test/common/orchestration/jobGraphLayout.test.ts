@@ -337,7 +337,7 @@ suite('AI-07 jobGraphLayout', () => {
 
 		test('how many boxes stand side by side: what the room allows, at least two', () => {
 			assert.deepStrictEqual([boxesAcross('down', 0), boxesAcross('down', 400), boxesAcross('down', 24 + 3 * 164 + 2 * 28), boxesAcross('down', 24 + 3 * 164 + 2 * 28 - 1)], [2, 2, 3, 2]);
-			assert.deepStrictEqual([boxesAcross('right', 100), boxesAcross('right', 420)], [2, 3]);
+			assert.deepStrictEqual([boxesAcross('right', 100), boxesAcross('right', 420)], [2, 4]);
 		});
 	});
 

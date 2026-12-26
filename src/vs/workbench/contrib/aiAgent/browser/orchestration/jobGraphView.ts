@@ -11,7 +11,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { accIconButton, accInfoButton, AccInfoLine } from '../../../customModules/browser/componentCardStyles.js';
 import { boxesAcross, GRAPH_ARROW, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { childrenOf, currentStep, IJob, IJobTask, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
-import { TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
+import { fitTasks, TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
 import { drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { jobIcon, taskVisual, toneClass } from './jobIcons.js';
 import './media/jobGraph.css';
@@ -48,6 +48,8 @@ const READABLE = 0.8;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 2;
 const ZOOM_STEP = 1.2;
+/** Characters of a line about the state that a box has room for. */
+const LINE = 27;
 /** A scroll bar is not wider than this. */
 const SCROLL_BAR = 20;
 
@@ -360,19 +362,18 @@ export class JobGraphView extends Disposable {
 
 	private drawBox(el: HTMLElement, job: IJob, t: IJobTask, running: boolean): void {
 		const visual = taskVisual(job, t, running);
-		const { label, why } = taskNow(job, t, running);
+		const { label, second, detail, why } = taskNow(job, t, running);
 		const at = progressText(job, t);
 		const words = at ? `${label}, ${at}` : label;
 		el.className = `job-node ${toneClass(visual.tone)}`;
 		const needs = this.layout.edges.filter(e => e.to === t.id).map(e => e.from);
 		const waiting = this.layout.edges.filter(e => e.from === t.id).map(e => e.to);
 		el.dataset.state = t.state;
-		el.classList.toggle('job-node-full', words.length + (saysWhy(t) && why ? why.length : 0) > 60);
-		el.title = [`${t.id} ${t.title}`, why ? `${words}: ${why}` : words].join('\n');
-		el.setAttribute('aria-label', [`${t.id} ${t.title}`, why ? `${words}: ${why}` : words, needs.length ? `Needs ${needs.join(', ')}` : '', waiting.length ? `Needed by ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
+		el.title = [`${t.id} ${t.title}`, words, second, detail ?? why].filter(x => x).join('\n');
+		el.setAttribute('aria-label', [`${t.id} ${t.title}`, [words, second, detail ?? why].filter(x => x).join('. ').replace(/\.\. /g, '. ').replace(/\.$/, ''), needs.length ? `Needs ${needs.join(', ')}` : '', waiting.length ? `Needed by ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
 		drawKeyed(el, [
 			{ key: 'title', sig: `${t.id} ${t.title} ${visual.icon.id} ${visual.tone}`, create: () => $('span.job-node-title', undefined, jobIcon(visual), $('span.job-node-id', undefined, t.id), ` ${t.title}`) },
-			{ key: 'state', sig: `${words}\n${why ?? ''} ${visual.tone}`, create: () => $('span.job-node-state', undefined, $('span.job-node-label', undefined, words), ...(why && saysWhy(t) ? [$('span.job-node-why', undefined, why)] : [])) }
+			{ key: 'state', sig: `${words}\n${second ?? ''} ${visual.tone}`, create: () => $('span.job-node-state', undefined, $('span.job-node-label', undefined, fitTasks(words, LINE)), ...(second ? [$('span.job-node-second', undefined, fitTasks(second, LINE))] : [])) }
 		]);
 	}
 
@@ -436,9 +437,6 @@ function put(el: HTMLElement, r: IGraphRect): void {
 	el.style.width = `${r.width}px`;
 	el.style.height = `${r.height}px`;
 }
-
-/** Only of these the reason stands in the box: they do not go on, or not now. */
-const saysWhy = (t: IJobTask) => t.state === 'blocked' || t.state === 'failed';
 
 /** How far a task is: "step 2 of 4", "1 of 3 parts done"; empty: its state says it all. */
 function progressText(job: IJob, t: IJobTask): string {
