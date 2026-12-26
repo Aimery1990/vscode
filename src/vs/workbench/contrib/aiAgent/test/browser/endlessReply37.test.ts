@@ -7,7 +7,7 @@ import { newWriteableBufferStream, VSBuffer } from '../../../../../base/common/b
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
-import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
+import { ILlmTransport, untilItGoesRound } from '../../browser/llmProviders/llmHttp.js';
 import { AgentLoopEvent, endlessReplyMessage, endlessReplyNotice, IAgentLoopProvider, IAgentLoopRequest, IReplyWriting } from '../../common/agentLoop.js';
 import { RunLogView } from '../../common/aiAgentRunLog.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../../common/aiAgentRunRecorder.js';
@@ -114,6 +114,22 @@ suite('AI-37 endless replies in a run', () => {
 		const view = new RunLogView();
 		raws.forEach(r => view.add(r.line));
 		assert.match(view.render('running', 'x.log.jsonl', now), /A reply of the AI \(verifier\) was ended after \d+ characters, for its thinking said the same again and again: .*I will check the window again\./);
+	});
+
+	test('a server that never answers and does not hear the end of its request: nothing goes on listening for the stop (else this suite fails for it)', async () => {
+		const seen: CancellationToken[] = [];
+		const silent = { request: (_options: unknown, token: CancellationToken) => { seen.push(token); return new Promise(() => { }); } } as unknown as ILlmTransport;
+		for (const before of [false, true]) {
+			const stop = new CancellationTokenSource();
+			if (before) {
+				stop.cancel();
+			}
+			void untilItGoesRound({ token: stop.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } }, async c => { await silent.request({ callSite: 'test' }, c.token); return { text: '', toolCalls: [] }; });
+			assert.strictEqual(seen.at(-1)!.isCancellationRequested, before);
+			stop.cancel();
+			assert.strictEqual(seen.at(-1)!.isCancellationRequested, true);
+			stop.dispose();
+		}
 	});
 
 	test('Stop by the user stays a stop, also while it goes round', async () => {

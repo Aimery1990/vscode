@@ -165,11 +165,17 @@ class EndlessReplyError extends Error { }
  * nothing, and the conversation is as it was before the request.
  */
 export async function untilItGoesRound(ctx: ITurnContext, run: (ctx: IWatchedContext) => Promise<IModelTurn>): Promise<IModelTurn> {
-	const stop = new CancellationTokenSource(ctx.token);
+	const stop = new CancellationTokenSource();
+	// (let go of at the cancel, not only at the end: a request that never answers and does not hear the cancel has no end)
+	const end = () => { stop.cancel(); asked.dispose(); };
+	const asked = ctx.token.onCancellationRequested(end);
+	if (ctx.token.isCancellationRequested) {
+		end();
+	}
 	const reply = new EndlessReply();
 	const watch = (part: ReplyPart, text: string) => {
 		if (reply.push(part, text)) {
-			stop.cancel();
+			end();
 		}
 		ctx.onWriting?.(part, reply.chars);
 	};
@@ -195,6 +201,7 @@ export async function untilItGoesRound(ctx: ITurnContext, run: (ctx: IWatchedCon
 		}
 		return { text: '', toolCalls: [], endless: { ...reply.repeats!, tokens: Math.ceil(reply.chars / 4) } };
 	} finally {
+		asked.dispose();
 		stop.dispose();
 	}
 }
