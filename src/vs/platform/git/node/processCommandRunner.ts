@@ -62,6 +62,8 @@ export interface IProcessObserver {
 
 /** CI-257: a stopped command answers after this long, also when something outside its group still holds its output. */
 const STOPPED_OUTPUT_MAX_WAIT_MS = 9000;
+/** CI-288: the same without an observer: nobody looks for such programs, so there is only the SIGKILL after 2 s to wait for. */
+const UNWATCHED_OUTPUT_MAX_WAIT_MS = 3000;
 
 class StreamBuffer {
 	private readonly _chunks: Buffer[] = [];
@@ -191,15 +193,14 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 	const killNow = () => {
 		killTree('SIGTERM');
 		setTimeout(() => killTree('SIGKILL'), 2000);
-		if (spec.observer) {
-			spec.observer.killed();
-			setTimeout(() => {
-				if (!settled) {
-					proc?.stdout?.destroy();
-					proc?.stderr?.destroy();
-				}
-			}, STOPPED_OUTPUT_MAX_WAIT_MS);
-		}
+		spec.observer?.killed();
+		// CI-288: also without an observer: a program that left the process group can hold the output open for ever
+		setTimeout(() => {
+			if (!settled) {
+				proc?.stdout?.destroy();
+				proc?.stderr?.destroy();
+			}
+		}, spec.observer ? STOPPED_OUTPUT_MAX_WAIT_MS : UNWATCHED_OUTPUT_MAX_WAIT_MS);
 	};
 
 	const result = (async (): Promise<IGitExecResult> => {

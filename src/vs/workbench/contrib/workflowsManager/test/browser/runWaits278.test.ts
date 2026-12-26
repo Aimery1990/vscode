@@ -65,6 +65,25 @@ suite('CI-278 a run that waits for a person, and waiting for a run', () => {
 		return { runTicket: run, getTicket: async () => ({ success: true, status: 'Done' }) } as unknown as ITicketWorkflowRuntimeService;
 	}
 
+	test('CI-287: a run that was left waiting for a person stays open when the AI is stopped later', async () => {
+		const { pending, waits, ask } = gates();
+		let isCancelled: (() => boolean) | undefined;
+		let label: string | undefined;
+		const runtime = runtimeOf(async options => {
+			isCancelled = options.isCancelled;
+			label = (await ask(options.callChain))?.label;
+			return result();
+		});
+		const stop = store.add(new CancellationTokenSource());
+		const invoke = createAiAgentRunToolInvoker({ runtime, resolver, waits }, createSubWorkflowCallChain({ kind: 'ai_agent', key: 'k', label: 'AI' }, 'run_of_the_ai'));
+		const out = json(await within(invoke(RunTicketToolId, { ticket_id: 'DEMO-0001' }, stop.token)!));
+		stop.cancel();
+		assert.deepStrictEqual([out.outcome, isCancelled!(), pending.list().length], ['waiting', false, 1]);
+		pending.resolve(pending.list()[0].id, 'Approve');
+		await timeout(5);
+		assert.strictEqual(label, 'Approve');
+	});
+
 	test('run_ticket of an AI returns when a gate deep inside its run waits; the run is not stopped and goes on', async () => {
 		const { pending, waits, ask } = gates();
 		let ended: string | undefined;
