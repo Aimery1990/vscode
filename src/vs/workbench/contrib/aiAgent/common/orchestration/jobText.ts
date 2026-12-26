@@ -354,6 +354,8 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 	switch (ev.e) {
 		case 'start':
 			return line('note', ev.round > 1 ? `Round ${ev.round}: the work goes on` : 'The work begins');
+		case 'own_rules':
+			return undefined;
 		case 'phase':
 			return ev.phase === 'accepting' ? line('test', 'The final check of everything begins') : ev.phase === 'writing' ? line('work', 'The answer is being written') : undefined;
 		case 'goal':
@@ -596,10 +598,11 @@ export function jobPlainText(job: IJob): string {
 		`Goal: ${job.goal || job.request}`,
 		`State: ${sentences(summary.startsWith(state.label) ? '' : state.label, state.why, summary)}`,
 		`Started: ${formatAbsoluteRunTime(job.at)}${job.round > 1 ? `, round ${job.round}` : ''}${job.model ? `, model: ${job.model}` : ''}`,
-		...part('Request', job.goal ? indented([job.request]) : []),
-		...part('Rules for all the work', bullets(job.constraints)),
+		...part('What you wrote', job.goal ? indented([job.request]) : []),
+		...part('Rules you wrote', job.ownRules ? indented([job.ownRules]) : []),
+		...part('For all the work, as the AI understood it', bullets(job.constraints)),
 		...part('Questions', bullets(questionLines(job))),
-		...part('What you asked for', job.requirements.flatMap(r => {
+		...part('How the AI understood it', job.requirements.flatMap(r => {
 			const w = requirementWords(r);
 			return [`${r.id} ${r.title} [${w.label}]`, ...indented([...(w.why ? [w.why] : []), ...(r.quote ? [`Your words: "${r.quote}"`] : []), ...(r.doneWhen.length ? ['Done when:', ...indented(bullets(r.doneWhen))] : [])])];
 		})),

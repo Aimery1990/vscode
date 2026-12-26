@@ -128,6 +128,8 @@ export interface IJobHost {
 	readonly userMessage: string;
 	/** Rules that hold for all the work. */
 	readonly rules?: string;
+	/** The part of them that the user wrote on the card, for the view (IJob.ownRules). */
+	readonly ownRules?: string;
 	/** A short text of the conversation before the request. */
 	readonly context?: string;
 	/** The language of the user ("Chinese"); undefined: not known. */

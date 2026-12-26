@@ -456,10 +456,18 @@ export class JobView extends Disposable {
 			},
 			...(why && job.end?.state !== 'done' && !asksOnly ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
 			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
-			fold(this.screen, { key: 'asked', cls: 'job-asked', sig: '', row: () => [rowWords(['What you asked for'])], body: () => this.asked(leaves) }),
+			fold(this.screen, { key: 'wrote', cls: 'job-wrote', sig: sigOf(!!job.ownRules), row: () => [rowWords([job.ownRules ? 'What you wrote: Goal and Rules' : 'What you wrote'])], body: () => this.wrote() }),
+			...(job.goal || job.tasks.length ? [fold(this.screen, { key: 'asked', cls: 'job-asked', sig: '', row: () => [rowWords(['How the AI understood it'])], body: () => this.asked(leaves) })] : []),
 			// (the first model call says nothing until it is ready)
 			...(live && !job.tasks.length ? [{ key: 'planning', sig: '', create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, 'Planning the work'), this.clock(Date.parse(job.at)))) }] : [])
 		];
+	}
+
+	/** The user's own words, nothing of the AI between them. */
+	private wrote(): IKeyedPart[] {
+		const { request, ownRules } = this.screen.job;
+		const text = (words: string) => textPart('text', 'job-text.job-request', words);
+		return ownRules ? [...fact('request', 'Goal', [text(request)]), ...fact('own_rules', 'Rules', [text(ownRules)])] : [text(request)];
 	}
 
 	private asked(leaves: readonly IJobTask[]): IKeyedPart[] {
@@ -481,11 +489,10 @@ export class JobView extends Disposable {
 				...textFact(s, 'why', 'Why', only.why),
 				...fact('done', 'Done when', listPart(s, 'lines', only.doneWhen.filter(l => !said.has(l))))
 			])] : []),
-			...fact('rules', 'Rules', listPart(s, 'lines', [...job.constraints, ...(job.commits ? ['The changes are committed to git'] : [])])),
+			...fact('rules', 'For all the work', listPart(s, 'lines', [...job.constraints, ...(job.commits ? ['The changes are committed to git'] : [])])),
 			...fact('assumed', 'Taken for granted, because it was not said', listPart(s, 'lines', open.filter(q => q.assume).map(q => `${q.question} ${q.assume}`))),
 			...fact('open', 'Not said, and not answered yet', listPart(s, 'lines', open.filter(q => !q.assume).map(q => q.question))),
-			...fact('answered', 'Your answers', listPart(s, 'lines', answered.map(q => `${q.question} ${q.answer}`))),
-			...fact('request', 'Request', [textPart('text', 'job-text.job-request', job.request)])
+			...fact('answered', 'Your answers', listPart(s, 'lines', answered.map(q => `${q.question} ${q.answer}`)))
 		];
 	}
 
