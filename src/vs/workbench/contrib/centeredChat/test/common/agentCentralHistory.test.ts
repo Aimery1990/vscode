@@ -146,6 +146,7 @@ suite('UI-123 Agent Central stopped answers', () => {
 		assert.strictEqual(withStoppedNote(''), AGENT_CENTRAL_STOPPED_NOTE);
 		assert.strictEqual(withStoppedNote('  \n'), AGENT_CENTRAL_STOPPED_NOTE);
 		assert.strictEqual(withStoppedNote('Half an answ'), `Half an answ\n\n${AGENT_CENTRAL_STOPPED_NOTE}`);
+		assert.strictEqual(withStoppedNote('```js\nlet a;'), `\`\`\`js\nlet a;\n\`\`\`\n\n${AGENT_CENTRAL_STOPPED_NOTE}`, 'AI-37: it is no line of the code');
 		const tool = 'Reading.\n\n> **AI Invoking Tool:** `anyagent_get_ticket`\n>\n> **Parameters:**\n> ```json\n> {}\n> ```\n';
 		assert.strictEqual(withStoppedNote(tool), `${tool.trimEnd()}\n\n${AGENT_CENTRAL_STOPPED_NOTE}`);
 		assert.strictEqual(withStoppedNote(withStoppedNote('x')), withStoppedNote('x'));

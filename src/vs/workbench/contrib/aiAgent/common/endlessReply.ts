@@ -8,12 +8,16 @@
  *
  * How long a reply is says nothing: a plan, a long file or a long table is worth its time. What tells is that for a long
  * stretch nothing new comes: every few words in a row were there several times before. In a table with similar rows, a file
- * with similar parts or a list of similar tests each row has a name, a number or a word of its own, and that is new. In
- * what is written the rows can also differ only in how a few values come together ("open, Monday, red"), so there many words
- * in a row are compared; thoughts have no rows, and go round with a few sentences in any order.
+ * with similar parts or a list of similar tests each row has a name, a number or a word of its own, and that is new. The rows
+ * can also differ only in how a few values come together ("open, Monday, red"), so many words in a row are compared. A
+ * block of code may hold rows that are all alike (a board, a picture of signs): there the stretch is longer, as it is in what
+ * is written into a file. Thoughts also go round with a few sentences in any order. For that few words in a row are compared,
+ * over the longer stretch: a table is often drafted there first.
  * A second kind of loop only counts on ("line 101 is fine, line 102 is fine"): there the numbers are looked at as well, and
  * the stretch is longer, for such a list may be meant.
  */
+
+import { blockAfter } from './codeBlock.js';
 
 /** What of a reply is written. */
 export type ReplyPart = 'text' | 'thinking' | 'arguments';
@@ -26,6 +30,8 @@ export interface IRepeats {
 	readonly chars: number;
 	/** The last words it repeats, only whole ones (empty: it is one word without an end). */
 	readonly says: string;
+	/** It goes round in its text: what it said until then, with what it repeats only once. */
+	readonly before?: string;
 }
 
 /** So many words (and signs) in a row are compared, and one slip in so many is allowed: a loop is not always the same to the letter. */
@@ -43,7 +49,7 @@ interface IStretch {
 	readonly chars: number;
 }
 const STRETCH: IStretch = { words: 4000, chars: 16_000 };
-/** In a list that counts on, and in what is written into a file: rows that are all alike may be meant there. */
+/** In a list that counts on, in a block of code and in what is written into a file: rows that are all alike may be meant there. */
 const LONG_STRETCH: IStretch = { words: 4000, chars: 64_000 };
 /** So many blanks and empty lines in a row, with nothing in between. */
 const MOST_BLANKS = 16_000;
@@ -52,11 +58,12 @@ const NUMBERS_OFF = 200;
 /** At most so many numbers come before the same place in the next round. */
 const MOST_NUMBERS = 200;
 
-// (a word of a language without spaces is one sign; a word without an end is looked at in pieces)
-const WORDS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|\p{N}{1,16}|[\p{L}\p{M}_]{1,32}|[^\s\p{L}\p{M}\p{N}_]/gu;
-/** The end of a piece that may go on in the next one. */
-const OPEN_END = /(?:\p{N}|[\p{L}\p{M}_]){1,32}$/u;
+// (a word of a language without spaces is one sign; a word without an end is looked at in pieces, cut from its beginning)
+const WORDS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|\p{N}{1,16}|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[\p{L}\p{M}_]){1,32}|[^\s\p{L}\p{M}\p{N}_]/gu;
 const NUMBER = /^\p{N}/u;
+const LETTER = /^(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[\p{L}\p{M}_]/u;
+/** A word (or a piece of a long one) that may go on in the next piece of the reply. */
+const goesOn = (word: string) => [...word].length < (NUMBER.test(word) ? 16 : LETTER.test(word) ? 32 : 0);
 const BLANK = /^\s*$/;
 const BLANK_END = /\s*$/;
 /** What it repeats is shown from the end of the reply. */
@@ -129,8 +136,14 @@ class Stretch {
 
 /** One part of a reply, as it comes. */
 class Part {
+	/** The last word, while it may go on. */
 	private open = '';
-	private readonly same: Stretch;
+	/** The line that is written now (its beginning), and the mark of the block of code it stands in. */
+	private line = '';
+	private block = '';
+	/** Not of what stands in a block of code. */
+	private readonly soon: Stretch | undefined;
+	private readonly late: Stretch;
 	private readonly counting: Stretch;
 	private numbers: number[] = [];
 	private words = 0;
@@ -138,7 +151,8 @@ class Part {
 
 	constructor(part: ReplyPart) {
 		const compared = part === 'thinking' ? THOUGHT : WRITTEN;
-		this.same = new Stretch(part === 'arguments' ? LONG_STRETCH : STRETCH, compared);
+		this.soon = part === 'arguments' ? undefined : new Stretch(STRETCH, WRITTEN);
+		this.late = new Stretch(LONG_STRETCH, compared);
 		this.counting = new Stretch(LONG_STRETCH, compared);
 	}
 
@@ -147,18 +161,33 @@ class Part {
 		if (this.blanks >= MOST_BLANKS) {
 			return true;
 		}
+		// (each line with its end: a mark of a block of code stands in a line of its own)
+		return text.split(/(?<=\n)/).map(line => this.add(line)).includes(true);
+	}
+
+	private add(text: string): boolean {
+		this.line = (this.line + text).slice(0, 200);
 		const all = this.open + text;
-		const open = OPEN_END.exec(all)?.[0] ?? '';
-		this.open = open;
+		this.open = '';
 		let round = false;
-		for (const [word] of all.slice(0, all.length - open.length).matchAll(WORDS)) {
+		for (const { 0: word, index } of all.matchAll(WORDS)) {
+			if (index + word.length === all.length && goesOn(word)) {
+				this.open = word;
+				break;
+			}
 			const isNumber = NUMBER.test(word);
 			if (isNumber) {
 				this.numbers.push(Number(word));
 			}
-			round = this.same.add(hashOf(word), word.length) || round;
+			const says = hashOf(word);
+			round = !this.block && !!this.soon?.add(says, word.length) || round;
+			round = this.late.add(says, word.length) || round;
 			// (to look at the numbers takes a moment: now and then is enough)
-			round = this.counting.add(isNumber ? 0 : hashOf(word), word.length) && ++this.words % 500 === 0 && this.countsOn() || round;
+			round = this.counting.add(isNumber ? 0 : says, word.length) && ++this.words % 500 === 0 && this.countsOn() || round;
+		}
+		if (text.endsWith('\n')) {
+			this.block = blockAfter(this.line.trimEnd(), this.block);
+			this.line = '';
 		}
 		return round;
 	}
@@ -179,9 +208,28 @@ class Part {
 	}
 }
 
+/** What a text said before it went round, with its round only once. A list that only counts on has no round: it stays as it is. */
+function saidOnce(text: string): string {
+	const all = text.trimEnd();
+	// (a slip in its last words, and they are nowhere else)
+	for (let end = all.length; end > all.length / 2; end -= 500) {
+		const last = all.slice(Math.max(0, end - 200), end);
+		let from = all.indexOf(last);
+		const round = all.indexOf(last, from + 1) - from;
+		if (round > 0) {
+			while (from > 0 && all[from - 1] === all[from - 1 + round]) {
+				from--;
+			}
+			return all.slice(0, from + round).trimEnd();
+		}
+	}
+	return all;
+}
+
 /** Watches one reply of the model while it is written. */
 export class EndlessReply {
 	private readonly parts = new Map<ReplyPart, Part>();
+	private text = '';
 	private last = '';
 	private found: IRepeats | undefined;
 	/** The characters that came so far. */
@@ -200,8 +248,9 @@ export class EndlessReply {
 			this.parts.set(part, p = new Part(part));
 		}
 		this.last = (this.last + text).slice(-SAMPLE_FROM);
+		this.text += part === 'text' ? text : '';
 		if (this.found === undefined && p.push(text)) {
-			this.found = { part, chars: this.chars, says: sampleOf(this.last) };
+			this.found = { part, chars: this.chars, says: sampleOf(this.last), ...(part === 'text' ? { before: saidOnce(this.text) } : {}) };
 		}
 		return this.found !== undefined;
 	}

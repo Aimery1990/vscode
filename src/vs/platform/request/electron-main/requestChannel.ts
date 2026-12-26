@@ -29,7 +29,9 @@ export class ElectronRequestChannel implements IServerChannel {
 			const window = BrowserWindow.fromId(Number(/^window:(\d+)$/.exec(String(context))?.[1] ?? -1))?.webContents;
 			const gone = window ? Event.any<unknown>(Event.fromNodeEventEmitter(window, 'render-process-gone'), Event.fromNodeEventEmitter(window, 'destroyed')) : undefined;
 			return liveRequest(async token => {
-				await this.addCookies(options);
+				if (!options.ownConnection) {
+					await this.addCookies(options);
+				}
 				return this.service.request({ ...options, endsReply: true }, token);
 			}, gone) as Event<T>;
 		}

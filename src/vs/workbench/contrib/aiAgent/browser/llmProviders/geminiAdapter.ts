@@ -6,7 +6,7 @@ import { IRequestContext } from '../../../../../base/parts/request/common/reques
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { errorInReply, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Gemini generateContent (streamed, SSE). The API key goes in the `x-goog-api-key` header, never in the URL
@@ -148,7 +148,10 @@ export class GeminiAdapter implements ILlmAdapter {
 		let output = 0;
 		let cached = 0;
 		let cutOff = false;
+		/** The server broke off while it wrote, and says so in the reply. */
+		let brokeOff: Error | undefined;
 		const parser = new SseParser(json => {
+			brokeOff ??= json.error ? errorInReply(json.error, 'GEMINI API') : undefined;
 			const usage = json.usageMetadata as { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number } | undefined;
 			if (usage) {
 				input = usage.promptTokenCount ?? input;
@@ -195,6 +198,9 @@ export class GeminiAdapter implements ILlmAdapter {
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
 		ctx.whole();
 		parser.end();
+		if (brokeOff && !ctx.token.isCancellationRequested) {
+			throw brokeOff;
+		}
 		if (parts.length > 0 && !(cutOff && !text.trim() && !calls.length)) {
 			this.contents.push({ role: 'model', parts });
 		}

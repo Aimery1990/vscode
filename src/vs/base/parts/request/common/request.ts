@@ -60,6 +60,12 @@ export interface IRequestOptions {
 	 * server hears that nobody reads it any more. Not supported in all implementations.
 	 */
 	endsReply?: boolean;
+	/**
+	 * AI-37: it does not wait for the connections other requests hold. Chromium opens six to a server without HTTP/2, and
+	 * replies of a model that are being written can hold them all for minutes. Sent without cookies. Not supported in all
+	 * implementations.
+	 */
+	ownConnection?: boolean;
 }
 
 export interface IRequestContext {

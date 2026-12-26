@@ -38,6 +38,9 @@ class InputTooLongError extends Error {
 	}
 }
 
+/** AI-37: a wait that took so much longer than it was set to: the computer slept. */
+const ASLEEP_MS = 30_000;
+
 /** Rough token count of a text (when a provider reports none). */
 function estimateTokens(text: string): number {
 	return Math.ceil((text || '').length / 4);
@@ -305,25 +308,31 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		for (; ;) {
 			let began = false;
 			let thought = false;
+			let away = failed > 0;
+			/** It answers again: said with the first piece of the reply, for it may be written for minutes. */
+			const isThere = () => {
+				if (away) {
+					away = false;
+					report('reached');
+				}
+			};
 			try {
 				const turn = await to.runTurn({
 					token: cts.token,
-					onText: t => { began = true; ctx.onText(t); },
+					onText: t => { began = true; isThere(); ctx.onText(t); },
 					// (thoughts are no part of the answer yet: when they used up its room, the same step is asked for once more)
-					onThinking: t => { ctx.onThinking(lost ? `\n\n${t}` : t); lost = false; thought = true; },
+					onThinking: t => { isThere(); ctx.onThinking(lost ? `\n\n${t}` : t); lost = false; thought = true; },
 					onNotice: t => ctx.onNotice(t),
-					onWriting: (part, chars) => { began ||= part !== 'thinking'; ctx.onWriting?.(part, chars); }
+					onWriting: (part, chars) => { began ||= part !== 'thinking'; isThere(); ctx.onWriting?.(part, chars); }
 				});
-				if (failed) {
-					report('reached');
-				}
+				isThere();
 				return turn;
 			} catch (err) {
 				const silent = err instanceof SilentModelError;
 				const status = err instanceof LlmHttpError ? err.status : silent ? 0 : undefined;
 				if (!request.reach || cts.token.isCancellationRequested || !silent && !isModelUnreachable(err instanceof Error ? err.message : String(err), status)) {
-					if (failed && !cts.token.isCancellationRequested) {
-						report('reached');
+					if (!cts.token.isCancellationRequested) {
+						isThere();
 					}
 					throw err;
 				}
@@ -340,8 +349,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (began) {
 					ctx.onDropped?.();
 				}
-				report('waiting', Date.now() + wait);
+				const next = Date.now() + wait;
+				report('waiting', next);
 				await timeout(wait, cts.token);
+				// (the computer slept meanwhile: that is no time in which it was tried)
+				const asleep = Date.now() - next;
+				since += asleep > ASLEEP_MS ? asleep : 0;
 				report('trying', Date.now());
 			}
 		}
@@ -719,16 +732,20 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			countFor(request.provider.model, stepUsage);
 			emit({ kind: 'usage', step, usage: stepUsage, total: total(), model: request.provider.model, byModel: { ...byModel } });
 			if (turn.endless) {
-				// AI-37: it is asked for once more, with a word about it; the second time in a row it is a reply that says nothing
-				const text = endlessReplyNotice(wentRound);
+				// AI-37: it is asked for once more, with a word about it; the second time in a row it says no more than what came before it
+				const { part, chars, says, before } = turn.endless;
+				// (a run that used tools is told once more to go on; when nothing more follows, what it said has to do)
+				const kept = wentRound && (toolCalls === 0 || nudged) ? before?.trim() : undefined;
+				const text = endlessReplyNotice(wentRound, !!kept);
+				emit({ kind: 'reply_dropped', step, because: text, ...(kept ? { kept } : {}) });
 				notices.push(...notices.includes(text) ? [] : [text]);
-				const { part, chars, says } = turn.endless;
 				emit({ kind: 'notice', text, repeats: { part, chars, says } });
 				if (!wentRound) {
 					wentRound = true;
-					addUserMessage(lang(endlessReplyMessage(turn.endless.says)));
+					addUserMessage(lang(endlessReplyMessage(says)));
 					continue;
 				}
+				turn = kept ? { ...turn, text: kept } : turn;
 			} else {
 				wentRound = false;
 			}

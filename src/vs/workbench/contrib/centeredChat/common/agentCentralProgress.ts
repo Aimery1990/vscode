@@ -380,7 +380,8 @@ export class AgentCentralProgress {
 				this.thinking.delete(e.step);
 				const row = this.modelRow(e.step);
 				if (row) {
-					row.thought = row.wrote = undefined;
+					row.thought = undefined;
+					row.wrote = e.kept ? true : undefined;
 				}
 				break;
 			}

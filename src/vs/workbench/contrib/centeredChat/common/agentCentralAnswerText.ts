@@ -21,6 +21,12 @@ export interface IAnswerPlace {
 	readonly fullTexts: IChatFullText[];
 }
 
+/** The place of a model's words: what it says may not stay. */
+export interface IReplyPlace extends IAnswerPlace {
+	/** AI-37: takes away the last `chars` characters it wrote. */
+	takeBack(chars: number): void;
+}
+
 export class AgentCentralAnswerText {
 	private _text = '';
 	/** Where each place ends now (in the text and in `fullTexts`), in the order they were taken. */
@@ -38,12 +44,21 @@ export class AgentCentralAnswerText {
 	}
 
 	/** Takes a place at the end of the text. */
-	place(): IAnswerPlace {
+	place(): IReplyPlace {
 		const end = { text: this._text.length, full: this.fullTexts.length };
 		this.ends.push(end);
 		const fullTexts: IChatFullText[] = [];
 		return {
 			fullTexts,
+			takeBack: chars => {
+				const from = Math.max(0, end.text - chars);
+				this._text = this._text.slice(0, from) + this._text.slice(end.text);
+				const gone = end.text - from;
+				for (let i = this.ends.lastIndexOf(end); i < this.ends.length; i++) {
+					this.ends[i].text -= gone;
+				}
+				this.onText(this._text);
+			},
 			write: text => {
 				const originals = fullTexts.splice(0);
 				this.fullTexts.splice(end.full, 0, ...originals);

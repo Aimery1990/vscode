@@ -120,7 +120,7 @@ suite('UI-212 a model that cannot be reached', () => {
 			for (const e of events) {
 				words = e.kind === 'reply_dropped' ? '' : e.kind === 'text_delta' ? words + e.text : words;
 			}
-			assert.deepStrictEqual([words, ran, events.filter(e => e.kind === 'reply_dropped').length, reach], ['Half an answer.', ['anyagent_update_ticket'], 2, ['waiting', 'trying', 'waiting', 'trying', 'reached']], of.providerId);
+			assert.deepStrictEqual([words, ran, events.filter(e => e.kind === 'reply_dropped').length, reach], ['Half an answer.', ['anyagent_update_ticket'], 2, ['waiting', 'trying', 'reached', 'waiting', 'trying', 'reached']], of.providerId);
 			assert.deepStrictEqual([asked.length, new Set(asked).size], [3, 1], of.providerId);
 		}
 	});
@@ -130,6 +130,30 @@ suite('UI-212 a model that cannot be reached', () => {
 		const { result, reach } = await run(transport);
 		assert.deepStrictEqual([asked.length, result.unreachable, reach.at(-1)], [4, true, 'gave_up']);
 		assert.ok(result.error?.endsWith(`Original error: ${RESET}`));
+	});
+
+	test('AI-37: it says that it answers again with the first word, not when the whole reply is there', async () => {
+		const { transport } = breaksOff([chat({ content: 'Half an ans' }), chat({ content: 'wer.' }, 'stop')], 0, 1);
+		const { events } = await run(transport);
+		const at = (is: (e: AgentLoopEvent) => boolean) => events.findIndex(is);
+		const reached = at(e => e.kind === 'reach' && e.reach.state === 'reached');
+		assert.ok(reached > 0 && reached < at(e => e.kind === 'text_delta'), JSON.stringify(events.map(e => e.kind)));
+		assert.strictEqual(events.filter(e => e.kind === 'reach' && e.reach.state === 'reached').length, 1);
+	});
+
+	test('AI-37: the server says in the reply that it broke off: the half reply is dropped and asked for again, but not when the request is wrong', async () => {
+		const kinds: [IAgentLoopProvider, object, object][] = [
+			[provider, chat({ content: 'Half an ans' }), chat({ content: 'Whole.' }, 'stop')],
+			[{ providerId: 'gemini', model: 'gemini', apiKey: KEY }, { candidates: [{ content: { parts: [{ text: 'Half an ans' }] } }] }, { candidates: [{ content: { parts: [{ text: 'Whole.' }] } }] }]
+		];
+		for (const [of, half, whole] of kinds) {
+			for (const [error, tries] of [[{ message: 'EngineCore died', code: 500 }, 2], ['EngineCore died', 2], [{ message: 'EngineCore died', code: 400 }, 1]] as const) {
+				let asked = 0;
+				const { result, events } = await run({ request: async () => ({ res: { statusCode: 200, headers: {} }, stream: bufferToStream(VSBuffer.fromString((++asked === 1 ? [half, { error }] : [whole]).map(e => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n')) }) }, { provider: of });
+				assert.deepStrictEqual([asked, events.filter(e => e.kind === 'reply_dropped').length], [tries, tries - 1], of.providerId);
+				assert.ok(tries === 1 ? result.error?.includes('EngineCore died') && result.stopReason === 'error' : result.finalText === 'Whole.', JSON.stringify([result.error, result.finalText]));
+			}
+		}
 	});
 
 	test('AI-37: the plan broke off: nothing of a step is dropped', async () => {

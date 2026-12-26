@@ -1818,7 +1818,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 						}
 						break;
 					case 'reply_dropped':
-						setTurnText('');
+						setTurnText(e.kept ?? '');
 						thinking.delete(turn);
 						break;
 					case 'text_delta':

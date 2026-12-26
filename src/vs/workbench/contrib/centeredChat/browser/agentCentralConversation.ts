@@ -5,6 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, IAgentImage, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, INoProgressHost } from '../../aiAgent/common/agentLoop.js';
 import { ChangeEvidence } from '../../aiAgent/common/answerAccuracy.js';
+import { withBlockClosed } from '../../aiAgent/common/codeBlock.js';
 import { READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { FileProgress, recordChanges } from '../../aiAgent/common/fileProgress.js';
@@ -17,7 +18,7 @@ import { IShortenedResults } from '../../aiAgent/common/repeatFileReads.js';
 import { IChangeCalls, ICommitMade } from '../../aiAgent/common/runEvidence.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { createCentralAccuracyCheck } from '../common/agentCentralAnswerAccuracy.js';
-import { AgentCentralAnswerText, IAnswerPlace } from '../common/agentCentralAnswerText.js';
+import { AgentCentralAnswerText, IAnswerPlace, IReplyPlace } from '../common/agentCentralAnswerText.js';
 import { AgentCentralCallRecord, AgentCentralClaimGuard } from '../common/agentCentralClaimGuard.js';
 import { wrapUpRowLabel } from '../common/agentCentralConclusion.js';
 import { cutMiddleForChat, IChatFullText, shownText } from '../common/agentCentralFullText.js';
@@ -292,7 +293,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 	let stepText = '';
 	// Where it writes in the answer now: the block of its last call, or its words. A call may write there after it ended:
 	// a request about a program it left in the background is answered while a later call looks at that program.
-	let place: IAnswerPlace | undefined;
+	let place: IReplyPlace | undefined;
 	/** AI-07: it belongs to a job: the engine decides what goes back to the model, and its view says why. */
 	let inJob = false;
 	const write = (t: string) => {
@@ -473,16 +474,24 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			if (e.kind === 'text_delta') {
 				says(e.text);
 			} else if (e.kind === 'reply_dropped') {
-				if (stepText.trim()) {
-					// (the user may have read it: it stays until the whole answer is there)
-					write(`\n\n*${REPLY_BROKE_OFF}*\n\n`);
-					onAnswerSentBack();
-					if (inJob && answers) {
-						answer.answers('', false);
-					}
+				if (inJob && answers) {
+					answer.answers('', false);
 				}
-				stepText = '';
-				place = undefined;
+				if (e.because) {
+					// (a loop is nothing to read, and the next question would send it to the model again)
+					place?.takeBack(stepText.length);
+					stepText = '';
+					says(e.kept ?? '');
+					onCheckLine(`\n\n*${e.because}*\n\n`);
+				} else if (stepText.trim()) {
+					// (the user may have read it: it stays until the whole answer is there)
+					write(`${withBlockClosed(stepText).slice(stepText.length)}\n\n*${REPLY_BROKE_OFF}*\n\n`);
+				}
+				if (!e.kept) {
+					onAnswerSentBack();
+					stepText = '';
+					place = undefined;
+				}
 			} else if (e.kind === 'tool_result' && e.call.argsProblem) {
 				// CI-175: the call was not run (its arguments were not valid JSON): the reason, the parser's error and what was sent
 				both.forEach(f => f.calls.recordCall(e.call.name, e.outcome.text, true));

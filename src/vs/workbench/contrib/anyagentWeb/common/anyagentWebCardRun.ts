@@ -15,6 +15,7 @@
 
 import { IReachState, reachStatusText } from '../../aiAgent/common/modelReach.js';
 import { IWebNotAllowed, IWebPermissionAnswered, IWebPermissionRequest, IWebPermissionState } from '../../centeredChat/common/agentCentralWebPermission.js';
+import { withoutOpenWord } from '../../centeredChat/common/agentCentralWebChat.js';
 
 /** The cards a web user can run, with the words of their Run button on the computer. */
 export const WEB_RUNNABLE_CARD_BUTTONS: Readonly<Record<string, string>> = Object.freeze({
@@ -200,7 +201,8 @@ export interface IWebWaitingPermission {
 /** The website's view of an AI Agent card's live run (or its end, kept until the next run of the card). */
 export function agentCardStateForWeb(live: IWebAgentLive, mask: (text: string) => string): IWebCardRunState {
 	if (!live.result) {
-		const text = live.text.length > WEB_LIVE_TEXT_MAX ? live.text.slice(live.text.length - WEB_LIVE_TEXT_MAX) : live.text;
+		// (AI-37: masked before it is cut: the end of a key is not known as one)
+		const text = mask(withoutOpenWord(live.text)).slice(-WEB_LIVE_TEXT_MAX);
 		return {
 			state: live.permissionRequest ? 'waiting' : 'running',
 			started_at: new Date(live.startedAt).toISOString(),
@@ -209,7 +211,7 @@ export function agentCardStateForWeb(live: IWebAgentLive, mask: (text: string) =
 			max_steps: live.maxSteps,
 			tool_calls: live.toolCalls,
 			tokens: live.tokens,
-			...(text ? { text: mask(text) } : {}),
+			...(text ? { text } : {}),
 			...(live.reach ? { no_model: { text: mask(reachStatusText(live.reach, Date.now())), error: mask(live.reach.error) } } : {}),
 			...(live.permissionRequest ? { waiting_permission: true, permission: mask(live.permissionRequest.label || (live.permissionRequest.kind === 'folder' ? `to use ${live.permissionRequest.folders ? `${live.permissionRequest.folders.length} folders` : 'a folder'}` : 'a permission')) } : {}),
 			can_stop: true

@@ -16,10 +16,10 @@ suite('AI-37 endless replies', () => {
 	const WORDS = 'open close page picture button window folder reader book mark line title color theme light dark start stop save load search find result state wait check image text table row name value first last next before after'.split(' ');
 	const texts = (n: number, seed?: number) => { const d = dice(seed); return of(n, () => `${WORDS[d(WORDS.length)]} `); };
 	/** The characters after which it was noticed, as they come from a model: a few at a time; undefined: never. */
-	const noticed = (text: string, part: ReplyPart = 'text') => {
+	const noticed = (text: string, part: ReplyPart = 'text', size: () => number = () => 7) => {
 		const reply = new EndlessReply();
-		for (let i = 0; i < text.length; i += 7) {
-			if (reply.push(part, text.slice(i, i + 7))) {
+		for (let i = 0, n = size(); i < text.length; i += n, n = size()) {
+			if (reply.push(part, text.slice(i, i + n))) {
 				return reply.chars;
 			}
 		}
@@ -90,7 +90,57 @@ suite('AI-37 endless replies', () => {
 
 	test('a few sentences in any order: in thoughts that is a loop', () => {
 		const d = dice();
-		within(of(4000, () => `${['Let me check it again.', 'Actually, wait.', 'I will write the file now.', 'Is that right?'][d(4)]} `), 16_000, 40_000, 'thinking');
+		within(of(9000, () => `${['Let me check it again.', 'Actually, wait.', 'I will write the file now.', 'Is that right?'][d(4)]} `), 64_000, 100_000, 'thinking');
+	});
+
+	test('a table is often drafted in thoughts before it is written: rows that are put together from a few values go on there', () => {
+		const d = dice(), one = (...a: string[]) => a[d(a.length)];
+		assert.strictEqual(noticed(of(700, () => `{"open": ${one('true', 'false')}, "day": "${one('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')}", "level": ${d(4)}, "color": "${one('red', 'green', 'blue')}"},\n`), 'thinking'), undefined);
+	});
+
+	test('a long word in what it repeats does not hide the loop, however the pieces are cut', () => {
+		for (const word of ['anyagent_save_workflow_template_component_parts', '_'.repeat(60), '\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35'.repeat(9), '8d5c0ce1'.repeat(6)]) {
+			for (const part of ['text', 'thinking'] as const) {
+				const d = dice();
+				within(of(3000, () => `Wait, let me look at ${word} once more before I go on. `), 16_000, 60_000, part);
+				const at = noticed(of(3000, () => `Wait, let me look at ${word} once more before I go on. `), part, () => 1 + d(12)) ?? Infinity;
+				assert.ok(at < 60_000, `${part}, ${word}: noticed after ${at} characters`);
+			}
+		}
+		const d = dice();
+		assert.ok((noticed('a'.repeat(300_000), 'text', () => 1 + d(12)) ?? Infinity) < 150_000);
+	});
+
+	test('a piece with a very long word takes no time (a picture in the arguments of a call)', () => {
+		const d = dice(), picture = of(200_000, () => 'AbCdEfGh'[d(8)]);
+		const reply = new EndlessReply(), start = Date.now();
+		assert.strictEqual(reply.push('arguments', `${picture}"`), false);
+		assert.ok(Date.now() - start < 3000, `${Date.now() - start} ms`);
+	});
+
+	test('a block of code in an answer may hold many rows that are all alike; the same rows without a block do not go on so long', () => {
+		const board = of(1500, () => '<div class="cell"></div>\n');
+		const answer = `Here is the board:\n\n\`\`\`html\n${board}\`\`\`\nDone.`;
+		assert.deepStrictEqual([noticed(answer), noticed(answer, 'text', () => answer.length)], [undefined, undefined]);
+		within(board, 16_000, 30_000);
+		// (the block is closed: what follows is said, not shown)
+		within(`\`\`\`js\nlet a;\n\`\`\`\n${of(3000, () => 'I will check the window again. ')}`, 16_000, 25_000);
+	});
+
+	test('what it said before it went round, with its round once', () => {
+		const before = (text: string, part: ReplyPart = 'text') => {
+			const reply = new EndlessReply();
+			for (let i = 0; i < text.length && !reply.push(part, text.slice(i, i + 7)); i += 7) { }
+			return reply.repeats?.before;
+		};
+		const answer = 'All three files are there: a.txt, b.txt and c.txt. The page opens, and its title is right.';
+		assert.strictEqual(before(`${answer}\n${'\n'.repeat(50_000)}`), answer);
+		assert.strictEqual(before(`${answer}${'<|im_end|>\n'.repeat(9000)}`), `${answer}<|im_end|>`);
+		assert.strictEqual(before(`${answer}\n\n`.repeat(2000)), answer);
+		assert.strictEqual(before('I will check the window again. '.repeat(3000)), 'I will check the window again.');
+		// (it only counts on: there is no round to leave out)
+		assert.ok(before(of(30_000, i => `Line ${i} is fine. `))!.startsWith('Line 0 is fine. Line 1 is fine.'));
+		assert.strictEqual(before('I will check the window again. '.repeat(3000), 'thinking'), undefined);
 	});
 
 	test('blanks and empty lines without end; not those between two parts of a file', () => {

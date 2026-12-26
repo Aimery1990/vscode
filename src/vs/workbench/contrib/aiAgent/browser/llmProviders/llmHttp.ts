@@ -9,6 +9,7 @@ import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { AgentRequestEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
 import { EndlessReply, IRepeats, ReplyPart } from '../../common/endlessReply.js';
+import { SilentModelError } from '../../common/modelReach.js';
 import { mostPictures, PICTURE_REFUSED_NOTICE, pictureGone, pictureNotTaken, pictureRefused, PICTURES_IN_TALK } from '../../common/pictures.js';
 import { parseToolArguments } from '../../common/toolArgs.js';
 import { ICompactOlderToolResults, IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
@@ -115,6 +116,14 @@ export function errorMessageFromBody(status: number | undefined, body: string, p
 		}
 	}
 	return detailed ? `HTTP ${status} Error from ${providerName}: ${detailed}` : `HTTP ${status} Error from ${providerName}.`;
+}
+
+/** AI-37: an error inside a reply that had begun: the rest of it does not come. It is asked for again, but for a request that is wrong (4xx). */
+export function errorInReply(error: unknown, providerName: string): Error {
+	const { code, message } = error && typeof error === 'object' ? error as { readonly code?: unknown; readonly message?: unknown } : { code: undefined, message: error };
+	const status = Number(code);
+	const text = typeof message === 'string' && message ? message : JSON.stringify(error);
+	return status >= 400 && status < 500 ? new LlmHttpError(status, `HTTP ${status} Error from ${providerName}: ${text}`) : new SilentModelError(`The reply broke off: ${text}`);
 }
 
 export function isHttpOk(response: IRequestContext): boolean {

@@ -20,19 +20,29 @@ import { ILlmTransport } from './llmHttp.js';
  * quiet minute the server is asked whether it is there. As long as it is, a request whose reply has not begun waits on. Two
  * things end a request, and the caller may send it again: the server is not there several times in a row, and a reply that
  * had begun does not go on for an hour. Every byte counts as a sign, also the empty lines some servers send meanwhile.
+ *
+ * No answer to that question says less than a refused connection: a small server that does one thing after the other
+ * answers when the reply is written. So it has to come more often, and it does not count while the same server writes
+ * another reply. The question has a connection of its own: the six that are opened to a server may all be held by requests
+ * like this one, and then it would never be asked.
  */
 export interface IPatience {
 	/** The server is asked when nothing came for so long, and again after each such time. */
 	readonly quietMs: number;
 	/** It has so long to say anything. */
 	readonly answerMs: number;
-	/** Not there so many times in a row: the request is lost. */
+	/** Not there so many times in a row (refused, or nobody behind the proxy): the request is lost. */
 	readonly away: number;
+	/** The same when it did not answer the last time. */
+	readonly unanswered: number;
 	/** It is there, but nothing more of a reply that had begun came all these times. */
 	readonly stopped: number;
 }
 
-const PATIENCE: IPatience = { quietMs: 60_000, answerMs: 20_000, away: 3, stopped: 60 };
+const PATIENCE: IPatience = { quietMs: 60_000, answerMs: 20_000, away: 3, unanswered: 15, stopped: 60 };
+
+/** When something of a reply came last, for each server. */
+const heard = new Map<string, number>();
 
 /** What a proxy says when the server behind it is not there. */
 const NOBODY_BEHIND: readonly (number | undefined)[] = [502, 503, 504];
@@ -51,6 +61,8 @@ export class PatientTransport implements ILlmTransport {
 
 	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
 		const stop = new CancellationTokenSource(token);
+		const questions = new CancellationTokenSource(token);
+		const server = listAddress(options.url ?? '');
 		let signs = 0;
 		let began = false;
 		let lost: SilentModelError | undefined;
@@ -60,22 +72,25 @@ export class PatientTransport implements ILlmTransport {
 			over = true;
 			clearTimeout(timer);
 			stop.dispose();
+			questions.dispose(true);
 		};
 		const watch = (seen: number, quiet: number, away: number) => {
 			timer = setTimeout(async () => {
 				if (signs !== seen) {
 					return watch(signs, 0, 0);
 				}
-				const why = await this.whyAway(options, stop.token);
-				if (over || stop.token.isCancellationRequested) {
+				const why = await this.whyAway(options, questions.token);
+				if (over || questions.token.isCancellationRequested) {
 					return;
 				}
 				quiet++;
-				away = why === undefined ? 0 : away + 1;
+				const writes = Date.now() - (heard.get(server) ?? 0) < this.patience.quietMs + this.patience.answerMs;
+				away = why === undefined || (why.late && writes) ? 0 : away + 1;
+				const isAway = away >= (why?.late ? this.patience.unanswered : this.patience.away);
 				const minutes = Math.max(1, Math.round(quiet * this.patience.quietMs / 60_000));
 				const since = `for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
-				if (signs === seen && away >= this.patience.away) {
-					lost = new SilentModelError(`Nothing came ${since}, and its server does not answer: ${why}`);
+				if (signs === seen && isAway) {
+					lost = new SilentModelError(`Nothing came ${since}, and its server does not answer: ${why!.text}`);
 				} else if (signs === seen && began && quiet >= this.patience.stopped) {
 					lost = new SilentModelError(`The reply stopped in the middle: nothing more came ${since}, though its server is there`);
 				}
@@ -94,6 +109,7 @@ export class PatientTransport implements ILlmTransport {
 				onData: piece => {
 					signs++;
 					began = true;
+					heard.set(server, Date.now());
 					reply.write(piece);
 				},
 				onError: err => {
@@ -113,7 +129,7 @@ export class PatientTransport implements ILlmTransport {
 	}
 
 	/** Why the server does not count as there; undefined: it said something, whatever it is. */
-	private async whyAway(of: IRequestOptions, token: CancellationToken): Promise<string | undefined> {
+	private async whyAway(of: IRequestOptions, token: CancellationToken): Promise<{ readonly text: string; readonly late?: boolean } | undefined> {
 		const stop = new CancellationTokenSource(token);
 		let late = false;
 		const timer = setTimeout(() => {
@@ -121,10 +137,10 @@ export class PatientTransport implements ILlmTransport {
 			stop.cancel();
 		}, this.patience.answerMs);
 		try {
-			const { res } = await this.inner.request({ type: 'GET', url: listAddress(of.url ?? ''), callSite: 'aiAgent.isTheServerThere' }, stop.token);
-			return NOBODY_BEHIND.includes(res.statusCode) ? `HTTP ${res.statusCode}` : undefined;
+			const { res } = await this.inner.request({ type: 'GET', url: listAddress(of.url ?? ''), callSite: 'aiAgent.isTheServerThere', ownConnection: true }, stop.token);
+			return NOBODY_BEHIND.includes(res.statusCode) ? { text: `HTTP ${res.statusCode}` } : undefined;
 		} catch (err) {
-			return late ? `no answer in ${this.patience.answerMs / 1000} seconds` : err instanceof Error ? err.message : String(err);
+			return late ? { text: `no answer in ${this.patience.answerMs / 1000} seconds`, late } : { text: err instanceof Error ? err.message : String(err) };
 		} finally {
 			clearTimeout(timer);
 			// (what it says is not read)

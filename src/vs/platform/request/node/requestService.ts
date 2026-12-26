@@ -204,7 +204,7 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 			? options.getRawRequest(options)
 			: await getNodeRequest(options);
 
-		const opts: https.RequestOptions & { cache?: 'default' | 'no-store' | 'reload' | 'no-cache' | 'force-cache' | 'only-if-cached' } = {
+		const opts: https.RequestOptions & { cache?: 'default' | 'no-store' | 'reload' | 'no-cache' | 'force-cache' | 'only-if-cached'; credentials?: 'omit' } = {
 			hostname: endpoint.hostname,
 			port: endpoint.port ? parseInt(endpoint.port) : (endpoint.protocol === 'https:' ? 443 : 80),
 			protocol: endpoint.protocol,
@@ -221,6 +221,11 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 
 		if (options.disableCache) {
 			opts.cache = 'no-store';
+		}
+
+		if (options.ownConnection && options.isChromiumNetwork) {
+			// (AI-37: Chromium keeps the connections of such requests apart from all others)
+			opts.credentials = 'omit';
 		}
 
 		const req = rawRequest(opts, (res: http.IncomingMessage) => {

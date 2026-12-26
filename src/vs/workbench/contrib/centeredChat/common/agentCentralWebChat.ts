@@ -389,6 +389,18 @@ export function webSafeText(text: string, home: string | undefined): string {
 	return maskSecretsInTextForWeb(webHideHomeFolder(String(text ?? ''), home));
 }
 
+/**
+ * AI-37: a text that is still being written, without the word at its end: half a key is not known as one, and would be shown.
+ * (Languages without spaces are not held back: a key has none of their signs.)
+ */
+export function withoutOpenWord(text: string): string {
+	let end = text.length;
+	while (end > 0 && text.charCodeAt(end - 1) > 0x20 && text.charCodeAt(end - 1) < 0x7f) {
+		end--;
+	}
+	return text.slice(0, end);
+}
+
 /** A long message cut in the middle, with a note (UI-160: the message's copy_text has all of it). */
 export function webCutLongText(text: string, max = WEB_CHAT_TEXT_MAX): string {
 	if (text.length <= max) {
