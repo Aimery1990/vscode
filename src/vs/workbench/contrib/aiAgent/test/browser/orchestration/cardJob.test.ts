@@ -362,7 +362,9 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			},
 			work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
 		});
-		assert.deepStrictEqual([endOf(r), there, await b.text(FACTS)], [{ stopReason: 'done', done: '1 of 1', continues: false }, [undefined], undefined], JSON.stringify(b.transport.roleRequests.map(x => [x.role, x.read.slice(-600)])));
+		assert.deepStrictEqual([endOf(r), there, await b.text(FACTS)], [{
+			stopReason: 'done', done: '1 of 1', continues: false, notices: [`The test T1/S1/C1 itself changed ${FACTS}. It was put back to what it was before the test.`]
+		}, [undefined], undefined], JSON.stringify(b.transport.roleRequests.map(x => [x.role, x.read.slice(-600)])));
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
 	});
 
