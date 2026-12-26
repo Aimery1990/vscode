@@ -99,7 +99,9 @@ function webCountdown(r: IPermissionRequest, end: number | undefined, now: numbe
 		return { sentence };
 	}
 	const ms = end !== undefined ? Math.max(0, end - now) : undefined;
-	const line = ms !== undefined ? countdownText(r, ms) : PAUSED_TEXT;
+	// (the sentence is for an older website. It has no running seconds: AnyAgent Web draws the page again when a text changes,
+	// and that closed the node details that were open while a request waited)
+	const line = ms === undefined ? PAUSED_TEXT : r.kind === 'wait' ? countdownText(r, ms) : countdownTemplate(r).replace('in {s} s', `after ${Math.round((r.autoAnswerMs ?? 0) / 1000)} s without an answer`);
 	return { sentence: sentence ? `${sentence} ${line}` : line, countdown: { ...(ms !== undefined ? { ms } : {}), text: ms !== undefined ? countdownTemplate(r) : PAUSED_TEXT, sentence } };
 }
 
