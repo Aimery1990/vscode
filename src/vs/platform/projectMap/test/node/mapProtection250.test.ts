@@ -61,7 +61,7 @@ suite('CI-250 project maps follow the protection list (shared process)', () => {
 		assert.ok(!/Vault|hiddenThing|Hidden words/.test(after), after);
 		assert.ok(/src\/open\.ts/.test(after) && !/later/.test(after), 'the other entries stay; nothing was scanned');
 		assert.strictEqual(JSON.parse(after).stats.files, JSON.parse(after).index.files.length);
-		const shown = await svc.subtree(request(repo, vault, ['Vault']), { path: '', depth: 3, page: 1 });
+		const shown = (await svc.subtree(request(repo, vault, ['Vault']), { path: '', depth: 3, page: 1 }))!;
 		assert.ok(!/Vault/.test(shown.text) && /later/.test(shown.text), shown.text);
 		assert.ok(!/Vault/.test(text(file)));
 		await svc.refresh(request(repo, p('none')));

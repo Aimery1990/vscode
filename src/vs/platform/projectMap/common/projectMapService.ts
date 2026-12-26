@@ -54,6 +54,8 @@ export interface IProjectMapRequest {
 	readonly protection?: IMapProtection;
 	/** CI-217: leave the files that likely hold secrets (.env, keys ...: protected locations) out of every answer too. */
 	readonly hideSecret?: boolean;
+	/** AI-39: IFolderIndexPlace.temporary: a reference is looked up at its own place only, no map is built for it. */
+	readonly temporary?: boolean;
 }
 
 /** CI-250: names a state of the protection list without telling what it holds. */
@@ -106,16 +108,32 @@ export interface ISymbolSearchResult {
 	readonly references?: readonly string[];
 }
 
+/** AI-39: an answer somebody waits for. */
+export interface IMapAge {
+	/** The map could not be brought up to date in time: the answer says how the folder was then. */
+	readonly asOf?: number;
+}
+
+export interface IProjectOverviewAnswer extends IMapAge {
+	/** '' when the first map of the folder was not ready in time. */
+	readonly text: string;
+	readonly stats?: IProjectMapStats;
+}
+
 export interface IProjectMapNodeService {
 	readonly _serviceBrand: undefined;
 	/** Brings the map up to date (`force`: reads every file again) and returns its numbers. */
 	refresh(request: IProjectMapRequest, options?: { readonly force?: boolean; readonly maxAgeMs?: number }): Promise<IProjectMapStats>;
 	/** The numbers of the map that exists (memory or disk), without building one. */
 	stats(request: IProjectMapRequest): Promise<IProjectMapStats | undefined>;
-	/** The project overview for a system prompt (at most `budgetChars`). */
-	overview(request: IProjectMapRequest, budgetChars: number): Promise<{ readonly text: string; readonly stats: IProjectMapStats }>;
-	subtree(request: IProjectMapRequest, query: ISubtreeRequest): Promise<ISubtreeResult>;
-	findSymbol(request: IProjectMapRequest, query: { readonly name: string; readonly kind?: string; readonly references?: boolean }): Promise<ISymbolSearchResult>;
+	/**
+	 * The project overview for a system prompt (at most `budgetChars`). AI-39: with `waitMs` it comes after that time at the
+	 * latest: from the map that is there, or empty. The map is brought up to date beside it.
+	 */
+	overview(request: IProjectMapRequest, budgetChars: number, waitMs?: number): Promise<IProjectOverviewAnswer>;
+	/** AI-39: with `waitMs` as `overview`; undefined: the first map of the folder was not ready in time. */
+	subtree(request: IProjectMapRequest, query: ISubtreeRequest, waitMs?: number): Promise<(ISubtreeResult & IMapAge) | undefined>;
+	findSymbol(request: IProjectMapRequest, query: { readonly name: string; readonly kind?: string; readonly references?: boolean }, waitMs?: number): Promise<(ISymbolSearchResult & IMapAge) | undefined>;
 	/** CI-199: the readable summary of the map (Markdown; the "Open map" button shows it). */
 	summary(request: IProjectMapRequest): Promise<string>;
 	/** CI-199: the map file of `folder` in `workspace` (reserved when missing; see workspaceCodeMaps.ts). */
@@ -125,8 +143,11 @@ export interface IProjectMapNodeService {
 	 * Git through `.git/info/exclude`), or in AnyAgent's own data folder when the folder cannot be written to.
 	 */
 	folderPlace(request: { readonly folder: string }): Promise<IFolderIndexPlace>;
-	/** CI-201: whether the paths and names an AI wrote exist in the folder (map + a bounded text search; no model). */
-	checkReferences(request: IProjectMapRequest, query: IReferenceQuery): Promise<IReferenceAnswer>;
+	/**
+	 * CI-201: whether the paths and names an AI wrote exist in the folder (map + a bounded text search; no model). AI-39:
+	 * with `waitMs` a map that is not up to date by then is not waited for (IReferenceAnswer.knows).
+	 */
+	checkReferences(request: IProjectMapRequest, query: IReferenceQuery, waitMs?: number): Promise<IReferenceAnswer>;
 	/** CI-250: the map files in some folders, and which of them still have to be checked against the protection list. */
 	findMaps(request: IFindMapsRequest): Promise<IFindMapsResult>;
 	/** CI-250: takes the protected entries out of one map file (no rebuild). False: it could not be done. */

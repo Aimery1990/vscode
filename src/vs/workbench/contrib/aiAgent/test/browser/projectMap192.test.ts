@@ -3,10 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -17,9 +19,9 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, statsOf, subtreeText } from '../../../../../platform/projectMap/common/projectMapIndex.js';
-import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest } from '../../../../../platform/projectMap/common/projectMapService.js';
-import { IReferenceQuery, resolveReferences } from '../../../../../platform/projectMap/common/projectReferences.js';
-import { excludeIndexFromGit, folderIndexFile, gitExcludeLine } from '../../../../../platform/projectMap/common/folderIndexPlace.js';
+import { IProjectMapNodeService, IProjectMapRequest, IProjectOverviewAnswer, IProjectPlaceRequest } from '../../../../../platform/projectMap/common/projectMapService.js';
+import { IReferenceAnswer, IReferenceQuery, resolveReferences } from '../../../../../platform/projectMap/common/projectReferences.js';
+import { excludeIndexFromGit, folderIndexFile, gitExcludeLine, IFolderIndexPlace } from '../../../../../platform/projectMap/common/folderIndexPlace.js';
 import { codeMapFileName, codeMapFileStart, folderOfCodeMap, placeCodeMap } from '../../../../../platform/projectMap/common/workspaceCodeMaps.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
@@ -48,6 +50,7 @@ import {
 	agoWords, FILE_OUTLINE_TOOL, FIND_SYMBOL_TOOL, migrateCi198Projects, overviewBudgetPerFolder, OVERVIEW_TOTAL_CHARS, PROJECT_MAP_TOOL, PROJECT_MAP_TOOL_IDS, projectMapGuidance, projectMapStatusLine,
 	projectNoteMemoryName, projectNoteWrite, projectPlaceLine, SAVE_PROJECT_NOTE_TOOL
 } from '../../common/projectMapTools.js';
+import { mergeReferenceAnswers } from '../../common/referenceCheck.js';
 import { instructionFilesBlock, INSTRUCTION_FILES_HEADING, readInstructionFiles } from '../../common/instructionFiles.js';
 
 /*
@@ -168,17 +171,17 @@ suite('CI-192 project map tools and notes', () => {
 		}
 		async refresh(request: IProjectMapRequest, options?: { force?: boolean }) { return statsOf(await this.get(request, options?.force), 0, 0, request.mapFile); }
 		async stats(request: IProjectMapRequest) { const i = this.held.get(request.folder); return i ? statsOf(i, 0, 0, request.mapFile) : undefined; }
-		async overview(request: IProjectMapRequest, budgetChars: number) { const i = await this.get(request); return { text: buildOverview(i, budgetChars), stats: statsOf(i) }; }
-		async subtree(request: IProjectMapRequest, query: Parameters<IProjectMapNodeService['subtree']>[1]) { return subtreeText(await this.get(request), query); }
-		async findSymbol(request: IProjectMapRequest, query: { name: string; kind?: string; references?: boolean }) {
+		async overview(request: IProjectMapRequest, budgetChars: number, _waitMs?: number): Promise<IProjectOverviewAnswer> { const i = await this.get(request); return { text: buildOverview(i, budgetChars), stats: statsOf(i) }; }
+		async subtree(request: IProjectMapRequest, query: Parameters<IProjectMapNodeService['subtree']>[1]): ReturnType<IProjectMapNodeService['subtree']> { return subtreeText(await this.get(request), query); }
+		async findSymbol(request: IProjectMapRequest, query: { name: string; kind?: string; references?: boolean }): ReturnType<IProjectMapNodeService['findSymbol']> {
 			const r = findSymbols(await this.get(request), query.name, query.kind);
 			return { hits: r.hits.map(h => ({ ...h, text: `line ${h.line}` })), total: r.total, ...(query.references ? { references: ['src/use.ts:3: uses it'] } : {}) };
 		}
 		async summary(request: IProjectMapRequest) { return `# Project map of ${request.folder}`; }
 		// CI-201: the map part of the reference check (no text search here)
-		async checkReferences(request: IProjectMapRequest, query: IReferenceQuery) { return resolveReferences(await this.get(request), query); }
+		async checkReferences(request: IProjectMapRequest, query: IReferenceQuery, _waitMs?: number): Promise<IReferenceAnswer> { return resolveReferences(await this.get(request), query); }
 		// UI-181: the same placement code as the shared process (the folder's own hidden folder, Git exclude)
-		async folderPlace(request: { folder: string }) {
+		async folderPlace(request: { folder: string }): Promise<IFolderIndexPlace> {
 			const gitExcluded = await excludeIndexFromGit(fileServiceProjectFs(this.files), request.folder);
 			return { mapFile: folderIndexFile(request.folder), inFolder: true, ...(gitExcluded ? { gitExcluded } : {}) };
 		}
@@ -536,4 +539,138 @@ suite('CI-192 project map tools and notes', () => {
 		assert.ok(prompt.indexOf(INSTRUCTION_FILES_HEADING) < prompt.indexOf('=== RULES FROM THE USER ==='));
 		assert.ok(!buildAiAgentSystemPrompt({ config, cardLabel: 'Agent', instructions: '' }, []).includes(INSTRUCTION_FILES_HEADING));
 	});
+
+	// ---------------------------------------------------------------------------------------------------------------
+	// AI-39 (ANYAG-1182): nobody waits long for the map of a very large folder
+	// ---------------------------------------------------------------------------------------------------------------
+
+	test('AI-39 the overviews of all folders are asked for together and waited for a few seconds; the wait of a run does not grow with its folders', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const asked: [string, number | undefined][] = [];
+		const overview = t.node.overview.bind(t.node);
+		t.node.overview = async (request: IProjectMapRequest, budget: number, waitMs?: number): Promise<IProjectOverviewAnswer> => {
+			asked.push([request.folder, waitMs]);
+			if (request.folder.startsWith('/stuck')) {
+				return new Promise(() => { });
+			}
+			await timeout(request.folder === '/slow' ? waitMs! : 10);
+			return request.folder === '/slow' ? { text: '' } : { ...await overview(request, budget), ...(request.folder === '/other' ? { asOf: new Date(2026, 11, 6, 9, 5).getTime() } : {}) };
+		};
+		const started = Date.now();
+		const text = await t.map.overview({ allowedFolders: ['/slow', '/p', '/stuck1', '/stuck2', '/other'], permissions: ['files.read'] });
+		assert.ok(Date.now() - started <= 8_500, `${Date.now() - started} ms`);
+		assert.deepStrictEqual(asked.map(a => a[0]), ['/slow', '/p', '/stuck1', '/stuck2', '/other']);
+		assert.ok(asked.every(([, ms]) => ms !== undefined && ms > 4_000 && ms <= 5_000), JSON.stringify(asked));
+		assert.deepStrictEqual([...text.matchAll(/^PROJECT OVERVIEW: (.*)\n(.{0,14})/gm)].map(m => [m[1], m[2]]), [['/slow', 'There is no ma'], ['/p', 'Size: 5 files,'], ['/stuck1', 'There is no ma'], ['/stuck2', 'There is no ma'], ['/other', 'Size: 1 files,']]);
+		assert.match(text, /\n\(This is how the folder was on 2026-12-06 09:05\. Later changes are not in it\.\)\n/);
+		assert.match(text, /Use anyagent_list_files and anyagent_search_files in it\. anyagent_project_map with folder \/slow gives it later\.\n/);
+	}));
+
+	test('AI-39 a folder that does not even say where its map is (a disk that is gone) takes nothing from the others, and ends no check', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const place = t.node.folderPlace.bind(t.node);
+		t.node.folderPlace = async (request: { folder: string }): Promise<IFolderIndexPlace> => request.folder === '/gone' ? new Promise(() => { }) : place(request);
+		const ctx = { allowedFolders: ['/gone', '/p'], permissions: ['files.read' as const] };
+		let started = Date.now();
+		const text = await t.map.overview(ctx);
+		assert.deepStrictEqual([...text.matchAll(/^PROJECT OVERVIEW: (.*)\n(.{0,14})/gm)].map(m => [m[1], m[2]]), [['/gone', 'There is no ma'], ['/p', 'Size: 5 files,']]);
+		assert.ok(Date.now() - started <= 8_500, `${Date.now() - started} ms`);
+		started = Date.now();
+		const answers = await t.map.checkReferences(ctx, { paths: [{ path: 'src/cart.ts' }, { path: '/gone/x.ts' }], names: [] });
+		assert.deepStrictEqual([...mergeReferenceAnswers(answers ?? []).paths.values()].map(p => [p.path, p.state]), [['src/cart.ts', 'found'], ['/gone/x.ts', 'unchecked']]);
+		assert.ok(Date.now() - started <= 13_500, `${Date.now() - started} ms`);
+	}));
+
+	test('AI-39 the map tools wait for a large folder as long as a check does: then the older map with its time, or what to use instead', async () => {
+		const t = await setup();
+		const ctx = { ...t.ctx, allowedFolders: ['/p', '/other'] };
+		const [subtree, findSymbol] = [t.node.subtree.bind(t.node), t.node.findSymbol.bind(t.node)];
+		const waits: (number | undefined)[] = [];
+		let asOf: number | undefined = new Date(2026, 11, 6, 9, 5).getTime();
+		t.node.subtree = async (request, query, waitMs?: number) => { waits.push(waitMs); return asOf ? { ...(await subtree(request, query))!, asOf } : undefined; };
+		t.node.findSymbol = async (request, query, waitMs?: number) => { waits.push(waitMs); return request.folder === '/p' ? findSymbol(request, query) : asOf ? { ...(await findSymbol(request, query))!, asOf } : undefined; };
+		assert.strictEqual((await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx)).as_of, 'This is how the folder was on 2026-12-06 09:05. Later changes are not in it.');
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /or it is newer than the map\)\.$/);
+		assert.strictEqual((await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, ctx)).note, '/other: This is how the folder was on 2026-12-06 09:05. Later changes are not in it. A line can have moved.');
+		asOf = undefined;
+		const none = 'There is no map of this folder yet (for a large folder it takes longer). Use anyagent_list_files and anyagent_search_files in it.';
+		const map = await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx);
+		assert.deepStrictEqual([map.success, map.map, map.note], [true, '', `${none} Ask again later.`]);
+		const found = await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, ctx);
+		assert.ok((found.definitions as string[]).length > 0);
+		assert.strictEqual(found.note, `Not searched: /other. ${none}`);
+		assert.ok(String((await t.run(FIND_SYMBOL_TOOL, { name: 'nobodyHasThis' }, ctx)).note).endsWith(` Not searched: /other. ${none}`));
+		assert.ok(waits.length > 5 && waits.every(ms => ms === 10_000));
+	});
+
+	test('AI-39 the computer\'s folder for temporary files: no map by itself, all the room for the others; searched and mapped only when it is named', async () => {
+		const t = await setup();
+		await t.write('/tmp1/x.ts', 'export function leftover() { }\n');
+		const place = t.node.folderPlace.bind(t.node);
+		t.node.folderPlace = async (request: { folder: string }): Promise<IFolderIndexPlace> => request.folder === '/tmp1' ? { inFolder: false, temporary: true } : place(request);
+		const budgets: [string, number][] = [];
+		const overview = t.node.overview.bind(t.node);
+		t.node.overview = async (request: IProjectMapRequest, budget: number) => { budgets.push([request.folder, budget]); return overview(request, budget); };
+		const ctx = { ...t.ctx, allowedFolders: ['/p', '/tmp1'] };
+		const text = await t.map.overview(ctx);
+		assert.deepStrictEqual(budgets, [['/p', OVERVIEW_TOTAL_CHARS]]);
+		assert.match(text, /\nPROJECT OVERVIEW: \/tmp1\nThis is the computer's folder for temporary files: there is no map of it\. The file tools work in it as in the other folders\.\n/);
+		assert.strictEqual(t.node.requests.filter(r => r.folder === '/tmp1').length, 0);
+		const status = await t.map.status('/tmp1', '/ws', true);
+		assert.deepStrictEqual([status.state, status.temporary, status.problem], ['none', true, undefined]);
+		assert.match((await t.map.place('/tmp1', '/ws')).problem!, /folder for temporary files/);
+
+		// find_symbol: the other folders; the answer says what was not searched
+		const none = await t.run(FIND_SYMBOL_TOOL, { name: 'leftover' }, ctx);
+		assert.deepStrictEqual([none.folders, none.definitions], [['/p'], []]);
+		assert.match(String(none.note), /Not searched: \/tmp1 \(the computer's folder for temporary files; give it as folder to search it\)\.$/);
+		assert.strictEqual(t.node.requests.filter(r => r.folder === '/tmp1').length, 0);
+		assert.deepStrictEqual((await t.run(FIND_SYMBOL_TOOL, { name: 'leftover', folder: '/tmp1' }, ctx)).definitions, ['x.ts:1-1  function leftover  |  line 1']);
+		assert.deepStrictEqual((await t.run(FIND_SYMBOL_TOOL, { name: 'leftover' }, { ...ctx, allowedFolders: ['/tmp1'] })).folders, ['/tmp1'], 'the only folder of the run');
+		assert.ok(t.node.requests.filter(r => r.folder === '/tmp1').every(r => r.temporary && !r.mapFile), 'kept in memory only');
+		// it stands first: a call without a folder is about the project, and its paths are whole ones (a relative one is read in the first folder)
+		const first = { ...t.ctx, allowedFolders: ['/tmp1', '/p'] };
+		assert.strictEqual((await t.run(PROJECT_MAP_TOOL, {}, first)).folder, '/p');
+		assert.ok(((await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, first)).definitions as string[]).every(d => d.startsWith('/p/src/')));
+		// the files in it are read, written and found as ever
+		assert.match(String((await t.run('anyagent_read_file', { path: '/tmp1/x.ts' }, ctx)).content), /leftover/);
+	});
+
+	test('AI-39 references: while nothing is known about one folder, nothing is called missing because of the others', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const check = t.node.checkReferences.bind(t.node);
+		const waits: (number | undefined)[] = [];
+		let late: 'answer' | 'nothing' | 'old' | undefined;
+		t.node.checkReferences = async (request: IProjectMapRequest, query: IReferenceQuery, waitMs?: number): Promise<IReferenceAnswer> => {
+			waits.push(waitMs);
+			if (request.folder === '/other' && late) {
+				return late === 'nothing' ? new Promise(() => { }) : { folder: '/other', knows: late === 'old' ? 'part' : 'none', paths: query.paths.map(p => ({ ...p, state: 'unchecked' })), names: query.names.map(name => ({ name, state: 'unchecked' })) };
+			}
+			return check(request, query);
+		};
+		const ctx = { allowedFolders: ['/p', '/other'], permissions: ['files.read' as const] };
+		const query = { paths: [{ path: 'src/cart.ts' }, { path: 'src/card.ts' }, { path: 'src/cart.ts', line: 9_000 }, { path: '/p/src/cart.ts', line: 9_000 }, { path: '/other/x.ts' }], names: [] };
+		const states = async () => mergeReferenceAnswers(await t.map.checkReferences(ctx, query) ?? []).paths;
+		assert.deepStrictEqual([...(await states()).values()].map(p => p.state), ['found', 'missing', 'found', 'found', 'found']);
+		for (late of ['answer', 'nothing', 'old'] as const) {
+			const now = [...(await states()).values()];
+			assert.deepStrictEqual(now.map(p => [p.path, p.state]), [['src/cart.ts', 'found'], ['src/card.ts', 'unchecked'], ['src/cart.ts', 'unchecked'], ['/p/src/cart.ts', 'found'], ['/other/x.ts', 'unchecked']]);
+			assert.strictEqual(now[3].lineOk, false, 'the very file that was named');
+			assert.strictEqual(now[1].suggestion, 'src/cart.ts');
+		}
+		assert.ok(waits.every(ms => ms === 10_000));
+
+		// the computer's folder for temporary files: it says nothing about the others
+		const place = t.node.folderPlace.bind(t.node);
+		t.node.folderPlace = async (request: { folder: string }): Promise<IFolderIndexPlace> => request.folder === '/tmp1' ? { inFolder: false, temporary: true } : place(request);
+		await t.write('/tmp1/x.ts', '');
+		late = 'old';
+		const temporary = await t.map.checkReferences({ ...ctx, allowedFolders: ['/p', '/tmp1'] }, { paths: query.paths.slice(0, 2), names: [] });
+		assert.deepStrictEqual(temporary?.[0].paths.map(p => p.state), ['found', 'missing']);
+
+		// the start of a run asks for less
+		waits.length = 0;
+		await t.map.checkReferences(ctx, { ...query, before: true });
+		assert.deepStrictEqual(waits, [3_000, 3_000]);
+	}));
 });

@@ -289,6 +289,8 @@ export interface IProjectMapStatus {
 	readonly builtAt: number;
 	/** Why the map is not there (state unavailable, or a failed build). */
 	readonly problem?: string;
+	/** AI-39: the computer's folder for temporary files: no map is made of it by itself. */
+	readonly temporary?: boolean;
 }
 
 /** The project map as the settings of an AI Agent card use it (status line, Rebuild map, Open map, where it is kept). */
@@ -352,6 +354,9 @@ export const PROJECT_MAP_EXPLAINED = 'The AI keeps an index of the files in each
 export function projectMapPanelLine(s: IProjectMapStatus, now: number): string {
 	if (s.state === 'ready') {
 		return projectMapStatusLine(s, now);
+	}
+	if (s.temporary) {
+		return 'Index: none, because this is the computer\'s folder for temporary files. The agent can still use the files in it.';
 	}
 	return s.state === 'unavailable' ? 'Index: not available here' : 'Index: not made yet. It is made the first time the agent runs.';
 }

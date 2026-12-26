@@ -5,13 +5,15 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
-import { basename, dirname, join, sep } from '../../../base/common/path.js';
+import { basename, dirname, isAbsolute, join, relative, sep } from '../../../base/common/path.js';
+import { isLinux, isWindows } from '../../../base/common/platform.js';
 import { ILogService } from '../../log/common/log.js';
-import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown, withoutEntries } from '../common/projectMapIndex.js';
-import { ICleanMapRequest, IFindMapsRequest, IFindMapsResult, IFoundMapFile, IMapProtection, IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
+import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_LIMITS, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown, withoutEntries } from '../common/projectMapIndex.js';
+import { ICleanMapRequest, IFindMapsRequest, IFindMapsResult, IFoundMapFile, IMapAge, IMapProtection, IProjectMapNodeService, IProjectMapRequest, IProjectOverviewAnswer, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
+import { countLines } from '../common/projectOutline.js';
 import { codeMapFileStart, folderOfCodeMap, ICodeMapPlace, IProjectFs, isWorkspaceCodeMapFile, placeCodeMap, WORKSPACE_CACHE_SUBPATH } from '../common/workspaceCodeMaps.js';
 import { excludeIndexFromGit, FALLBACK_INDEX_FOLDER, fallbackIndexFile, FOLDER_INDEX_FILE, FOLDER_INDEX_SUBPATH, folderIndexFile, IFolderIndexPlace } from '../common/folderIndexPlace.js';
-import { closestSymbol, INameRefAnswer, IPathRefAnswer, IReferenceAnswer, IReferenceQuery, REFERENCE_LIMITS, resolveReferences, symbolPlaces, wordLine } from '../common/projectReferences.js';
+import { closestSymbol, INameRefAnswer, IPathRefAnswer, IPathRefQuery, IReferenceAnswer, IReferenceQuery, REFERENCE_LIMITS, resolveReferences, symbolPlaces, wordLine } from '../common/projectReferences.js';
 
 /*
  * CI-192 (ANYAG-0848): the project maps in the shared process (see common/projectMapService.ts). Only reads inside the
@@ -151,7 +153,21 @@ interface IHeldMap {
 	checkedAt: number;
 	/** CI-250: the protection list the map was built with (IMapProtection.sig). */
 	sig?: string;
+	/** AI-39: when the build of this map began (what was written since may be missing in it), and how long it took. */
+	since?: number;
+	tookMs?: number;
 }
+
+/** AI-39: a map being built, and the one that is there until then. */
+interface IBuild {
+	done: Promise<IHeldMap>;
+	readonly since: number;
+	/** The folder's map from before, once it is read; never one that may name something protected since. */
+	before?: IHeldMap;
+}
+
+/** AI-39: a map nobody can wait for is brought up to date for at most this part of the time (1/10). */
+const RESTS = 10;
 
 /** CI-250: how far a folder is searched for map files, and how long the found ones are used. */
 const FIND_MAPS = { maxFolders: 60000, maxMs: 4000, ttlMs: 5 * 60000, concurrency: 32, leftoverMs: 10 * 60000 } as const;
@@ -167,7 +183,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly held = new Map<string, IHeldMap>();
-	private readonly running = new Map<string, Promise<IHeldMap>>();
+	private readonly running = new Map<string, IBuild>();
 
 	constructor(@ILogService private readonly logService: ILogService) { }
 
@@ -300,13 +316,17 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		const sig = request.protection.sig;
 		const files = new Set<string>();
 		let incomplete = false;
-		for (const raw of new Set(request.roots)) {
+		// (all at the same time: a large folder takes some seconds)
+		await Promise.all([...new Set(request.roots)].map(async raw => {
 			let root: string;
 			try {
 				root = await fs.promises.realpath(raw);
 			} catch {
-				continue;
+				return;
 			}
+			// AI-39: a map that is being built now with an older list is not kept
+			this.note(raw, request.protection);
+			this.note(root, request.protection);
 			// the root's own maps are always looked at, the ones further down after a search
 			files.add(folderIndexFile(root));
 			const cache = join(root, ...WORKSPACE_CACHE_SUBPATH);
@@ -324,11 +344,11 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 				}
 				const r = await job;
 				r.files.forEach(f => files.add(f));
-				incomplete ||= r.incomplete;
+				incomplete = incomplete || r.incomplete;
 			}
 			// maps made since the search
 			this.written.forEach(f => { if (f.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) { files.add(f); } });
-		}
+		}));
 		if (request.ownData) {
 			const dir = join(os.homedir(), '.anyagent', FALLBACK_INDEX_FOLDER);
 			(await nodeProjectFs.list(dir)).filter(e => e.kind === 'file' && e.name.endsWith('.json')).forEach(e => files.add(join(dir, e.name)));
@@ -409,24 +429,27 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		};
 	}
 
-	private async load(request: IProjectMapRequest): Promise<IHeldMap | undefined> {
+	private async load(request: IProjectMapRequest): Promise<IHeldMap & { readonly seed?: boolean } | undefined> {
 		const mem = this.held.get(request.folder);
-		if (mem) {
+		if (mem && mem.sig === request.protection?.sig) {
 			return mem;
 		}
 		const usable = (index: IProjectIndex | undefined) => !!index && index.version === PROJECT_MAP_VERSION && index.folder === request.folder.replace(/[/\\]+$/, '') && Array.isArray(index.files);
 		let index = (await readMapFile(request))?.index;
-		if (!usable(index) && request.seedFile) {
+		const seed = !usable(index) && !!request.seedFile;
+		if (seed) {
 			// UI-181: an older map of the folder (the workspace store of CI-199) seeds the new index once
 			index = (await readMapFile({ ...request, mapFile: request.seedFile }))?.index;
 		}
 		if (!index || !usable(index)) {
-			return undefined;
+			// (one of another protection list: only to build on)
+			return mem;
 		}
 		// the map on disk is used as the previous map: its age is not known to be fresh
-		return { index, stats: statsOf(index, 0, 0, request.mapFile), checkedAt: 0 };
+		return { index, stats: statsOf(index, 0, 0, request.mapFile), checkedAt: 0, sig: request.protection?.sig, ...(seed ? { seed } : {}) };
 	}
 
+	/** Keeps the maps that were used last. */
 	private hold(folder: string, map: IHeldMap): void {
 		this.held.delete(folder);
 		this.held.set(folder, map);
@@ -440,28 +463,88 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		const mem = this.held.get(request.folder);
 		const maxAge = options?.maxAgeMs ?? PROJECT_MAP_MAX_AGE_MS;
 		if (mem && mem.sig === request.protection?.sig && !options?.force && Date.now() - mem.checkedAt < maxAge) {
+			this.hold(request.folder, mem);
 			return Promise.resolve(mem);
 		}
-		const key = `${request.folder}\n${options?.force ? 'force' : ''}\n${request.protection?.sig ?? ''}`;
-		let job = this.running.get(key);
-		if (!job) {
-			job = this.build(request, !!options?.force).finally(() => this.running.delete(key));
-			this.running.set(key, job);
-		}
-		return job;
+		return this.start(request, !!options?.force).done;
 	}
 
-	private async build(request: IProjectMapRequest, force: boolean): Promise<IHeldMap> {
+	private start(request: IProjectMapRequest, force: boolean): IBuild {
+		const key = `${request.folder}\n${force ? 'force' : ''}\n${request.protection?.sig ?? ''}`;
+		const running = this.running.get(key);
+		if (running) {
+			return running;
+		}
+		const since = Date.now();
+		const build: IBuild = { since, done: undefined! };
+		build.done = this.build(request, force, before => { build.before = before; })
+			.then(map => { map.since = since; map.tookMs = Date.now() - since; return map; })
+			.finally(() => this.running.delete(key));
+		// (whoever waits for it is told; nobody has to)
+		build.done.catch(() => undefined);
+		this.running.set(key, build);
+		return build;
+	}
+
+	/**
+	 * AI-39 (ANYAG-1182): the map for an answer that must not hold anybody up. Up to date when that takes `waitMs` at most
+	 * (counted from the start of the build, so nobody waits for the same build again), else the one that is there (`old`),
+	 * else nothing. The map is brought up to date beside it. One that took longer than `waitMs` the last time is not waited
+	 * for at all, and not made again and again: a folder with 150,000 files needs more than a minute each time.
+	 * `written`: the files may have been written just now, so a map counts from the moment its build began: what was
+	 * written while a large folder was read may be missing in it.
+	 */
+	private async within(request: IProjectMapRequest, maxAgeMs: number, waitMs: number, written = false): Promise<{ readonly map: IHeldMap; readonly old?: boolean } | undefined> {
+		this.note(request.folder, request.protection);
+		const asked = Date.now();
+		const held = this.held.get(request.folder);
+		const mem = held && held.sig === request.protection?.sig ? held : undefined;
+		if (mem) {
+			this.hold(request.folder, mem);
+			if (asked - (written ? mem.since ?? 0 : mem.checkedAt) < maxAgeMs) {
+				return { map: mem };
+			}
+		}
+		// (the first build reads the files: the next one, which reads what changed, can be much faster)
+		const slow = mem?.tookMs !== undefined && mem.tookMs > waitMs && mem.stats.read <= mem.stats.reused + mem.stats.files / 20 ? mem.tookMs : 0;
+		if (mem && asked - mem.checkedAt < slow * RESTS) {
+			return { map: mem, old: true };
+		}
+		const build = this.start(request, false);
+		const left = slow ? 0 : waitMs - (Date.now() - build.since);
+		if (left > 0) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const map = await Promise.race([build.done, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), left); })]).finally(() => clearTimeout(timer));
+			if (map) {
+				return written && build.since < asked - maxAgeMs ? { map, old: true } : { map };
+			}
+		}
+		const older = mem ?? build.before;
+		return older && { map: older, old: true };
+	}
+
+	/** The map for an answer: up to date, or with `waitMs` what there is by then (see `within`), without what the request hides. */
+	private async viewed(request: IProjectMapRequest, waitMs: number | undefined): Promise<{ readonly map: IHeldMap; readonly age: IMapAge } | undefined> {
+		const got = waitMs === undefined ? { map: await this.get(request) } : await this.within(request, PROJECT_MAP_MAX_AGE_MS, waitMs);
+		const map = got && this.view(got.map, request);
+		return map && { map, age: got.old ? { asOf: Math.max(map.checkedAt, map.stats.builtAt) } : {} };
+	}
+
+	private async build(request: IProjectMapRequest, force: boolean, found: (before: IHeldMap) => void): Promise<IHeldMap> {
 		const st = await fs.promises.stat(request.folder);
 		if (!st.isDirectory()) {
 			throw new Error(`"${request.folder}" is not a folder.`);
 		}
+		let clean = true;
 		if (request.mapFile && request.protection) {
 			// CI-250: the file first: a build of a large folder takes a while, and only a changed map is written after it
 			const { protection, mapFile } = request;
-			await this.queued(mapFile, () => this.cleanNow({ file: mapFile, leaveOut: request.leaveOut ?? [], hiddenIgnoreCase: request.hiddenIgnoreCase, secretFile: request.secretFile, secretFolder: request.secretFolder, protection }));
+			clean = await this.queued(mapFile, () => this.cleanNow({ file: mapFile, leaveOut: request.leaveOut ?? [], hiddenIgnoreCase: request.hiddenIgnoreCase, secretFile: request.secretFile, secretFolder: request.secretFolder, protection }));
 		}
 		const before = force ? undefined : await this.load(request);
+		if (before && clean && !before.seed && before.sig === request.protection?.sig) {
+			found(before);
+		}
 		const head = await gitHeadOf(request.folder);
 		const isLeftOut = this.leftOutTest(request);
 		const { index, reused, read } = await buildProjectIndex(nodeIndexFs, request.folder, { previous: before?.index, isSecret: this.secretTest(request), ...(isLeftOut ? { isLeftOut } : {}), now: Date.now(), head });
@@ -523,14 +606,19 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		}
 	}
 
+	private hiddenTest(request: IProjectMapRequest): ((rel: string) => boolean) | undefined {
+		const hidden = (request.hidden ?? []).filter(Boolean);
+		const norm = (p: string) => request.hiddenIgnoreCase ? p.toLowerCase() : p;
+		return hidden.length ? p => { const n = norm(p); return hidden.some(h => n === h || n.startsWith(`${h}/`)); } : undefined;
+	}
+
 	/** CI-216: the map without the request's hidden paths (protected locations); the held map stays whole. */
 	private view(map: IHeldMap, request: IProjectMapRequest): IHeldMap {
-		const hidden = (request.hidden ?? []).filter(Boolean);
-		if (hidden.length === 0 && !request.hideSecret) {
+		const isHidden = this.hiddenTest(request);
+		if (!isHidden && !request.hideSecret) {
 			return map;
 		}
-		const norm = (p: string) => request.hiddenIgnoreCase ? p.toLowerCase() : p;
-		const out = (p: string) => { const n = norm(p); return hidden.some(h => n === h || n.startsWith(`${h}/`)); };
+		const out = (p: string) => !!isHidden?.(p);
 		return { ...map, index: { ...map.index, files: map.index.files.filter(f => !out(f.p) && !(request.hideSecret && f.f === 's')), guides: map.index.guides.filter(g => !out(g.path)) } };
 	}
 
@@ -547,17 +635,22 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		return stats && typeof stats.files === 'number' && typeof stats.builtAt === 'number' ? { ...stats, ...(request.mapFile ? { mapFile: request.mapFile } : {}) } : undefined;
 	}
 
-	async overview(request: IProjectMapRequest, budgetChars: number): Promise<{ readonly text: string; readonly stats: IProjectMapStats }> {
-		const map = this.view(await this.get(request), request);
-		return { text: buildOverview(map.index, budgetChars), stats: map.stats };
+	async overview(request: IProjectMapRequest, budgetChars: number, waitMs?: number): Promise<IProjectOverviewAnswer> {
+		const got = await this.viewed(request, waitMs);
+		return got ? { text: buildOverview(got.map.index, budgetChars), stats: got.map.stats, ...got.age } : { text: '' };
 	}
 
-	async subtree(request: IProjectMapRequest, query: ISubtreeRequest): Promise<ISubtreeResult> {
-		return subtreeText(this.view(await this.get(request), request).index, query);
+	async subtree(request: IProjectMapRequest, query: ISubtreeRequest, waitMs?: number): Promise<(ISubtreeResult & IMapAge) | undefined> {
+		const got = await this.viewed(request, waitMs);
+		return got && { ...subtreeText(got.map.index, query), ...got.age };
 	}
 
-	async findSymbol(request: IProjectMapRequest, query: { readonly name: string; readonly kind?: string; readonly references?: boolean }): Promise<ISymbolSearchResult> {
-		const map = this.view(await this.get(request), request);
+	async findSymbol(request: IProjectMapRequest, query: { readonly name: string; readonly kind?: string; readonly references?: boolean }, waitMs?: number): Promise<(ISymbolSearchResult & IMapAge) | undefined> {
+		const got = await this.viewed(request, waitMs);
+		if (!got) {
+			return undefined;
+		}
+		const { map, age } = got;
 		const found = findSymbols(map.index, query.name, query.kind);
 		// the line each symbol starts on, read from the files now
 		const lines = new Map<string, string[]>();
@@ -572,7 +665,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			return text ? { ...h, text: text.length > 200 ? `${text.slice(0, 197)}...` : text } : h;
 		});
 		if (!query.references || found.hits.length === 0) {
-			return { hits, total: found.total };
+			return { hits, total: found.total, ...age };
 		}
 		// a few lines elsewhere that use the name (whole word), for at most 4 seconds
 		const word = found.hits[0].name;
@@ -600,7 +693,7 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 				}
 			}
 		}
-		return { hits, total: found.total, references };
+		return { hits, total: found.total, references, ...age };
 	}
 
 	async summary(request: IProjectMapRequest): Promise<string> {
@@ -608,9 +701,55 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		return summaryMarkdown(map.index, map.stats);
 	}
 
-	async checkReferences(request: IProjectMapRequest, query: IReferenceQuery): Promise<IReferenceAnswer> {
+	/**
+	 * AI-39: a file the map cannot tell about, looked up at the very place it was named at. Undefined: it is not there, or
+	 * the map would not name it either (a protected location, a file that likely holds secrets, a place outside).
+	 */
+	private async onDisk(request: IProjectMapRequest, q: IPathRefQuery): Promise<IPathRefAnswer | undefined> {
+		const segments = q.path.split('/').filter(x => x && x !== '.');
+		const [isSecret, isLeftOut, isHidden] = [this.secretTest(request), this.leftOutTest(request), this.hiddenTest(request)];
+		const isClosed = (rel: string) => isSecret(rel) || !!isLeftOut?.(rel) || !!isHidden?.(rel);
+		// (the place that was named first: a link there can lead to a file that is not protected)
+		if (!segments.length || segments.includes('..') || isClosed(segments.join('/'))) {
+			return undefined;
+		}
+		try {
+			const root = await fs.promises.realpath(request.folder);
+			const file = await fs.promises.realpath(join(root, ...segments));
+			const match = relative(root, file).split(sep).join('/');
+			if (!match || match.startsWith('../') || isAbsolute(match) || isClosed(match)) {
+				return undefined;
+			}
+			const st = await fs.promises.stat(file);
+			if (!st.isFile()) {
+				return undefined;
+			}
+			const found: IPathRefAnswer = { path: q.path, state: 'found', match };
+			if (q.line === undefined) {
+				return found;
+			}
+			const text = st.size <= PROJECT_MAP_LIMITS.maxReadBytes ? await readTextFile(file) : undefined;
+			const lines = text === undefined ? undefined : countLines(text);
+			return { ...found, line: q.line, ...(lines === undefined ? {} : { lines, lineOk: q.line <= lines }) };
+		} catch {
+			return undefined;
+		}
+	}
+
+	async checkReferences(request: IProjectMapRequest, query: IReferenceQuery, waitMs?: number): Promise<IReferenceAnswer> {
+		const asked = Date.now();
 		// CI-201: a map at most a few seconds old (the AI may have just written the files it names)
-		const map = this.view(await this.get(request, { maxAgeMs: 3000 }), request);
+		const got = request.temporary ? undefined : waitMs === undefined ? { map: await this.get(request, { maxAgeMs: 3000 }) }
+			: query.before ? await this.within(request, PROJECT_MAP_MAX_AGE_MS, waitMs) : await this.within(request, 3000, waitMs, true);
+		if (!got) {
+			const paths = await Promise.all(query.paths.slice(0, REFERENCE_LIMITS.refs).map(async q => await this.onDisk(request, q) ?? { ...q, state: 'unchecked' as const }));
+			// (in a place for temporary files no code is looked for: its answer says nothing about the names)
+			const names = request.temporary ? [] : query.names.slice(0, REFERENCE_LIMITS.refs).map(name => ({ name, state: 'unchecked' as const }));
+			return { folder: trimmed(request.folder), paths, names, knows: request.temporary ? 'part' : 'none' };
+		}
+		const map = this.view(got.map, request);
+		// AI-39: a map like this one tells what is there, never that something is not
+		const part = !!got.old || !!map.index.truncated;
 		const symbols = symbolPlaces(map.index);
 		const first = resolveReferences(map.index, query, symbols);
 		// names that are no symbol, and the file name of a missing path with nothing close: a bounded search of the texts
@@ -627,11 +766,12 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		const seen = new Map<string, string>();
 		let complete = true;
 		if (words.size > 0) {
-			const deadline = Date.now() + REFERENCE_LIMITS.searchMs;
+			// AI-39: the search is part of the time somebody waits (a second is left for it in any case)
+			const deadline = Math.min(Date.now() + (query.before ? 1000 : REFERENCE_LIMITS.searchMs), waitMs === undefined ? Infinity : Math.max(asked + waitMs, Date.now() + 1000));
 			// generated files (minified libraries ...) are searched too: an API named in a plan may only be there; documents
 			// are not (the plan itself, or another note, names the wrong thing too)
 			const files = map.index.files.filter(f => f.l !== undefined && f.f !== 's' && f.f !== 'b' && f.f !== 'L' && !/\.(?:md|markdown|txt|rst)$/i.test(f.p));
-			complete = !map.index.truncated && files.length <= REFERENCE_LIMITS.searchFiles;
+			complete = !part && files.length <= REFERENCE_LIMITS.searchFiles;
 			const max = Math.min(files.length, REFERENCE_LIMITS.searchFiles);
 			for (let i = 0; i < max && seen.size < words.size; i += 24) {
 				if (Date.now() > deadline) {
@@ -674,7 +814,29 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			const where = (p.state === 'missing' && !p.suggestion) || (p.state === 'unchecked' && p.path.includes('/') && codeStem(p.path)) ? seen.get(stemOf(p.path)) : undefined;
 			return where ? { ...p, state: 'missing', suggestion: `${where.replace(/:\d+$/, '')}, which has ${stemOf(p.path)} (line ${where.slice(where.lastIndexOf(':') + 1)})` } : p;
 		});
-		return { folder: map.index.folder, paths, names };
+		if (!part) {
+			return { folder: map.index.folder, paths, names };
+		}
+		const looked = await Promise.all(paths.map(async (p): Promise<IPathRefAnswer> => {
+			// a file the map knows can be gone or moved since, and it can have become longer
+			const there = p.match === undefined ? undefined : await this.onDisk(request, { path: p.match, line: p.line });
+			if (!there) {
+				const { path, line, suggestion } = p;
+				return await this.onDisk(request, { path, line }) ?? { path, ...(line === undefined ? {} : { line }), state: 'unchecked', ...(suggestion ? { suggestion } : {}) };
+			}
+			const found: IPathRefAnswer = { path: p.path, state: 'found', match: p.match };
+			if (p.line === undefined) {
+				return found;
+			}
+			// "past the end" only of the very file that was named: another one with this ending may have the line
+			const lineOk = p.lineOk || there.lineOk || (p.match === p.path.replace(/^\.\//, '') ? there.lineOk : undefined);
+			return { ...found, line: p.line, ...(lineOk === undefined ? {} : { lines: Math.max(p.lines ?? 0, there.lines ?? 0), lineOk }) };
+		}));
+		const still = await Promise.all(names.map(async (n): Promise<INameRefAnswer> => {
+			const file = n.where?.replace(/:\d+$/, '');
+			return n.state === 'found' && file && !await this.onDisk(request, { path: file }) ? { name: n.name, state: 'unchecked' } : n;
+		}));
+		return { folder: map.index.folder, paths: looked, names: still, knows: 'part' };
 	}
 
 	private readonly folderPlaces = new Map<string, { readonly job: Promise<IFolderIndexPlace>; readonly at: number }>();
@@ -692,6 +854,9 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	}
 
 	private async findFolderPlace(folder: string): Promise<IFolderIndexPlace> {
+		if (await isTemporaryPlace(folder)) {
+			return { inFolder: false, temporary: true };
+		}
 		const mapFile = folderIndexFile(folder);
 		try {
 			await fs.promises.mkdir(dirname(mapFile), { recursive: true });
@@ -722,6 +887,14 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		}
 		return place;
 	}
+}
+
+/** AI-39: the computer's own places for temporary files (IFolderIndexPlace.temporary): the places, not what lies in them. */
+async function isTemporaryPlace(folder: string): Promise<boolean> {
+	const same = (p: string) => isLinux ? trimmed(p) : trimmed(p).toLowerCase();
+	const places = [os.tmpdir(), ...(isWindows ? [join(process.env['SystemRoot'] ?? 'C:\\Windows', 'Temp')] : ['/tmp', '/var/tmp'])];
+	const real = await Promise.all([folder, ...places].map(p => fs.promises.realpath(p).catch(() => p)));
+	return real.slice(1).some(p => same(p) === same(real[0]));
 }
 
 /** CI-199: the map file of a request (undefined: none, a placeholder, or not readable). */
