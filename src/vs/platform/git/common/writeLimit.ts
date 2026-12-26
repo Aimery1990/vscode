@@ -60,8 +60,11 @@ const OWN_TEMP_NAMES = '(\\.anyagent_|anyagent_wf_kernel_|anyagent-output-)';
 
 /** `.git/hooks`, `.git/config` (also of submodules and worktrees), in any case: programs named there run later by themselves. */
 const GIT_RUNS_LATER = '/\\.[gG][iI][tT]/(.+/)?([hH][oO][oO][kK][sS](/|$)|[cC][oO][nN][fF][iI][gG](\\.[wW][oO][rR][kK][tT][rR][eE][eE])?(\\.[lL][oO][cC][kK])?$)';
-/** A `.git` itself and the folders of its submodules: renamed, their hooks could be changed under another name. */
-const GIT_ITSELF = '/\\.[gG][iI][tT](/modules(/[^/.]+)?)?$';
+/**
+ * A `.git` itself and the folders of its submodules: renamed, their hooks could be changed under another name.
+ * One expression each: with optional groups in one, macOS also takes files deep in `.git/modules`, and no commit worked there.
+ */
+const GIT_ITSELF = ['/\\.[gG][iI][tT]$', '/\\.[gG][iI][tT]/modules$', '/\\.[gG][iI][tT]/modules/[^/.]+$'];
 
 /** Git hooks and settings: what is named there runs later by itself. */
 export function runsLater(path: string): boolean {
@@ -172,7 +175,7 @@ export function writeLimitProfile(limit: IResolvedWriteLimit, tag: string): stri
 	const changeable = [...rules.filter(r => r.write).map(r => r.path), ...limit.gitAllow];
 	for (const c of new Set(changeable)) {
 		deny([`(require-all ${sub(c)} (regex ${q(GIT_RUNS_LATER)}))`]);
-		deny([`(require-all ${sub(c)} (regex ${q(GIT_ITSELF)}))`], 'file-write-unlink');
+		deny(GIT_ITSELF.map(r => `(require-all ${sub(c)} (regex ${q(r)}))`), 'file-write-unlink');
 	}
 	deny(limit.gitDeny.map(sub));
 

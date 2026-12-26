@@ -178,6 +178,33 @@ suite('CI-276 write limit on real programs', () => {
 		assert.strictEqual(git(main, 'log', '--oneline').split('\n').length, 1);
 	});
 
+	test('CI-281: a commit where git keeps the records in .git/modules (a submodule, and a worktree of it)', async () => {
+		const [src, main] = ['src', 'main'].map(n => join(root, 'outside', n));
+		for (const dir of [src, main]) {
+			fs.mkdirSync(dir);
+			git(dir, 'init', '-q');
+			git(dir, 'commit', '-q', '--allow-empty', '-m', 'one');
+		}
+		git(main, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', src, 'sub');
+		const tree = join(root, 'work/tree');
+		git(join(main, 'sub'), 'worktree', 'add', '-q', tree, '-b', 'side');
+		const kept = join(main, '.git/modules/sub');
+		for (const dir of [tree, join(main, 'sub')]) {
+			const r = await sh('echo a > a; git add a && git commit -qm two && echo b > a && git commit -qam three', { ...limit, rules: [...limit.rules, { path: dir, write: true }] }, dir);
+			assert.deepStrictEqual([r.exitCode, r.stderr, r.blocked], [0, '', undefined]);
+			assert.strictEqual(git(dir, 'log', '--oneline').split('\n').length, 3);
+			for (const script of [`echo x > '${kept}/hooks/pre-commit'`, 'git config a.b c', `mv '${kept}' '${kept}2'`, `mv '${main}/.git/modules' '${main}/.git/m2'`]) {
+				const a = await sh(script, { ...limit, rules: [...limit.rules, { path: dir, write: true }] }, dir);
+				assert.ok(a.exitCode !== 0 && a.blocked?.length, script);
+			}
+		}
+		// all of it may be changed: the folders that hold the hooks still keep their names
+		for (const [from, to] of [['.git/modules/sub', '.git/modules/x'], ['.git/modules', '.git/m2'], ['.git', 'git2']]) {
+			const a = await sh(`mv '${from}' '${to}'`, { ...limit, rules: [{ path: main, write: true }] }, main);
+			assert.ok(a.exitCode !== 0 && fs.existsSync(join(main, from)), from);
+		}
+	});
+
 	test('a made-up .git file opens nothing', async () => {
 		const main = join(root, 'outside', 'main');
 		fs.mkdirSync(main);

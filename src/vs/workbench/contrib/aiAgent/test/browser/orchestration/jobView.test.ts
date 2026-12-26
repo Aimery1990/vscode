@@ -271,7 +271,30 @@ suite('Agent engine: the view of a job', () => {
 
 	test('a small job is short: its steps at once, no tree, no progress, no choice of the way it is shown', () => {
 		const v = show(smallJob(undefined, id()).source(false));
-		assert.deepStrictEqual(v.texts('.job-parts > *'), ['Goal: Give the button on the start page a blue backgroundDone', 'What you asked for', 'Step 1 Make the button blue2 of 2 tests passedGo on', 'All tool calls2', 'Model use6 calls, 40.8k tokens', 'History14 entries']);
+		assert.deepStrictEqual(v.texts('.job-parts > *'), ['Goal: Give the button on the start page a blue backgroundDone', 'What you wrote', 'How the AI understood it', 'Step 1 Make the button blue2 of 2 tests passedGo on', 'All tool calls2', 'Model use6 calls, 40.8k tokens', 'History14 entries']);
+	});
+
+	test('what you wrote is apart from what the AI made of it; the Rules only when the run has them', () => {
+		const request = 'Make the page.\n\n   It has two parts.';
+		const rules = 'No new packages.\nAsk before you delete.';
+		const open = (s: JobScript) => {
+			const v = show(s.source());
+			v.openAll();
+			return {
+				rows: v.texts('.job-wrote > summary, .job-asked > summary'),
+				wrote: v.all('.job-wrote .job-request').map(el => el.textContent), labels: v.texts('.job-wrote .job-label'),
+				understood: v.texts('.job-asked .job-label')
+			};
+		};
+		const planned = (s: JobScript) => s.add(1, { e: 'goal', goal: 'A page with two parts', constraints: ['No new packages'] });
+		const script = () => new JobScript(id(), request);
+		const wrote = { wrote: [request], labels: [] };
+		assert.deepStrictEqual([open(script()), open(planned(script())), open(script().add(0, { e: 'own_rules', text: rules })), open(planned(script().add(0, { e: 'own_rules', text: rules })))], [
+			{ rows: ['What you wrote'], ...wrote, understood: [] },
+			{ rows: ['What you wrote', 'How the AI understood it'], ...wrote, understood: ['For all the work'] },
+			{ rows: ['What you wrote: Goal and Rules'], wrote: [request, rules], labels: ['Goal', 'Rules'], understood: [] },
+			{ rows: ['What you wrote: Goal and Rules', 'How the AI understood it'], wrote: [request, rules], labels: ['Goal', 'Rules'], understood: ['For all the work'] }
+		]);
 	});
 
 	test('a step says its reason, what is expected, what was done, what came out, its tests, how it stands and the decision', () => {

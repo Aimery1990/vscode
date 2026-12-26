@@ -354,12 +354,20 @@
 	font-weight: 600;
 }
 
-/* until the goal is known: the request, which can be long (all of it is in "What you asked for") */
+/* until the goal is known: the request, which can be long (all of it is in "What you wrote") */
 .job-goal-request {
 	display: -webkit-box;
 	overflow: hidden;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 3;
+}
+
+/* a tab of its own has room for all of it, with its lines and paragraphs */
+.job-view[data-place='tab'] .job-goal-request {
+	display: block;
+	overflow: visible;
+	font-weight: normal;
+	white-space: pre-wrap;
 }
 
 .job-end-why,
@@ -372,7 +380,7 @@
 	white-space: pre-wrap;
 }
 
-.job-asked > .job-body {
+:is(.job-asked, .job-wrote) > .job-body {
 	gap: 8px;
 }
 
@@ -396,6 +404,10 @@
 .job-request {
 	max-height: 240px;
 	overflow: auto;
+}
+
+.job-view[data-place='tab'] .job-request {
+	max-height: none;
 }
 
 /* ---------------- questions ---------------- */

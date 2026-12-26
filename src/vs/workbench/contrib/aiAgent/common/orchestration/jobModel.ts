@@ -332,6 +332,8 @@ export interface IJob {
 	readonly at: string;
 	round: number;
 	request: string;
+	/** The Rules of the card in this run, as the user wrote them (a run from before UI-220, and a chat: none). Only for the user to read. */
+	ownRules?: string;
 	model?: string;
 	phase: JobPhase;
 	end?: { readonly state: JobEnd; readonly why?: string; readonly at: string };
@@ -357,6 +359,8 @@ export interface IJobReading { readonly of: string; readonly points: number; rea
 interface IJobEvents {
 	/** A new job, or the next round of one (Continue: round 2 and up). `asked`: IJobHost.asked. */
 	start: { id: string; round: number; request: string; model?: string; asked?: string };
+	/** IJob.ownRules. (Not in `start`: a line of the log has room for only one long text.) */
+	own_rules: { text: string };
 	phase: { phase: JobPhase };
 	goal: { goal: string; constraints: readonly string[]; commits?: boolean };
 	question: { id: string; question: string; assume?: string; task?: string };
@@ -574,6 +578,9 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.end = undefined;
 			job.phase = job.tasks.length ? 'working' : 'planning';
 			endAttempts(job, ev.at);
+			return true;
+		case 'own_rules':
+			job.ownRules = ev.text;
 			return true;
 		case 'phase':
 			job.phase = ev.phase;

@@ -166,7 +166,7 @@ class CardBench extends Disposable {
 		return await this.text(this.logPath) ?? '';
 	}
 
-	private ticket = `/ws/T-${++CardBench.count}`;
+	readonly ticket = `/ws/T-${++CardBench.count}`;
 	private key = '';
 
 	async run(w: IWorld): Promise<IAiAgentRunRecord> {
@@ -695,6 +695,20 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			assert.match(x.transport.roleRequests[0].read, /b\.txt/, 'the Planner knows it');
 			assert.match(JSON.stringify(x.transport.requests[0].body.messages), /b\.txt/, 'and the Executor');
 		}
+	});
+
+	test('the Rules of the card are in the log of the run as the user wrote them: masked, without the instruction files, and none when there are none', async () => {
+		const key = `ghp_${'a1B2'.repeat(9)}`;
+		const rulesOf = async (instructions: string) => {
+			const b = bench();
+			const r = await b.run({ instructions, instructionFiles: 'AGENTS.md: be short', files: green, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+			return { saved: (await savedJobOfRun(b.files, URI.file(b.ticket), r.job))!.job.ownRules ?? '', log: await b.logText() };
+		};
+		const long = 'No new packages. '.repeat(300);
+		const some = await rulesOf(`One.\n\n   Two.\n${long}\nThe key is ${key}`);
+		assert.ok(some.saved.startsWith(`One.\n\n   Two.\n${long}\nThe key is `), some.saved);
+		assert.ok(!some.log.includes(key) && !some.saved.includes(key) && !some.saved.includes('AGENTS.md'), some.saved);
+		assert.strictEqual((await rulesOf('  ')).saved, '');
 	});
 
 	test('Continue goes on in the same job when the log has the goal cut and masked, and when an instruction file changed meanwhile; without the log it says that a new plan is made', async () => {

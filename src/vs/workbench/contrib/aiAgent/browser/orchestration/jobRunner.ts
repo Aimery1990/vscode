@@ -124,6 +124,9 @@ class JobRunner extends Disposable implements IJobEngine {
 		const { job } = store;
 		const goesOn = job.tasks.length > 0;
 		store.add({ e: 'start', id: job.id, round: goesOn ? job.round + 1 : 1, request: host.request, model: host.provider.model, ...(host.asked ? { asked: host.asked } : {}) });
+		if (host.ownRules) {
+			store.add({ e: 'own_rules', text: host.ownRules });
+		}
 		if (host.notGoingOn) {
 			store.add({ e: 'note', text: host.notGoingOn });
 		}
