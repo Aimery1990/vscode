@@ -41,6 +41,8 @@ export interface IWebStepResult {
 	/** The number of the call it stands after (0: before all). */
 	readonly after: number;
 	readonly state: WebResultState;
+	/** UI-229: done, but something of it could not be judged. */
+	readonly conditional?: true;
 	/** 'T3, step 2 "Sign a cookie", attempt 1: 1 of 2 tests passed, 1 failed. Next: Try again' */
 	readonly text: string;
 }

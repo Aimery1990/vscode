@@ -59,7 +59,7 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 			const next = now ? now.group === 'retry' || now.group === 'failed' ? now.second : now.label : a.judgment && `Next: ${decisionWords(a.judgment).label}`;
 			out.push({
 				at: a.judgment?.at ?? a.endedAt ?? '',
-				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : resultState(a), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
+				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : resultState(a), ...(s.state === 'unproven' && a === s.attempts.at(-1) ? { conditional: true as const } : {}), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
 			});
 		}
 	}

@@ -27,6 +27,11 @@ suite('UI-223: all steps of a job for the phone', () => {
 		}
 	});
 
+	test('UI-229: only the attempt that was taken although something could not be judged is done conditionally', async () => {
+		const got = await webStepsOfJob(of(store.add(bigJob())), {}, same);
+		assert.deepStrictEqual(got.results!.filter(r => r.conditional).map(r => [r.id.split('/a')[0], r.state]), [['T1/S3', 'done']]);
+	});
+
 	test('a call outside of the steps: while planning, and after the last step', async () => {
 		const j = store.add(new PlayedJob('Read the files'));
 		j.add({ e: 'task', id: 'T1', title: 'Read', why: 'asked', serves: [], output: 'answer', doneWhen: [], size: 'small', by: 'plan' }, { e: 'task_state', task: 'T1', state: 'analyzing' });
