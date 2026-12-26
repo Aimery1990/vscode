@@ -318,6 +318,41 @@ suite('AI-39 nobody waits long for a project map (shared process)', () => {
 		}
 	});
 
+	test('names in the files the run changed: found as the files are now, whatever the map knows; not in a document, nor in a protected file', async () => {
+		const svc = service();
+		await svc.overview(request(), 4000);
+		write('repo/src/week.py', 'def week_report():\n    return 1\n\ndef other_week():\n    pass\n');
+		write('repo/plan.md', 'Use `only_planned`.\n');
+		write('repo/Vault/key.ts', 'export function hiddenThing(): void { }\n');
+		write('repo/.env', 'SECRET_THING=1\n');
+		const names = ['week_report', 'renamed_since', 'only_planned', 'hiddenThing', 'SECRET_THING', 'Cart'];
+		const changed = ['src/cart.ts', 'src/gone.py', 'plan.md', 'Vault/key.ts', '.env', '../outside.ts', 'src/week.py'];
+		const mine = (extra: Partial<IProjectMapRequest> = {}) => request({ hidden: ['Vault'], leaveOut: ['Vault'], hideSecret: true, ...extra });
+		const look = async (svc: ProjectMapNodeService, req: IProjectMapRequest) => { const a = await svc.checkReferences(req, { paths: [], names, changed }, 60); return [a.knows, ...a.names.map(n => `${n.name} ${n.state}${n.where ? ` ${n.where}` : ''}`)]; };
+		const others = (state: string) => ['renamed_since', 'only_planned', 'hiddenThing', 'SECRET_THING'].map(n => `${n} ${state}`);
+		// an older map
+		held(svc).since = held(svc).checkedAt = 0;
+		close();
+		assert.deepStrictEqual(await look(svc, mine()), ['part', 'week_report found src/week.py:1', ...others('unchecked'), 'Cart found src/cart.ts:1']);
+		// none yet
+		fs.rmSync(folderIndexFile(repo));
+		assert.deepStrictEqual(await look(service(), mine()), ['none', 'week_report found src/week.py:1', ...others('unchecked'), 'Cart found src/cart.ts:1']);
+		// the computer's folder for temporary files: it says nothing about what it does not find
+		assert.deepStrictEqual(await look(service(), mine({ mapFile: undefined, temporary: true })), ['part', 'week_report found src/week.py:1', 'Cart found src/cart.ts:1']);
+		open();
+		// an up-to-date one does not hold what is ignored
+		write('repo/.gitignore', 'src/week.py\n');
+		assert.deepStrictEqual(await look(service(), mine()).then(a => a.slice(0, 3)), [undefined, 'week_report found src/week.py:1', 'renamed_since missing']);
+	});
+
+	test('a file written just after the map was made, or one that is ignored, is not called missing', async () => {
+		const svc = service();
+		await svc.overview(request(), 4000);
+		write('repo/src/after.ts', 'export const x = 1;\n\n');
+		const a = await svc.checkReferences(request(), { paths: [{ path: 'src/after.ts', line: 2 }, { path: 'src/none.ts' }], names: [] }, 2_000);
+		assert.deepStrictEqual([builds(), a.knows, a.paths], [1, undefined, [{ path: 'src/after.ts', state: 'found', match: 'src/after.ts', line: 2, lines: 2, lineOk: true }, { path: 'src/none.ts', state: 'missing' }]]);
+	});
+
 	test('references with an older map: what is there is found, on the disk too; nothing is called missing', async () => {
 		const svc = service();
 		await svc.overview(request(), 4000);

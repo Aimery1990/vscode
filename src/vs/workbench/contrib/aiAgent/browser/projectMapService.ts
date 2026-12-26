@@ -574,12 +574,13 @@ export class ProjectMapService implements IProjectMapService {
 			});
 			// (the answers come in the order of the questions; a text can name a file in both ways)
 			const asNamed = (a: IReferenceAnswer): IReferenceAnswer => ({ ...a, paths: a.paths.map((p, i) => ({ ...p, path: asked[i].named })) });
-			return { paths: asked.map((x): IPathRefQuery => x.q), asNamed };
+			const changed = (query.changed ?? []).map(p => p.replace(/\\/g, '/')).flatMap(p => { const root = roots.find(r => p.startsWith(`${r}/`)); return root ? [p.slice(root.length + 1)] : []; });
+			return { paths: asked.map((x): IPathRefQuery => x.q), changed, asNamed };
 		};
 		const lookIn = async (folder: string) => {
 			const request = await this.request(folder, ctx.workspaceFolder);
-			const { paths, asNamed } = pathsIn(folder, request.folder);
-			const a = await node.checkReferences(request, { paths, names: query.names, ...(query.before ? { before: true } : {}) }, waitMs);
+			const { paths, changed, asNamed } = pathsIn(folder, request.folder);
+			const a = await node.checkReferences(request, { paths, names: query.names, ...(query.before ? { before: true } : {}), ...(changed.length ? { changed } : {}) }, waitMs);
 			// (the computer's folder for temporary files does not count: what lies there is not what a text about the work names)
 			return { answer: asNamed(a), sure: !a.knows || !!request.temporary };
 		};
@@ -655,7 +656,7 @@ export class ProjectMapService implements IProjectMapService {
 	/** AI-39: the folder a call without one is about: the first that is not the computer's folder for temporary files, unless `sub` is there (the file tools read a relative path in the first folder). */
 	private async firstFolder(ctx: ICodingToolContext, sub = ''): Promise<string> {
 		const node = this.node();
-		if (sub && ctx.allowedFolders.length > 1 && await this.fileService.exists(URI.file(this.path.join(ctx.allowedFolders[0], sub)))) {
+		if (sub && this.path.normalize(sub).replace(/[\\/]+$/, '') !== '.' && ctx.allowedFolders.length > 1 && await this.fileService.exists(URI.file(this.path.join(ctx.allowedFolders[0], sub)))) {
 			return ctx.allowedFolders[0];
 		}
 		for (const f of node && ctx.allowedFolders.length > 1 ? ctx.allowedFolders : []) {
@@ -694,7 +695,8 @@ export class ProjectMapService implements IProjectMapService {
 		}
 		const old = { ...(r.asOf ? { as_of: asItWas(r.asOf) } : {}), ...(r.part ? { not_all: NOT_ALL } : {}) };
 		if (!r.found) {
-			return fail(`"${at.rel}" is not in the project map of ${at.root} (${r.asOf || r.part ? '' : 'it does not exist, or '}it is ignored / build output${r.asOf ? ', or it is newer than the map' : ''}${r.part ? ', or the map does not hold it' : ''}${r.asOf || r.part ? ', or it does not exist' : ''}).`, { ...(r.suggestions?.length ? { close_paths: r.suggestions } : {}), ...old });
+			const isThere = await this.fileService.exists(URI.file(this.path.join(at.root, at.rel))).catch(() => true);
+			return fail(`"${at.rel}" is not in the project map of ${at.root} (${isThere ? `it is ignored / build output, or it is newer than the map${r.part ? ', or the map does not hold it' : ''}` : 'it does not exist'}).`, { ...(r.suggestions?.length ? { close_paths: r.suggestions } : {}), ...old });
 		}
 		return ok({
 			folder: at.root,
@@ -769,7 +771,7 @@ export class ProjectMapService implements IProjectMapService {
 			}
 			refs.push(...(r.references ?? []).map(l => `${prefix}${l}`));
 		}
-		if (definitions.length === 0) {
+		if (definitions.length === 0 && total === 0) {
 			return ok({ folders: roots, definitions: [], note: `No symbol named "${name}"${kind ? ` of kind ${kind}` : ''} is in the outlines. It may be defined in a way outlines do not cover (a property, a local variable, another language): search the text with ${SEARCH_FILES_TOOL}.${left.length ? ` Not searched: ${left.join(', ')} (the computer's folder for temporary files; give it as folder to search it).` : ''}${notes.map(n => ` ${n}`).join('')}` });
 		}
 		if (total > definitions.length) {
