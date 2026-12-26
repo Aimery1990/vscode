@@ -80,6 +80,11 @@ export class RepliesNow {
 
 const byJob = new WeakMap<IJob, RepliesNow>();
 
+/** UI-236: a copy of a job knows the replies of the job it was made of. */
+export function shareReplies(copy: IJob, of: IJob): void {
+	byJob.set(copy, repliesOf(of));
+}
+
 export function repliesOf(job: IJob): RepliesNow {
 	let r = byJob.get(job);
 	if (!r) {

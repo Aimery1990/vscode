@@ -18,7 +18,8 @@ suite('UI-211 the runs of an AI Agent card in AnyAgent Web', () => {
 		assert.deepStrictEqual(planAnyAgentWebRequest('agent.runs', card), { kind: 'agentRuns', of });
 		assert.deepStrictEqual(planAnyAgentWebRequest('agent.runs', { ...card, node_id: 'n1' }), { kind: 'agentRuns', of: { ...of, nodeId: 'n1' } });
 		assert.deepStrictEqual(planAnyAgentWebRequest('agent.runLog', { ...card, run_id: 'a:1', copy: 'c', to: 5, path: '/etc/passwd' }), { kind: 'agentRunLog', of, request: { runId: 'a:1', copy: 'c', to: 5 } });
-		for (const bad of [['agent.runs', { ...card, card_id: '' }], ['agent.runLog', card], ['agent.runLog', { ...card, run_id: 'a', from: -1 }]] as const) {
+		assert.deepStrictEqual(planAnyAgentWebRequest('agent.graph', { ...card, task: 'T1', open: ['s:T1/S1'], width: 360, known: '1.2', other: 1 }), { kind: 'agentGraph', of, request: { task: 'T1', open: ['s:T1/S1'], width: 360, known: '1.2' } });
+		for (const bad of [['agent.graph', { ...card, card_id: '' }], ['agent.graph', { ...card, open: 's:T1/S1' }], ['agent.graph', { ...card, open: Array(201).fill('a') }], ['agent.graph', { ...card, task: 1 }], ['agent.graph', { ...card, width: 1e9 }], ['agent.runs', { ...card, card_id: '' }], ['agent.runLog', card], ['agent.runLog', { ...card, run_id: 'a', from: -1 }]] as const) {
 			assert.strictEqual(planAnyAgentWebRequest(bad[0], bad[1]).kind, 'error');
 		}
 	});

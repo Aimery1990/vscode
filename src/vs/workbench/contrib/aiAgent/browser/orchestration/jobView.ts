@@ -43,7 +43,9 @@ export interface IJobViewSource {
 }
 
 export interface IJobViewHost extends IJobStepHost {
-	readonly place: 'card' | 'node' | 'chat' | 'tab';
+	readonly place: 'card' | 'node' | 'chat' | 'tab' | 'web';
+	/** UI-236: only this is drawn, for the phone (jobForWeb.ts): how far it is, or with `task` the inside of one task. `turned`: what is open there. */
+	readonly only?: { readonly task?: string; readonly turned: readonly string[] };
 	/** UI-223: where "All steps" stands instead of under the tasks: the card has it at its bottom, beside its other records. */
 	readonly stepsIn?: HTMLElement;
 	openTab?(): void;
@@ -350,7 +352,8 @@ export class JobView extends Disposable {
 		}
 		const { job, running } = source;
 		this.drawn = drawingOf(source);
-		this.state = stateOf(this.host.place, job.id);
+		const { only } = this.host;
+		this.state = only ? { turned: new Set(only.turned), answers: new Map() } : stateOf(this.host.place, job.id);
 		this.screen.job = job;
 		this.screen.live = running && !job.end;
 		this.screen.budget = budget;
@@ -396,7 +399,7 @@ export class JobView extends Disposable {
 
 	/** A time that runs: "1:12". */
 	private clock(since: number): HTMLElement {
-		const el = $('span.job-clock', undefined, clockWords(Date.now() - since));
+		const el = $('span.job-clock', { 'data-since': String(since) }, clockWords(Date.now() - since));
 		this.clocks.set(el, since);
 		return el;
 	}
@@ -426,6 +429,11 @@ export class JobView extends Disposable {
 		const { job } = this.screen;
 		const leaves = leafTasks(job);
 		const several = leaves.length > 1;
+		if (this.host.only) {
+			const task = this.host.only.task;
+			const t = task === undefined ? undefined : taskOf(job, task);
+			return t ? [group(`d ${t.id}`, 'job-detail', [this.detailHead(t), ...this.taskBody(t)])] : task === undefined ? [...this.whole(), ...(several ? [this.progress(leaves)] : [])] : [];
+		}
 		if (!several || chosen !== 'graph') {
 			this.graph.clear();
 		}
@@ -449,7 +457,6 @@ export class JobView extends Disposable {
 		const state = job.end || live ? label : NOT_LIVE;
 		const goal = job.goal || job.request;
 		const { openTab } = this.host;
-		const whole = !live ? undefined : beginningNow(job, this.source?.events ?? []) ?? jobNow(job);
 		// (the box of the question says it)
 		const asksOnly = !!why && /waits for your answer/.test(why) && openQuestions(job, true).length > 0;
 		return [
@@ -462,9 +469,15 @@ export class JobView extends Disposable {
 			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
 			fold(this.screen, { key: 'wrote', cls: 'job-wrote', sig: sigOf(!!job.ownRules), row: () => [rowWords([job.ownRules ? 'What you wrote: Goal and Rules' : 'What you wrote'])], body: () => this.wrote() }),
 			...(job.goal || job.tasks.length ? [fold(this.screen, { key: 'asked', cls: 'job-asked', sig: '', row: () => [rowWords(['How the AI understood it'])], body: () => this.asked(leaves) })] : []),
-			// (the first model call says nothing until it is ready; the look at everything at the end takes long too)
-			...(whole ? [{ key: 'whole', sig: sigOf(whole), create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, whole.words), ...(whole.since === undefined ? [] : [this.clock(whole.since)]))) }] : [])
+			...this.whole()
 		];
+	}
+
+	/** What goes on for the job as a whole: the first model call says nothing until it is ready; the look at everything at the end takes long too. */
+	private whole(): IKeyedPart[] {
+		const { job, live } = this.screen;
+		const whole = !live ? undefined : beginningNow(job, this.source?.events ?? []) ?? jobNow(job);
+		return whole ? [{ key: 'whole', sig: sigOf(whole), create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, whole.words), ...(whole.since === undefined ? [] : [this.clock(whole.since)]))) }] : [];
 	}
 
 	/** The user's own words, nothing of the AI between them. */

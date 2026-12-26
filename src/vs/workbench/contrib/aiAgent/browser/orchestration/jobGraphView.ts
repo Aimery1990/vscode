@@ -10,10 +10,10 @@ import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { accIconButton, accInfoButton, AccInfoLine } from '../../../customModules/browser/componentCardStyles.js';
 import { boxesAcross, GRAPH_ARROW, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
-import { childrenOf, currentStep, IJob, IJobTask, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
+import { childrenOf, currentStep, IJob, IJobTask, NeedState, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
 import { fitTasks, TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
 import { drawKeyed, IKeyedPart } from '../liveDraw.js';
-import { jobIcon, taskVisual, toneClass } from './jobIcons.js';
+import { IJobVisual, jobIcon, taskVisual, toneClass } from './jobIcons.js';
 import './media/jobGraph.css';
 
 /*
@@ -40,7 +40,7 @@ export interface IJobGraphDraw {
 }
 
 /** From this width on the work goes from left to right, else from top to bottom. */
-const WIDE = 640;
+export const WIDE = 640;
 /** It turns back only below this: in a tab the details of a picked task take room beside the graph, and a click must not turn everything round. */
 const NARROW = 480;
 /** How small a graph may begin: below that its words are hard to read, so it begins with a part of it. */
@@ -319,8 +319,7 @@ export class JobGraphView extends Disposable {
 			el.classList.toggle('job-edge-slow', slow);
 			el.classList.toggle('job-dim', back);
 		});
-		// lines can lie on each other: what is still open is seen above what is there, the slowest chain above both, and what steps back below all
-		const height = (i: number) => ['met', 'open', 'not_met'].indexOf(looks[i].state) + (looks[i].slow ? 3 : 0) - (looks[i].back ? 6 : 0);
+		const height = (i: number) => lineHeight(looks[i]);
 		this.lineLayer.append(...this.lines.map((_, i) => i).sort((a, b) => height(a) - height(b)).map(i => this.lines[i].el));
 	}
 
@@ -361,12 +360,7 @@ export class JobGraphView extends Disposable {
 	}
 
 	private drawBox(el: HTMLElement, job: IJob, t: IJobTask, running: boolean): void {
-		const visual = taskVisual(job, t, running);
-		const now = taskNow(job, t, running);
-		const { label, second, open } = now;
-		const more = open ? [now.detail, ...open.map(x => `- ${x}`)].join('\n') : now.detail ?? now.why;
-		const at = progressText(job, t);
-		const words = at ? `${label}, ${at}` : label;
+		const { visual, words, second, more, lines } = boxWords(job, t, running);
 		el.className = `job-node ${toneClass(visual.tone)}`;
 		const needs = this.layout.edges.filter(e => e.to === t.id).map(e => e.from);
 		const waiting = this.layout.edges.filter(e => e.from === t.id).map(e => e.to);
@@ -375,7 +369,7 @@ export class JobGraphView extends Disposable {
 		el.setAttribute('aria-label', [`${t.id} ${t.title}`, [words, second, more?.replace(/\n- /g, ' ')].filter(x => x).join('. ').replace(/\.\. /g, '. ').replace(/\.$/, ''), needs.length ? `Needs ${needs.join(', ')}` : '', waiting.length ? `Needed by ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
 		drawKeyed(el, [
 			{ key: 'title', sig: `${t.id} ${t.title} ${visual.icon.id} ${visual.tone}`, create: () => $('span.job-node-title', undefined, jobIcon(visual), $('span.job-node-id', undefined, t.id), ` ${t.title}`) },
-			{ key: 'state', sig: `${words}\n${second ?? ''} ${visual.tone}`, create: () => $('span.job-node-state', undefined, $('span.job-node-label', undefined, fitTasks(words, LINE)), ...(second ? [$('span.job-node-second', undefined, fitTasks(second, LINE))] : [])) }
+			{ key: 'state', sig: `${words}\n${second ?? ''} ${visual.tone}`, create: () => $('span.job-node-state', undefined, $('span.job-node-label', undefined, lines[0]), ...(lines[1] ? [$('span.job-node-second', undefined, lines[1])] : [])) }
 		]);
 	}
 
@@ -431,6 +425,22 @@ export class JobGraphView extends Disposable {
 		this.paint(this.job!);
 		this.boxes.get(b.id)?.focus();
 	}
+}
+
+/** Lines can lie on each other: what is still open is seen above what is there, the slowest chain above both, and what steps back below all. */
+export const lineHeight = (l: { readonly state: NeedState; readonly slow: boolean; readonly back?: boolean }) => ['met', 'open', 'not_met'].indexOf(l.state) + (l.slow ? 3 : 0) - (l.back ? 6 : 0);
+
+/** What a box says about its task; `lines`: as much of it as the box has room for. */
+export function boxWords(job: IJob, t: IJobTask, running: boolean): { readonly visual: IJobVisual; readonly words: string; readonly second?: string; readonly more?: string; readonly lines: readonly string[] } {
+	const now = taskNow(job, t, running);
+	const { label, second, open } = now;
+	const at = progressText(job, t);
+	const words = at ? `${label}, ${at}` : label;
+	return {
+		visual: taskVisual(job, t, running), words, second,
+		more: open ? [now.detail, ...open.map(x => `- ${x}`)].join('\n') : now.detail ?? now.why,
+		lines: [words, ...(second ? [second] : [])].map(x => fitTasks(x, LINE))
+	};
 }
 
 function put(el: HTMLElement, r: IGraphRect): void {
