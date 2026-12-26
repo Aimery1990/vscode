@@ -834,9 +834,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const watchedFiles = () => [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX);
 	/** AI-07: a read for the plan or the Verifier: with the checks of the card, and nobody is asked. */
 	const readQuietly = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
-		const done = async (r: { readonly text: string; readonly isError?: boolean }, args: Record<string, unknown>): Promise<IAgentToolOutcome> => {
+		const done = async (r: Pick<IAgentToolOutcome, 'text' | 'isError' | 'images'>, args: Record<string, unknown>): Promise<IAgentToolOutcome> => {
 			const text = maskToolText(r.text);
-			return { text, isError: r.isError, ...(input.protection ? { protected: await protection.judge({ tool: call.name, args, result: text }) } : {}) };
+			return { text, isError: r.isError, ...(r.images ? { images: r.images } : {}), ...(input.protection ? { protected: await protection.judge({ tool: call.name, args, result: text }) } : {}) };
 		};
 		if (isCodingTool(call.name) || isProjectMapTool(call.name)) {
 			return deps.coding ? done(await deps.coding.run(call.name, call.args, token, { ...deps.coding.context, protectedWaitMs: 0 }), call.args) : { text: 'Files cannot be read here.', isError: true };
@@ -1141,7 +1141,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			// CI-249: a command that passed counts, unless all it can do is read
 			const passed = r.command?.exitCode === 0 && classifyCommand(r.command.command, isWindows).kind !== 'read' ? maskToolText(r.command.command) : undefined;
 			return {
-				text: maskToolText(r.text), isError: r.isError, ...(input.protection ? { protected: touched } : {}), ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
+				text: maskToolText(r.text), isError: r.isError, ...(r.images ? { images: r.images } : {}), ...(input.protection ? { protected: touched } : {}), ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
 					...producedBy([...(r.file ? [r.file] : []), ...commandFiles, ...(r.restored?.files ?? []), ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
 					...(changedFiles.length ? { changedFiles } : {}),
 					...(overwritten.length ? own.met(r.beside).length ? { overwrittenBeside: overwritten } : { overwritten } : {}),

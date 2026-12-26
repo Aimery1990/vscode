@@ -6,8 +6,8 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
 import { isAbsolute, join } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
-import { IAgentToolCall } from '../../common/agentLoop.js';
-import { ICodingToolContext, READ_FILE_TOOL } from '../../common/codingTools.js';
+import { IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { ICodingToolContext, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL } from '../../common/codingTools.js';
 import { IJobHost } from './jobHost.js';
 
 /** What says that the work is in a folder, the weakest first: a file that was read, a file that was changed, a file the plan names. */
@@ -60,8 +60,8 @@ export class JobFolders {
 }
 
 export interface IFolderWork extends Pick<IJobHost, 'readFile' | 'testsOf'>, Required<Pick<IJobHost, 'usersOf'>> {
-	/** A role names a file or a folder as the plan does: the call with the place where it is. */
-	placed(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolCall>;
+	/** A role names a file or a folder as the plan does: `run` gets the call with the place where it is. */
+	read(call: IAgentToolCall, token: CancellationToken, run: (call: IAgentToolCall) => Promise<IAgentToolOutcome>): Promise<IAgentToolOutcome>;
 }
 
 /** What the program reads for a job, wherever its work is. `knowledge`: jobKnowledge() with this context. */
@@ -94,11 +94,23 @@ export function workInFolders(folders: JobFolders, context: () => ICodingToolCon
 			const found = (await Promise.all(paths.map(p => find(p, token)))).flatMap(f => f ? [f.path] : []);
 			return knowledge(first(folders.of(found))).usersOf(found, token);
 		},
-		placed: async (call, token) => {
+		read: async (call, token, run) => {
 			const { path, folder } = call.args;
+			if (call.name === LOOK_AT_IMAGE_TOOL && typeof path === 'string') {
+				// AI-35: the first place with a picture (none has one: what the folder of the work says)
+				let none: IAgentToolOutcome | undefined;
+				for (const place of folders.places(path)) {
+					const r = await run({ ...call, args: { ...call.args, path: place } });
+					if (!r.isError) {
+						return r;
+					}
+					none ??= r;
+				}
+				return none ?? run(call);
+			}
 			const found = call.name === READ_FILE_TOOL && typeof path === 'string' ? await find(path, token) : undefined;
 			const place = typeof folder === 'string' ? folders.places(folder)[0] : undefined;
-			return found || place ? { ...call, args: { ...call.args, ...(found ? { path: found.path } : {}), ...(place ? { folder: place } : {}) } } : call;
+			return run(found || place ? { ...call, args: { ...call.args, ...(found ? { path: found.path } : {}), ...(place ? { folder: place } : {}) } } : call);
 		}
 	};
 }

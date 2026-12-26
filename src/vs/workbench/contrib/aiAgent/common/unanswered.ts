@@ -25,7 +25,7 @@ import type { IPermissionRequest } from './permissionRequest.js';
 const RUN_COMMAND = 'anyagent_run_command';
 const RUN_COMPONENT = 'anyagent_run_component';
 /** The tools that read files (READ_TOOLS of permissionRequest.ts, which imports this file). */
-const READS_FILES: readonly string[] = ['anyagent_read_file', 'anyagent_list_files', 'anyagent_search_files', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline'];
+const READS_FILES: readonly string[] = ['anyagent_read_file', 'anyagent_list_files', 'anyagent_search_files', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_look_at_image'];
 
 /** Whether a call certainly changes nothing: by its tool, a command by every part of its line. */
 export function onlyReadsCall(tool: string, args: Readonly<Record<string, unknown>>, windows = isWindows): boolean {

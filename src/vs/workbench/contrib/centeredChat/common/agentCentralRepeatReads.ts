@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { LOOK_AT_IMAGE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { FILE_READ_TOOLS, FileReadCheck, IShortenedResults, NO_PROGRESS_NOTE, NO_PROGRESS_REMINDER, NoProgressAction, NoProgressTracker, RepeatedFileReads } from '../../aiAgent/common/repeatFileReads.js';
 
 /*
@@ -180,7 +181,8 @@ export class AgentCentralRepeatedReads {
 			// UI-187: a file range inside one already read, or the same list / search: never a third time
 			return this.fileReads.check(toolId, args, step);
 		}
-		if (!isAgentCentralReadTool(toolId)) {
+		// (AI-35: a picture leaves the conversation while the text of its result stays, so nobody knows whether it is there)
+		if (!isAgentCentralReadTool(toolId) || toolId === LOOK_AT_IMAGE_TOOL) {
 			return undefined;
 		}
 		const key = `${toolId} ${canonical(args ?? {})}`;

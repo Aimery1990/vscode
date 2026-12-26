@@ -8,7 +8,10 @@ import { groupByMap } from '../../../../../base/common/collections.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
 import { basename, isAbsolute, join, relative } from '../../../../../base/common/path.js';
 import { isLinux, isWindows } from '../../../../../base/common/platform.js';
+import { IAgentImage, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
+import { isPictureName, isThatPicture, picturesNamedIn } from '../../common/pictures.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
@@ -16,7 +19,7 @@ import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadable
 import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
-import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
+import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { commandIn } from './checkCommand.js';
 import { IJobHost, IJobWorkerHost } from './jobHost.js';
@@ -49,10 +52,14 @@ const CUT = /\n\.\.\. \(\d+ more characters\)$/;
 const LOOK_BESIDE = 4;
 /** The number of the check of the text beside the look at the work. */
 const TEXT_BESIDE = 6;
+/** AI-35: so many pictures go with one check, `named` of those its points name; the Verifier looks at more with its tool. */
+const PICTURES_OF_A_CHECK = { named: 6, all: 4 };
 /** Turns the Verifier has to look things up. */
 const LOOK_TURNS = 8;
 /** A file no test can fail on. */
 const DOCUMENT = /\.(?:md|markdown|txt|rst|adoc|csv|svg|png|jpe?g|gif)$/i;
+// allow-any-unicode-next-line
+const SCREENSHOT = /screen ?shots?\b|截图|截屏/i;
 /** What the auto case of a text stands for. */
 const AUTO_WHAT = 'The text names nothing that does not exist and claims nothing that was not done';
 
@@ -672,23 +679,47 @@ export class Verification {
 		// (no diff: Agent Central has no restore points. The words of a point name the files that matter most.)
 		const said = cases.map(c => `${c.what} ${c.covers}`).join('\n');
 		const files = task && text === undefined && !diff ? await this.asTheyAre(facts.changedPaths(task.id).sort((a, b) => Number(said.includes(basename(b))) - Number(said.includes(basename(a)))), FILES_CHARS, token) : [];
-		const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, files, known, language: host.language });
-		const o = { role: 'verifier' as const, what: text === undefined ? 'look at the work' : 'check the text', task: task?.id, on: step?.id, ...(text === undefined ? {} : { beside: TEXT_BESIDE }), system: CHECK_PROMPT, user, read: (json: Record<string, unknown>) => readCheck(json, step) };
-		const withTools = text === undefined || host.options.verifyAnswersByReading;
-		const reply = withTools ? await roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS }, token) : await roles.ask<ICheckReply>(o, token);
+		const withTools = text === undefined || !!host.options.verifyAnswersByReading;
+		const pictures = await this.picturesFor(task, cases, token);
+		const check = () => {
+			const blind = roles.blind;
+			const told = { ...pictures, shown: pictures.images.map(i => i.name), before: roles.userPictures, blind, ...(withTools ? { tool: LOOK_AT_IMAGE_TOOL } : {}) };
+			const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, files, known, language: host.language, pictures: told });
+			const o = {
+				role: 'verifier' as const, what: text === undefined ? 'look at the work' : 'check the text', task: task?.id, on: step?.id, ...(text === undefined ? {} : { beside: TEXT_BESIDE }), system: CHECK_PROMPT, user,
+				...(pictures.images.length && !blind ? { pictures: pictures.images } : {}), read: (json: Record<string, unknown>) => readCheck(json, step)
+			};
+			return withTools ? roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS }, token) : roles.ask<ICheckReply>(o, token);
+		};
+		const couldSee = pictures.images.length > 0 && !roles.blind;
+		let reply = await check();
+		if (couldSee && roles.blind && !token.isCancellationRequested) {
+			// (the request said that the pictures go with it, and the model takes none: it is asked again with what is true)
+			reply = await check();
+		}
 		const { value } = reply;
 		if (!value) {
 			const failed = reply.error ?? 'no reply';
 			const why = `The check gave no usable result: ${failed}`;
 			return token.isCancellationRequested ? undefined : { results: cases.map(c => ({ id: c.id, got: 'not_run', why })), doubt: why, failed };
 		}
-		const read = [diff, ...files.map(f => f.text), text ?? report ?? '', ...quotable(known).map(k => k.text), ...(reply.seen ?? [])];
+		const read = [diff, ...files.map(f => f.text), text ?? report ?? '', ...quotable(known).map(k => k.text), ...(reply.seen ?? []), ...pictures.missing.map(m => m.why)];
+		const isSeen = (path: string) => !!reply.pictures?.some(p => isThatPicture(p, path));
 		const results = cases.map((c): Got => {
 			const r = value.results.find(x => x.id === c.id);
 			if (!r) {
 				return { id: c.id, got: 'unclear', why: 'The check said nothing about it' };
 			}
-			return r.got === 'pass' && !facts.shows(task?.id, r.evidence ?? '', read) ? { ...r, got: 'unclear', why: `${r.why ?? ''} (The words it named as proof are not in what it read.)`.trim() } : r;
+			const evidence = r.evidence ?? '';
+			const about = picturesOf(c).flatMap(name => pictures.filesOf(name).map(path => ({ path, name: pictures.filesOf(name).length > 1 ? path : name })));
+			const unseen = about.filter(p => !isSeen(p.path));
+			// AI-35: a picture nobody saw proves nothing, whatever is said of it. (One that was seen is enough for a fail, and so is a file that is not there.)
+			if (unseen.length && !(r.got === 'fail' && (unseen.length < about.length || facts.shows(task?.id, evidence, read)))) {
+				const missing = pictures.missing.find(m => unseen.some(p => p.path === m.name))?.why;
+				return { ...r, got: 'unclear', why: `Nobody could look at ${unseen.map(p => p.name).join(', ')}: ${roles.blind ? 'the model of this run takes no pictures' : missing ?? (unseen.length > 1 ? 'they were not opened' : 'it was not opened')}` };
+			}
+			const sawIt = about.length > 0 || !!reply.pictures?.some(p => evidence.toLowerCase().includes(basename(p).toLowerCase()));
+			return r.got === 'pass' && !(sawIt && evidence.trim()) && !facts.shows(task?.id, evidence, read) ? { ...r, got: 'unclear', why: `${r.why ?? ''} (The words it named as proof are not in what it read.)`.trim() } : r;
 		});
 		if (text === undefined) {
 			return { results };
@@ -699,6 +730,37 @@ export class Verification {
 		}
 		const claim = claimState(value.falseClaim, text, facts.calls());
 		return { results, ...(claim === 'untrue' ? { wrong: `It says that something was done which the run did not do: "${value.falseClaim}"` } : claim ? { doubt: unsureClaimSentence(value.falseClaim) } : {}) };
+	}
+
+	/** AI-35: the pictures these points name, then those the worker made or looked at: a point about what one shows is judged by seeing it. */
+	private async picturesFor(task: IJobTask | undefined, cases: readonly IJobCase[], token: CancellationToken): Promise<Pick<ICheckPictures, 'missing' | 'more' | 'older'> & { readonly images: readonly IAgentImage[]; filesOf(name: string): readonly string[] }> {
+		const { host, facts } = this.e;
+		const images: IAgentImage[] = [];
+		const missing: { name: string; why: string }[] = [];
+		const more: string[] = [];
+		const older: { name: string; code: string[] }[] = [];
+		const worked = facts.picturePaths(task?.id);
+		// (a name without its folder can mean several pictures: then all of them)
+		const filesOf = (name: string) => { const all = worked.filter(p => isThatPicture(p, name)); return all.length ? all : [name]; };
+		if (cases.length && host.readTools.some(t => t.name === LOOK_AT_IMAGE_TOOL)) {
+			const named = new Set(cases.flatMap(c => picturesOf(c).flatMap(filesOf)));
+			for (const path of new Set([...named, ...worked])) {
+				if (images.length >= (named.has(path) ? PICTURES_OF_A_CHECK.named : PICTURES_OF_A_CHECK.all)) {
+					more.push(path);
+					continue;
+				}
+				const r = await host.read({ id: `check-${images.length + missing.length + 1}`, name: LOOK_AT_IMAGE_TOOL, args: { path } }, token).catch((err): IAgentToolOutcome => ({ text: errorText(err), isError: true }));
+				images.push(...r.images ?? []);
+				const code = r.images?.length ? facts.changedSince(path, Date.parse(String(saidIn(r.text).changed))) : [];
+				if (code.length) {
+					older.push({ name: path, code });
+				}
+				if (named.has(path) && !r.images?.length) {
+					missing.push({ name: path, why: String(saidIn(r.text).error ?? r.text) });
+				}
+			}
+		}
+		return { images, missing, more, older, filesOf };
 	}
 
 	private async checkFree(text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<string | undefined> {
@@ -721,7 +783,7 @@ export class Verification {
 			.filter(n => ![...known.map(k => k.name), ...files.map(f => f.path)].some(p => isNamedFile(p, n)));
 		return {
 			files: this.notTold(files),
-			missing: step.files.map(shown).filter(f => !files.some(x => x.path === f)),
+			missing: step.files.map(shown).filter(f => !files.some(x => x.path === f) && !isPictureName(f)), ...this.aboutPictures(task, step),
 			commands: tests.commands, ...this.whereCommandsRun(tests.folder), ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
 			terms: termsOf(known), documents: [...partOfRequest(known).map(k => ({ name: k.name, text: k.text })), ...(await this.readAll(named, FILE_CHARS, FILE_CHARS, token)).map(d => ({ name: d.path, text: d.text }))]
 		};
@@ -742,6 +804,13 @@ export class Verification {
 			missing: paths.filter(p => { const f = all.find(x => x.path === p); return f ? CUT.test(f.text) : full; }),
 			commands: [], ...this.whereCommandsRun((await host.testsOf(paths, token).catch(() => undefined))?.folder), shell: host.shell ?? 'the shell of this computer', programs: host.programs
 		};
+	}
+
+	/** AI-35: whoever writes the cases knows whether a picture can be looked at. */
+	private aboutPictures(task: IJobTask, step: IJobStep): Pick<IMaterial, 'pictures'> {
+		const told = [step.title, ...step.expected, ...step.files, task.title, ...task.doneWhen].join('\n');
+		const tool = this.e.host.readTools.some(t => t.name === LOOK_AT_IMAGE_TOOL);
+		return picturesNamedIn(told).length || SCREENSHOT.test(told) ? { pictures: tool && !this.e.roles.blind ? 'seen' : 'not_seen' } : {};
 	}
 
 	private whereCommandsRun(folder: string | undefined): Pick<IMaterial, 'folder' | 'goTo'> {
@@ -828,6 +897,21 @@ export class Verification {
 function quoteFor(reply: Pick<IJudgeReply, 'wrongCases'>, c: IJobCase, task: IJobTask, step: IJobStep): { readonly quote: string } | undefined {
 	const quote = reply.wrongCases.find(w => caseNamed(task, step, w.id) === c)?.quote || reply.wrongCases.find(w => w.quote)?.quote;
 	return quote ? { quote } : undefined;
+}
+
+/** AI-35: the pictures a case is about; the ones of its Expected line only when it names none itself. */
+function picturesOf(c: IJobCase): readonly string[] {
+	const own = picturesNamedIn(c.what);
+	return own.length ? own : picturesNamedIn(c.covers);
+}
+
+/** The fields of a result of a tool. */
+function saidIn(result: string): { readonly error?: unknown; readonly changed?: unknown } {
+	try {
+		return JSON.parse(result);
+	} catch {
+		return {};
+	}
 }
 
 function errorText(err: unknown): string {

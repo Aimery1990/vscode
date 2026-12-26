@@ -3,7 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { describeStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
+import { describeStopReason, IAgentImage, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
+import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
+import { pathOfPicture, PICTURE_REFUSED_NOTICE, pictureRefused } from '../../common/pictures.js';
 import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
 import { roleJsonIn } from '../../common/orchestration/roleJson.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -30,6 +32,8 @@ export interface IRoleAsk<T> {
 	readonly beside?: number;
 	readonly system: string;
 	readonly user: string;
+	/** AI-35: pictures that go with it, after those of the user. */
+	readonly pictures?: readonly IAgentImage[];
 	/** Turns the JSON into the value. A text: what is wrong with it; the model reads exactly that and answers once more. */
 	read(json: Record<string, unknown>, text: string): T | string;
 }
@@ -42,6 +46,8 @@ export interface IRoleReply<T> {
 	readonly text: string;
 	/** look(): what its tool calls gave, as the model read it (a quote is checked against it). */
 	readonly seen?: readonly string[];
+	/** AI-35: the pictures the model really got, with the request or from its tool: the path it was asked for with, and where the file lies. */
+	readonly pictures?: readonly string[];
 	/** The call itself failed (no connection, an error of the server): the model did not answer, which is no wrong answer. */
 	readonly failed?: boolean;
 	/** The model could not be reached: no other call will get an answer now (IAgentLoopResult.unreachable). */
@@ -49,13 +55,26 @@ export interface IRoleReply<T> {
 }
 
 const NOT_A_READ_TOOL = 'Not run: only the read tools can be used here.';
+const NO_PICTURES: readonly string[] = [IMAGES_NOT_SUPPORTED_NOTICE, PICTURE_REFUSED_NOTICE];
+const pathsOf = (images: readonly IAgentImage[] = []) => images.flatMap(i => [pathOfPicture(i.name), ...(i.path ? [i.path] : [])]);
+
 const JSON_ONLY = 'Reply with the JSON only, as described at the start.';
 
 export class RoleCalls {
 	private made = 0;
 	private readonly callIds = new Set<string>();
-	/** The model refused the user's images: it would refuse them with every call. */
+	/** The model refused pictures (of the user, of a check, of a tool): it would refuse them with every call. */
 	private noImages = false;
+
+	/** AI-35: it is known that the model takes no pictures. */
+	get blind(): boolean {
+		return this.noImages;
+	}
+
+	/** AI-35: the pictures of the user that go with every request. */
+	get userPictures(): number {
+		return this.noImages ? 0 : this.host.loop.userImages?.length ?? 0;
+	}
 
 	/** `transport`: the model access of the job, with a place for every request (SlottedTransport). */
 	constructor(private readonly host: IJobHost, private readonly store: JobStore, private readonly budget: JobBudget, private readonly transport: ILlmTransport = host.transport) { }
@@ -67,7 +86,8 @@ export class RoleCalls {
 
 	/** The same with the host's read tools. `maxTurns`: model turns until the answer (the last one is without tools). */
 	look<T>(o: IRoleAsk<T> & { readonly maxTurns: number }, token: CancellationToken): Promise<IRoleReply<T>> {
-		return this.run(o, this.host.readTools, o.maxTurns, token);
+		// (AI-35: a picture it opens would only be refused once more)
+		return this.run(o, this.noImages ? this.host.readTools.filter(t => t.name !== LOOK_AT_IMAGE_TOOL) : this.host.readTools, o.maxTurns, token);
 	}
 
 	private async run<T>(o: IRoleAsk<T>, tools: readonly IAgentLoopTool[], maxTurns: number, token: CancellationToken): Promise<IRoleReply<T>> {
@@ -96,6 +116,7 @@ export class RoleCalls {
 		const startedAt = Date.now();
 
 		const seen: string[] = [];
+		const pictures = pathsOf([...(loop.userImages ?? []), ...(o.pictures ?? [])]);
 		let value: T | undefined;
 		let text = '';
 		let problem: string | undefined;
@@ -117,7 +138,7 @@ export class RoleCalls {
 		try {
 			r = await runAgentLoop(this.transport, {
 				provider, systemPrompt: o.system, userMessage: o.user, tools, effort: o.effort ?? 'default', reach: loop.reach,
-				userImages: this.noImages ? undefined : loop.userImages,
+				userImages: this.noImages ? undefined : [...(loop.userImages ?? []), ...(o.pictures ?? [])],
 				maxSteps: maxTurns, timeLimitMs: budget.timeLeftMs(),
 				maxInputChars: loop.maxInputChars, toolResultLimit: loop.toolResultLimit,
 				longRun: { contextTokens: loop.longRun?.contextTokens, ...(tools.length ? { wrapUp: { fraction: 0.85, reserveSteps: 1, toolsOffAtStepsLeft: 1 } } : {}) },
@@ -127,12 +148,24 @@ export class RoleCalls {
 				// one more turn for the corrected answer; when that cannot be used either, it is over
 				stepLimit: () => refused < 2 ? maxTurns + refused : 0,
 				tokenLimit: () => budget.tokenLimitFor(inBudget),
-				invokeTool: async (call, tk) => tools.some(t => t.name === call.name) ? host.read(callInJob(call), tk) : { text: NOT_A_READ_TOOL, isError: true, blocked: NOT_A_READ_TOOL },
+				invokeTool: async (call, tk) => {
+					if (!tools.some(t => t.name === call.name)) {
+						return { text: NOT_A_READ_TOOL, isError: true, blocked: NOT_A_READ_TOOL };
+					}
+					const got = await host.read(callInJob(call), tk);
+					if (got.images && this.noImages) {
+						return { text: JSON.stringify({ success: false, error: pictureRefused(got.images.map(i => i.name).join(', ')) }), isError: true };
+					}
+					pictures.push(...pathsOf(got.images));
+					return got;
+				},
 				onEvent: e => {
 					if (e.kind === 'usage') {
 						budget.addTokens(e.usage, inBudget, e.model);
 					} else if (e.kind === 'tool_result') {
 						seen.push(e.outcome.text);
+					} else if (e.kind === 'notice' && NO_PICTURES.includes(e.text)) {
+						this.noImages = true;
 					}
 					screen.onEvent(e.kind === 'tool_call' || e.kind === 'tool_result' ? { ...e, call: callInJob(e.call) } : e, place);
 				},
@@ -151,11 +184,11 @@ export class RoleCalls {
 		} finally {
 			screen.dispose();
 		}
-		this.noImages ||= r.notices.includes(IMAGES_NOT_SUPPORTED_NOTICE);
+		this.noImages ||= NO_PICTURES.some(n => r.notices.includes(n));
 
 		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : this.host.mask(whyNoValue(r, problem));
 		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error } : {}) });
-		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(error !== undefined && r.stopReason === 'error' ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
+		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(pictures.length && !this.noImages ? { pictures } : {}), ...(error !== undefined && r.stopReason === 'error' ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
 	}
 
 	/** `<worker>/<id of the model>`; with a counter when the job had it already. */

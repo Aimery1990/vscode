@@ -7,7 +7,7 @@ import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentT
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -20,6 +20,8 @@ export const ANTHROPIC_VERSION = '2023-06-01';
 const DEFAULT_MAX_TOKENS = 16384;
 
 interface IBlock { type: string;[key: string]: unknown }
+
+const imageBlock = (i: IAgentImage): IBlock => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } });
 
 /**
  * CI-191: cache breakpoints on the last block of the end of the previous request and of this one (user turns: text or
@@ -62,6 +64,8 @@ export class AnthropicAdapter implements ILlmAdapter {
 	private images: readonly IAgentImage[];
 	private readonly current: { role: 'user' | 'assistant'; content: string | IBlock[] };
 	private readonly currentText: string;
+	/** AI-35: the pictures tools gave. */
+	private readonly pictures = new ToolPictures(text => ({ type: 'text', text }), imageBlock);
 	/** CI-191: the index of the last message of the previous request (its cache breakpoint is sent again). */
 	private previousEnd = -1;
 
@@ -72,7 +76,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 		this.current = this.messages[this.messages.length - 1];
 		this.currentText = String(this.current.content);
 		if (this.images.length) {
-			this.current.content = [...this.images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } })), { type: 'text', text: this.currentText }];
+			this.current.content = [...this.images.map(imageBlock), { type: 'text', text: this.currentText }];
 		}
 		this.thinking = new ThinkingSession({ ...options.provider, providerId: 'anthropic' }, options.effort, 'chat');
 	}
@@ -104,7 +108,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
@@ -151,7 +155,9 @@ export class AnthropicAdapter implements ILlmAdapter {
 				if (!(err instanceof LlmHttpError)) {
 					throw err;
 				}
-				if (this.images.length && isImageRejection(err.status, err.message)) {
+				if (isImageRejection(err.status, err.message) && this.pictures.refuse(err.message, this.images.length, t => ctx.onNotice(t))) {
+					callSite = 'aiAgent.anthropic.fewerPictures';
+				} else if (this.images.length && isImageRejection(err.status, err.message)) {
 					// UI-145: the model takes no images: the message once more without them, with a visible notice
 					this.images = [];
 					this.current.content = this.currentText;
@@ -169,6 +175,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 			}
 		}
 		this.thinking.accepted();
+		this.pictures.accepted();
 
 		this.previousEnd = this.messages.length - 1;
 		const blocks: IBlock[] = [];
@@ -260,7 +267,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
 		this.messages.push({
 			role: 'user',
-			content: results.map(r => ({ type: 'tool_result', tool_use_id: r.call.id, content: r.outcome.text, ...(r.outcome.isError || r.outcome.blocked ? { is_error: true } : {}) }))
+			content: [...results.map(r => ({ type: 'tool_result', tool_use_id: r.call.id, content: r.outcome.text, ...(r.outcome.isError || r.outcome.blocked ? { is_error: true } : {}) })), ...this.pictures.partsFor(results) as IBlock[]]
 		});
 	}
 

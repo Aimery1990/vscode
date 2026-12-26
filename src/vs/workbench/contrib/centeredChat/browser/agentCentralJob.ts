@@ -284,7 +284,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		readTools: d.loop.tools.filter(t => isAgentCentralReadTool(t.name) && t.name !== EXPLORE_TOOL && t.name !== RUN_COMPONENT_TOOL),
 		read: async (call, token) => {
 			await now(token);
-			return judged(protection, call, await d.read(await work.placed(call, token), token));
+			return judged(protection, call, await work.read(call, token, c => d.read(c, token)));
 		},
 		mask, maskSecrets: secretsOf(d), onProgress
 	};

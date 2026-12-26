@@ -4,7 +4,7 @@
 
 import { mainWindow } from '../../../../base/browser/window.js';
 import { raceCancellation, raceTimeout, timeout } from '../../../../base/common/async.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
+import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
 import { hashAsync } from '../../../../base/common/hash.js';
@@ -32,6 +32,9 @@ import { classifyCommand, CommandKind, ICommandClass, ICommandPath, RiskKind } f
 import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { INotRun } from '../common/notRun.js';
+import { IAgentImage } from '../common/agentLoop.js';
+import { openedOnScreen, openShowsTheUser, PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, pictureArea, pictureTypeOf } from '../common/pictures.js';
+import { openPicture } from './modelImage.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
 import { endInterruptedTries, IBroughtBack, IRestoreHost, RestorePointRun } from './restorePointRun.js';
@@ -69,7 +72,7 @@ import { IProjectMapService } from './projectMapService.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
 	ANOTHER_RUN, applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
-	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, jsonChars, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
+	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, jsonChars, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	withoutMapLines, writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
 } from '../common/codingTools.js';
 
@@ -102,6 +105,8 @@ export interface ICodingToolRun {
 	readonly commits?: readonly ICommitMade[];
 	/** CI-189: a component the call ran directly. */
 	readonly component?: { readonly type: string; readonly label: string; readonly status: string; readonly durationMs: number };
+	/** AI-35: the pictures the model gets beside the text. */
+	readonly images?: readonly IAgentImage[];
 	/** CI-216: what the window should ask the user before the call can run (never part of `text`). */
 	readonly ask?: ICodingAsk;
 	/** AI-07: why the call was not run, for its step (the user's own answers are added by runAskingPermission). */
@@ -303,7 +308,7 @@ const CODING_PERMISSION_IDS: readonly string[] = CODING_PERMISSIONS;
 const CLOSED_ENTRY = 'closed:private';
 
 /** CI-253: the tools that only read (a command is judged by its kind). */
-const READING_TOOLS: readonly string[] = [LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL];
+const READING_TOOLS: readonly string[] = [LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL, LOOK_AT_IMAGE_TOOL];
 
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 /** CI-251: at most this many files of a repository are compared around a command. */
@@ -1195,7 +1200,7 @@ export class CodingToolsService implements ICodingToolsService {
 		if (!maps || toolId === WRITE_FILE_TOOL || toolId === EDIT_FILE_TOOL || toolId === DELETE_FILE_TOOL) {
 			return this.runInner(toolId, args, ctx, token);
 		}
-		const reads = toolId === LIST_FILES_TOOL || toolId === READ_FILE_TOOL || toolId === SEARCH_FILES_TOOL || toolId === FILE_OUTLINE_TOOL;
+		const reads = READING_TOOLS.includes(toolId) || toolId === FILE_OUTLINE_TOOL;
 		for (let i = 0; ; i++) {
 			const sig = maps.protectionSig();
 			const { folders, namesMap } = await this.foldersRead(args, ctx);
@@ -1319,6 +1324,7 @@ export class CodingToolsService implements ICodingToolsService {
 			switch (toolId) {
 				case LIST_FILES_TOOL: result = await this.listFiles(args, ctx, token); break;
 				case READ_FILE_TOOL: result = await this.readFile(args, ctx); break;
+				case LOOK_AT_IMAGE_TOOL: result = await this.lookAtImage(args, ctx); break;
 				case SEARCH_FILES_TOOL: result = await this.searchFiles(args, ctx, token); break;
 				case WRITE_FILE_TOOL: result = this.withChangeAsk(await this.writeFile(args, ctx), ctx, target); break;
 				case EDIT_FILE_TOOL: result = await this.editFile(args, ctx); break;
@@ -1644,8 +1650,8 @@ export class CodingToolsService implements ICodingToolsService {
 			return { error: `The file is too large to read (${stat.size} bytes; at most ${CODING_LIMITS.readHardMaxBytes}). Search it with anyagent_search_files or run a command (e.g. head / tail).` };
 		}
 		const content = await this.fileService.readFile(uri);
-		if (looksBinary(content.value.buffer)) {
-			return { error: `It is a binary file (${stat.size} bytes), not text, so it cannot be read as lines.`, binary: true };
+		if (looksBinary(content.value.buffer) || pictureTypeOf(content.value.buffer)) {
+			return { error: pictureTypeOf(content.value.buffer) ? `It is a picture, not text. To see it, call ${LOOK_AT_IMAGE_TOOL} with this path.` : `It is a binary file (${stat.size} bytes), not text, so it cannot be read as lines.`, binary: true };
 		}
 		return { text: content.value.toString(), bytes: content.value };
 	}
@@ -1732,6 +1738,50 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		await seen(n);
 		return ok({ path: g.real, lines: `${n.from}-${n.to} of ${n.total}`, content: n.text, ...(n.note ? { note: n.note } : {}) });
+	}
+
+	// ----- look_at_image -----
+
+	/** AI-35: the picture goes to the model beside the text of the result (ICodingToolRun.images). */
+	private async lookAtImage(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		const g = await this.guard(ctx, args.path, 'path');
+		if (isRun(g)) {
+			return g;
+		}
+		const file = `"${String(args.path)}"`;
+		const uri = URI.file(g.real);
+		if (!(await this.fileService.exists(uri))) {
+			return fail(`The file ${file} does not exist.`);
+		}
+		const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
+		if (stat.isDirectory) {
+			return fail(`${file} is a folder, not a picture. List it with ${LIST_FILES_TOOL}.`);
+		}
+		if (stat.size > PICTURE_MAX_BYTES) {
+			return fail(`${file} is too large to look at (${stat.size} bytes; at most ${PICTURE_MAX_BYTES}). Make a smaller copy with a command and look at that.`);
+		}
+		const { value } = await this.fileService.readFile(uri);
+		const type = pictureTypeOf(value.buffer);
+		if (!type) {
+			return fail(`${file} is not a picture that can be shown (png, jpg, gif, webp). ${looksBinary(value.buffer) ? 'Make a PNG of it with a command and look at that.' : `It is text: read it with ${READ_FILE_TOOL}.`}`);
+		}
+		const picture = await openPicture(String(args.path), type, encodeBase64(value));
+		if (!picture.width) {
+			return fail(`${file} is damaged: it cannot be drawn as a picture.`);
+		}
+		const area = pictureArea(args.area, picture);
+		if (typeof area === 'string') {
+			return fail(`Not shown: ${area}`);
+		}
+		const sent = picture.forModel({ maxSide: PICTURE_MAX_SIDE, maxBase64: CODING_LIMITS.pictureMaxBase64, area, readable: true });
+		if (!sent) {
+			return fail(`${file} is too large to be shown. Look at a part of it with "area".`);
+		}
+		const smaller = !area && sent.width < picture.width ? ` It is shown at ${Math.round(100 * sent.width / picture.width)} % of its size: for small text look at a part of it with "area".` : '';
+		return {
+			...ok({ path: String(args.path), size: `${picture.width} x ${picture.height}`, changed: new Date(stat.mtime).toISOString(), ...(area ? { area } : {}), note: `The picture follows.${smaller}` }),
+			images: [{ ...sent.image, path: g.real, name: area ? `${String(args.path)} (the part ${area.width} x ${area.height} at ${area.x},${area.y})` : String(args.path) }]
+		};
 	}
 
 	// ----- search_files -----
@@ -2720,6 +2770,13 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// CI-216 (ANYAG-0927): the kind of the command line decides what it needs (commandKind.ts)
 		const cls = classifyCommand(command, isWindows);
+		const opened = openedOnScreen(command, isWindows);
+		const said = `opens ${ctx.chatId ?? ''} ${ctx.reader ?? ''} ${command}`;
+		if (opened.files.length && !ctx.approvedCommands?.includes(command) && !this.runStateOf(ctx).warned.has(said)) {
+			// AI-35: said once to each conversation, and nobody is asked; sent again it is meant for the user
+			this.runStateOf(ctx).warned.add(said);
+			return { ...fail(openShowsTheUser(opened)), notRun: { by: 'rule' } };
+		}
 		const g = await this.guard(ctx, args.cwd, 'cwd');
 		if (isRun(g)) {
 			const refusal = g.ask ? undefined : parseAccessRefusal(g.text);

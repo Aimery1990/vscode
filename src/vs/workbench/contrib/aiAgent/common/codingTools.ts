@@ -20,6 +20,8 @@ import type { IRestoreWatch } from './restorePoints.js';
 export const LIST_FILES_TOOL = 'anyagent_list_files';
 export const READ_FILE_TOOL = 'anyagent_read_file';
 export const SEARCH_FILES_TOOL = 'anyagent_search_files';
+/** AI-35: a picture file as the model sees it. */
+export const LOOK_AT_IMAGE_TOOL = 'anyagent_look_at_image';
 export const WRITE_FILE_TOOL = 'anyagent_write_file';
 export const EDIT_FILE_TOOL = 'anyagent_edit_file';
 export const DELETE_FILE_TOOL = 'anyagent_delete_file';
@@ -60,6 +62,8 @@ export const CODING_LIMITS = {
 	readMaxJsonChars: 18500,
 	/** A file larger than this is never read whole (start_line / end_line still work on it up to readHardMaxBytes). */
 	readHardMaxBytes: 20 * 1024 * 1024,
+	/** A picture as it is sent, in base64. */
+	pictureMaxBase64: 5_000_000,
 	searchMaxMatches: 150,
 	searchLineChars: 240,
 	searchMaxFiles: 20000,
@@ -124,6 +128,22 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 				glob: { type: 'string', description: 'Only files whose path (relative to folder) matches this glob, e.g. "**/*.py".' }
 			},
 			required: ['query']
+		}
+	},
+	{
+		id: LOOK_AT_IMAGE_TOOL, displayName: 'Look at Image', permissions: ['files.read'], changes: false,
+		description: 'Shows you a picture file (png, jpg, gif, webp): a screenshot, a drawing, a photo. You see it right after the result, made smaller when it is large. area: only this part, larger, for small text and details. This is the only way to see a picture: opening it with a command shows it to the user, not to you. Say what you see only after you looked.',
+		use: 'See a picture file yourself (a screenshot, a drawing), or a part of it larger.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: `The picture. ${PATH_DESC}` },
+				area: {
+					type: 'object', description: 'Only this part of it, in pixels of the picture (its size is in the result).',
+					properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } }
+				}
+			},
+			required: ['path']
 		}
 	},
 	{
@@ -729,7 +749,9 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass. Run the existing tests that cover the files you change too, not only your new ones, and report every failure. Behaviour of a program counts as checked only when you ran the program (or a test that drives it) after your last change.' : '.'),
 		'Never claim a file was changed or a test passed unless a tool result in this run shows it.',
 		// CI-202 (ANYAG-0873): reading never goes through Shell / Python; a missing permission is asked for, not worked around
-		'Read, list and search files only with anyagent_read_file, anyagent_list_files and anyagent_search_files (they need "Read files"); never with Shell, Python or other components.'
+		'Read, list and search files only with anyagent_read_file, anyagent_list_files and anyagent_search_files (they need "Read files"); never with Shell, Python or other components.',
+		// AI-35
+		...(canRead ? [`To see a picture or a screenshot, call ${LOOK_AT_IMAGE_TOOL}. A command that opens a file shows it to the user, not to you.`] : [])
 	];
 	if (ctx.permissions.includes('files.read') && projectMapEnabled()) {
 		// CI-192: start from the project map, not from text searches

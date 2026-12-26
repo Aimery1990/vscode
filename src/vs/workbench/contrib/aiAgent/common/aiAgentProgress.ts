@@ -8,7 +8,7 @@ import { CACHED_INPUT_WEIGHT } from './agentLongRun.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { IIntentResume, IIntentTimeline, mapIntentResume, planOfCappedRun, readIntentResume } from './intentPlan.js';
 import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from './protectedRecord.js';
-import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, headTail, LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
+import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, headTail, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
 
 /*
  * CI-191 (ANYAG-0842): an AI Agent card run that stopped before it finished (a limit, Stop or an error) keeps its
@@ -179,7 +179,7 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 			failed++;
 		}
 		switch (t.tool) {
-			case READ_FILE_TOOL: read.push(short(what(t, 'path') ?? '(a file)')); break;
+			case READ_FILE_TOOL: case LOOK_AT_IMAGE_TOOL: read.push(short(what(t, 'path') ?? '(a file)')); break;
 			case RUN_COMMAND_TOOL: if (!argOf(t.args, 'background_id')) { commands.push(what(t, 'command') ?? '(a command)'); } break;
 			case SEARCH_FILES_TOOL: searches.push(what(t, 'query') ?? ''); break;
 			case LIST_FILES_TOOL: listed.push(short(what(t, 'folder') ?? '.')); break;

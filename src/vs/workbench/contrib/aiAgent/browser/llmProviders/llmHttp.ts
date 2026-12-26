@@ -8,6 +8,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { AgentRequestEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
+import { mostPictures, PICTURE_REFUSED_NOTICE, pictureGone, pictureNotTaken, pictureRefused, PICTURES_IN_TALK } from '../../common/pictures.js';
 import { parseToolArguments } from '../../common/toolArgs.js';
 import { ICompactOlderToolResults, IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
 import { IStubOlderToolResults, stubOlderToolResults } from '../../common/agentLongRun.js';
@@ -211,6 +212,86 @@ export function fitRequestBody(bodyChars: number, parts: readonly IShrinkableTex
 		return stubbed ? { ...report, olderCompacted: stubbed } : report;
 	}
 	return shrinkToFit(parts, Math.max(0, bodyChars - partChars), maxChars, compact);
+}
+
+type Part = Record<string, unknown>;
+
+/**
+ * AI-35: the pictures that tools gave to a conversation. No provider takes them everywhere inside a tool result, so they
+ * go after the results of the step, as the user's turn. A picture that leaves the conversation becomes a text in the same
+ * place: an older one, or one the model does not take.
+ */
+export class ToolPictures {
+	private slots: { readonly part: Part; readonly image: IAgentImage; readonly step: number }[] = [];
+	private step = 0;
+	/** How many the model takes at most, once it said so. */
+	private most: number | undefined;
+	private refused = false;
+	/** The model took pictures before. */
+	private took = false;
+
+	constructor(private readonly textPart: (text: string) => Part, private readonly picturePart: (image: IAgentImage) => Part) { }
+
+	/** The pictures that are in the conversation now. */
+	get shown(): readonly IAgentImage[] {
+		return this.slots.map(s => s.image);
+	}
+
+	/** What follows the results of a step (nothing: none of them has a picture). */
+	partsFor(results: readonly { readonly outcome: IAgentToolOutcome }[]): Part[] {
+		const images = results.flatMap(r => r.outcome.images ?? []);
+		if (this.refused && images.length) {
+			return [this.textPart(pictureRefused(images.map(i => i.name).join(', ')))];
+		}
+		this.step++;
+		const parts = images.flatMap(image => {
+			const part = this.picturePart(image);
+			this.slots.push({ part, image, step: this.step });
+			return [this.textPart(`${image.name}:`), part];
+		});
+		// (what the model has just asked for stays, however many)
+		const older = this.slots.filter(s => s.step < this.step).length;
+		if (this.most !== undefined) {
+			this.leaveOut(this.slots.length - this.most, pictureGone);
+		} else if (this.slots.length > PICTURES_IN_TALK.most) {
+			this.leaveOut(Math.min(older, this.slots.length - PICTURES_IN_TALK.keep), pictureGone);
+		}
+		return parts;
+	}
+
+	/** The provider refused a request with pictures. True: some of these are left out now. `others`: the user's own ones in the request. */
+	refuse(error: string, others: number, onNotice: (text: string) => void): boolean {
+		if (!this.slots.length) {
+			return false;
+		}
+		const most = (mostPictures(error) ?? 0) - others;
+		if (most > 0 && most < this.slots.length) {
+			this.most = most;
+			this.leaveOut(this.slots.length - most, pictureGone);
+		} else if (this.took && this.slots.some(s => s.step === this.step)) {
+			this.leaveOut(this.slots.length, names => pictureNotTaken(names, error), s => s.step === this.step);
+		} else {
+			this.refused = true;
+			this.leaveOut(this.slots.length, pictureRefused);
+			onNotice(PICTURE_REFUSED_NOTICE);
+		}
+		return true;
+	}
+
+	/** The provider took the request. */
+	accepted(): void {
+		this.took ||= this.slots.length > 0;
+	}
+
+	/** The oldest `count` of those that `which` names become a text. */
+	private leaveOut(count: number, text: (name: string) => string, which: (s: { readonly step: number }) => boolean = () => true): void {
+		const out = this.slots.filter(which).slice(0, Math.max(0, count));
+		for (const { part, image } of out) {
+			Object.keys(part).forEach(k => delete part[k]);
+			Object.assign(part, this.textPart(text(image.name)));
+		}
+		this.slots = this.slots.filter(s => !out.includes(s));
+	}
 }
 
 export interface ILlmAdapterOptions {

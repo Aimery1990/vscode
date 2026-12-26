@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, INoProgressHost } from '../../aiAgent/common/agentLoop.js';
+import { AgentLoopEvent, IAgentImage, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, INoProgressHost } from '../../aiAgent/common/agentLoop.js';
 import { ChangeEvidence } from '../../aiAgent/common/answerAccuracy.js';
 import { READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
@@ -72,6 +72,8 @@ export interface IChatToolOutcome {
 	protected?: boolean;
 	/** CI-251: the files and commits the call made. */
 	made?: { readonly changedFiles?: readonly string[]; readonly overwritten?: readonly string[]; readonly overwrittenBeside?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true };
+	/** AI-35: the pictures the call opened, for the model. */
+	images?: readonly IAgentImage[];
 	/** CI-217: gives the conversation of the call its new result when the user runs it again. False: the conversation is over. */
 	readonly ranAgain?: (exchange: IAgentToolExchange) => boolean;
 }
@@ -426,7 +428,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			// UI-187: a re-read of a shortened result says so
 			const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 			const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-			return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.protected !== undefined ? { protected: outcome.protected } : {}), ...(outcome.failed ? {} : outcome.made), ...(made.length ? { made } : {}) };
+			return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.images ? { images: outcome.images } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.protected !== undefined ? { protected: outcome.protected } : {}), ...(outcome.failed ? {} : outcome.made), ...(made.length ? { made } : {}) };
 		},
 		onEvent: (e, at) => {
 			inJob = !!at;

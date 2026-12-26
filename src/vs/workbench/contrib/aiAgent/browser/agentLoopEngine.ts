@@ -868,7 +868,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					}
 					emitIntent();
 				}
-				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });
+				// (AI-35: whoever hears of a step or keeps it gets no pictures: they are only for the model)
+				const { images: _images, ...told } = outcome;
+				emit({ kind: 'tool_result', step, call, outcome: told, durationMs: Date.now() - start });
 				return { call, outcome };
 			};
 			// UI-190: "same as below" is allowed when a later call of this turn gives the full reason

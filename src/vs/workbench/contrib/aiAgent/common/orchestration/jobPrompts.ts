@@ -4,6 +4,7 @@
 
 import { isWindows } from '../../../../../base/common/platform.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
+import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
 import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
@@ -87,7 +88,14 @@ export interface IMaterial {
 	readonly folder?: string;
 	/** The same folder when a command has to go there first (the program puts it in front). */
 	readonly goTo?: string;
+	/** AI-35: the step is about pictures: whether whoever checks can see one. */
+	readonly pictures?: 'seen' | 'not_seen';
 }
+
+const PICTURE_CASES: Readonly<Record<NonNullable<IMaterial['pictures']>, string>> = {
+	seen: 'Whoever checks can see a picture file (png, jpg, gif, webp). What a picture has to show is a case with "how":"look": "what" names the file and what must be seen in it. That the file is there or is not empty says nothing about what it shows.',
+	not_seen: 'The model of this run takes no pictures, so nobody here can see what one shows. Test the same thing with a command where that is possible.'
+};
 
 const placeOfCommands = (m: IMaterial) => m.folder ?? 'the project folder';
 
@@ -139,7 +147,7 @@ function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): strin
 		...m.missing.map(f => section(`FILE ${f} (as it is now)`, '(not there yet)')),
 		section('WHAT YOU MAY USE', [
 			m.shell ? `command, file, look\nCommands run in ${placeOfCommands(m)} with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}` : 'file, look (no commands here)',
-			m.commands.length ? `Tests of the project: ${m.commands.join(', ')}` : ''
+			m.commands.length ? `Tests of the project: ${m.commands.join(', ')}` : '', m.pictures ? PICTURE_CASES[m.pictures] : ''
 		].filter(x => x).join('\n'))
 	];
 }
@@ -296,6 +304,43 @@ export interface ICheckMaterial {
 	readonly files?: readonly INamedText[];
 	readonly known: readonly IJobSource[];
 	readonly language?: string;
+	/** AI-35: the pictures the points are about. */
+	readonly pictures?: ICheckPictures;
+}
+
+/** AI-35: what whoever checks is told about pictures. */
+export interface ICheckPictures {
+	/** Their names, in the order they go with the message. */
+	readonly shown: readonly string[];
+	/** How many pictures of the user stand before them. */
+	readonly before: number;
+	/** The ones that could not be shown, each with why. */
+	readonly missing: readonly { readonly name: string; readonly why: string }[];
+	/** The ones the work made before it changed this code. */
+	readonly older: readonly { readonly name: string; readonly code: readonly string[] }[];
+	/** Pictures of the work that are not shown, because there are more. */
+	readonly more: readonly string[];
+	/** The model takes no pictures. */
+	readonly blind: boolean;
+	/** The tool that shows one, when this call has it. */
+	readonly tool?: string;
+}
+
+export function picturesPart(p: ICheckPictures | undefined): string {
+	if (!p || !(p.shown.length || p.missing.length || p.more.length)) {
+		return '';
+	}
+	const names = [...p.shown, ...p.more].join(', ');
+	return section('THE PICTURES', [
+		p.blind && names ? `The model of this run takes no pictures: nobody here sees ${names}. A point about what a picture shows is "unclear", whatever a tool or the worker says of it.` : '',
+		!p.blind && p.shown.length ? [
+			`These go with this message${p.before ? `, after the ${p.before} of the user` : ''}: ${p.shown.map((n, i) => `${i + 1}. ${n}`).join(', ')}`,
+			`You see them yourself: judge what one shows from the picture, not from what anybody says of it. The "evidence" is then its name and what you see there that decides, like "shot.png: the button Save is grey".${p.tool ? ` Something small: look at that part of it with ${p.tool} and "area".` : ''}`
+		].join('\n') : '',
+		...(p.blind ? [] : p.older.map(o => `${o.name} was made before the last change of the work (${someNames(o.code, 3)}). It shows the work as it was then: a point that this change can have touched is "unclear".`)),
+		!p.blind && p.more.length ? `More pictures of the work: ${p.more.join(', ')}${p.tool ? `. Look at one with ${p.tool} when a point is about it.` : ' (not shown)'}` : '',
+		...p.missing.map(m => `${m.name} could not be shown: ${m.why}`)
+	].filter(x => x).join('\n'));
 }
 
 const filesNow = (files: readonly INamedText[] | undefined) => (files ?? []).map(f => section(`FILE ${f.path} (as it is now)`, f.text));
@@ -309,7 +354,7 @@ export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep 
 		section('THE POINTS (fixed before the work began)', points || '(none: only look for a false claim and at the language)'),
 		section('WHAT THE RUN REALLY DID', o.facts.did(t?.id, LIMITS.did) || 'Nothing: no tool was called and nothing was changed.'),
 		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
-		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)), ...filesNow(o.files),
+		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)), ...filesNow(o.files), picturesPart(o.pictures),
 		o.text !== undefined && o.language ? section('ANSWER LANGUAGE', `${o.language} (the user's language)`) : '',
 		section('THE ANSWER', cutMiddle(o.text ?? '', LIMITS.answer)),
 		section('WHAT THE WORKER ANSWERS (for a point that asks something of the answer; of the work itself it proves nothing)', cutMiddle(o.report ?? '', LIMITS.answer))

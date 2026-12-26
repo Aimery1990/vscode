@@ -34,6 +34,7 @@ suite('CI-284 a request nobody answers', () => {
 		const place = { knownPlace: true };
 		const rows: [string, IPermissionRequest, boolean][] = [
 			['read a file elsewhere', folder(READ, { path: '/other/a.md' }), true],
+			['look at a picture elsewhere', folder('anyagent_look_at_image', { path: '/other/a.png' }), true],
 			['search elsewhere', folder('anyagent_search_files', { path: '/other', query: 'x' }), true],
 			['a read-only command elsewhere', command('ls -la /other && git -C /other log --oneline'), true],
 			['tickets of another workspace', { ...tick('workspaces.read', 'anyagent_get_ticket_data', { ticket_id: 'OTHER-1' }), ...place }, true],
@@ -46,6 +47,7 @@ suite('CI-284 a request nobody answers', () => {
 			['a ticket changed in another workspace', { ...once('anyagent_update_ticket', { ticket_id: 'O-1' }), ...place }, false],
 			['a ticket deleted', once('anyagent_delete_ticket', { ticket_id: 'T-1' }), false],
 			['a protected location', buildProtectedRequest({ ...base(READ, { path: '/p/.env' }), hit: { entry: 'e', path: '/p/.env' }, neutralFolder: '/p', waitMs: 10 }), false],
+			['a picture in a protected location', buildProtectedRequest({ ...base('anyagent_look_at_image', { path: '/p/a.png' }), hit: { entry: 'e', path: '/p/a.png' }, neutralFolder: '/p', waitMs: 10 }), false],
 			['a read next to a protected location', { ...folder(READ, { path: '/other/a.md' }), closed: true }, false],
 			['private memories', { ...folder(READ, { path: '/other/a.md' }), kind: 'private' }, false],
 			['a change in a project', buildProjectRequest({ ...base(RUN, { command: 'npm install' }), project: '/p', permission: 'commands.run' }), false],
