@@ -128,6 +128,8 @@ suite('AI-13 what things are called in AnyAgent', () => {
 			forTools('anyagent_create_ticket', 'anyagent_read_file'), forTools('anyagent_edit_workflow'), forTools('anyagent_read_file', 'anyagent_write_file', 'anyagent_run_command'), forTools('anyagent_get_ticket_data'), forTools()
 		], [ANYAGENT_TERMS, ANYAGENT_TERMS, undefined, undefined, undefined]);
 		assert.ok(ANYAGENT_TERMS.includes(FLOW) && /A flow, process or pipeline [^:]*: create a Workflow ticket/.test(AGENT_WORK_GUIDE));
-		assert.ok(ANYAGENT_TERMS.includes('that is part of a program') && ANYAGENT_TERMS.length < 900, `${ANYAGENT_TERMS.length}`);
+		assert.ok(ANYAGENT_TERMS.includes('that is part of a program') && ANYAGENT_TERMS.length < 1200, `${ANYAGENT_TERMS.length}`);
+		// AI-19: a flow is not started to try it; whoever asks for a trial run gets one
+		assert.ok(!ANYAGENT_TERMS.includes('can be run') && ANYAGENT_TERMS.includes('unless the request itself asks to run or try it') && ANYAGENT_TERMS.includes('A button for a person is never changed'));
 	});
 });
