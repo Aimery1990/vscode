@@ -86,7 +86,8 @@ export class EngineBench {
 	/** The tokens the model reads in every turn. */
 	input = 100;
 	private readonly counts = new Map<string, number>();
-	private readonly kept: Map<string, string>[] = [];
+	/** The files at each restore point. */
+	readonly kept: Map<string, string>[] = [];
 	/** The calls that run now, and the most that ever ran at once, per kind of thing. */
 	readonly most = { requests: 0 };
 	private now = 0;

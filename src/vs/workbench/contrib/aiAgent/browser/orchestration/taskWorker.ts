@@ -194,6 +194,7 @@ export class TaskWorker {
 			}
 		} finally {
 			await this.endLooks();
+			await this.noteOpenWork();
 			this.worker.dispose();
 		}
 	}
@@ -372,7 +373,7 @@ export class TaskWorker {
 		}
 		const step = this.step;
 		const many = this.turns >= CONTROL.checkpointTurns;
-		if (token.isCancellationRequested || (!repeated && !many)) {
+		if (token.isCancellationRequested || this.closing || (!repeated && !many)) {
 			return undefined;
 		}
 		if (!step) {
@@ -1030,6 +1031,17 @@ export class TaskWorker {
 			? (await this.host.points.since(attempt.before, paths)).map(f => ({ path: f.path, change: f.before === undefined ? 'created' : f.after === undefined ? 'deleted' : 'changed' }))
 			: paths.map(path => ({ path, change: 'changed' }));
 		this.store.add({ e: 'changed', on: step.id, n: attempt.n, files });
+	}
+
+	/** The work is broken off (Stop, a limit, an error) before anybody looked at it. Continue begins a new attempt, so what this one changed is noted now: else no test and no reader would know of it. */
+	private async noteOpenWork(): Promise<void> {
+		const { step } = this;
+		const attempt = currentAttempt(step);
+		if (step && attempt && !attempt.report) {
+			try {
+				await this.noteChanges(step, attempt);
+			} catch { /* the job is over: there is nobody to tell */ }
+		}
 	}
 
 	/**
