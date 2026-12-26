@@ -1642,7 +1642,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const smaller = !area && sent.width < picture.width ? ` It is shown at ${Math.round(100 * sent.width / picture.width)} % of its size: for small text look at a part of it with "area".` : '';
 		return {
 			...ok({ path: String(args.path), size: `${picture.width} x ${picture.height}`, changed: new Date(stat.mtime).toISOString(), ...(area ? { area } : {}), note: `The picture follows.${smaller}` }),
-			images: [{ ...sent.image, name: area ? `${String(args.path)} (the part ${area.width} x ${area.height} at ${area.x},${area.y})` : String(args.path) }]
+			images: [{ ...sent.image, path: g.real, name: area ? `${String(args.path)} (the part ${area.width} x ${area.height} at ${area.x},${area.y})` : String(args.path) }]
 		};
 	}
 

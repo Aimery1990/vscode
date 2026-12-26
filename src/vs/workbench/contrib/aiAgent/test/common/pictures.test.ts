@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { mostPictures, openedOnScreen, openShowsTheUser, pictureArea, picturesNamedIn, pictureTypeOf } from '../../common/pictures.js';
+import { isThatPicture, mostPictures, openedOnScreen, openShowsTheUser, pathOfPicture, pictureArea, picturesNamedIn, pictureTypeOf } from '../../common/pictures.js';
 
 suite('AI-35 pictures for the model', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -27,6 +27,13 @@ suite('AI-35 pictures for the model', () => {
 			['截图 shot-1.png 里按钮是红色', ['shot-1.png']]
 		];
 		assert.deepStrictEqual(cases.map(([text]) => picturesNamedIn(text)), cases.map(([, names]) => names));
+	});
+
+	test('which picture a name means: the end of the path, whole folder names', () => {
+		const is = (path: string, ...named: string[]) => named.map(n => isThatPicture(path, n));
+		assert.deepStrictEqual(is('/private/p/out/dark/x.png', 'dark/x.png', 'x.png', './out/dark/X.png', '/p/out/dark/x.png', 'out\\dark\\x.png', '{theme}/x.png', '../out/${mode}/x.png'), [true, true, true, true, true, true, true]);
+		assert.deepStrictEqual(is('/private/p/out/dark/x.png', 'light/x.png', 'ark/x.png', 'ax.png', 'x-png', 'out/x.png', '/other/dark/x.png'), [false, false, false, false, false, false]);
+		assert.deepStrictEqual(['a (1).png', 'out/a.png (the part 100 x 50 at 200,100)'].map(pathOfPicture), ['a (1).png', 'out/a.png']);
 	});
 
 	test('a part of a picture lies inside of it', () => {

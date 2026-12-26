@@ -7,7 +7,7 @@ import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.j
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
-import { act, EngineBench, IScript, planOf, proof, say, tool, write } from './engineBench.js';
+import { act, EngineBench, IScript, IWorkTurn, planOf, proof, say, tool, write } from './engineBench.js';
 
 /*
  * AI-35: a point about what a picture shows is judged by seeing the picture. The "pictures" of these tests are files whose
@@ -30,7 +30,7 @@ suite('AI-35 the Verifier looks at pictures', () => {
 				const path = String(call.args.path);
 				looked.push(path);
 				const shows = b.files.get(path);
-				return shows === undefined ? { text: JSON.stringify({ success: false, error: `The file "${path}" does not exist.` }), isError: true }
+				return !shows ? { text: JSON.stringify({ success: false, error: `The file "${path}" ${shows === '' ? 'is empty' : 'does not exist'}.` }), isError: true }
 					: { text: JSON.stringify({ success: true, path }), images: [{ name: path, mimeType: 'image/png', base64: shows }] };
 			},
 			transport: {
@@ -114,6 +114,54 @@ suite('AI-35 the Verifier looks at pictures', () => {
 		const plain = bench({}, { cases: () => ({ cases: [proof('a.txt says red', 'has a.txt red')] }), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
 		await plain.b.run();
 		assert.ok(!/picture/i.test(plain.b.asked.map(a => a.text).join('\n')) && !plain.looked.length);
+	});
+
+	test('a pass needs every picture the point names, and the one in that folder; a fail stands with one of them', async () => {
+		const at = async (what: string, made: Record<string, string>, said: 'pass' | 'fail') => {
+			const { b } = bench({}, {
+				planner: planner(), cases: look(what), judge: () => ({ ...retry(), decision: 'abort' }),
+				check: () => ({ results: [{ id: 'C1', got: said, why: 'I see it', evidence: 'x.png: a red button' }], false_claim: '', wrong_language: false }),
+				work: { T1: [act(...Object.entries(made).map(([p, t]) => write(p, t))), say('It is red.')] }
+			});
+			await b.run();
+			const got = b.store.job.tasks[0].steps[0].attempts[0].check.find(c => c.id === 'T1/S1/C1')!;
+			return `${got.got}: ${got.why}`;
+		};
+		const both = { 'dark/x.png': 'red', 'light/x.png': 'red' };
+		assert.deepStrictEqual([
+			await at('dark/x.png and light/x.png: the button is red', both, 'pass'),
+			await at('dark/x.png and light/x.png: the button is red', { 'dark/x.png': 'red' }, 'pass'),
+			await at('dark/x.png and light/x.png: the button is red', { 'dark/x.png': 'red' }, 'fail'),
+			await at('light/x.png: the button is red', { 'dark/x.png': 'red' }, 'pass'),
+			await at('x.png: the button is red', both, 'pass'),
+			await at('x.png: the button is red', { ...both, 'other/x.png': '' }, 'pass')
+		], [
+			'pass: I see it',
+			'unclear: Nobody could look at light/x.png: The file "light/x.png" does not exist.',
+			'fail: I see it',
+			'unclear: Nobody could look at light/x.png: The file "light/x.png" does not exist.',
+			'pass: I see it',
+			'unclear: Nobody could look at other/x.png: The file "other/x.png" is empty.'
+		]);
+	});
+
+	test('a picture the work made before it changed the code: the Verifier is told so', async () => {
+		const told = async (changed: Date, work: readonly IWorkTurn[], files: Record<string, string> = {}) => {
+			const { b } = bench(files, { planner: planner(), cases: look(), check: sees, work: { T1: [...work, say('It is red.')] } }, true, {
+				read: async call => ({ text: JSON.stringify({ success: true, path: call.args.path, changed: changed.toISOString() }), images: [{ name: String(call.args.path), mimeType: 'image/png', base64: 'red' }] })
+			});
+			await b.run();
+			return /out\/a\.png was made before the last change of the work \(([^)]*)\)/.exec(b.readBy('check'))?.[1];
+		};
+		const picture = act(write('out/a.png', 'red')), code = act(write('src/a.ts', 'blue'), write('notes.md', 'x'));
+		assert.deepStrictEqual([
+			await told(new Date(0), [picture, code]),
+			// (made anew by a test since)
+			await told(new Date(Date.now() + 60_000), [picture, code]),
+			// (it was there before the work: a picture of what it should look like)
+			await told(new Date(0), [code], { 'out/a.png': 'red' }),
+			await told(new Date(0), [picture])
+		], ['src/a.ts', undefined, undefined, undefined]);
 	});
 
 	test('more pictures than one check gets: the ones a point names come first', async () => {

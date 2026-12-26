@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { classifyCommand } from './commandKind.js';
 import { LOOK_AT_IMAGE_TOOL } from './codingTools.js';
 
@@ -36,6 +37,18 @@ export function picturesNamedIn(text: string): string[] {
 	const plain = [...rest.matchAll(/[\w@~$./\\:{}+-]*[\w}]\.(?:png|jpe?g|gif|webp)\b/gi)].map(m => m[0]);
 	return [...new Set([...quoted, ...plain].map(p => p.trim()))].filter(p => !/^\w+:\/\//.test(p));
 }
+
+/**
+ * Whether the picture at `path` is the one that `named` means: `named` is the end of the path, whole folder names, so
+ * "light/x.png" is not "dark/x.png". A part in braces, like "{theme}/x.png", stands for any word there.
+ */
+export function isThatPicture(path: string, named: string): boolean {
+	const parts = named.replace(/\\/g, '/').replace(/^(?:~\/|\.{1,2}\/|\/)+/, '').split(/\$?\{[^{}/]*\}/);
+	return new RegExp(`(?:^|/)${parts.map(escapeRegExpCharacters).join('[^/]*')}$`, 'i').test(path.replace(/\\/g, '/'));
+}
+
+/** Where a picture lies that was shown with this name (a part of one is shown with where it was cut out). */
+export const pathOfPicture = (name: string): string => name.replace(/ \(the part [^()]*\)$/, '');
 
 /** The longest side a picture is sent with: the models make a larger one smaller themselves, and it costs more. */
 export const PICTURE_MAX_SIDE = 1568;

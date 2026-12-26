@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { describeStopReason, IAgentImage, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
 import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
-import { PICTURE_REFUSED_NOTICE } from '../../common/pictures.js';
+import { pathOfPicture, PICTURE_REFUSED_NOTICE, pictureRefused } from '../../common/pictures.js';
 import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
 import { roleJsonIn } from '../../common/orchestration/roleJson.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -46,7 +46,7 @@ export interface IRoleReply<T> {
 	readonly text: string;
 	/** look(): what its tool calls gave, as the model read it (a quote is checked against it). */
 	readonly seen?: readonly string[];
-	/** AI-35: the names of the pictures the model really got, with the request or from its tool. */
+	/** AI-35: the pictures the model really got, with the request or from its tool: the path it was asked for with, and where the file lies. */
 	readonly pictures?: readonly string[];
 	/** The call itself failed (no connection, an error of the server): the model did not answer, which is no wrong answer. */
 	readonly failed?: boolean;
@@ -55,6 +55,9 @@ export interface IRoleReply<T> {
 }
 
 const NOT_A_READ_TOOL = 'Not run: only the read tools can be used here.';
+const NO_PICTURES: readonly string[] = [IMAGES_NOT_SUPPORTED_NOTICE, PICTURE_REFUSED_NOTICE];
+const pathsOf = (images: readonly IAgentImage[] = []) => images.flatMap(i => [pathOfPicture(i.name), ...(i.path ? [i.path] : [])]);
+
 const JSON_ONLY = 'Reply with the JSON only, as described at the start.';
 
 export class RoleCalls {
@@ -113,7 +116,7 @@ export class RoleCalls {
 		const startedAt = Date.now();
 
 		const seen: string[] = [];
-		const pictures: string[] = [...(loop.userImages ?? []), ...(o.pictures ?? [])].map(p => p.name);
+		const pictures = pathsOf([...(loop.userImages ?? []), ...(o.pictures ?? [])]);
 		let value: T | undefined;
 		let text = '';
 		let problem: string | undefined;
@@ -150,7 +153,10 @@ export class RoleCalls {
 						return { text: NOT_A_READ_TOOL, isError: true, blocked: NOT_A_READ_TOOL };
 					}
 					const got = await host.read(callInJob(call), tk);
-					pictures.push(...(got.images ?? []).map(i => i.name));
+					if (got.images && this.noImages) {
+						return { text: JSON.stringify({ success: false, error: pictureRefused(got.images.map(i => i.name).join(', ')) }), isError: true };
+					}
+					pictures.push(...pathsOf(got.images));
 					return got;
 				},
 				onEvent: e => {
@@ -158,6 +164,8 @@ export class RoleCalls {
 						budget.addTokens(e.usage, inBudget, e.model);
 					} else if (e.kind === 'tool_result') {
 						seen.push(e.outcome.text);
+					} else if (e.kind === 'notice' && NO_PICTURES.includes(e.text)) {
+						this.noImages = true;
 					}
 					screen.onEvent(e.kind === 'tool_call' || e.kind === 'tool_result' ? { ...e, call: callInJob(e.call) } : e, place);
 				},
@@ -176,7 +184,7 @@ export class RoleCalls {
 		} finally {
 			screen.dispose();
 		}
-		this.noImages ||= [IMAGES_NOT_SUPPORTED_NOTICE, PICTURE_REFUSED_NOTICE].some(n => r.notices.includes(n));
+		this.noImages ||= NO_PICTURES.some(n => r.notices.includes(n));
 
 		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : this.host.mask(whyNoValue(r, problem));
 		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error } : {}) });

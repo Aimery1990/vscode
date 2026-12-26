@@ -11,7 +11,7 @@ import { isLinux, isWindows } from '../../../../../base/common/platform.js';
 import { IAgentImage, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
-import { isPictureName, picturesNamedIn } from '../../common/pictures.js';
+import { isPictureName, isThatPicture, picturesNamedIn } from '../../common/pictures.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
@@ -52,8 +52,8 @@ const CUT = /\n\.\.\. \(\d+ more characters\)$/;
 const LOOK_BESIDE = 4;
 /** The number of the check of the text beside the look at the work. */
 const TEXT_BESIDE = 6;
-/** AI-35: so many pictures go with one check; the Verifier looks at more with its tool. */
-const PICTURES_OF_A_CHECK = 4;
+/** AI-35: so many pictures go with one check, `named` of those its points name; the Verifier looks at more with its tool. */
+const PICTURES_OF_A_CHECK = { named: 6, all: 4 };
 /** Turns the Verifier has to look things up. */
 const LOOK_TURNS = 8;
 /** A file no test can fail on. */
@@ -704,19 +704,19 @@ export class Verification {
 			return token.isCancellationRequested ? undefined : { results: cases.map(c => ({ id: c.id, got: 'not_run', why })), doubt: why, failed };
 		}
 		const read = [diff, ...files.map(f => f.text), text ?? report ?? '', ...quotable(known).map(k => k.text), ...(reply.seen ?? []), ...pictures.missing.map(m => m.why)];
-		const isSeen = (name: string) => !!reply.pictures?.some(p => basename(p).toLowerCase() === basename(name).toLowerCase());
+		const isSeen = (path: string) => !!reply.pictures?.some(p => isThatPicture(p, path));
 		const results = cases.map((c): Got => {
 			const r = value.results.find(x => x.id === c.id);
 			if (!r) {
 				return { id: c.id, got: 'unclear', why: 'The check said nothing about it' };
 			}
 			const evidence = r.evidence ?? '';
-			const about = picturesNamedIn(`${c.what}\n${c.covers}`);
-			if (about.length && !about.some(isSeen)) {
-				// AI-35: nobody saw it, so what is said of it proves nothing. (That the file is not there is a proof.)
-				const missing = pictures.missing.find(m => about.includes(m.name))?.why;
-				return r.got === 'fail' && facts.shows(task?.id, evidence, read) ? r
-					: { ...r, got: 'unclear', why: `Nobody could look at ${about.join(', ')}: ${roles.blind ? 'the model of this run takes no pictures' : missing ?? 'it was not opened'}` };
+			const about = picturesOf(c).flatMap(name => pictures.filesOf(name).map(path => ({ path, name: pictures.filesOf(name).length > 1 ? path : name })));
+			const unseen = about.filter(p => !isSeen(p.path));
+			// AI-35: a picture nobody saw proves nothing, whatever is said of it. (One that was seen is enough for a fail, and so is a file that is not there.)
+			if (unseen.length && !(r.got === 'fail' && (unseen.length < about.length || facts.shows(task?.id, evidence, read)))) {
+				const missing = pictures.missing.find(m => unseen.some(p => p.path === m.name))?.why;
+				return { ...r, got: 'unclear', why: `Nobody could look at ${unseen.map(p => p.name).join(', ')}: ${roles.blind ? 'the model of this run takes no pictures' : missing ?? (unseen.length > 1 ? 'they were not opened' : 'it was not opened')}` };
 			}
 			const sawIt = about.length > 0 || !!reply.pictures?.some(p => evidence.toLowerCase().includes(basename(p).toLowerCase()));
 			return r.got === 'pass' && !(sawIt && evidence.trim()) && !facts.shows(task?.id, evidence, read) ? { ...r, got: 'unclear', why: `${r.why ?? ''} (The words it named as proof are not in what it read.)`.trim() } : r;
@@ -733,27 +733,34 @@ export class Verification {
 	}
 
 	/** AI-35: the pictures these points name, then those the worker made or looked at: a point about what one shows is judged by seeing it. */
-	private async picturesFor(task: IJobTask | undefined, cases: readonly IJobCase[], token: CancellationToken): Promise<Pick<ICheckPictures, 'missing' | 'more'> & { readonly images: readonly IAgentImage[] }> {
+	private async picturesFor(task: IJobTask | undefined, cases: readonly IJobCase[], token: CancellationToken): Promise<Pick<ICheckPictures, 'missing' | 'more' | 'older'> & { readonly images: readonly IAgentImage[]; filesOf(name: string): readonly string[] }> {
 		const { host, facts } = this.e;
 		const images: IAgentImage[] = [];
 		const missing: { name: string; why: string }[] = [];
 		const more: string[] = [];
+		const older: { name: string; code: string[] }[] = [];
+		const worked = facts.picturePaths(task?.id);
+		// (a name without its folder can mean several pictures: then all of them)
+		const filesOf = (name: string) => { const all = worked.filter(p => isThatPicture(p, name)); return all.length ? all : [name]; };
 		if (cases.length && host.readTools.some(t => t.name === LOOK_AT_IMAGE_TOOL)) {
-			const worked = facts.picturePaths(task?.id);
-			const named = picturesNamedIn(cases.map(c => `${c.what}\n${c.covers}`).join('\n')).map(name => ({ name, path: worked.find(p => isNamedFile(p, name)) ?? name }));
-			for (const { name, path } of [...named, ...worked.filter(p => !named.some(n => n.path === p)).map(p => ({ name: undefined, path: p }))]) {
-				if (images.length >= PICTURES_OF_A_CHECK) {
+			const named = new Set(cases.flatMap(c => picturesOf(c).flatMap(filesOf)));
+			for (const path of new Set([...named, ...worked])) {
+				if (images.length >= (named.has(path) ? PICTURES_OF_A_CHECK.named : PICTURES_OF_A_CHECK.all)) {
 					more.push(path);
 					continue;
 				}
 				const r = await host.read({ id: `check-${images.length + missing.length + 1}`, name: LOOK_AT_IMAGE_TOOL, args: { path } }, token).catch((err): IAgentToolOutcome => ({ text: errorText(err), isError: true }));
 				images.push(...r.images ?? []);
-				if (name !== undefined && !r.images?.length) {
-					missing.push({ name, why: whyNot(r.text) });
+				const code = r.images?.length ? facts.changedSince(path, Date.parse(String(saidIn(r.text).changed))) : [];
+				if (code.length) {
+					older.push({ name: path, code });
+				}
+				if (named.has(path) && !r.images?.length) {
+					missing.push({ name: path, why: String(saidIn(r.text).error ?? r.text) });
 				}
 			}
 		}
-		return { images, missing, more };
+		return { images, missing, more, older, filesOf };
 	}
 
 	private async checkFree(text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<string | undefined> {
@@ -892,12 +899,18 @@ function quoteFor(reply: Pick<IJudgeReply, 'wrongCases'>, c: IJobCase, task: IJo
 	return quote ? { quote } : undefined;
 }
 
-/** Why a tool gave nothing, as it said it. */
-function whyNot(result: string): string {
+/** AI-35: the pictures a case is about; the ones of its Expected line only when it names none itself. */
+function picturesOf(c: IJobCase): readonly string[] {
+	const own = picturesNamedIn(c.what);
+	return own.length ? own : picturesNamedIn(c.covers);
+}
+
+/** The fields of a result of a tool. */
+function saidIn(result: string): { readonly error?: unknown; readonly changed?: unknown } {
 	try {
-		return String((JSON.parse(result) as { error?: unknown }).error ?? result);
+		return JSON.parse(result);
 	} catch {
-		return result;
+		return {};
 	}
 }
 

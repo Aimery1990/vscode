@@ -4,6 +4,7 @@
 
 import { isWindows } from '../../../../../base/common/platform.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
+import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
 import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
@@ -315,6 +316,8 @@ export interface ICheckPictures {
 	readonly before: number;
 	/** The ones that could not be shown, each with why. */
 	readonly missing: readonly { readonly name: string; readonly why: string }[];
+	/** The ones the work made before it changed this code. */
+	readonly older: readonly { readonly name: string; readonly code: readonly string[] }[];
 	/** Pictures of the work that are not shown, because there are more. */
 	readonly more: readonly string[];
 	/** The model takes no pictures. */
@@ -334,6 +337,7 @@ export function picturesPart(p: ICheckPictures | undefined): string {
 			`These go with this message${p.before ? `, after the ${p.before} of the user` : ''}: ${p.shown.map((n, i) => `${i + 1}. ${n}`).join(', ')}`,
 			`You see them yourself: judge what one shows from the picture, not from what anybody says of it. The "evidence" is then its name and what you see there that decides, like "shot.png: the button Save is grey".${p.tool ? ` Something small: look at that part of it with ${p.tool} and "area".` : ''}`
 		].join('\n') : '',
+		...(p.blind ? [] : p.older.map(o => `${o.name} was made before the last change of the work (${someNames(o.code, 3)}). It shows the work as it was then: a point that this change can have touched is "unclear".`)),
 		!p.blind && p.more.length ? `More pictures of the work: ${p.more.join(', ')}${p.tool ? `. Look at one with ${p.tool} when a point is about it.` : ' (not shown)'}` : '',
 		...p.missing.map(m => `${m.name} could not be shown: ${m.why}`)
 	].filter(x => x).join('\n'));

@@ -136,6 +136,8 @@ export interface IAgentImage {
 	/** e.g. image/png, image/jpeg */
 	readonly mimeType: string;
 	readonly base64: string;
+	/** AI-35: where the file lies, when a tool opened it. */
+	readonly path?: string;
 }
 
 /** UI-145: shown when the model refused the images and the message was sent again without them. */

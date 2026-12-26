@@ -113,6 +113,8 @@ export function isNamedFile(path: string, named: string): boolean {
 }
 
 const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|vue|svelte|css|scss|html)$/i;
+/** Code that a program is made of. */
+export const isProgramFile = (path: string): boolean => CODE_EXT.test(path) && !TEST_FILE.test(path);
 const TEST_FILE = /(?:^|[/\\])(?:test_[^/\\]+|[^/\\]+(?:\.test|\.spec|_test|_spec|Tests?)\.[^./\\]+)$/;
 
 export function isTestFile(path: string): boolean {

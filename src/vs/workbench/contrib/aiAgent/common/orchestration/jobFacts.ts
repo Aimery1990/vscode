@@ -8,9 +8,9 @@ import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
 import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
 import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
 import { filesOfCommand, IsNamed } from '../commandFiles.js';
-import { callWorked, changesText } from '../deliveryCheck.js';
+import { callWorked, changesText, isProgramFile } from '../deliveryCheck.js';
 import { IFileBeforeAfter, isSameFile } from '../fileProgress.js';
-import { isPictureName } from '../pictures.js';
+import { isPictureName, isThatPicture } from '../pictures.js';
 import { someNames } from '../restorePoints.js';
 import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
@@ -52,6 +52,8 @@ interface IFact extends IJobFact {
 	readonly read?: string;
 	/** The picture that was looked at. */
 	readonly picture?: string;
+	/** When it ended (not known of an earlier round). */
+	readonly at?: number;
 	/** It was not run: the model has the same result already. */
 	readonly repeat: boolean;
 	/** The paths of the changed files. */
@@ -293,7 +295,7 @@ export class JobFacts {
 		const unnamed = (paths: readonly string[] = []) => named ? paths.filter(p => !named(p)) : [];
 		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });
 		this.facts.push({
-			task, no, tool: call.name, call: words, text, readOnly,
+			task, no, tool: call.name, call: words, text, readOnly, at: Date.now(),
 			ok: callWorked(outcome.text, !!outcome.isError) && !outcome.blocked && !outcome.notRun && !outcome.commandFailed && !call.argsProblem,
 			changed: outcome.made?.length ? outcome.made : files.length ? files : outcome.realChange ? [words || shortName(call.name)] : [],
 			files, aside: unnamed(outcome.overwritten), shared: unnamed(outcome.overwrittenBeside), repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
@@ -401,7 +403,16 @@ export class JobFacts {
 	/** AI-35: the pictures its calls made or looked at, the newest first. */
 	picturePaths(task: string | undefined): string[] {
 		const looked = (f: IFact) => f.tool === LOOK_AT_IMAGE_TOOL && f.ok ? [f.picture ?? f.call] : [];
-		return [...new Set(this.list(task).reverse().flatMap(f => [...looked(f), ...f.files.filter(isPictureName)]))];
+		const all = [...new Set(this.list(task).reverse().flatMap(f => [...looked(f), ...f.files.filter(isPictureName)]))];
+		// (looked at with a short path and changed with the whole one: one picture)
+		return all.filter(p => !all.some(o => o !== p && isThatPicture(o, p) && !isThatPicture(p, o)));
+	}
+
+	/** AI-35: the code that was changed after the work had made this picture (`made`: the time of the file): it shows the program as it was before that. */
+	changedSince(picture: string, made: number): string[] {
+		const own = (f: IFact) => f.files.some(p => isThatPicture(p, picture));
+		const all = this.list(undefined);
+		return all.some(own) ? [...new Set(all.filter(f => f.at !== undefined && f.at > made && !own(f)).flatMap(f => f.files.filter(isProgramFile)))] : [];
 	}
 
 	/** The paths of the files its calls changed (also by a command). */
