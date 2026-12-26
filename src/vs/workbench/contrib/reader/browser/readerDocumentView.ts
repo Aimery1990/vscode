@@ -641,15 +641,19 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		textLayerStyle.textContent = '.reader-pdf-textlayer span { color: transparent !important; user-select: text !important; } .reader-doc-content, .reader-pdf-page { user-select: text !important; }';
 		mainWindow.document.head.appendChild(textLayerStyle);
 	}
-	// deterministic manual layout: place every text item over the canvas with the same viewport, so the
-	// selection sits on the words the canvas shows. Each item becomes a FULL-WIDTH block line whose height
-	// is its line height, so the lines tile the whole page with no gaps: a press and drag anywhere on the
-	// page (on a line or in the leading between lines) selects the words (B2). Whole-page selectability is
-	// set on the layer itself.
+	// deterministic manual layout, grouped into LINES (DEMOW-0125): items whose baseline y is within a
+	// small band belong to one line; inside a line the items are sorted by their x position and each one
+	// gets an exact left offset, so the words of one line sit side by side over the canvas line and
+	// never overlap. Every item sits in its OWN full-page-width band (a div, position absolute, top =
+	// the line's top, height = the line's height, left 0 / right 0), so the bands tile the whole page
+	// with no gaps: a press and drag anywhere on the page - on a line or in the leading between lines -
+	// picks up the words of the line it crosses (B2). The words themselves stay transparent: the canvas
+	// draws the page, the layer only carries the selection.
 	const scale = viewport.scale ?? 1;
 	const toPoint = typeof viewport.convertToViewportPoint === 'function'
 		? (x: number, y: number) => viewport.convertToViewportPoint!(x, y)
 		: (x: number, y: number) => [x * scale, viewport.height - y * scale];
+
 	// the layer covers the whole page and is the selectable surface (B2): pointer events land here,
 	// not on the canvas (canvas has pointer-events:none, set in renderPdfRange)
 	textLayer.style.position = 'absolute';
@@ -660,43 +664,76 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 	textLayer.style.lineHeight = '1';
 	textLayer.style.userSelect = 'text';
 	textLayer.style.setProperty('user-select', 'text', 'important');
+
+	// 1. collect the usable items with their viewport position and size
+	interface ILayerItem {
+		str: string;
+		x: number;
+		baselineY: number;
+		fontSize: number;
+	}
+	const placed: ILayerItem[] = [];
 	for (const item of textContent.items) {
 		if (!item.str || !item.transform) {
 			continue;
 		}
-		const span = appendTo(textLayer, $('span.reader-textlayer-item'));
-		span.textContent = item.str;
 		const fontSize = (item.height && item.height > 0 ? item.height : 12) * scale;
-		// the item's origin in viewport coordinates (PDF y grows up, the DOM y grows down)
-		const [, py] = toPoint(item.transform[4], item.transform[5]);
-		// a full-width block line: the line spans the whole page width and its height is the line's own
-		// height (the text height plus a little leading), so consecutive lines tile the page and the
-		// gaps between words and lines are still selectable (B2)
-		span.style.position = 'absolute';
-		span.style.left = '0';
-		span.style.right = '0';
-		span.style.top = `${py - fontSize * 0.8}px`;
-		span.style.height = `${fontSize * 1.2}px`;
-		span.style.fontSize = `${fontSize}px`;
-		span.style.whiteSpace = 'pre';
-		span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
-		span.style.lineHeight = '1';
-		span.style.display = 'block';
-		span.style.boxSizing = 'border-box';
-		span.style.transformOrigin = '0 0';
-		span.style.userSelect = 'text';
-		// scale the span horizontally by the text matrix's own a component (the horizontal scale), so the
-		// selected words sit on the words the canvas shows (ticket DEMOW-0121 item 2). Fall back to the
-		// old estimate when a is missing.
-		const a = Array.isArray(item.transform) && item.transform[0] ? item.transform[0] : 0;
-		let scaleX = 0;
-		if (a > 0 && fontSize > 0) {
-			scaleX = a / fontSize; // a already carries the font scale; dividing by fontSize normalises it
-		} else if (item.width && item.width > 0 && scale > 0) {
-			scaleX = (item.width * scale) / Math.max(1, item.str.length * fontSize * 0.5);
+		const [px, py] = toPoint(item.transform[4], item.transform[5]);
+		placed.push({ str: item.str, x: px, baselineY: py, fontSize });
+	}
+
+	// 2. group the items into lines: same baseline within half a line height (a text block can split a
+	//    line into several items, e.g. per word or per span)
+	interface ILine {
+		baselineY: number;
+		fontSize: number;
+		items: ILayerItem[];
+	}
+	const lines: ILine[] = [];
+	for (const item of placed) {
+		const line = lines.find(l => Math.abs(l.baselineY - item.baselineY) <= Math.max(2, l.fontSize * 0.5));
+		if (line) {
+			line.items.push(item);
+		} else {
+			lines.push({ baselineY: item.baselineY, fontSize: item.fontSize, items: [item] });
 		}
-		if (scaleX > 0) {
-			span.style.transform = `scaleX(${Math.max(0.01, Math.min(4, scaleX))})`;
+	}
+
+	// 3. lay each line out: the line gets a full-page-width band that tiles the page, and inside the
+	//    band every item is placed in x order at an exact left offset. The offsets grow left to right
+	//    and never overlap: an item's left is at least the previous item's left plus its own width, so
+	//    the words read like the canvas shows them (a word at the same x as the previous one still
+	//    moves right by the previous word's width).
+	for (const line of lines) {
+		line.items.sort((a, b) => a.x - b.x);
+		const band = appendTo(textLayer, $('div.reader-textlayer-line'));
+		band.style.position = 'absolute';
+		band.style.left = '0';
+		band.style.right = '0';
+		band.style.top = `${Math.max(0, line.baselineY - line.fontSize)}px`;
+		band.style.height = `${line.fontSize * 1.2}px`;
+		band.style.boxSizing = 'border-box';
+		band.style.userSelect = 'text';
+		let prevRight = 0; // the right edge of the last placed word, so the next word never overlaps it
+		for (const item of line.items) {
+			const span = appendTo(band, $('span.reader-textlayer-item'));
+			span.textContent = item.str;
+			span.style.position = 'absolute';
+			// exact left at the item's own x, but never left of where the previous word ended
+			const left = Math.max(item.x, prevRight);
+			span.style.left = `${left}px`;
+			span.style.top = '0';
+			span.style.fontSize = `${item.fontSize}px`;
+			span.style.lineHeight = '1';
+			span.style.whiteSpace = 'pre';
+			span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
+			span.style.boxSizing = 'border-box';
+			span.style.userSelect = 'text';
+			// reserve the word's own width so the next word starts at or after its right edge
+			const wordWidth = item.width && item.width > 0
+				? item.width * scale
+				: item.str.length * item.fontSize * 0.5;
+			prevRight = left + wordWidth;
 		}
 	}
 	return Promise.resolve();

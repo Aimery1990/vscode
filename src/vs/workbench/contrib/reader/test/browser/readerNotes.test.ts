@@ -5,8 +5,9 @@
 import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { noteDescription } from '../../browser/readerContextMenu.js';
-import { InMemoryNoteFileService, parseNoteMeta, parseTicketMetaFields, firstExcerptLine, firstNonEmptyLine, pageMentionIn, readNoteBodyText, readNoteChildren, stripTicketFrontMatter } from '../../browser/readerNotesView.js';
+// the pure note functions live in common/readerNotes.ts, so this suite runs under a bare `node --test`
+// too (the browser file would pull the whole workbench layer, and its CSS, into a Node run)
+import { noteDescription, InMemoryNoteFileService, parseNoteMeta, parseTicketMetaFields, firstExcerptLine, firstNonEmptyLine, pageMentionIn, readNoteBodyText, readNoteChildren, stripTicketFrontMatter } from '../../common/readerNotes.js';
 
 suite('UI-178 Reader note helpers', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

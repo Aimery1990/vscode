@@ -8,10 +8,10 @@ import { URI } from '../../../../base/common/uri.js';
 // the IFileService types the note readers use, typed here so this file stays independent of the whole platform
 // file service module (whose other imports pull in the browser layer)
 import type { IFileStatWithMetadata, IFileContent, IReadFileOptions, IResolveFileOptions } from '../../../../platform/files/common/files.js';
-import { readTicketReadmeDescription, decodeTicketDescription } from '../../workspacesExplorer/common/ticketDescription.js';
+import { readTicketReadmeDescription, decodeTicketDescription, encodeTicketDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { decodeTicketFieldText } from '../../workspacesExplorer/common/ticketFieldStore.js';
 import { readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
-import { makeNoteTitle } from './reader.js';
+import { buildAskAiPrompt, makeNoteTitle } from './reader.js';
 
 /**
  * UI-178 Reader: reading a note back from its real ticket files (A2, B5, B6). A note is a Note child ticket of the
@@ -39,6 +39,11 @@ export interface IReaderNoteEntry {
 	readonly excerpt: string;
 	/** The source page, parsed from the note description (`From <file>, page N`), when present. */
 	readonly page?: number;
+	/**
+	 * Where the note's quote came from, read from the note description (`(Source: <file>)` or `From <file>, page N`):
+	 * the list row and the note detail show the source next to the quote (DEMOW-0128 item 1).
+	 */
+	readonly source?: string;
 }
 
 /** The meta fields read from a ticket file's real `- **Key**: value` lines. */
@@ -51,10 +56,12 @@ export interface ITicketMetaFields {
 
 /**
  * The ticket file names a ticket folder may use, in the order they are read: the README first (the file the app writes
- * the Title and Description fields into), then the type names, then the workspace name. A folder whose only ticket file
- * is `.agents/ticket.md` (the older layout, no README) is read the same way.
+ * the Title and Description fields into), then the type name of the ticket and the Overview file. A note folder the app
+ * made holds `.agents/README.md` + `.agents/ticket.md` (read from a note ticket the real app created, see the docs
+ * file); a folder whose only ticket file is `.agents/ticket.md` (the older layout, no README) is read the same way.
+ * The list never looks for a `note.md` file: a note is a Note ticket whatever its file is called.
  */
-export const TICKET_FILE_CANDIDATES = ['README.md', 'ticket.md', 'note.md', 'agent.md', 'task.md', 'workspace.md'];
+export const TICKET_FILE_CANDIDATES = ['README.md', 'ticket.md', 'agent.md', 'task.md', 'workspace.md'];
 
 /** The field file names tried when a reference path gives no readable file (the Description / Title of a note). */
 export const FIELD_FILE_CANDIDATES = ['description.txt', 'title.txt'];
@@ -94,24 +101,26 @@ export async function readNoteChildren(ticketFolder: URI, fileService: IReaderNo
 export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileService): Promise<IReaderNoteEntry | undefined> {
 	const id = folder.path.split('/').pop() ?? folder.path;
 	try {
-		// the real ticket file: `- **Ticket Type**: note` says it is a note (any workspace code)
+		// the real ticket file: `- **Ticket Type**: note` says it is a note (any workspace code, read with the
+		// project's own reader readTopLevelMetadata, so the format is the one every other reader understands)
 		const ticketText = await readFirstTicketFile(folder, fileService);
 		if (!ticketText) {
 			return undefined;
 		}
-		const fields = parseTicketMetaFields(ticketText);
-		const type = fields?.type;
+		const type = readTopLevelMetadata(ticketText, 'Ticket Type');
 		if (!type || type.trim().toLowerCase() !== 'note') {
 			return undefined;
 		}
-		// the title comes from the real Title field; the body from the real Description field (the same read path a
-		// listed child and a note folder given on its own go through)
-		const title = fields?.title?.trim() || headingTitleOf(ticketText) || firstNonEmptyLine(ticketText);
-		const body = await readNoteBodyText({ uri: folder, id, title, excerpt: firstNonEmptyLine(fields?.description ?? '') }, fileService).catch(() => '');
-		// the excerpt is the first line of that body, the page from its `page N` mention
+		// the title comes from the real Title field (readTopLevelMetadata); the body from the real Description field
+		// (readTicketReadmeDescription) resolved through readNoteBodyText — the same read path a listed child and a
+		// note folder given on its own go through
+		const title = readTopLevelMetadata(ticketText, 'Title')?.trim() || headingTitleOf(ticketText) || firstNonEmptyLine(ticketText);
+		const body = await readNoteBodyText({ uri: folder, id, title, excerpt: '' }, fileService).catch(() => '');
+		// the excerpt is the first quote line of that body, the page and the source from its `page N` / `(Source: f)` mention
 		const excerpt = firstExcerptLine(body) || firstNonEmptyLine(body) || '';
 		const page = pageMentionIn(body);
-		return { uri: folder, id, title, excerpt, page };
+		const source = sourceNameIn(body);
+		return { uri: folder, id, title, excerpt, page, source };
 	} catch {
 		// a child that cannot be read is not a note (or its files are half-written)
 	}
@@ -410,10 +419,54 @@ export function pageMentionIn(text: string): number | undefined {
 	return match ? Number(match[1]) : undefined;
 }
 
+/**
+ * The file name of the source a note quotes, from its body: `(Source: <file>)` (the line Make note writes) or
+ * `From <file>, page N` (the line the design's description uses). `undefined` when the body names no source.
+ */
+export function sourceNameIn(text: string): string | undefined {
+	const match = (text ?? '').match(/\(Source:\s*([^)]+)\)|From\s+([^\s,]+)\s*,\s*page\s+\d+/i);
+	if (!match) {
+		return undefined;
+	}
+	const name = (match[1] ?? match[2] ?? '').trim();
+	return name || undefined;
+}
+
 /** Strips a leading front matter / metadata block from a ticket file for display. */
 export function stripTicketFrontMatter(text: string): string {
 	const marker = text.indexOf('\n---\n');
 	return marker >= 0 ? text.slice(marker + 5).trim() : text.trim();
+}
+
+/**
+ * The note description: the quote with its source line, then an empty "My notes" section. Lives in
+ * `common/readerNotes.ts` so the note tests do not pull the whole browser layer (and its CSS) in.
+ */
+export function noteDescription(text: string, fileName?: string, page?: number): string {
+	const quote = buildAskAiPrompt(text, fileName, page).replace(/\n+$/, '');
+	return `${quote}\n\n## My notes\n`;
+}
+
+/**
+ * The answer section appended to a note by "Add to note" (B6): the question context as a quote, then the answer
+ * under `## Answer from the chat`, then an empty `## My notes` section for the user's own words.
+ */
+export function answerSection(selectedText: string, answer: string, context: { fileName?: string; page?: number }): string {
+	const quote = buildAskAiPrompt(selectedText, context.fileName, context.page).replace(/\n+$/, '');
+	return `${quote}\n\n## Answer from the chat\n\n${(answer ?? '').trim()}\n\n## My notes\n`;
+}
+
+/**
+ * Adds a `- **Description**: ...` line to a ticket file that has none: after its heading line when there is one,
+ * otherwise at the top. The value uses the project's one-line `<br>` form ({@link encodeTicketDescription}).
+ */
+export function addDescriptionLine(content: string, description: string): string {
+	const eol = content.includes('\r\n') ? '\r\n' : '\n';
+	const lines = (content ?? '').split(/\r?\n/);
+	const heading = lines.findIndex(line => /^#{1,6}\s/.test(line.trim()));
+	const at = heading >= 0 ? heading + 1 : 0;
+	const line = `- **Description**: ${encodeTicketDescription(description)}`;
+	return [...lines.slice(0, at), line, ...lines.slice(at)].join(eol);
 }
 
 /**

@@ -15,6 +15,7 @@ import {
 	firstExcerptLine,
 	firstNonEmptyLine,
 	pageMentionIn,
+	sourceNameIn,
 	stripTicketFrontMatter,
 	IReaderNoteEntry
 } from '../../common/readerNotes.js';
@@ -205,5 +206,61 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(pageMentionIn('no page mention'), undefined);
 		assert.strictEqual(stripTicketFrontMatter('---\nmeta: here\n---\nBody text'), 'Body text');
 		assert.strictEqual(stripTicketFrontMatter('  Body only  '), 'Body only');
+	});
+
+	test('sourceNameIn reads the source of the note quote, both forms the app writes', () => {
+		// the line Make note writes: `(Source: a.txt)`
+		assert.strictEqual(sourceNameIn('> Line 1: the quick brown\n(Source: a.txt)\n\n## My notes'), 'a.txt');
+		// the page form of the design: `From fox.pdf, page 3`
+		assert.strictEqual(sourceNameIn('From fox.pdf, page 3\nand more'), 'fox.pdf');
+		// a body with no source names none
+		assert.strictEqual(sourceNameIn('just my own words'), undefined);
+	});
+
+	// --------------------------------------------------------------------------------------------
+	// The fixtures below are the REAL files of the note ticket the app created while T3 was worked on
+	// (probe run in the real app, workspace code `RDR`, note `RDR-0002`): the note is listed, its title
+	// comes from the real Title field, its excerpt from the first line of the real Description field.
+	// --------------------------------------------------------------------------------------------
+
+	test('readNoteChildren lists the real note ticket the app created (RDR- prefix, not DEMOW-)', async () => {
+		const root = URI.file('/tmp/reader-test/workspace');
+		const note = URI.joinPath(root, 'RDR-0002');
+		const files = new InMemoryNoteFileService({
+			// the real `.agents/README.md` of the note the app made (verbatim, `<br>` tokens and all)
+			[note.path + '/.agents/README.md']: [
+				'# RDR-0002', '',
+				'- **Workspace ID**: RDR-0000',
+				'- **Ticket ID**: RDR-0002',
+				'- **Ticket Path**: RDR-0001/RDR-0002',
+				'- **Ticket Type**: note',
+				'- **Title**: My own note title',
+				'- **Description**: > Line 1: the quick brown<br>(Source: a.txt)<br><br>## My notes',
+				'- **Ego MDs Paths**:',
+				'  - [README.md](RDR-0001/RDR-0002/.agents/README.md)', ''
+			].join('\n'),
+			// the real `.agents/ticket.md` of that note (Overview + Profile Data; the app writes both files)
+			[note.path + '/.agents/ticket.md']: [
+				'# RDR-0002', '', '## Overview', '',
+				'- **Workspace ID**: RDR-0000',
+				'- **Ticket ID**: RDR-0002',
+				'- **Ticket Path**: RDR-0001/RDR-0002',
+				'- **Ticket Type**: note',
+				'- **Type Definition**: A Note stores unstructured research, memos, and knowledge-base items.',
+				'', '### Profile Data',
+				'- **Created By**: User',
+				'- **Ticket Code**: RDR', '',
+				'- **Status**: Todo', '- **Priority**: Medium', ''
+			].join('\n'),
+		});
+
+		const notes = await readNoteChildren(root, files);
+		assert.strictEqual(notes.length, 1, 'the real note ticket is listed');
+		const entry = notes[0];
+		assert.strictEqual(entry.id, 'RDR-0002', 'the id is the folder name');
+		assert.strictEqual(entry.title, 'My own note title', 'the title is the real Title field the user typed');
+		assert.strictEqual(entry.excerpt, 'Line 1: the quick brown', 'the excerpt is the quote line of the real Description');
+		assert.strictEqual(entry.source, 'a.txt', 'the source comes from the real (Source: a.txt) line');
+		assert.strictEqual(entry.page, undefined, 'no page in this body');
 	});
 });

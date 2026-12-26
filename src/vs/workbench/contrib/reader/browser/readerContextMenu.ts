@@ -17,7 +17,7 @@ import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNote
 import { orderSelectionTicketTypes } from '../../quickNotes/common/selectionTicket.js';
 import { revealResourceInPane } from '../../workspacesExplorer/browser/workspaceRevealInPane.js';
 import { buildAskAiPrompt, makeNoteTitle } from '../common/reader.js';
-import { IReaderNoteEntry, TICKET_FILE_CANDIDATES, readNoteChildren, readNoteBodyText } from '../common/readerNotes.js';
+import { IReaderNoteEntry, TICKET_FILE_CANDIDATES, readNoteChildren, readNoteBodyText, addDescriptionLine, answerSection, noteDescription } from '../common/readerNotes.js';
 import { encodeTicketDescription, replaceTicketReadmeDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { IReaderSelectionContext } from './readerDocumentView.js';
 import { ReaderChatHost } from './readerChatHost.js';
@@ -298,30 +298,10 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 	}
 }
 
-/** The note description: the quote with its source line, then an empty "My notes" section. */
-export function noteDescription(text: string, fileName?: string, page?: number): string {
-	const quote = buildAskAiPrompt(text, fileName, page).replace(/\n+$/, '');
-	return `${quote}\n\n## My notes\n`;
-}
-
 /**
- * The answer section appended to a note by "Add to note" (B6): the question context as a quote, then the answer
- * under `## Answer from the chat`, then an empty `## My notes` section for the user's own words.
+ * The note description, the answer section and the Description line helper live in `common/readerNotes.ts`
+ * (pure text, no services, no DOM), so the note tests can run without the browser layer. This file imports
+ * them and passes them on, because the widget and the browser tests use these names from here.
  */
-export function answerSection(selectedText: string, answer: string, context: IReaderSelectionContext): string {
-	const quote = buildAskAiPrompt(selectedText, context.fileName, context.page).replace(/\n+$/, '');
-	return `${quote}\n\n## Answer from the chat\n\n${(answer ?? '').trim()}\n\n## My notes\n`;
-}
-
-/**
- * Adds a `- **Description**: ...` line to a ticket file that has none: after its heading line when there is one,
- * otherwise at the top. The value uses the project's one-line `<br>` form ({@link encodeTicketDescription}).
- */
-export function addDescriptionLine(content: string, description: string): string {
-	const eol = content.includes('\r\n') ? '\r\n' : '\n';
-	const lines = (content ?? '').split(/\r?\n/);
-	const heading = lines.findIndex(line => /^#{1,6}\s/.test(line.trim()));
-	const at = heading >= 0 ? heading + 1 : 0;
-	const line = `- **Description**: ${encodeTicketDescription(description)}`;
-	return [...lines.slice(0, at), line, ...lines.slice(at)].join(eol);
-}
+export { addDescriptionLine, answerSection, noteDescription };
+export type { IReaderSelectionContext };

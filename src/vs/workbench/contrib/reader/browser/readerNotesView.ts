@@ -30,6 +30,7 @@ export {
 	readNoteChildren,
 	readNoteMeta,
 	readNoteTitle,
+	sourceNameIn,
 	stripTicketFrontMatter
 } from '../common/readerNotes.js';
 export type { IReaderNoteEntry, IParsedNoteMeta, IReaderNoteFileService } from '../common/readerNotes.js';
