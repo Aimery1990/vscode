@@ -38,6 +38,11 @@ export class ReaderChatHost extends Disposable {
 
 	constructor(parent: HTMLElement, options: IReaderChatHostOptions) {
 		super();
+		// DEMOW-0135: the host of the docked chat is a flex COLUMN that fills the card's chat box, so the
+		// widget inside gets a real height to lay out in: its header and its input area keep their own
+		// height and the messages take the room between them (media/reader.css gives the messages at
+		// least 80px and a scroll). Without this the widget's floating-window minimum (400px) squeezed
+		// the messages into a thin strip.
 		this.host = append(parent, $('div.reader-chat-docked'));
 		this.host.style.display = 'flex';
 		this.host.style.flexDirection = 'column';
@@ -48,6 +53,7 @@ export class ReaderChatHost extends Disposable {
 		this.host.style.minHeight = '0';
 		this.host.style.height = '100%';
 		this.host.style.overflow = 'hidden';
+		this.host.style.boxSizing = 'border-box';
 		this.widget = this._register(options.instantiationService.createInstance(CenteredChatWidget));
 		this.widget.attachDocked(this.host);
 		this.widget.show();

@@ -77,8 +77,11 @@
 	min-height: 0;
 }
 
+/* DEMOW-0135: the read aloud box keeps its share of the right column (about a third) and scrolls
+ * inside it, so it can never take the room the notes and the chat need. */
 .reader-audio-host {
-	flex-shrink: 0;
+	flex: 1 1 30%;
+	min-height: 0;
 	max-height: 30%;
 	overflow-y: auto;
 	border: 1px solid var(--vscode-panel-border);
@@ -174,8 +177,11 @@
 	font-size: 11px;
 }
 
+/* DEMOW-0135 / design section 1: the right column is two halves - the notes above, the chat below.
+ * `flex: 1` gives each half the same share of the column; `min-height: 120px` keeps both halves
+ * usable when the card is short, and the chat's own min-height (below) is the one the messages need. */
 .reader-notes-host {
-	flex: 1;
+	flex: 1 1 50%;
 	min-height: 120px;
 	background: var(--vscode-editor-background);
 	border: 1px solid var(--vscode-panel-border);
@@ -336,17 +342,24 @@
 	background: var(--vscode-button-secondaryHoverBackground);
 }
 
+/* DEMOW-0128 item 5 + DEMOW-0135: the docked chat fills its box. The messages get the height
+ * (flex: 1) and never less than 80px, so a few lines of an answer are always visible and the list
+ * scrolls inside them; the header and the input area keep their own height and are never squeezed,
+ * so the input box and the Send button stay inside the card. All colours are theme variables. */
 .reader-chat-host {
-	flex: 1;
+	flex: 1 1 50%;
 	min-height: 220px;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
 	overflow: hidden;
 	display: flex;
 	flex-direction: column;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
 }
 
-/* DEMOW-0128 item 5: the docked chat fills its box (the messages take the height, the input stays inside) */
+/* DEMOW-0135: the docked chat host itself is a flex column that fills the box (the widget inside
+ * takes the height, the messages take the room the header and the input leave). */
 .reader-chat-docked {
 	display: flex;
 	flex-direction: column;
@@ -354,6 +367,68 @@
 	min-height: 0;
 	height: 100%;
 	overflow: hidden;
+}
+
+/* DEMOW-0135: the messages list of the docked chat inside the card: at least 80px high, a few lines
+ * of an answer visible, and it scrolls (the widget's own rule already scrolls, the min-height is the
+ * missing part that made the list a thin strip in the card). Theme colours only, so dark and light
+ * are both readable. */
+.reader-chat-host .centered-chat-popup-messages {
+	flex: 1 1 auto;
+	min-height: 80px;
+	overflow-y: auto;
+	user-select: text;
+}
+
+/* DEMOW-0135: the docked chat has no floating-window chrome: its header is not a drag handle and the
+ * chat takes the whole box of the card, so nothing of it can be dragged out of the card. */
+.reader-chat-host .centered-chat-popup-header {
+	cursor: default;
+}
+
+.reader-chat-host .centered-chat-popup-container.agent-central-docked {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	resize: none;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+/* DEMOW-0135: the input area keeps its own height and is never compressed, so the input box and the
+ * Send button stay inside the card even when the messages take the rest. Theme colours. */
+.reader-chat-host .centered-chat-popup-input-area {
+	flex: 0 0 auto;
+	min-height: 0;
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border);
+	border-radius: 10px;
+	padding: 8px 12px;
+	box-sizing: border-box;
+}
+
+.reader-chat-host .centered-chat-popup-input,
+.reader-chat-host .centered-chat-popup-input:focus,
+.reader-chat-host .centered-chat-popup-input:focus-visible {
+	color: var(--vscode-input-foreground);
+	caret-color: var(--vscode-inputOption-activeForeground, var(--vscode-input-foreground));
+}
+
+.reader-chat-host .centered-chat-popup-send-btn {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+}
+
+.reader-chat-host .centered-chat-popup-send-btn:hover {
+	background: var(--vscode-button-hoverBackground);
 }
 
 /* --- document view: toolbar, page label, PDF pages --- */
