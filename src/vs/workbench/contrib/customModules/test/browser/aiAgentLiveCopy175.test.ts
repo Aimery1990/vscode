@@ -73,11 +73,14 @@ suite('UI-175 AI Agent copy while running (view)', () => {
 			renderAiAgentRunView(el, state, () => { });
 			const tick = () => new Promise(r => setTimeout(r, 0));
 			await tick();
-			(el.querySelector('details.ai-agent-steps') as HTMLDetailsElement).open = false;
+			const list = el.querySelector('details.ai-agent-steps > summary') as HTMLElement;
+			list.click();
+			assert.strictEqual(el.querySelectorAll('details.ai-agent-step').length, 2);
+			list.click();
 			await tick();
 			renderAiAgentRunView(el, state, () => { });
 			assert.strictEqual((el.querySelector('details.ai-agent-steps') as HTMLDetailsElement).open, false, 'closed stays closed');
-			(el.querySelector('details.ai-agent-steps') as HTMLDetailsElement).open = true;
+			list.click();
 			(el.querySelectorAll('details.ai-agent-step')[1] as HTMLDetailsElement).open = true;
 			await tick();
 			renderAiAgentRunView(el, state, () => { });
@@ -102,6 +105,7 @@ suite('UI-175 AI Agent copy while running (view)', () => {
 			};
 			const copied: string[] = [];
 			renderAiAgentRunView(el, { running: false, maxSteps: 20, trace: [], notices: [], record: rec }, t => copied.push(t));
+			el.querySelectorAll<HTMLElement>('.job-record > summary').forEach(s => s.click());
 			const buttons = [...el.querySelectorAll('button')].filter(b => b.querySelector('.codicon-copy'));
 			const classes = ['ai-agent-copy-answer', 'ai-agent-copy-command', 'ai-agent-copy-diff', 'ai-agent-copy-all-steps', 'ai-agent-step-copy'];
 			for (const c of classes) {

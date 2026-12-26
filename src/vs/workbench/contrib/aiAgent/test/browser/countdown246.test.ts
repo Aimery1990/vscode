@@ -256,6 +256,7 @@ suite('CI-246 countdown, pause, no answer, skipped reads', () => {
 	const view = (state: Partial<Parameters<typeof renderAiAgentRunView>[1]>) => {
 		const el = host();
 		renderAiAgentRunView(el, { running: false, maxSteps: 20, trace: [], notices: [], ...state }, () => { });
+		el.querySelectorAll<HTMLElement>('.job-record > summary').forEach(s => s.click());
 		return [...el.querySelectorAll('details.ai-agent-step')].map(s => ({ title: s.querySelector('.ai-agent-step-title')!.textContent!, pill: s.querySelector('summary [class*="pill"]') as HTMLElement | null, reason: s.querySelector('.ai-agent-step-not-run-reason')?.textContent }));
 	};
 

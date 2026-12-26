@@ -102,10 +102,15 @@ suite('CI-248: a long AI Agent run', () => {
 			t.entries.push(step(n));
 			const state = runState([...trace], { intent: t, streamingText: 'word '.repeat(n), notices: n > 50 ? ['a note'] : [], changes: n > 60 ? [{ kind: 'file_changed', id: '/w/a.txt', title: 'a.txt', target: '/w/a.txt', open: 'file', tool: 'write', diff: '+x' }] : [] });
 			renderAiAgentRunView(live, state, () => { });
+			if (n === 1) {
+				(live.querySelector('.ai-agent-steps > summary') as HTMLElement).click();
+			}
 			firstRow ??= live.querySelector('.ai-agent-step');
 			if (n % 26 === 0) {
 				const once = element(false);
 				renderAiAgentRunView(once, state, () => { });
+				assert.strictEqual(once.querySelector('.ai-agent-step'), null, 'nothing is made for a closed list');
+				(once.querySelector('.ai-agent-steps > summary') as HTMLElement).click();
 				assert.strictEqual(live.innerHTML, once.innerHTML, `step ${n}`);
 			}
 		}
@@ -124,6 +129,7 @@ suite('CI-248: a long AI Agent run', () => {
 			const trace = [entry(1)];
 			const changes = [{ kind: 'file_changed' as const, id: '/w/a.txt', title: 'a.txt', target: '/w/a.txt', open: 'file' as const, tool: 'write', diff: '--- a\n+++ b\n+new' }];
 			renderAiAgentRunView(el, runState(trace, { streamingText: 'Hello world', changes }), () => { });
+			el.querySelectorAll<HTMLElement>('.job-record > summary').forEach(s => s.click());
 			const box = el.querySelector('.ai-agent-answer') as HTMLElement;
 			box.style.cssText += 'height: 20px; overflow: auto; white-space: pre;';
 			const range = mainWindow.document.createRange();

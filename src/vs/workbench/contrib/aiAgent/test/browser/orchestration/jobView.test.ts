@@ -264,14 +264,14 @@ suite('Agent engine: the view of a job', () => {
 				'R3 \u5bc6\u7801\u9519\u8bef\u65f6\u663e\u793a\u4e2d\u6587\u63d0\u793a0 of 2 tasks', 'T2 Login pagesee R1',
 				`T5 Note for the team about ${LONG_WORD}WaitingNeeds T2 and T3 to be finished`
 			],
-			below: ['All tool calls16', 'Model use27 calls, 332k tokens', 'History83 entries']
+			below: ['All steps (16)', 'Model use27 calls, 332k tokens', 'History83 entries']
 		});
 		assert.deepStrictEqual(v.all('details[open]').map(d => d.dataset.req), ['R1', 'R2', 'R3'], 'nothing else is open');
 	});
 
 	test('a small job is short: its steps at once, no tree, no progress, no choice of the way it is shown', () => {
 		const v = show(smallJob(undefined, id()).source(false));
-		assert.deepStrictEqual(v.texts('.job-parts > *'), ['Goal: Give the button on the start page a blue backgroundDone', 'What you wrote', 'How the AI understood it', 'Step 1 Make the button blue2 of 2 tests passedGo on', 'All tool calls2', 'Model use6 calls, 40.8k tokens', 'History14 entries']);
+		assert.deepStrictEqual(v.texts('.job-parts > *'), ['Goal: Give the button on the start page a blue backgroundDone', 'What you wrote', 'How the AI understood it', 'Step 1 Make the button blue2 of 2 tests passedGo on', 'All steps (2)', 'Model use6 calls, 40.8k tokens', 'History14 entries']);
 	});
 
 	test('what you wrote is apart from what the AI made of it; the Rules only when the run has them', () => {
@@ -357,7 +357,7 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual(rows.map(r => [/not allowed|skipped/i.exec(r.textContent!)?.[0].toLowerCase(), !!r.querySelector(`.${toneClass('warn')}`)]), [['not allowed', true], ['skipped', false]]);
 		v.click('.job-head .job-copy');
 		await timeout(0);
-		assert.ok(/\nThe run\nThe state of the run and its diffs\n[^]*\nAll tool calls\n/.test(v.copied[0]) && /not allowed/i.test(v.copied[0].split('All tool calls')[1]), v.copied[0]);
+		assert.ok(/\nThe run\nThe state of the run and its diffs\n[^]*\nAll steps\n/.test(v.copied[0]) && /not allowed/i.test(v.copied[0].split('All steps')[1]), v.copied[0]);
 	});
 
 	test('what is open, and what is typed, stays: over many drawings, after the end, on a page that is opened again', () => {

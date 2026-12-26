@@ -38,7 +38,7 @@ suite('UI-211 the list of runs on the AI Agent card', () => {
 	test('the button opens the newest record, the arrow the list; the steps line has all rounds', async () => {
 		const c = card(() => [running(3), old]);
 		try {
-			assert.match(c.el.querySelector('.ai-agent-status-text')!.textContent!, /^34 steps this round, 690 in earlier rounds, 724 in total · 40 tool calls/);
+			assert.match(c.el.querySelector('.ai-agent-status-text')!.textContent!, /^34 steps this round, 690 in earlier rounds, 724 in total · 40 tool calls this round/);
 			c.el.querySelector<HTMLButtonElement>('.ai-agent-open-log-btn')!.click();
 			assert.deepStrictEqual(c.opened, ['newest']);
 			c.arrow().click();

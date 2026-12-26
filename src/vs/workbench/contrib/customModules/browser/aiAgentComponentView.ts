@@ -18,7 +18,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -36,7 +36,7 @@ import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
 import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
 import { IRunListSource, runListButton } from './aiAgentRunListView.js';
 import { createModelPickerField } from './modelPickerField.js';
-import { intentStepLinks, LAZY_FROM, renderIntentTimeline, rowsToDraw, treeKey } from '../../aiAgent/browser/intentTimelineView.js';
+import { intentStepLinks, LAZY_FROM, renderIntentTimeline, treeKey } from '../../aiAgent/browser/intentTimelineView.js';
 import { appendAnswerWithStepLinks, appendWithStepLinks, IStepLinks, linkOwnStepLines } from '../../aiAgent/browser/stepLinks.js';
 import { IOutputFormatHost, OutputFormatView } from './outputFormatView.js';
 import { IIntentTimeline, readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
@@ -1063,13 +1063,65 @@ const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
 	command: ''
 };
 
+/** UI-223: a record at the bottom of the card, closed until the user opens it; what is in it is made only then. Looks like the rows of the job. */
+function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, body: () => readonly IKeyedPart[], budget: DrawBudget | undefined, copy?: () => HTMLElement): IKeyedPart {
+	const { opened } = view.kept;
+	const set = (open: boolean) => {
+		if (opened.has(key) !== open) {
+			if (open) {
+				opened.add(key);
+			} else {
+				opened.delete(key);
+			}
+			drawRunView(view);
+		}
+	};
+	return {
+		key, sig: '',
+		create: () => {
+			const el = $<HTMLDetailsElement>(`details.job-fold.job-record.${cls}`);
+			// (opened by something else than a click, for example a search in the page)
+			el.ontoggle = () => {
+				if (el.parentElement === view.root) {
+					set(el.open);
+				}
+			};
+			return el;
+		},
+		update: el => {
+			const open = opened.has(key);
+			(el as HTMLDetailsElement).open = open;
+			drawKeyed(el, [
+				{
+					key: 'summary', sig: '',
+					create: () => {
+						const summary = $('summary', undefined, $('div.job-row', undefined,
+							$(`span.job-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), $('div.job-words', undefined, $('span.job-title'), ...(copy ? [copy()] : []))));
+						summary.onclick = ev => {
+							ev.preventDefault();
+							set(!opened.has(key));
+						};
+						return summary;
+					},
+					update: summary => {
+						const words = summary.firstElementChild?.lastElementChild?.firstElementChild;
+						if (words) {
+							setText(words, title);
+						}
+					}
+				},
+				...(open ? [{ key: 'body', sig: '', create: () => $('div.job-body'), update: (box: HTMLElement) => drawKeyed(box, body(), budget) }] : [])
+			]);
+		}
+	};
+}
+
 /** CI-141: "What the agent changed": the changes of the successful tool calls, grouped; each item opens what it names. */
-function renderChanges(view: IRunView, box: HTMLElement, changes: readonly IAiAgentChange[]): void {
+function changesPart(view: IRunView, changes: readonly IAiAgentChange[]): IKeyedPart {
 	const running = view.state.running;
 	const budget = new DrawBudget(view.parent.isConnected ? CHANGES_PER_DRAW : undefined);
-	drawKeyed(box, [
-		still('head', '', () => $('div', { style: 'display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;' },
-			$('span', { style: LABEL_STYLE }, 'What the agent changed'), $('span', { style: HINT_STYLE }, 'From the tool calls that ran and succeeded, not from the answer.'))),
+	const part = recordPart(view, 'changes', 'ai-agent-changes', `What the agent changed (${changes.length})`, () => [
+		still('from', '', () => $('div', { style: HINT_STYLE }, 'From the tool calls that ran and succeeded, not from the answer.')),
 		...(changes.length ? [] : [still('empty', running, () => $('div.ai-agent-changes-empty', { style: HINT_STYLE }, running ? 'Nothing yet.' : 'The agent changed nothing in this run.'))]),
 		...AI_AGENT_CHANGE_GROUPS.map(group => ({ group, items: changes.filter(c => c.kind === group.kind) })).filter(g => g.items.length).map(({ group, items }): IKeyedPart => ({
 			key: group.kind, sig: '',
@@ -1088,10 +1140,15 @@ function renderChanges(view: IRunView, box: HTMLElement, changes: readonly IAiAg
 				], budget);
 			}
 		}))
-	]);
-	if (budget.more && view.budget) {
-		view.budget.more = true;
-	}
+	], undefined);
+	return {
+		...part, update: el => {
+			part.update?.(el);
+			if (budget.more && view.budget) {
+				view.budget.more = true;
+			}
+		}
+	};
 }
 
 function showAllPart(view: IRunView, kind: string, count: number, open: boolean): IKeyedPart {
@@ -1655,11 +1712,15 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 		return el;
 	})));
 	// 3. what the agent changed
-	parts.push({ key: 'changes', sig: '', create: () => $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }), update: box => renderChanges(view, box, state.running ? (state.changes ?? []) : (rec?.changes ?? [])) });
-	// 4. steps (collapsed list; each step expands)
+	parts.push(changesPart(view, state.running ? (state.changes ?? []) : (rec?.changes ?? [])));
+	// 4. all steps (each step expands)
 	const trace = traceOf(state);
 	if (job === 'shown') {
-		// AI-07: every call is in its step and in "All tool calls"
+		// AI-07: every call is in its step and in the list of the job
+		const panel = jobPanelOf(view);
+		if (panel.callCount) {
+			parts.push({ key: 'all steps', sig: '', create: () => panel.steps });
+		}
 	} else if (trace.length > 0) {
 		parts.push(stepsPart(view, trace));
 	} else if (rec && state.logText) {
@@ -1736,7 +1797,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	if (state.running || rec) {
 		const statusText = state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
 			? formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0, earlierSteps: state.earlierSteps })
-			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
+			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'}${thisRoundCalls(rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
 		parts.push({
 			key: 'status', sig: '', create: () => {
 				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px;` });
@@ -1837,41 +1898,18 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	drawKeyed(section, parts);
 }
 
+/** The steps of a run without a job (from before the agent engine, or its log is gone). */
 function stepsPart(view: IRunView, trace: readonly IAiAgentTraceEntry[]): IKeyedPart {
-	const { kept, state } = view;
 	const callCount = trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length;
-	return {
-		key: 'steps', sig: '', create: () => {
-			const steps = $('details.ai-agent-steps', { ...((kept.steps ?? state.running) ? { open: '' } : {}) }) as HTMLDetailsElement;
-			steps.addEventListener('toggle', () => {
-				kept.steps = steps.open;
-				if (steps.open && traceOf(view.state).length > LAZY_FROM && steps.parentElement === view.root) {
-					drawRunView(view); // the rows a closed list left out
-				}
-			});
-			const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span')));
-			// CI-168 / UI-173 / UI-174: "Copy all steps" (the whole run); clicking it never opens or closes the list.
-			// UI-175: the only copy-all button of the card, also while the run goes on (every step so far, read at the click)
-			append(stepsSummary, copyRunButton(view.copy, () => view.state, 'steps', 'ai-agent-copy-log ai-agent-copy-all-steps', state.running
-				? 'Copy all steps (so far)'
-				: 'Copy all steps'));
-			append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-			return steps;
-		},
-		update: steps => {
-			const title = steps.firstElementChild?.firstElementChild;
-			if (title) {
-				setText(title, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`);
-			}
-			if (isHTMLElement(steps.lastElementChild)) {
-				const rows = trace.map((t, index): IKeyedPart => ({ key: String(index), sig: `${objectSig(t)}:${t.text?.length ?? 0}:${t.args?.length ?? 0}`, row: true, create: () => traceRow(view, t, index) }));
-				drawKeyed(steps.lastElementChild, rowsToDraw(rows, (steps as HTMLDetailsElement).open, steps.lastElementChild), view.budget);
-			}
-		}
-	};
+	return recordPart(view, 'steps', 'ai-agent-steps', `All steps (${callCount})`,
+		() => trace.map((t, index): IKeyedPart => ({ key: String(index), sig: `${objectSig(t)}:${t.text?.length ?? 0}:${t.args?.length ?? 0}`, row: true, create: () => traceRow(view, t, index) })),
+		view.budget,
+		// CI-168 / UI-173 / UI-174: "Copy all steps" (the whole run); clicking it never opens or closes the list.
+		// UI-175: the only copy-all button of the card, also while the run goes on (every step so far, read at the click)
+		() => copyRunButton(view.copy, () => view.state, 'steps', 'ai-agent-copy-log ai-agent-copy-all-steps', view.state.running ? 'Copy all steps (so far)' : 'Copy all steps'));
 }
 
-/** One step of the "Steps" list. */
+/** One step of "All steps". */
 function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLElement {
 	const { kept, copy: copyCtx } = view;
 	const head = stepTitle(t);
@@ -1951,10 +1989,13 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 	return item;
 }
 
+type RecordKey = 'changes' | 'steps';
+
 /** UI-175: what the user opened in a running card (the step list, step rows, "Show all N" lists), kept across re-renders. */
 interface IOpenState {
 	running: boolean;
-	steps?: boolean;
+	/** UI-223: the records at the bottom of the card that are open. */
+	readonly opened: Set<RecordKey>;
 	readonly rows: Set<number>;
 	readonly more: Set<string>;
 	/** UI-188: the timeline steps the user opened */
@@ -1971,8 +2012,10 @@ function openStateOf(parent: HTMLElement, running: boolean, viewKey: string | un
 		return mine;
 	}
 	const old = mine ?? (viewKey ? lastOpenStates.get(viewKey) : undefined);
+	// (the steps of a new run are others)
+	const same = !!old && (old.running || !running);
 	// UI-208: a run that ends stays in the view the user chose
-	const fresh: IOpenState = { running, rows: new Set(), more: new Set(), intent: new Set(old?.intent.has(treeKey.flat) ? [...old.intent].filter(k => k < treeKey.steps(0) || k === treeKey.flat) : []) };
+	const fresh: IOpenState = { running, opened: new Set(old?.opened), rows: new Set(same ? old.rows : []), more: new Set(old?.more), intent: new Set(old?.intent.has(treeKey.flat) ? [...old.intent].filter(k => k < treeKey.steps(0) || k === treeKey.flat) : []) };
 	openStates.set(parent, fresh);
 	if (viewKey) {
 		lastOpenStates.delete(viewKey);

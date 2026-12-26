@@ -63,6 +63,8 @@ const LOG_GONE = 'The run log is not there any more, and the text of this call w
 
 export class JobPanel extends Disposable {
 	readonly element = $('div.ai-agent-job');
+	/** UI-223: "All steps" of the card, which stands at its bottom; the tab has it under the tasks. */
+	readonly steps = $('div.ai-agent-all-steps');
 	private readonly view: JobView;
 	private now: IJobPlaceNow = { running: false };
 	/** The job in memory; kept when the run ends. */
@@ -75,6 +77,7 @@ export class JobPanel extends Disposable {
 		super();
 		this.view = this._register(new JobView(this.element, {
 			place: host.place,
+			...(host.place === 'tab' ? {} : { stepsIn: this.steps }),
 			callText: no => this.callText(no),
 			runText: () => host.runText?.() ?? '',
 			copy: text => host.copy(text),
@@ -103,6 +106,10 @@ export class JobPanel extends Disposable {
 			this.view.draw(source);
 		}
 		return state;
+	}
+
+	get callCount(): number {
+		return this.view.callCount;
 	}
 
 	hasCall(no: number): boolean {

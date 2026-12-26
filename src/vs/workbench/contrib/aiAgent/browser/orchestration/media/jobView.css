@@ -174,7 +174,7 @@
 	margin-top: 2px;
 }
 
-.monaco-workbench .job-view .codicon.job-chevron {
+.monaco-workbench :is(.job-view, .job-record) .codicon.job-chevron {
 	flex: none;
 	margin-top: 3px;
 	color: var(--acc-muted);
@@ -758,10 +758,26 @@
 }
 
 .job-history > .job-body,
-.job-all-calls > .job-body {
+.job-all-calls > .job-body,
+.ai-agent-steps > .job-body {
 	gap: 0;
 	max-height: 360px;
 	overflow: auto;
+}
+
+/* UI-223: a row far down a long list costs nothing until it is scrolled to */
+.job-all-calls > .job-body > .job-call,
+.ai-agent-steps > .job-body > .ai-agent-step {
+	flex: none;
+	content-visibility: auto;
+	contain-intrinsic-size: auto 20px;
+}
+
+/* the records at the bottom of the card that the job does not draw: the same rows */
+.job-record {
+	color: var(--acc-fg);
+	font-size: 12px;
+	line-height: 18px;
 }
 
 .job-view[data-place='tab'] :is(.job-history, .job-all-calls) > .job-body {

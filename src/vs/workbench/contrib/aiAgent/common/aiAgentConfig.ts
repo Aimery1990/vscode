@@ -1288,6 +1288,9 @@ export function allRoundsSteps(steps: number, earlier: number | undefined): stri
 	return earlier ? ` this round, ${earlier.toLocaleString('en-US')} in earlier rounds, ${(steps + earlier).toLocaleString('en-US')} in total` : '';
 }
 
+/** UI-223: after the tool calls of a continued run: they are those of this round only, "All steps" has them all. */
+export const thisRoundCalls = (earlier: number | undefined): string => earlier ? ' this round' : '';
+
 /** UI-218: the status line between Run / Continue and the first sign of the run; the seconds show that it goes on. */
 export function formatStartingLine(durationMs: number): string {
 	const s = Math.floor(durationMs / 1000);
@@ -1296,7 +1299,7 @@ export function formatStartingLine(durationMs: number): string {
 
 /** The card's status line, e.g. "Step 3 of 10 · 4 tool calls · 41 s · 12.3k tokens" (CI-191: "Step 3" with no step limit). */
 export function formatRunStatusLine(info: { step: number; maxSteps?: number; toolCalls: number; durationMs: number; tokens: number; earlierSteps?: number }): string {
-	return `Step ${info.step}${info.maxSteps ? ` of ${info.maxSteps}` : ''}${allRoundsSteps(info.step, info.earlierSteps)} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'} · ${Math.round(info.durationMs / 1000)} s · ${formatTokens(info.tokens)} tokens`;
+	return `Step ${info.step}${info.maxSteps ? ` of ${info.maxSteps}` : ''}${allRoundsSteps(info.step, info.earlierSteps)} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'}${thisRoundCalls(info.earlierSteps)} · ${Math.round(info.durationMs / 1000)} s · ${formatTokens(info.tokens)} tokens`;
 }
 
 /** Text cut to `limit` characters with a note of how much was left out. */

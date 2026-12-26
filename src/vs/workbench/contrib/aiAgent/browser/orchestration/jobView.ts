@@ -10,8 +10,9 @@ import { accButton, accFilterPill, accLink, accPill, AccPillVariant } from '../.
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
-import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from '../../common/orchestration/jobModel.js';
-import { actionWords, historyLine, IHistoryLine, isNotNeeded, IWords, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, placeName, planWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskOrigin, taskStateWords } from '../../common/orchestration/jobText.js';
+import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
+import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from '../../common/orchestration/jobModel.js';
+import { actionWords, historyLine, IHistoryLine, isNotNeeded, IWords, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, planWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskOrigin, taskStateWords } from '../../common/orchestration/jobText.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass } from './jobIcons.js';
@@ -40,6 +41,8 @@ export interface IJobViewSource {
 
 export interface IJobViewHost extends IJobStepHost {
 	readonly place: 'card' | 'node' | 'chat' | 'tab';
+	/** UI-223: where "All steps" stands instead of under the tasks: the card has it at its bottom, beside its other records. */
+	readonly stepsIn?: HTMLElement;
 	openTab?(): void;
 	/** The run around the job, for a copy of everything: its state, the tokens per model, the whole diffs. */
 	runText?(): string;
@@ -90,15 +93,7 @@ let chosen: Mode = 'tree';
 
 // ----- what only the events say -----
 
-/** A tool call with the step it was made in ("T1/S2"), or the task when it belongs to none of its steps. */
-interface IPlacedCall {
-	readonly on: string;
-	readonly call: IJobAction;
-	/** Outside of the steps: it was made while the steps were being planned, or after the last one. */
-	readonly planning: boolean;
-}
-
-/** All tool calls, which model worked where, how long a task was really worked on, and how many lines the history has. Reads each event once. */
+/** The tool calls, which model worked where, how long a task was really worked on, and how many lines the history has. Reads each event once. */
 class EventFacts {
 	private first: JobEvent | undefined;
 	private read = 0;
@@ -111,22 +106,20 @@ class EventFacts {
 	private readonly active = new Map<string, number>();
 	/** How long it was at work before. */
 	private readonly worked = new Map<string, number>();
-	/** By number; a job has its calls only as far as they belong to a step. */
-	private readonly calls = new Map<number, IPlacedCall>();
-	/** The tasks whose newest step was accepted. */
-	private readonly accepted = new Set<string>();
+	readonly calls = new JobCalls();
 	lines = 0;
 
 	update(job: IJob, events: readonly JobEvent[]): void {
 		if (events[0] !== this.first || events.length < this.read) {
 			this.first = events[0];
 			this.read = this.last = this.lines = 0;
-			[this.models, this.roleModels, this.active, this.worked, this.calls, this.accepted].forEach(m => m.clear());
+			[this.models, this.roleModels, this.active, this.worked, this.calls].forEach(m => m.clear());
 		}
 		for (; this.read < events.length; this.read++) {
 			const ev = events[this.read];
 			this.lines += historyLine(job, ev) ? 1 : 0;
 			this.add(ev);
+			this.calls.add(ev);
 		}
 	}
 
@@ -138,20 +131,6 @@ class EventFacts {
 		this.last = Date.parse(ev.at) || this.last;
 		if (ev.e === 'end') {
 			this.rest([...this.active.keys()]);
-		} else if (ev.e === 'action') {
-			const had = this.calls.get(ev.no);
-			if (had?.on === ev.on) {
-				Object.assign(had.call, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
-			} else {
-				this.calls.set(ev.no, { on: ev.on, planning: !this.accepted.has(ev.on), call: { no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun } });
-			}
-		} else if (ev.e === 'step_state') {
-			const task = taskOfId(ev.id);
-			if (FINISHED_STEPS.includes(ev.state)) {
-				this.accepted.add(task);
-			} else {
-				this.accepted.delete(task);
-			}
 		} else if (ev.e === 'task_state') {
 			if (ev.state !== 'running' && ev.state !== 'analyzing') {
 				this.rest([ev.task]);
@@ -185,22 +164,9 @@ class EventFacts {
 		return [...this.roleModels.get(role) ?? []];
 	}
 
-	/** Every call of the job, in the order of their numbers. */
-	allCalls(): readonly IPlacedCall[] {
-		return [...this.calls.values()].sort((a, b) => a.call.no - b.call.no);
-	}
-
-	get callCount(): number {
-		return this.calls.size;
-	}
-
 	/** The calls of a task that belong to none of its steps. */
 	ownCalls(task: string): readonly IPlacedCall[] {
-		return this.allCalls().filter(c => c.on === task);
-	}
-
-	placeOf(no: number): IPlacedCall | undefined {
-		return this.calls.get(no);
+		return this.calls.all().filter(c => c.on === task);
 	}
 
 	/** Without the pauses between two rounds. `since`: it is at work now, and this is when it would have begun without a pause. */
@@ -255,6 +221,7 @@ interface IWay {
 
 export class JobView extends Disposable {
 	private readonly root: HTMLElement;
+	private readonly stepsRoot: HTMLElement | undefined;
 	private readonly screen: IJobScreen;
 	private readonly seen = new EventFacts();
 	private readonly graph = this._register(new MutableDisposable<JobGraphView>());
@@ -276,7 +243,13 @@ export class JobView extends Disposable {
 		this.root = append(parent, $('div.job-view', { 'data-place': host.place }));
 		this._register(toDisposable(() => this.root.remove()));
 		this.ticker = this._register(new WindowIntervalTimer(parent));
-		this._register(addDisposableListener(this.root, EventType.POINTER_DOWN, () => this.hold(), true));
+		this.stepsRoot = host.stepsIn && append(host.stepsIn, $('div.job-view', { 'data-place': host.place }));
+		this._register(toDisposable(() => this.stepsRoot?.remove()));
+		for (const root of [this.root, this.stepsRoot]) {
+			if (root) {
+				this._register(addDisposableListener(root, EventType.POINTER_DOWN, () => this.hold(), true));
+			}
+		}
 		this.screen = {
 			job: newJob('', '', ''), live: false, budget: new DrawBudget(), host,
 			isOpen: key => this.state.turned.has(key) !== key.startsWith('r:'),
@@ -315,6 +288,11 @@ export class JobView extends Disposable {
 		return !!step && (id === step.id || step.cases.some(c => c.id === id)) && this.goTo(this.wayToStep(t, step, id === step.id ? [] : wayToCase(step, id)));
 	}
 
+	/** How many calls "All steps" has. */
+	get callCount(): number {
+		return this.seen.calls.count;
+	}
+
 	/** Whether the job has this tool call. */
 	hasCall(no: number): boolean {
 		return !!this.placeOfCall(no);
@@ -325,7 +303,7 @@ export class JobView extends Disposable {
 		if (source) {
 			this.seen.update(source.job, source.events);
 		}
-		const place = this.seen.placeOf(no);
+		const place = this.seen.calls.get(no);
 		const t = source && place && taskOf(source.job, taskOfId(place.on));
 		return t && { t, place };
 	}
@@ -358,6 +336,9 @@ export class JobView extends Disposable {
 		setAttrs(this.root, { 'data-job': job.id, 'data-phase': job.phase, 'data-end': job.end?.state ?? '' });
 		// (named by the job: nothing of one job, such as a half typed answer, stays in the view of another one)
 		drawKeyed(this.root, [group(`job ${job.id}`, 'job-parts', this.parts())]);
+		if (this.stepsRoot) {
+			drawKeyed(this.stepsRoot, [group(`job ${job.id}`, 'job-parts', this.allSteps())]);
+		}
 		if (this.clocks.size && !this.ticks) {
 			this.ticks = true;
 			this.ticker.cancelAndSet(() => this.tick(), 1000);
@@ -431,7 +412,7 @@ export class JobView extends Disposable {
 			...openQuestions(job, true).map(q => this.question(q)),
 			...(several ? [this.progress(leaves), this.tools(leaves)] : []),
 			...(several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
-			...this.allCalls(),
+			...(this.stepsRoot ? [] : this.allSteps()),
 			...this.use(),
 			...this.history()
 		];
@@ -925,16 +906,16 @@ export class JobView extends Disposable {
 		return { key: 'head', sig: sigOf(t.title, visual, stands, why), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], [stands], why ? linked(this.screen, why) : [])) };
 	}
 
-	// ----- all tool calls, model use, history -----
+	// ----- all steps, model use, history -----
 
 	/** Every call of the job in one list, also those outside of the steps: "step 12" in a text is number 12 here. */
-	private allCalls(): IKeyedPart[] {
+	private allSteps(): IKeyedPart[] {
 		const s = this.screen;
-		const count = this.seen.callCount;
+		const { count } = this.seen.calls;
 		return count ? [fold(s, {
 			key: ALL_CALLS, cls: 'job-all-calls', sig: String(count),
-			row: () => [rowWords(['All tool calls'], [String(count), copyButton(s, ALL_CALLS, 'Copy all tool calls with their results', () => this.callsText())])],
-			body: () => this.newest(ALL_CALLS, this.seen.allCalls().map(c => () => callRow(s, c.call, { key: `all:${c.call.no}`, place: c.on, words: placeName(s.job, c.on) ?? '' })))
+			row: () => [rowWords([`All steps (${count})`], [copyButton(s, ALL_CALLS, 'Copy all steps with their results', () => this.callsText())])],
+			body: () => this.seen.calls.all().map(c => callRow(s, c.call, { key: `all:${c.call.no}`, place: c.on, words: callPlaceWords(s.job, c) }))
 		})] : [];
 	}
 
@@ -942,17 +923,18 @@ export class JobView extends Disposable {
 	private async callsText(): Promise<string> {
 		const s = this.screen;
 		const out: string[] = [];
-		for (const { call, on } of this.seen.allCalls()) {
+		for (const placed of this.seen.calls.all()) {
+			const { call } = placed;
 			const state = [callStateWords(s, call) || 'done', formatRunDuration(call.ms)].filter(x => x).join(', ');
-			out.push([`${call.no}. ${actionWords(call)} (${[placeName(s.job, on), state].filter(x => x).join(', ')})${call.why ? `: ${call.why}` : ''}`, await s.host.callText(call.no) ?? CALL_NOT_SAVED].join('\n'));
+			out.push([`${call.no}. ${actionWords(call)} (${[callPlaceWords(s.job, placed), state].filter(x => x).join(', ')})${call.why ? `: ${call.why}` : ''}`, await s.host.callText(call.no) ?? CALL_NOT_SAVED].join('\n'));
 		}
 		return out.join('\n\n');
 	}
 
 	private async wholeText(): Promise<string> {
-		const calls = this.seen.callCount ? await this.callsText() : '';
+		const calls = this.seen.calls.count ? await this.callsText() : '';
 		const run = this.host.runText?.();
-		return [jobPlainText(this.screen.job), ...(run ? ['', 'The run', run] : []), ...(calls ? ['', 'All tool calls', calls] : [])].join('\n');
+		return [jobPlainText(this.screen.job), ...(run ? ['', 'The run', run] : []), ...(calls ? ['', 'All steps', calls] : [])].join('\n');
 	}
 
 	/** The newest ones of a long list, and a button for the ones before. */

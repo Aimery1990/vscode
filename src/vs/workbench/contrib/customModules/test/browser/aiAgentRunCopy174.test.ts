@@ -65,6 +65,7 @@ suite('UI-174 AI Agent copy whole run (view)', () => {
 	test('What the agent changed: 5 entries, then "Show all 190" / "Show fewer"', () => {
 		const { el, copied } = render({ running: false, maxSteps: 200, trace: [], notices: [], record: rec });
 		try {
+			(el.querySelector('.ai-agent-changes > summary') as HTMLElement).click();
 			const group = el.querySelector('.ai-agent-change-group[data-kind="command"]')!;
 			const visible = () => [...group.querySelectorAll<HTMLElement>('.ai-agent-change')].filter(r => r.style.display !== 'none').length;
 			assert.strictEqual(group.querySelectorAll('.ai-agent-change').length, 190);

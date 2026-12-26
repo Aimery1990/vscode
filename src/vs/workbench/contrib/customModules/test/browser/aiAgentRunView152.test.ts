@@ -49,6 +49,8 @@ suite('CI-152 AI Agent run view', () => {
 		assert.ok(/2 steps · 1 tool call · 1 s · 120 tokens · fake-model · Executed: /.test(el.querySelector('.ai-agent-status-text')?.textContent || ''));
 		(el.querySelector('.ai-agent-copy-answer') as HTMLButtonElement).click();
 		assert.deepStrictEqual(copied, ['All done.\nSecond line.']);
+		assert.strictEqual(el.querySelector('.ai-agent-change'), null, 'what changed is closed');
+		(el.querySelector('.ai-agent-changes > summary') as HTMLElement).click();
 		assert.ok(el.querySelector('.ai-agent-change[data-id="A-1"]'));
 		const steps = el.querySelector('details.ai-agent-steps') as HTMLDetailsElement;
 		assert.ok(steps && !steps.open, 'steps collapsed');
@@ -86,11 +88,11 @@ suite('CI-152 AI Agent run view', () => {
 		assert.ok(/all its steps/.test(el.querySelector('.ai-agent-error-sentence')?.textContent || ''));
 	});
 
-	test('running: the live text, steps open', () => {
+	test('running: the live text, steps closed', () => {
 		const { el } = render({ running: true, step: 1, maxSteps: 20, toolCalls: 0, tokens: 0, startedAt: Date.now(), trace: [{ step: 1, kind: 'text', text: 'hi' }], notices: [], streamingText: 'Writing' });
 		assert.strictEqual(el.querySelector('.acc-section-title-text')?.textContent, 'Answer (writing)');
 		assert.strictEqual(el.querySelector('.ai-agent-answer')?.textContent, 'Writing');
-		assert.ok((el.querySelector('details.ai-agent-steps') as HTMLDetailsElement).open);
+		assert.strictEqual((el.querySelector('details.ai-agent-steps') as HTMLDetailsElement).open, false);
 		assert.strictEqual(el.querySelector('.ai-agent-copy-answer'), null);
 	});
 });
