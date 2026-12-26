@@ -411,6 +411,12 @@ function sameAsBefore(step: IJobStep, a: IJobAttempt | undefined): ReadonlySet<s
 	return same && same.size > 1 ? same : NONE;
 }
 
+/** "10 same as before: 4 passed, 6 not judged": a closed row must not look as if all of them passed. */
+function sameWords(a: IJobAttempt, same: readonly IJobCase[]): string {
+	const passed = same.filter(c => outcomeOf(a, c.id)?.got === 'pass').length;
+	return `${same.length} same as before${passed === same.length ? '' : `: ${passed ? `${passed} passed, ` : ''}${same.length - passed} not judged`}`;
+}
+
 function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase): IKeyedPart {
 	const got = outcomeOf(a, c.id);
 	const from = stepOfId(c.id) === step.id ? 0 : planSteps(task).findIndex(x => x.id === stepOfId(c.id)) + 1;
@@ -457,7 +463,7 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 		// (a row never changes its place: a case that failed goes to the group above the others)
 		...rows('failed', failed),
 		...rows('cases', cases.filter(c => !failed.includes(c) && !same.includes(c))),
-		...(same.length ? [fold(s, { key: sameKey(step, a!), cls: 'job-same', sig: String(same.length), row: () => [rowWords([`${same.length} same as before`])], body: () => rows('cases', same) })] : []),
+		...(same.length ? [fold(s, { key: sameKey(step, a!), cls: 'job-same', sig: sameWords(a!, same), row: () => [rowWords([sameWords(a!, same)])], body: () => rows('cases', same) })] : []),
 		...(first ? [textPart('written', 'job-small', `Written before the work began, at ${formatClockTime(Date.parse(first))}`)] : []),
 		...(out.length ? [fold(s, {
 			key: outKey(step), cls: 'job-out', sig: String(out.length), row: () => [rowWords([`Taken out (${out.length})`])],

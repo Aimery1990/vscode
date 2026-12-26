@@ -656,7 +656,7 @@ function stepText(job: IJob, s: IJobStep, title: string): string[] {
 			...(tests.length ? ['Tests:', ...indented(bullets(tests))] : []),
 			...(s.attempts.length ? s.attempts.flatMap(a => [
 				`Attempt ${a.n} (${formatClockTime(Date.parse(a.at))}, ${ATTEMPT_LABELS[a.start].toLowerCase()})`,
-				...indented([...[changeOf(s, a)?.line].filter(x => x !== undefined).map(x => `Compared with the attempt before: ${x}`), ...print(stepFields(job, s, a).slice(3)), ...(a.files.length ? ['Files:', ...indented(bullets(a.files.map(f => `${f.path} (${f.change})`)))] : [])])
+				...indented([...[changeOf(s, a)].filter(x => x !== undefined).map(x => `Compared with attempt ${x.with}: ${x.line}`), ...print(stepFields(job, s, a).slice(3)), ...(a.files.length ? ['Files:', ...indented(bullets(a.files.map(f => `${f.path} (${f.change})`)))] : [])])
 			]) : [s.state === 'replaced' ? 'Not done: the plan was changed before' : 'Not started'])
 		])
 	];

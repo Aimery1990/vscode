@@ -496,6 +496,14 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([v.texts(`${newest} > .job-change`), v.one(newest)!.firstElementChild!.className, v.texts(`${newest} .job-same > summary`)], [['1 newly passed, 1 still fails'], 'job-change', ['2 same as before']]);
 		assert.deepStrictEqual(v.all(`${newest} .job-case`).map(c => c.dataset.case), [`${on}/C4`, `${on}/C3`]);
 		assert.match(v.texts('details.job-attempt[data-n="2"] > summary').join(), /Same 2 failures as attempt 1$/);
+		// (what could not be judged is no pass: the closed row says so)
+		const two = new JobScript(id(), 'Make it red').add(1, { e: 'task', id: 'T1', title: 'Make it red', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'program' }, { e: 'step', id: on, title: 'Make it red', expected: [] },
+			...[1, 2, 3, 4].map((n): JobEventInput => ({ e: 'case', id: `${on}/C${n}`, covers: 'red', what: `red ${n}`, how: 'command', kind: 'new', command: 'npm test', by: 'verifier' })));
+		[1, 2].forEach(n => two.add(1, { e: 'attempt', on, n, start: n === 1 ? 'first' : 'retry' }, { e: 'checking', on, n },
+			...(['pass', 'unclear', 'not_run', 'fail'] as const).map((got, i): JobEventInput => ({ e: 'got', on, n, id: `${on}/C${i + 1}`, got })), { e: 'judge', on, n, by: 'judge', progress: 'none', decision: 'retry', why: 'no' }));
+		const w = show(two.source());
+		w.view.reveal(on);
+		assert.deepStrictEqual(w.texts('.job-attempt[data-n="2"] .job-same > summary'), ['3 same as before: 1 passed, 2 not judged']);
 		// (a link to a test in the closed row opens it)
 		v.view.reveal(`${on}/C1`);
 		assert.strictEqual(v.all(`${newest} .job-same[open] .job-case[data-case="${on}/C1"]`).length, 1);

@@ -66,11 +66,26 @@ suite('UI-230: what is different from the attempt before', () => {
 		], [['Same failure as attempt 1', ''], ['Same failure as attempt 1', ''], ['Same failure as attempt 1', ''], undefined]);
 	});
 
+	test('all of what a test printed counts, not only its beginning; numbered temporary files and sizes do not', () => {
+		const long = (end: string) => `${'test-id '.repeat(60)}\nFAIL one\n${end}`;
+		const lines = (was: string, now: string) => last({ 1: ['fail', was] }, { 1: ['fail', now] })![0];
+		assert.deepStrictEqual([
+			lines(long('FAIL two'), long('PASS two')),
+			lines(long('FAIL two'), long('FAIL two')),
+			lines(long('see /var/x/T/tmp.aB1/249.log'), long('see /var/x/T/tmp.cD2/262.log')),
+			lines(long('see /T//249.log'), long('see /T//262.log')),
+			lines(long('build (60K) removed'), long('build (48K) removed')),
+			lines(long('see /src/249.ts'), long('see /src/262.ts')),
+			lines(long('3 of 5 passed'), long('4 of 5 passed'))
+		], ['1 still fails in another way', ...Array(4).fill('Same failure as attempt 1'), '1 still fails in another way', '1 still fails in another way']);
+	});
+
 	test('while the tests run nothing is said; the copied text has the line', () => {
 		const j = played({ 1: ['fail', 'blue'] });
 		j.add({ e: 'attempt', on: 'T1/S1', n: 2, start: 'retry' }, { e: 'checking', on: 'T1/S1', n: 2 }, { e: 'got', on: 'T1/S1', n: 2, id: 'T1/S1/C1', got: 'pass' });
 		const s = stepOf(j.job, 'T1/S1')!;
 		assert.strictEqual(changeOf(s, s.attempts[1]), undefined);
-		assert.ok(jobPlainText(played({ 1: ['fail', 'blue'] }, { 1: 'pass' }).job).includes('Compared with the attempt before: 1 newly passed\n'));
+		assert.ok(jobPlainText(played({ 1: ['fail', 'blue'] }, { 1: 'pass' }).job).includes('Compared with attempt 1: 1 newly passed\n'));
+		assert.ok(jobPlainText(played({ 1: ['fail', 'blue'] }, undefined, { 1: 'pass' }).job).includes('Compared with attempt 1: 1 newly passed\n'));
 	});
 });
