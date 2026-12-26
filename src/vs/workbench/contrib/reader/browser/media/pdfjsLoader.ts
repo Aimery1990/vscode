@@ -53,6 +53,18 @@ function trustedScriptSrc(url: string): string | { toString(): string } {
 export interface IPdfJsLib {
 	getDocument(parameters: { data: Uint8Array; isEvalSupported?: boolean; worker?: Worker }): { promise: Promise<IPdfDocument> };
 	GlobalWorkerOptions?: { workerSrc?: string | { toString(): string } };
+	/** pdfjs 3.11.174 exports this on the top-level library (confirmed by reading the bundle:
+	 *  `e.renderTextLayer=function renderTextLayer(t)`). It lays a transparent, selectable text layer
+	 *  into `container` and returns a task whose `.promise` settles when the layer is built. The Reader
+	 *  probes for it before use and falls back to its own layout when a bundle does not export it. */
+	renderTextLayer?(parameters: {
+		/** The page's text content, as returned by `IPdfPage.getTextContent()`. */
+		textContentSource: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> };
+		/** The container element the layer is built into; it must carry `--scale-factor` equal to viewport.scale. */
+		container: HTMLElement;
+		/** The page viewport (scale + rawDims), used to size and place the layer. */
+		viewport: { width: number; height: number; scale: number; rawDims?: { pageWidth: number; pageHeight: number; pageX: number; pageY: number } };
+	}): { promise: Promise<void>; cancel?: () => void };
 }
 
 /** One loaded PDF document (the parts of a PDFDocumentProxy the Reader uses). */

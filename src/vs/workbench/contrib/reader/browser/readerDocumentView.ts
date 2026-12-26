@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, EventType, clearNode } from '../../../../base/browser/dom.js';
+import * as DOM from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -10,7 +10,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { readerKindForFileName, ReaderKind } from '../common/reader.js';
-import { openPdfDocument, IPdfDocument } from './media/pdfjsLoader.js';
+import { openPdfDocument, IPdfDocument, IPdfJsLib, IPdfPage } from './media/pdfjsLoader.js';
 import './media/reader.css';
 
 /**
@@ -82,6 +82,9 @@ export class ReaderDocumentView extends Disposable {
 	/** True while the code moves scrollTop itself (stepPdfPageTo / setPdfZoom): the scroll listener
 	 *  then must NOT recompute the page, so the two never fight over the page number (DEMOW-0126). */
 	private pdfScrollGuard = false;
+	/** True while a mouse drag is under way in the PDF view: the scroll handler then does NOT re-render
+	 *  the pages, so a redraw cannot replace the nodes the selection lives on and drop it (DEMOW-0125). */
+	private pdfDragUnderWay = false;
 
 	constructor(parent: HTMLElement, options: IReaderDocumentViewOptions) {
 		super();
@@ -142,7 +145,7 @@ export class ReaderDocumentView extends Disposable {
 		this.pdfPageHosts = [];
 		// B10: the previous document's listeners go with it, so they never pile up
 		this.docDisposables.clear();
-		clearNode(this.content);
+		DOM.clearNode(this.content);
 		// clear the old document's toolbar buttons so switching files does not pile them up (ticket
 		// DEMOW-0127 item 1); the page label stays (openPdf shows it again for a PDF)
 		for (const child of [...this.toolbar.children]) {
@@ -181,7 +184,7 @@ export class ReaderDocumentView extends Disposable {
 		this.pdfPageHosts = [];
 		this.pdfScrollGuard = false;
 		this.docDisposables.clear();
-		clearNode(this.content);
+		DOM.clearNode(this.content);
 		this.pageLabel.style.display = 'none';
 		const box = appendText(this.content, 'div.reader-doc-empty', message);
 		box.style.padding = '16px';
@@ -189,7 +192,7 @@ export class ReaderDocumentView extends Disposable {
 	}
 
 	private openText(text: string): void {
-		const pre = appendTo(this.content, $('pre.reader-doc-text'));
+		const pre = appendTo(this.content, DOM.$('pre.reader-doc-text'));
 		pre.textContent = text;
 		pre.style.margin = '0';
 		pre.style.padding = '12px';
@@ -202,7 +205,7 @@ export class ReaderDocumentView extends Disposable {
 	}
 
 	private openMarkdown(markdown: string): void {
-		const box = appendTo(this.content, $('div.reader-doc-markdown'));
+		const box = appendTo(this.content, DOM.$('div.reader-doc-markdown'));
 		box.style.padding = '12px';
 		try {
 			// renderMarkdown puts the rendered HTML into `box` itself; appending rendered.element
@@ -221,7 +224,7 @@ export class ReaderDocumentView extends Disposable {
 		const savedZoom = typeof state?.zoom === 'number' && Number.isFinite(state.zoom) ? state.zoom : 1;
 		this.pdfPage = Math.max(1, Math.min(savedPage, 999));
 		this.pdfZoom = Math.max(PDF_ZOOM_MIN, Math.min(PDF_ZOOM_MAX, Math.round(savedZoom * 100) / 100));
-		const host = appendTo(this.content, $('div.reader-pdf-pages'));
+		const host = appendTo(this.content, DOM.$('div.reader-pdf-pages'));
 		this.pdfHost = host;
 		host.style.display = 'flex';
 		host.style.flexDirection = 'column';
@@ -230,7 +233,7 @@ export class ReaderDocumentView extends Disposable {
 		// no gap / padding between pages: the page pitch is exactly the page height (DEMOW-0126),
 		// so the page a scroll position sits on is a plain division, not a measurement
 
-		const status = appendTo(host, $('div.reader-pdf-status', undefined, 'Loading the PDF...'));
+		const status = appendTo(host, DOM.$('div.reader-pdf-status', undefined, 'Loading the PDF...'));
 		status.style.fontSize = '12px';
 		const token = ++this.pdfRenderToken;
 		try {
@@ -239,7 +242,7 @@ export class ReaderDocumentView extends Disposable {
 				return; // the card moved to another document while loading
 			}
 			this.pdfDoc = pdf;
-			clearNode(host);
+			DOM.clearNode(host);
 			this.buildPdfToolbar();
 			this.pageLabel.style.display = 'inline-block';
 			const total = pdf.numPages;
@@ -255,7 +258,7 @@ export class ReaderDocumentView extends Disposable {
 			const probeFitScale = Math.min(1, probeBoxWidth / probeViewport.width);
 			const probeHeight = Math.floor(probeViewport.height * probeFitScale);
 			for (let i = 1; i <= total; i++) {
-				const pageHost = appendTo(host, $('div.reader-pdf-page'));
+				const pageHost = appendTo(host, DOM.$('div.reader-pdf-page'));
 				pageHost.dataset.page = String(i);
 				pageHost.style.position = 'relative';
 				pageHost.style.overflow = 'hidden'; // the page never spills out and gets cut (DEMOW-0121 item 1)
@@ -264,7 +267,7 @@ export class ReaderDocumentView extends Disposable {
 				pageHost.style.userSelect = 'text'; // every drag inside the document picks up words (B2)
 				pageHost.style.setProperty('user-select', 'text', 'important');
 				this.pdfPageHosts.push(pageHost);
-				this.docDisposables.add(addDisposableListener(pageHost, EventType.CONTEXT_MENU, e => {
+				this.docDisposables.add(DOM.addDisposableListener(pageHost, DOM.EventType.CONTEXT_MENU, e => {
 					this.onPdfContextMenu(e as MouseEvent, i);
 				}));
 			}
@@ -283,34 +286,53 @@ export class ReaderDocumentView extends Disposable {
 			// The scroll listener is on `this.content` (the box that really scrolls, overflowY: auto),
 			// not on `host`: scrollIntoView and wheel scrolling move `content`, so a listener on `host`
 			// would never fire and the page label would stay on page 1.
-			this.docDisposables.add(addDisposableListener(this.content, EventType.SCROLL, () => {
+			this.docDisposables.add(DOM.addDisposableListener(this.content, DOM.EventType.SCROLL, () => {
 				// 1. move the page label to the page now in view (the label must follow the scroll),
 				// 2. render the pages that are near the viewport,
 				// 3. release the canvases far from the new current page.
-				// The old order (render, then release with the OLD page, then update the label) fought
-				// itself: the release used the stale page and the label jumped back, leaving a single page.
+				// While a selection or a drag is under way the page content is NOT re-rendered: a redraw
+				// replaces the canvas and the text layer nodes and drops the selection (a drag that
+				// scrolls the document would otherwise collapse the selection to empty). Only the page
+				// label is updated; the pages render again once the selection / drag is over.
 				this.updateCurrentPageFromScroll();
+				if (this.isSelectionOrDragUnderWay()) {
+					return;
+				}
 				void this.renderVisiblePdfPages(host, pdf, token).then(() => {
 					// B3: release the canvases far from the current page (once per scroll, not from
 					// renderPdfRange - that would recurse without end, ticket DEMOW-0120)
 					this.releaseDistantPdfPages(host, token);
 				});
 			}, { passive: true }));
+			// A real mouse drag over the pages sets the drag flag so the scroll handler does NOT re-render
+			// the pages mid-drag (a redraw would replace the nodes the selection lives on and drop it,
+			// DEMOW-0125). None of these three listeners calls removeAllRanges / preventDefault /
+			// stopPropagation, so the native text selection is never interrupted.
+			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_DOWN, () => {
+				this.pdfDragUnderWay = true;
+			}));
+			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_MOVE, () => {
+				// the drag flag is already set by MOUSE_DOWN; nothing else to do here
+			}));
+			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_UP, () => {
+				this.pdfDragUnderWay = false;
+				this.onPdfMouseUp();
+			}));
 		} catch (err) {
 			if (token !== this.pdfRenderToken) {
 				return;
 			}
-			clearNode(host);
+			DOM.clearNode(host);
 			this.showError(`Could not render the PDF: ${(err as Error | undefined)?.message || String(err)}`);
 		}
 	}
 
 	/** The PDF toolbar: previous page, next page, zoom out, zoom in (B1). */
 	private buildPdfToolbar(): void {
-		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-prev', 'Previous page', 'chevron-up'), EventType.CLICK, () => this.stepPdfPage(-1)));
-		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-next', 'Next page', 'chevron-down'), EventType.CLICK, () => this.stepPdfPage(1)));
-		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-out', 'Zoom out', 'zoom-out'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom - PDF_ZOOM_STEP)));
-		this.docDisposables.add(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-in', 'Zoom in', 'zoom-in'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom + PDF_ZOOM_STEP)));
+		this.docDisposables.add(DOM.addDisposableListener(appendButton(this.toolbar, 'reader-pdf-prev', 'Previous page', 'chevron-up'), DOM.EventType.CLICK, () => this.stepPdfPage(-1)));
+		this.docDisposables.add(DOM.addDisposableListener(appendButton(this.toolbar, 'reader-pdf-next', 'Next page', 'chevron-down'), DOM.EventType.CLICK, () => this.stepPdfPage(1)));
+		this.docDisposables.add(DOM.addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-out', 'Zoom out', 'zoom-out'), DOM.EventType.CLICK, () => this.setPdfZoom(this.pdfZoom - PDF_ZOOM_STEP)));
+		this.docDisposables.add(DOM.addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-in', 'Zoom in', 'zoom-in'), DOM.EventType.CLICK, () => this.setPdfZoom(this.pdfZoom + PDF_ZOOM_STEP)));
 	}
 
 	/** Steps the PDF one page up (-1) or down (1) and scrolls that page into view. */
@@ -388,7 +410,7 @@ export class ReaderDocumentView extends Disposable {
 		}
 		this.pdfScrollGuard = true;
 		for (const pageHost of this.pdfPageHosts) {
-			clearNode(pageHost);
+			DOM.clearNode(pageHost);
 			delete pageHost.dataset.rendered;
 			delete pageHost.dataset.rendering;
 			if (zoomPitch > 0) {
@@ -408,6 +430,46 @@ export class ReaderDocumentView extends Disposable {
 				this.pdfScrollGuard = false;
 			}, 0);
 		});
+	}
+
+	/** Lays the transparent text layer of one page into `textLayer`. It first probes the loaded pdfjs
+	 *  library for its own `renderTextLayer` (confirmed exported on pdfjs 3.11.174: the bundle sets
+	 *  `e.renderTextLayer=function renderTextLayer(t)`); when present that builds the layer (divs and
+	 *  spans, natively selectable) into the container, so the words sit exactly over the canvas words and
+	 *  a real drag picks them up. When the library does NOT export it, the Reader's own line-grouping
+	 *  layout `renderTextLayerSafe` is used instead (the manual fallback). Both paths set the container to
+	 *  absolute / inset 0 / pointer-events auto with transparent spans and `--scale-factor` = viewport.scale,
+	 *  so the layer covers the canvas of the same page (DEMOW-0125). Throws when the layer cannot be built;
+	 *  the caller's catch shows a plain-language error. */
+	private async layoutPdfTextLayer(
+		page: IPdfPage,
+		textLayer: HTMLElement,
+		viewport: { width: number; height: number; scale: number },
+	): Promise<void> {
+		// the container carries the scale pdfjs reads for its layer; the words stay transparent over the canvas
+		textLayer.style.position = 'absolute';
+		textLayer.style.inset = '0';
+		textLayer.style.overflow = 'hidden';
+		textLayer.style.pointerEvents = 'auto';
+		textLayer.style.setProperty('--scale-factor', String(viewport.scale));
+
+		const pdfjs = (mainWindow as { pdfjsLib?: IPdfJsLib }).pdfjsLib;
+		const textContent = await page.getTextContent();
+		if (pdfjs && typeof pdfjs.renderTextLayer === 'function') {
+			// pdfjs builds the layer itself: one div per text block, one span per item, each absolutely
+			// placed with the viewport transform, so the transparent words sit over the canvas words
+			await pdfjs.renderTextLayer({ textContentSource: textContent, container: textLayer, viewport });
+			return;
+		}
+		// fallback: the Reader's own line-grouping layout (no DOM global query, returns Promise<void>)
+		const scale = viewport.scale ?? 1;
+		const textViewport = {
+			width: viewport.width,
+			height: viewport.height,
+			scale,
+			convertToViewportPoint: (x: number, y: number) => [x * scale, viewport.height - y * scale],
+		};
+		await renderTextLayerSafe(textContent, textLayer, textViewport);
 	}
 
 	private async renderPdfRange(host: HTMLElement, pdf: IPdfDocument, from: number, to: number, token: number): Promise<void> {
@@ -431,7 +493,22 @@ export class ReaderDocumentView extends Disposable {
 				// reserve a stable height for the page host: releasing the canvas later must not
 				// collapse the layout, otherwise the scroll position jumps and fires a new scroll event
 				pageHost.style.height = String(Math.floor(viewport.height * fitScale)) + 'px';
-				const canvas = appendTo(pageHost, $('canvas.reader-pdf-canvas')) as HTMLCanvasElement;
+				// REUSE the page's canvas and text layer when they already exist (a redraw, e.g. after a
+				// zoom or a scroll): the nodes stay in the DOM, so a drag under way when the redraw
+				// finishes does not lose its selection to a replaced node. Only their CONTENT is rebuilt.
+				// Found by walking the host's own children (direct references, no selectors).
+				let canvas: HTMLCanvasElement | undefined;
+				let textLayer: HTMLElement | undefined;
+				for (const child of [...pageHost.children]) {
+					if (DOM.isHTMLElement(child) && child.tagName === 'CANVAS') {
+						canvas = child as HTMLCanvasElement;
+					} else if (DOM.isHTMLElement(child) && child.classList.contains('reader-pdf-textlayer')) {
+						textLayer = child;
+					}
+				}
+				if (!canvas) {
+					canvas = appendTo(pageHost, DOM.$('canvas.reader-pdf-canvas')) as HTMLCanvasElement;
+				}
 				canvas.width = Math.floor(viewport.width);
 				canvas.height = Math.floor(viewport.height);
 				canvas.style.width = String(Math.floor(viewport.width * fitScale)) + 'px';
@@ -442,7 +519,9 @@ export class ReaderDocumentView extends Disposable {
 				canvas.style.pointerEvents = 'none';
 				const context = canvas.getContext('2d');
 				await page.render({ canvasContext: context, viewport }).promise;
-				const textLayer = appendTo(pageHost, $('div.reader-pdf-textlayer'));
+				if (!textLayer) {
+					textLayer = appendTo(pageHost, DOM.$('div.reader-pdf-textlayer'));
+				}
 				textLayer.style.position = 'absolute';
 				textLayer.style.inset = '0';
 				textLayer.style.overflow = 'hidden';
@@ -455,7 +534,6 @@ export class ReaderDocumentView extends Disposable {
 				// a transparent layer over the canvas: the mouse selection lands on these spans
 				textLayer.style.opacity = '1';
 				textLayer.style.pointerEvents = 'auto';
-				const textContent = await page.getTextContent();
 				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
 					continue;
 				}
@@ -465,13 +543,13 @@ export class ReaderDocumentView extends Disposable {
 				// transparent words sit exactly over the words the canvas draws (DEMOW-0125: an aligned
 				// text layer; with the raw viewport scale the words landed right of and below the canvas).
 				const displayScale = viewport.scale * fitScale;
-				const textViewport = {
+				const displayViewport = {
 					width: Math.floor(viewport.width * fitScale),
 					height: Math.floor(viewport.height * fitScale),
 					scale: displayScale,
-					convertToViewportPoint: (x: number, y: number) => [x * displayScale, (viewport.height - y) * displayScale],
+					rawDims: viewport.rawDims,
 				};
-				await renderTextLayerSafe(textContent, textLayer, textViewport);
+				await this.layoutPdfTextLayer(page, textLayer, displayViewport);
 				pageHost.dataset.rendered = 'true';
 				delete pageHost.dataset.rendering;
 			} catch (err) {
@@ -491,7 +569,7 @@ export class ReaderDocumentView extends Disposable {
 			}
 			const pageHost = this.pdfPageHosts[i - 1];
 			if (pageHost && (pageHost.dataset.rendered === 'true' || pageHost.dataset.rendering === 'true')) {
-				clearNode(pageHost);
+				DOM.clearNode(pageHost);
 				delete pageHost.dataset.rendered;
 				delete pageHost.dataset.rendering;
 			}
@@ -541,6 +619,24 @@ export class ReaderDocumentView extends Disposable {
 		return 0;
 	}
 
+	/** Called after a mouse drag ends in the PDF view: the pages are re-rendered once more so the
+	 *  page the drag landed on is fully drawn, then the canvases far from the current page are
+	 *  released. Guarded by the render token, so a document switch in between does nothing. */
+	private onPdfMouseUp(): void {
+		const host = this.pdfHost;
+		const pdf = this.pdfDoc;
+		const token = this.pdfRenderToken;
+		if (!host || !pdf) {
+			return; // no PDF document open
+		}
+		if (token !== this.pdfRenderToken) {
+			return; // the card moved to another document while the drag was under way
+		}
+		void this.renderVisiblePdfPages(host, pdf, token).then(() => {
+			this.releaseDistantPdfPages(host, token);
+		});
+	}
+
 	/** Updates the page label from the scroll position with the SAME ruler the step buttons use:
 	 *  page = round(scrollTop / pageHeight) + 1, clamped to the page count (DEMOW-0126). While the
 	 *  scroll guard is up (stepPdfPageTo / setPdfZoom move scrollTop themselves) this does nothing,
@@ -582,6 +678,21 @@ export class ReaderDocumentView extends Disposable {
 		this.pageLabel.textContent = `Page ${this.pdfPage} of ${this.pdfDoc?.numPages ?? 0}`;
 	}
 
+	/** True while a text selection exists or a mouse drag is under way in this document: the scroll
+	 *  handler then does NOT re-render the pages, so a redraw cannot replace the nodes the selection
+	 *  lives on and drop it (DEMOW-0125: a drag that scrolls the document keeps its selection). */
+	private isSelectionOrDragUnderWay(): boolean {
+		try {
+			const sel = mainWindow.getSelection();
+			if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+				return true;
+			}
+		} catch {
+			// a window without a selection API simply has no selection
+		}
+		return this.pdfDragUnderWay === true;
+	}
+
 	/** Jumps the PDF view to a 1-based page (called from the notes list, "Go to page"). */
 	scrollToPage(page: number): void {
 		if (this.kind !== 'pdf' || !this.pdfDoc) {
@@ -593,7 +704,7 @@ export class ReaderDocumentView extends Disposable {
 	}
 
 	private attachSelectionMenu(container: HTMLElement, place: IReaderSelectionContext['place']): void {
-		this.docDisposables.add(addDisposableListener(container, EventType.CONTEXT_MENU, e => {
+		this.docDisposables.add(DOM.addDisposableListener(container, DOM.EventType.CONTEXT_MENU, e => {
 			const selection = selectionTextIn(container);
 			if (!selection) {
 				return;
@@ -605,7 +716,7 @@ export class ReaderDocumentView extends Disposable {
 	}
 
 	private showError(message: string): void {
-		const box = appendTo(this.content, $('div.reader-doc-error'));
+		const box = appendTo(this.content, DOM.$('div.reader-doc-error'));
 		box.style.padding = '12px';
 		appendText(box, 'div.reader-doc-error-line1', message);
 	}
@@ -666,7 +777,9 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		: (x: number, y: number) => [x * scale, viewport.height - y * scale];
 
 	// the layer covers the whole page and is the selectable surface (B2): pointer events land here,
-	// not on the canvas (canvas has pointer-events:none, set in renderPdfRange)
+	// not on the canvas (canvas has pointer-events:none, set in renderPdfRange). The SAME layer element
+	// is reused on every redraw (a re-render updates it instead of replacing it), so a drag that is under
+	// way when a late render finishes does not lose its selection to a replaced node.
 	textLayer.style.position = 'absolute';
 	textLayer.style.inset = '0';
 	textLayer.style.overflow = 'hidden';
@@ -675,6 +788,25 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 	textLayer.style.lineHeight = '1';
 	textLayer.style.userSelect = 'text';
 	textLayer.style.setProperty('user-select', 'text', 'important');
+	// DO NOT clear the layer while a selection or a drag is under way: clearing it replaces the line
+	// bands and drops the selection (a redraw that lands mid-drag would otherwise collapse the selection
+	// to empty). The bands are reused and their span content updated instead (DEMOW-0125).
+	const hasSelection = (() => {
+		try {
+			const sel = mainWindow.getSelection();
+			return !!sel && !sel.isCollapsed && sel.rangeCount > 0;
+		} catch {
+			return false;
+		}
+	})();
+	// the existing line bands, found by walking the layer's own children (direct references, no selectors)
+	const existingBandList = [...textLayer.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-line'));
+	const reuseBands = hasSelection && existingBandList.length > 0;
+	if (!reuseBands) {
+		// clear the previous layout so a redraw fills the same layer again (no new nodes are created for
+		// the layer itself; the bands inside are rebuilt, which is fine because they are the layer's own)
+		DOM.clearNode(textLayer);
+	}
 
 	// 1. collect the usable items with their viewport position and size
 	interface ILayerItem {
@@ -716,10 +848,13 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 	//    band every item is placed in x order at an exact left offset. The offsets grow left to right
 	//    and never overlap: an item's left is at least the previous item's left plus its own width, so
 	//    the words read like the canvas shows them (a word at the same x as the previous one still
-	//    moves right by the previous word's width).
-	for (const line of lines) {
+	//    moves right by the previous word's width). When a selection is under way the existing bands are
+	//    REUSED and only their span content is updated, so the nodes a drag started on stay in the DOM.
+	const existingBands = reuseBands ? existingBandList : [];
+	for (let li = 0; li < lines.length; li++) {
+		const line = lines[li];
 		line.items.sort((a, b) => a.x - b.x);
-		const band = appendTo(textLayer, $('div.reader-textlayer-line'));
+		const band = (existingBands[li] ?? appendTo(textLayer, DOM.$('div.reader-textlayer-line'))) as HTMLElement;
 		band.style.position = 'absolute';
 		band.style.left = '0';
 		band.style.right = '0';
@@ -727,9 +862,11 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		band.style.height = `${line.fontSize * 1.2}px`;
 		band.style.boxSizing = 'border-box';
 		band.style.userSelect = 'text';
+		const existingSpans = reuseBands ? [...band.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-item')) : [];
 		let prevRight = 0; // the right edge of the last placed word, so the next word never overlaps it
-		for (const item of line.items) {
-			const span = appendTo(band, $('span.reader-textlayer-item'));
+		for (let ii = 0; ii < line.items.length; ii++) {
+			const item = line.items[ii];
+			const span = (existingSpans[ii] ?? appendTo(band, DOM.$('span.reader-textlayer-item'))) as HTMLElement;
 			span.textContent = item.str;
 			span.style.position = 'absolute';
 			// exact left at the item's own x, but never left of where the previous word ended
@@ -754,11 +891,11 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 
 /** Appends a toolbar button (codicon glyph + title) and returns it. */
 function appendButton(parent: HTMLElement, className: string, title: string, iconId: string): HTMLButtonElement {
-	const button = appendTo(parent, $('button', { type: 'button', title }) as HTMLButtonElement);
+	const button = appendTo(parent, DOM.$('button', { type: 'button', title }) as HTMLButtonElement);
 	// dom.ts `$` does not read a `className` option, so set the class directly: the button needs its class
 	// for the theme CSS and for a check to find it (ticket DEMOW-0126: the toolbar buttons had no class).
 	button.className = className;
-	const icon = appendTo(button, $('span'));
+	const icon = appendTo(button, DOM.$('span'));
 	icon.className = `codicon codicon-${iconId}`;
 	button.style.display = 'inline-flex';
 	button.style.alignItems = 'center';
@@ -783,7 +920,7 @@ function appendTo<T extends HTMLElement>(parent: HTMLElement, child: T): T {
 
 /** Appends an element with text and returns it. */
 function appendText(parent: HTMLElement, className: string, text: string): HTMLElement {
-	const el = appendTo(parent, $(className) as HTMLElement);
+	const el = appendTo(parent, DOM.$(className) as HTMLElement);
 	el.textContent = text;
 	return el;
 }
