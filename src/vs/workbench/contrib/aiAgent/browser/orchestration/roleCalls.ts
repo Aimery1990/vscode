@@ -4,6 +4,7 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { describeStopReason, IAgentImage, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
+import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { PICTURE_REFUSED_NOTICE } from '../../common/pictures.js';
 import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
 import { roleJsonIn } from '../../common/orchestration/roleJson.js';
@@ -82,7 +83,8 @@ export class RoleCalls {
 
 	/** The same with the host's read tools. `maxTurns`: model turns until the answer (the last one is without tools). */
 	look<T>(o: IRoleAsk<T> & { readonly maxTurns: number }, token: CancellationToken): Promise<IRoleReply<T>> {
-		return this.run(o, this.host.readTools, o.maxTurns, token);
+		// (AI-35: a picture it opens would only be refused once more)
+		return this.run(o, this.noImages ? this.host.readTools.filter(t => t.name !== LOOK_AT_IMAGE_TOOL) : this.host.readTools, o.maxTurns, token);
 	}
 
 	private async run<T>(o: IRoleAsk<T>, tools: readonly IAgentLoopTool[], maxTurns: number, token: CancellationToken): Promise<IRoleReply<T>> {

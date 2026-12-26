@@ -20,7 +20,7 @@ suite('AI-35 the Verifier looks at pictures', () => {
 	/** `takes`: whether the model takes pictures. */
 	function bench(files: Record<string, string>, script: Partial<IScript>, takes = true, more: Partial<IJobHost> = {}) {
 		const looked: string[] = [];
-		let refused = 0;
+		let refused = 0, offered = 0;
 		const b: EngineBench = disposables.add(new EngineBench(files, { ...script, work: script.work ?? {} }, {
 			readTools: [tool('read_file'), tool(LOOK)],
 			read: async (call: IAgentToolCall): Promise<IAgentToolOutcome> => {
@@ -39,12 +39,13 @@ suite('AI-35 the Verifier looks at pictures', () => {
 						refused++;
 						return { res: { statusCode: 400, headers: {} }, stream: bufferToStream(VSBuffer.fromString(JSON.stringify({ error: { message: 'fake is not a multimodal model' } }))) };
 					}
+					offered += refused && (JSON.parse(String(o.data)).tools ?? []).some((x: { function?: { name?: string } }) => x.function?.name === LOOK) ? 1 : 0;
 					return b.server.request(o, t);
 				}
 			},
 			...more
 		}));
-		return { b, looked, refused: () => refused };
+		return { b, looked, refused: () => refused, offered: () => offered };
 	}
 	const planner = (done = 'out/a.png shows a red button') => () => planOf([{ title: 'Make it red', done_when: [done], changes: ['out/a.png'] }]);
 	const look = (what = 'Open out/a.png: the button is red', covers = 'out/a.png shows a red button') => () => ({ cases: [{ covers, what, kind: 'new', how: 'look' }] });
@@ -69,7 +70,7 @@ suite('AI-35 the Verifier looks at pictures', () => {
 	});
 
 	test('a model that takes no pictures: the point cannot be judged, whatever is said about it, and it is asked only once', async () => {
-		const { b, refused } = bench({}, {
+		const { b, refused, offered } = bench({}, {
 			planner: () => planOf([{ title: 'Make a', done_when: ['out/a.png shows a red button'], changes: ['out/a.png'] }, { title: 'Make b', done_when: ['out/b.png shows a red button'], changes: ['out/b.png'] }]),
 			cases: user => {
 				const file = `out/${user.includes('- out/b.png') ? 'b' : 'a'}.png`;
@@ -81,6 +82,7 @@ suite('AI-35 the Verifier looks at pictures', () => {
 		}, false);
 		const r = await b.run();
 		assert.deepStrictEqual([b.story('got'), refused(), r.stopReason], [['got T1/S1/C1 unclear', 'got T1/S1/C2 pass', 'got T2/S1/C1 unclear', 'got T2/S1/C2 pass'], 1, 'done']);
+		assert.strictEqual(offered(), 1, 'only in the conversation in which it was refused');
 		const got = r.job.tasks[0].steps[0].attempts[0].check.find(c => c.id === 'T1/S1/C1')!;
 		assert.strictEqual(got.why, 'Nobody could look at out/a.png: the model of this run takes no pictures');
 		// (the first one went out with the picture and was refused)

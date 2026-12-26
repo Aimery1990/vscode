@@ -54,7 +54,7 @@ suite('AI-35 pictures for the model', () => {
 		for (const command of ['open -a Safari', 'open .', 'open https://a.org/x.png', 'qlmanage -t a.png', 'cat a.png', 'echo open a.png', 'start a.png']) {
 			assert.deepStrictEqual(files(command).files, [], command);
 		}
-		assert.match(openShowsTheUser(files('open a.png')), /^Not run: this shows a\.png on the user's screen, not to you\. .*call anyagent_look_at_image with the path\. Only when the user asked/);
+		assert.match(openShowsTheUser(files('open a.png')), /^Not run: this shows a\.png on the user's screen, not to you\. .*call anyagent_look_at_image with its full path\. Only when the user asked/);
 		assert.match(openShowsTheUser(files('node x.js; open page.html')), /^Not run: a part of it shows page\.html .*make a picture of it.*Run the rest without that part\./);
 	});
 });

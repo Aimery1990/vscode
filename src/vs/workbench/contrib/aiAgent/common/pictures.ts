@@ -106,7 +106,7 @@ export function openShowsTheUser({ files, alone }: ReturnType<typeof openedOnScr
 	const pictures = files.filter(isPictureName);
 	return [
 		`Not run: ${alone ? 'this' : 'a part of it'} shows ${files.join(', ')} on the user's screen, not to you. You would only get back that it was opened.`,
-		pictures.length ? `To see ${pictures.length > 1 ? 'these pictures' : 'the picture'} yourself, call ${LOOK_AT_IMAGE_TOOL} with the path.` : `To see it yourself, make a picture of it (a screenshot) and call ${LOOK_AT_IMAGE_TOOL} with its path.`,
+		pictures.length ? `To see ${pictures.length > 1 ? 'these pictures' : 'the picture'} yourself, call ${LOOK_AT_IMAGE_TOOL} with ${pictures.length > 1 ? 'their full paths, one after the other' : 'its full path'}.` : `To see it yourself, make a picture of it (a screenshot) and call ${LOOK_AT_IMAGE_TOOL} with its full path.`,
 		alone ? '' : 'Run the rest without that part.',
 		'Only when the user asked to have it opened, send exactly the same command once more.'
 	].filter(x => x).join(' ');
