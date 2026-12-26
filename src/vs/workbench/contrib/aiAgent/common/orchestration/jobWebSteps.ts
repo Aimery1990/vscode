@@ -6,7 +6,7 @@ import { formatRunDuration } from '../../../workflowsManager/common/ticketRunHis
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { IWebNow, IWebStepResult, IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS, WebResultState } from '../webSteps.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from './jobCalls.js';
-import { jobNow, replyWords, stepNow, stepsAtWork, testNow } from './atWork.js';
+import { beginningNow, jobNow, replyWords, stepNow, stepsAtWork, testNow } from './atWork.js';
 import { childrenOf, IJob, IJobAttempt, IJobStep, JobEvent, stepOf, stepOfId } from './jobModel.js';
 import { repliesOf } from './repliesNow.js';
 import { changeOf } from './attemptChange.js';
@@ -23,6 +23,8 @@ export interface IWebJob {
 	readonly events: readonly JobEvent[];
 	/** The run goes on now. */
 	readonly running: boolean;
+	/** When it began (ms). */
+	readonly startedAt?: number;
 	/** The numbers of the calls that touched a protected place: what they were made on never leaves this computer. */
 	readonly protectedCalls: ReadonlySet<number>;
 	/** Nobody has looked yet at what a call touches that has not ended: only its tool is said. */
@@ -71,12 +73,12 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 }
 
 /** UI-234: what goes on now, a line for each step that is worked on. */
-function nowOf({ job, events }: IWebJob, at: number): IWebNow[] {
+function nowOf({ job, events, startedAt }: IWebJob, at: number): IWebNow[] {
 	const line = (place: string, words: string, since: number | undefined, what?: string): IWebNow => {
 		const text = place ? `${place}: ${words}` : words.charAt(0).toUpperCase() + words.slice(1);
 		return { text, ...(since === undefined ? {} : { ms: Math.max(0, at - since) }), ...(what ? { what } : {}) };
 	};
-	const whole = jobNow(job) ?? (job.tasks.length ? undefined : { words: 'Planning the work', since: Date.parse(job.at) });
+	const whole = beginningNow(job, events, startedAt) ?? jobNow(job);
 	const replies = repliesOf(job);
 	const several = job.tasks.length > 1;
 	const planning = job.tasks.filter(t => t.state === 'analyzing' && !childrenOf(job, t.id).length)

@@ -37,7 +37,7 @@ suite('UI-175 AI Agent copy of a running run', () => {
 
 	test('no steps yet', () => {
 		const text = formatAiAgentLiveLog({ step: 0, toolCalls: 0, tokens: 0, durationMs: 0, trace: [], notices: [], text: 'writing' });
-		assert.ok(text.startsWith('AI Agent: Running · Step 0 · 0 tool calls'));
+		assert.ok(text.startsWith('AI Agent: Running · 0 s\n'));
 		assert.ok(text.endsWith('Answer so far:\nwriting'));
 	});
 });

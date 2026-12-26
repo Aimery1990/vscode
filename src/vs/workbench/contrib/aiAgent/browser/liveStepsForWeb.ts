@@ -4,6 +4,7 @@
 
 import { callOfSteps, formatAiAgentStep } from '../common/aiAgentOutput.js';
 import { readIntentTimeline } from '../common/intentPlan.js';
+import { GETTING_READY } from '../common/orchestration/atWork.js';
 import { webStepsOfJob } from '../common/orchestration/jobWebSteps.js';
 import { mapRecordTexts } from '../common/protectedRecord.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../common/webSteps.js';
@@ -31,10 +32,12 @@ export async function liveStepsForWeb(live: IAiAgentLiveRun, request: IWebStepsR
 	const safe = (t: string) => secrets(hide(t));
 	if (job) {
 		const noReason = new Set(named.flatMap(c => c.no ?? []));
-		return webStepsOfJob({ job: job.job, events, running: true, protectedCalls: new Set([...judged, ...noReason]), noReason, callText }, request, safe);
+		return webStepsOfJob({ job: job.job, events, running: true, startedAt: live.startedAt, protectedCalls: new Set([...judged, ...noReason]), noReason, callText }, request, safe);
 	}
 	const isOpen = (tool: string) => named.some(c => c.tool === tool);
 	const timeline = shown && mapRecordTexts({ ...shown, entries: shown.entries.map(e => e.k === 'step' && e.state === 'running' && isOpen(e.tool) ? { ...e, why: undefined, protected: true as const } : e) }, hide);
 	const calls = timeline ? callOfSteps(timeline, trace) : undefined;
-	return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, true, request, safe);
+	const steps = webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, true, request, safe);
+	// (UI-235: always an answer to what goes on now: without one the page takes this computer for an older one)
+	return request.full || request.step !== undefined ? steps : { ...steps, now: steps.total ? [] : [{ text: GETTING_READY, ms: Math.max(0, Date.now() - live.startedAt) }] };
 }

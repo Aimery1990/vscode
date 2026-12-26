@@ -5,9 +5,9 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { AgentLoopEvent } from '../../../common/agentLoop.js';
-import { jobNow, replyWords, stepNow, stepsAtWork, testNow, verifierNow } from '../../../common/orchestration/atWork.js';
+import { beginningNow, jobNow, replyWords, stepNow, stepsAtWork, testNow, verifierNow } from '../../../common/orchestration/atWork.js';
 import { stepFields } from '../../../common/orchestration/jobText.js';
-import { JobEventInput, stepOf } from '../../../common/orchestration/jobModel.js';
+import { JobEvent, JobEventInput, JobStore, stepOf } from '../../../common/orchestration/jobModel.js';
 import { IWebJob, webStepsOfJob } from '../../../common/orchestration/jobWebSteps.js';
 import { RepliesNow, repliesOf } from '../../../common/orchestration/repliesNow.js';
 import { PlayedJob, read } from './jobSamples.js';
@@ -104,6 +104,22 @@ suite('UI-234: what is being done now, and since when', () => {
 		assert.deepStrictEqual(words(), ['writing a reply', 500]);
 		replies.event(a, { kind: 'tool_call', step: 2, call: { id: 'x', name: 'y', args: {} } } as AgentLoopEvent, place);
 		assert.strictEqual(words(), undefined);
+	});
+
+	test('UI-235: the first minutes: getting ready, then planning, each with its time; also when a run goes on', async () => {
+		const at = (s: number) => new Date(Date.UTC(2026, 0, 1, 10, 0, s)).toISOString();
+		const ev = (s: number, e: JobEventInput) => ({ ...e, at: at(s) }) as JobEvent;
+		const { job: empty } = store.add(new JobStore('j', 'Do it'));
+		const start = ev(0, { e: 'start', id: 'j', round: 1, request: 'Do it', model: 'm' });
+		const plans = ev(100, { e: 'phase', phase: 'planning' });
+		assert.deepStrictEqual([
+			beginningNow(empty, [start]), beginningNow(empty, [start], Date.parse(at(0)) - 5000), beginningNow(empty, [start, plans]), beginningNow(empty, [start, plans, ev(200, { e: 'phase', phase: 'working' })]),
+			// Continue: what is there from before is read again first
+			beginningNow(empty, [start, plans, ev(200, { e: 'phase', phase: 'working' }), ev(300, { e: 'start', id: 'j', round: 2, request: 'Do it', model: 'm' })])
+		], [
+			{ words: 'Getting ready', since: Date.parse(at(0)) }, { words: 'Getting ready', since: Date.parse(at(0)) - 5000 }, { words: 'Planning the work', since: Date.parse(at(100)) }, undefined,
+			{ words: 'Getting ready', since: Date.parse(at(300)) }
+		]);
 	});
 
 	test('the phone: a line for each thing that goes on, with how long; every text goes through the mask', async () => {

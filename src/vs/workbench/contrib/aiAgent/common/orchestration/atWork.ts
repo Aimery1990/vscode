@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { childrenOf, countedCases, currentAttempt, currentStep, IAsking, IJob, IJobCase, IJobStep, IJobTask, ITrying, JobRole, planSteps, taskOf, taskOfId } from './jobModel.js';
+import { childrenOf, countedCases, currentAttempt, currentStep, IAsking, IJob, IJobCase, IJobStep, IJobTask, ITrying, JobEvent, JobRole, planSteps, taskOf, taskOfId } from './jobModel.js';
 import { IReplyNow, RepliesNow } from './repliesNow.js';
 
 /*
@@ -122,6 +122,22 @@ export function stepNow(job: IJob, step: IJobStep, replies?: RepliesNow): IAtWor
 	}
 	const reply = replies?.of('executor', step.id);
 	return reply ? { words: replyWords(reply), since: reply.since } : { words: 'working' };
+}
+
+export const GETTING_READY = 'Getting ready';
+
+/**
+ * UI-235: the first minutes, before there is anything to work on. `events`: of the job, or the last ones from the start of
+ * this round on. First what the request names is read, then the plan is made (which can take several model calls).
+ * `startedAt`: when the run began (ms); the job itself begins a little later.
+ */
+export function beginningNow(job: IJob, events: readonly JobEvent[], startedAt?: number): IAtWork | undefined {
+	const start = events.findLastIndex(e => e.e === 'start');
+	const begun = events.slice(start + 1).findLast(e => e.e === 'phase' || e.e === 'task_state');
+	if (!begun) {
+		return start < 0 && job.tasks.length ? undefined : { words: GETTING_READY, since: startedAt ?? Date.parse(events[start]?.at ?? job.at) };
+	}
+	return begun.e === 'phase' && begun.phase === 'planning' && !job.tasks.length ? { words: 'Planning the work', since: Date.parse(begun.at) } : undefined;
 }
 
 /** What goes on for the whole job, outside of its tasks. */

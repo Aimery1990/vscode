@@ -11,7 +11,7 @@ import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../..
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
-import { jobNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
+import { beginningNow, jobNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
@@ -449,7 +449,7 @@ export class JobView extends Disposable {
 		const state = job.end || live ? label : NOT_LIVE;
 		const goal = job.goal || job.request;
 		const { openTab } = this.host;
-		const whole = !live ? undefined : jobNow(job) ?? (job.tasks.length ? undefined : { words: 'Planning the work', since: Date.parse(job.at) });
+		const whole = !live ? undefined : beginningNow(job, this.source?.events ?? []) ?? jobNow(job);
 		// (the box of the question says it)
 		const asksOnly = !!why && /waits for your answer/.test(why) && openQuestions(job, true).length > 0;
 		return [

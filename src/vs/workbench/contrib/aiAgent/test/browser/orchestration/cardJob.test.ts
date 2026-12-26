@@ -533,6 +533,13 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		return Promise.all([{}, { full: true }, ...Array.from({ length: total }, (_, i) => ({ step: i + 1 }))].map(r => ask(r)));
 	};
 
+	test('UI-235: the website is told that a run gets ready, before there is a job', async () => {
+		const live: Partial<IAiAgentLiveRun> = { startedAt: Date.now() - 20_000, trace: [] };
+		const ask = (r: IWebStepsRequest) => liveStepsForWeb(live as IAiAgentLiveRun, r, async () => undefined, t => t);
+		const [now, rows, full] = [await ask({ now: true }), await ask({}), await ask({ full: true })];
+		assert.deepStrictEqual([now.now?.map(n => n.text), Math.floor(now.now![0].ms! / 1000), rows.now?.length, full.now], [['Getting ready'], 20, 1, undefined]);
+	});
+
 	test('UI-225: a protected file on the website while its call waits, right after it ended, and later: never its path; other calls are said as they are', async () => {
 		const b = bench();
 		const { permissions, records: protection } = protectedOf(b);
