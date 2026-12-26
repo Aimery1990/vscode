@@ -123,6 +123,9 @@ const NODE_CARD_TYPES = [
 	'sub_workflow', 'table', 'tts', 'display', 'run_tickets', 'create_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'schedule'
 ];
 
+/** AI-17: what a Data Table card is in a node, and what to take instead. */
+const TABLE_CARD_IN_NODE = 'In a workflow node it reads a SQLite file, and only the user chooses the file, in the card on the canvas. To show a fixed list, use a Display card. For rows people work with, create a ticket whose template has a Data Table.';
+
 /** Cards that run as a built-in Python call (their step carries the call; see the canvas' `_syncComponentStepMetadata`). */
 const BUILTIN_CALL_TYPES = new Set(['create_tickets', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets', 'display']);
 /** Cards with no output variable of their own. */
@@ -467,6 +470,10 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			const missing = validateComponentConfig(type, settings, { writableRoles: ['config'], checkRequired: true }).filter(e => e.code === 'required');
 			for (const m of missing) {
 				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no ${m.prop} yet; it fails when it runs. Fill it in (update_card) or leave the node as a plan for now.` });
+			}
+			if (type === 'table' && !String(comp.tableDbPath ?? '').trim() && !String(comp.tableSqlQuery ?? '').trim()) {
+				// AI-17: without a file and without a query a run stops at this card
+				warnings.push({ problem: 'missing_setting', node: id, message: `Card '${String(comp.label || '')}' in node ${title(id)} has no database file; it fails when it runs. ${TABLE_CARD_IN_NODE} Take the card out (remove_card), or tell the user to choose the file.` });
 			}
 			if (type === 'ai_agent') {
 				// CI-167: a goal that needs permissions the card does not have fails when it runs: say so with the fix
@@ -882,6 +889,9 @@ function cardDefaults(type: string, newId: (p: string) => string): Json {
 	}
 }
 
+/** What of a Data Table card only the user sets, in the card on the canvas. */
+const TABLE_CARD_BY_USER: readonly string[] = ['tableColumns', 'tableRows', 'tableDbPath', 'tableDbTableName'];
+
 /**
  * Applies the card `settings` the AI gave: the writable settings of the type (validated like the template tool: secrets
  * only as {{credential:...}} or {variables}) plus the structured lists `parameters` (Inputs), `outputSpecs` (Output) and
@@ -899,6 +909,9 @@ function applySettings(comp: Json, type: string, settings: unknown, newId: (p: s
 		if (k === 'allowAiPress') {
 			// CI-145: only a person decides whether the AI may press the buttons
 			throw new EditError('"allowAiPress" ("Let the AI press these buttons") can only be set by a person in the card\'s settings; the AI cannot set it. Leave it out (default off) and tell the user they can turn it on.');
+		}
+		if (type === 'table' && TABLE_CARD_BY_USER.includes(k)) {
+			throw new EditError(`"${k}" of a Data Table card cannot be set with this tool. ${TABLE_CARD_IN_NODE}`);
 		}
 		if (k === 'parameters' && type === 'parameters') {
 			if (!Array.isArray(v)) {
