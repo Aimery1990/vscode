@@ -265,16 +265,23 @@
 	display: block;
 }
 
-/* the transparent text layer over the canvas: it only carries the mouse selection */
+/* the transparent text layer over the canvas: it only carries the mouse selection (B2). It covers
+	 * the whole page and is the selectable surface, so a press and drag anywhere on the page picks up
+	 * the words; the canvas below only paints (pointer-events:none, set in readerDocumentView.ts). */
 .reader-pdf-textlayer {
 	position: absolute;
 	inset: 0;
 	overflow: hidden;
 	line-height: 1;
+	pointer-events: auto;
+	user-select: text;
 }
 
 .reader-pdf-textlayer span {
 	color: transparent;
+	user-select: text;
+	display: block;
+	box-sizing: border-box;
 }
 
 .reader-pdf-status {

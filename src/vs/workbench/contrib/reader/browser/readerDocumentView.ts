@@ -601,7 +601,10 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		mainWindow.document.head.appendChild(textLayerStyle);
 	}
 	// deterministic manual layout: place every text item over the canvas with the same viewport, so the
-	// selection sits on the words the canvas shows. Whole-page selectability is set on the layer itself.
+	// selection sits on the words the canvas shows. Each item becomes a FULL-WIDTH block line whose height
+	// is its line height, so the lines tile the whole page with no gaps: a press and drag anywhere on the
+	// page (on a line or in the leading between lines) selects the words (B2). Whole-page selectability is
+	// set on the layer itself.
 	const scale = viewport.scale ?? 1;
 	const toPoint = typeof viewport.convertToViewportPoint === 'function'
 		? (x: number, y: number) => viewport.convertToViewportPoint!(x, y)
@@ -625,13 +628,20 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		const fontSize = (item.height && item.height > 0 ? item.height : 12) * scale;
 		// the item's origin in viewport coordinates (PDF y grows up, the DOM y grows down)
 		const [px, py] = toPoint(item.transform[4], item.transform[5]);
+		// a full-width block line: the line spans the whole page width and its height is the line's own
+		// height (the text height plus a little leading), so consecutive lines tile the page and the
+		// gaps between words and lines are still selectable (B2)
 		span.style.position = 'absolute';
-		span.style.left = `${px}px`;
+		span.style.left = '0';
+		span.style.right = '0';
 		span.style.top = `${py - fontSize * 0.8}px`;
+		span.style.height = `${fontSize * 1.2}px`;
 		span.style.fontSize = `${fontSize}px`;
 		span.style.whiteSpace = 'pre';
 		span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
 		span.style.lineHeight = '1';
+		span.style.display = 'block';
+		span.style.boxSizing = 'border-box';
 		span.style.transformOrigin = '0 0';
 		span.style.userSelect = 'text';
 		// scale the span horizontally by the text matrix's own a component (the horizontal scale), so the
