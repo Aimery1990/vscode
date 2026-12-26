@@ -230,11 +230,13 @@ export const AGENT_WORK_GUIDE = [
 /**
  * AI-13: what things are called in AnyAgent, for the roles of the agent engine that plan and check (they do not get the
  * guide above). Without it "design me a flow" was planned, tested and accepted as a folder of documents: 0 of 10 plans of a
- * mid-size model spoke of a workflow, with it 10 of 10; plans for code stayed as good (intake_accuracy.py). It says how
- * things are, not what to do. Measure again when a sentence changes.
+ * mid-size model spoke of a workflow. It says how things are, not what to do. The second line is there because without it
+ * half of the plans for code ("make an import flow for the web page", "write a pipeline that reads orders.csv") got a
+ * Workflow ticket nobody had asked for. Measure both kinds again when a sentence changes (flow_words.mjs, intake_accuracy.py).
  */
 export const ANYAGENT_TERMS = [
-	'- A workspace holds tickets. A flow, process or pipeline (steps in order, or work the user will repeat) is a Workflow ticket: its steps stand on a canvas and it can be run. It is no document, unless the user asks for a document.',
+	'- A workspace holds tickets. A flow or process of work (steps that people or AIs go through in order, or that the user will repeat) is a Workflow ticket: its steps stand on a canvas and it can be run. It is no document, unless the user asks for a document.',
+	'- A flow or pipeline that is part of a program (pages of a website, a script, a job of a server) is code of the project: it needs no ticket.',
 	'- A form, report or document of a step is a ticket made from a template when the flow runs.',
 	'- What a ticket holds (title, fields, cards, canvas) is read, changed and checked with the ticket tools. The files in its folder .agents belong to the program: no result, no test and no list of changes names one of them.'
 ].join('\n');

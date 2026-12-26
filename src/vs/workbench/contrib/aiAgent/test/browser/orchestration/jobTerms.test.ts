@@ -16,8 +16,8 @@ import { act, EngineBench, IScript, planOf, pointsOf, proof, say, write } from '
 
 const TERMS: IJobSource = { kind: 'terms', name: 'Where the work is done: AnyAgent', text: ANYAGENT_TERMS };
 const HEADING = '=== WHAT THINGS ARE CALLED HERE (it asks for nothing) ===';
-const FLOW = 'A flow, process or pipeline (steps in order, or work the user will repeat) is a Workflow ticket';
-const [, , FILES] = ANYAGENT_TERMS.split('\n').map(l => l.slice(2));
+const FLOW = 'A flow or process of work (steps that people or AIs go through in order, or that the user will repeat) is a Workflow ticket';
+const [, , , FILES] = ANYAGENT_TERMS.split('\n').map(l => l.slice(2));
 
 suite('AI-13 what things are called in AnyAgent', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -128,6 +128,6 @@ suite('AI-13 what things are called in AnyAgent', () => {
 			forTools('anyagent_create_ticket', 'anyagent_read_file'), forTools('anyagent_edit_workflow'), forTools('anyagent_read_file', 'anyagent_write_file', 'anyagent_run_command'), forTools('anyagent_get_ticket_data'), forTools()
 		], [ANYAGENT_TERMS, ANYAGENT_TERMS, undefined, undefined, undefined]);
 		assert.ok(ANYAGENT_TERMS.includes(FLOW) && /A flow, process or pipeline [^:]*: create a Workflow ticket/.test(AGENT_WORK_GUIDE));
-		assert.ok(ANYAGENT_TERMS.length < 800, `${ANYAGENT_TERMS.length}`);
+		assert.ok(ANYAGENT_TERMS.includes('that is part of a program') && ANYAGENT_TERMS.length < 900, `${ANYAGENT_TERMS.length}`);
 	});
 });
