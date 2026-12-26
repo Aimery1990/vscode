@@ -10,6 +10,7 @@ import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../c
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { CaseHow, countedCases, currentAttempt, Decision, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, isOfText, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, testsToRun, wholeIds } from '../../common/orchestration/jobText.js';
+import { changeOf } from '../../common/orchestration/attemptChange.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass } from './jobIcons.js';
@@ -339,6 +340,7 @@ const nameOf = (step: IJobStep, a: IJobAttempt | undefined) => a && a !== curren
 const actionsKey = (step: IJobStep, a: IJobAttempt | undefined) => `p:${nameOf(step, a)}:actions`;
 const caseKey = (step: IJobStep, a: IJobAttempt | undefined, id: string) => `p:${nameOf(step, a)}:check:${id}`;
 const outKey = (step: IJobStep) => `p:${step.id}:out`;
+const sameKey = (step: IJobStep, a: IJobAttempt) => `p:${nameOf(step, a)}:same`;
 const earlierKey = (step: IJobStep) => `p:${step.id}:earlier`;
 const attemptKey = (step: IJobStep, a: IJobAttempt) => `a:${step.id}/a${a.n}`;
 
@@ -387,6 +389,8 @@ function executorState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined
 const HOW_WORDS: Readonly<Record<CaseHow, string>> = { command: 'command', file: 'file', look: 'read', answer: 'answer', auto: 'automatic' };
 const NOT_TESTED: IJobVisual = { icon: Codicon.circleLargeOutline, tone: 'muted' };
 
+const NONE: ReadonlySet<string> = new Set();
+
 const caseIn = (task: IJobTask, id: string) => task.steps.find(x => x.id === stepOfId(id))?.cases.find(c => c.id === id);
 const passedWords = (a: IJobAttempt) => `${a.check.filter(r => r.got === 'pass').length} of ${a.check.length}`;
 const testsWords = (a: IJobAttempt | undefined) => a?.check.length && !a.checking ? `${passedWords(a)} ${a.check.length === 1 ? 'test' : 'tests'} passed` : '';
@@ -399,6 +403,12 @@ function casesOf(task: IJobTask, step: IJobStep, a: IJobAttempt | undefined): IJ
 	}
 	const own = countedCases(step);
 	return [...own, ...tested.filter(c => !c.out && !own.includes(c))];
+}
+
+/** The tests in the closed row "9 same as before" (one alone is shown: the row would be as long). */
+function sameAsBefore(step: IJobStep, a: IJobAttempt | undefined): ReadonlySet<string> {
+	const same = a && changeOf(step, a)?.same;
+	return same && same.size > 1 ? same : NONE;
 }
 
 function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase): IKeyedPart {
@@ -436,6 +446,7 @@ function caseFacts(s: IJobScreen, c: IJobCase, got: ICaseOutcome | undefined): I
 function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, f: IStepField): IKeyedPart[] {
 	const newest = a === currentAttempt(step);
 	const cases = casesOf(task, step, a);
+	const same = cases.filter(c => sameAsBefore(step, a).has(c.id));
 	const failed = cases.filter(c => outcomeOf(a, c.id)?.got === 'fail');
 	const rows = (key: string, of: readonly IJobCase[]) => of.length ? [group(key, 'job-cases', of.map(c => caseRow(s, task, step, a, c)))] : [];
 	const first = newest ? cases.filter(c => !c.late && !isOfText(c)).map(c => c.at).sort()[0] : undefined;
@@ -445,7 +456,8 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 		...(a?.checking && f.text ? [textPart('words', 'job-text', f.text)] : a?.check.length ? [] : [textPart('words', 'job-none', f.none ?? '')]),
 		// (a row never changes its place: a case that failed goes to the group above the others)
 		...rows('failed', failed),
-		...rows('cases', cases.filter(c => !failed.includes(c))),
+		...rows('cases', cases.filter(c => !failed.includes(c) && !same.includes(c))),
+		...(same.length ? [fold(s, { key: sameKey(step, a!), cls: 'job-same', sig: String(same.length), row: () => [rowWords([`${same.length} same as before`])], body: () => rows('cases', same) })] : []),
 		...(first ? [textPart('written', 'job-small', `Written before the work began, at ${formatClockTime(Date.parse(first))}`)] : []),
 		...(out.length ? [fold(s, {
 			key: outKey(step), cls: 'job-out', sig: String(out.length), row: () => [rowWords([`Taken out (${out.length})`])],
@@ -568,7 +580,9 @@ const beganWords = (a: IJobAttempt) => `${ATTEMPT_LABELS[a.start]} at ${formatCl
 /** Before the first attempt its fields say that nothing began yet. */
 function newestAttempt(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart {
 	const a = currentAttempt(step);
+	const change = a && changeOf(step, a);
 	return group('attempt', 'job-attempt', [
+		...(change ? [textPart('change', 'job-change', change.line)] : []),
 		...(a && step.attempts.length > 1 ? [textPart('began', 'job-small', `Attempt ${a.n}: ${beganWords(a)}`)] : []),
 		rolePanels(s, task, step, a)
 	], { 'data-n': String(a?.n ?? 0) });
@@ -576,9 +590,10 @@ function newestAttempt(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPar
 
 function earlierAttempt(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt): IKeyedPart {
 	const words = said<string | Toned>(testsWords(a), decisionToned(a) || 'interrupted');
+	const change = changeOf(step, a)?.line;
 	return fold(s, {
-		key: attemptKey(step, a), cls: 'job-attempt', attrs: { 'data-n': String(a.n) }, sig: sigOf(a.start, a.at, words),
-		row: () => [rowWords([idWords(`Attempt ${a.n}`), ` ${beganWords(a)}`], words)],
+		key: attemptKey(step, a), cls: 'job-attempt', attrs: { 'data-n': String(a.n) }, sig: sigOf(a.start, a.at, words, change),
+		row: () => [rowWords([idWords(`Attempt ${a.n}`), ` ${beganWords(a)}`], words, change ? [change] : [])],
 		body: () => [rolePanels(s, task, step, a)]
 	});
 }
@@ -621,5 +636,5 @@ export function wayToCall(step: IJobStep, no: number): string[] {
 
 /** The rows to open for a test case of a step. */
 export function wayToCase(step: IJobStep, id: string): string[] {
-	return step.cases.find(c => c.id === id)?.out ? [outKey(step)] : [caseKey(step, currentAttempt(step), id)];
+	return step.cases.find(c => c.id === id)?.out ? [outKey(step)] : [...(sameAsBefore(step, currentAttempt(step)).has(id) ? [sameKey(step, currentAttempt(step)!)] : []), caseKey(step, currentAttempt(step), id)];
 }

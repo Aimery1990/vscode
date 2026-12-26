@@ -5,6 +5,7 @@
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { someNames } from '../restorePoints.js';
 import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+import { changeOf } from './attemptChange.js';
 import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
 import { inOneLine } from './textParts.js';
 
@@ -655,7 +656,7 @@ function stepText(job: IJob, s: IJobStep, title: string): string[] {
 			...(tests.length ? ['Tests:', ...indented(bullets(tests))] : []),
 			...(s.attempts.length ? s.attempts.flatMap(a => [
 				`Attempt ${a.n} (${formatClockTime(Date.parse(a.at))}, ${ATTEMPT_LABELS[a.start].toLowerCase()})`,
-				...indented([...print(stepFields(job, s, a).slice(3)), ...(a.files.length ? ['Files:', ...indented(bullets(a.files.map(f => `${f.path} (${f.change})`)))] : [])])
+				...indented([...[changeOf(s, a)?.line].filter(x => x !== undefined).map(x => `Compared with the attempt before: ${x}`), ...print(stepFields(job, s, a).slice(3)), ...(a.files.length ? ['Files:', ...indented(bullets(a.files.map(f => `${f.path} (${f.change})`)))] : [])])
 			]) : [s.state === 'replaced' ? 'Not done: the plan was changed before' : 'Not started'])
 		])
 	];

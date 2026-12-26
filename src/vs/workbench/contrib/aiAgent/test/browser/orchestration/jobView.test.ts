@@ -483,6 +483,24 @@ suite('Agent engine: the view of a job', () => {
 		]);
 	});
 
+	test('an attempt begins with what is different; what came out as before is closed, a failure never is (UI-230)', () => {
+		const on = 'T1/S1';
+		const s = new JobScript(id(), 'Make it red').add(1, { e: 'task', id: 'T1', title: 'Make it red', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'program' }, { e: 'step', id: on, title: 'Make it red', expected: [] },
+			...[1, 2, 3, 4].map((n): JobEventInput => ({ e: 'case', id: `${on}/C${n}`, covers: 'red', what: `red ${n}`, how: 'command', kind: 'new', command: 'npm test', by: 'verifier' })));
+		const attempt = (n: number, passes: readonly number[]) => s.add(1, { e: 'attempt', on, n, start: n === 1 ? 'first' : 'retry' }, { e: 'checking', on, n },
+			...[1, 2, 3, 4].map((c): JobEventInput => ({ e: 'got', on, n, id: `${on}/C${c}`, got: passes.includes(c) ? 'pass' : 'fail' })), { e: 'judge', on, n, by: 'judge', progress: 'none', decision: 'retry', why: 'no' });
+		attempt(1, [1, 2]); attempt(2, [1, 2]); attempt(3, [1, 2, 3]);
+		const v = show(s.source());
+		v.view.reveal(on);
+		const newest = '.job-attempt[data-n="3"]';
+		assert.deepStrictEqual([v.texts(`${newest} > .job-change`), v.one(newest)!.firstElementChild!.className, v.texts(`${newest} .job-same > summary`)], [['1 newly passed, 1 still fails'], 'job-change', ['2 same as before']]);
+		assert.deepStrictEqual(v.all(`${newest} .job-case`).map(c => c.dataset.case), [`${on}/C4`, `${on}/C3`]);
+		assert.match(v.texts('details.job-attempt[data-n="2"] > summary').join(), /Same 2 failures as attempt 1$/);
+		// (a link to a test in the closed row opens it)
+		v.view.reveal(`${on}/C1`);
+		assert.strictEqual(v.all(`${newest} .job-same[open] .job-case[data-case="${on}/C1"]`).length, 1);
+	});
+
 	test('a job that ended with a question: only the box asks it; the words of the states are those of the tasks; the attempt before is one click away', () => {
 		const v = show(played(samples.bigJob()));
 		assert.deepStrictEqual([v.texts('.job-state'), v.all('.job-question').length, v.all('.job-end-why').length, v.texts('.job-filter')], [['Not finished'], 1, 0, ['All 7', 'Waiting 2', 'Done conditionally 1', 'Done 3', 'Not needed 1']]);

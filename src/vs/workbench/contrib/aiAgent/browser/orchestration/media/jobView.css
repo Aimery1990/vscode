@@ -69,6 +69,13 @@
 	white-space: pre-wrap;
 }
 
+/* what is different from the attempt before (UI-230) */
+.job-change {
+	font-weight: 600;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
 /* what of a finished task could not be judged (UI-229) */
 .job-judged {
 	display: flex;

@@ -2,8 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { shownBy } from './attemptChange.js';
 import { plain, quotedIn } from './jobGraph.js';
-import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
+import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId } from './jobModel.js';
 import { progressWords } from './jobText.js';
 
 /*
@@ -49,9 +50,6 @@ export interface IAttemptGain {
 	readonly closer: boolean;
 }
 
-/** (A folder from `mktemp -d` has another name each time.) */
-const shown = (r: ICaseOutcome) => (whole(r).evidence || whole(r).why || '').replace(/(\/(?:T|tmp)\/)[^\s/'":]+/g, '$1').replace(/\s+/g, ' ').trim().slice(0, 200);
-
 export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 	// (a text that claims nothing false is no result of the work: it neither counts as a gain nor as something broken)
 	const auto = new Set(step.cases.filter(c => c.how === 'auto').map(c => c.id));
@@ -71,7 +69,7 @@ export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 		broken: ids(failed.filter(r => !auto.has(r.id) && (worked.has(r.id) || !ofStep(r)))),
 		same: ids(failed.filter(r => {
 			const was = outcomeOf(earlier[earlier.length - 1], r.id);
-			return was?.got === 'fail' && shown(was) === shown(r);
+			return was?.got === 'fail' && shownBy(was) === shownBy(r);
 		})),
 		...(best !== undefined ? { best } : {}),
 		closer: passed.length > 0 || (best !== undefined && passing.length > best)
