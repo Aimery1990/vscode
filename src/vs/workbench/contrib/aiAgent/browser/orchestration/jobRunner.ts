@@ -11,7 +11,7 @@ import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
 import { withPlans } from '../../common/orchestration/howCalled.js';
 import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, limitsOfUser, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
-import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
+import { childrenOf, currentPlan, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
 import { conditionRequest, IJobSource, intakeRequest, quotable, readCondition, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, openPoints } from '../../common/orchestration/jobText.js';
 import { CONDITION_PROMPT, INTAKE_PROMPT } from '../../common/orchestration/rolePrompts.js';
@@ -35,7 +35,7 @@ import { WriteGate } from './writeGate.js';
 const SPARE_REQUESTS = 3;
 
 /** The events after which another task may be able to start while the running ones go on. */
-const NEWS = new Set(['artifact', 'result', 'reply']);
+const NEWS = new Set(['artifact', 'result', 'reply', 'start_now']);
 
 export const runJob: RunJob = async (host, store, token) => {
 	const runner = new JobRunner(host, store, token);
@@ -66,6 +66,8 @@ class JobRunner extends Disposable implements IJobEngine {
 	/** A worker was asked for its result early, because this limit of the user was near. */
 	private nearLimit: WrapUpLimit | undefined;
 	private readonly running = new Map<string, Promise<void>>();
+	/** Those of them the user started when every place was taken: they have a place of their own until they end. */
+	private readonly extra = new Set<string>();
 	/** How the worker of a task begins, when it is not simply the first or the next time. */
 	private readonly starts = new Map<string, WorkStart>();
 	/** The tasks that had their second round. */
@@ -277,7 +279,7 @@ class JobRunner extends Disposable implements IJobEngine {
 			if (!this.ends()) {
 				await this.askConditions();
 				this.refresh();
-				for (const t of nextTasks(store.job, new Set(this.running.keys()), host.options.maxWorkers)) {
+				for (const t of nextTasks(store.job, new Set(this.running.keys()), host.options.maxWorkers, this.extra.size)) {
 					this.begin(t);
 				}
 				this.refresh();
@@ -292,11 +294,25 @@ class JobRunner extends Disposable implements IJobEngine {
 	}
 
 	private begin(t: IJobTask): void {
+		const { maxWorkers } = this.host.options;
+		if (this.running.size >= maxWorkers + this.extra.size) {
+			this.extra.add(t.id);
+			this.transport.addSlots(1);
+			this.store.add({
+				e: 'task_state', task: t.id, state: t.size === 'large' && !currentPlan(t) ? 'analyzing' : 'running',
+				why: `You started it beside the others: until it ends, up to ${maxWorkers + this.extra.size} tasks are worked on at the same time, then ${maxWorkers + this.extra.size - 1} again`
+			});
+		}
 		const start = this.starts.get(t.id) ?? (childrenOf(this.store.job, t.id).length ? 'join' : t.steps.length ? 'resume' : 'first');
 		this.starts.delete(t.id);
 		this.running.set(t.id, new TaskWorker(this, t, start).run(this.cts.token).catch(err => {
 			this.store.add({ e: 'task_state', task: t.id, state: 'failed', why: `An error in AnyAgent: ${err instanceof Error ? err.message : String(err)}` });
-		}).finally(() => this.running.delete(t.id)));
+		}).finally(() => {
+			this.running.delete(t.id);
+			if (this.extra.delete(t.id)) {
+				this.transport.addSlots(-1);
+			}
+		}));
 	}
 
 	/** Brings needs and states up to date: answers of the user, results that are there, parts that are done. */
@@ -307,10 +323,14 @@ class JobRunner extends Disposable implements IJobEngine {
 			if (t.blocker?.kind === 'user' && !this.asksUser(t)) {
 				store.add({ e: 'unblocked', task: t.id, why: 'The user answered' });
 				this.starts.set(t.id, 'resume');
+			} else if (t.blocker && t.startNow) {
+				// (its last try, when nothing else can run, is still to come)
+				store.add({ e: 'unblocked', task: t.id, why: 'You started it: it is tried again in another way' });
+				this.starts.set(t.id, 'again');
 			}
 		}
 		needEvents(job).forEach(ev => store.add(ev));
-		stateEvents(job, new Set(this.running.keys()), this.host.options.maxWorkers).forEach(ev => store.add(ev));
+		stateEvents(job, new Set(this.running.keys()), this.host.options.maxWorkers, this.extra.size).forEach(ev => store.add(ev));
 	}
 
 	/** "Only when ...": the other task is done, now its result says whether this one is needed. */

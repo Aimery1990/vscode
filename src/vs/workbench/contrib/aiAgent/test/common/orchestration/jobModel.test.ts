@@ -44,6 +44,7 @@ const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
 	need: { e: 'need', task: 'T9', on: 'T1', kind: 'completion', state: 'open' },
 	blocker: { e: 'blocker', task: 'T9', kind: 'user', what: 'Which one?' },
 	unblocked: { e: 'unblocked', task: 'T9' },
+	start_now: { e: 'start_now', task: 'T9' },
 	plan: { e: 'plan', task: 'T9', v: 1, by: 'planner' },
 	step: { e: 'step', id: 'T9/S1', title: 'x', expected: [] },
 	step_state: { e: 'step_state', id: 'T1/S9', state: 'accepted' },

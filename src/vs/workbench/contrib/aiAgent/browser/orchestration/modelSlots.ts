@@ -17,7 +17,7 @@ import { ILlmTransport } from '../llmProviders/llmHttp.js';
  * it comes and handed on: a caller that never reads it (it was stopped, it only wanted the status) cannot keep a slot.
  */
 export class SlottedTransport implements ILlmTransport {
-	private readonly slots: number;
+	private slots: number;
 	private open = 0;
 	/** The requests that wait, the oldest first; each is given the slot of one that is over. */
 	private waiting: (() => void)[] = [];
@@ -25,6 +25,15 @@ export class SlottedTransport implements ILlmTransport {
 	constructor(private readonly inner: ILlmTransport, slots: number) {
 		// with less than one, every request would wait forever
 		this.slots = Math.max(1, Math.floor(slots) || 1);
+	}
+
+	/** One more, or one less, may be open at once from now on. */
+	addSlots(n: 1 | -1): void {
+		this.slots += n;
+		if (this.open < this.slots && this.waiting.length) {
+			this.open++;
+			this.waiting.shift()!();
+		}
 	}
 
 	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
@@ -89,7 +98,8 @@ export class SlottedTransport implements ILlmTransport {
 
 	/** The slot goes straight to the one that waits longest: nobody who comes now can take it first. */
 	private freeSlot(): void {
-		const next = this.waiting.shift();
+		// (not when there are fewer places than before)
+		const next = this.open <= this.slots ? this.waiting.shift() : undefined;
 		if (next) {
 			next();
 		} else {

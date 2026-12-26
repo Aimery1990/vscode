@@ -5,8 +5,9 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
+import { canStartNow, startNow } from '../../../common/orchestration/jobGraph.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
-import { act, EngineBench, IScript, planOf, proof, read, say, write } from './engineBench.js';
+import { act, EngineBench, IScript, planOf, proof, read, say, WorkTurn, write } from './engineBench.js';
 
 /** The reply of the Judge with everything that is usual filled in. */
 const judged = (decision: string, more: Record<string, unknown> = {}) => ({ causes: ['executor: the file does not say it'], progress: 'none', decision, why: 'The test shows it', evidence: ['C1'], next: 'Write red into a.txt', wrong_cases: [], expected: [], keep: true, question: '', ...more });
@@ -328,6 +329,55 @@ suite('AI-07 the closed loop', () => {
 		assert.ok(b.readBy('T1', 0).includes('leave their work to them) ===\n- T2 Write b (b.txt)\n- T3 Write c (c.txt)'), b.readBy('T1', 0));
 		assert.ok(b.asked.find(a => a.by === 'T3')!.text.includes('WHAT YOU GET FROM OTHER TASKS ===\nT1 Write a\na.txt is red.'));
 		assert.deepStrictEqual([r.finalText, r.stopReason, b.count('writer'), b.count('accept')], ['Everything is done.', 'done', 1, 1]);
+	});
+
+	const threeFiles = () => planOf(['a', 'b', 'c'].map(f => ({ title: `Write ${f}`, done_when: [`${f}.txt says red`], changes: [`${f}.txt`] })));
+	const oneProof = (user: string) => { const f = /Expected:\n- (\w)\.txt/.exec(user)![1]; return { cases: [proof(`${f}.txt says red`, `has ${f}.txt red`)] }; };
+	const reads = (n: number): WorkTurn[] => Array.from({ length: n }, () => act(read('x')));
+
+	test('AI-25: the user starts a task while every place is taken: it runs beside the others, once, and the next one waits as before', async () => {
+		const clicks: unknown[] = [];
+		const b: EngineBench = bench({}, {
+			planner: threeFiles, cases: oneProof,
+			work: {
+				T1: [act(read('x')), () => { clicks.push(startNow(b.store, 'T3'), startNow(b.store, 'T3')); return act(read('x')); }, ...reads(9), act(write('a.txt', 'red')), say('a.txt is red.')],
+				T2: [act(write('b.txt', 'red')), say('b.txt is red.')],
+				T3: [act(write('c.txt', 'red')), say('c.txt is red.')]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual({ clicks, order: b.story('task_state').filter(l => / running| completed/.test(l)), said: b.store.events.filter(e => e.e === 'start_now').length, end: r.stopReason }, {
+			clicks: [{}, { why: 'It is starting now.' }],
+			order: ['T1 running', 'T3 running: You started it beside the others: until it ends, up to 2 tasks are worked on at the same time, then 1 again', 'T3 completed', 'T1 completed', 'T2 running', 'T2 completed'],
+			said: 1, end: 'done'
+		});
+	});
+
+	test('AI-25: a task that was set aside is tried again when the user starts it, and still has its own last try', async () => {
+		const clicks: unknown[] = [];
+		const cannot = act({ name: 'report_blocked', args: { kind: 'environment', why: 'The disk is full.', needs: 'room' } });
+		const b: EngineBench = bench({}, {
+			planner: () => planOf(['a', 'b'].map(f => ({ title: `Write ${f}`, done_when: [`${f}.txt says red`], changes: [`${f}.txt`] }))), cases: oneProof,
+			judge: () => judged('block', { causes: ['environment: no room'], why: 'There is no room', progress: 'blocked' }),
+			work: {
+				T1: [cannot, cannot, act(write('a.txt', 'red')), say('a.txt is red.')],
+				T2: [act(read('x')), () => { clicks.push(startNow(b.store, 'T1'), canStartNow(b.store.job, 'T1')); return act(read('x')); }, ...reads(14), act(write('b.txt', 'red')), say('b.txt is red.')]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual({ clicks, goesOn: b.store.events.flatMap(e => e.e === 'unblocked' ? [`${e.task}: ${e.why}`] : []), end: r.stopReason }, {
+			clicks: [{ again: true }, { why: 'It is starting now.', again: true }],
+			goesOn: ['T1: You started it: it is tried again in another way', 'T1: The other tasks are finished: it is tried once more'], end: 'done'
+		});
+	});
+
+	test('AI-25: a limit of the user holds for a task the user starts too', async () => {
+		const b: EngineBench = bench({}, {
+			planner: threeFiles, cases: oneProof,
+			work: { T1: [act(read('x')), () => { startNow(b.store, 'T3'); return act(write('a.txt', 'red')); }, say('a.txt is red.')], T3: [] }
+		}, { limits: { maxSteps: 2 } });
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.count('T3')], ['max_steps', 0]);
 	});
 
 	test('a condition that does not hold: the task is not needed, and nobody calls it open', async () => {

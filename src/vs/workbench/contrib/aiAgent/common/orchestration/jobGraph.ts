@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ticketIdsInText } from '../aiAgentChanges.js';
-import { caseId, childrenOf, currentPlan, depthOf, IJob, IJobFile, IJobNeed, IJobRequirement, IJobStep, IJobTask, isEnded, JobEventInput, JobNews, NeedKind, NeedState, planSteps, stepId, taskOf, TaskState } from './jobModel.js';
+import { caseId, childrenOf, currentPlan, depthOf, IJob, IJobFile, IJobNeed, IJobRequirement, IJobStep, IJobTask, isEnded, JobEventInput, JobNews, JobStore, NeedKind, NeedState, planSteps, stepId, taskOf, TaskState } from './jobModel.js';
 
 /*
  * AI-07: the graph of a job. The first half turns the plan a model wrote (the intake of a request, the parts of a split
@@ -173,22 +173,30 @@ function placesOf(t: IJobTask): readonly string[] {
 	return steps.length && steps.every(s => s.files.some(isPlace)) ? all.filter(isPlace) : all;
 }
 
-/** Why a task cannot be worked on beside another one, as the end of "Waits for "; undefined: it can. */
-function clash(t: IJobTask, other: IJobTask): string | undefined {
+/** Two tasks cannot be worked on at the same time: both change `file`, or nobody knows yet which files `unknown` changes. */
+interface IClash { readonly file?: string; readonly unknown?: 'this' | 'that' }
+
+function clashOf(t: IJobTask, other: IJobTask): IClash | undefined {
 	const mine = placesOf(t);
 	const its = placesOf(other);
 	if (!mine.length || !its.length) {
 		return undefined;
 	}
 	if (!its.every(isPlace) || !mine.every(isPlace)) {
-		return `${other.id}: it is not known yet which files ${its.every(isPlace) ? 'this' : 'that'} task changes`;
+		return { unknown: its.every(isPlace) ? 'this' : 'that' };
 	}
 	const both = mine.find(p => its.some(q => samePlace(p, q)));
-	return both !== undefined ? `${other.id}, which also changes ${both}` : undefined;
+	return both !== undefined ? { file: both } : undefined;
+}
+
+/** Why a task cannot be worked on beside another one, as the end of "Waits for "; undefined: it can. */
+function clash(t: IJobTask, other: IJobTask): string | undefined {
+	const c = clashOf(t, other);
+	return c && (c.file !== undefined ? `${other.id}, which also changes ${c.file}` : `${other.id}: it is not known yet which files ${c.unknown} task changes`);
 }
 
 export function mayRunTogether(a: IJobTask, b: IJobTask): boolean {
-	return clash(a, b) === undefined;
+	return !clashOf(a, b);
 }
 
 // ----- the tickets and files a request names -----
@@ -459,7 +467,8 @@ class JobNow {
 	private starting: readonly IJobTask[] | undefined;
 	private readonly workers: number;
 
-	constructor(private readonly job: IJob, private readonly running: ReadonlySet<string> = new Set(), maxWorkers = 1) {
+	/** `extra`: places beside `maxWorkers`, for tasks the user started when all of those were taken. */
+	constructor(private readonly job: IJob, private readonly running: ReadonlySet<string> = new Set(), maxWorkers = 1, private readonly extra = 0) {
 		this.workers = Math.max(1, Math.floor(maxWorkers) || 1);
 	}
 
@@ -537,6 +546,10 @@ class JobNow {
 		if (n.kind !== 'logical') {
 			return { state: 'open' };
 		}
+		if (t.startNow) {
+			// (the other one has not begun, or it could not have been started: now that one waits)
+			return { state: 'met', why: 'You started it first' };
+		}
 		// (only the same file: no reason to wait for the answer of the user to the other task, or for a task that waits for this one)
 		return !this.goesOn(on) ? { state: 'met', why: `${n.on} cannot go on now` }
 			: this.waitsFor(on, t.id, true) ? { state: 'met', why: `${n.on} waits for this task` } : { state: 'open' };
@@ -599,6 +612,44 @@ class JobNow {
 		return parts.length && !this.goesOn(t) ? { why: `Its part ${parts[0].id}: ${this.hold(parts[0])!.why}`, stuck: true } : undefined;
 	}
 
+	/** Why the user cannot have a task begin now, in one sentence. */
+	notNow(t: IJobTask): string | undefined {
+		if (this.job.end) {
+			return 'The run has ended.';
+		}
+		if (this.end(t) || isEnded(t)) {
+			return t.state === 'completed' ? 'It is done already.' : 'It has ended.';
+		}
+		if (this.openParts(t).length) {
+			return 'It was split into parts. Start one of them.';
+		}
+		if (t.state === 'running' || t.state === 'analyzing') {
+			return 'It is being worked on now.';
+		}
+		if (t.startNow || t.state === 'ready') {
+			return 'It is starting now.';
+		}
+		if (t.blocker?.kind === 'user') {
+			return 'It waits for your answer.';
+		}
+		const needs = t.needs.filter(n => n.kind !== 'logical').map(n => ({ on: n.on, ...this.need(t, n) }));
+		const ids = (state: NeedState) => [...new Set(needs.filter(n => n.state === state).map(n => n.on))];
+		const [missing, open] = [ids('not_met'), ids('open')];
+		if (missing.length) {
+			return `It needs ${listed(missing)}, which ${missing.length > 1 ? 'were' : 'was'} not finished.`;
+		}
+		if (open.length) {
+			return `${listed(open)} ${open.length > 1 ? 'have' : 'has'} to be done first.`;
+		}
+		for (const o of this.job.tasks) {
+			const c = o !== t && (o.state === 'running' || o.state === 'analyzing' || o.state === 'ready') && !this.openParts(o).length ? clashOf(t, o) : undefined;
+			if (c) {
+				return c.file !== undefined ? `${o.id} is changing the same file: ${c.file}.` : `${o.id} is being worked on, and it is not known yet whether both change the same files.`;
+			}
+		}
+		return undefined;
+	}
+
 	private wanted(t: IJobTask, n: IJobNeed): string {
 		switch (n.kind) {
 			case 'data': return n.what ? `"${n.what}" from ${n.on}` : n.on;
@@ -647,15 +698,15 @@ class JobNow {
 		return end === 'completed' || !part ? undefined : `Its part ${end === 'failed' ? notFinished(part.id) : `${part.id} was cancelled`}${part.stateWhy ? `: ${part.stateWhy}` : ''}`;
 	}
 
-	/** The tasks that begin now, the most important first. */
+	/** The tasks that begin now, the most important first. What the user started needs no free place. */
 	next(): readonly IJobTask[] {
 		if (!this.starting) {
 			const busy = this.job.tasks.filter(t => this.running.has(t.id));
-			const free = this.workers - this.running.size;
+			const free = this.workers + this.extra - this.running.size;
 			const starting: IJobTask[] = [];
 			const waiting = this.job.tasks.filter(t => !this.running.has(t.id) && !this.end(t) && !this.hold(t) && !this.openParts(t).length);
-			for (const t of waiting.sort((a, b) => this.chain(b) - this.chain(a) || a.id.localeCompare(b.id, 'en', { numeric: true }))) {
-				if (starting.length < free && [...busy, ...starting].every(o => mayRunTogether(t, o))) {
+			for (const t of waiting.sort((a, b) => Number(!!b.startNow) - Number(!!a.startNow) || this.chain(b) - this.chain(a) || a.id.localeCompare(b.id, 'en', { numeric: true }))) {
+				if ((t.startNow || starting.length < free) && [...busy, ...starting].every(o => mayRunTogether(t, o))) {
 					starting.push(t);
 				}
 			}
@@ -730,8 +781,8 @@ function requirementState(now: JobNow, r: IJobRequirement, tasks: readonly IJobT
  * has not ended and is not in `running` can begin: its end is written before it leaves `running`. A requirement whose tasks
  * have all ended, and not all well, is not (or partly) met; that it is met only the acceptance says.
  */
-export function stateEvents(job: IJob, running: ReadonlySet<string>, maxWorkers: number): JobNews[] {
-	const now = new JobNow(job, running, maxWorkers);
+export function stateEvents(job: IJob, running: ReadonlySet<string>, maxWorkers: number, extra = 0): JobNews[] {
+	const now = new JobNow(job, running, maxWorkers, extra);
 	const tasks = job.tasks.flatMap((t): JobNews[] => {
 		const is = now.state(t);
 		// (why it runs or is ready was said by whoever made it so; what it waits for can change while it waits)
@@ -751,8 +802,35 @@ export function stateEvents(job: IJob, running: ReadonlySet<string>, maxWorkers:
 }
 
 /** Which ready tasks start now, the most important first: the one with the longest row of tasks waiting for it, then the order of the plan. */
-export function nextTasks(job: IJob, running: ReadonlySet<string>, maxWorkers: number): IJobTask[] {
-	return [...new JobNow(job, running, maxWorkers).next()];
+export function nextTasks(job: IJob, running: ReadonlySet<string>, maxWorkers: number, extra = 0): IJobTask[] {
+	return [...new JobNow(job, running, maxWorkers, extra).next()];
+}
+
+/** What the user can do with a task that has not begun, or was set aside. */
+export interface IStartNow {
+	/** Why it cannot begin now, one plain sentence; undefined: it can. */
+	readonly why?: string;
+	/** It was set aside: it is tried again, in another way. */
+	readonly again?: boolean;
+}
+
+/** Whether the user can have a task begin now. For a run that goes on; no model call, no file: it may be asked for every drawing. */
+export function canStartNow(job: IJob, taskId: string): IStartNow {
+	const t = taskOf(job, taskId);
+	const why = t ? new JobNow(job).notNow(t) : `There is no task ${taskId}.`;
+	return { ...(why !== undefined ? { why } : {}), ...(t?.blocker && t.blocker.kind !== 'user' ? { again: true } : {}) };
+}
+
+/**
+ * The user wants a task to begin now: beside the others when every place is taken, and in another way when it was set
+ * aside. The runner hears it from the event. With a `why` in the answer nothing happened (also the second of two clicks).
+ */
+export function startNow(run: Pick<JobStore, 'job' | 'add'>, taskId: string): IStartNow {
+	const now = canStartNow(run.job, taskId);
+	if (now.why === undefined) {
+		run.add({ e: 'start_now', task: taskId });
+	}
+	return now;
 }
 
 /**

@@ -56,6 +56,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	need: { task: 'id', on: 'id', kind: wordsOf<NeedKind>({ data: true, logical: true, completion: true, condition: true }), what: 'text?', when: 'text?', state: wordsOf<NeedState>({ open: true, met: true, not_met: true }), why: 'text?' },
 	blocker: { task: 'id', kind: wordsOf<BlockerKind>({ user: true, dependency: true, environment: true, aside: true }), what: 'text', question: 'id?' },
 	unblocked: { task: 'id', why: 'text?' },
+	start_now: { task: 'id' },
 	plan: { task: 'id', v: 'number', by: wordsOf<EventOf<'plan'>['by']>({ planner: true, program: true }), why: 'text?', differs: 'text?', basis: 'text?', keeps: 'ids?' },
 	step: { id: 'id', title: 'text', why: 'text?', expected: 'texts', calledLike: 'texts?', files: 'texts?', gives: 'texts?', revised: 'text?' },
 	step_state: { id: 'id', state: wordsOf<StepState>({ waiting: true, running: true, checking: true, accepted: true, unproven: true, failed: true, replaced: true }), why: 'text?' },

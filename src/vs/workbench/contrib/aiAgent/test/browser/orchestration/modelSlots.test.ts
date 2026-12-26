@@ -84,6 +84,31 @@ suite('AI-07 SlottedTransport', () => {
 		await Promise.all(probes.map(p => p.p));
 	};
 
+	test('AI-25: one more at once, and one less again: nobody is lost, nobody is cut off', async () => {
+		const server = new ModelServer();
+		const t = new SlottedTransport(server, 1);
+		const all = ['a', 'b', 'c', 'd'].map(n => ask(t, n));
+		await settled();
+		const seen = [server.names];
+		const over = async (name: string) => {
+			server.of(name).answer();
+			server.of(name).end();
+			await settled();
+			seen.push(server.names);
+		};
+		t.addSlots(1);
+		await settled();
+		seen.push(server.names);
+		t.addSlots(-1);
+		await over('a');
+		await over('b');
+		await over('c');
+		await over('d');
+		await Promise.all(all.map(x => x.p));
+		assert.deepStrictEqual(seen, ['a', 'a b', 'a b', 'a b c', 'a b c d', 'a b c d']);
+		await assertFree(t, server, 1);
+	});
+
 	test('at most so many at once; the others follow in the order they came', async () => {
 		const server = new ModelServer();
 		const t = new SlottedTransport(server, 2);

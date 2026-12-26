@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { checkIntake, checkSplit, conditionsDue, fallbackIntake, givenResult, IIntake, IIntakeTask, intakeEvents, mayRunTogether, mayWaitFor, namesIn, needEvents, nextCaseId, nextStepId, nextTaskId, nextTasks, quotedIn, readIntake, samePlace, splitEvents, stateEvents } from '../../../common/orchestration/jobGraph.js';
+import { canStartNow, checkIntake, checkSplit, conditionsDue, fallbackIntake, givenResult, IIntake, IIntakeTask, intakeEvents, mayRunTogether, mayWaitFor, namesIn, needEvents, nextCaseId, nextStepId, nextTaskId, nextTasks, quotedIn, readIntake, samePlace, splitEvents, startNow, stateEvents } from '../../../common/orchestration/jobGraph.js';
 import { applyJobEvent, childrenOf, IJob, IJobTask, isEnded, JobEvent, JobEventInput, newJob, stepOf, taskOf, TaskState } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -457,6 +457,62 @@ suite('AI-07 jobGraph: who can begin, and why not', () => {
 			began: [['T1', 'T4', 'T5'], ['T2'], ['T3']],
 			last: ['T1 completed', 'T2 completed', 'T3 running', 'T4 running', 'T5 completed']
 		});
+	});
+
+	test('AI-25: whether the user can have a task begin now, and why not in one sentence', () => {
+		const p = new Play([{ changes: ['src/a.ts'] }, { changes: ['src/a.ts', 'b.ts'] }, { needs: ['T1', 'T5'] }, {}, {}, { changes: ['unknown'] }, { needs: ['T8'] }, {}, { size: 'large' }, {}, {}, { needs: ['T1'] }], 1);
+		p.running.add('T1');
+		p.refresh().end('T4').end('T8', 'failed');
+		p.add(...splitEvents(p.task('T9'), checkSplit(p.job, p.task('T9'), { parts: ['p1', 'p2'] }).parts, ''), aside('T10'),
+			{ e: 'question', id: 'Q1', question: 'Which one?', task: 'T11' }, { e: 'blocker', task: 'T11', kind: 'user', what: 'Which one?', question: 'Q1' });
+		p.refresh();
+		const unknown = { why: 'T1 is being worked on, and it is not known yet whether both change the same files.' };
+		const now = () => Object.fromEntries([...p.job.tasks.map(t => t.id), 'T99'].map(id => [id, canStartNow(p.job, id)]));
+		assert.deepStrictEqual(now(), {
+			T1: { why: 'It is being worked on now.' }, T2: { why: 'T1 is changing the same file: src/a.ts.' }, T3: { why: 'T1 and T5 have to be done first.' }, T4: { why: 'It is done already.' }, T5: {},
+			T6: unknown, T7: { why: 'It needs T8, which was not finished.' }, T8: { why: 'It has ended.' },
+			T9: { why: 'It was split into parts. Start one of them.' }, T10: { again: true }, T11: { why: 'It waits for your answer.' }, T12: { why: 'T1 has to be done first.' }, 'T9.1': unknown, 'T9.2': unknown, T99: { why: 'There is no task T99.' }
+		});
+		p.add({ e: 'end', state: 'stopped' });
+		assert.deepStrictEqual([...new Set(Object.values(now()).map(x => x.why))], ['The run has ended.', 'There is no task T99.']);
+	});
+
+	test('AI-25: what the user starts begins beside the others when every place is taken, once; then as many as before', () => {
+		const p = new Play([{}, {}, {}, {}, {}, {}], 2);
+		const run = { job: p.job, add: (ev: JobEventInput) => { const event = { ...ev, at: AT } as JobEvent; applyJobEvent(p.job, event); return event; } };
+		const next = (extra: number) => nextTasks(p.job, p.running, 2, extra).map(t => t.id);
+		p.start();
+		const clicks = [startNow(run, 'T5'), startNow(run, 'T5'), startNow(run, 'T1')];
+		const began = [next(0)];
+		p.running.add('T5');
+		p.refresh();
+		// (the click is over: it is a running task like the others)
+		began.push([String(p.task('T5').startNow)], next(1));
+		p.end('T1');
+		began.push(next(1));
+		p.running.add('T3');
+		p.refresh().end('T5');
+		began.push(next(0));
+		p.end('T2');
+		began.push(next(0));
+		assert.deepStrictEqual({ clicks, began }, {
+			clicks: [{}, { why: 'It is starting now.' }, { why: 'It is being worked on now.' }],
+			began: [['T5'], ['undefined'], [], ['T3'], [], ['T4']]
+		});
+	});
+
+	test('AI-25: only the order was in the way: what the user starts comes first, and the other one waits for it', () => {
+		const p = new Play([{ changes: ['z.ts'] }, { changes: ['a.ts'] }, { changes: ['a.ts'] }], 1);
+		p.add({ e: 'need', task: 'T3', on: 'T2', kind: 'logical', state: 'open' });
+		p.running.add('T1');
+		p.refresh();
+		const before = p.states('T3');
+		assert.deepStrictEqual(startNow({ job: p.job, add: ev => { const event = { ...ev, at: AT } as JobEvent; applyJobEvent(p.job, event); return event; } }, 'T3'), {});
+		p.refresh();
+		assert.deepStrictEqual([before, nextTasks(p.job, p.running, 1).map(t => t.id)], [['T3 blocked: Waits for T2 (it also changes a.ts)'], ['T3']]);
+		p.running.add('T3');
+		p.refresh().end('T1');
+		assert.deepStrictEqual([p.start(), p.states('T2', 'T3'), canStartNow(p.job, 'T2')], [[], ['T2 queued: Waits for T3, which also changes a.ts', 'T3 running'], { why: 'T3 is changing the same file: a.ts.' }]);
 	});
 
 	test('a task that is worked on keeps its state and what it got', () => {
