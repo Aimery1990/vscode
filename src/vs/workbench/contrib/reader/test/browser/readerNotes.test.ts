@@ -9,8 +9,28 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 // too (the browser file would pull the whole workbench layer, and its CSS, into a Node run)
 import { noteDescription, InMemoryNoteFileService, parseNoteMeta, parseTicketMetaFields, firstExcerptLine, firstNonEmptyLine, pageMentionIn, readNoteBodyText, readNoteChildren, stripTicketFrontMatter } from '../../common/readerNotes.js';
 
+// Minimal tdd shell (the same one the common notes suite uses): the compiled file is an ES module that calls the
+// tdd globals `suite` / `test`, which the project's mocha (`--ui=tdd`) provides. Under a bare `node --test` only
+// `describe` / `test` / the hooks of `node:test` exist, so the missing ones are filled in from there (a dynamic
+// import, so the file keeps the repo's import rules). A runner that already provides a global keeps its own.
+try {
+	const nodeTest = await import('node:test');
+	const g = globalThis as Record<string, unknown>;
+	g['suite'] ??= (name: string, body: () => void): void => { nodeTest.describe(name, body); };
+	g['test'] ??= (name: string, body: () => void | Promise<void>): void => { void nodeTest.test(name, body); };
+	g['setup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteSetup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteTeardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.after(body); };
+	g['teardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.afterEach(body); };
+} catch {
+	// no `node:test` here (a browser test page): the runner's own `suite` / `test` globals are used
+}
+
 suite('UI-178 Reader note helpers', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	// the disposable-leak check is optional: it runs under mocha and stays quiet under a bare node
+	if (typeof ensureNoDisposablesAreLeakedInTestSuite === 'function') {
+		ensureNoDisposablesAreLeakedInTestSuite();
+	}
 
 	test('noteDescription is the quote, the source line and an empty My notes section', () => {
 		const text = noteDescription('The quick brown fox', 'fox.pdf', 3);
