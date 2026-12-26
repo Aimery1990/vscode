@@ -19,6 +19,7 @@ import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
  *   none a.txt        there is no such file
  *   spoil a.txt       a bad test: it writes the same text into the file every time
  *   found r/x.json    a test that starts the program: it writes what it found, another text each time
+ *   shows r/x a.txt   the same: it writes what the file says
  *   drop a.txt        a bad test: it deletes the file
  *   nonsense ...      a program that is not there
  * Joined with " && ".
@@ -243,6 +244,10 @@ export class EngineBench {
 			}
 			if (verb === 'found') {
 				this.save(file, `{ "run": "${['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven'][Math.min(++this.starts, 7)]}" }`);
+				continue;
+			}
+			if (verb === 'shows') {
+				this.save(file, this.files.get(word));
 				continue;
 			}
 			if (verb === 'garbled') {

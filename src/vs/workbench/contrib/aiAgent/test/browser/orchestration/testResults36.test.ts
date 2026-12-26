@@ -69,9 +69,9 @@ suite('AI-36 a test leaves results', () => {
 		};
 		const no = `command not_run The test itself changed files (${FACTS}), so it does not count`;
 		assert.strictEqual(await run('{ "run": "ten" }'), 'command pass');
-		assert.ok((await run(undefined)).startsWith(`${no}: the work has to bring such a file, and `));
+		assert.strictEqual(await run(undefined), `command fail The work has to bring such a file, and it is not there: only the test makes it (${FACTS})`);
 		const other = await run('{ "run": "ten", "failed": "all" }');
-		assert.ok(other.startsWith(`${no}: the work has to bring such a file, and `) && other.includes('failed'), other);
+		assert.ok(other.startsWith('command fail The work has to bring such a file, and the one that is there does not say what the program gives now (') && other.includes('failed'), other);
 		// (what a tool of the worker wrote is the work: a test that writes over it does not count)
 		assert.strictEqual(await run(undefined, '{ "run": "ten" }'), no);
 	});
@@ -86,11 +86,50 @@ suite('AI-36 a test leaves results', () => {
 			await b.run();
 			return results(b)[0] ?? b.story().join('\n');
 		};
-		const no = `command not_run The test itself changed files (${FACTS}), so it does not count: the work has to bring such a file, and it is only there when the test makes it (${FACTS})`;
+		const no = `command fail The work has to bring such a file, and it is not there: only the test makes it (${FACTS})`;
 		const needs = (line: string) => ({ requirements: [{ id: 'R1', title: 'What the user wants', quote: '', done_when: [LINE, line] }] });
 		assert.deepStrictEqual([
 			await run({}, {}), await run({}, {}, 'Write what the program found to results/facts.json'), await run({}, needs('results/facts.json has what the program found')), await run({ gives: ['results/facts.json with what it found'] }, {})
 		], ['command pass', no, no, no]);
+	});
+
+	test('the file is missing: the work goes back until it is there. When a later task changes what it shows, it is made anew at the end, not after each task', async () => {
+		const SEEN = '/p/results/seen.txt', line = `${SEEN} has what the program shows`, OLD = 'does not say what the program gives now';
+		const judged: string[] = [];
+		// (the worker starts the program itself)
+		const makes = (text: string) => () => { b.save(SEEN, b.files.get('a.txt')); return say(text); };
+		const b: EngineBench = bench({
+			planner: () => planOf([{ title: 'Make it red', done_when: [LINE, line], changes: ['a.txt'] }, { title: 'Make it bold', done_when: ['a.txt says bold'], changes: ['a.txt'], needs: [{ task: 'T1', what: 'red', if: '' }] }]),
+			cases: user => ({ cases: user.includes(`- ${line}`) ? [proof(LINE, 'has a.txt red'), proof(line, `shows ${SEEN} a.txt && has ${SEEN} red`)] : [proof('a.txt says bold', 'has a.txt bold')] }),
+			judge: user => { judged.push(user); return { causes: ['executor: the file is missing'], progress: 'partial', decision: 'retry', why: 'Nobody made the file', evidence: ['C2'], next: 'Start the program once', wrong_cases: [], expected: [], keep: true, question: '' }; },
+			work: {
+				T1: [act(write('a.txt', 'red')), say('It is red.'), makes('The file is there.')], T2: [act(write('a.txt', 'red and bold')), say('It is bold.')],
+				T3: [makes('I made it anew.')]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual(b.story('got', 'judge', 'task', 'end').filter(s => /C2 |judge|^task|end/.test(s)), [
+			'task T1 by plan: Make it red', 'task T2 by plan: Make it bold', 'got T1/S1/C2 fail', 'judge: retry, partial', 'got T1/S1/C2 pass', `task T3 by acceptance: Repair: ${line} (shows ${SEEN} a.txt && has ${SEEN} red)`, 'end done'
+		], b.story().join('\n'));
+		assert.deepStrictEqual([r.stopReason, b.files.get(SEEN), judged.length, judged[0].includes('it is not there: only the test makes it'), b.readBy('T3').includes(OLD)], ['done', 'red and bold', 1, true, true], b.readBy('T3'));
+	});
+
+	test('a later step of the same task changes what the file shows: that is told, and the step does not go back for it', async () => {
+		const SEEN = '/p/results/seen.txt', line = `${SEEN} has what the program shows`;
+		const steps = [{ title: 'Red', why: 'It was asked for', expected: [line], files: ['a.txt'] }, { title: 'Bold', why: 'It was asked for', expected: ['a.txt says bold'], files: ['a.txt'] }];
+		const b: EngineBench = bench({
+			planner: () => planOf([{ title: 'Make it red and bold', done_when: [line, 'a.txt says bold'], size: 'large' }]),
+			cases: user => ({ cases: [/=== THE STEP ===[^=]*Expected:\n- a\.txt says bold/.test(user) ? proof('a.txt says bold', 'has a.txt bold') : proof(line, `shows ${SEEN} a.txt && has ${SEEN} red`)] }),
+			work: {
+				T1: [
+					act({ name: 'submit_plan', args: { steps } }), act(write('a.txt', 'red')), () => { b.save(SEEN, b.files.get('a.txt')); return act({ name: 'submit_step_result', args: { result: 'It is red' } }); },
+					act(write('a.txt', 'red and bold')), act({ name: 'submit_step_result', args: { result: 'It is bold' } }), say('It is red and bold.')
+				]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.store.job.tasks[0].steps.map(s => s.state), b.files.get(SEEN), b.count('judge')], ['done', ['accepted', 'unproven'], 'red', 0], b.story().join('\n'));
+		assert.match(b.store.job.tasks[0].steps[1].stateWhy ?? '', /the one that is there does not say what the program gives now/);
 	});
 
 	test('two tests write the same file: the Verifier is told which test wrote which, and reads the one it names', async () => {

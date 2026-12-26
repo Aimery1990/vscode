@@ -82,6 +82,8 @@ type Run = {
 	readonly began: number;
 	/** AI-36: what it wrote in files of results. */
 	readonly left?: readonly ILeftFile[];
+	/** AI-36: it failed only because a file the work has to bring is not there, or not as the program gives it now. */
+	readonly lacks?: true;
 };
 
 /** A test that failed, and how. */
@@ -467,8 +469,9 @@ export class Verification {
 				this.tell(c.id, 'over');
 			} else {
 				left.add(c.command, run.left);
-				// (what the shell could read before the work and cannot read now: this is what the work says)
-				told(unreadable ? { ...r, got: 'fail' } : r);
+				// (what the shell could read before the work and cannot read now: this is what the work says. And a file an
+				// earlier step brought is made anew at the end, not after each step that changes the code)
+				told(unreadable ? { ...r, got: 'fail' } : run.lacks && !own.includes(c) ? { ...r, got: 'not_run' } : r);
 			}
 		};
 		// (what builds the program comes first: the others have to try the new one)
@@ -766,7 +769,11 @@ export class Verification {
 			const [masked, inFull] = [texts(host.mask), texts(host.maskSecrets)];
 			return { id: c.id, got, ...masked, ms: r.ms, ...(masked.why !== inFull.why || masked.evidence !== inFull.evidence ? { inFull } : {}) };
 		};
-		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${r.lacks ? `: ${r.lacks}` : ''}` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
+		if (r.lacks?.fails && !r.notRun && !r.timedOut) {
+			const { why } = r.lacks;
+			return { r: result('fail', [r.exitCode ? `Exit code ${r.exitCode}` : '', `${why[0].toUpperCase()}${why.slice(1)}`].filter(x => x).join('. ')), broken: false, lacks: true, began, left: r.left };
+		}
+		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${r.lacks ? `: ${r.lacks.why}` : ''}` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
 		if (notRun) {
 			return { r: result('not_run', notRun), broken: false, began, left: r.left };
 		}

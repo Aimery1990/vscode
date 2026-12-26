@@ -61,10 +61,12 @@ export interface IWrittenResults {
 /** What a test left in a file of results, before it went back. */
 export interface ILeftFile { readonly path: string; readonly bytes: VSBuffer }
 
+export interface ILack { readonly why: string; readonly fails: boolean }
+
 export interface ILoneResult extends ICheckCommandResult {
 	readonly left?: readonly ILeftFile[];
-	/** Why a file of results is one of `changed`: the work has to bring it. */
-	readonly lacks?: string;
+	/** Why a file of results is one of `changed`: the work has to bring it. `fails`: it surely did not (else only this test cannot show it). */
+	readonly lacks?: ILack;
 }
 
 export interface ILoneTest {
@@ -209,7 +211,7 @@ async function withoutResults(points: IJobPoints, results: ITestResults, { befor
 	const still = new Set((await points.since(before, files)).map(f => f.path));
 	const back = files.filter(p => results.isResult(p) && !still.has(p));
 	const left: ILeftFile[] = [];
-	const lacks: string[] = [];
+	const lacks: ILack[] = [];
 	const nothing = new Set<string>();
 	for (const path of back) {
 		const isAskedFor = results.isAskedFor(path);
@@ -224,22 +226,22 @@ async function withoutResults(points: IJobPoints, results: ITestResults, { befor
 			nothing.add(path);
 		}
 	}
-	return { changed: files.filter(p => !nothing.has(p)), ...(left.length ? { left } : {}), ...(lacks.length ? { lacks: lacks[0] } : {}) };
+	return { changed: files.filter(p => !nothing.has(p)), ...(left.length ? { left } : {}), ...(lacks.length ? { lacks: lacks.find(l => l.fails) ?? lacks[0] } : {}) };
 }
 
 /** What is missing at a file of results that was asked for. A test that makes it itself cannot show that it is there, or that it is right. */
-function lackOf({ isOld }: ITestResults, { path, before, after }: IFileBeforeAfter, vary: ReadonlySet<number> | undefined): string | undefined {
+function lackOf({ isOld }: ITestResults, { path, before, after }: IFileBeforeAfter, vary: ReadonlySet<number> | undefined): ILack | undefined {
 	if (before === undefined) {
 		// (a name with a number or a time can be another one each time: then no work can bring just this file)
-		return shapeOf(path) === path ? `the work has to bring such a file, and it is only there when the test makes it (${path})`
-			: `this file is only there when the test makes it, so the test does not show what the work brought (${path})`;
+		return shapeOf(path) === path ? { why: `the work has to bring such a file, and it is not there: only the test makes it (${path})`, fails: true }
+			: { why: `this file is only there when the test makes it, so the test does not show what the work brought (${path})`, fails: false };
 	}
 	if (after === undefined) {
-		return `the test itself takes this file away, so it does not show what the work did with it (${path})`;
+		return { why: `the test itself takes this file away, so it does not show what the work did with it (${path})`, fails: false };
 	}
 	const other = isText(before) && isText(after) ? otherThan(before, after, vary) : undefined;
-	return other ? `the work has to bring such a file, and the one the test makes says something else (${path}: "${other.made}" and not "${other.brought}")`
-		: !isText(before) && isOld(path) ? `the work has to bring such a file, and the one that is there was made before the last change of the code (${path})` : undefined;
+	return other ? { why: `the work has to bring such a file, and the one that is there does not say what the program gives now (${path}: "${other.brought}", and now it gives "${other.made}")`, fails: true }
+		: !isText(before) && isOld(path) ? { why: `the work has to bring such a file, and the one that is there was made before the last change of the code (${path})`, fails: true } : undefined;
 }
 
 interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note' | 'results'> {

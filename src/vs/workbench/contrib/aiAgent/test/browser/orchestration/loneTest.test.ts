@@ -695,13 +695,13 @@ suite('AI-07 a test must not touch the work', () => {
 			const FILE = 'results/facts.json';
 			const facts = (n: number, total = 1234, more = '') => `{"ms": ${n * 3}, "at": "2026-12-26 10:11:0${n}", "id": "a${n}f", "total": ${total}}${more}`;
 			const play: Play = (disk, n) => { disk[FILE] = facts(n); };
-			const lack = (r: ILoneResult) => r.lacks?.replace('/p/', '');
+			const lack = (r: ILoneResult) => r.lacks && `${r.lacks.fails ? '' : 'NOT SURE: '}${r.lacks.why.replace('/p/', '')}`;
 			for (const [brought, not] of [
 				[facts(9), undefined],
-				[undefined, 'it is only there when the test makes it (results/facts.json)'],
+				[undefined, 'it is not there: only the test makes it (results/facts.json)'],
 				// (made of a part of the orders only: the test finds the number it made itself)
-				[facts(9, 12), 'the one the test makes says something else (results/facts.json: ", total : 1234 }" and not ", total : 12 }")'],
-				[facts(9, 1234, ' and an error'), 'the one the test makes says something else (results/facts.json: "total : 1234 }" and not "total : 1234 } and an error")']
+				[facts(9, 12), 'the one that is there does not say what the program gives now (results/facts.json: ", total : 12 }", and now it gives ", total : 1234 }")'],
+				[facts(9, 1234, ' and an error'), 'the one that is there does not say what the program gives now (results/facts.json: "total : 1234 } and an error", and now it gives "total : 1234 }")']
 			] as const) {
 				const t = await lone({ [FILE]: brought }, play, { results: { asked: [FILE] } });
 				for (const runs of [2, brought ? 4 : 3]) {
@@ -714,11 +714,11 @@ suite('AI-07 a test must not touch the work', () => {
 
 		test('the work has to bring a picture: it has to be there, and to be newer than the code', async () => {
 			const FILE = 'results/shot.gif';
-			for (const [brought, old, not] of [['GIF89a x', false, undefined], ['GIF89a x', true, 'made before the last change of the code'], [undefined, false, 'only there when the test makes it']] as const) {
+			for (const [brought, old, not] of [['GIF89a x', false, undefined], ['GIF89a x', true, 'made before the last change of the code'], [undefined, false, 'it is not there: only the test makes it']] as const) {
 				const t = await lone({ [FILE]: brought }, (disk, n) => { disk[FILE] = `GIF89a ${n}`; }, { results: { asked: [FILE], ...(old ? { old: [FILE] } : {}) } });
 				const r = await t.run();
 				assert.deepStrictEqual([t.changed(r), await t.disk()], [not ? [FILE] : [], brought ? { [FILE]: brought } : {}]);
-				assert.ok(not ? r.lacks?.includes(not) : !r.lacks, r.lacks);
+				assert.ok(not ? r.lacks?.fails && r.lacks.why.includes(not) : !r.lacks, r.lacks?.why);
 			}
 		});
 
@@ -730,7 +730,7 @@ suite('AI-07 a test must not touch the work', () => {
 			assert.deepStrictEqual([(await t.run()).lacks, t.runs()], [undefined, 2]);
 			isRepaired = true;
 			const r = await t.run();
-			assert.deepStrictEqual([t.changed(r), t.runs(), r.lacks?.includes('"{ total : 1234 }" and not "{ total : 412 }"')], [[FILE], 4, true], r.lacks);
+			assert.deepStrictEqual([t.changed(r), t.runs(), r.lacks?.why.includes('"{ total : 412 }", and now it gives "{ total : 1234 }"')], [[FILE], 4, true], r.lacks?.why);
 			// (the same text: nothing to try out)
 			await t.write(FILE, '{"total": 1234}');
 			assert.deepStrictEqual([t.changed(await t.run()), t.runs()], [[], 5]);
@@ -741,14 +741,14 @@ suite('AI-07 a test must not touch the work', () => {
 			const gone = await lone({ 'results/run-1.json': '{}' }, disk => { disk['results/run-1.json'] = undefined; }, { results: { asked: ['results/run-1.json'] } });
 			for (const [t, why] of [[stamp, 'this file is only there when the test makes it, so the test does not show what the work brought'], [gone, 'the test itself takes this file away, so it does not show what the work did with it']] as const) {
 				const r = await t.run();
-				assert.deepStrictEqual([r.changed.length > 0, r.lacks?.startsWith(why)], [true, true], r.lacks);
+				assert.deepStrictEqual([r.changed.length > 0, r.lacks?.why.startsWith(why), r.lacks?.fails], [true, true, false], r.lacks?.why);
 			}
 			const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toTimeString().slice(0, 5);
 			for (const [opens, isFine] of [['09:00', true], ['10:00', false]] as const) {
 				const t = await lone({ 'reports/summary.txt': `Report of ${at(90)}\nopens ${opens}` }, disk => { disk['reports/summary.txt'] = `Report of ${at(0)}\nopens 09:00 `; }, { results: { asked: ['reports/summary.txt'] } });
 				const isNow = [at(-10), at(10)].some(x => x.slice(1, 2) === '9' || x.slice(1, 2) === '0');
 				const r = await t.run();
-				assert.ok(isNow || !r.lacks === isFine, r.lacks);
+				assert.ok(isNow || !r.lacks === isFine, r.lacks?.why);
 			}
 		});
 
