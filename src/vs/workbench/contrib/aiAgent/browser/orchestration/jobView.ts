@@ -603,7 +603,8 @@ export class JobView extends Disposable {
 		const step = t.steps.find(x => testNow(job, x)) ?? currentStep(t);
 		const steps = planSteps(t);
 		const place = step ? `step ${steps.indexOf(step) + 1} of ${steps.length}${steps.length > 1 ? `, ${step.title}` : ''} ` : '';
-		const doing = t.state === 'analyzing' || !step ? { words: 'planning' } : stepNow(job, step, replies);
+		// (for a moment after its last step a task has no current one: it is not planned again)
+		const doing = step && t.state !== 'analyzing' ? stepNow(job, step, replies) : { words: steps.length && t.state !== 'analyzing' ? 'finishing' : 'planning' };
 		const { since } = this.seen.time(t.id, true);
 		return {
 			key: t.id, sig: '',
