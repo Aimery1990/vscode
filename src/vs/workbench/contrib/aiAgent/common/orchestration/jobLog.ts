@@ -43,6 +43,7 @@ const BLOCKED = wordsOf<BlockedKind>({ user: true, dependency: true, environment
 
 const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	start: { id: 'text', round: 'number', request: 'text', model: 'text?', asked: 'text?' },
+	own_rules: { text: 'text' },
 	phase: { phase: wordsOf<JobPhase>({ planning: true, working: true, accepting: true, writing: true, ended: true }) },
 	goal: { goal: 'text', constraints: 'texts', commits: 'flag?' },
 	question: { id: 'id', question: 'text', assume: 'text?', task: 'id?' },

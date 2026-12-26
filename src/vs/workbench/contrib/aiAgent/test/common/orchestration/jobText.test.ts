@@ -290,6 +290,7 @@ suite('Agent engine: the words about a job', () => {
 		const on = 'T1/S1';
 		const lines: Record<JobEventKind, readonly (readonly [JobEventInput, string | undefined])[]> = {
 			start: [[{ e: 'start', id: 'j', round: 1, request: 'Do it' }, 'note: The work begins'], [{ e: 'start', id: 'j', round: 3, request: 'Do it' }, 'note: Round 3: the work goes on']],
+			own_rules: [[{ e: 'own_rules', text: 'No new packages' }, undefined]],
 			phase: [[{ e: 'phase', phase: 'accepting' }, 'test: The final check of everything begins'], [{ e: 'phase', phase: 'writing' }, 'work: The answer is being written'], [{ e: 'phase', phase: 'working' }, undefined]],
 			goal: [[{ e: 'goal', goal: 'A page', constraints: [] }, 'plan: Goal: A page'], [{ e: 'goal', goal: '', constraints: [] }, undefined]],
 			question: [[{ e: 'question', id: 'Q2', question: 'How often?', assume: 'daily' }, 'note: Not said in the request: How often? Taken for now: daily.'], [{ e: 'question', id: 'Q1', question: 'Which one?', task: 'T1' }, 'note: T1 asks you: Which one?']],
@@ -409,10 +410,10 @@ suite('Agent engine: the words about a job', () => {
 			'State: Done.',
 			`Started: ${formatAbsoluteRunTime(job.at)}, model: gpu-llm`,
 			'',
-			'Request',
+			'What you wrote',
 			'  Fix the year in the footer: it still says 2025.',
 			'',
-			'What you asked for',
+			'How the AI understood it',
 			'R1 The footer shows the right year [Met]',
 			'  Your words: "Fix the year in the footer"',
 			'  Done when:',

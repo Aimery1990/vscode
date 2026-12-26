@@ -205,7 +205,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		limits: { maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY, timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined, maxTotalTokens: c.agentMaxTokens },
 		options: { maxWorkers: c.agentConcurrentTasks, verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
 		request: input.goal, ...earlierWork(input, run, !!o.earlier), language: run.cardLanguage,
-		rules: rulesOf(input), asked: askedIn(input), notGoingOn: o.notGoingOn,
+		rules: rulesOf(input), ownRules: input.instructions?.trim() || undefined, asked: askedIn(input), notGoingOn: o.notGoingOn,
 		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => o.earlier!.left[task] && withReadAgain(o.earlier!.left[task]) } : {}),
 		worker: (name, role) => {
 			const w = run.makeWorker(name, role, true);
