@@ -736,6 +736,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	}
 	/** AI-07: the calls of a job (their numbers) that touched something protected. */
 	const protectedCalls = new Set<number>();
+	const openCalls = new Map<string, { readonly no?: number; readonly tool: string; readonly args: Readonly<Record<string, unknown>> }>();
+	live.openCalls = openCalls;
 	/** The changed files in protected locations: how the list of changes calls them. */
 	const protectedFiles = new Map<string, string>();
 	let taskKnown = false;
@@ -1682,6 +1684,14 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				} else if (e.kind === 'tool_call' && place) {
 					placeOf.set(e.call.id, place);
 				}
+				if (e.kind === 'tool_call') {
+					openCalls.set(e.call.id, { no: place?.no, tool: e.call.name, args: e.call.args });
+				} else if (e.kind === 'tool_result') {
+					if (e.outcome.protected && place?.no !== undefined) {
+						protectedCalls.add(place.no);
+					}
+					openCalls.delete(e.call.id);
+				}
 				if (e.kind !== 'tool_call' || beside) {
 					log(r => r.event(inRun(e), e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined, place));
 				}
@@ -1720,9 +1730,6 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					}
 					case 'tool_result':
 						live.toolCalls++;
-						if (e.outcome.protected && place?.no !== undefined) {
-							protectedCalls.add(place.no);
-						}
 						if (e.call.name === TOOL_HELP_TOOL || e.call.argsProblem) {
 							// CI-247: these calls never reach invokeTool, but they can repeat for ever too
 							noProgress.onResult(e.call.name, e.outcome.text, !!e.call.argsProblem, e.call.argsProblem ? undefined : e.call.args);

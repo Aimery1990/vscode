@@ -20,7 +20,7 @@ import { JobStore } from '../common/orchestration/jobModel.js';
 /** What a run knows of protected locations (RunLogProtection). */
 export interface IRunWithProtection {
 	masker(): Promise<(text: string) => string>;
-	isNamedIn(r: IPermissionRequest): Promise<boolean>;
+	isNamedIn(r: Pick<IPermissionRequest, 'tool' | 'args'>): Promise<boolean>;
 	pathMasker(): Promise<(text: string) => string>;
 }
 
@@ -58,6 +58,8 @@ export interface IAiAgentLiveRun {
 	job?: JobStore;
 	/** UI-223: the numbers of its calls that touched a protected place (for whoever sends the calls of `job`). */
 	protectedCalls?: ReadonlySet<number>;
+	/** The calls that have not ended, with what they were made: nobody has judged yet whether they touch a protected place. `no`: the number in the job. */
+	openCalls?: ReadonlyMap<string, { readonly no?: number; readonly tool: string; readonly args: Readonly<Record<string, unknown>> }>;
 	/** UI-218: a card of a workflow node: the folder of its workflow (node ids repeat in other workflows). */
 	workflow?: string;
 	/** CI-264: its masker takes out what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */

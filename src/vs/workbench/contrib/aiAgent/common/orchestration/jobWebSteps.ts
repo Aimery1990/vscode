@@ -24,6 +24,8 @@ export interface IWebJob {
 	readonly protectedCalls: ReadonlySet<number>;
 	/** Nobody has looked yet at what a call touches that has not ended: only its tool is said. */
 	readonly hideOpen?: boolean;
+	/** Of these calls (of `protectedCalls`) the reason is not said either: it may name the place in words nobody has looked for yet. */
+	readonly noReason?: ReadonlySet<number>;
 	/** The arguments and the result, from the log (nothing protected is in it); undefined: it is not there. */
 	callText(no: number): Promise<string | undefined>;
 }
@@ -89,7 +91,7 @@ export async function webStepsOfJob(w: IWebJob, request: IWebStepsRequest, safe:
 		return [
 			`Step: ${words(c)}`,
 			`Belongs to: ${callPlaceWords(w.job, c)}`,
-			...(call.why ? [`Reason: ${call.why}`] : []),
+			...(call.why && !w.noReason?.has(call.no) ? [`Reason: ${call.why}`] : []),
 			`Result: ${[call.state === 'running' ? over ? 'Interrupted' : 'Running' : call.notRun ?? { ok: 'OK', failed: 'Failed', blocked: 'Not run' }[state as 'ok' | 'failed' | 'blocked'], formatRunDuration(call.ms)].filter(x => x).join(', ')}`,
 			...(changed.length ? [`Changed: ${changed.join(', ')}`] : [])
 		];
