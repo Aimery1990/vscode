@@ -24,6 +24,7 @@ import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
  */
 
 type Args = Record<string, unknown>;
+interface IPart { readonly text?: string; readonly image_url?: { readonly url: string } }
 /** One turn of an Executor: a text, tool calls, or both. */
 export interface IWorkTurn { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Args }[] }
 /** `read` is the newest message of the conversation, `first` its beginning. */
@@ -200,10 +201,11 @@ export class EngineBench {
 			// (the others get their turn, as with a real server)
 			await new Promise<void>(done => setTimeout(done, 1));
 			this.now--;
-			const body = JSON.parse(options.data as string) as { messages: { role: string; content: string }[] };
+			const body = JSON.parse(options.data as string) as { messages: { role: string; content: string | IPart[] }[] };
 			const [system, ...messages] = body.messages;
-			const by = nameOf(system.content);
-			const said = this.reply(by ? system.content : '', messages.map(m => ({ role: m.role, content: String(m.content ?? '') })));
+			const textOf = (content: string | IPart[] | null) => Array.isArray(content) ? content.map(p => p.text ?? `[picture ${p.image_url?.url}]`).join('\n') : content ?? '';
+			const by = nameOf(textOf(system.content));
+			const said = this.reply(by ? textOf(system.content) : '', messages.map(m => ({ role: m.role, content: textOf(m.content) })));
 			if (typeof (said as { status?: number }).status === 'number') {
 				const { status, error } = said as { status: number; error: string };
 				return { res: { statusCode: status, headers: {} }, stream: bufferToStream(VSBuffer.fromString(error)) };

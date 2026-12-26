@@ -6,10 +6,11 @@ import { getOrSet } from '../../../../../base/common/map.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
 import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
-import { backgroundIdOf, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
+import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
 import { filesOfCommand, IsNamed } from '../commandFiles.js';
 import { callWorked, changesText } from '../deliveryCheck.js';
 import { IFileBeforeAfter, isSameFile } from '../fileProgress.js';
+import { isPictureName } from '../pictures.js';
 import { someNames } from '../restorePoints.js';
 import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
@@ -49,6 +50,8 @@ interface IFact extends IJobFact {
 	readonly earlier?: boolean;
 	/** The file a read tool was called on. */
 	readonly read?: string;
+	/** The picture that was looked at. */
+	readonly picture?: string;
 	/** It was not run: the model has the same result already. */
 	readonly repeat: boolean;
 	/** The paths of the changed files. */
@@ -294,7 +297,7 @@ export class JobFacts {
 			ok: callWorked(outcome.text, !!outcome.isError) && !outcome.blocked && !outcome.notRun && !outcome.commandFailed && !call.argsProblem,
 			changed: outcome.made?.length ? outcome.made : files.length ? files : outcome.realChange ? [words || shortName(call.name)] : [],
 			files, aside: unnamed(outcome.overwritten), shared: unnamed(outcome.overwrittenBeside), repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
-			...(ended ? { ended } : {}), ...(call.name === READ_FILE_TOOL && typeof read === 'string' ? { read } : {}), ...(outcome.passed ? { passed: outcome.passed } : {})
+			...(ended ? { ended } : {}), ...(call.name === READ_FILE_TOOL && typeof read === 'string' ? { read } : {}), ...(call.name === LOOK_AT_IMAGE_TOOL && typeof read === 'string' ? { picture: read } : {}), ...(outcome.passed ? { passed: outcome.passed } : {})
 		});
 	}
 
@@ -393,6 +396,12 @@ export class JobFacts {
 		// (the first one of each file; one that surely changed it says more than two that may have)
 		maybe.filter(of).forEach(a => out.some(o => o.path === a.path) || out.push(a));
 		return out.map(({ path, command, shared }) => ({ path, command, ...(shared ? { shared } : {}) }));
+	}
+
+	/** AI-35: the pictures its calls made or looked at, the newest first. */
+	picturePaths(task: string | undefined): string[] {
+		const looked = (f: IFact) => f.tool === LOOK_AT_IMAGE_TOOL && f.ok ? [f.picture ?? f.call] : [];
+		return [...new Set(this.list(task).reverse().flatMap(f => [...looked(f), ...f.files.filter(isPictureName)]))];
 	}
 
 	/** The paths of the files its calls changed (also by a command). */

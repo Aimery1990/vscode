@@ -68,6 +68,8 @@ export interface IAgentToolCall {
 export interface IAgentToolOutcome {
 	readonly text: string;
 	readonly isError?: boolean;
+	/** AI-35: pictures the model gets after the results of the step (one it looks at itself). */
+	readonly images?: readonly IAgentImage[];
 	/** Set when the call was not run (not allowed, outside the change scope, recursion ...): the reason. */
 	readonly blocked?: string;
 	/** CI-246: who or what stopped a call that was not run, for its step (the model reads `text`). */

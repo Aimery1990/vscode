@@ -54,6 +54,7 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	anyagent_read_run_log: 'Reading the run log',
 	anyagent_list_files: 'Listing files',
 	anyagent_read_file: 'Reading a file',
+	anyagent_look_at_image: 'Looking at a picture',
 	anyagent_search_files: 'Searching files',
 	// CI-192: the project map
 	anyagent_project_map: 'Looking at the project map',

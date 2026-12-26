@@ -226,7 +226,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			};
 		},
 		changes: call => changesOf(call),
-		readTools, read: async (call, t) => run.readQuietly(await work?.placed(call, t) ?? call, t),
+		readTools, read: async (call, t) => work ? work.read(call, t, c => run.readQuietly(c, t)) : run.readQuietly(call, t),
 		...(commands ? { runCheck: checkRunner(commands), commandsRunIn: coding?.context.allowedFolders[0], shell: SHELL_OF_TESTS, programs: await programsHere(commands) } : {}),
 		...(points ? { points: { ...points, keep: async (title, forTest) => points.keep((await protection.masker())(title), forTest), since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
 		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),

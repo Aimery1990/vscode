@@ -181,6 +181,7 @@ export function permissionActionText(tool: string, args: Readonly<Record<string,
 	const path = str(args.path) || str(args.folder);
 	switch (tool) {
 		case 'anyagent_read_file': return `Read ${path || 'a file'}`;
+		case 'anyagent_look_at_image': return `Look at the picture ${path || '(no path)'}`;
 		case 'anyagent_list_files': return `List the files in ${path || 'a folder'}`;
 		case 'anyagent_search_files': return `Search files for "${cut(str(args.query), 80)}"${path ? ` in ${path}` : ''}`;
 		case 'anyagent_write_file': return `Write the file ${path || '(no path)'}`;
@@ -216,7 +217,7 @@ const ALWAYS_WORDS: Readonly<Record<string, string>> = {
 };
 
 /** CI-216: the tools that only read (a folder request of theirs is a read outside the project). */
-export const READ_TOOLS: readonly string[] = ['anyagent_read_file', 'anyagent_list_files', 'anyagent_search_files', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline'];
+export const READ_TOOLS: readonly string[] = ['anyagent_read_file', 'anyagent_look_at_image', 'anyagent_list_files', 'anyagent_search_files', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline'];
 
 /** CI-216: the permissions a project grant covers ("changing files and running commands"). */
 export const PROJECT_CHANGE_PERMISSIONS: readonly string[] = ['files.create', 'files.change', 'files.delete', 'commands.run'];

@@ -137,7 +137,7 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { ChatMemoryChoice, IChatMemorySettings, IPendingChatMemory, isPlainFolderName, memorySavedNote, newChatMemoryFolderName, parsePendingChatMemory, settingsFromPending } from '../common/agentMemoryLocation.js';
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
-import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
+import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { IWebPermissionState, IWebAccessPanel } from '../common/agentCentralWebPermission.js';
 import { webAnsweredRequests } from '../common/webAnsweredRequests.js';
@@ -161,6 +161,7 @@ import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatMode
 import { AGENT_CENTRAL_THINKING_LEVELS, AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
 import { thinkingApiOf, thinkingHint } from '../../aiAgent/common/agentEffort.js';
 import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
+import { openPicture } from '../../aiAgent/browser/modelImage.js';
 import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
 import { overlayHostOf } from '../../../browser/overlayHost.js';
@@ -221,33 +222,7 @@ function filesOfClipboard(data: DataTransfer | null): File[] {
  * or JPEG when the PNG is still too large. Undefined when the image cannot be read.
  */
 async function imageForModel(name: string, mimeType: string, base64: string, maxSide = MODEL_IMAGE_MAX_SIDE, maxBase64 = MODEL_IMAGE_MAX_BASE64): Promise<IAgentImage | undefined> {
-	const img = document.createElement('img');
-	const loaded = await new Promise<boolean>(resolve => {
-		img.onload = () => resolve(true);
-		img.onerror = () => resolve(false);
-		img.src = `data:${mimeType};base64,${base64}`;
-	});
-	if (!loaded || !img.naturalWidth || !img.naturalHeight) {
-		return MODEL_IMAGE_MIME_TYPES.includes(mimeType) && base64.length <= maxBase64 ? { name, mimeType, base64 } : undefined;
-	}
-	const longest = Math.max(img.naturalWidth, img.naturalHeight);
-	if (MODEL_IMAGE_MIME_TYPES.includes(mimeType) && longest <= maxSide && base64.length <= maxBase64) {
-		return { name, mimeType, base64 };
-	}
-	const scale = Math.min(1, maxSide / longest);
-	const canvas = document.createElement('canvas');
-	canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-	canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-	const ctx = canvas.getContext('2d');
-	if (!ctx) {
-		return undefined;
-	}
-	ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-	let out = splitDataUrl(canvas.toDataURL('image/png'));
-	if (!out || out.base64.length > maxBase64) {
-		out = splitDataUrl(canvas.toDataURL('image/jpeg', 0.85));
-	}
-	return out ? { name, mimeType: out.mimeType, base64: out.base64 } : undefined;
+	return (await openPicture(name, mimeType, base64)).forModel({ maxSide, maxBase64 })?.image;
 }
 
 /** UI-129: the codicon shown on an attachment chip, from the file type. */
@@ -6422,9 +6397,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				copyNotes = prepared.notes;
 				args = prepared.args;
 			}
-			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords);
+			const result: IToolResult & Pick<ICodingToolRun, 'images'> = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords);
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
+			if (outcome && result.images) {
+				outcome.images = result.images;
+			}
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
 			// CI-272: an old AI Agent result, or a work log with one, may hold what came from a protected location
 			resultContent = await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(resultContent, args);
@@ -7336,7 +7314,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */
-	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: ICentralAsk, allowOnce?: readonly string[], sessionId = ask?.sessionId, caller?: ICentralCaller): Promise<IToolResult> {
+	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: ICentralAsk, allowOnce?: readonly string[], sessionId = ask?.sessionId, caller?: ICentralCaller): Promise<IToolResult & Pick<ICodingToolRun, 'images'>> {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		// CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user in the chat and, on Allow,
 		// runs again (the answer goes on without a new message); the user's click is the only approval
@@ -7436,7 +7414,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (r.isError) {
 			try { error = String(JSON.parse(r.text).error ?? 'The tool failed.'); } catch { error = 'The tool failed.'; }
 		}
-		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}) };
+		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}), ...(r.images ? { images: r.images } : {}) };
 	}
 
 	/** CI-217: calls of ended answers the user ran again after opening access, per chat: they reach the AI as normal tool results. */
@@ -7889,13 +7867,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const callId = generateUuid();
 		memory?.setCallContext(callId, { chat: this.memoryChatSource(chatId), ref: chatId ? this.chatMemory.ref(chatId) : undefined });
 		try {
-			const r = isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)
+			const r: IToolResult & Pick<ICodingToolRun, 'images'> = isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)
 				? await this.runCentralCodingTool(call.name, call.args, token, undefined, undefined, chatId)
 				: await this.languageModelToolsService.invokeTool({ callId, toolId: call.name, parameters: call.args, context: undefined }, async text => Math.ceil(text.length / 4), token);
 			const error = r.toolResultError ? (typeof r.toolResultError === 'string' ? r.toolResultError : 'The tool failed.') : undefined;
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || (error ? `Error: ${error}` : '');
 			// CI-272: an old AI Agent result, or a work log with one, may hold what came from a protected location
-			return { text: await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(text, call.args), ...(error || /^\s*\{\s*"success"\s*:\s*false\b/.test(text) ? { isError: true } : {}) };
+			return { text: await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(text, call.args), ...(r.images ? { images: r.images } : {}), ...(error || /^\s*\{\s*"success"\s*:\s*false\b/.test(text) ? { isError: true } : {}) };
 		} catch (err) {
 			return { text: `Tool execution error: ${err instanceof Error ? err.message : String(err)}`, isError: true };
 		} finally {

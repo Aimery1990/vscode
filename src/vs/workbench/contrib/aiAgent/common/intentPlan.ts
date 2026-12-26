@@ -902,6 +902,7 @@ export function actionText(tool: string, args: Record<string, unknown>): string 
 			}
 			return s > 0 ? `Read ${f} from line ${s}` : `Read ${f}`;
 		}
+		case 'look_at_image': return `Looked at the picture ${f}`;
 		case 'search_files': return `Searched files for ${q(a.query)}`;
 		case 'list_files': return `Listed the files in ${baseName(a.folder) || 'the folder'}`;
 		case 'write_file': return `Wrote ${f}`;

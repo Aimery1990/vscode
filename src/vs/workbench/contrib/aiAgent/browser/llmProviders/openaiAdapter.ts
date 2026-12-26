@@ -8,7 +8,7 @@ import { ThinkingSession } from '../../common/agentEffort.js';
 import { isToolConflictText } from '../../common/thinkingLevels.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
+import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolPictures, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -105,6 +105,9 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	private images: readonly IAgentImage[];
 	private readonly current: Record<string, unknown>;
 	private readonly currentText: string;
+	/** AI-35: the pictures tools gave, and the turn that holds the newest of them. */
+	private readonly pictures = new ToolPictures(text => ({ type: 'input_text', text }), i => ({ type: 'input_image', image_url: imageDataUrl(i) }));
+	private pictureTurn: { role: 'user'; content: object[] } | undefined;
 
 	constructor(private options: ILlmAdapterOptions, images?: readonly IAgentImage[]) {
 		this.input = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
@@ -132,7 +135,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 				parts.push({ kind: 'tool_result', latest: i > lastCall, label: labels.get(String(item.call_id)), get: () => String(item.output ?? ''), set: t => { item.output = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
@@ -167,7 +170,9 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		for (let attempt = 0; attempt < 6 && !isHttpOk(resp); attempt++) {
 			const err = errorMessageFromBody(resp.res.statusCode, await readBody(resp, ctx.token), name);
 			const lower = err.toLowerCase();
-			if (this.images.length && isImageRejection(resp.res.statusCode, err)) {
+			if (isImageRejection(resp.res.statusCode, err) && this.pictures.refuse(err, this.images.length, t => ctx.onNotice(t))) {
+				resp = await send('aiAgent.openai.responses.fewerPictures');
+			} else if (this.images.length && isImageRejection(resp.res.statusCode, err)) {
 				// UI-145: the model takes no images: the message once more without them, with a visible notice
 				this.images = [];
 				this.current.content = this.currentText;
@@ -187,6 +192,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			throw new LlmHttpError(resp.res.statusCode, errorMessageFromBody(resp.res.statusCode, await readBody(resp, ctx.token), name));
 		}
 		this.thinking.accepted();
+		this.pictures.accepted();
 		const raw = await readBody(resp, ctx.token);
 		let parsed: { output?: Record<string, unknown>[]; output_text?: string; status?: string; incomplete_details?: { reason?: string }; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } } } | undefined;
 		try {
@@ -244,6 +250,11 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		for (const r of results) {
 			this.input.push({ type: 'function_call_output', call_id: r.call.id, output: r.outcome.text });
 		}
+		const content = this.pictures.partsFor(results);
+		if (content.length) {
+			this.pictureTurn = { role: 'user', content };
+			this.input.push(this.pictureTurn);
+		}
 	}
 
 	addToolExchange(call: IAgentToolCall, outcome: IAgentToolOutcome): void {
@@ -252,6 +263,10 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	}
 
 	addUserMessage(text: string): void {
+		if (this.pictureTurn && this.input[this.input.length - 1] === this.pictureTurn) {
+			this.pictureTurn.content.push({ type: 'input_text', text });
+			return;
+		}
 		this.input.push({ role: 'user', content: text });
 	}
 }
@@ -276,6 +291,9 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	private images: readonly IAgentImage[];
 	private current: IChatMessage;
 	private readonly currentText: string;
+	/** AI-35: the pictures tools gave, and the turn that holds the newest of them. */
+	private readonly pictures = new ToolPictures(text => ({ type: 'text', text }), i => ({ type: 'image_url', image_url: { url: imageDataUrl(i) } }));
+	private pictureTurn: { role: 'user'; content: object[] } | undefined;
 
 	constructor(private options: ILlmAdapterOptions) {
 		this.messages = [...(options.systemPrompt ? [{ role: 'system' as const, content: options.systemPrompt }] : []), ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
@@ -309,7 +327,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				parts.push({ kind: 'tool_result', latest: i > lastAssistant, label: m.tool_call_id ? labels.get(m.tool_call_id) : undefined, get: () => String(m.content), set: t => { m.content = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
@@ -376,6 +394,10 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			if (!isHttpOk(response) && this.cacheMarkers && /cache_control|cache control/i.test(errMsg)) {
 				this.cacheMarkers = false;
 				await retry('aiAgent.openai.chat.noCacheMarkers');
+			}
+			// AI-35: twice: fewer pictures of the tools, then none
+			for (let i = 0; i < 2 && !isHttpOk(response) && isImageRejection(response.res.statusCode, errMsg) && this.pictures.refuse(errMsg, this.images.length, t => ctx.onNotice(t)); i++) {
+				await retry('aiAgent.openai.chat.fewerPictures');
 			}
 			// UI-145: the model takes no images: the message once more without them, with a visible notice
 			if (!isHttpOk(response) && this.images.length && isImageRejection(response.res.statusCode, errMsg)) {
@@ -445,6 +467,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			}
 		}
 		this.thinking.accepted();
+		this.pictures.accepted();
 
 		const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
 		let text = '';
@@ -512,11 +535,20 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		for (const r of results) {
 			this.messages.push({ role: 'tool', tool_call_id: r.call.id, content: r.outcome.text });
 		}
+		const content = this.pictures.partsFor(results);
+		if (content.length) {
+			this.pictureTurn = { role: 'user', content };
+			this.messages.push(this.pictureTurn);
+		}
 	}
 
 	addUserMessage(text: string): void {
 		if (this.responses) {
 			this.responses.addUserMessage(text);
+			return;
+		}
+		if (this.pictureTurn && this.messages[this.messages.length - 1] === this.pictureTurn) {
+			this.pictureTurn.content.push({ type: 'text', text });
 			return;
 		}
 		this.messages.push({ role: 'user', content: text });

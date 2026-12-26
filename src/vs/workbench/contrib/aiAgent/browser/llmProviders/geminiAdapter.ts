@@ -6,7 +6,7 @@ import { IRequestContext } from '../../../../../base/parts/request/common/reques
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolPictures, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Gemini generateContent (streamed, SSE). The API key goes in the `x-goog-api-key` header, never in the URL
@@ -18,6 +18,8 @@ import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnConte
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 interface IPart { [key: string]: unknown }
+
+const imagePart = (i: IAgentImage): IPart => ({ inline_data: { mime_type: i.mimeType, data: i.base64 } });
 
 export function geminiStreamUrl(model: string): string {
 	return `${GEMINI_API_BASE}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
@@ -37,12 +39,14 @@ export class GeminiAdapter implements ILlmAdapter {
 	private readonly thinking: ThinkingSession;
 	/** UI-145: the images of the current user message (emptied when the model refuses them). */
 	private images: readonly IAgentImage[];
+	/** AI-35: the pictures tools gave. */
+	private readonly pictures = new ToolPictures(text => ({ text }), imagePart);
 
 	constructor(private options: ILlmAdapterOptions) {
 		this.contents = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role === 'assistant' ? 'model' as const : 'user' as const, parts: [{ text: t.text }] }));
 		this.historyCount = this.contents.length - 1;
 		this.images = options.userImages ?? [];
-		this.contents[this.contents.length - 1].parts.push(...this.images.map(i => ({ inline_data: { mime_type: i.mimeType, data: i.base64 } })));
+		this.contents[this.contents.length - 1].parts.push(...this.images.map(imagePart));
 		this.thinking = new ThinkingSession({ ...options.provider, providerId: 'gemini' }, options.effort, 'chat');
 	}
 
@@ -76,7 +80,7 @@ export class GeminiAdapter implements ILlmAdapter {
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
@@ -117,7 +121,9 @@ export class GeminiAdapter implements ILlmAdapter {
 				if (!(err instanceof LlmHttpError)) {
 					throw err;
 				}
-				if (this.images.length && isImageRejection(err.status, err.message)) {
+				if (isImageRejection(err.status, err.message) && this.pictures.refuse(err.message, this.images.length, t => ctx.onNotice(t))) {
+					callSite = 'aiAgent.gemini.fewerPictures';
+				} else if (this.images.length && isImageRejection(err.status, err.message)) {
 					// UI-145: the model takes no images: the message once more without them, with a visible notice
 					this.images = [];
 					const current = this.contents[this.historyCount];
@@ -133,6 +139,7 @@ export class GeminiAdapter implements ILlmAdapter {
 			}
 		}
 		this.thinking.accepted();
+		this.pictures.accepted();
 
 		const parts: IPart[] = [];
 		const calls: IAgentToolCall[] = [];
@@ -196,9 +203,10 @@ export class GeminiAdapter implements ILlmAdapter {
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
 		this.contents.push({
 			role: 'user',
-			parts: results.map(r => {
-				return { functionResponse: { name: r.call.name, ...(r.call.id.startsWith('gemini_') ? {} : { id: r.call.id }), response: functionResponseOf(r.outcome.text) } };
-			})
+			parts: [
+				...results.map(r => ({ functionResponse: { name: r.call.name, ...(r.call.id.startsWith('gemini_') ? {} : { id: r.call.id }), response: functionResponseOf(r.outcome.text) } })),
+				...this.pictures.partsFor(results)
+			]
 		});
 	}
 

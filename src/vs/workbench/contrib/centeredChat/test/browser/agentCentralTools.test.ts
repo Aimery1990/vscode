@@ -30,7 +30,7 @@ suite('CI-136 Agent Central tool list', () => {
 		'CREATE_TICKETS', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'GET_PRIMITIVES_CATALOG',
 		'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_search_chat_history',
 		// CI-188: files and commands (given only when "Agent Central: Files and Commands" allows them)
-		'anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command',
+		'anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_look_at_image', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command',
 		// CI-193: the look-up helper on the Fast model (given only when the model is chosen automatically and files may be read)
 		'anyagent_explore',
 		// CI-192: the project map and the project notes (with the file tools)
@@ -45,9 +45,9 @@ suite('CI-136 Agent Central tool list', () => {
 		return { getTool: id => map.get(id), getAllToolsIncludingDisabled: () => map.values() };
 	};
 
-	test('the list has all 55 AnyAgent tools, each once', () => {
+	test('the list has all 56 AnyAgent tools, each once', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_TOOL_IDS].sort(), [...EXPECTED].sort());
-		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 55);
+		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 56);
 	});
 
 	test('every registered listed tool is given; an unregistered one is skipped; another anyagent_* tool is added; other tools are not', () => {

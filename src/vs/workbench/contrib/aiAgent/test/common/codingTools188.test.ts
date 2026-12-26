@@ -156,7 +156,7 @@ suite('CI-188 coding tools', () => {
 		assert.ok(DEFAULT_AI_AGENT_PERMISSIONS.includes('files.read') && !DEFAULT_AI_AGENT_PERMISSIONS.some(p => (p.startsWith('files.') && p !== 'files.read') || p.startsWith('commands.')));
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentTools: ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'] }), []);
 		// CI-193: "Read files" also gives anyagent_explore (the look-up helper on the Fast model); CI-192: and the project map tools
-		assert.deepStrictEqual([...allowedToolIds(['files.read'])].sort(), ['anyagent_explore', 'anyagent_file_outline', 'anyagent_find_symbol', 'anyagent_list_files', 'anyagent_project_map', 'anyagent_read_file', 'anyagent_search_files']);
+		assert.deepStrictEqual([...allowedToolIds(['files.read'])].sort(), ['anyagent_explore', 'anyagent_file_outline', 'anyagent_find_symbol', 'anyagent_list_files', 'anyagent_look_at_image', 'anyagent_project_map', 'anyagent_read_file', 'anyagent_search_files']);
 		assert.deepStrictEqual(permissionsOfTool('anyagent_write_file').map(p => p.id), ['files.create', 'files.change']);
 		assert.deepStrictEqual(codingToolsFor(['commands.run']), ['anyagent_run_command']);
 		assert.match(summarizePermissions(['tickets.read', 'files.read', 'files.change', 'commands.run']), /Files: read, change · Commands: run/);
