@@ -36,6 +36,26 @@ suite('AI-16 a Python card that cannot start', () => {
 		}
 	});
 
+	test('variables of AnyAgent: their value stands there before Python sees the script, so they are no mistake', () => {
+		for (const code of [
+			// without quotes; a name can hold any character
+			'rows = {rows}\nOUTPUT = len(rows)', 'x = {Step #1 Output}\nOUTPUT = x', 'x = {Customer\'s Name}\ny = \'a\'', 'OUTPUT = {Clean Rows (CSV)}', 'x = {API_1.data[0].name} + {step1[\'id\']}', 'key = {{credential:My #1 site/key}}',
+			'x = [{Step #1}, {Step #2 (new}]', 'def a():\n    return {Step #1 Output}\nOUTPUT = a()', 'if {Is #1 ready}:\n    OUTPUT = 1',
+			// alone in a line: any lines of code, also the head of a function or the end of a list
+			'{setup}\nOUTPUT = 1', '{Step #1 Code}\nOUTPUT = 1', '{head of a function}\n    return 1', 'def a():\n    {body}\n    return 1', 'rows = [\n    {rows}\n]\nOUTPUT = rows', 'rows = [\n{the rest}\nOUTPUT = rows',
+			'def a(b,\nc):\n    {body}\n    return b\nOUTPUT = a(1, 2)',
+			// in strings
+			'OUTPUT = f"{name} has {Step #1 Output}"', 'OUTPUT = f\'{Customer\'s Name}\' + \'{Customer\'s Name}\'', 'x = "{Step #1 (CSV}"', 't = """\n{text}\nreturn {x\n"""\nOUTPUT = t', 'OUTPUT = f"{TICKET_CONTEXT["Draft"]}"', 'OUTPUT = f"{{not a variable}} {x}"'
+		]) {
+			assert.strictEqual(pythonCodeProblem(code), undefined, code);
+		}
+		assert.deepStrictEqual([
+			'x = {Step #1 Output}\nreturn x', 'x = {rows}\nreturn {rows}', '{setup}\nreturn 1', 'if {Is #1 ready}:\n    return 1', 'OUTPUT = f\'{name} is done\'}', 'OUTPUT = len({rows}'
+		].map(said), [
+			'line 2 has "return" outside a function', 'line 2 has "return" outside a function', 'line 2 has "return" outside a function', 'line 2 has "return" outside a function', 'line 1 has a "}" that nothing opens', 'the "(" of line 1 is never closed'
+		]);
+	});
+
 	test('an AI is told when it writes the card, with what to write instead; what the user has is not judged', () => {
 		const config = { pythonCode: 'x = 1\nreturn x' };
 		assert.deepStrictEqual([validateComponentConfig('python', config, { aiWrite: true, label: 'Judge' }), validateComponentConfig('python', config), validateComponentConfig('python', { pythonCode: 'OUTPUT = 1' }, { aiWrite: true })], [[{
