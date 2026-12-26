@@ -194,7 +194,7 @@ export class RoleCalls {
 		this.noImages ||= NO_PICTURES.some(n => r.notices.includes(n));
 
 		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : this.host.mask(whyNoValue(r, problem));
-		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error, ...(problem !== undefined && text ? { said: host.mask(cutMiddle(text, SAID_CHARS)) } : {}) } : {}) });
+		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error, ...(problem !== undefined && text ? { said: cutMiddle(host.mask(text), SAID_CHARS) } : {}) } : {}) });
 		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(pictures.length && !this.noImages ? { pictures } : {}), ...(error !== undefined && r.stopReason === 'error' ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
 	}
 

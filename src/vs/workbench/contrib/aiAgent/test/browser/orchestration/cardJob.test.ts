@@ -42,7 +42,7 @@ import { filesOfCommand } from '../../../common/commandFiles.js';
 import { ANYAGENT_TERMS } from '../../../common/componentTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
-import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
+import { PROTECTED_IN_TEXT, PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
 import { IWebStepsRequest } from '../../../common/webSteps.js';
 import { FakeLlmTransport, FakeRole, IFakeLlmOptions, IRecordedRequest, jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -625,6 +625,35 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.match(readBy(b, 'T1', 3), /b\.txt says: We buy the company Zebrafish in May/, 'what the test printed goes back to the Executor');
 		const kept = { record: JSON.stringify(r), log: await b.logText() };
 		assert.deepStrictEqual(Object.entries(kept).filter(([, text]) => /Zebrafish|Quokka/.test(text)).map(([where]) => where), []);
+	});
+
+	test('protected locations: a reply that could not be used is kept in the log, without what came from there', async () => {
+		const b = bench();
+		const { permissions, records: protection } = protectedOf(b);
+		await permissions.addEntry('/p/Vault');
+		const secret = 'We buy the company Zebrafish in May for a very high price';
+		const other = 'and the company Quokka in June for a very low price too';
+		const quoted = `${secret}\n${other}\n`.repeat(150);
+		let judged = 0;
+		const r = await b.run({
+			goal: 'Write to b.txt that the plan is ready.', protection, files: { 'Vault/plan.txt': `${secret}\n${other}` },
+			roles: {
+				planner: () => plan({ title: 'Write b.txt', done_when: ['b.txt says ready'], changes: ['b.txt'] }), cases: () => cases(['b.txt says ready', 'has b.txt ready']),
+				// (so long that it is cut, wherever that is in the middle of what it quotes)
+				judge: () => {
+					judged++;
+					return decide('perhaps', { why: `The file says:\n${quoted}and that was not asked for.` });
+				}
+			},
+			work: { T1: [act(read('Vault/plan.txt')), act(write('b.txt', secret)), say('It is there.'), act(write('b.txt', 'ready')), say('It is ready.')] }
+		});
+		const said = b.now().job!.events.flatMap(e => e.e === 'use' && e.role === 'judge' && e.said ? [e.said] : []);
+		assert.deepStrictEqual([r.stopReason, judged, said.length], ['done', 3, 1], r.error);
+		assert.ok(said[0].length > 100 && said[0].includes('The file says:') && said[0].includes('and that was not asked for.'), said[0]);
+		assert.ok((await b.logText()).includes('and that was not asked for.'), 'the log has the reply');
+		const kept = { event: said[0], record: JSON.stringify(r), log: await b.logText() };
+		assert.deepStrictEqual(Object.entries(kept).filter(([, text]) => /We buy|Zebra|very high|Quok|low price/.test(text)).map(([where]) => where), []);
+		assert.ok(said[0].includes(PROTECTED_NOT_RECORDED.replace(/\.$/, '')) || said[0].includes(PROTECTED_IN_TEXT), said[0]);
 	});
 
 	test('protected locations: after Continue what another task had read is not there: the next task is told that it can read it again, and the user that the answer was written without it', async () => {
