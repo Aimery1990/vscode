@@ -13,6 +13,7 @@ import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
 import { IJobHost, IJobPlace } from './jobHost.js';
+import { TestFiles } from './testFiles.js';
 
 /*
  * AI-07: the calls of the roles beside the Executor (Planner, Verifier, Judge), each a conversation of its own whose
@@ -37,6 +38,8 @@ export interface IRoleAsk<T> {
 	readonly user: string;
 	/** AI-35: pictures that go with it, after those of the user. */
 	readonly pictures?: readonly IAgentImage[];
+	/** AI-36: what the tests wrote and is gone again: the read tools show it. */
+	readonly left?: TestFiles;
 	/** Turns the JSON into the value. A text: what is wrong with it; the model reads exactly that and answers once more. */
 	read(json: Record<string, unknown>, text: string): T | string;
 }
@@ -164,7 +167,11 @@ export class RoleCalls {
 					if (!tools.some(t => t.name === call.name)) {
 						return { text: NOT_A_READ_TOOL, isError: true, blocked: NOT_A_READ_TOOL };
 					}
-					const got = await host.read(callInJob(call), tk);
+					const made = o.left?.of(callInJob(call));
+					if (made?.which) {
+						return { text: JSON.stringify({ success: false, error: made.which }), isError: true };
+					}
+					const got = await host.read(made?.call ?? callInJob(call), tk, made?.given);
 					if (got.images && this.noImages) {
 						return { text: JSON.stringify({ success: false, error: pictureRefused(got.images.map(i => i.name).join(', ')) }), isError: true };
 					}

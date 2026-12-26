@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { AgentLoopEvent, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, IReplyWriting } from '../../common/agentLoop.js';
@@ -79,6 +80,8 @@ export interface IJobPoints {
 	 * user reads it (without it: a test runs once more).
 	 */
 	tryOut(before: string, after: string, paths: readonly string[], work?: string): Promise<() => Promise<void>>;
+	/** AI-36: what a file was at the point, as it is on the disk. Undefined: it was not there, or there is no copy of it. */
+	contentOf(point: string, path: string): Promise<VSBuffer | undefined>;
 }
 
 export interface ICheckCommandResult {
@@ -175,7 +178,8 @@ export interface IJobHost {
 	readonly runCheck?: (command: string, timeoutSec: number, token: CancellationToken) => Promise<ICheckCommandResult>;
 	/** The tools that only read, for the Verifier; calls of them never ask the user. */
 	readonly readTools: readonly IAgentLoopTool[];
-	read(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome>;
+	/** `given`: what the file the call names was when a test had just run (testFiles.ts); the tool shows that instead of what is in it now. */
+	read(call: IAgentToolCall, token: CancellationToken, given?: VSBuffer): Promise<IAgentToolOutcome>;
 	/** Undefined: no copies are kept here, so nothing can be put back. */
 	readonly points?: IJobPoints;
 	/** The changed files that are not committed; undefined: the job does not commit. */

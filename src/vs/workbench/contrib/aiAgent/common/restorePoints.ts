@@ -23,10 +23,14 @@ export const RESTORE_POINTS_TOOL = 'anyagent_restore_points';
 export const RESTORE_LIMITS = {
 	/** A larger file is not kept. */
 	fileBytes: 2 * 1024 * 1024,
-	/** The copies of one run together: older points go first, then new copies are left out. */
+	/** The copies of one run together, without pictures: older points go first, then new copies are left out. */
 	runBytes: 50 * 1024 * 1024,
-	/** The copies of all runs together: the runs used longest ago go first. */
+	/** AI-36: the pictures of one run together: the oldest ones go first. They never cost a point of the work. */
+	pictureBytes: 60 * 1024 * 1024,
+	/** The copies of all runs together, without pictures: the runs used longest ago go first. */
 	allBytes: 300 * 1024 * 1024,
+	/** AI-36: the pictures of all runs together: those of the runs used longest ago go first. */
+	allPictureBytes: 200 * 1024 * 1024,
 	/** A run not used for this many days is removed. */
 	days: 14,
 	/** Ten tasks at the same time make many: the one from before an attempt must still be there when the attempt is rejected. */
@@ -133,6 +137,8 @@ export interface IRestoreIndex {
 	leftOut?: string;
 	/** The bytes of each kept content. */
 	sizes: Record<string, number>;
+	/** AI-36: the kept contents that are pictures: nothing can be compared or shown as text in them. */
+	pictures?: string[];
 }
 
 export function newRestoreIndex(id: string, key: string, at: string): IRestoreIndex {
@@ -155,7 +161,7 @@ const isTry = (t: unknown) => isRecord(t) && Number.isInteger(t.before) && Numbe
 export function parseRestoreIndex(text: string): IRestoreIndex | undefined {
 	try {
 		const r = JSON.parse(text) as IRestoreIndex;
-		const ok = isRecord(r) && r.v === 1 && typeof r.id === 'string' && typeof r.key === 'string' && isRecord(r.files) && isRecord(r.sizes)
+		const ok = isRecord(r) && r.v === 1 && typeof r.id === 'string' && typeof r.key === 'string' && isRecord(r.files) && isRecord(r.sizes) && (r.pictures === undefined || Array.isArray(r.pictures))
 			&& (r.was === undefined || Array.isArray(r.was)) && (r.tries === undefined || (Array.isArray(r.tries) && r.tries.every(isTry))) && Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files) && (p.marks === undefined || isRecord(p.marks)))
 			&& Object.values(r.files).every(f => isRecord(f) && (f.by === undefined || (isRecord(f.by) && Object.values(f.by).every(n => Number.isInteger(n)))));
 		return ok ? r : undefined;
@@ -216,11 +222,32 @@ export function unusedContents(index: IRestoreIndex): string[] {
 	const used = new Set(index.points.flatMap(p => Object.values(p.files)));
 	const gone = Object.keys(index.sizes).filter(h => !used.has(h));
 	gone.forEach(h => delete index.sizes[h]);
+	if (index.pictures) {
+		index.pictures = index.pictures.filter(h => used.has(h));
+	}
 	return gone;
 }
 
 export function keptBytes(index: IRestoreIndex): number {
 	return Object.values(index.sizes).reduce((a, b) => a + b, 0);
+}
+
+export function pictureBytes(index: IRestoreIndex): number {
+	return (index.pictures ?? []).reduce((n, hash) => n + (index.sizes[hash] ?? 0), 0);
+}
+
+/**
+ * Forgets a picture that is not one of `needed`, in every point that has it: the one that was kept first of those that only
+ * tests made (new files, only in their points), else the one that was kept first of all. False: there is none.
+ */
+export function dropPicture(index: IRestoreIndex, needed: ReadonlySet<RestoreContent>): boolean {
+	const others = new Set(index.points.flatMap(p => Object.entries(p.files).filter(([path]) => (p.kind !== 'test' && p.kind !== 'saved') || index.points[0].files[path] !== null).map(([, content]) => content)));
+	const free = (index.pictures ?? []).filter(hash => !needed.has(hash));
+	const old = free.find(hash => !others.has(hash)) ?? free[0];
+	for (const p of old === undefined ? [] : index.points) {
+		Object.entries(p.files).filter(([, content]) => content === old).forEach(([path]) => p.files[path] = NOT_KEPT);
+	}
+	return old !== undefined;
 }
 
 export function pointTitle(p: IRestorePoint): string {

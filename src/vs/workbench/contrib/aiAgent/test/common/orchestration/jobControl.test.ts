@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, noResultAgain, notAgain, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, SKIPPED, takesAsItIs, testsAgain, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, noResultAgain, notAgain, notNow, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, SKIPPED, takesAsItIs, testsAgain, triedApproaches } from '../../../common/orchestration/jobControl.js';
 import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -294,6 +294,38 @@ suite('AI-07 jobControl: what the tests say', () => {
 		// the text of a report is not checked at a look: nobody has to find out why
 		const { step, attempt } = played([{ got: 'pass no', by: 'checkpoint' }, { got: 'pass no', by: 'checkpoint', start: 'more' }], { cases: 'command auto' });
 		assert.deepStrictEqual(noResultAgain(step, attempt), []);
+	});
+
+	test('AI-36: when a test of the step itself failed, a test of an earlier step waits that takes long, or that says the same nothing again', () => {
+		const hangs = 'It was stopped after 120 seconds';
+		/** What the test T1/S1/C1 gave at its own step, and then at the attempts of the step after it. The question is asked at a last attempt of that one. */
+		const asked = (own: string, then: readonly string[], o: { readonly failed?: boolean; readonly by?: ITry['by']; readonly start?: ITry['start'] } = {}) => {
+			const results: Record<string, JobEventInput[]> = {};
+			const got = (on: string, n: number, word: string) => {
+				const [result, ms, why] = word.split('/');
+				return word ? [{ e: 'got' as const, on, n, id: 'T1/S1/C1', got: RESULTS[result], ms: Number(ms ?? 1000), ...(result === 'no' ? { why: why ?? hangs } : {}) }] : [];
+			};
+			results.own = [{ e: 'attempt', on: 'T1/S1', n: 1, start: 'first' }, { e: 'report', on: 'T1/S1', n: 1, by: 'tool', text: 'done' }, ...got('T1/S1', 1, own)];
+			const { add, task, step } = played([], { more: results.own });
+			[...then, undefined].forEach((word, i) => {
+				const now = word === undefined;
+				add({ e: 'attempt', on: 'T1/S2', n: i + 1, start: now && o.start ? o.start : i ? 'retry' : 'first' }, { e: 'report', on: 'T1/S2', n: i + 1, by: now && o.by || 'tool', text: 'done' }, ...got('T1/S2', i + 1, word ?? ''));
+			});
+			return notNow(task, currentAttempt(step)!, task.steps[0].cases[0], o.failed ?? true);
+		};
+		const same = `Not run again: its step was taken without a result of it, and it gave none after that either (${hangs})`;
+		assert.deepStrictEqual({
+			// its step was taken without a result of it: tried once more in the step after it, then not again
+			first: asked('no', []), then: asked('no', ['no']), stays: asked('no', ['no', 'no/0/' + same]), atALook: asked('no', ['no'], { by: 'checkpoint' }),
+			otherReason: asked('no', ['no/5/The test itself changed files (a.txt), so it does not count']), otherFiles: asked('no/5/The test itself changed files (b.txt), so it does not count', ['no/5/The test itself changed files (a.txt), so it does not count']),
+			notFailed: asked('no', ['no'], { failed: false }), passedOnce: asked('pass', ['no', 'no']), failedOnce: asked('no', ['fail', 'no', 'no']), resumed: asked('no', ['no'], { start: 'resume' }),
+			// a slow one waits; at a look it runs
+			slow: asked('pass/20000', []), slowHere: asked('pass/5', ['fail/45000']), quick: asked('pass/19999', []), quickNow: asked('pass/45000', ['pass/900']),
+			nothingFailed: asked('pass/45000', [], { failed: false }), look: asked('pass/45000', [], { by: 'checkpoint' }), neverRan: asked('', [])
+		}, {
+			first: undefined, then: same, stays: same, atALook: same, otherReason: undefined, otherFiles: same.replace(hangs, 'The test itself changed files (a.txt), so it does not count'),
+			notFailed: undefined, passedOnce: undefined, failedOnce: undefined, resumed: undefined, slow: SKIPPED.test, slowHere: SKIPPED.test, quick: undefined, quickNow: undefined, nothingFailed: undefined, look: undefined, neverRan: undefined
+		});
 	});
 
 	test('AI-37: a look in between does not run a test again that gave no result twice for the same reason', () => {

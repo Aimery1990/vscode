@@ -12,7 +12,8 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { isLikelySecretPath, looksBinary, unifiedDiff } from '../common/codingTools.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
-import { changedSince, contentsAt, dropPoint, holdsSecret, IRestoreCall, IRestoreIndex, IRestoreKept, IRestoreMarks, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreTry, keptBytes, lastPointWithout, marksAt, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
+import { pictureTypeOf } from '../common/pictures.js';
+import { changedSince, contentsAt, dropPicture, dropPoint, holdsSecret, IRestoreCall, IRestoreIndex, IRestoreKept, IRestoreMarks, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreTry, keptBytes, lastPointWithout, marksAt, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pictureBytes, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
 import { IJobPoints } from './orchestration/jobHost.js';
 import { LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, TEXT_NOT_KNOWN } from './repoEvidence.js';
 
@@ -74,7 +75,7 @@ interface IWentBack {
 	readonly failed?: string;
 }
 
-type Now = { readonly hash: RestoreContent; readonly bytes?: VSBuffer; readonly why?: string };
+type Now = { readonly hash: RestoreContent; readonly bytes?: VSBuffer; readonly picture?: boolean; readonly why?: string };
 
 const NONE: Now = { hash: null };
 const unknown = (why: string): Now => ({ hash: NOT_KEPT, why });
@@ -86,6 +87,9 @@ const TOO_LARGE = `larger than ${RESTORE_LIMITS.fileBytes / 1024 / 1024} MB`;
 /** Texts that stand for a content that is not known (they start like TEXT_NOT_KNOWN). Two different ones, or a file would look unchanged. */
 const notKnownThen = (why: string) => `${NOT_KNOWN_BEFORE} is not known: ${why}`;
 const notKnownNow = (why: string) => `${LARGE_FILE_TEXT}, or one whose content is not read: ${why}]`;
+const PICTURE = 'a picture';
+/** The text of a content that is kept (`noText`: what stands for a picture). */
+const textOf = (bytes: VSBuffer | undefined, noText: (why: string) => string) => bytes && pictureTypeOf(bytes.buffer) ? noText(PICTURE) : bytes?.toString();
 
 export class RestorePointRun {
 	/** Everything that reads or changes the record. (A method that is queued must not wait for another queued one.) */
@@ -312,16 +316,21 @@ export class RestorePointRun {
 		let why = content.why;
 		if (content.hash !== null && content.hash !== NOT_KEPT && !Object.hasOwn(this.index.sizes, content.hash)) {
 			const size = content.bytes!.byteLength;
-			// room: the oldest points go (never point 1, the newest, or the one being made)
-			while (keptBytes(this.index) + size > RESTORE_LIMITS.runBytes && this.dropOne()) {
+			// room: the oldest points go (never point 1, the newest, or the one being made); for a picture older pictures
+			const [most, used, makeRoom] = content.picture ? [RESTORE_LIMITS.pictureBytes, () => pictureBytes(this.index), () => dropPicture(this.index, this.neededNow(point))]
+				: [RESTORE_LIMITS.runBytes, () => keptBytes(this.index) - pictureBytes(this.index), () => this.dropOne()];
+			while (used() + size > most && makeRoom()) {
 				await this.removeUnused();
 			}
-			if (keptBytes(this.index) + size > RESTORE_LIMITS.runBytes) {
-				why = `the copies of this run reached ${RESTORE_LIMITS.runBytes / 1024 / 1024} MB`;
+			if (used() + size > most) {
+				why = `the ${content.picture ? 'pictures' : 'copies'} of this run reached ${most / 1024 / 1024} MB`;
 			} else {
 				try {
 					await this.host.files.writeFile(this.contentFile(content.hash), content.bytes!);
 					this.index.sizes[content.hash] = size;
+					if (content.picture) {
+						(this.index.pictures ??= []).push(content.hash);
+					}
 				} catch (err) {
 					this.saveError ??= errText(err);
 					why = 'it could not be saved';
@@ -332,6 +341,12 @@ export class RestorePointRun {
 		if (why) {
 			entry.why = why;
 		}
+	}
+
+	/** What the files are at the points a test or a try needs now, at the newest one and at the one that is being made. */
+	private neededNow(point: IRestorePoint): ReadonlySet<RestoreContent> {
+		const tries = (this.index.tries ?? []).flatMap(t => [t.before, t.after]);
+		return new Set([...this.inUse.keys(), ...tries, this.newest.n, point.n].flatMap(n => [...contentsAt(this.index, n).values()]));
 	}
 
 	private contentFile(hash: string): URI {
@@ -346,10 +361,8 @@ export class RestorePointRun {
 
 	private async save(): Promise<void> {
 		this.index.usedAt = new Date().toISOString();
-		const file = URI.joinPath(this.host.root, this.index.id, 'index.json');
-		const atomic = this.host.files.hasCapability(file, FileSystemProviderCapabilities.FileAtomicWrite);
 		try {
-			await this.host.files.writeFile(file, VSBuffer.fromString(JSON.stringify(savedRestoreIndex(this.index))), atomic ? { atomic: { postfix: '.tmp' } } : undefined);
+			await writeIndex(this.host.files, URI.joinPath(this.host.root, this.index.id), this.index);
 		} catch (err) {
 			this.saveError ??= errText(err);
 			throw err;
@@ -371,6 +384,9 @@ export class RestorePointRun {
 		}
 		if (bytes.byteLength > RESTORE_LIMITS.fileBytes) {
 			return unknown(TOO_LARGE);
+		}
+		if (pictureTypeOf(bytes.buffer)) {
+			return { hash: await hashAsync(bytes), bytes, picture: true };
 		}
 		if (looksBinary(bytes.buffer)) {
 			return unknown('binary');
@@ -526,7 +542,8 @@ export class RestorePointRun {
 	private dropOne(): boolean {
 		const old = this.index.points.slice(1, -1).filter(p => !this.inUse.has(p.n));
 		const saved = old.filter(p => p.kind === 'saved');
-		const bytes = [...new Set(saved.flatMap(p => Object.values(p.files)))].reduce((n, hash) => n + (this.index.sizes[hash ?? ''] ?? 0), 0);
+		// (pictures have their own limit)
+		const bytes = [...new Set(saved.flatMap(p => Object.values(p.files)))].reduce((n, hash) => n + (this.index.pictures?.includes(hash ?? '') ? 0 : this.index.sizes[hash ?? ''] ?? 0), 0);
 		const point = old.find(p => p.kind === 'test') ?? (saved.length > RESTORE_LIMITS.saved || bytes > RESTORE_LIMITS.savedBytes ? saved[0] : old[0]);
 		return !!point && dropPoint(this.index, point.n);
 	}
@@ -586,6 +603,7 @@ export class RestorePointRun {
 				return point.n;
 			}),
 			tryOut: (before, after, paths, work) => this.tryOut(before, after, paths, work),
+			contentOf: (point, path) => this.order.queue(() => this.contentOf(point, path)),
 			since: (point, paths) => this.order.queue(() => this.since(point, paths)),
 			putBack: async (point, paths, proven) => {
 				const { done, said } = await this.order.queue(() => this.putBack(point, paths, !!proven));
@@ -704,6 +722,13 @@ export class RestorePointRun {
 		return !!this.index.files[path]?.protected || this.host.isProtected(path).catch(() => true);
 	}
 
+	/** IJobPoints.contentOf */
+	private async contentOf(ref: string, path: string): Promise<VSBuffer | undefined> {
+		const { point } = this.pointNamed(ref);
+		const hash = point && !await this.hidden(path) ? at(contentsAt(this.index, point.n), path) : null;
+		return hash === null || hash === NOT_KEPT ? undefined : this.content(hash);
+	}
+
 	private async since(ref: string, paths: readonly string[]): Promise<IFileBeforeAfter[]> {
 		const { n, point } = this.pointNamed(ref);
 		const then = point && contentsAt(this.index, point.n);
@@ -719,9 +744,9 @@ export class RestorePointRun {
 			if (old === NOT_KEPT) {
 				before = notKnownThen(hidden ?? (point ? this.index.files[path]?.why ?? 'no copy of it was kept' : `restore point ${n} is not there any more`));
 			} else if (old !== null) {
-				before = (await this.content(old))?.toString() ?? notKnownThen('its copy is gone');
+				before = textOf(await this.content(old), notKnownThen) ?? notKnownThen('its copy is gone');
 			}
-			const after = now.hash === NOT_KEPT ? notKnownNow(now.why!) : now.bytes?.toString();
+			const after = now.hash === NOT_KEPT ? notKnownNow(now.why!) : textOf(now.bytes, notKnownNow);
 			out.push({ path, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) });
 		}
 		return out;
@@ -829,14 +854,19 @@ export class RestorePointRun {
 				}
 				continue;
 			}
-			const text = old === null ? undefined : (await this.content(old))?.toString();
-			if (old !== null && text === undefined) {
+			const copy = old === null ? undefined : await this.content(old);
+			if (old !== null && copy === undefined) {
 				lines.push(`${name}: cannot be compared (its copy is gone)`);
 				continue;
 			}
-			const d = unifiedDiff(name, text, now.bytes?.toString());
+			const how = old === null ? 'created since' : now.hash === null ? 'deleted since' : 'changed since';
+			if ([copy, now.bytes].some(b => b && pictureTypeOf(b.buffer))) {
+				lines.push(`${name}: ${how} (${PICTURE})`);
+				continue;
+			}
+			const d = unifiedDiff(name, copy?.toString(), now.bytes?.toString());
 			lines.push(one ? (d.diff.length > RESTORE_LIMITS.diffChars ? `${d.diff.slice(0, RESTORE_LIMITS.diffChars)}\n[cut: +${d.added} -${d.removed} in all]` : d.diff)
-				: `${name}: ${old === null ? 'created since' : now.hash === null ? 'deleted since' : 'changed since'} (+${d.added} -${d.removed})`);
+				: `${name}: ${how} (+${d.added} -${d.removed})`);
 		}
 		return { data: { success: true, since: `point ${point.n}, ${pointTitle(point)}`, changes: lines.length ? lines.join('\n') : 'Nothing changed since.' } };
 	}
@@ -954,7 +984,8 @@ export class RestorePointRun {
 				if (now.hash === null && entry.program && !await this.host.makeProgram(path)) {
 					left.push(`${name}: it is back, but it cannot be run as a program now`);
 				}
-				done.push({ path, ...(now.bytes ? { before: now.bytes.toString() } : {}), ...(bytes ? { after: bytes.toString() } : {}) });
+				const [was, is] = [textOf(now.bytes, notKnownThen), textOf(bytes, notKnownNow)];
+				done.push({ path, ...(was !== undefined ? { before: was } : {}), ...(is !== undefined ? { after: is } : {}) });
 			} catch (err) {
 				left.push(`${name}: could not be written. Original error: ${errText(err)}`);
 			}
@@ -988,36 +1019,54 @@ function fail(error: string): IRestoreToolRun {
 	return { data: { success: false, error }, error };
 }
 
+async function writeIndex(files: IFileService, folder: URI, index: IRestoreIndex): Promise<void> {
+	const file = URI.joinPath(folder, 'index.json');
+	const atomic = files.hasCapability(file, FileSystemProviderCapabilities.FileAtomicWrite);
+	await files.writeFile(file, VSBuffer.fromString(JSON.stringify(savedRestoreIndex(index))), atomic ? { atomic: { postfix: '.tmp' } } : undefined);
+}
+
 /** Removes the runs not used for RESTORE_LIMITS.days, then the ones used longest ago while all are over the size limit. */
 export async function cleanRestorePoints(files: IFileService, root: URI, keepId: string, now = Date.now()): Promise<void> {
 	const day = 24 * 60 * 60 * 1000;
-	const runs: { folder: URI; used: number; bytes: number }[] = [];
+	const runs: { folder: URI; used: number; bytes: number; index?: IRestoreIndex }[] = [];
 	for (const c of (await files.resolve(root)).children ?? []) {
 		if (!c.isDirectory || c.name === keepId) {
 			continue;
 		}
 		let used = 0;
 		let bytes = 0;
+		let index: IRestoreIndex | undefined;
 		try {
-			const index = parseRestoreIndex((await files.readFile(URI.joinPath(c.resource, 'index.json'))).value.toString());
+			index = parseRestoreIndex((await files.readFile(URI.joinPath(c.resource, 'index.json'))).value.toString());
 			if (index?.tries?.length) {
 				// (AnyAgent ended in the middle of a test: what is only here goes back first)
 				continue;
 			}
 			used = Date.parse(index?.usedAt ?? '') || 0;
-			bytes = index ? keptBytes(index) : 0;
+			bytes = index ? keptBytes(index) - pictureBytes(index) : 0;
 		} catch {
 			// a run that is just starting has no record yet
 			used = (await files.stat(c.resource).catch(() => undefined))?.mtime ?? now;
 		}
-		runs.push({ folder: c.resource, used, bytes });
+		runs.push({ folder: c.resource, used, bytes, index });
 	}
 	let all = runs.reduce((n, r) => n + r.bytes, 0);
+	let pictures = runs.reduce((n, r) => n + (r.index ? pictureBytes(r.index) : 0), 0);
 	for (const r of runs.sort((a, b) => a.used - b.used)) {
 		// (a run used within the last day may still be going on in another window)
 		if (now - r.used > RESTORE_LIMITS.days * day || (all > RESTORE_LIMITS.allBytes && now - r.used > day)) {
 			await files.del(r.folder, { recursive: true, useTrash: false });
 			all -= r.bytes;
+			pictures -= r.index ? pictureBytes(r.index) : 0;
+		} else if (r.index?.pictures?.length && pictures > RESTORE_LIMITS.allPictureBytes && now - r.used > day) {
+			// (only the pictures: the texts of the run stay as long as before)
+			pictures -= pictureBytes(r.index);
+			while (dropPicture(r.index, new Set())) {
+				for (const hash of unusedContents(r.index)) {
+					await files.del(URI.joinPath(r.folder, 'contents', hash)).catch(() => undefined);
+				}
+			}
+			await writeIndex(files, r.folder, r.index);
 		}
 	}
 }

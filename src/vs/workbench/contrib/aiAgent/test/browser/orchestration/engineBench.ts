@@ -18,6 +18,7 @@ import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
  *   lacks a.txt red   the file does not have the word
  *   none a.txt        there is no such file
  *   spoil a.txt       a bad test: it writes the same text into the file every time
+ *   found r/x.json    a test that starts the program: it writes what it found, another text each time
  *   drop a.txt        a bad test: it deletes the file
  *   nonsense ...      a program that is not there
  * Joined with " && ".
@@ -29,7 +30,7 @@ interface IPart { readonly text?: string; readonly image_url?: { readonly url: s
 export interface IWorkTurn { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Args }[] }
 /** `read` is the newest message of the conversation, `first` its beginning. */
 export type WorkTurn = IWorkTurn | ((read: string, first: string) => IWorkTurn);
-/** What a role answers: JSON, a text as it is, or an error of the server. `n`: the how many-th call of this role. */
+/** What a role answers: JSON, a text as it is, tool calls (act), or an error of the server. `n`: the how many-th call of this role. */
 type RoleReply = (user: string, n: number) => object | string;
 
 export interface IScript {
@@ -178,7 +179,8 @@ export class EngineBench {
 			return { text: now.text, tools: now.tools?.map((t, i) => ({ ...t, id: `c${n}_${i}` })), usage };
 		}
 		const said = this.script[role]?.(last, n) ?? this.usual(role, last);
-		return { text: typeof said === 'string' ? said : JSON.stringify(said), usage };
+		const calls = (said as IWorkTurn).tools;
+		return calls ? { tools: calls.map((t, i) => ({ ...t, id: `r${n}_${i}` })), usage } : { text: typeof said === 'string' ? said : JSON.stringify(said), usage };
 	}
 
 	/** What a role says when the test does not care. */
@@ -219,6 +221,9 @@ export class EngineBench {
 
 	// ----- the files and the commands -----
 
+	/** How many times a `found` ran. */
+	starts = 0;
+
 	private runCheck(line: string): { exitCode: number; output: string; timedOut?: boolean; changed: string[] } {
 		this.commands.push(line);
 		const before = new Map(this.files);
@@ -235,6 +240,10 @@ export class EngineBench {
 			if (verb === 'spoil' || verb === 'drop') {
 				this.save(file, verb === 'spoil' ? 'SPOILED' : undefined);
 				return { exitCode: 0, output: '' };
+			}
+			if (verb === 'found') {
+				this.save(file, `{ "run": "${['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven'][Math.min(++this.starts, 7)]}" }`);
+				continue;
 			}
 			if (verb === 'garbled') {
 				return { exitCode: 2, output: '/bin/bash: -c: line 0: unexpected EOF while looking for matching `"\'\n/bin/bash: -c: line 1: syntax error: unexpected end of file' };
@@ -288,10 +297,11 @@ export class EngineBench {
 			shell: 'bash',
 			runCheck: async command => ({ ...this.runCheck(command), ms: 1 }),
 			readTools: [tool('read_file')],
-			read: async call => this.invoke(call),
+			read: async (call, _token, given) => given ? { text: given.toString() } : this.invoke(call),
 			points: {
 				keep: async () => String(kept.push(new Map(files))),
 				// (a point of a round before is not known here, as when the oldest ones were deleted)
+				contentOf: async (point, path) => { const text = kept[Number(point) - 1]?.get(path); return text === undefined ? undefined : VSBuffer.fromString(text); },
 				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
 				putBack: async (point, paths) => {
 					for (const p of paths) {

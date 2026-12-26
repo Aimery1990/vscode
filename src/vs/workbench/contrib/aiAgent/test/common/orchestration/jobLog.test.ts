@@ -55,7 +55,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	result: { has: { task: 'T1', text: 'It is there', files: [{ path: 'src/a.ts', change: 'changed' }] }, may: {} },
 	use: { has: { role: 'verifier', what: 'cases', calls: 1, input: 100, output: 10, ms: 5 }, may: { task: 'T1', on: 'T1/S2', model: 'gpu-llm', error: 'timeout', said: 'Hm, not good.' } },
 	reading: { has: { of: 'rules.md', points: 12, wrong: ['3. Two places'], why: ['it has one'] }, may: {} },
-	note: { has: { text: 'So it is' }, may: {} },
+	note: { has: { text: 'So it is' }, may: { progress: true } },
 	end: { has: { state: 'stopped' }, may: { why: 'Stopped by you' } }
 };
 const AT = '2026-12-25T09:00:00.000Z';

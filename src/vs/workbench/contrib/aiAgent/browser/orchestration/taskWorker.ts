@@ -598,7 +598,7 @@ export class TaskWorker {
 	/** A command changed files after everything was accepted (a commit that formats them): the tests must still pass, else they go back. */
 	private async changedAtTheEnd(files: readonly string[], ref: string | undefined, token: CancellationToken): Promise<string | undefined> {
 		const cases = planSteps(this.task).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file');
-		const [failed] = await this.e.checks.again(cases, token);
+		const { failed: [failed] } = await this.e.checks.again(cases, token);
 		const step = planSteps(this.task).at(-1)!;
 		if (!failed || ref === undefined || !this.host.points) {
 			await this.noteChanges(step, currentAttempt(step)!);

@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { raceCancellation } from '../../../../base/common/async.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
@@ -835,13 +836,13 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	/** The files a command may change: those the run read or changed. */
 	const watchedFiles = () => [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX);
 	/** AI-07: a read for the plan or the Verifier: with the checks of the card, and nobody is asked. */
-	const readQuietly = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+	const readQuietly = async (call: IAgentToolCall, token: CancellationToken, given?: VSBuffer): Promise<IAgentToolOutcome> => {
 		const done = async (r: Pick<IAgentToolOutcome, 'text' | 'isError' | 'images'>, args: Record<string, unknown>): Promise<IAgentToolOutcome> => {
 			const text = maskToolText(r.text);
 			return { text, isError: r.isError, ...(r.images ? { images: r.images } : {}), ...(input.protection ? { protected: await protection.judge({ tool: call.name, args, result: text }) } : {}) };
 		};
 		if (isCodingTool(call.name) || isProjectMapTool(call.name)) {
-			return deps.coding ? done(await deps.coding.run(call.name, call.args, token, { ...deps.coding.context, protectedWaitMs: 0 }), call.args) : { text: 'Files cannot be read here.', isError: true };
+			return deps.coding ? done(await deps.coding.run(call.name, call.args, token, { ...deps.coding.context, protectedWaitMs: 0, ...(given ? { given } : {}) }), call.args) : { text: 'Files cannot be read here.', isError: true };
 		}
 		const args = withOwnWorkspace(guardCtx, call.name, await withRealWorkspace(guardCtx, call.name, call.args), schemaProps.get(call.name) ?? []);
 		const refused = readOnlyTools.has(call.name) ? await checkAiAgentToolCall(guardCtx, call.name, args) : notAllowedToolText(call.name);

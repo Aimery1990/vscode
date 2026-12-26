@@ -255,7 +255,7 @@ export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly 
 	});
 }
 
-const NOT_AGAIN = 'Not run again at this look';
+const NOT_AGAIN = 'Not run again';
 const isLeft = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(NOT_AGAIN);
 /** Nobody looked, because something else has to be put right first. */
 export const SKIPPED = { look: 'Not looked at: a test that runs failed first', test: 'Not checked: a test failed first', text: 'Not checked: the text has to be corrected first' } as const;
@@ -290,7 +290,31 @@ export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): stri
 		return undefined;
 	}
 	const end = runs.findIndex(a => outcomeOf(a, id)!.got !== 'not_run');
-	return `${NOT_AGAIN}: it gave no result ${end < 0 ? runs.length : end} times in a row${last.why ? ` (${last.why})` : ''}. It runs when the step is reported`;
+	return `${NOT_AGAIN} at this look: it gave no result ${end < 0 ? runs.length : end} times in a row${last.why ? ` (${last.why})` : ''}. It runs when the step is reported`;
+}
+
+/** AI-36: from here on a test is slow: it is not run where nothing depends on it. */
+const SLOW_MS = 20_000;
+
+/**
+ * AI-36: why a test of an earlier step is not run at this check; undefined: it runs. Only when a test of the step itself has
+ * failed: then the step is not taken now, and before it is taken they all run.
+ * - Its step was taken without a result of it, and here it gave none again for the same reason: it says nothing new. (After
+ *   Continue it runs again: something may be different then.)
+ * - A slow one waits for the next report.
+ */
+export function notNow(task: IJobTask, attempt: IJobAttempt, c: IJobCase, failed: boolean): string | undefined {
+	if (!failed) {
+		return undefined;
+	}
+	const home = stepOfId(c.id);
+	const all = task.steps.flatMap(s => s.attempts.map(a => ({ a, of: s.id, r: outcomeOf(a, c.id) })));
+	const tried = all.slice(Math.max(0, all.findLastIndex(x => x.a.start === 'resume'))).filter(x => x.r && !isLeft(x.r) && !isSkipped(x.r));
+	const [last, before] = tried.reverse();
+	if (last && before && last.of !== home && all.every(x => !x.r || x.r.got === 'not_run') && kindOf(last.r!) === kindOf(before.r!)) {
+		return `${NOT_AGAIN}: its step was taken without a result of it, and it gave none after that either${last.r!.why ? ` (${last.r!.why})` : ''}`;
+	}
+	return !isLook(attempt) && (last?.r?.ms ?? 0) >= SLOW_MS ? SKIPPED.test : undefined;
 }
 
 /**

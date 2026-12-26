@@ -44,7 +44,7 @@ export function buildEnded(command: string, exitCode: number, output: string): '
 
 const plain = (path: string) => path.replaceAll('\\', '/').replace(/^\/private(?=\/(?:tmp|var)(?:\/|$))/, '').replace(/\/+$/, '');
 /** The folder of the run a file lies in, and the rest of its path. */
-function inFolder(path: string, folders: readonly string[]): { readonly folder: string; readonly rest: string } | undefined {
+export function inFolder(path: string, folders: readonly string[]): { readonly folder: string; readonly rest: string } | undefined {
 	const file = plain(path);
 	const folder = folders.map(plain).filter(f => f && file.startsWith(`${f}/`)).sort((a, b) => b.length - a.length)[0];
 	return folder === undefined ? undefined : { folder, rest: file.slice(folder.length + 1) };

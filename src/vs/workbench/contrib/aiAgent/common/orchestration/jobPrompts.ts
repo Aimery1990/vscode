@@ -306,6 +306,8 @@ export interface ICheckMaterial {
 	readonly language?: string;
 	/** AI-35: the pictures the points are about. */
 	readonly pictures?: ICheckPictures;
+	/** AI-36: files of results the tests wrote just now. They went back, but the read tools of this call show them. */
+	readonly left?: readonly { readonly name: string; readonly commands: readonly string[] }[];
 }
 
 /** AI-35: what whoever checks is told about pictures. */
@@ -343,6 +345,9 @@ export function picturesPart(p: ICheckPictures | undefined): string {
 	].filter(x => x).join('\n'));
 }
 
+const leftByTests = (files: ICheckMaterial['left']) => section('WRITTEN BY THE TESTS THAT RAN JUST NOW', files?.length
+	? `${files.slice(0, 20).map(f => `${f.name} (written by: ${oneLine(f.commands.join('; '), 160)})`).join('\n')}${files.length > 20 ? `\nand ${files.length - 20} more in the same folders` : ''}\nThis is what the program showed when it was tried out. The files are gone again, so no list of a folder has them, but the read tools open them by these paths. They are not a part of the work.` : '');
+
 const filesNow = (files: readonly INamedText[] | undefined) => (files ?? []).map(f => section(`FILE ${f.path} (as it is now)`, f.text));
 
 /** `task` undefined: a text about the whole job. */
@@ -354,7 +359,7 @@ export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep 
 		section('THE POINTS (fixed before the work began)', points || '(none: only look for a false claim and at the language)'),
 		section('WHAT THE RUN REALLY DID', o.facts.did(t?.id, LIMITS.did) || 'Nothing: no tool was called and nothing was changed.'),
 		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
-		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)), ...filesNow(o.files), picturesPart(o.pictures),
+		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)), ...filesNow(o.files), picturesPart(o.pictures), leftByTests(o.left),
 		o.text !== undefined && o.language ? section('ANSWER LANGUAGE', `${o.language} (the user's language)`) : '',
 		section('THE ANSWER', cutMiddle(o.text ?? '', LIMITS.answer)),
 		section('WHAT THE WORKER ANSWERS (for a point that asks something of the answer; of the work itself it proves nothing)', cutMiddle(o.report ?? '', LIMITS.answer))

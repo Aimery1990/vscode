@@ -1657,11 +1657,14 @@ export class CodingToolsService implements ICodingToolsService {
 		if (stat.size > CODING_LIMITS.readHardMaxBytes) {
 			return { error: `The file is too large to read (${stat.size} bytes; at most ${CODING_LIMITS.readHardMaxBytes}). Search it with anyagent_search_files or run a command (e.g. head / tail).` };
 		}
-		const content = await this.fileService.readFile(uri);
-		if (looksBinary(content.value.buffer) || pictureTypeOf(content.value.buffer)) {
-			return { error: pictureTypeOf(content.value.buffer) ? `It is a picture, not text. To see it, call ${LOOK_AT_IMAGE_TOOL} with this path.` : `It is a binary file (${stat.size} bytes), not text, so it cannot be read as lines.`, binary: true };
+		return this.textIn((await this.fileService.readFile(uri)).value);
+	}
+
+	private textIn(bytes: VSBuffer): { text: string; bytes: VSBuffer } | { error: string; binary: boolean } {
+		if (looksBinary(bytes.buffer) || pictureTypeOf(bytes.buffer)) {
+			return { error: pictureTypeOf(bytes.buffer) ? `It is a picture, not text. To see it, call ${LOOK_AT_IMAGE_TOOL} with this path.` : `It is a binary file (${bytes.byteLength} bytes), not text, so it cannot be read as lines.`, binary: true };
 		}
-		return { text: content.value.toString(), bytes: content.value };
+		return { text: bytes.toString(), bytes };
 	}
 
 	private async readFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
@@ -1669,12 +1672,14 @@ export class CodingToolsService implements ICodingToolsService {
 		if (isRun(g)) {
 			return g;
 		}
-		const known = this.knownFilesOf(ctx);
-		if (!(await this.fileService.exists(URI.file(g.real)))) {
+		const { given } = ctx;
+		// (what a test wrote there is not what is in the file now)
+		const known = given ? undefined : this.knownFilesOf(ctx);
+		if (!given && !(await this.fileService.exists(URI.file(g.real)))) {
 			known?.gone(g.real);
 			return fail(`The file "${String(args.path)}" does not exist.`);
 		}
-		const r = await this.readText(g.real);
+		const r = given ? this.textIn(given) : await this.readText(g.real);
 		if (isError(r)) {
 			// (it cannot learn more about this file)
 			const now = known && await this.fileNow(g.real).catch(() => undefined);
@@ -1758,17 +1763,20 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const file = `"${String(args.path)}"`;
 		const uri = URI.file(g.real);
-		if (!(await this.fileService.exists(uri))) {
-			return fail(`The file ${file} does not exist.`);
+		let [value, changed] = [ctx.given, Date.now()];
+		if (!value) {
+			if (!(await this.fileService.exists(uri))) {
+				return fail(`The file ${file} does not exist.`);
+			}
+			const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
+			if (stat.isDirectory) {
+				return fail(`${file} is a folder, not a picture. List it with ${LIST_FILES_TOOL}.`);
+			}
+			if (stat.size > PICTURE_MAX_BYTES) {
+				return fail(`${file} is too large to look at (${stat.size} bytes; at most ${PICTURE_MAX_BYTES}). Make a smaller copy with a command and look at that.`);
+			}
+			[value, changed] = [(await this.fileService.readFile(uri)).value, stat.mtime];
 		}
-		const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
-		if (stat.isDirectory) {
-			return fail(`${file} is a folder, not a picture. List it with ${LIST_FILES_TOOL}.`);
-		}
-		if (stat.size > PICTURE_MAX_BYTES) {
-			return fail(`${file} is too large to look at (${stat.size} bytes; at most ${PICTURE_MAX_BYTES}). Make a smaller copy with a command and look at that.`);
-		}
-		const { value } = await this.fileService.readFile(uri);
 		const type = pictureTypeOf(value.buffer);
 		if (!type) {
 			return fail(`${file} is not a picture that can be shown (png, jpg, gif, webp). ${looksBinary(value.buffer) ? 'Make a PNG of it with a command and look at that.' : `It is text: read it with ${READ_FILE_TOOL}.`}`);
@@ -1787,7 +1795,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const smaller = !area && sent.width < picture.width ? ` It is shown at ${Math.round(100 * sent.width / picture.width)} % of its size: for small text look at a part of it with "area".` : '';
 		return {
-			...ok({ path: String(args.path), size: `${picture.width} x ${picture.height}`, changed: new Date(stat.mtime).toISOString(), ...(area ? { area } : {}), note: `The picture follows.${smaller}` }),
+			...ok({ path: String(args.path), size: `${picture.width} x ${picture.height}`, changed: new Date(changed).toISOString(), ...(area ? { area } : {}), note: `The picture follows.${smaller}` }),
 			images: [{ ...sent.image, path: g.real, name: area ? `${String(args.path)} (the part ${area.width} x ${area.height} at ${area.x},${area.y})` : String(args.path) }]
 		};
 	}

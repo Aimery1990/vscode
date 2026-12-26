@@ -31,7 +31,8 @@ import { effectiveAiAgentConfig, IAiAgentConfig } from '../../common/aiAgentConf
 import { IAiAgentProgress, pickAiAgentProgress } from '../../common/aiAgentProgress.js';
 import { IAiAgentRunInProgress } from '../../common/aiAgentRunInProgress.js';
 import { buildPlanRequest, IntentTracker, parseIntentPlan } from '../../common/intentPlan.js';
-import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, newRestoreIndex, parseRestoreIndex, RESTORE_LIMITS, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../../common/restorePoints.js';
+import { pictureTypeOf } from '../../common/pictures.js';
+import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, newRestoreIndex, NOT_KEPT, parseRestoreIndex, RESTORE_LIMITS, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../../common/restorePoints.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
@@ -76,14 +77,16 @@ suite('CI-259 restore points of the files a run changed', () => {
 	type D = ReturnType<typeof disk>;
 
 	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true, ...o });
-	/** One call of the run that writes files (undefined: deletes), the way a file tool does it. */
+	/** One call of the run that writes files (undefined: deletes), the way a file tool does it, and a picture the way a command does. */
 	async function change(d: D, run: RestorePointRun, texts: Record<string, string | VSBuffer | undefined>) {
 		const call = run.begin();
 		const list = [];
 		for (const [path, text] of Object.entries(texts)) {
 			const before = await d.files.exists(URI.file(path)) ? (await d.files.readFile(URI.file(path))).value : undefined;
 			call.hold(path, before?.buffer);
-			await call.aboutToChange(path);
+			if (!(text instanceof VSBuffer) || !pictureTypeOf(text.buffer)) {
+				await call.aboutToChange(path);
+			}
 			if (text === undefined) {
 				await d.files.del(URI.file(path));
 			} else {
@@ -270,6 +273,118 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
 		await use(run, { action: 'restore', point: 1 });
 		assert.strictEqual(await d.read('/proj/a.ts'), 'start');
+	});
+
+	/** The beginning of a real picture, then anything. */
+	const picture = (rest: string, size = 0) => VSBuffer.concat([VSBuffer.wrap(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0])), VSBuffer.fromString(rest.padEnd(size, 'p'))]);
+
+	test('AI-36: a picture is kept and goes back as it was; it is named, and never shown as text', async () => {
+		const d = disk();
+		const bytes = async (path: string) => (await d.files.readFile(URI.file(path))).value;
+		await d.write('/proj/hero.png', picture('one'));
+		await d.write('/proj/logo.jpg', VSBuffer.wrap(new Uint8Array([0xFF, 0xD8, 0xFF, 0, 7])));
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, run, { '/proj/hero.png': picture('two'), '/proj/logo.jpg': undefined, '/proj/new.png': picture('three') });
+		await run.keep('item 1 (All)');
+		assert.strictEqual((await use(run, { action: 'list' })).data.some_contents_not_kept, undefined);
+		const { changes } = (await use(run, { action: 'compare', point: 1 })).data;
+		assert.deepStrictEqual(String(changes).split('\n').sort(), ['hero.png: changed since (a picture)', 'logo.jpg: deleted since (a picture)', 'new.png: created since (a picture)']);
+		const r = await use(run, { action: 'restore', point: 1 });
+		assert.deepStrictEqual([[...r.data.put_back as string[]].sort(), (await bytes('/proj/hero.png')).equals(picture('one')), [...(await bytes('/proj/logo.jpg')).buffer], await d.read('/proj/new.png')], [['hero.png', 'logo.jpg', 'new.png (removed: it did not exist)'], true, [0xFF, 0xD8, 0xFF, 0, 7], undefined]);
+		// (nothing of it is given to a model or a list of changes as text)
+		assert.ok(!JSON.stringify(r).includes('PNG'), JSON.stringify(r).slice(0, 600));
+	});
+
+	test('AI-36: the pictures of a run stay under 60 MB by themselves: the oldest ones go, never one of the newest point, and no copy of a text', async function () {
+		this.timeout(20000);
+		const d = disk();
+		await d.write('/proj/a.ts', 'v0');
+		await d.write('/proj/shot.png', picture('0', 1.9 * 1024 * 1024));
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		for (let i = 1; i <= 40; i++) {
+			await change(d, run, { '/proj/shot.png': picture(`${i}`, 1.9 * 1024 * 1024), '/proj/a.ts': `v${i}` });
+			await run.keep(`item ${i} (I)`);
+		}
+		const index = await indexOf(d, run.id);
+		const texts = index.points.map(p => contentsAt(index, p.n).get('/proj/a.ts'));
+		assert.deepStrictEqual([index.points.length, texts.includes(NOT_KEPT), index.pictures!.length], [41, false, 31]);
+		assert.ok(index.pictures!.reduce((n, h) => n + index.sizes[h], 0) <= RESTORE_LIMITS.pictureBytes);
+		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
+		// the text goes back from every point, the picture only from the newer ones
+		const early = await use(run, { action: 'restore', point: 3 });
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), early.data.put_back], ['v2', ['a.ts']]);
+		await use(run, { action: 'restore', point: 40 });
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), (await d.read('/proj/shot.png'))!.includes('39p')], ['v39', true]);
+	});
+
+	test('AI-36: new pictures only tests made go before a picture that was there, and pictures do not push out the text a note names', async function () {
+		this.timeout(20000);
+		const d = disk();
+		const size = 1.9 * 1024 * 1024;
+		await d.write('/proj/logo.png', picture('yesterday'));
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		const job = run.forJob(() => { });
+		const keep = async (files: Record<string, string | VSBuffer>, title: string) => {
+			await change(d, run, files);
+			const point = (await job.keep(title, true))!;
+			await job.release(point, title, Object.keys(files));
+			return point;
+		};
+		for (let i = 1; i <= RESTORE_LIMITS.points - 6; i++) {
+			await change(d, run, { '/proj/a.ts': `v${i}` });
+			await run.keep(`item ${i} (I)`);
+		}
+		const mine = await keep({ '/proj/logo.png': picture('of the user'), '/proj/notes.txt': 'of the user' }, 'after the test C1');
+		for (let i = 1; i <= 8; i++) {
+			const shots = (of: number) => [1, 2, 3, 4, 5, 6].map(n => `/proj/results/${of}-${n}.png`);
+			await keep(Object.fromEntries(shots(i).map(p => [p, picture(p, size)])), `after the test ${i}`);
+			await change(d, run, Object.fromEntries(shots(i).map(p => [p, undefined])));
+		}
+		const index = await indexOf(d, run.id);
+		assert.deepStrictEqual([(await job.contentOf(mine, '/proj/logo.png'))?.equals(picture('of the user')), (await job.contentOf(mine, '/proj/notes.txt'))?.toString()], [true, 'of the user']);
+		const first = await job.contentOf(mine.replace(/\/.*$/, '/1'), '/proj/logo.png');
+		assert.deepStrictEqual([first?.equals(picture('yesterday')), index.points.length, index.pictures!.length], [true, RESTORE_LIMITS.points, 2 + 31]);
+	});
+
+	test('AI-36: what a file was at a point, as it was on the disk; a file that is protected now stays out', async () => {
+		const d = disk();
+		await d.write('/proj/shot.png', picture('one'));
+		await d.write('/proj/big.bin', VSBuffer.wrap(new Uint8Array([1, 0, 2, 0])));
+		let isSecret = false;
+		const run = await RestorePointRun.open(host(d, { isProtected: async p => isSecret && p.endsWith('.txt') }), 'card', undefined);
+		await change(d, run, { '/proj/shot.png': picture('two'), '/proj/a.txt': 'text', '/proj/big.bin': 'now a text' });
+		const job = run.forJob(() => { });
+		const point = (await job.keep('item 1'))!;
+		await change(d, run, { '/proj/shot.png': undefined, '/proj/a.txt': 'later' });
+		const of = async (path: string, at = point) => (await job.contentOf(at, path))?.toString();
+		const first = point.replace(/\/.*$/, '/1');
+		assert.deepStrictEqual([await of('/proj/shot.png') === picture('two').toString(), await of('/proj/shot.png', first) === picture('one').toString(), await of('/proj/a.txt'), await of('/proj/a.txt', first), await of('/proj/big.bin', first), await of('/proj/none.txt'), await of('/proj/a.txt', 'gone/7')],
+			[true, true, 'text', undefined, undefined, undefined, undefined]);
+		isSecret = true;
+		assert.strictEqual(await of('/proj/a.txt'), undefined);
+	});
+
+	test('AI-36: the pictures of all runs stay under 200 MB by themselves: those of the runs used longest ago go, their texts stay', async () => {
+		const d = disk();
+		const day = 24 * 60 * 60 * 1000, mb = 1024 * 1024;
+		const now = Date.now();
+		const add = async (id: string, days: number, pictures: number) => {
+			const index = newRestoreIndex(id, 'k', new Date(now - days * day).toISOString());
+			const file = (hash: string) => ({ last: hash });
+			Object.assign(index, { sizes: { text: 40 * mb, shot: pictures * mb }, pictures: ['shot'], files: { '/proj/a.ts': file('text'), '/proj/shot.png': file('shot') } });
+			index.points[0].files = { '/proj/a.ts': 'text', '/proj/shot.png': 'shot' };
+			await d.write(`${ROOT.path}/${id}/index.json`, JSON.stringify(index));
+			await d.write(`${ROOT.path}/${id}/contents/text`, 'x');
+			await d.write(`${ROOT.path}/${id}/contents/shot`, 'x');
+		};
+		await add('six', 6, 60);
+		await add('five', 5, 60);
+		await add('four', 4, 60);
+		await add('today', 0.5, 90);
+		await cleanRestorePoints(d.files, ROOT, 'mine', now);
+		assert.deepStrictEqual([await d.kept('six'), await d.kept('five'), (await d.kept('four')).sort(), (await d.kept('today')).sort()], [['text'], ['text'], ['shot', 'text'], ['shot', 'text']]);
+		const index = await indexOf(d, 'six');
+		assert.deepStrictEqual([Object.keys(index.sizes), index.pictures ?? [], index.points[0].files, Date.parse(index.usedAt) < now - 5 * day], [['text'], [], { '/proj/a.ts': 'text', '/proj/shot.png': NOT_KEPT }, true]);
 	});
 
 	test('old runs are cleaned: unused for 14 days, then the oldest while all are over 300 MB; never this run or one of today', async () => {

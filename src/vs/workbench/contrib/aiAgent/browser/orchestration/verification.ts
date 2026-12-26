@@ -6,6 +6,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../base/
 import { Sequencer } from '../../../../../base/common/async.js';
 import { groupByMap } from '../../../../../base/common/collections.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
+import { getOrSet } from '../../../../../base/common/map.js';
 import { basename, isAbsolute, join, relative } from '../../../../../base/common/path.js';
 import { isLinux, isWindows } from '../../../../../base/common/platform.js';
 import { IAgentImage, IAgentToolOutcome } from '../../common/agentLoop.js';
@@ -18,14 +19,16 @@ import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
-import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected, notAgain, SKIPPED } from '../../common/orchestration/jobControl.js';
+import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected, notAgain, notNow, SKIPPED } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { isAskedFor, maybeResult } from '../../common/orchestration/testResults.js';
 import { commandIn } from './checkCommand.js';
 import { IJobHost, IJobWorkerHost } from './jobHost.js';
-import { runTestAlone } from './loneTest.js';
+import { ILeftFile, ILoneResult, ITestResults, runTestAlone } from './loneTest.js';
+import { TestFiles } from './testFiles.js';
 import type { IRoleReply } from './roleCalls.js';
 import type { IJobEngine } from './taskWorker.js';
 
@@ -77,6 +80,8 @@ type Run = {
 	readonly unreadable?: boolean;
 	/** When it began (it may have waited for the test of another task). */
 	readonly began: number;
+	/** AI-36: what it wrote in files of results. */
+	readonly left?: readonly ILeftFile[];
 };
 
 /** A test that failed, and how. */
@@ -90,6 +95,8 @@ export interface ITextCheck {
 	readonly unfinished?: string;
 }
 
+/** `text`: what the Executor gave. */
+interface ICheckOf { readonly text?: string; readonly answers: boolean; diff(): Promise<string> }
 type Drafts = readonly IRoleReply<readonly ICaseDraft[]>[];
 /** A second look at the test cases of a step, while the work is done. `found`: it has ended. */
 interface ILook { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; readonly material: IMaterial; readonly cases: number; found?: readonly IWrongCase[] }
@@ -101,6 +108,8 @@ export class Verification {
 	private readonly cannotRun = new Set<string>();
 	/** ILoneTest.toldBeside. */
 	private readonly toldBeside = new Set<string>();
+	/** AI-36: ITestResults.written, for each command. */
+	private readonly written = new Map<string, ITestResults['written']>();
 	/** Tests of two tasks at the same moment would take each other's files for their own (and a port, a database). One that only reads need not wait. */
 	private readonly oneByOne = new Sequencer();
 	/** The tasks of the tests in it, the one that runs first. */
@@ -402,7 +411,7 @@ export class Verification {
 	// ----- after the work -----
 
 	/** Runs the cases on the work as it is now; every result is an event of the attempt. `text`: what the Executor gave. */
-	async check(task: IJobTask, step: IJobStep, attempt: IJobAttempt, o: { readonly text?: string; readonly answers: boolean; diff(): Promise<string> }, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
+	async check(task: IJobTask, step: IJobStep, attempt: IJobAttempt, o: ICheckOf, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
 		const { store, host } = this.e;
 		store.add({ e: 'checking', on: step.id, n: attempt.n });
 		const add = (r: Got) => store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
@@ -439,6 +448,7 @@ export class Verification {
 		/** What did not pass while the second look still goes on: it may be the test. */
 		const held: Got[] = [];
 		let looked = false;
+		const left = new TestFiles(() => host.folders?.() ?? []);
 		/** (the tests of the project belong to every step: once is enough) */
 		const ran = new Map<string, Run>();
 		const tryIt = async (c: IJobCase) => {
@@ -456,6 +466,7 @@ export class Verification {
 				held.push(r);
 				this.tell(c.id, 'over');
 			} else {
+				left.add(c.command, run.left);
 				// (what the shell could read before the work and cannot read now: this is what the work says)
 				told(unreadable ? { ...r, got: 'fail' } : r);
 			}
@@ -463,12 +474,12 @@ export class Verification {
 		// (what builds the program comes first: the others have to try the new one)
 		const builds = (c: IJobCase) => Number(!!c.command && buildsProgram(c.command));
 		const runs = (cases: readonly IJobCase[]) => cases.filter(x => x.how === 'command' || x.how === 'file').sort((a, b) => builds(b) - builds(a));
-		/** AI-37: what a look in between does not run again, and why. */
-		const left = new Map<IJobCase, string>();
+		/** AI-37: what a look in between does not run again, and why. AI-36: nor a report what nothing depends on. */
+		const out = new Map<IJobCase, string>();
 		for (const c of runs([...own, ...earlier])) {
-			const why = host.runCheck && c.how === 'command' && !builds(c) ? notAgain(step, attempt, c.id) : undefined;
+			const why = !host.runCheck || c.how !== 'command' || builds(c) ? undefined : (own.includes(c) ? undefined : notNow(task, attempt, c, failed)) ?? notAgain(step, attempt, c.id);
 			if (why) {
-				left.set(c, why);
+				out.set(c, why);
 			} else {
 				await tryIt(c);
 			}
@@ -482,7 +493,14 @@ export class Verification {
 			const corrected = this.takeUp(step, look.found ? look : some);
 			[look, some].forEach(l => l?.stop.cancel());
 			own = countedCases(step);
-			held.filter(r => own.some(c => c.id === r.id)).forEach(told);
+			// (what a wrong test wrote says nothing of the work)
+			for (const r of held) {
+				const c = own.find(x => x.id === r.id);
+				if (c) {
+					left.add(c.command, ran.get(c.command ?? c.id)?.left);
+					told(r);
+				}
+			}
 			for (const c of corrected) {
 				await tryIt(c);
 			}
@@ -493,14 +511,15 @@ export class Verification {
 			return;
 		}
 		// (after those that ran: a check that is stopped before has nothing but real results)
-		left.forEach((why, c) => c.out ? undefined : addTested({ id: c.id, got: 'not_run', why }));
+		out.forEach((why, c) => c.out ? undefined : (why === SKIPPED.test ? add : addTested)({ id: c.id, got: 'not_run', why }));
 		this.coverAll(task, step, true);
 		own = countedCases(step);
 		const toRead = [...own.filter(c => c.how === 'look'), ...owed];
 		if (failed) {
 			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: SKIPPED.look }));
 		}
-		const reading = failed || !toRead.length ? undefined : this.read(task, step, toRead, undefined, await o.diff(), token, last ? o.text : undefined);
+		const diff = failed || !toRead.length ? '' : await o.diff();
+		const reading = failed || !toRead.length ? undefined : this.read(task, step, toRead, undefined, diff, token, last ? o.text : undefined, left);
 		const addLooked = async () => (await reading)?.results.forEach(add);
 		if (token.isCancellationRequested || o.text === undefined || (task.output !== 'answer' && !o.answers)) {
 			await addLooked();
@@ -563,9 +582,10 @@ export class Verification {
 		return wrong && answerWrongMessage(wrong);
 	}
 
-	/** Runs cases of finished tasks once more (the acceptance). Only what fails is returned. */
-	async again(cases: readonly IJobCase[], token: CancellationToken): Promise<IFailed[]> {
-		const out: { c: IJobCase; r: Got }[] = [];
+	/** Runs cases of finished tasks once more (the acceptance): what fails, and what gave no result. */
+	async again(cases: readonly IJobCase[], token: CancellationToken): Promise<{ readonly failed: readonly IFailed[]; readonly none: readonly IJobCase[] }> {
+		const failed: IFailed[] = [];
+		const none: IJobCase[] = [];
 		const ran = new Map<string, Run>();
 		for (const c of cases) {
 			const run = c.command && ran.get(c.command) || await this.runCase(c, token);
@@ -575,14 +595,16 @@ export class Verification {
 				break;
 			}
 			if (r.got === 'fail') {
-				out.push({ c, r });
+				failed.push({ c, r });
+			} else if (r.got !== 'pass') {
+				none.push(c);
 			}
 			this.noteLate(c, r);
 			if (stepOf(this.e.store.job, stepOfId(c.id))?.trying) {
 				this.tell(c.id, 'over');
 			}
 		}
-		return out;
+		return { failed, none };
 	}
 
 	/** (what was written after the last attempt of its step has no result yet, or one from before a repair) */
@@ -628,7 +650,7 @@ export class Verification {
 			store.add({ e: 'case_out', id: c.id, why: `It does not fit any more what was asked for: ${w.why}` });
 			return this.addDrafts(step, [{ covers: c.covers, what: w.what, how: 'command', kind: c.kind, command: w.command, replaces: c.id }], material, true);
 		});
-		return [...failed.filter(f => !wrong.some(x => x.c === f.c)), ...await this.again(corrected, token)];
+		return [...failed.filter(f => !wrong.some(x => x.c === f.c)), ...(await this.again(corrected, token)).failed];
 	}
 
 	/** A command that is to show a fault of the finished work: whether it does, and what came out. */
@@ -708,7 +730,7 @@ export class Verification {
 		const alone = () => {
 			began = Date.now();
 			this.tell(c.id, as);
-			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as) }, token);
+			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
 		};
 		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
 		// (one that only reads does not wait for the others: what the last build left is known when it begins)
@@ -731,7 +753,7 @@ export class Verification {
 				this.inRow.splice(this.inRow.indexOf(taskOfId(c.id)), 1);
 			}
 		};
-		const r = await (reads ? alone() : inRow()).catch((err: unknown) => {
+		const r: ILoneResult = await (reads ? alone() : inRow()).catch((err: unknown) => {
 			// (whoever catches it goes on: no test may look as if it still ran)
 			this.tell(c.id, 'over');
 			throw err;
@@ -744,15 +766,33 @@ export class Verification {
 			const [masked, inFull] = [texts(host.mask), texts(host.maskSecrets)];
 			return { id: c.id, got, ...masked, ms: r.ms, ...(masked.why !== inFull.why || masked.evidence !== inFull.evidence ? { inFull } : {}) };
 		};
-		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
+		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${r.lacks ? `: ${r.lacks}` : ''}` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
 		if (notRun) {
-			return { r: result('not_run', notRun), broken: false, began };
+			return { r: result('not_run', notRun), broken: false, began, left: r.left };
 		}
 		const unreadable = r.exitCode ? unreadableCommand(r.output) : undefined;
 		if (unreadable) {
-			return { r: result('not_run', `The shell cannot read the command of this test: ${unreadable}`), broken: true, unreadable: true, began };
+			return { r: result('not_run', `The shell cannot read the command of this test: ${unreadable}`), broken: true, unreadable: true, began, left: r.left };
 		}
-		return { r: r.exitCode ? result('fail', [`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began };
+		return { r: r.exitCode ? result('fail', [`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began, left: r.left };
+	}
+
+	/** AI-36: which files a test wrote are only what the program found, and which of them the work may have to bring. */
+	private resultsOf(c: Pick<IJobCase, 'id' | 'command'> & Partial<Pick<IJobCase, 'covers'>>): ITestResults {
+		const { store, facts, host, known } = this.e;
+		const task = taskOf(store.job, taskOfId(c.id));
+		// (not what the Verifier says of its own test: it names the file there because the test writes it)
+		const linesOf = (t: IJobTask) => [t.title, ...t.doneWhen, ...t.changes, ...t.gives, ...t.steps.flatMap(s => [s.title, ...s.expected, ...s.files])];
+		const lines = [...(task ? linesOf(task) : []), c.covers].join('\n');
+		const words = [
+			host.request, ...partOfRequest(known).map(k => k.text), ...store.job.requirements.flatMap(r => [r.quote, ...r.doneWhen]), ...store.job.tasks.flatMap(linesOf), c.covers
+		].join('\n');
+		return {
+			isResult: path => maybeResult(path, host.folders?.() ?? []) && !facts.writtenByTool(path),
+			isAskedFor: path => isAskedFor(path, words, lines),
+			isOld: path => !task || facts.isOlderThanCode(path, task.id),
+			written: getOrSet(this.written, c.command!, { paths: new Set(), shapes: new Map() })
+		};
 	}
 
 	/**
@@ -770,22 +810,22 @@ export class Verification {
 	 * One call of the Verifier for cases that need reading, and for a text. `report`: what the Executor says at the end of
 	 * the task, for a point that asks something of the answer. `failed`: why the call gave nothing. Undefined: it was stopped.
 	 */
-	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken, report?: string): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string; readonly failed?: string } | undefined> {
+	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken, report?: string, left?: TestFiles): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string; readonly failed?: string } | undefined> {
 		const { store, roles, host, facts, known } = this.e;
 		// (no diff: Agent Central has no restore points. The words of a point name the files that matter most.)
 		const said = cases.map(c => `${c.what} ${c.covers}`).join('\n');
 		const files = task && text === undefined && !diff ? await this.asTheyAre(facts.changedPaths(task.id).sort((a, b) => Number(said.includes(basename(b))) - Number(said.includes(basename(a)))), FILES_CHARS, token) : [];
 		const withTools = text === undefined || !!host.options.verifyAnswersByReading;
-		const pictures = await this.picturesFor(task, cases, token);
+		const pictures = await this.picturesFor(task, cases, left, token);
 		const check = () => {
 			const blind = roles.blind;
 			const told = { ...pictures, shown: pictures.images.map(i => i.name), before: roles.userPictures, blind, ...(withTools ? { tool: LOOK_AT_IMAGE_TOOL } : {}) };
-			const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, files, known, language: host.language, pictures: told });
+			const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, files, known, language: host.language, pictures: told, ...(withTools ? { left: left?.all } : {}) });
 			const o = {
 				role: 'verifier' as const, what: text === undefined ? 'look at the work' : 'check the text', task: task?.id, on: step?.id, ...(text === undefined ? {} : { beside: TEXT_BESIDE }), system: CHECK_PROMPT, user,
 				...(pictures.images.length && !blind ? { pictures: pictures.images } : {}), read: (json: Record<string, unknown>) => readCheck(json, step)
 			};
-			return withTools ? roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS }, token) : roles.ask<ICheckReply>(o, token);
+			return withTools ? roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS, left }, token) : roles.ask<ICheckReply>(o, token);
 		};
 		const couldSee = pictures.images.length > 0 && !roles.blind;
 		let reply = await check();
@@ -829,15 +869,16 @@ export class Verification {
 	}
 
 	/** AI-35: the pictures these points name, then those the worker made or looked at: a point about what one shows is judged by seeing it. */
-	private async picturesFor(task: IJobTask | undefined, cases: readonly IJobCase[], token: CancellationToken): Promise<Pick<ICheckPictures, 'missing' | 'more' | 'older'> & { readonly images: readonly IAgentImage[]; filesOf(name: string): readonly string[] }> {
+	private async picturesFor(task: IJobTask | undefined, cases: readonly IJobCase[], left: TestFiles | undefined, token: CancellationToken): Promise<Pick<ICheckPictures, 'missing' | 'more' | 'older'> & { readonly images: readonly IAgentImage[]; filesOf(name: string): readonly string[] }> {
 		const { host, facts } = this.e;
 		const images: IAgentImage[] = [];
 		const missing: { name: string; why: string }[] = [];
 		const more: string[] = [];
 		const older: { name: string; code: string[] }[] = [];
 		const worked = facts.picturePaths(task?.id);
+		const ofTests = (left?.all ?? []).filter(f => isPictureName(f.path) && !worked.some(w => isThatPicture(f.name, w)));
 		// (a name without its folder can mean several pictures: then all of them)
-		const filesOf = (name: string) => { const all = worked.filter(p => isThatPicture(p, name)); return all.length ? all : [name]; };
+		const filesOf = (name: string) => { const all = [...worked.filter(p => isThatPicture(p, name)), ...ofTests.filter(f => isThatPicture(f.path, name)).map(f => f.name)]; return all.length ? all : [name]; };
 		if (cases.length && host.readTools.some(t => t.name === LOOK_AT_IMAGE_TOOL)) {
 			const named = new Set(cases.flatMap(c => picturesOf(c).flatMap(filesOf)));
 			for (const path of new Set([...named, ...worked])) {
@@ -845,7 +886,9 @@ export class Verification {
 					more.push(path);
 					continue;
 				}
-				const r = await host.read({ id: `check-${images.length + missing.length + 1}`, name: LOOK_AT_IMAGE_TOOL, args: { path } }, token).catch((err): IAgentToolOutcome => ({ text: errorText(err), isError: true }));
+				const call = { id: `check-${images.length + missing.length + 1}`, name: LOOK_AT_IMAGE_TOOL, args: { path } };
+				const made = left?.of(call);
+				const r = await host.read(made?.call ?? call, token, made?.given).catch((err): IAgentToolOutcome => ({ text: errorText(err), isError: true }));
 				images.push(...r.images ?? []);
 				const code = r.images?.length ? facts.changedSince(path, Date.parse(String(saidIn(r.text).changed))) : [];
 				if (code.length) {

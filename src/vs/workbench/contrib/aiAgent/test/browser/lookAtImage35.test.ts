@@ -128,6 +128,27 @@ suite('AI-35 look at an image', () => {
 		assert.match((await t.run('anyagent_read_file', { path: 'a.bin' })).data.error, /binary file/);
 	});
 
+	test('AI-36: what a test wrote in a file is shown instead of what is in it now, where the file itself could be read, and nowhere else', async () => {
+		const t = await setup();
+		assert.strictEqual(await t.perms.addEntry('/p/Private'), '');
+		const facts = VSBuffer.fromString('{\n"run": 3\n}'), shot = decodeBase64(png(60, 40, '#0c0'));
+		const text = (path: string, given?: VSBuffer, args = {}) => t.run('anyagent_read_file', { path, ...args }, { ...t.ctx, ...(given ? { given } : {}) });
+		const look = (path: string, given?: VSBuffer) => t.look({ path }, { ...t.ctx, ...(given ? { given } : {}) });
+
+		// a file that is not there any more, and one that is another one now
+		assert.deepStrictEqual([(await text('out/facts.json', facts)).data.content, (await text('logo.svg', facts, { start_line: 2, end_line: 2 })).data.lines], ['1: {\n2: "run": 3\n3: }', '2-2 of 3']);
+		assert.deepStrictEqual(await seen((await look('out/shot.png', shot)).images![0].base64), [60, 40, 0, 204, 0]);
+		// nothing is left of it: the next call reads the file as it is
+		assert.deepStrictEqual([(await text('out/facts.json')).isError, (await text('logo.svg')).data.content, await seen((await look('out/shot.png')).images![0].base64)], [true, '1: <svg></svg>', [400, 200, 204, 0, 0]]);
+		// a protected location, another folder, no right to read: the same words as without it
+		for (const [path, c] of [['Private/secret.png', t.ctx], ['Private/new.json', t.ctx], ['/other/shot.png', t.ctx], ['out/shot.png', { ...t.ctx, permissions: [] }]] as const) {
+			for (const tool of ['anyagent_read_file', 'anyagent_look_at_image']) {
+				const [without, with_] = [await t.run(tool, { path }, c), await t.run(tool, { path }, { ...c, given: tool === 'anyagent_read_file' ? facts : shot })];
+				assert.deepStrictEqual([with_.isError, with_.images, with_.text, with_.ask], [true, undefined, without.text, without.ask], path);
+			}
+		}
+	});
+
 	test('it may see exactly what it may read', async () => {
 		const t = await setup();
 		assert.strictEqual(await t.perms.addEntry('/p/Private'), '');

@@ -486,6 +486,13 @@ export class JobFacts {
 		return build && { files, command: build.command, no: Math.max(0, half?.no ?? 0, ...newer.map(x => x.no)), ...(half ? { half: true } : {}) };
 	}
 
+	/** AI-36: the task changed its code, or that went back, after a call of it wrote this file the last time (or none did): what is in it can be of the work before. */
+	isOlderThanCode(path: string, task: string): boolean {
+		const mine = this.list(task).filter(f => !this.gone.has(f.no));
+		const wrote = mine.findLast(f => f.files.some(p => isSameFile(p, path))) ?? { no: 0 };
+		return [...mine, ...this.back.filter(b => b.task === task)].some(x => isLater(x, wrote) && this.codeOf(x.files).length > 0);
+	}
+
 	/** Whether a file was written by a tool that is given its content, not by a command. */
 	writtenByTool(path: string): boolean {
 		// (the whole path: src/a.js is not what out/a.js is built from)
