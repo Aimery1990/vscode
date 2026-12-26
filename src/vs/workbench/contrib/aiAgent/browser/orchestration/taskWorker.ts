@@ -11,7 +11,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
-import { allowedDecisions, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
+import { allowedDecisions, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, stillProven } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
@@ -805,9 +805,10 @@ export class TaskWorker {
 					if (real) {
 						return this.accept(step, attempt, report);
 					}
-					if (attempt.start === 'more' && allPass(step, attempt) && allPass(step, step.attempts.at(-2))) {
+					if (attempt.start === 'more' && allPass(step, attempt) && allPass(step, step.attempts.at(-2)) || stillProven(step, attempt)) {
 						// (it was told to finish and goes on all the same: the work is proven, so it is taken)
-						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
+						const proven = stillProven(step, attempt) ?? attempt;
+						return this.accept(step, proven, { by: report.by, text: acceptedText(proven) });
 					}
 					this.beginAttempt(step, 'more');
 					return goOnMessage(this.task, step, attempt);

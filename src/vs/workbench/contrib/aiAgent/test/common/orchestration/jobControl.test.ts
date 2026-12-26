@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, noResultAgain, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
 import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -184,6 +184,47 @@ suite('AI-07 jobControl: what the tests say', () => {
 		});
 	});
 
+	test('AI-37: at a look the program says "go on" only while something moves; that nothing failed is not enough', () => {
+		const rule = (cases: string, ...tries: readonly (string | ITry)[]) => {
+			const { step, attempt } = played(tries.map((t): ITry => ({ by: 'checkpoint', decision: 'continue', start: 'more', ...(typeof t === 'string' ? { got: t } : t) })), { cases });
+			const r = ruleJudgment(step, attempt);
+			return r && `${r.decision}, ${r.progress}: ${r.why}`;
+		};
+		const three = 'command command command';
+		assert.deepStrictEqual({
+			first: rule(three, 'pass no no'),
+			again: rule(three, 'pass no no', 'pass no no'),
+			newlyPassed: rule(three, 'pass no no', 'pass pass no'),
+			passedLongAgo: rule(three, 'pass no no', 'no pass no', 'pass no no'),
+			unclear: rule('command look', 'pass open', 'pass open'),
+			stall: rule(three, 'pass no no', { got: 'pass no no', by: 'stall' }),
+			// a corrected test that gives no result either
+			corrected: rule(three, { got: 'pass no no', decision: 'revise' }, { got: 'pass no no', start: 'recheck' }),
+			all: rule(three, 'pass pass pass', 'pass pass pass'),
+			// Continue counts anew
+			continued: rule(three, 'pass no no', 'pass no no', { got: 'pass no no', start: 'resume' }),
+			// (what is reported is taken with what could not be checked: that does not go on)
+			reported: rule(three, 'pass no no', { got: 'pass no no', by: 'tool' }),
+			nothingChangedSince: rule(three, 'pass pass pass', ''),
+			nothingChangedButOneOpen: rule(three, 'pass pass no', ''),
+			// (Continue: between the two runs anybody may have changed something)
+			continuedAfterAll: rule(three, 'pass pass pass', { got: '', start: 'resume' })
+		}, {
+			first: 'continue, partial: 1 of 3 tests passed, none failed', again: undefined, newlyPassed: 'continue, partial: 2 of 3 tests passed, none failed', passedLongAgo: undefined, unclear: undefined, stall: undefined, corrected: undefined,
+			all: 'continue, progress: All 3 tests passed', continued: 'continue, none: 1 of 3 tests passed, none failed', reported: 'continue, none: 1 of 3 tests passed, none failed',
+			nothingChangedSince: 'continue, progress: All tests passed at the look before, and nothing was changed since', nothingChangedButOneOpen: undefined, continuedAfterAll: undefined
+		});
+	});
+
+	test('AI-37: which tests give no result again, and how many times in a row', () => {
+		const again = (...tries: readonly (string | ITry)[]) => { const { step, attempt } = played(tries, { cases: 'command command look' }); return noResultAgain(step, attempt).map(r => `${r.id.slice(6)} ${r.times}`).join(', '); };
+		assert.deepStrictEqual([
+			again('pass no open'), again('pass no open', 'pass no open'), again('no no pass', 'fail no open', 'fail open open'), again('pass no no', 'pass no no', 'pass pass no'),
+			// nothing was tested in between or now; Continue; a test that is out
+			again('pass no pass', '', 'pass no pass'), again('pass no pass', 'pass no pass', ''), again('pass no pass', { got: 'pass no pass', start: 'resume' })
+		], ['', 'C2 2, C3 2', 'C2 3, C3 2', 'C3 3', 'C2 2', '', '']);
+	});
+
 	test('only the reading of the Verifier speaks against an answer', () => {
 		const doubts = (t: string | ITry, output: IJobTask['output'], cases: string) => {
 			const { task, step, attempt } = played([t], { cases, output });
@@ -297,10 +338,16 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			first: allowed([look('fail:a fail:b')]),
 			other: allowed([look('fail:a fail:b'), look('fail:a fail:c')]),
 			same: allowed([look('fail:a fail:b'), look('fail:a fail:b')]),
-			// (who reads for hours has nothing to test yet: that is no failed try)
-			notTested: allowed(Array.from({ length: 20 }, () => look(''))),
+			// (who reads for long has nothing to test yet: that is no failed try, but it does not go on for ever either)
+			notTested: allowed(Array.from({ length: 4 }, () => look(''))),
+			notTestedFiveTimes: allowed(Array.from({ length: 5 }, () => look(''))),
+			readAndThenTested: allowed([look(''), look(''), look(''), look('fail:a fail:b')]),
 			reportedAfterThem: allowed([look(''), look(''), look('fail:a fail:b'), { got: 'fail:a fail:b' }]),
-			testedFiveTimes: allowed([1, 2, 3, 4, 5].map(n => look(`fail:a${n} fail:b${n}`))),
+			testedTwice: allowed([1, 2].map(n => look(`fail:a${n} fail:b${n}`))),
+			testedThreeTimes: allowed([1, 2, 3].map(n => look(`fail:a${n} fail:b${n}`))),
+			noResultTwice: allowed(['open no', 'open no'].map(got => look(got))),
+			noResultThreeTimes: allowed(['open no', 'open no', 'open no'].map(got => look(got))),
+			closerInBetween: allowed(['open no', 'open no', 'pass no', 'pass no', 'pass no'].map(got => look(got))),
 			sentBackTwice: allowed([{ ...look('fail:a fail:b'), decision: 'retry' }, { ...look('fail:a fail:c'), decision: 'retry' }, look('fail:a fail:d')]),
 			stall: allowed([look('open open', 'stall')])
 		}, {
@@ -308,9 +355,15 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			other: 'continue retry revise replan block',
 			same: 'retry revise replan block',
 			notTested: 'continue retry revise replan block',
+			notTestedFiveTimes: 'retry revise replan block',
+			readAndThenTested: 'continue retry revise replan block',
 			reportedAfterThem: 'retry revise replan block',
-			testedFiveTimes: 'retry revise replan block',
-			sentBackTwice: 'continue revise replan block',
+			testedTwice: 'continue retry revise replan block',
+			testedThreeTimes: 'retry revise replan block',
+			noResultTwice: 'continue retry revise replan block',
+			noResultThreeTimes: 'retry revise replan block',
+			closerInBetween: 'continue retry revise replan block',
+			sentBackTwice: 'revise replan block',
 			stall: 'retry revise replan block'
 		});
 	});
@@ -322,31 +375,34 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			const chance = (n: number) => (state = state * 48271 % 2147483647) % n;
 			const { job, add, task } = played([]);
 			let tries = 0;
+			// (every second one is only looked at in between, its tests fail or give no result, and the Judge goes on in the same way whenever it may)
+			const onlyLooks = seed % 2 === 0;
 			for (let step = 'T1/S2', start: AttemptStart = 'first', v = 1; tries < 100; tries++) {
 				const at = { on: step, n: stepOf(job, step)!.attempts.length + 1 };
-				const looks = chance(3) === 0;
+				const looks = onlyLooks || chance(3) === 0;
 				add({ e: 'attempt', ...at, start }, { e: 'report', ...at, by: looks ? 'checkpoint' : 'text', text: 't' });
-				if (!looks) {
-					add({ e: 'got', ...at, id: `${step}/C1`, got: 'fail', evidence: `another one each time: ${tries}` });
+				if (!looks || (onlyLooks && chance(4))) {
+					add({ e: 'got', ...at, id: `${step}/C1`, got: onlyLooks && chance(2) ? 'not_run' : 'fail', evidence: `another one each time: ${tries}` }, ...(onlyLooks && step !== 'T1/S2' ? [{ e: 'got' as const, ...at, id: `${step}/C2`, got: 'pass' as const }] : []));
 				}
 				const s = stepOf(job, step)!;
+				const rule = ruleJudgment(s, currentAttempt(s)!);
 				const open = allowedDecisions(job, task, s, currentAttempt(s)!).filter(d => d !== 'block' && d !== 'abort');
 				if (!open.length) {
 					break;
 				}
-				const decision = open[chance(open.length)];
+				const decision = rule?.decision ?? (onlyLooks && open.includes('continue') ? 'continue' : open[chance(open.length)]);
 				add({ e: 'judge', ...at, by: 'judge', progress: 'none', decision, why: 'w' });
 				start = decision === 'revise' ? 'recheck' : decision === 'retry' ? 'retry' : 'more';
 				if (decision === 'replan') {
 					step = `T1/S${++v + 1}`;
 					start = 'first';
-					add({ e: 'plan', task: 'T1', v, by: 'planner', keeps: ['T1/S1'] }, { e: 'step', id: step, title: 't', expected: ['x'] }, { e: 'case', id: `${step}/C1`, covers: 'x', what: 'x', how: 'command', kind: 'new', by: 'verifier' });
+					add({ e: 'plan', task: 'T1', v, by: 'planner', keeps: ['T1/S1'] }, { e: 'step', id: step, title: 't', expected: ['x'] }, ...['C1', 'C2'].map(c => ({ e: 'case' as const, id: `${step}/${c}`, covers: 'x', what: 'x', how: 'command' as const, kind: 'new' as const, by: 'verifier' as const })));
 				}
 			}
-			longest.push(tries);
+			longest[seed % 2] = Math.max(longest[seed % 2] ?? 0, tries);
 		}
-		// (the first plan finished a step, so there are at most four: up to 5 attempts and 2 corrected tests each)
-		assert.ok(Math.max(...longest) <= 4 * 7, `${Math.max(...longest)} attempts`);
+		// (the first plan finished a step, so there are at most four: up to 5 attempts and 2 corrected tests each; looks that bring nothing add at most 5 to that)
+		assert.ok(longest[1] <= 4 * 7 && longest[0] <= 4 * 12, `${longest.join(' and ')} attempts`);
 	});
 });
 
