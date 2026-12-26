@@ -216,15 +216,20 @@ export class Computer extends Disposable {
 			return { exitCode: 0, stdout: [...files.flatMap(f => names.flatMap(n => [f, n, n === 'filter' ? this.filter : 'unspecified'])), ''].join('\0') };
 		}
 		if (args.includes('ls-tree')) {
-			const name = args.at(-1)!;
-			return { exitCode: 0, stdout: commit.has(name) ? `100644 blob ${'b'.repeat(40)}\t${name}\0` : '' };
+			return { exitCode: 0, stdout: args.slice(args.indexOf('--') + 1).filter(f => commit.has(f)).map(f => `100644 blob ${'b'.repeat(40)}\t${f}\0`).join('') };
+		}
+		if (args.includes('ls-files') || args.includes('diff')) {
+			return { exitCode: 0, stdout: '' };
+		}
+		if (args.includes('config')) {
+			return { exitCode: 1, stdout: '' };
 		}
 		const shown = args[0] === 'cat-file' ? commit.get(args.at(-1)!.split(':').at(-1)!) : '';
 		return shown === undefined ? { exitCode: 128, stdout: '' } : { exitCode: 0, stdout: shown };
 	}
 
 	private async shell(id: string, req: IShellExecRequest): Promise<IGitExecResult> {
-		const [, wanted] = /git cat-file --filters '[0-9a-f]+:([^']+)'/.exec(req.script) ?? [];
+		const [, wanted] = /git cat-file blob '[0-9a-f]+:([^']+)'/.exec(req.script) ?? [];
 		if (wanted) {
 			this.bytesRead.push(wanted);
 			return { exitCode: 0, stdout: encodeBase64(VSBuffer.concat([this.pictures.get(wanted)!, VSBuffer.fromString(':whole')])), stderr: '', durationMs: 1, timedOut: false };

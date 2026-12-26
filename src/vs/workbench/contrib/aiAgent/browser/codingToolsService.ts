@@ -36,7 +36,7 @@ import { IAgentImage } from '../common/agentLoop.js';
 import { openedOnScreen, openShowsTheUser, isPictureName, PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, pictureArea, pictureTypeOf } from '../common/pictures.js';
 import { openPicture } from './modelImage.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
-import { bytesInCommit, filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, otherInFolder, sameText, ShellRead, textInCommit } from '../common/repoEvidence.js';
+import { bytesInCommit, entriesInCommit, filesOfNewCommits, formsInFolder, GitRead, InCommit, LARGE_FILE_TEXT, NO_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, ShellRead, sizesInIndex, textInCommit } from '../common/repoEvidence.js';
 import { endInterruptedTries, IBroughtBack, IRestoreHost, RestorePointRun } from './restorePointRun.js';
 import { RESTORE_LIMITS, RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
@@ -2774,9 +2774,13 @@ export class CodingToolsService implements ICodingToolsService {
 		const committed = new Set(await filesOfNewCommits(git, commits, before.at));
 		const files: IFileBeforeAfter[] = [];
 		const all = new Set([...before.stamps.keys(), ...now.files.keys(), ...committed]);
-		// (what git listed as not changed before: is it then as in the commit?)
-		const clean = [...all].filter(rel => !before.stamps.has(rel) && !before.state.files.has(rel) && !now.files.get(rel)?.isNew);
-		const other = clean.some(rel => this.path.basename(rel) === '.gitattributes') ? new Set(clean) : clean.length ? await otherInFolder(git, clean) : new Set<string>();
+		// what git did not list before the command: nothing was there, or it was as in the commit
+		const unlisted = [...all].filter(rel => !before.stamps.has(rel) && !before.state.files.has(rel));
+		const had = unlisted.length && /^[0-9a-f]{40,64}$/i.test(before.state.head) ? await entriesInCommit(git, before.state.head, unlisted) : new Map<string, InCommit>();
+		const clean = unlisted.filter(rel => had.get(rel) === 'file' || had.get(rel) === 'program');
+		const { other, lines } = clean.length && !await this.attributesChanged(git, before, now, all) ? await formsInFolder(git, clean) : { other: new Set(clean), lines: new Set<string>() };
+		const sizes = lines.size ? await this.sizesBefore(git, before, [...lines]) : undefined;
+		const spelled = new Map(clean.map(rel => [rel.toLowerCase(), rel]));
 		for (const rel of all) {
 			if (files.length >= MAX_COMPARED_REPO_FILES) {
 				break;
@@ -2792,28 +2796,52 @@ export class CodingToolsService implements ICodingToolsService {
 			if (!changed || isProtected(rel, 'repo') || isProjectMapIndexPath(path)) {
 				continue;
 			}
+			const entry = had.get(rel);
+			const twin = stamp === undefined && !entry ? spelled.get(rel.toLowerCase()) : undefined;
+			if (entry === 'repository' || (twin !== undefined && s.stamp && (await this.fileStamp(this.path.join(before.root, twin))).stamp === s.stamp)) {
+				// (a repository of its own. Or only the spelling of a name changed, and the disk does not tell the two apart: it is one
+				// file, and git still lists the old name)
+				continue;
+			}
 			const secret = isLikelySecretPath(rel);
-			const { isNew, was } = now.files.get(rel) ?? {};
-			const old = stamp === '' || (stamp === undefined && isNew) ? undefined
+			const old = stamp === '' || (stamp === undefined && (!entry || entry === 'folder')) ? undefined
 				: secret ? NOT_READ
-					// (a link that is gone, or that a file took the place of: what the commit has is only where it leads)
-					: was === 'link' || other.has(rel) ? NOT_KNOWN_BEFORE
-						: stamp === undefined ? /^[0-9a-f]{40,64}$/i.test(before.state.head) ? await textInCommit(git, before.state.head, rel) : undefined
-							: before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE;
+					: stamp !== undefined ? before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE
+						// (of a link the commit only has where it leads)
+						: (entry !== 'file' && entry !== 'program') || other.has(rel) ? NOT_KNOWN_BEFORE : await textInCommit(git, before.state.head, rel, lines.has(rel) ? sizes?.get(rel) ?? 0 : undefined);
 			if (ctx.restore && stamp === undefined && old !== undefined && old !== NOT_KNOWN_BEFORE && !secret && (isPictureName(rel) || (old.includes('\uFFFD') && !old.includes('\0'))) && read++ < MAX_BYTES_BEFORE) {
 				// AI-36: this is not its text, and a restore point has to know what it was
-				const bytes = await bytesInCommit(git, shell, before.state.head, rel);
+				const bytes = await bytesInCommit(git, shell, before.state.head, rel, lines.has(rel));
 				if (bytes) {
 					ctx.restore.hold(path, bytes.buffer);
 				}
 			}
-			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path);
-			// (two texts nobody knows are not the same: git says that the link leads to another file. A folder is a repository of its own)
-			if (old === NOT_KNOWN_BEFORE ? !s.stamp || text !== undefined : !sameText(old, text)) {
-				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text, ...(!s.stamp && was === 'program' ? { program: true } : {}) });
+			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path) ?? NO_FILE_TEXT;
+			// (two texts nobody knows are not the same: git says that the link leads to another file)
+			if (old === NOT_KNOWN_BEFORE || old !== text) {
+				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text, ...(!s.stamp && (entry ?? now.files.get(rel)?.was) === 'program' ? { program: true } : {}) });
 			}
 		}
 		return { files, commits };
+	}
+
+	/** AI-36: the command changed what git does with files between a commit and the folder: how a file lay there before it nobody can say then. */
+	private async attributesChanged(git: GitRead, before: IRepoBefore, now: IGitState, all: ReadonlySet<string>): Promise<boolean> {
+		for (const rel of all) {
+			if (this.path.basename(rel) === '.gitattributes' && (await this.fileStamp(this.path.join(before.root, rel))).stamp !== before.stamps.get(rel)) {
+				return true;
+			}
+		}
+		// (another branch or commit can have others, and git lists none of them)
+		const moved = now.head !== before.state.head ? await git(['diff', '--name-only', '-z', before.state.head, now.head, '--', ':(glob)**/.gitattributes']) : undefined;
+		return now.head !== before.state.head && (moved?.exitCode !== 0 || !!moved.stdout);
+	}
+
+	/** AI-36: how many bytes these files had before the command. Undefined: it wrote the index of git itself (a checkout, an "add"). */
+	private async sizesBefore(git: GitRead, before: IRepoBefore, files: readonly string[]): Promise<ReadonlyMap<string, number> | undefined> {
+		const index = await git(['rev-parse', '--git-path', 'index']);
+		const { mtime } = index?.exitCode === 0 ? await this.fileStamp(this.path.resolve(before.root, index.stdout.replace(/\r?\n$/, ''))) : { mtime: 0 };
+		return mtime > 0 && mtime < before.at ? await sizesInIndex(git, files) : undefined;
 	}
 
 	private async runCommand(args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {

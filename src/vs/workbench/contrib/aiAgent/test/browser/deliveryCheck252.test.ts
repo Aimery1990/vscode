@@ -18,7 +18,7 @@ import { ITEMS_LEFT_NOTICE, runAiAgentCard } from '../../browser/aiAgentCardRunn
 import { renderIntentTimeline } from '../../browser/intentTimelineView.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
 import { ICodingToolRun } from '../../browser/codingToolsService.js';
-import { filesOfNewCommits, GitRead, NOT_KNOWN_BEFORE, sameText, textInCommit } from '../../common/repoEvidence.js';
+import { filesOfNewCommits, GitRead, NOT_KNOWN_BEFORE, textInCommit } from '../../common/repoEvidence.js';
 
 /*
  * CI-252: when the work is done. A compile and tests of helpers do not prove how a program behaves, a requirement of the
@@ -367,7 +367,6 @@ suite('CI-252 review of the finished work', () => {
 		};
 		assert.deepStrictEqual(await filesOfNewCommits(git, [{ id: 'old', title: 'o' }, { id: 'new', title: 'n' }], 5_000_000), ['src/a.ts', 'src/new file.ts']);
 		assert.deepStrictEqual([await textInCommit(git, 'h1', 'src/a.ts'), await textInCommit(git, 'h1', 'src/new file.ts'), await textInCommit(async () => undefined, 'h1', 'x')], ['one\r\n', undefined, NOT_KNOWN_BEFORE]);
-		assert.deepStrictEqual([sameText('one\r\n', 'one\n'), sameText(undefined, ''), sameText('a', 'b')], [true, false, false]);
 		assert.ok(asked.every(a => ['show', 'diff-tree', 'cat-file', '--literal-pathspecs'].includes(a)), 'git only reads');
 	});
 });

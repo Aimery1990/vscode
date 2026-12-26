@@ -449,9 +449,7 @@ export class RestorePointRun {
 		if (TEXT_NOT_KNOWN.some(t => f.before!.startsWith(t)) || f.before.includes('\uFFFD') || f.before.startsWith(LFS_POINTER)) {
 			return unknown('its content before the command is not known');
 		}
-		// git may store other line ends than the file has
-		const crlf = !f.before.includes('\r\n') && !!f.after?.includes('\r\n') && !/(^|[^\r])\n/.test(f.after);
-		return this.look(f.path, VSBuffer.fromString(crlf ? f.before.replace(/\n/g, '\r\n') : f.before));
+		return this.look(f.path, VSBuffer.fromString(f.before));
 	}
 
 	// ----- points -----
