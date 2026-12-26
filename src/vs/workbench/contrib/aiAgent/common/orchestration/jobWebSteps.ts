@@ -38,12 +38,15 @@ function resultState(a: IJobAttempt): WebResultState {
 }
 
 /** UI-225: how each attempt that is over came out, the one that ended last at the end. */
-function resultsOf(job: IJob, over: boolean): IWebStepResult[] {
+function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
+	const calls = events.filter(e => e.e === 'action');
+	/** An attempt without a call of its own (only the tests ran again) stands after what was called before it ended. */
+	const before = (at: string | undefined) => calls.reduce((n, c) => !at || c.at <= at ? Math.max(n, c.no) : n, 0);
 	const out: { readonly at: string; readonly result: IWebStepResult }[] = [];
 	for (const s of job.tasks.flatMap(t => t.steps)) {
 		let after = 0;
 		for (const a of s.attempts) {
-			after = Math.max(after, ...a.actions.map(c => c.no));
+			after = Math.max(after, a.actions.length ? Math.max(...a.actions.map(c => c.no)) : before(a.judgment?.at ?? a.endedAt));
 			if (!a.judgment && !a.endedAt && !over) {
 				continue;
 			}
@@ -56,6 +59,11 @@ function resultsOf(job: IJob, over: boolean): IWebStepResult[] {
 		}
 	}
 	return out.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).map(x => x.result);
+}
+
+/** UI-225: the title of a call on a file: on a narrow screen a whole path hides the name of the file (the opened step has all of it). Only takes away, so it is for text that was made safe. */
+export function shortTitle(text: string, tool: string): string {
+	return /(_|^)(file|folder)$/.test(tool) ? text.replace(/ (?:\/|[A-Za-z]:[\\/])[^\n]*?([^\\/\n]+[\\/][^\\/\n]+[\\/]?)$/, ' .../$1') : text;
 }
 
 /** `safe`: for every text that leaves this computer. */
@@ -104,11 +112,11 @@ export async function webStepsOfJob(w: IWebJob, request: IWebStepsRequest, safe:
 	const cut = (text: string) => text.length > MAX_ROW_TEXT ? `${text.slice(0, MAX_ROW_TEXT - 3)}...` : text;
 	const end = Math.min(calls.length, from + MAX_ROWS);
 	const rows = await Promise.all(calls.slice(from, end).map(async (c): Promise<IWebStepRow> => ({
-		no: c.call.no, state: stateOf(c), text: cut(await safe(words(c))), tool: c.call.tool, place: cut(await safe(callPlaceWords(w.job, c)))
+		no: c.call.no, state: stateOf(c), text: cut(shortTitle(await safe(words(c)), c.call.tool)), tool: c.call.tool, place: cut(await safe(callPlaceWords(w.job, c)))
 	})));
 	const first = from ? calls[from]?.call.no ?? Infinity : 0;
 	const last = end < calls.length ? calls[end].call.no : Infinity;
-	const ended = resultsOf(w.job, over);
+	const ended = resultsOf(w, over);
 	const results = await Promise.all(ended.filter((r, i) => r.after >= first && r.after < last || (last === Infinity && i >= ended.length - NEWEST_RESULTS)).map(async r => ({ ...r, text: cut(await safe(r.text)) })));
 	return { ...base, rows, results, ...(end < calls.length ? { next: end } : {}) };
 }

@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { JobCalls } from '../../../common/orchestration/jobCalls.js';
-import { IWebJob, webStepsOfJob } from '../../../common/orchestration/jobWebSteps.js';
+import { IWebJob, shortTitle, webStepsOfJob } from '../../../common/orchestration/jobWebSteps.js';
 import { timelineOfJob } from '../../../common/orchestration/jobTimeline.js';
 import { PROTECTED_NOT_RECORDED } from '../../../common/protectedRecord.js';
 import { webStepsOf } from '../../../common/webSteps.js';
@@ -46,6 +46,26 @@ suite('UI-223: all steps of a job for the phone', () => {
 		const all = JSON.stringify([await webStepsOfJob(w, {}, same), await webStepsOfJob(w, { full: true }, same), await webStepsOfJob(w, { step: 1 }, same), await webStepsOfJob(w, { step: 2 }, same)]);
 		assert.ok(!/secret|184220/.test(all), all);
 		assert.ok(all.includes(PROTECTED_NOT_RECORDED) && all.includes('The call has not ended yet.'), all);
+	});
+
+	test('UI-225: an attempt without a call of its own stands where it ended, not above the first call', async () => {
+		const j = store.add(new PlayedJob('Read'));
+		j.add({ e: 'task', id: 'T1', title: 'Read', why: 'asked', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'planner' },
+			{ e: 'step', id: 'T1/S1', title: 'One', why: 'x', expected: [] }, { e: 'step', id: 'T1/S2', title: 'Two', why: 'x', expected: [] });
+		j.attempt('T1/S1', 1, { calls: [read('a.ts'), read('b.ts')], report: 'read', judge: ['rule', 'progress', 'continue', 'ok'] });
+		j.attempt('T1/S2', 1, { report: 'nothing to do', judge: ['rule', 'progress', 'continue', 'ok'] });
+		j.attempt('T1/S1', 2, { calls: [read('c.ts')], report: 'read', judge: ['rule', 'progress', 'continue', 'ok'] });
+		assert.deepStrictEqual((await webStepsOfJob(of(j), {}, same)).results!.map(r => r.after), [2, 2, 3]);
+	});
+
+	test('UI-225: a title ends with the folder and the name of the file, whole paths are in the opened step', async () => {
+		const at = (tool: string, on: string) => shortTitle(`Read file ${on}`, tool);
+		assert.deepStrictEqual([at('anyagent_read_file', '/Users/me/my shop/src/start page.ts'), at('anyagent_write_file', 'C:\\work\\shop\\a.ts'), at('anyagent_read_file', 'src/main/a.ts'), at('anyagent_run_command', '/usr/bin/env node a.js'), at('anyagent_read_file', '/a.ts')],
+			['Read file .../src/start page.ts', 'Read file .../shop\\a.ts', 'Read file src/main/a.ts', 'Read file /usr/bin/env node a.js', 'Read file /a.ts']);
+		const j = store.add(new PlayedJob('Read'));
+		j.begin('T1', 0, read('/Users/me/shop/src/a.ts'))();
+		assert.match((await webStepsOfJob(of(j), {}, same)).rows![0].text, / \.\.\.\/src\/a\.ts$/);
+		assert.match((await webStepsOfJob(of(j), { step: 1 }, same)).lines![0], /\/Users\/me\/shop\/src\/a\.ts$/);
 	});
 
 	test('UI-225: a call says only whether it worked itself; how the attempt came out is one line after its last call', async () => {
