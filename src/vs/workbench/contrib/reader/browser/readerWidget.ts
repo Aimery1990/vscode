@@ -286,12 +286,14 @@ export class ReaderWidget extends Disposable {
 		}
 	}
 
-	/** Opens one file in the document view (B10: the old view content is cleared by open itself). */
+	/** Opens one file in the document view (B10: the old view content is cleared by open itself). The
+	 *  saved PDF page and zoom are passed on, so reopening a file goes back to where the reader left
+	 *  off (DEMOW-0126 item 4). */
 	private async openFile(name: string): Promise<void> {
 		const kind = readerKindForFileName(name);
 		const uri = URI.joinPath(this.options.ticketFolder, 'attachments', name);
 		this.updateValue({ fileName: name, kind, filePath: uri.toString() });
-		await this.documentView.open(uri, name);
+		await this.documentView.open(uri, name, { page: this.value.page, zoom: this.value.zoom });
 	}
 
 	/** The right-click menu of a selection (Ask AI / Make note / Read aloud / Make ticket...). */

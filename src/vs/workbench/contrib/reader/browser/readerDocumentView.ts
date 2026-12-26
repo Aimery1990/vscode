@@ -131,8 +131,10 @@ export class ReaderDocumentView extends Disposable {
 		return this.element;
 	}
 
-	/** Shows one document (reads it through the file service). */
-	async open(uri: URI, fileName?: string): Promise<void> {
+	/** Shows one document (reads it through the file service). `state` restores the saved PDF page and
+	 *  zoom (DEMOW-0126 item 4: reopening the file goes back to the last page); it is optional, so a
+	 *  caller without a saved state still gets page 1 at zoom 1. */
+	async open(uri: URI, fileName?: string, state?: { page?: number; zoom?: number }): Promise<void> {
 		this.currentUri = uri;
 		this.kind = readerKindForFileName(fileName ?? uri.path);
 		this.pdfRenderToken++; // a document switch cancels pages still rendering
@@ -149,14 +151,14 @@ export class ReaderDocumentView extends Disposable {
 			}
 		}
 		this.pageLabel.style.display = 'none';
-		this.pdfScrollGuard = false; // a new document always starts at page 1 with the guard down
+		this.pdfScrollGuard = false; // a new document starts with the guard down (openPdf then sets page and zoom)
 		this.pdfDoc = undefined;
 		try {
 			const data = await this.fileService.readFile(uri);
 			const bytes = data.value.buffer;
 			switch (this.kind) {
 				case 'pdf':
-					await this.openPdf(bytes);
+					await this.openPdf(bytes, state);
 					break;
 				case 'markdown':
 					this.openMarkdown(new TextDecoder().decode(bytes));
@@ -212,9 +214,13 @@ export class ReaderDocumentView extends Disposable {
 		this.attachSelectionMenu(box, 'document');
 	}
 
-	private async openPdf(bytes: Uint8Array): Promise<void> {
-		this.pdfPage = 1;
-		this.pdfZoom = 1;
+	private async openPdf(bytes: Uint8Array, state?: { page?: number; zoom?: number }): Promise<void> {
+		// DEMOW-0126 item 4: reopening a file goes back to the page and zoom the card saved; with no
+		// saved state (a fresh import) it starts at page 1, zoom 1
+		const savedPage = typeof state?.page === 'number' && Number.isFinite(state.page) ? Math.round(state.page) : 1;
+		const savedZoom = typeof state?.zoom === 'number' && Number.isFinite(state.zoom) ? state.zoom : 1;
+		this.pdfPage = Math.max(1, Math.min(savedPage, 999));
+		this.pdfZoom = Math.max(PDF_ZOOM_MIN, Math.min(PDF_ZOOM_MAX, Math.round(savedZoom * 100) / 100));
 		const host = appendTo(this.content, $('div.reader-pdf-pages'));
 		this.pdfHost = host;
 		host.style.display = 'flex';
@@ -237,13 +243,24 @@ export class ReaderDocumentView extends Disposable {
 			this.buildPdfToolbar();
 			this.pageLabel.style.display = 'inline-block';
 			const total = pdf.numPages;
+			// a page number far beyond the document (a saved state from a different file) is clamped, so
+			// the label and the scroll position can never point past the last page
+			this.pdfPage = Math.max(1, Math.min(this.pdfPage, total));
 			this.pdfPageHosts = [];
+			// the page size every host gets before it is rendered: the first page's viewport at the current
+			// zoom. Giving every host this height up front keeps the scroll height right even while pages
+			// are released (DEMOW-0126: after a zoom all pages must still be reachable)
+			const probeViewport = (await pdf.getPage(1)).getViewport({ scale: this.pdfZoom * PDF_BASE_SCALE });
+			const probeBoxWidth = (this.content.clientWidth || probeViewport.width) - 4;
+			const probeFitScale = Math.min(1, probeBoxWidth / probeViewport.width);
+			const probeHeight = Math.floor(probeViewport.height * probeFitScale);
 			for (let i = 1; i <= total; i++) {
 				const pageHost = appendTo(host, $('div.reader-pdf-page'));
 				pageHost.dataset.page = String(i);
 				pageHost.style.position = 'relative';
 				pageHost.style.overflow = 'hidden'; // the page never spills out and gets cut (DEMOW-0121 item 1)
 				pageHost.style.boxSizing = 'border-box';
+				pageHost.style.height = String(probeHeight) + 'px'; // a stable pitch for every page, rendered or not
 				pageHost.style.userSelect = 'text'; // every drag inside the document picks up words (B2)
 				pageHost.style.setProperty('user-select', 'text', 'important');
 				this.pdfPageHosts.push(pageHost);
@@ -252,7 +269,16 @@ export class ReaderDocumentView extends Disposable {
 				}));
 			}
 			this.updatePageLabel();
-			await this.renderPdfRange(host, pdf, 1, Math.min(total, 3), token);
+			// render the pages around the saved page first (a reopened file shows the page it was left on),
+			// then the first pages; the scroll guard keeps the program scroll from recomputing the page
+			const first = Math.max(1, this.pdfPage - PDF_PAGE_KEEP);
+			const last = Math.min(total, this.pdfPage + PDF_PAGE_KEEP);
+			await this.renderPdfRange(host, pdf, first, last, token);
+			if (this.pdfPage > 1) {
+				this.stepPdfPageTo(this.pdfPage);
+			} else {
+				await this.renderPdfRange(host, pdf, 1, Math.min(total, 3), token);
+			}
 			// lazy-render the rest when the user scrolls near them, and keep the page label current.
 			// The scroll listener is on `this.content` (the box that really scrolls, overflowY: auto),
 			// not on `host`: scrollIntoView and wheel scrolling move `content`, so a listener on `host`
@@ -340,25 +366,40 @@ export class ReaderDocumentView extends Disposable {
 	 *  is while zooming (DEMOW-0126): the scroll guard keeps the scroll event fired by the re-render
 	 *  from recomputing it, and after the redraw scrollTop is put back with the new pitch, so the
 	 *  same page is still on screen. */
-	private setPdfZoom(zoom: number): void {
+	private async setPdfZoom(zoom: number): Promise<void> {
 		const clamped = Math.max(PDF_ZOOM_MIN, Math.min(PDF_ZOOM_MAX, Math.round(zoom * 100) / 100));
 		if (clamped === this.pdfZoom || !this.pdfDoc) {
 			return;
 		}
 		this.pdfZoom = clamped;
 		this.options.onStateChange?.({ zoom: clamped });
-		this.pdfScrollGuard = true;
 		const host = this.pdfHost;
-		if (!host || !this.pdfDoc) {
-			return;
+		const pdf = this.pdfDoc;
+		const token = this.pdfRenderToken;
+		// every host (rendered or not) gets the new zoom's page height, so the page pitch stays the same
+		// for the whole document and all pages stay reachable after a zoom (DEMOW-0126)
+		let zoomPitch = 0;
+		try {
+			const probeViewport = (await pdf.getPage(1)).getViewport({ scale: this.pdfZoom * PDF_BASE_SCALE });
+			const probeBoxWidth = (this.content?.clientWidth || probeViewport.width) - 4;
+			zoomPitch = Math.floor(probeViewport.height * Math.min(1, probeBoxWidth / probeViewport.width));
+		} catch {
+			zoomPitch = 0; // a page that cannot be measured keeps its old height
 		}
-		const token = ++this.pdfRenderToken;
+		this.pdfScrollGuard = true;
 		for (const pageHost of this.pdfPageHosts) {
 			clearNode(pageHost);
 			delete pageHost.dataset.rendered;
 			delete pageHost.dataset.rendering;
+			if (zoomPitch > 0) {
+				pageHost.style.height = String(zoomPitch) + 'px';
+			}
 		}
-		void this.renderPdfRange(host, this.pdfDoc, Math.max(1, this.pdfPage - PDF_PAGE_KEEP), Math.min(this.pdfDoc.numPages, this.pdfPage + PDF_PAGE_KEEP), token).then(() => {
+		if (!host || !pdf) {
+			this.pdfScrollGuard = false;
+			return;
+		}
+		void this.renderPdfRange(host, pdf, Math.max(1, this.pdfPage - PDF_PAGE_KEEP), Math.min(pdf.numPages, this.pdfPage + PDF_PAGE_KEEP), token).then(() => {
 			const pitch = this.pdfPageHeight();
 			if (pitch > 0 && this.content) {
 				this.content.scrollTop = (this.pdfPage - 1) * pitch;
