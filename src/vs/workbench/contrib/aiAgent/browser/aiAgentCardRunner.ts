@@ -1202,7 +1202,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				return undefined;
 			}
 			// AI-39: a name in the code the run wrote is there, also where no map is made (the computer's folder for temporary files)
-			const own = [...filesAfter].flatMap(([p, text]) => wrote.has(p) && text !== undefined && !isCheckedDocument(p) ? [{ paths: [], names: [...codeWordsOf(text)].map(name => ({ name, state: 'found' as const, where: shownPath(p) })) }] : []);
+			const now = new Map([...[...commandChanged].map(([p, f]) => [p, f.after] as const), ...filesAfter]);
+			const own = [...now].flatMap(([p, text]) => text !== undefined && !isCheckedDocument(p) ? [{ paths: [], names: [...codeWordsOf(text)].map(name => ({ name, state: 'found' as const, where: shownPath(p) })) }] : []);
 			const result = judgeReferences(refs, mergeReferenceAnswers([...answers, ...own]), sources.map(x => x.name));
 			const n = ++refChecks;
 			const canGoOn = refSentBack < REFERENCE_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);

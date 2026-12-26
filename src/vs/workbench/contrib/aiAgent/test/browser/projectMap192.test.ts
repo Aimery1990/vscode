@@ -590,8 +590,14 @@ suite('CI-192 project map tools and notes', () => {
 		t.node.subtree = async (request, query, waitMs?: number) => { waits.push(waitMs); return asOf ? { ...(await subtree(request, query))!, asOf } : undefined; };
 		t.node.findSymbol = async (request, query, waitMs?: number) => { waits.push(waitMs); return request.folder === '/p' ? findSymbol(request, query) : asOf ? { ...(await findSymbol(request, query))!, asOf } : undefined; };
 		assert.strictEqual((await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx)).as_of, 'This is how the folder was on 2026-12-06 09:05. Later changes are not in it.');
-		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /or it is newer than the map\)\.$/);
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /\(it is ignored \/ build output, or it is newer than the map, or it does not exist\)\.$/);
 		assert.strictEqual((await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, ctx)).note, '/other: This is how the folder was on 2026-12-06 09:05. Later changes are not in it. A line can have moved.');
+		// a folder with more files than a map holds: what is not in it can still be there
+		const some = t.node.subtree;
+		t.node.subtree = async (request, query) => ({ ...(await subtree(request, query))!, part: true });
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'none' }, ctx)).error), /\(it is ignored \/ build output, or the map does not hold it, or it does not exist\)\.$/);
+		assert.match(String((await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx)).not_all), /^The folder has more files than its map holds/);
+		t.node.subtree = some;
 		asOf = undefined;
 		const none = 'There is no map of this folder yet (for a large folder it takes longer). Use anyagent_list_files and anyagent_search_files in it.';
 		const map = await t.run(PROJECT_MAP_TOOL, { path: 'src' }, ctx);
@@ -632,9 +638,46 @@ suite('CI-192 project map tools and notes', () => {
 		const first = { ...t.ctx, allowedFolders: ['/tmp1', '/p'] };
 		assert.strictEqual((await t.run(PROJECT_MAP_TOOL, {}, first)).folder, '/p');
 		assert.ok(((await t.run(FIND_SYMBOL_TOOL, { name: 'Cart' }, first)).definitions as string[]).every(d => d.startsWith('/p/src/')));
+		// (a relative path that is there is read there, as the file tools do; any other one is looked for in the project)
+		await t.write('/tmp1/work/y.ts', 'export function draft() { }\n');
+		assert.deepStrictEqual([(await t.run(PROJECT_MAP_TOOL, { path: 'work' }, first)).folder, (await t.run(PROJECT_MAP_TOOL, { path: 'src' }, first)).folder], ['/tmp1', '/p']);
 		// the files in it are read, written and found as ever
 		assert.match(String((await t.run('anyagent_read_file', { path: '/tmp1/x.ts' }, ctx)).content), /leftover/);
 	});
+
+	test('AI-39 references: the workspace is looked up at the same time as the folders: two maps that are not ready cost the time of one, and nothing is called missing', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		await t.write('/ws/notes/plan.md', '# Plan\n');
+		const check = t.node.checkReferences.bind(t.node);
+		let late: readonly string[] = [];
+		const asked: [string, boolean | undefined][] = [];
+		t.node.checkReferences = async (request: IProjectMapRequest, query: IReferenceQuery, waitMs?: number): Promise<IReferenceAnswer> => {
+			asked.push([request.folder, query.before]);
+			if (late.includes(request.folder)) {
+				await timeout(waitMs!);
+				return { folder: request.folder, knows: 'none', paths: query.paths.map(p => ({ ...p, state: 'unchecked' })), names: query.names.map(name => ({ name, state: 'unchecked' })) };
+			}
+			return check(request, query);
+		};
+		const query = { paths: [{ path: 'src/cart.ts' }, { path: 'src/card.ts' }, { path: 'notes/plan.md' }], names: [], before: true };
+		const ctx = { ...t.ctx, readFolders: ['/ws'] };
+		const states = async () => {
+			const started = Date.now();
+			const { paths } = mergeReferenceAnswers(await t.coding.checkReferences(ctx, query) ?? []);
+			return [query.paths.map(q => paths.get(`${q.path}\n`)?.state), Date.now() - started >= 3_000, Date.now() - started <= 3_500];
+		};
+		assert.deepStrictEqual(await states(), [['found', 'missing', 'found'], false, true]);
+		late = ['/ws'];
+		assert.deepStrictEqual(await states(), [['found', 'unchecked', 'unchecked'], true, true]);
+		late = ['/p', '/ws'];
+		assert.deepStrictEqual(await states(), [['unchecked', 'unchecked', 'unchecked'], true, true]);
+		assert.ok(asked.every(a => a[1]), JSON.stringify(asked));
+		// all of them are in the folders of the run: nobody waits for the workspace
+		late = ['/ws'];
+		const started = Date.now();
+		await t.coding.checkReferences(ctx, { ...query, paths: [{ path: 'src/cart.ts' }] });
+		assert.ok(Date.now() - started < 1_000, `${Date.now() - started} ms`);
+	}));
 
 	test('AI-39 references: while nothing is known about one folder, nothing is called missing because of the others', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const t = await setup();

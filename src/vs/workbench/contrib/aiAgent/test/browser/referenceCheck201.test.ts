@@ -211,7 +211,7 @@ suite('CI-201 reference check', () => {
 			resolveTicketFolder: async () => undefined,
 			coding: {
 				context: { allowedFolders: ['/proj'], permissions: opts.tools ?? ['files.read', 'files.create', 'files.change'], who: 'This AI Agent', whereToAdd: 'the card' },
-				run: async (_toolId: string, args: Record<string, unknown>) => ({ text: JSON.stringify({ success: true, path: args.path }), isError: false, file: { path: String(args.path), after: String(args.content) } }),
+				run: async (toolId: string, args: Record<string, unknown>) => toolId === 'anyagent_run_command' ? { text: '{"success":true,"exitCode":0}', isError: false, commandFiles: [{ path: '/tmp/clone/bench.py', after: 'def run_benchmark():\n    return 1\n' }] } : ({ text: JSON.stringify({ success: true, path: args.path }), isError: false, file: { path: String(args.path), after: String(args.content) } }),
 				...(opts.withMap === false ? {} : {
 					checkReferences: async (q: IReferenceQuery) => {
 						lookups.push(q);
@@ -279,6 +279,9 @@ suite('CI-201 reference check', () => {
 		assert.strictEqual(lookups.length, 2);
 		const steps = record.trace.filter(t => t.sub?.tool === REFERENCE_CHECK).map(s => s.text!.split('\n')[0]);
 		assert.deepStrictEqual(steps, ['2 checked, 1 not found (sent back)', '1 checked, all found']);
+		// (also code a command wrote)
+		const byCommand = await run([{ tools: [{ name: 'anyagent_run_command', args: { command: 'cat > /tmp/clone/bench.py' } }] }, { text: 'I wrote `run_benchmark` in bench.py.' }], { tools: ['files.read', 'files.create', 'files.change', 'commands.run'] });
+		assert.deepStrictEqual(byCommand.record.trace.filter(x => x.sub?.tool === REFERENCE_CHECK).map(s => s.text!.split('\n')[0]), ['1 checked, all found']);
 	});
 
 	test('no check without "Read files", without a map, or when nothing in the texts is a code reference (no step row)', async () => {

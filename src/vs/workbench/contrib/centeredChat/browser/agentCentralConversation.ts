@@ -414,6 +414,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			}
 			for (const f of both) {
 				f.seenInResults.add(text, !!outcome.failed, call.args);
+				f.seenInResults.wrote(call.args, outcome.failed ? [] : outcome.made?.changedFiles);
 				f.changeEvidence.add(call.name, call.args, text, !!outcome.failed);
 				// a failed call is not a successful change (counted like a call that did not run)
 				f.calls.recordCall(call.name, text, !!outcome.failed, { args: call.args, files: outcome.made?.changedFiles, commits: outcome.made?.commits });

@@ -69,7 +69,7 @@ import { formatOutline, outlineOf } from '../../../../platform/projectMap/common
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
 import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled, SAVE_PROJECT_NOTE_TOOL } from '../common/projectMapTools.js';
 import { IProjectMapService } from './projectMapService.js';
-import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
+import { IPathRefAnswer, IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
 	ANOTHER_RUN, applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, jsonChars, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
@@ -1028,16 +1028,24 @@ export class CodingToolsService implements ICodingToolsService {
 	async checkReferences(ctx: ICodingToolContext, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
 		try {
 			const maps = this.instantiationService.invokeFunction(a => a.get(IProjectMapService));
-			const answers = await maps.checkReferences(ctx, query);
 			// CI-253: a path that is not in the allowed folders may be a file of the workspace the run could read
-			const paths = query.paths.filter(q => !answers?.some(a => a.paths.some(p => p.path === q.path && p.state === 'found')));
-			const wide = answers && paths.length ? await this.withReadFolders(ctx) : ctx;
-			const extra = wide.allowedFolders.slice(ctx.allowedFolders.length);
-			if (!answers || !extra.length || wide.closedPaths?.length) {
+			const inReadFolders = async () => {
+				const wide = await this.withReadFolders(ctx);
+				const extra = wide.allowedFolders.slice(ctx.allowedFolders.length);
+				return !extra.length || wide.closedPaths?.length ? undefined : maps.checkReferences({ ...ctx, allowedFolders: extra }, { ...query, names: [] });
+			};
+			// AI-39: both at the same time: nobody waits for one map after the other
+			const beside = query.paths.length ? inReadFolders().catch(() => undefined) : undefined;
+			const answers = await maps.checkReferences(ctx, query);
+			const open = new Set(query.paths.map(q => q.path).filter(path => !answers?.some(a => a.paths.some(p => p.path === path && p.state === 'found'))));
+			const more = answers && open.size ? await beside : undefined;
+			if (!answers || !more) {
 				return answers;
 			}
-			const more = await maps.checkReferences({ ...ctx, allowedFolders: extra }, { paths, names: [] });
-			return [...answers, ...(more ?? []).map(a => ({ ...a, paths: a.paths.filter(p => p.state === 'found'), names: [] }))];
+			const there = more.map(a => ({ ...a, paths: a.paths.filter(p => p.state === 'found' && open.has(p.path)), names: [] }));
+			// (the map of the workspace is not ready, or not up to date: what is missing in the others can be there)
+			const isOpen = more.some(a => a.knows) ? open : new Set<string>();
+			return [...answers.map(a => ({ ...a, paths: a.paths.map((p): IPathRefAnswer => p.state === 'missing' && isOpen.has(p.path) ? { ...p, state: 'unchecked' } : p) })), ...there];
 		} catch {
 			return undefined;
 		}

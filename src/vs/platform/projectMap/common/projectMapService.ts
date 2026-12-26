@@ -112,6 +112,8 @@ export interface ISymbolSearchResult {
 export interface IMapAge {
 	/** The map could not be brought up to date in time: the answer says how the folder was then. */
 	readonly asOf?: number;
+	/** The folder has more files than the map holds. */
+	readonly part?: true;
 }
 
 export interface IProjectOverviewAnswer extends IMapAge {

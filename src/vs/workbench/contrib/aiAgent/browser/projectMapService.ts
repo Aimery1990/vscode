@@ -198,6 +198,7 @@ const TURNED_OFF = 'The project map is turned off (ANYAGENT_PROJECT_MAP=off).';
 const NO_WORKSPACE = 'This run belongs to no AnyAgent workspace, so learned facts are not saved. Run the card from a ticket, or open a workspace in Agent Central.';
 /** AI-39: what an answer says for a folder without a map (it is large, or the computer is busy), and for an older map. */
 const NOT_YET = `There is no map of this folder yet (for a large folder it takes longer). Use ${LIST_FILES_TOOL} and ${SEARCH_FILES_TOOL} in it.`;
+const NOT_ALL = 'The folder has more files than its map holds, so what is not in the map can still be there.';
 const asItWas = (at: number) => `This is how the folder was on ${localMinute(at)}. Later changes are not in it.`;
 
 const TEMPORARY = 'This is the computer\'s folder for temporary files: no index of it is kept.';
@@ -651,9 +652,12 @@ export class ProjectMapService implements IProjectMapService {
 		return r.split(this.path.sep).join('/');
 	}
 
-	/** AI-39: the folder a call without one is about: the first that is not the computer's folder for temporary files. */
-	private async firstFolder(ctx: ICodingToolContext): Promise<string> {
+	/** AI-39: the folder a call without one is about: the first that is not the computer's folder for temporary files, unless `sub` is there (the file tools read a relative path in the first folder). */
+	private async firstFolder(ctx: ICodingToolContext, sub = ''): Promise<string> {
 		const node = this.node();
+		if (sub && ctx.allowedFolders.length > 1 && await this.fileService.exists(URI.file(this.path.join(ctx.allowedFolders[0], sub)))) {
+			return ctx.allowedFolders[0];
+		}
 		for (const f of node && ctx.allowedFolders.length > 1 ? ctx.allowedFolders : []) {
 			if (!(await this.placeOf(await this.realFolder(f), node!)).temporary) {
 				return f;
@@ -665,7 +669,7 @@ export class ProjectMapService implements IProjectMapService {
 	/** The allowed folder a call is about and the path inside it ('' = the folder itself). */
 	private async locate(args: Record<string, unknown>, ctx: ICodingToolContext, resolve: PathResolver): Promise<{ root: string; rel: string } | IProjectMapToolRun> {
 		const sub = typeof args.path === 'string' ? args.path.trim() : '';
-		const folderArg = typeof args.folder === 'string' && args.folder.trim() ? args.folder.trim() : this.path.isAbsolute(sub) ? ctx.allowedFolders[0] : await this.firstFolder(ctx);
+		const folderArg = typeof args.folder === 'string' && args.folder.trim() ? args.folder.trim() : this.path.isAbsolute(sub) ? ctx.allowedFolders[0] : await this.firstFolder(ctx, sub);
 		const target = sub ? (this.path.isAbsolute(sub) ? sub : this.path.join(this.path.isAbsolute(folderArg ?? '') ? folderArg : this.path.join(ctx.allowedFolders[0] ?? '', folderArg ?? ''), sub)) : folderArg;
 		const g = await resolve(target, 'folder');
 		if (isRefusal(g)) {
@@ -688,9 +692,9 @@ export class ProjectMapService implements IProjectMapService {
 		if (!r) {
 			return ok({ folder: at.root, path: at.rel || '.', map: '', note: `${NOT_YET} Ask again later.` });
 		}
-		const old = r.asOf ? { as_of: asItWas(r.asOf) } : {};
+		const old = { ...(r.asOf ? { as_of: asItWas(r.asOf) } : {}), ...(r.part ? { not_all: NOT_ALL } : {}) };
 		if (!r.found) {
-			return fail(`"${at.rel}" is not in the project map of ${at.root} (it does not exist, or it is ignored / build output${r.asOf ? ', or it is newer than the map' : ''}).`, { ...(r.suggestions?.length ? { close_paths: r.suggestions } : {}), ...old });
+			return fail(`"${at.rel}" is not in the project map of ${at.root} (${r.asOf || r.part ? '' : 'it does not exist, or '}it is ignored / build output${r.asOf ? ', or it is newer than the map' : ''}${r.part ? ', or the map does not hold it' : ''}${r.asOf || r.part ? ', or it does not exist' : ''}).`, { ...(r.suggestions?.length ? { close_paths: r.suggestions } : {}), ...old });
 		}
 		return ok({
 			folder: at.root,
@@ -753,6 +757,9 @@ export class ProjectMapService implements IProjectMapService {
 			}
 			if (r.asOf) {
 				notes.push(`${roots.length > 1 ? `${root}: ` : ''}${asItWas(r.asOf)} A line can have moved.`);
+			}
+			if (r.part) {
+				notes.push(`${roots.length > 1 ? `${root}: ` : ''}${NOT_ALL}`);
 			}
 			total += r.total;
 			// (a relative path is read in the first folder)
