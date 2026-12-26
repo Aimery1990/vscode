@@ -440,7 +440,7 @@ export const COMPONENT_USER_GUIDES: Partial<Record<CustomFieldType, IComponentUs
 			'Add the card to a ticket (Freestyle tickets are the usual choice).',
 			'Pick a PDF, Markdown (.md) or text (.txt) file on the card, or drag the file onto it. The file is copied into the ticket\'s attachments.',
 			'Select a passage in the document and right-click: Ask AI, Make note, Read aloud or Make ticket.',
-			'Your notes are Note tickets under this ticket, so they stay with it; select text in the notes or in the chat and right-click to turn it into a note or a ticket.'
+			'Notes and tickets you make stay under this ticket; the same menu works in the notes and in the chat.'
 		],
 		features: [
 			'PDF pages with selectable text, Markdown and plain text.',
