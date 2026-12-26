@@ -364,7 +364,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		let builds = 0;
 		const b = bench({ 'a.js': 'blue', 'out/a.js': 'blue' }, {
 			planner: () => planOf([{ title: 'Make it red', done_when: ['it is red', 'it is there'], changes: ['a.js'] }]),
-			cases: () => ({ cases: [proof('it is there', 'has out/a.js e'), proof('it is red', line)] }), judge: () => judged('retry', { next: 'Look at the build' }),
+			cases: () => ({ cases: [proof('it is there', 'has out/a.js e'), proof('it is there', 'grep -q e out/a.js'), proof('it is red', line)] }), judge: () => judged('retry', { next: 'Look at the build' }),
 			work: { T1: [act(write('a.js', 'red')), say('It is red.'), say('It is red now.'), act(build), say('It is built.')] }
 		}, {
 			loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', RUN_COMMAND_TOOL].map(tool) },
@@ -388,9 +388,9 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 			return { text: JSON.stringify({ success: true, status: 'succeeded', exit_code: 0, stdout: 'done' }) };
 		};
 		await b.run();
-		assert.deepStrictEqual([b.store.job.end?.state, b.commands.slice(2), b.files.get('out/a.js')], ['done', [line, 'has out/a.js e', line, 'has out/a.js e'], 'red'], b.story().join('\n'));
+		assert.deepStrictEqual([b.store.job.end?.state, b.commands.slice(3), b.files.get('out/a.js')], ['done', [line, 'has out/a.js e', 'grep -q e out/a.js', line, 'has out/a.js e', 'grep -q e out/a.js'], 'red'], b.story().join('\n'));
 		assert.match(b.readBy('judge'), /=== THE BUILT PROGRAM MAY BE PART OLD, PART NEW ===\nThe last build was in a test \(npm run build && has out\/a\.js red\) and did not surely run to its end/);
-		assert.match(b.readBy('judge'), /when this one uses the built program, that may be part old, part new/);
+		assert.strictEqual(b.readBy('judge').split('when this one uses the built program, that may be part old, part new').length, 3, 'also a test that only reads');
 		assert.match(b.readBy('T1', 3), /^The last build was in a test .* Build it now and make sure that the build ends without an error/);
 	});
 

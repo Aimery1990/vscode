@@ -656,7 +656,8 @@ export class Verification {
 			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as) }, token);
 		};
 		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
-		let mixed: string | undefined;
+		// (one that only reads does not wait for the others: what the last build left is known when it begins)
+		let mixed = this.e.facts.halfBuilt()?.command;
 		const r = await (reads ? alone() : this.oneByOne.queue(async () => {
 			mixed = this.e.facts.halfBuilt()?.command;
 			const ran = await alone();
