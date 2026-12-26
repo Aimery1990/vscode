@@ -57,7 +57,7 @@ export interface IVariableReference {
 const PYTHON_F_STRING_RE = /\b[rRbB]?[fF][rRbB]?("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/g;
 
 /** Names a Python script binds itself (assignments, loops, function parameters, imports, `as`). */
-function pythonLocalNames(code: string): Set<string> {
+export function pythonLocalNames(code: string): Set<string> {
 	const names = new Set<string>();
 	const add = (list: string) => list.split(/[\s,()*]+/).map(s => s.split('=')[0].split(':')[0].trim()).filter(s => /^[A-Za-z_]\w*$/.test(s)).forEach(s => names.add(variableKey(s)));
 	const patterns: RegExp[] = [
