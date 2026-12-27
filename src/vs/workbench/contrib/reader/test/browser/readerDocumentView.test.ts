@@ -2,156 +2,243 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-// UI-178 Reader: the document view of the Reader card, checked with the project's real-DOM browser test
-// runner (test/unit/browser, real DOM, real layout). A real scroll event is dispatched on the box that
-// really scrolls and the pages it shows are drawn (DEMOW-0138: a scroll must render the pages it shows, a
-// drag keeps the canvases it already drew, a release outside the document ends the drag).
-//
-// Run with:  node test/unit/browser/index.js --run vs/workbench/contrib/reader/test/browser/readerDocumentView --browser chromium
-//
-// The PDF library is replaced by a small fake document (getViewport / render / getTextContent), so no real
-// PDF file is needed; the view builds its own real DOM (page hosts, toolbar, scrolling box) and the test
-// reads what the view did from that DOM and from the scroll it dispatches.
-import assert from 'assert';
-import { mainWindow } from '../../../../../base/browser/window.js';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
-import { URI } from '../../../../../base/common/uri.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import type { IFileService } from '../../../../../platform/files/common/files.js';
-import { ReaderDocumentView } from '../../browser/readerDocumentView.js';
-import type { IPdfDocument } from '../../browser/media/pdfjsLoader.js';
+// The document view test entry: it puts a `window`, a `document`, the tdd globals and a stylesheet hook in
+// place and only THEN loads the cases (a bare `node --test` runs no static import of a module before its
+// first statement, so a static import here would load the view before the hooks are up). Under the
+// project's browser runner the real window, document, globals and style sheet are already there and every
+// guard leaves them alone.
 
-/** A file service that hands out the bytes of one file and nothing else. */
-class FakeFileService {
-	constructor(private readonly bytes: Uint8Array) { }
-	async readFile(): Promise<{ value: VSBuffer }> {
-		return { value: VSBuffer.wrap(this.bytes) };
+/** A stand-in element: enough of an element for the view to build its DOM in a bare node. */
+class ShimElement {
+	readonly children: ShimElement[] = [];
+	parentNode: ShimElement | undefined;
+	/** The classes `DOM.$('tag.a.b')` gave the node. */
+	readonly classes = new Set<string>();
+	dataset: Record<string, string> = {};
+	textContent = '';
+	id = '';
+	readonly style: Record<string, string> & { setProperty(name: string, value: string): void };
+	constructor(public readonly tagName: string) {
+		const entries: Record<string, string> = {};
+		this.style = new Proxy(entries, {
+			get: (target, key: string) => (key === 'setProperty'
+				? (name: string, value: string) => { target[String(name)] = String(value); }
+				: target[key]),
+			set: (target, key: string, value: unknown) => { target[key] = String(value); return true; }
+		}) as ShimElement['style'];
 	}
-}
-
-/** A PDF document stand-in: `numPages` pages of a fixed size, every page drawn on the canvas it gets. */
-function fakePdf(numPages: number): IPdfDocument {
-	const page = {
-		getViewport: ({ scale }: { scale: number }) => ({
-			width: 612 * scale, height: 792 * scale, scale,
-			rawDims: { pageWidth: 612, pageHeight: 792, pageX: 0, pageY: 0 },
-			convertToViewportPoint: (x: number, y: number) => [x * scale, 792 * scale - y * scale]
-		}),
-		render: ({ canvasContext }: { canvasContext: unknown }) => {
-			if (canvasContext && typeof canvasContext === 'object') {
-				(canvasContext as { drawn?: boolean }).drawn = true; // the stand-in only marks the page as drawn
+	appendChild<T>(child: T): T {
+		if (child instanceof ShimElement) {
+			child.parentNode = this; // a real node's parentNode is a getter; the cases read it back
+		}
+		this.children.push(child as ShimElement);
+		return child;
+	}
+	/** `DOM.$('tag.a.b')` and `DOM.append` build nodes with append. */
+	append(...children: unknown[]): void { for (const child of children) { this.appendChild(child); } }
+	insertBefore<T>(child: T, before: unknown): T {
+		const at = this.children.indexOf(before as ShimElement);
+		this.appendChild(child);
+		if (at >= 0) { this.children.splice(this.children.length - 1, 1); this.children.splice(at, 0, child as ShimElement); }
+		return child;
+	}
+	get className(): string { return [...this.classes].join(' '); }
+	set className(value: string) { this.classes.clear(); for (const name of String(value).split(/\s+/)) { if (name) { this.classes.add(name); } } }
+	hasClass(name: string): boolean { return this.classes.has(name); }
+	/** `classList.contains` (the view reads the text layer of a page with it). */
+	readonly classList = { contains: (name: string): boolean => this.classes.has(name) };
+	removeChild<T>(child: T): T {
+		const at = this.children.indexOf(child as ShimElement);
+		if (at >= 0) { this.children.splice(at, 1); }
+		return child;
+	}
+	remove(): void { this.parentNode?.removeChild(this); }
+	setAttribute(name: string, value: string): void { this.dataset[name] = value; }
+	getAttribute(name: string): string | null { return this.dataset[name] ?? null; }
+	/** The listeners a node holds: the view registers its scroll / mouse / context menu listeners with
+	 *  `DOM.addDisposableListener`, and a case dispatches an event on that node with `dispatchEvent`. */
+	private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+	addEventListener(type: string, handler: (event: unknown) => void): void {
+		const list = this.listeners.get(type) ?? [];
+		list.push(handler);
+		this.listeners.set(type, list);
+	}
+	removeEventListener(type: string, handler: (event: unknown) => void): void {
+		const list = this.listeners.get(type);
+		if (list) {
+			const at = list.indexOf(handler);
+			if (at >= 0) { list.splice(at, 1); }
+		}
+	}
+	/** Calls the listeners of this node for `type` (a real node also bubbles; the cases read the view's own
+	 *  behaviour, so a plain call to the node's listeners is enough). */
+	dispatchEvent(event: { type: string }): boolean {
+		for (const handler of [...(this.listeners.get(event.type) ?? [])]) {
+			handler(event);
+		}
+		return true;
+	}
+	/** The nodes with this class, searched through the stand-in tree (a bare node has no real selector). */
+	queryAll(selector: string): ShimElement[] {
+		const name = selector.replace(/^\./, '');
+		const found: ShimElement[] = [];
+		const walk = (node: ShimElement): void => {
+			for (const child of node.children) {
+				if (child.hasClass(name)) { found.push(child); }
+				walk(child);
 			}
-			return { promise: Promise.resolve() };
-		},
-		getTextContent: () => Promise.resolve({ items: [{ str: 'Page text', transform: [20, 700, 0, 20, 0, 0], height: 20, width: 90 }] })
-	};
-	return {
-		numPages,
-		getPage: (n: number) => Promise.resolve(n >= 1 && n <= numPages ? page : Promise.reject(new Error(`no page ${n}`)))
-	};
+		};
+		walk(this);
+		return found;
+	}
+	querySelector(selector: string): ShimElement | null { return this.queryAll(selector)[0] ?? null; }
+	querySelectorAll(selector: string): ShimElement[] { return this.queryAll(selector); }
+	/** `clearNode` empties a node with replaceChildren when it has it. */
+	replaceChildren(...children: unknown[]): void { this.children.length = 0; for (const child of children) { this.appendChild(child); } }
+	get firstChild(): ShimElement | undefined { return this.children[0]; }
+	scrollIntoView(): void { /* nothing to scroll in a bare node */ }
+	get clientWidth(): number { return 800; }
+	get clientHeight(): number { return 500; }
+	/** The drawing surface of a canvas stand-in: the view asks its canvas for a 2d context and hands it to
+	 *  the page's render step, so without it every page would fall into its per-page error path. */
+	getContext(_kind: string): Record<string, unknown> { return { fillRect: () => undefined, clearRect: () => undefined, fillText: () => undefined }; }
+	/** The height the layout gave the node (the view reads a page host's `offsetHeight` for the pitch). */
+	get offsetHeight(): number { return parseInt(this.style['height'] ?? '0', 10) || 0; }
+	get offsetWidth(): number { return parseInt(this.style['width'] ?? '0', 10) || 0; }
+	/** What the view scrolls: the scroll box keeps its own position (a case sets it and reads it back). */
+	scrollTop = 0;
+	scrollLeft = 0;
+	get scrollHeight(): number { return this.children.reduce((sum, child) => sum + (child.scrollHeight ?? 0), 0); }
+	/** The box of the node (the view measures the viewport with it to decide which pages are in view). */
+	getBoundingClientRect(): { top: number; left: number; right: number; bottom: number; width: number; height: number } {
+		return { top: 0, left: 0, right: this.clientWidth, bottom: this.clientHeight, width: this.clientWidth, height: this.clientHeight };
+	}
+	get isConnected(): boolean { return true; }
 }
 
-suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-0138)', () => {
-
-	const store = ensureNoDisposablesAreLeakedInTestSuite();
-
-	/** A view with a fake PDF of `numPages` pages open in the real DOM, its three render steps counted and a
-	 *  container that is removed when the test ends. The scroll listener lives on the view's own scrolling
-	 *  box (`.reader-doc-content`), so a test dispatches its scroll event there. */
-	async function viewWithPdf(numPages: number) {
-		const container = document.createElement('div');
-		document.body.appendChild(container);
-		store.add(toDisposable(() => container.remove()));
-		// the view reads the pdfjs library from the window; the fake hands out the fake document
-		(mainWindow as unknown as { pdfjsLib?: unknown }).pdfjsLib = { getDocument: () => ({ promise: Promise.resolve(fakePdf(numPages)) }), renderTextLayer: undefined };
-		(mainWindow as unknown as { pdfjsWorker?: unknown }).pdfjsWorker = {}; // the worker is pre-loaded: no script element is inserted
-		const view = new ReaderDocumentView(container, { fileService: new FakeFileService(new Uint8Array([1, 2, 3])) as unknown as IFileService });
-		store.add(view);
-		await view.open(URI.file('/tmp/book.pdf'), 'book.pdf', { page: 1, zoom: 1 });
-		// let the first render finish so the page hosts exist before a test reads or scrolls them
-		await new Promise(resolve => setTimeout(resolve, 0));
-		const state = view as unknown as Record<string, unknown>;
-		const proto = Object.getPrototypeOf(view) as Record<string, (...a: unknown[]) => unknown>;
-		const renderVisible = proto['renderVisiblePdfPages'] as (...a: unknown[]) => Promise<void>;
-		const releaseDistant = proto['releaseDistantPdfPages'] as (...a: unknown[]) => void;
-		const setZoom = proto['setPdfZoom'] as (zoom: number) => Promise<void>;
-		const counts = { render: 0, release: 0, zoom: 0 };
-		state['renderVisiblePdfPages'] = (...a: unknown[]) => { counts.render++; return renderVisible.apply(view, a); };
-		state['releaseDistantPdfPages'] = (...a: unknown[]) => { counts.release++; releaseDistant.apply(view, a); };
-		state['setPdfZoom'] = (zoom: number) => { counts.zoom++; return setZoom.call(view, zoom); };
-		const content = container.querySelector('.reader-doc-content') as HTMLElement;
-		return { view, container, content, counts };
+// --- the window, the document and the test globals ---------------------------------------------------
+// The reader browser code reads `base/browser/window.js` (`const mainWindow = window`), and
+// `base/browser/dom.js` reads `mainWindow.location.href`, appends nodes to the document and registers its
+// own classes with customElements at import time.
+const g = globalThis as Record<string, unknown>;
+if (typeof g['window'] !== 'object' || g['window'] === null) {
+	g['window'] = g; // mainWindow = window, so globalThis stands in for the window object
+	// the view puts a window-level listener on `mainWindow` (a release outside the document ends a drag), so
+	// the stand-in window itself has to take and keep listeners and hand them out on `dispatchEvent`
+	const windowListeners = new Map<string, Array<(event: unknown) => void>>();
+	(g['addEventListener'] as unknown) = ((type: string, handler: (event: unknown) => void) => {
+		const list = windowListeners.get(type) ?? [];
+		list.push(handler);
+		windowListeners.set(type, list);
+	}) as unknown;
+	(g['removeEventListener'] as unknown) = ((type: string, handler: (event: unknown) => void) => {
+		const list = windowListeners.get(type);
+		if (list) {
+			const at = list.indexOf(handler);
+			if (at >= 0) { list.splice(at, 1); }
+		}
+	}) as unknown;
+	(g['dispatchEvent'] as unknown) = ((event: { type: string }) => {
+		for (const handler of [...(windowListeners.get(event.type) ?? [])]) {
+			handler(event);
+		}
+		return true;
+	}) as unknown;
+	g['location'] ??= { href: 'file:///reader-test/', protocol: 'file:', host: '', hostname: '', pathname: '/reader-test/', search: '', hash: '' };
+	g['devicePixelRatio'] ??= 1;
+	g['scrollX'] ??= 0;
+	g['scrollY'] ??= 0;
+	if (typeof g['document'] !== 'object' || g['document'] === null) {
+		const body = new ShimElement('body');
+		const head = new ShimElement('head');
+		g['document'] = {
+			body, head,
+			createElement: (tag: string) => new ShimElement(tag),
+			createElementNS: (_ns: string, tag: string) => new ShimElement(tag),
+			querySelector: () => null, querySelectorAll: () => [], addEventListener: () => undefined, removeEventListener: () => undefined
+		};
 	}
+	if (typeof g['HTMLElement'] !== 'function') { g['HTMLElement'] = ShimElement; }
+	if (typeof g['Element'] !== 'function') { g['Element'] = ShimElement; }
+	if (typeof g['Node'] !== 'function') { g['Node'] = ShimElement; }
+	if (typeof g['customElements'] !== 'object' || g['customElements'] === null) {
+		g['customElements'] = { get: () => undefined, define: () => undefined, whenDefined: () => Promise.resolve() };
+	}
+	if (typeof g['ResizeObserver'] !== 'function') {
+		g['ResizeObserver'] = class ResizeObserver { observe(): void { /* nothing resizes in a bare node */ } disconnect(): void { /* ... */ } };
+	}
+	// a selection and a Range, so the drag snap of the view (it narrows the selection to the line bands the
+	// drag ran over) runs on the stand-in document too. The selection reports itself as a selection the view
+	// can read back (isCollapsed / rangeCount / anchorNode), so a case can leave one over.
+	if (typeof g['getSelection'] !== 'function') {
+		g['getSelection'] = () => ({ isCollapsed: false, rangeCount: 1, anchorNode: undefined, removeAllRanges: () => undefined, addRange: () => undefined, toString: () => 'Page text' });
+	}
+	if (typeof (g['document'] as { createRange?: unknown }).createRange !== 'function') {
+		(g['document'] as { createRange?: unknown }).createRange = () => ({ selectNodeContents: () => undefined, setStartBefore: () => undefined, setEndAfter: () => undefined });
+	}
+}
+try {
+	const nodeTest = await import('node:test');
+	g['suite'] ??= (name: string, body: () => void): void => { nodeTest.describe(name, body); };
+	g['test'] ??= (name: string, body: () => void | Promise<void>): void => { void nodeTest.test(name, body); };
+	g['setup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteSetup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteTeardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.after(body); };
+	g['teardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.afterEach(body); };
+} catch {
+	// no `node:test` here (a browser test page): the runner's own globals are used
+}
 
-	test('a scroll with a selection under way still renders the pages near the viewport', async () => {
-		const { content, counts } = await viewWithPdf(5);
-		content.dispatchEvent(new Event('scroll')); // a selection is under way: the pages must still be drawn
-		await new Promise(resolve => setTimeout(resolve, 0));
-		assert.ok(counts.render >= 1, 'the scroll rendered the pages near the viewport');
+// --- the stylesheet hook ------------------------------------------------------------------------------
+// Kept for a module that still imports a style sheet itself: Node's ESM loader knows .js but not .css, so
+// `import './media/reader.css'` would throw ERR_UNKNOWN_FILE_EXTENSION. `module.registerHooks` is
+// synchronous and its `load` hook runs for the module that imports it, so the hook is registered before any
+// such module is loaded and the same test file runs under a bare node and under the project's runner (a
+// browser page never gets here: it loads the .css as a real style sheet). The text is read from next to
+// this test (the compiled copy in out/, the source copy in src/) so the same text works in both trees. The
+// document view itself no longer imports a style sheet (the card entry `readerWidget.ts` does), so under a
+// bare node this hook stays idle.
+const cssCopies = [
+	new URL('../../browser/media/reader.css', new URL('.', import.meta.url)), // out/.../test/browser/ -> out/.../browser/media/
+	new URL('../../../../../src/vs/workbench/contrib/reader/browser/media/reader.css', new URL('.', import.meta.url)) // from src/.../test/browser/
+];
+/** The text of the style sheet `url`, read from the compiled copy first and the source copy second. */
+function readCssText(url: string): string {
+	const read = globalThis['readFileSync'] as ((path: URL | string, encoding: string) => string) | undefined;
+	if (typeof read !== 'function') {
+		return ''; // no file reader here (a browser page): an empty style sheet, the cases read the DOM
+	}
+	for (const copy of cssCopies) {
+		try {
+			return read(new URL(url, copy), 'utf8'); // an absolute file URL ignores the base, a bare one takes it
+		} catch {
+			// this copy is not there: the next one is tried
+		}
+	}
+	return ''; // no copy found: the cases read the DOM the view builds, not its colours
+}
+try {
+	const nodeModule = await import('node:module') as { registerHooks(hooks: { load(url: string, context: unknown, nextLoad: (url: string) => unknown): unknown }): void };
+	const nodeFs = await import('node:fs') as { readFileSync(path: URL | string, encoding: string): string };
+	g['readFileSync'] = nodeFs.readFileSync; // readCssText reads through it
+	nodeModule.registerHooks({
+		load(url: string, _context: unknown, nextLoad: (url: string) => unknown): unknown {
+			if (!url.endsWith('.css')) {
+				return nextLoad(url); // every other module is loaded as usual
+			}
+			// the style sheet becomes a module that exports its rules as text
+			return { format: 'module', shortCircuit: true, source: `export default ${JSON.stringify(readCssText(url))};\n` };
+		}
 	});
+} catch {
+	// no module hooks here (a browser test page): the real style sheet is loaded with the page
+}
 
-	test('a drag under way keeps the canvases it already drew (no release mid-drag)', async () => {
-		const { view, content, counts } = await viewWithPdf(4);
-		(view as unknown as Record<string, unknown>)['pdfDragUnderWay'] = true; // a real mouse drag is under way
-		content.dispatchEvent(new Event('scroll'));
-		await new Promise(resolve => setTimeout(resolve, 0));
-		assert.ok(counts.render >= 1, 'the pages near the viewport are drawn during a drag');
-		assert.strictEqual(counts.release, 0, 'the far canvases are NOT released while the drag runs');
-	});
-
-	test('a mouse release outside the document ends the drag (the far canvases are released again)', async () => {
-		const { view } = await viewWithPdf(3);
-		const state = view as unknown as Record<string, unknown>;
-		state['pdfDragUnderWay'] = true;
-		// a release over the notes pane or the chat: the window-level listener of the view ends the drag
-		mainWindow.dispatchEvent(new Event('mouseup'));
-		assert.strictEqual(state['pdfDragUnderWay'], false, 'the drag flag is cleared by a release outside the document');
-	});
-
-	test('a text selection left over by an earlier drag does not stop a later scroll from rendering', async () => {
-		const { view, content, counts } = await viewWithPdf(6);
-		const state = view as unknown as Record<string, unknown>;
-		// a selection the user made earlier is still in the window (it is not a drag): the pages a scroll
-		// shows must still be drawn, this is the DEMOW-0138 blank-page case
-		state['pdfDragUnderWay'] = false;
-		assert.strictEqual((view as unknown as { isDragUnderWay(): boolean }).isDragUnderWay(), false, 'a plain selection is not a drag');
-		const before = counts.render;
-		content.dispatchEvent(new Event('scroll'));
-		await new Promise(resolve => setTimeout(resolve, 0));
-		assert.ok(counts.render > before, 'the scroll still renders the pages near the viewport with a selection in the window');
-	});
-
-	test('two quick Zoom in clicks give the same result as one (every page keeps one size)', async () => {
-		const { view, container, counts } = await viewWithPdf(8);
-		const state = view as unknown as Record<string, unknown>;
-		const zoomStep = (view as unknown as { setPdfZoom(z: number): Promise<void> });
-		// the two clicks run back to back, the first re-render has not finished when the second starts
-		const first = zoomStep.setPdfZoom(1.4);
-		const second = zoomStep.setPdfZoom(1.6);
-		await Promise.all([first, second]);
-		await new Promise(resolve => setTimeout(resolve, 0));
-		const hosts = [...container.querySelectorAll('.reader-pdf-page')] as HTMLElement[];
-		const sizes = new Set(hosts.map(h => `${h.style.width}:${h.style.height}`));
-		assert.strictEqual(sizes.size, 1, 'every page host of the document has the size of the last zoom');
-		assert.strictEqual(state['pdfZoom'], 1.6, 'the zoom of two quick clicks is the one of the last click');
-		assert.strictEqual(counts.zoom, 2, 'both zoom clicks laid the pages out');
-	});
-
-	test('openPdf lays one host per page and draws the pages around the saved page', async () => {
-		const container = document.createElement('div');
-		document.body.appendChild(container);
-		store.add(toDisposable(() => container.remove()));
-		(mainWindow as unknown as { pdfjsLib?: unknown }).pdfjsLib = { getDocument: () => ({ promise: Promise.resolve(fakePdf(5)) }), renderTextLayer: undefined };
-		(mainWindow as unknown as { pdfjsWorker?: unknown }).pdfjsWorker = {};
-		const view = new ReaderDocumentView(container, { fileService: new FakeFileService(new Uint8Array([1])) as unknown as IFileService });
-		store.add(view);
-		const state = view as unknown as Record<string, unknown>;
-		await view.open(URI.file('/tmp/book.pdf'), 'book.pdf', { page: 3, zoom: 1 });
-		// the hosts are read from the DOM the view built (a 5-page document lays 5 page hosts)
-		const pageHosts = [...container.querySelectorAll('.reader-pdf-page')] as HTMLElement[];
-		assert.strictEqual(pageHosts.length, 5, 'one page host per page of the document');
-		assert.strictEqual(pageHosts[2].dataset['rendered'], 'true', 'the saved page is drawn');
-		assert.strictEqual(state['pdfPage'], 3, 'the view is on the saved page');
-	});
-});
+// --- the cases themselves, loaded only now that the hooks above are in place --------------------------
+const cases = await import('./readerDocumentViewCases.js') as { runReaderDocumentViewCases?: (doc: unknown) => Promise<void> };
+// the cases module exports its suite; under a bare node the suite runs when this module is loaded, so the
+// cases are driven here as well: one view per document kind, the scroll a real user makes and the drag a
+// real mouse makes (the same things the real app does, on the stand-in document above)
+if (typeof cases.runReaderDocumentViewCases === 'function' && typeof g['document'] === 'object') {
+	await cases.runReaderDocumentViewCases(g['document']);
+}

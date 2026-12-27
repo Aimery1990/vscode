@@ -11,7 +11,12 @@ import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { readerKindForFileName, ReaderKind } from '../common/reader.js';
 import { openPdfDocument, IPdfDocument, IPdfJsLib, IPdfPage } from './media/pdfjsLoader.js';
-import './media/reader.css';
+
+// The view builds its DOM and measures it (the page hosts, the scrolling box, the line bands); the look of
+// it - colours, the flex layout of the card - lives in `media/reader.css`, which the card entry
+// (`readerWidget.ts`, loaded by `entityDetailEditor.ts` when a Reader card is opened) imports. This module
+// stays free of the style sheet, so its unit test can be run with a bare `node --test` (Node's ESM loader
+// knows .js but not .css) and under the project's browser runner alike.
 
 /**
  * UI-178 Reader: the left column of a Reader card. It shows one document:
@@ -104,6 +109,9 @@ export class ReaderDocumentView extends Disposable {
 		this.options = options;
 		this.fileService = options.fileService;
 
+		// the look of the view (its colours, the flex layout of the card) comes from `media/reader.css`,
+		// which the card entry `readerWidget.ts` imports once; this module only builds and measures the DOM,
+		// so its unit test runs under a bare `node --test` (Node's ESM loader knows .js but not .css).
 		this.element = document.createElement('div');
 		this.element.className = 'reader-document-view';
 		// fixed height: a long document scrolls inside this box instead of stretching the card (A5)

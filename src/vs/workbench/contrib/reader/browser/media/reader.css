@@ -394,13 +394,14 @@
 	background: var(--vscode-button-secondaryHoverBackground);
 }
 
-/* DEMOW-0128 item 5 + DEMOW-0135 + DEMOW-0139: the docked chat fills its box. The box keeps a fixed
- * height that fits the whole chat (header 40 + the messages at least 80 + the input area about 234 with
- * the Send button and the model picker), so nothing is squeezed and the input box, the Send button and
- * the model picker stay inside the card; the messages scroll inside their own box. All colours are
- * theme variables, so dark and light are both readable. */
+/* DEMOW-0135 / DEMOW-0139 / T8: the docked chat fills the card's chat box. The box takes the room the
+ * right column has (`flex: 1 1 auto`, so the notes above give it up when the column is short) and never
+ * goes below the whole chat it must show (header 40 + the messages at least 80 + the input area about 234
+ * with the Send button and the model picker = 360px, the height the stacked layout uses too), so nothing
+ * is squeezed and the input box, the Send button and the model picker stay inside the card; the messages
+ * scroll inside their own box. All colours are theme variables, so dark and light are both readable. */
 .reader-chat-host {
-	flex: 0 0 360px;
+	flex: 1 1 auto;
 	min-height: 360px;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
@@ -414,7 +415,10 @@
 /* DEMOW-0139: the docked chat host itself is a flex column that fills the card's chat box. The widget
  * inside is a flex child that takes the room left by the box, so the header, the messages and the input
  * area share the height instead of the widget being a fixed 100%-tall block whose bottom (the input
- * area with the Send button) is clipped by the `overflow: hidden` when the card's chat box is short. */
+ * area with the Send button) is clipped by the `overflow: hidden` when the card's chat box is short.
+ * `flex: 1 1 auto` with `min-height: 0` keeps the box from shrinking below the docked widget: the widget
+ * lays itself out with a floating-window minimum height (about 400px), so without it the box gives the
+ * widget less than it needs and the input row (Send button, model picker) is pushed past the box. */
 .reader-chat-docked {
 	display: flex;
 	flex-direction: column;
