@@ -5,14 +5,12 @@
 //
 //   cd <reader repo> && node scripts/reader/reader_t8_unit_view_check.mjs
 //
-// It records facts only, it does not judge. It starts `node --test` on the compiled document view test,
-// waits for it to end on its own (a hard timeout so it can never hang) and writes what the run reported:
-// the exit code, the counts of the node:test summary, the name of every test that passed or failed and the
-// first lines of the failure output. The log filter keeps the lines of the reader component AND of
-// scripts/reader, so one run shows both sides of the check.
-//
-// Results go to scripts/anyag_autotest/results/reader_review/unit-view/ (the same place the real-app checks
-// write to) as facts.json plus unit.log.
+// It records facts only, it does not judge. It runs the compiled document view test with the project's own
+// unit test entry (`node test/unit/node/index.js --runGlob ...`), waits for it to end on its own (a hard
+// timeout so it can never hang) and writes what the run reported: the exit code, the counts of the test
+// summary, the name of every test that passed or failed and the first lines of the failure output. The log
+// filter keeps the lines of the reader component AND of scripts/reader, so one run shows both sides of the
+// check. Results go to scripts/anyag_autotest/results/reader_review/unit-view/ as facts.json plus unit.log.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -20,7 +18,8 @@ import { spawn } from 'node:child_process';
 const REPO = process.env.RDR_REPO || '/Users/aimery/repos/any_agent_wt/reader';
 const RESULTS = '/Users/aimery/repos/jobs/any_agent_202607/scripts/anyag_autotest/results/reader_review/unit-view';
 const TEST_FILE = 'out/vs/workbench/contrib/reader/test/browser/readerDocumentView.test.js';
-const HARD_TIMEOUT_MS = 120000; // the command ends by itself, whatever happens
+const RUN_GLOB = 'vs/workbench/contrib/reader/test/browser/readerDocumentView.test.js'; // the project's own unit test entry
+const HARD_TIMEOUT_MS = 180000; // the command ends by itself, whatever happens
 
 fs.mkdirSync(RESULTS, { recursive: true });
 const facts = {
@@ -35,7 +34,7 @@ const facts = {
 	logLines: 0
 };
 
-const child = spawn(process.execPath, ['--test', '--test-timeout=15000', TEST_FILE], { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });
+const child = spawn(process.execPath, ['test/unit/node/index.js', '--runGlob', RUN_GLOB], { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });
 let timedOut = false;
 const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, HARD_TIMEOUT_MS);
 const out = [];

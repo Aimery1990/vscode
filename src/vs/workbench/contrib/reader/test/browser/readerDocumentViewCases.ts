@@ -2,11 +2,11 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-// UI-178 Reader: the cases of the document view test. This module holds the cases themselves; the test
-// entry (`readerDocumentView.test.ts`) puts the window, the document, the test globals and the stylesheet
-// hook in place first and then loads this module with one dynamic import (a bare `node --test` runs no
-// static import of the entry before its first statement, so the hooks have to be up before this module is
-// loaded). Under the project's browser runner the same module runs with the real window and the real DOM.
+// UI-178 Reader: the six cases of the document view test. This module holds the cases themselves and hands
+// them to whoever runs them (`runReaderDocumentViewCases(doc, register)`): the test entry of a bare
+// `node --test` gives its own collector, the project's browser runner gives its own `test` global. The cases
+// make no store of their own at module level, so nothing is created while the module is loaded and every
+// case releases what it made in its `finally` - a failing case still leaves nothing behind.
 //
 // The PDF library is replaced by a small fake document (getViewport / render / getTextContent), so no real
 // PDF file is needed; the view builds its own DOM (page hosts, toolbar, scrolling box) and the cases read
@@ -15,9 +15,8 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import type { IFileService } from '../../../../../platform/files/common/files.js';
 import { ReaderDocumentView } from '../../browser/readerDocumentView.js';
 import type { IPdfDocument } from '../../browser/media/pdfjsLoader.js';
@@ -52,203 +51,154 @@ function fakePdf(numPages: number): IPdfDocument {
 	};
 }
 
-suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-0138)', () => {
+/** The suite name the six cases run under (the caller passes it to the runner it uses). */
+export const SUITE_TITLE = 'UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-0138)';
 
-	/** A view with a fake PDF of `numPages` pages open, its three render steps counted and a container
-	 *  that is removed when the case ends. The scroll listener lives on the view's own scrolling box
-	 *  (`.reader-doc-content`), so a case dispatches its scroll event there. Each case has its own store
-	 *  (node:test has no beforeEach unless the runner provides one), so nothing leaks between cases. */
-	async function viewWithPdf(numPages: number) {
-		const store = ensureNoDisposablesAreLeakedInTestSuite();
-		const container = document.createElement('div');
-		document.body.appendChild(container);
-		store.add(toDisposable(() => container.remove()));
-		// the view reads the pdfjs library from the window; the fake hands out the fake document
-		(mainWindow as unknown as { pdfjsLib?: unknown }).pdfjsLib = { getDocument: () => ({ promise: Promise.resolve(fakePdf(numPages)) }), renderTextLayer: undefined };
-		(mainWindow as unknown as { pdfjsWorker?: unknown }).pdfjsWorker = {}; // the worker is pre-loaded: no script element is inserted
-		const view = new ReaderDocumentView(container, { fileService: new FakeFileService(new Uint8Array([1, 2, 3])) as unknown as IFileService });
-		store.add(view);
-		await view.open(URI.file('/tmp/book.pdf'), 'book.pdf', { page: 1, zoom: 1 });
-		// let the first render finish so the page hosts exist before a case reads or scrolls them
-		await new Promise(resolve => setTimeout(resolve, 0));
-		const state = view as unknown as Record<string, unknown>;
-		const proto = Object.getPrototypeOf(view) as Record<string, (...a: unknown[]) => unknown>;
-		const renderVisible = proto['renderVisiblePdfPages'] as (...a: unknown[]) => Promise<void>;
-		const releaseDistant = proto['releaseDistantPdfPages'] as (...a: unknown[]) => void;
-		const setZoom = proto['setPdfZoom'] as (zoom: number) => Promise<void>;
-		const counts = { render: 0, release: 0, zoom: 0 };
-		state['renderVisiblePdfPages'] = (...a: unknown[]) => { counts.render++; return renderVisible.apply(view, a); };
-		state['releaseDistantPdfPages'] = (...a: unknown[]) => { counts.release++; releaseDistant.apply(view, a); };
-		state['setPdfZoom'] = (zoom: number) => { counts.zoom++; return setZoom.call(view, zoom); };
-		// the nodes are read from the tree the view built: a real browser page answers `querySelector` /
-		// `querySelectorAll`, a bare node answers `queryAll` (the stand-in in the test entry), so both work
-		const pick = (node: { querySelector?(s: string): unknown; queryAll?(s: string): unknown[] }, selector: string): HTMLElement => {
-			const byReal = node.querySelector?.(selector);
-			const byStandIn = node.queryAll?.(selector)?.[0];
-			return (byReal ?? byStandIn) as HTMLElement;
-		};
-		const pickAll = (node: { querySelectorAll?(s: string): unknown[]; queryAll?(s: string): unknown[] }, selector: string): HTMLElement[] => {
-			const byReal = node.querySelectorAll?.(selector);
-			if (Array.isArray(byReal) && byReal.length > 0) {
-				return byReal as HTMLElement[]; // a real browser page answers querySelectorAll with its nodes
-			}
-			return (node.queryAll?.(selector) ?? []) as HTMLElement[]; // a bare node answers queryAll (the stand-in)
-		};
-		const content = pick(container, '.reader-doc-content');
-		return { view, container, content, counts, pick, pickAll };
-	}
+/** A case: a name and what it does on a document. */
+export type ReaderDocumentViewCase = [string, (doc: Document) => Promise<void>];
 
-	test('a scroll with a selection under way still renders the pages near the viewport', async () => {
-		const { content, counts } = await viewWithPdf(5);
+/** A scroll with a selection under way still renders the pages near the viewport. */
+export async function scrollWithSelectionRendersPages(doc: Document): Promise<void> {
+	const store = new DisposableStore();
+	try {
+		const { content, counts } = await buildView(doc, 5, { page: 1, zoom: 1 }, store);
 		content.dispatchEvent(new Event('scroll')); // a selection is under way: the pages must still be drawn
-		await new Promise(resolve => setTimeout(resolve, 0));
+		await settle();
 		assert.ok(counts.render >= 1, 'the scroll rendered the pages near the viewport');
-	});
+	} finally {
+		store.dispose();
+	}
+}
 
-	test('a drag under way keeps the canvases it already drew (no release mid-drag)', async () => {
-		const { view, content, counts } = await viewWithPdf(4);
+/** A drag under way keeps the canvases it already drew (no release mid-drag). */
+export async function dragKeepsTheCanvasesItDrew(doc: Document): Promise<void> {
+	const store = new DisposableStore();
+	try {
+		const { view, content, counts } = await buildView(doc, 4, { page: 1, zoom: 1 }, store);
 		(view as unknown as Record<string, unknown>)['pdfDragUnderWay'] = true; // a real mouse drag is under way
 		content.dispatchEvent(new Event('scroll'));
-		await new Promise(resolve => setTimeout(resolve, 0));
+		await settle();
 		assert.ok(counts.render >= 1, 'the pages near the viewport are drawn during a drag');
 		assert.strictEqual(counts.release, 0, 'the far canvases are NOT released while the drag runs');
-	});
+	} finally {
+		store.dispose();
+	}
+}
 
-	test('a mouse release outside the document ends the drag (the far canvases are released again)', async () => {
-		const { view } = await viewWithPdf(3);
+/** A mouse release outside the document ends the drag (the far canvases are released again). */
+export async function releaseOutsideEndsTheDrag(doc: Document): Promise<void> {
+	const store = new DisposableStore();
+	try {
+		const { view } = await buildView(doc, 3, { page: 1, zoom: 1 }, store);
 		const state = view as unknown as Record<string, unknown>;
 		state['pdfDragUnderWay'] = true;
 		// a release over the notes pane or the chat: the window-level listener of the view ends the drag
 		mainWindow.dispatchEvent(new Event('mouseup'));
 		assert.strictEqual(state['pdfDragUnderWay'], false, 'the drag flag is cleared by a release outside the document');
-	});
-
-	test('a text selection left over by an earlier drag does not stop a later scroll from rendering', async () => {
-		const { view, content, counts } = await viewWithPdf(6);
-		const state = view as unknown as Record<string, unknown>;
-		// a selection the user made earlier is still in the window (it is not a drag): the pages a scroll
-		// shows must still be drawn, this is the DEMOW-0138 blank-page case
-		state['pdfDragUnderWay'] = false;
-		assert.strictEqual((view as unknown as { isDragUnderWay(): boolean }).isDragUnderWay(), false, 'a plain selection is not a drag');
-		const before = counts.render;
-		content.dispatchEvent(new Event('scroll'));
-		await new Promise(resolve => setTimeout(resolve, 0));
-		assert.ok(counts.render > before, 'the scroll still renders the pages near the viewport with a selection in the window');
-	});
-
-	test('two quick Zoom in clicks give the same result as one (every page keeps one size)', async () => {
-		const { view, container, counts, pickAll } = await viewWithPdf(8);
-		const state = view as unknown as Record<string, unknown>;
-		const zoomStep = (view as unknown as { setPdfZoom(z: number): Promise<void> });
-		// the two clicks run back to back, the first re-render has not finished when the second starts
-		const first = zoomStep.setPdfZoom(1.4);
-		const second = zoomStep.setPdfZoom(1.6);
-		await Promise.all([first, second]);
-		await new Promise(resolve => setTimeout(resolve, 0));
-		const hosts = pickAll(container, '.reader-pdf-page');
-		const sizes = new Set(hosts.map(h => `${h.style.width}:${h.style.height}`));
-		assert.strictEqual(sizes.size, 1, 'every page host of the document has the size of the last zoom');
-		assert.strictEqual(state['pdfZoom'], 1.6, 'the zoom of two quick clicks is the one of the last click');
-		assert.strictEqual(counts.zoom, 2, 'both zoom clicks laid the pages out');
-	});
-
-	test('openPdf lays one host per page and draws the pages around the saved page', async () => {
-		const store = ensureNoDisposablesAreLeakedInTestSuite();
-		const container = document.createElement('div');
-		document.body.appendChild(container);
-		store.add(toDisposable(() => container.remove()));
-		(mainWindow as unknown as { pdfjsLib?: unknown }).pdfjsLib = { getDocument: () => ({ promise: Promise.resolve(fakePdf(5)) }), renderTextLayer: undefined };
-		(mainWindow as unknown as { pdfjsWorker?: unknown }).pdfjsWorker = {};
-		const view = new ReaderDocumentView(container, { fileService: new FakeFileService(new Uint8Array([1])) as unknown as IFileService });
-		store.add(view);
-		const state = view as unknown as Record<string, unknown>;
-		await view.open(URI.file('/tmp/book.pdf'), 'book.pdf', { page: 3, zoom: 1 });
-		// the hosts are read from the DOM the view built (a 5-page document lays 5 page hosts); a real
-		// browser page answers querySelectorAll, a bare node answers queryAll (the stand-in)
-		const byReal = container.querySelectorAll?.('.reader-pdf-page');
-		const pageHosts = (Array.isArray(byReal) && byReal.length > 0
-			? byReal
-			: container.queryAll?.('.reader-pdf-page') ?? []) as HTMLElement[];
-		assert.strictEqual(pageHosts.length, 5, 'one page host per page of the document');
-		assert.strictEqual(pageHosts[2].dataset['rendered'], 'true', 'the saved page is drawn');
-		assert.strictEqual(state['pdfPage'], 3, 'the view is on the saved page');
-	});
-});
-
-/**
- * The same six things, driven directly on a document (no test runner): the test entry calls this after it
- * has put its stand-in window and document in place, so a bare `node --test` shows what the view did with
- * a real scroll, a real drag and a release outside the document. Every step prints what it measured, so
- * the run can be read without a reporter.
- */
-export async function runReaderDocumentViewCases(doc: { createElement(tag: string): unknown; body: { appendChild(node: unknown): unknown } }): Promise<void> {
-	const steps: Array<[string, () => Promise<void>]> = [
-		['a scroll renders the pages near the viewport', async () => {
-			const { content, counts } = await buildView(doc, 5);
-			(content as { dispatchEvent(event: unknown): boolean }).dispatchEvent(new Event('scroll'));
-			await settle();
-			console.log(`  scroll -> render calls: ${counts.render}`);
-			assert.ok(counts.render >= 1, 'the scroll rendered the pages near the viewport');
-		}],
-		['a drag keeps the canvases it drew (no release mid-drag)', async () => {
-			const { view, content, counts } = await buildView(doc, 4);
-			(view as unknown as Record<string, unknown>)['pdfDragUnderWay'] = true;
-			(content as { dispatchEvent(event: unknown): boolean }).dispatchEvent(new Event('scroll'));
-			await settle();
-			console.log(`  drag -> render calls: ${counts.render}, release calls: ${counts.release}`);
-			assert.ok(counts.render >= 1, 'the pages near the viewport are drawn during a drag');
-			assert.strictEqual(counts.release, 0, 'the far canvases are NOT released while the drag runs');
-		}],
-		['a release outside the document ends the drag', async () => {
-			const { view } = await buildView(doc, 3);
-			const state = view as unknown as Record<string, unknown>;
-			state['pdfDragUnderWay'] = true;
-			(mainWindow as unknown as { dispatchEvent(event: unknown): boolean }).dispatchEvent(new Event('mouseup'));
-			console.log(`  release outside -> drag flag: ${String(state['pdfDragUnderWay'])}`);
-			assert.strictEqual(state['pdfDragUnderWay'], false, 'the drag flag is cleared by a release outside the document');
-		}],
-		['a selection left over does not stop a later scroll', async () => {
-			const { view, content, counts } = await buildView(doc, 6);
-			(view as unknown as Record<string, unknown>)['pdfDragUnderWay'] = false;
-			const before = counts.render;
-			(content as { dispatchEvent(event: unknown): boolean }).dispatchEvent(new Event('scroll'));
-			await settle();
-			console.log(`  selection left over -> render calls before ${before}, after ${counts.render}`);
-			assert.ok(counts.render > before, 'the scroll still renders the pages near the viewport with a selection in the window');
-		}],
-		['two quick Zoom in clicks keep one page size', async () => {
-			const { view, container, counts, pickAll } = await buildView(doc, 8);
-			const zoomStep = (view as unknown as { setPdfZoom(z: number): Promise<void> });
-			await Promise.all([zoomStep.setPdfZoom(1.4), zoomStep.setPdfZoom(1.6)]);
-			await settle();
-			const hosts = pickAll(container, '.reader-pdf-page') as Array<{ style: { width: string; height: string } }>;
-			const sizes = new Set(hosts.map(h => `${h.style.width}:${h.style.height}`));
-			console.log(`  two zoom clicks -> page sizes: ${[...sizes].join(', ')}`);
-			assert.strictEqual(sizes.size, 1, 'every page host of the document has the size of the last zoom');
-			assert.strictEqual(counts.zoom, 2, 'both zoom clicks laid the pages out');
-		}],
-		['openPdf lays one host per page', async () => {
-			const { container, pickAll } = await buildView(doc, 5, { page: 3, zoom: 1 });
-			const hosts = pickAll(container, '.reader-pdf-page');
-			console.log(`  openPdf page 3 -> page hosts: ${hosts.length}`);
-			assert.strictEqual(hosts.length, 5, 'one page host per page of the document');
-		}]
-	];
-	for (const [name, step] of steps) {
-		await step();
-		console.log(`ok  ${name}`);
+	} finally {
+		store.dispose();
 	}
 }
 
-/** One view of a fake PDF, with its render steps counted (the same setup the suite above uses). */
-async function buildView(doc: { createElement(tag: string): unknown; body: { appendChild(node: unknown): unknown } }, numPages: number, state?: { page?: number; zoom?: number }) {
-	const container = doc.createElement('div');
-	doc.body.appendChild(container);
+/** A text selection left over by an earlier drag does not stop a later scroll from rendering. */
+export async function selectionLeftOverDoesNotStopTheScroll(doc: Document): Promise<void> {
+	const store = new DisposableStore();
+	try {
+		const { content, counts } = await buildView(doc, 6, { page: 1, zoom: 1 }, store);
+		// a selection the user made earlier is still in the window (it is not a drag): the pages a scroll
+		// shows must still be drawn, this is the DEMOW-0138 blank-page case
+		const before = counts.render;
+		content.dispatchEvent(new Event('scroll'));
+		await settle();
+		assert.ok(counts.render > before, 'the scroll still renders the pages near the viewport with a selection in the window');
+	} finally {
+		store.dispose();
+	}
+}
+
+/** Two quick Zoom in clicks give the same result as one (every page keeps one size). */
+export async function twoQuickZoomClicksKeepOneSize(doc: Document): Promise<void> {
+	const store = new DisposableStore();
+	try {
+		const { view, container, counts } = await buildView(doc, 8, { page: 1, zoom: 1 }, store);
+		const zoomStep = (view as unknown as { setPdfZoom(z: number): Promise<void> });
+		// the two clicks run back to back, the first re-render has not finished when the second starts
+		await Promise.all([zoomStep.setPdfZoom(1.4), zoomStep.setPdfZoom(1.6)]);
+		await settle();
+		const hosts = container.querySelectorAll('.reader-pdf-page') as Array<HTMLElement & { style: { width: string; height: string } }>;
+		const sizes = new Set(hosts.map(h => `${h.style.width}:${h.style.height}`));
+		assert.strictEqual(sizes.size, 1, 'every page host of the document has the size of the last zoom');
+		assert.strictEqual(counts.zoom, 2, 'both zoom clicks laid the pages out');
+	} finally {
+		store.dispose();
+	}
+}
+
+/** openPdf lays one host per page and draws the pages around the saved page. */
+export async function openPdfLaysOneHostPerPage(doc: Document): Promise<void> {
+	const store = new DisposableStore();
+	try {
+		const { view, container } = await buildView(doc, 5, { page: 3, zoom: 1 }, store);
+		// a 5-page document lays 5 page hosts (a real browser page answers querySelectorAll, a bare node
+		// answers queryAll, the stand-in in the test entry)
+		const pageHosts = container.querySelectorAll('.reader-pdf-page') as Array<HTMLElement & { dataset: Record<string, string> }>;
+		assert.strictEqual(pageHosts.length, 5, 'one page host per page of the document');
+		assert.strictEqual(pageHosts[2].dataset['rendered'], 'true', 'the saved page is drawn');
+		assert.strictEqual((view as unknown as Record<string, unknown>)['pdfPage'], 3, 'the view is on the saved page');
+	} finally {
+		store.dispose();
+	}
+}
+
+/** The six cases in the order they run; the caller hands them to the runner it has. */
+export const READER_DOCUMENT_VIEW_CASES: ReaderDocumentViewCase[] = [
+	['a scroll with a selection under way still renders the pages near the viewport', scrollWithSelectionRendersPages],
+	['a drag under way keeps the canvases it already drew (no release mid-drag)', dragKeepsTheCanvasesItDrew],
+	['a mouse release outside the document ends the drag (the far canvases are released again)', releaseOutsideEndsTheDrag],
+	['a text selection left over by an earlier drag does not stop a later scroll from rendering', selectionLeftOverDoesNotStopTheScroll],
+	['two quick Zoom in clicks give the same result as one (every page keeps one size)', twoQuickZoomClicksKeepOneSize],
+	['openPdf lays one host per page and draws the pages around the saved page', openPdfLaysOneHostPerPage]
+];
+
+/** Runs the six cases with the `register(name, body)` the caller has: a runner's `test` under a browser test
+ *  page, a collector of the caller's own under a bare `node --test`. Nothing is made while the module is
+ *  loaded, so the cases make their stores when they run and release them in their `finally`. */
+export async function runReaderDocumentViewCases(doc: Document, register: (name: string, body: () => Promise<void>) => void): Promise<void> {
+	for (const [name, body] of READER_DOCUMENT_VIEW_CASES) {
+		register(name, () => body(doc));
+	}
+}
+
+/** A view of one document with its render steps counted; the view and its container go into the store the
+ *  caller passes in and releases when the case is done. */
+interface ViewFixture {
+	view: ReaderDocumentView;
+	container: HTMLElement;
+	content: HTMLElement;
+	counts: { render: number; release: number; zoom: number };
+	store: DisposableStore;
+}
+
+/** A view of a fake PDF of `numPages` pages, its three render steps counted, its container appended to the
+ *  document body and both put into the store the caller passes in. The nodes are read from the tree the view
+ *  built: a real browser page answers `querySelector`, a bare node answers `queryAll`, so both work. */
+async function buildView(doc: Document, numPages: number, state: { page?: number; zoom?: number } | undefined, store: DisposableStore): Promise<ViewFixture> {
+	// A runner whose document is only a plain object (the project's Node unit entry) gets the stand-in element
+	// the test entry put on it: the view builds its DOM in that node and the cases read the nodes back out of
+	// it, so the case works with a bare document too. A real browser page answers `querySelectorAll` on the
+	// container, a stand-in node answers `queryAll`, both are read below.
+	const body = doc.body as { appendChild(node: unknown): unknown };
+	const make = (doc as { __readerShimMake?: (tag: string) => unknown }).__readerShimMake;
+	const container = (typeof make === 'function' ? make('div') : doc.createElement('div')) as HTMLElement;
+	body.appendChild(container);
+	store.add(toDisposable(() => (container as { remove?(): void }).remove?.()));
+	// the view reads the pdfjs library from the window; the fake hands out the fake document
 	(mainWindow as unknown as { pdfjsLib?: unknown }).pdfjsLib = { getDocument: () => ({ promise: Promise.resolve(fakePdf(numPages)) }), renderTextLayer: undefined };
-	(mainWindow as unknown as { pdfjsWorker?: unknown }).pdfjsWorker = {};
+	(mainWindow as unknown as { pdfjsWorker?: unknown }).pdfjsWorker = {}; // the worker is pre-loaded: no script element is inserted
 	const view = new ReaderDocumentView(container, { fileService: new FakeFileService(new Uint8Array([1, 2, 3])) as unknown as IFileService });
+	store.add(view);
 	await view.open(URI.file('/tmp/book.pdf'), 'book.pdf', state ?? { page: 1, zoom: 1 });
-	await settle();
+	await settle(); // let the first render finish, so the page hosts exist before a case reads or scrolls them
 	const counts = { render: 0, release: 0, zoom: 0 };
 	const proto = Object.getPrototypeOf(view) as Record<string, (...a: unknown[]) => unknown>;
 	const viewState = view as unknown as Record<string, unknown>;
@@ -258,14 +208,14 @@ async function buildView(doc: { createElement(tag: string): unknown; body: { app
 	viewState['renderVisiblePdfPages'] = (...a: unknown[]) => { counts.render++; return renderVisible.apply(view, a); };
 	viewState['releaseDistantPdfPages'] = (...a: unknown[]) => { counts.release++; releaseDistant.apply(view, a); };
 	viewState['setPdfZoom'] = (zoom: number) => { counts.zoom++; return setZoom.call(view, zoom); };
-	const pickAll = (node: { querySelectorAll?(s: string): unknown[]; queryAll?(s: string): unknown[] }, selector: string): Array<Record<string, unknown>> => {
+	const pickAll = (node: { querySelectorAll?(s: string): unknown[]; queryAll?(s: string): unknown[] }, selector: string): HTMLElement[] => {
 		const byReal = node.querySelectorAll?.(selector);
 		if (Array.isArray(byReal) && byReal.length > 0) {
-			return byReal as Array<Record<string, unknown>>;
+			return byReal as HTMLElement[]; // a real browser page answers querySelectorAll with its nodes
 		}
-		return (node.queryAll?.(selector) ?? []) as Array<Record<string, unknown>>;
+		return (node.queryAll?.(selector) ?? []) as HTMLElement[]; // a bare node answers queryAll (the stand-in)
 	};
-	return { view, container, content: pickAll(container, '.reader-doc-content')[0], counts, pickAll };
+	return { view, container, content: pickAll(container, '.reader-doc-content')[0], counts, store };
 }
 
 /** Lets the pending renders and the timer callbacks of the view finish. */

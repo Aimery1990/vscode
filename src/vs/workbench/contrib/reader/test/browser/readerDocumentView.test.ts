@@ -2,11 +2,15 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-// The document view test entry: it puts a `window`, a `document`, the tdd globals and a stylesheet hook in
+// The document view test entry. It puts a `window`, a `document`, the tdd globals and a stylesheet hook in
 // place and only THEN loads the cases (a bare `node --test` runs no static import of a module before its
-// first statement, so a static import here would load the view before the hooks are up). Under the
-// project's browser runner the real window, document, globals and style sheet are already there and every
-// guard leaves them alone.
+// first statement, so a static import here would load the view before the hooks are up). Under the project's
+// browser runner the real window, document, globals and style sheet are already there and every guard leaves
+// them alone.
+//
+// The cases themselves live in `readerDocumentViewCases.ts` and are handed to `register(name, body)`: under a
+// bare `node --test` the collector below runs them one after another and prints what each did, under a
+// browser test page the runner's own `test` collects them.
 
 /** A stand-in element: enough of an element for the view to build its DOM in a bare node. */
 class ShimElement {
@@ -116,6 +120,20 @@ class ShimElement {
 	get isConnected(): boolean { return true; }
 }
 
+/** An event stand-in for a bare node: the cases and the view dispatch and read events (`new Event('scroll')`,
+ *  a mouse event of a drag), and a bare node has no DOM event of its own. */
+class ShimEvent {
+	constructor(public readonly type: string, public readonly detail: Record<string, unknown> = {}) { }
+	readonly bubbles = true;
+	readonly cancelable = true;
+	defaultPrevented = false;
+	currentTarget: unknown;
+	target: unknown;
+	preventDefault(): void { this.defaultPrevented = true; }
+	stopPropagation(): void { /* nothing bubbles in a bare node */ }
+	stopImmediatePropagation(): void { /* ... */ }
+}
+
 // --- the window, the document and the test globals ---------------------------------------------------
 // The reader browser code reads `base/browser/window.js` (`const mainWindow = window`), and
 // `base/browser/dom.js` reads `mainWindow.location.href`, appends nodes to the document and registers its
@@ -161,6 +179,36 @@ if (typeof g['window'] !== 'object' || g['window'] === null) {
 	if (typeof g['HTMLElement'] !== 'function') { g['HTMLElement'] = ShimElement; }
 	if (typeof g['Element'] !== 'function') { g['Element'] = ShimElement; }
 	if (typeof g['Node'] !== 'function') { g['Node'] = ShimElement; }
+	if (typeof g['Event'] !== 'function') { g['Event'] = ShimEvent; }
+	if (typeof g['MouseEvent'] !== 'function') { g['MouseEvent'] = ShimEvent; }
+	// a runner that has no DOM of its own (the project's Node unit entry) takes a stand-in element from here:
+	// `buildView` uses it when the document it gets cannot make a node it can read back
+	((g['document'] as { __readerShimMake?: unknown }).__readerShimMake ??= (tag: string) => new ShimElement(tag));
+	// the window a runner gave has no listeners of its own: the view puts a window-level listener on it (a
+	// release outside the document ends a drag) and a case dispatches on it, so it takes and keeps listeners
+	// and hands them out on `dispatchEvent` when it cannot do that itself
+	const win = g['window'] as Record<string, unknown> | undefined;
+	if (win && typeof win.dispatchEvent !== 'function') {
+		const windowListeners = new Map<string, Array<(event: unknown) => void>>();
+		win['addEventListener'] = ((type: string, handler: (event: unknown) => void) => {
+			const list = windowListeners.get(type) ?? [];
+			list.push(handler);
+			windowListeners.set(type, list);
+		});
+		win['removeEventListener'] = ((type: string, handler: (event: unknown) => void) => {
+			const list = windowListeners.get(type);
+			if (list) {
+				const at = list.indexOf(handler);
+				if (at >= 0) { list.splice(at, 1); }
+			}
+		});
+		win['dispatchEvent'] = ((event: { type: string }) => {
+			for (const handler of [...(windowListeners.get(event.type) ?? [])]) {
+				handler(event);
+			}
+			return true;
+		});
+	}
 	if (typeof g['customElements'] !== 'object' || g['customElements'] === null) {
 		g['customElements'] = { get: () => undefined, define: () => undefined, whenDefined: () => Promise.resolve() };
 	}
@@ -235,10 +283,46 @@ try {
 }
 
 // --- the cases themselves, loaded only now that the hooks above are in place --------------------------
-const cases = await import('./readerDocumentViewCases.js') as { runReaderDocumentViewCases?: (doc: unknown) => Promise<void> };
-// the cases module exports its suite; under a bare node the suite runs when this module is loaded, so the
-// cases are driven here as well: one view per document kind, the scroll a real user makes and the drag a
-// real mouse makes (the same things the real app does, on the stand-in document above)
-if (typeof cases.runReaderDocumentViewCases === 'function' && typeof g['document'] === 'object') {
-	await cases.runReaderDocumentViewCases(g['document']);
+const cases = await import('./readerDocumentViewCases.js') as {
+	SUITE_TITLE?: string;
+	runReaderDocumentViewCases?: (doc: Document, register: (name: string, body: () => Promise<void>) => void) => Promise<void>;
+};
+const doc = g['document'] as Document;
+
+// A runner with a real DOM (the project's browser test page) runs the cases through its own `test`; a bare
+// `node --test` and the project's Node unit entry run them through the collector below, which prints what
+// each case did and puts a plain one-line failure on the error stream (a human sentence first, then the
+// original error) and sets the exit code when a case did not hold.
+const collectorIsRunning = typeof g['suite'] === 'function' && typeof g['test'] === 'function';
+if (typeof cases.runReaderDocumentViewCases === 'function' && typeof doc === 'object' && doc !== null) {
+	const collected: Array<[string, () => Promise<void>]> = [];
+	await cases.runReaderDocumentViewCases(doc, (name, body) => { collected.push([name, body]); });
+	if (collectorIsRunning) {
+		// a runner that has its own `test`: hand the cases to it under the suite name of the cases
+		(g['suite'] as (name: string, body: () => void) => void)(cases.SUITE_TITLE ?? 'UI-178 Reader document view', () => {
+			for (const [name, body] of collected) {
+				(g['test'] as (name: string, body: () => Promise<void>) => void)(name, body);
+			}
+		});
+	} else {
+		// no runner here: run them one after another and report what each did
+		let failures = 0;
+		for (const [name, body] of collected) {
+			try {
+				await body();
+				console.log(`ok  ${name}`);
+			} catch (error) {
+				failures++;
+				console.log(`FAIL ${name}`);
+				console.log(`  one line: the case "${name}" did not do what it promises (the error is below)`);
+				console.log(`  ${(error as Error | undefined)?.stack ?? String(error)}`);
+			}
+		}
+		if (failures > 0) {
+			process.exitCode = 1;
+		}
+	}
+} else {
+	// no document to run on: say so instead of staying quiet
+	console.log(`no document to run the Reader document view cases on (${String(g['document'])})`);
 }
