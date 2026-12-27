@@ -30,6 +30,7 @@ suite('AI-51 one start of a program for several tests', () => {
 		assert.deepStrictEqual([`cd /p && ${P} && cat a.txt`, `cd "/p q"; B=2; ${P}`, `set -o pipefail; ${P} | tail -3`].map(c => startOf(c)?.before), ['cd /p &&', 'cd "/p q"; B=2;', 'set -o pipefail;']);
 		assert.deepStrictEqual([`${P} | grep -v "a|b" | wc -l`, `out=$(${P} 2>/dev/null | sort | uniq -c); test -n "$out"`, `${P} 2>&1 | grep -cE 'x|y' 2>/dev/null || true`, `${P} 2>&1 | grep -v x | tail -1 | grep -q ready`, `echo "a"; ${P}`].map(c => !!startOf(c)), [true, true, true, true, false], 'read to the end');
 		assert.deepStrictEqual([`cd /p && ${P} && jq .a r/facts.json && test -s "$D/x.log" && node -e "const f=JSON.parse(require('fs').readFileSync('/p/b.json'))"`, P].map(c => startOf(c)?.files), [['r/facts.json', '/p/b.json'], []]);
+		assert.deepStrictEqual([`${P} && grep -q pages results/REPORT`, `${P} && jq -e '.a == 1' r/a.json && jq -e .ok ./r/b.json`, `${P} | jq -e .ok`, `${P} && cat r/*.json > /dev/null`].map(c => startOf(c)?.files), [['results/REPORT'], ['r/a.json', './r/b.json'], [], []]);
 		const alone = [
 			`${P} && node other.mjs`, `${P} && ${P}`, `${P}; rm -rf results`, `${P} && sed -i '' 's/a/b/' a.txt`, `${P} & curl localhost:3000`, `rm -rf results && ${P}`, `d=$(mktemp -d); ${P} > "$d/x"; cat "$d/x"`, `for f in *.mjs; do node "$f"; done`,
 			`grep -c red a.txt && ${P}`, `npm run build && test -f out/a.js`, `${P} <<'E'\nx\nE`, `node -e "console.log(1)" && cat a.txt`, `! ${P}`, `${P} "$(cat x)"; true`, `${P} && jq . a.json > b.json`, `${P} && python3 -c "open('a.txt','w').write('x')"`, `rm -rf / && true`, '',
@@ -42,9 +43,16 @@ suite('AI-51 one start of a program for several tests', () => {
 			// which output came first is not known
 			`${P} 2>&1 1>/tmp/x.log; tail -1 /tmp/x.log`, `${P} 2>&1 >/dev/null | grep -c warn`, `${P} 2>/tmp/x.log 1>&2; tail -1 /tmp/x.log`,
 			// the next test would see it
-			`${P} >> /tmp/x.log; true`, `${P}; sleep 2; ls`, `${P} && sort -o a.txt a.txt`, `${P} && sort -ro a.txt a.txt`, `${P} && awk -f x.awk a.txt`, `${P} && rg --pre ./x.sh a`, `${P} && node -e "require('fs').cpSync('a','b')"`, `${P} && node -e "require('fs').openSync('a','w')"`
+			`${P} >> /tmp/x.log; true`, `${P}; sleep 2; ls`, `${P} && sort -o a.txt a.txt`, `${P} && sort -ro a.txt a.txt`, `${P} && awk -f x.awk a.txt`, `${P} && rg --pre ./x.sh a`, `${P} && node -e "require('fs').cpSync('a','b')"`, `${P} && node -e "require('fs').openSync('a','w')"`,
+			// the command tool would not find the file by the name alone
+			`${P} && cd results && jq -e .ok report.json`, `${P} && (cd results; cat report.json)`, `${P} && jq -e .ok "results/my report.json"`, `${P} && jq -e .ok 'my report.json'`, `${P} && test -s results/b\u00e9b\u00e9.json`, `${P} && node -e "require('./results/b\u00e9b\u00e9.json')"`,
+			`${P} && cat ${Array.from({ length: 11 }, (_, i) => `r/${i}.json`).join(' ')}`,
+			// it reads the file at once, and not what the program prints
+			`${P} | jq -e .ok results/facts.json`, `${P} | grep -c ok facts.json`, `${P} 2>&1 | cat a.txt`,
+			// they change only the shell they run in
+			'shopt -s nullglob; ls shots/*.png | wc -l', 'unset HOME; test -n "$HOME"', 'declare -i n=1; test $n = 1', 'trap "" INT; ls'
 		];
-		assert.deepStrictEqual(alone.filter(c => startOf(c)), []);
+		assert.deepStrictEqual(alone.filter(c => { const start = startOf(c); return start && startCommand([start], 'n'); }), []);
 		const starts = share.map(c => startOf(`cd /p && ${c}`)!);
 		assert.deepStrictEqual([startCommand(starts, 'n')!, ...starts.map((s, i) => lookCommand(s, 'n', 0, i === 9))].map(c => [classifyCommand(c).kind, c.startsWith('cd /p && ')]), Array(11).fill(['change', true]), 'the command tool asks nobody for them');
 	});

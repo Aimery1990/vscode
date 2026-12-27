@@ -21,8 +21,12 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 		/** What the program gives when it starts for several tests, or the look of one of them. */
 		readonly start?: (r: ICheckCommandResult, starts: number) => ICheckCommandResult;
 		readonly look?: (r: ICheckCommandResult, command: string) => ICheckCommandResult;
+		/** A file the program writes beside its results. */
+		readonly writes?: string;
+		/** What a test gives that starts the program itself. */
+		readonly alone?: (r: ICheckCommandResult, command: string) => ICheckCommandResult;
 		/** The end of a test; undefined: as below. */
-		readonly ends?: (command: string, starts: number) => number | undefined;
+		readonly ends?: (command: string, starts: number, files: ReadonlyMap<string, string>) => number | undefined;
 	}
 
 	async function run(o: ISetup = {}) {
@@ -30,7 +34,7 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 		const seconds: number[] = [];
 		let starts = 0, forgotten = 0;
 		/** The program writes what it sees, and each look finds a word in it. */
-		const one = (command: string): number => o.ends?.(command, starts) ?? (command.includes('grep -q red') ? Number(b.files.get('/p/a.txt') !== 'red') : command.includes('grep -q page') ? Number(!b.files.has('/p/page.txt')) : 0);
+		const one = (command: string): number => o.ends?.(command, starts, b.files) ?? (command.includes('grep -q red') ? Number(b.files.get('/p/a.txt') !== 'red') : command.includes('grep -q page') ? Number(!b.files.has('/p/page.txt')) : 0);
 		const b: EngineBench = disposables.add(new EngineBench({ '/p/a.txt': 'white', '/p/page.txt': 'x' }, {
 			planner: () => planOf([{ title: 'Make a red', done_when: [LINE, TWO], changes: ['/p/a.txt'] }]),
 			cases: () => ({ cases: (o.cases ?? looks).map((c, i) => proof(i === 2 ? TWO : LINE, c, i === 2 ? { kind: 'still' } : {})) }),
@@ -49,9 +53,12 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 				}
 				starts++;
 				b.files.set(FACTS, `{ "run": "${['one', 'two', 'three', 'four', 'five'][starts % 5]}" }`);
+				if (o.writes) {
+					b.files.set(o.writes, `the page, ${starts}`);
+				}
 				const isShared = command.includes('anyagent_c');
 				const r: ICheckCommandResult = { exitCode: isShared ? 0 : one(command), output: isShared ? 'the program' : 'alone', changed: [FACTS], ms: 9000 };
-				return isShared && o.start ? o.start(r, starts) : r;
+				return isShared ? o.start?.(r, starts) ?? r : o.alone?.(r, command) ?? r;
 			}
 		}));
 		await b.run();
@@ -109,6 +116,15 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 			assert.deepStrictEqual([r.got?.map(x => [x[1], x[2]]), r.ran.lastIndexOf('P'), r.b.store.job.requirements[0].state], [[['pass', 'alone'], ['pass', 'alone'], ['pass', 'alone']], 1, 'met'], r.b.story().join('\n'));
 			assert.strictEqual(r.forgotten, start({ exitCode: 0, output: '', changed: [], ms: 1 }).leftRunning ? 2 : 0, 'what was kept is not left there');
 		}
+	});
+
+	test('the program changed something that is no result of a test: only the test whose fault that is loses its answer', async () => {
+		// (the command tool names the page only for a test that names it itself)
+		const PAGE = '/p/public/index.html';
+		const cases = [`${P} | grep -c red`, `${P} && grep -q page ${PAGE}`, `${P}; test $? -eq 0`];
+		const r = await run({ cases, writes: PAGE, start: x => ({ ...x, changed: [PAGE] }), alone: (x, command) => ({ ...x, changed: command.includes(PAGE) ? [PAGE] : [] }), ends: (command, _starts, files) => Number(command.includes('grep -c red') && files.get('/p/a.txt') !== 'red') });
+		assert.deepStrictEqual([r.before, r.ran.lastIndexOf('P')], [['fail', 'not_run', 'pass'], 4], r.b.story().join('\n'));
+		assert.deepStrictEqual(r.got?.filter(x => x[2] === 'alone').map(x => [x[0], x[1]]), [['T1/S1/C1', 'pass'], ['T1/S1/C3', 'pass']], r.b.story().join('\n'));
 	});
 
 	test('the program was stopped: that holds for all of them', async () => {

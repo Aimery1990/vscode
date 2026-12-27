@@ -52,7 +52,7 @@ export function startingOnce(runCheck: RunCheck, commands: readonly string[], na
 		const files = (of: 'changed' | 'own' | 'built' | 'beside') => distinct(all.flatMap(r => r[of] ?? []));
 		return {
 			// (another one as soon as one of them ends in another way: whoever runs it twice compares them)
-			exitCode: all.reduce((n, r) => n * 256 + (r.exitCode & 255), 0), output: '',
+			exitCode: all.reduce((n, r) => (n * 257 + (r.exitCode & 255)) % 1_000_003, 0), output: '',
 			changed: files('changed'), own: files('own'), built: files('built'), beside: files('beside'), ms: all.slice(1).reduce((n, r) => n + r.ms - program.ms, program.ms)
 		};
 	};

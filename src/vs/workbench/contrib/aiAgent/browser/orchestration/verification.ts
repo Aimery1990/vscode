@@ -884,7 +884,8 @@ export class Verification {
 				this.e.facts.builtByTest(commands[0], ran.build === 'done');
 			}
 			const { changed, left, lacks, stoppedOnce } = ran;
-			const parts = !once ? [ran] : ran.notRun ? [] : once.parts() ?? [];
+			// (when it changed something that counts, whose fault that is shows only when each of them runs by itself)
+			const parts = !once ? [ran] : ran.notRun || changed.length ? [] : once.parts() ?? [];
 			const out: IRan[] = [];
 			for (const [i, part] of parts.entries()) {
 				out.push({ c: cases[i], r: { ...part, changed, left, lacks, stoppedOnce }, remember: await this.memory.ended(commands[i], part.ms, part.exitCode === 0, sights[i], ran.build === 'done', token) });

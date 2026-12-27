@@ -36,6 +36,8 @@ const BEFORE = /^\s*(?:cd\s+(?:"[^"$`\\]+"|'[^']+'|[\w./~@+-]+)|(?:export\s+)?[A
 const KEPT_IN = /^\s*(?:[A-Za-z_]\w*="?\$\(\s*)?/;
 /** Words of the shell, which begin more than one command. */
 const OF_THE_SHELL = /^(?:for|while|until|if|case|select|function|time|exec|eval|source|\.|!|\[\[?|[({].*)$/;
+/** What only changes or asks the shell itself: a test after it would run in another shell, without that. */
+const BUILT_IN = /^(?:alias|bg|bind|break|builtin|caller|cd|compgen|complete|compopt|continue|declare|dirs|disown|enable|exit|export|fc|fg|getopts|hash|help|history|jobs|kill|let|local|logout|mapfile|popd|pushd|read|readarray|readonly|return|set|shift|shopt|suspend|times|trap|typeset|ulimit|umask|unalias|unset|wait)$/;
 /** Where output may go: both together, or each to one place. (No input, no folder that may not be there, no other order.) */
 const FILE = String.raw`(?:/dev/null|(?:/private)?/tmp/[\w.-]+)`, BOTH = String.raw`2>\s*&1|1?>\s*${FILE}\s+2>\s*&1|&>\s*${FILE}`, EACH = String.raw`1?>\s*${FILE}(?:\s+2>\s*${FILE})?|2>\s*${FILE}(?:\s+1?>\s*${FILE})?`;
 /** What may stand between the words of a command and the next one. */
@@ -48,8 +50,10 @@ const NOT_BESIDE_OTHERS = />>|\bsleep\b/;
 const OF_THIS_SHELL = /\$\{?(?:[$!_]|(?:SECONDS|RANDOM|SRANDOM|PPID|BASHPID|EPOCH\w*)\b)/;
 /** A file by its name, as the command tool finds it. (Not a call: JSON.parse(...).) */
 const NAMED = /(?<![\w./@+$}~-])[\w./@+-]*[\w@+-]\.\w+(?![\w(])/g;
-/** The command tool looks at the first 20 names of a command. */
-const MOST_NAMED = 15;
+/** A name the pattern above cannot give whole: with other letters than ASCII, or with a blank. */
+const NAMED_OTHERWISE = /[^\x00-\x7f][\w-]*\.\w|\/[\w.-]*[^\x00-\x7f]|['"][^'"/]*\/[^'"/]* [^'"]*\.\w+['"]/;
+/** The command tool looks at the first 20 names of a command, and the start has some of its own. */
+const MOST_NAMED = 10;
 
 /** Where the command that begins at `from` ends: at the first operator outside of quotes. Undefined: that is not known. */
 function endOf(command: string, from: number): number | undefined {
@@ -88,13 +92,35 @@ export function startOf(command: string): ISharedStart | undefined {
 	const program = end === undefined ? '' : command.slice(at, end).trimEnd();
 	const behind = command.slice(at + program.length);
 	const first = program.replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').split(/\s/)[0];
-	if (!first || OF_THE_SHELL.test(first) || classifyCommand(program).kind !== 'change' || onlyLooks(program) || buildsProgram(command) || !isReadToItsEnd(behind)) {
+	if (!first || OF_THE_SHELL.test(first) || BUILT_IN.test(first) || classifyCommand(program).kind !== 'change' || onlyLooks(program) || buildsProgram(command) || !isReadToItsEnd(behind)) {
 		return undefined;
 	}
 	const look = (p: string) => `${command.slice(from, at)}${p}${behind}`;
 	const rest = look('true');
-	return !NOT_BESIDE_OTHERS.test(rest) && onlyLooks(rest) && classifyCommand(rest).paths.every(p => p.role !== 'write' || isTemporary(p.path))
-		? { before: command.slice(0, from), program, merged: !!OUTPUT_TO.exec(behind)?.[1], files: rest.match(NAMED) ?? [], look } : undefined;
+	const files = !NOT_BESIDE_OTHERS.test(rest) && onlyLooks(rest) ? filesIn(rest) : undefined;
+	return files && { before: command.slice(0, from), program, merged: !!OUTPUT_TO.exec(behind)?.[1], files, look };
+}
+
+/** The files a test looks at, by their names. Undefined: it writes something, or the command tool could not find one of them by the name alone. */
+function filesIn(rest: string): string[] | undefined {
+	if (NAMED_OTHERWISE.test(rest)) {
+		return undefined;
+	}
+	const names = new Set(rest.match(NAMED));
+	for (const { path, role, base } of classifyCommand(rest).paths) {
+		if (role === 'cd' || base.length || (role === 'write' && !isTemporary(path))) {
+			return undefined;
+		}
+		if (/^[\w./@+-]+$/.test(path)) {
+			// (not what jq looks for: `.ok`)
+			if (/^(?:\.\.?\/)*[\w@+-]/.test(path) && !path.startsWith('/dev/')) {
+				names.add(path);
+			}
+		} else if (!/[*?$]/.test(path) && /\/[^/]*$|\.\w+$/.test(path)) {
+			return undefined;
+		}
+	}
+	return [...names];
 }
 
 /** Whether nothing ends the program before it is done, by what stands behind it. */
@@ -113,6 +139,10 @@ function isReadToItsEnd(behind: string): boolean {
 		const end = endOf(behind, from);
 		const reader = end === undefined ? undefined : READS_ALL.exec(behind.slice(from, end))?.[0];
 		if (end === undefined || !reader) {
+			return false;
+		}
+		// (one that names a file reads that, at once, and not what the program prints. The words for jq look like a path.)
+		if (classifyCommand(behind.slice(from, end)).paths.filter(p => p.path !== '-').length > (reader === 'jq' ? 1 : 0)) {
 			return false;
 		}
 		if (/^(?:tail|sort|wc)$/.test(reader)) {
