@@ -44,11 +44,12 @@ const NOTES_THE_FAILED_ONE = `__f=;__p=;trap 'if [ $? -ne 0 ];then case $__p in 
 /*
  * At the end (both values are taken in one command: the traps note the next one as well). The values of `[ ... ]` are the
  * words it got; `[[ ... ]]` has a syntax of its own, so there it is what `set -x` prints (without its backslashes; LC_ALL: else it breaks other letters).
- * A comparison that calls a `slow` program is only named, not done again.
+ * A comparison that calls a `slow` program, or asks how the command before ended, is only named, not done again.
  */
 const SAYS_IT = (slow: readonly string[]) => 'trap \'__c=$? __g=$__f;trap - DEBUG;'
 	+ `if [ $__c -ne 0 ]&&[ -n "$__g" ]&&[ \${#__g} -le ${SHOWN_MAX} ];then echo "It failed at: $__g">&2;__v=;case $__g in `
-	+ (slow.length ? `${slow.map(s => `*"${s.replace(/[$`]/, '\\$&')}"*`).join('|')});;` : '')
+	// ("$?" would be how the last command of this trap ended)
+	+ `${['$?', ...slow].map(s => `*"${s.replace(/[$`]/, '\\$&')}"*`).join('|')});;`
 	+ '"[ "*|"test "*)eval "set -- $__g";for __a in "$@";do case $__a in ""|*[[:space:]]*)__a="\\"$__a\\"";;esac;__v="$__v $__a";done;;'
 	+ '"[[ "*)__v=" $( (LC_ALL=C;PS4=;set -x;eval "$__g") 2>&1|tail -n 1)";__v=${__v//\\\\/};;esac;'
 	+ `if [ -n "$__v" ]&&[ "$__v" != " $__g" ];then echo "  with its values:\${__v:0:${SHOWN_MAX}}">&2;fi;fi;exit $__c' EXIT;`;

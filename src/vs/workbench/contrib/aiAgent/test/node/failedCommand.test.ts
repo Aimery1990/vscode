@@ -27,6 +27,7 @@ import { tellingWhereItFails } from '../../common/failedCommand.js';
 		assert.strictEqual(added('for i in 1 2 3; do [ $i -lt 3 ] || exit 4; done'), 'It failed at: [ $i -lt 3 ]\n  with its values: [ 3 -lt 3 ]');
 		assert.strictEqual(added('a=; test "$a" = x && echo yes'), 'It failed at: test "$a" = x\n  with its values: test "" = x');
 		assert.strictEqual(added('test -f /not/there && echo yes'), 'It failed at: test -f /not/there', 'nothing new in the values');
+		assert.deepStrictEqual(['sh -c "exit 3"; test $? -eq 0', 'sh -c "exit 3"; [ "$?" = 0 ]', 'sh -c "exit 3"; [[ $? == 0 ]]'].map(s => added(s)), ['test $? -eq 0', '[ "$?" = 0 ]', '[[ $? == 0 ]]'].map(s => `It failed at: ${s}`), 'how the command before ended is not known any more');
 		for (const env of [{}, { LC_ALL: 'C' }, { LANG: 'en_US.UTF-8' }] as Record<string, string>[]) {
 			// allow-any-unicode-next-line
 			assert.strictEqual(added('a="没有超 x"; [ "$a" = "三本" ]', env), 'It failed at: [ "$a" = "三本" ]\n  with its values: [ "没有超 x" = 三本 ]');

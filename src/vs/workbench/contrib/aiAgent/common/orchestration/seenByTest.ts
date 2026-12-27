@@ -103,6 +103,8 @@ const LOOKS = new Set(('cd echo printf cat ls head tail grep egrep fgrep rg sed 
 	+ ' set export for done fi esac exit break continue read wait ps pgrep lsof cksum shasum md5 basename dirname realpath').split(' '));
 /** ... but not with this: "sed -i", "find -delete", a program or a file of awk. */
 const BUT_NOT = /^-(?:exec|execdir|ok|okdir|delete|fprint\w*|i|i\..*|-in-place.*)$|system\(|\bprintf?\b[^;}]*[>|]|getline/;
+/** ... and these programs not with this: a file they write, or a program of its own that nobody has read. */
+const NOT_WITH: Readonly<Record<string, RegExp>> = { sort: /^(?:-\w*o|--output)/, awk: /^(?:-f|--file)/, rg: /^--pre(?:=|$)/ };
 /** Git writes these into its own records only. */
 const RECORDS = new Set(['add', 'commit', 'push', 'fetch', 'tag', 'notes']);
 /** They change the files they name, and these are compared. */
@@ -114,7 +116,7 @@ function onlyReads(code: string): boolean {
 	const loaded = [...code.matchAll(/\brequire\(\s*(["'])([^"']+)\1\s*\)/g)].map(m => m[2]);
 	const imported = [...code.matchAll(/(?:^|[;\n])\s*(?:import\s+([\w., ]+)|from\s+([\w.]+)\s+import\b)/g)].flatMap(m => (m[1] ?? m[2]).split(',')).map(n => n.trim());
 	return loaded.length === [...code.matchAll(/\brequire\b/g)].length && loaded.every(n => /^(?:node:)?(?:fs|path|util)$|\.json$/.test(n)) && imported.every(n => /^(?:json|re|sys|collections|datetime|os\.path)$/.test(n))
-		&& !/(?<!stdout\.)writ|append|unlink|\brm|mkdir|renam|copy|\bcp\b|truncat|chmod|chown|link|utimes|\b(?:fetch|eval|exec|Function|WebSocket|__import__|import|getattr)\s*\(|\bprocess\.(?!argv|env|cwd|stdout|exit)|\bopen\([^)]*,\s*(?:mode\s*=\s*)?["'][^"']*[wax+]/i.test(code);
+		&& !/(?<!stdout\.)writ|append|unlink|\brm|mkdir|renam|copy|\bcp|truncat|chmod|chown|link|utimes|\b(?:fetch|eval|exec|Function|WebSocket|__import__|import|getattr)\s*\(|\bprocess\.(?!argv|env|cwd|stdout|exit)|openSync|\bopen\([^)]*,\s*(?:mode\s*=\s*)?["'][^"']*[wax+]/i.test(code);
 }
 
 /** The programs a command starts: the words of each, without what stands before it ("then", "X=1", "env"). Undefined: it is not known in full. */
@@ -161,7 +163,7 @@ export function leavesAllElse(command: string, tests: ReadonlySet<string>): bool
 		const args = words.slice(1);
 		const text = asText(words);
 		if (LOOKS.has(name)) {
-			return !args.some(a => BUT_NOT.test(a));
+			return isLook(name, args);
 		}
 		if (name === 'git') {
 			const at = args.findIndex((a, i) => !a.startsWith('-') && !/^-[Cc]$/.test(args[i - 1] ?? ''));
@@ -170,7 +172,13 @@ export function leavesAllElse(command: string, tests: ReadonlySet<string>): bool
 		if (FILE_COMMANDS.has(name)) {
 			return args.every(a => a.startsWith('-') || (!/[*?$]/.test(a) && (isTemporary(a) || /[^\\/]\.\w+$/.test(a))));
 		}
-		return tests.has(text) || buildsProgram(text) || loadsByItself(text) || (name === 'node' && args[0] === '--check') || words.slice(0, 4).some(w => CHECK_SCRIPT.test(w))
-			|| (/^(?:node|python3?)$/.test(name) && /^-[ecp]$/.test(args[0]) && args.length === 2 && onlyReads(args[1]));
+		return tests.has(text) || buildsProgram(text) || loadsByItself(text) || (name === 'node' && args[0] === '--check') || words.slice(0, 4).some(w => CHECK_SCRIPT.test(w)) || isLook(name, args);
 	});
 }
+
+/** A program that only looks at things and prints: one that is known for that, or code in the command that only reads. */
+const isLook = (name: string, args: readonly string[]) => LOOKS.has(name) ? !args.some(a => BUT_NOT.test(a) || NOT_WITH[name]?.test(a))
+	: /^(?:node|python3?)$/.test(name) && /^-[ecp]$/.test(args[0]) && args.length === 2 && onlyReads(args[1]);
+
+/** AI-51: a command that surely only looks (and may keep what it prints in a file). */
+export const onlyLooks = (command: string): boolean => !!programsIn(command)?.every(words => isLook(words[0].split('/').pop()!, words.slice(1)));
