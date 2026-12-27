@@ -42,7 +42,7 @@ export function aiAgentStoredSettingName(name: string): string {
 }
 
 /** The plain names an AI may use (for the tool description). */
-export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (quick / standard / deep; also low / medium / high / default), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), concurrent_tasks (how many tasks it may work on at the same time: 1 or more, default 2), answer_format (text / json), scope';
+export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (quick / standard / deep / thorough: slow, in tasks with checks; also low / medium / high / default), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), concurrent_tasks (how many tasks it may work on at the same time: 1 or more, default 2), answer_format (text / json), scope';
 
 function limitValue(key: string, v: unknown): number | undefined {
 	if (v === null || v === undefined) {
