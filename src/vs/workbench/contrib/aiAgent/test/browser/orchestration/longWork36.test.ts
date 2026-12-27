@@ -35,10 +35,10 @@ suite('AI-36 long work', () => {
 		assert.deepStrictEqual(reports(await run([act(write('a.txt', 'red')), ...reads(38), say('It is red.')])), ['text after 39', 'pass']);
 	});
 
-	test('40 turns without a report are: the work is tested and goes on, and the next look comes after 40 more', async () => {
-		assert.deepStrictEqual(reports(await run([act(write('a.txt', 'red')), ...reads(39), say('It is red.')])), ['checkpoint after 40', 'pass', 'text after 40', 'pass']);
-		const b = await run([...reads(40), act(write('a.txt', 'red')), ...reads(45), say('It is red.')]);
-		assert.deepStrictEqual(reports(b), ['checkpoint after 40', 'checkpoint after 80', 'pass', 'text after 86', 'pass']);
+	test('AI-44: 200 turns without a report are: the work is tested and goes on; when all of it passed the next look comes after 40 more and takes it', async () => {
+		assert.deepStrictEqual(reports(await run([act(write('a.txt', 'red')), ...reads(198), say('It is red.')])), ['text after 199', 'pass']);
+		assert.deepStrictEqual(reports(await run([act(write('a.txt', 'red')), ...reads(199), say('It is red.')])), ['checkpoint after 200', 'pass', 'text after 200', 'pass']);
+		assert.deepStrictEqual(reports(await run([...reads(200), act(write('a.txt', 'red')), ...reads(245), say('It is red.')])), ['checkpoint after 200', 'checkpoint after 400', 'pass', 'checkpoint after 440', 'pass']);
 	});
 
 	test('who reads for the plan is told to make it after 40 turns, not because the files are long', async () => {

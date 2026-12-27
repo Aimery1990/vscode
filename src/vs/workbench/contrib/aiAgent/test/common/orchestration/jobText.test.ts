@@ -246,7 +246,7 @@ suite('Agent engine: the words about a job', () => {
 		};
 		const ways: Record<ReportBy, string> = {
 			text: 'Result: So it is', tool: 'Result: So it is', stall: 'Result: Tested in between, because nothing new happened: So it is',
-			checkpoint: 'Result: Tested in between, after a long stretch of work: So it is', blocked: 'Result: It cannot go on, something outside is missing: So it is'
+			checkpoint: 'Result: Tested in between: So it is', blocked: 'Result: It cannot go on, something outside is missing: So it is'
 		};
 		assert.deepStrictEqual(each(ways, by => reported(by)), ways);
 		const kinds: Record<BlockedKind, string> = {

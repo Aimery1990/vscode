@@ -5,6 +5,7 @@
 import assert from 'assert';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { notChecked } from '../../../common/orchestration/jobText.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { openAiChatBody } from '../fakeLlmTransport.js';
@@ -17,6 +18,8 @@ import { act, EngineBench, IScript, planOf, proof, read, say, tool, WorkTurn, wr
 suite('AI-37 going on only while something moves', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	/** (a look every 40 turns: what is told and decided at looks is the same however far they are apart) */
+	const benchOf = (files: Record<string, string>, script: IScript, over: Partial<IJobHost> = {}, before?: readonly JobEvent[]) => new EngineBench(files, script, { lookAfterTurns: 40, ...over }, before);
 	const DONE = 'a.txt says red', SEEN = 'the window shows it';
 	const cases = () => ({ cases: [proof(DONE, 'has a.txt red'), proof(SEEN, 'hangs a.txt red')] });
 	const planner = () => ({ goal: 'g', requirements: [{ title: 'Red', done_when: [DONE, SEEN] }], tasks: [{ title: 'Make it red', done_when: [DONE, SEEN], changes: ['a.txt'], serves: [1] }] });
@@ -37,7 +40,7 @@ suite('AI-37 going on only while something moves', () => {
 	const got = (b: EngineBench, id: string) => b.store.events.flatMap(e => e.e === 'got' && e.id === `T1/S1/${id}` ? [e.why?.startsWith('Not run again') ? 'left' : e.got] : []);
 
 	async function run(work: WorkTurn[], script: Partial<IScript>, over: Partial<IJobHost> = {}) {
-		const b: EngineBench = b0 = disposables.add(new EngineBench({ 'a.txt': 'white' }, { planner, cases, work: { T1: work }, ...script }, over));
+		const b: EngineBench = b0 = disposables.add(benchOf({ 'a.txt': 'white' }, { planner, cases, work: { T1: work }, ...script }, over));
 		const r = await b.run();
 		return { b, r, story: b.story('judge') };
 	}
@@ -102,7 +105,7 @@ suite('AI-37 going on only while something moves', () => {
 
 	test('a command changed something that is no file: nothing is taken on what the tests said before it', async () => {
 		// (the Executor stops the server the test asks; no file of the project changes)
-		const b: EngineBench = disposables.add(new EngineBench({ 'a.txt': 'white', server: 'none' }, {
+		const b: EngineBench = disposables.add(benchOf({ 'a.txt': 'white', server: 'none' }, {
 			cases: () => ({ cases: [proof('a.txt says red', 'has a.txt red && has server up')] }), judge: () => judge('retry'),
 			work: { T1: [act(write('server', 'up')), act(write('a.txt', 'red')), ...reads(38), act(write('server', 'down')), ...reads(39), act(write('server', 'up')), say('It is red.')] }
 		}, {
@@ -221,7 +224,7 @@ suite('AI-37 going on only while something moves', () => {
 		}
 	};
 	const window = async (work: WorkTurn[], script: Partial<IScript>, over: Partial<IJobHost> = {}) => {
-		const b = b0 = disposables.add(new EngineBench({ 'a.txt': 'white', 'b.txt': 'blue' }, { ...half, work: { T1: work }, ...script }, { ...windowTest, ...over }));
+		const b = b0 = disposables.add(benchOf({ 'a.txt': 'white', 'b.txt': 'blue' }, { ...half, work: { T1: work }, ...script }, { ...windowTest, ...over }));
 		const r = await b.run();
 		return { b, r, story: b.story('judge') };
 	};
@@ -304,7 +307,7 @@ suite('AI-37 going on only while something moves', () => {
 	test('what was decided after a silent conversation is not said any more when the work is at another step', async () => {
 		const names = ['a', 'b', 'c'];
 		const report = (result: string) => act({ name: 'submit_step_result', args: { result } });
-		const b = b0 = disposables.add(new EngineBench({ 'a.txt': 'white', 'b.txt': 'white', 'c.txt': 'white', 'big.txt': 'x'.repeat(4000) }, {
+		const b = b0 = disposables.add(benchOf({ 'a.txt': 'white', 'b.txt': 'white', 'c.txt': 'white', 'big.txt': 'x'.repeat(4000) }, {
 			planner: () => planOf([{ title: 'Make all red', done_when: names.map(n => `${n}.txt says red`), size: 'large' }]),
 			cases: user => { const n = /=== THE STEP[^]*?([abc])\.txt says red/.exec(user)?.[1]; return { cases: [proof(`${n}.txt says red`, `has ${n}.txt red`)] }; },
 			judge: () => judge('retry', { next: 'Write the word red into a.txt, blue is wrong' }),
@@ -341,7 +344,7 @@ suite('AI-37 going on only while something moves', () => {
 	const compile = act({ name: 'anyagent_run_command', args: { command: 'npm run compile' } });
 	/** The program is built from src/a.ts, and the test tries what was built. */
 	async function compiled(work: WorkTurn[], judged: IScript['judge']): Promise<EngineBench> {
-		const b: EngineBench = b0 = disposables.add(new EngineBench({ 'src/a.ts': 'white', 'out/a.js': 'white' }, { planner: only, cases: () => ({ cases: [proof(DONE, 'has out/a.js red')] }), judge: judged, work: { T1: work } }, {
+		const b: EngineBench = b0 = disposables.add(benchOf({ 'src/a.ts': 'white', 'out/a.js': 'white' }, { planner: only, cases: () => ({ cases: [proof(DONE, 'has out/a.js red')] }), judge: judged, work: { T1: work } }, {
 			loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', 'anyagent_run_command'].map(tool) },
 			changes: c => c.name === 'write_file' ? 'files' : c.name === 'anyagent_run_command' ? 'other' : undefined,
 			worker: () => ({
@@ -426,7 +429,7 @@ suite('AI-37 going on only while something moves', () => {
 	});
 
 	test('a task that gives an answer, in its second round: "it cannot go on" of the Judge at a look ends it, and is no "go on" of the program', async () => {
-		const b = disposables.add(new EngineBench({ 'a.txt': 'white' }, {
+		const b = disposables.add(benchOf({ 'a.txt': 'white' }, {
 			planner: () => planOf([{ title: 'Find the port', done_when: ['the port is named'], output: 'answer', changes: [] }, { title: 'Make it red', done_when: [DONE], changes: ['a.txt'] }]),
 			cases: () => ({ cases: [proof(DONE, 'has a.txt red')] }), judge: () => judge('block', { causes: ['environment: the server does not answer'], next: '' }),
 			work: { T1: [act({ name: 'report_blocked', args: { kind: 'environment', why: 'The server does not answer', needs: 'the server' } }), ...reads(200)], T2: [act(write('a.txt', 'red')), say('It is red.')] }

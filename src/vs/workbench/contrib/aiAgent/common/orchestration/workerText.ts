@@ -340,6 +340,9 @@ export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttemp
 	);
 }
 
+/** AI-44: nobody looks at the work before it is reported, so whoever is done has to say so. */
+export const reportWhenDone = (t: IJobTask) => `If all of ${currentPlan(t)?.by === 'planner' ? 'this step' : 'the task'} is done, ${reportAgain(t).replace(' again', '')} now; else just go on, and write nothing about how far you are.`;
+
 /** Looked at in between: the work goes on. */
 export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt, build?: string): string {
 	const next = attempt.judgment?.next;

@@ -18,11 +18,18 @@ export const CONTROL = {
 	/** replan: only with fewer plan versions in a row without a finished step. */
 	plansWithoutGain: 3,
 	revisionsPerStep: 3,
+	/** Who still reads after so many model turns is asked for the plan. */
+	planTurns: 40,
+	/** AI-44: after so many turns without a report, and with new changes, one line reminds the worker of it. */
+	reminderTurns: 40,
 	/**
-	 * A look at the work after so many model turns of one attempt; no limit, the work goes on. (AI-36: the tokens do not count.
-	 * Each turn sends the whole conversation, so a long one was looked at every 6 turns, and every look runs all the tests.)
+	 * A look at the work after so many model turns of one attempt, for a worker that never reports; no limit, the work goes on.
+	 * (AI-44: it was 40. In a real run of 209 minutes these looks took 53, and 31 of 33 ended with "go on". Work that does not
+	 * move is seen without counting turns: calls that bring nothing new, and failuresAgain.ts.)
 	 */
-	checkpointTurns: 40,
+	checkpointTurns: 200,
+	/** The same when all tests passed at the look before: the worker was told to finish. */
+	checkpointTurnsWhenPassed: 40,
 	/** continue at a checkpoint: at most so many attempts in a row without a newly passed case. */
 	checkpointsWithoutGain: 2,
 	/** The same when nothing was there to be tested (AI-37): who reads has no result yet, but that does not go on for ever either. */

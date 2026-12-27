@@ -190,6 +190,8 @@ export interface IJobHost {
 	mask(text: string): string;
 	/** Only the keys and passwords in it masked: what the models of this run may read, also when it comes from a protected location the run may read. */
 	maskSecrets(text: string): string;
+	/** For checks: a look at the work after so many model turns without a report (else CONTROL.checkpointTurns). */
+	readonly lookAfterTurns?: number;
 	/** The state of the work so that it can be saved while it runs (after every model turn of a worker). */
 	onProgress?(task: string, left: () => string): void;
 }

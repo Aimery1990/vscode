@@ -398,7 +398,7 @@ function reportFields(a: IJobAttempt): { text?: string; lines: string[] } {
 	if (!r) {
 		return { lines: [] };
 	}
-	const how = r.by === 'blocked' ? BLOCKED_WORDS[r.kind ?? 'environment'] : { text: '', tool: '', stall: 'Tested in between, because nothing new happened', checkpoint: 'Tested in between, after a long stretch of work' }[r.by];
+	const how = r.by === 'blocked' ? BLOCKED_WORDS[r.kind ?? 'environment'] : { text: '', tool: '', stall: 'Tested in between, because nothing new happened', checkpoint: 'Tested in between' }[r.by];
 	return { text: [how, r.text].filter(Boolean).join(': '), lines: [...r.selfTest.map(t => `Its own test: ${t}`), ...r.problems.map(t => `A problem it named: ${t}`)] };
 }
 
