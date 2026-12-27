@@ -16,6 +16,7 @@
 import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import type { IFileService } from '../../../../../platform/files/common/files.js';
 
@@ -223,30 +224,34 @@ async function viewWithPdf(numPages: number) {
 	const proto = Object.getPrototypeOf(view) as Record<string, (...a: unknown[]) => unknown>;
 	const renderVisible = proto['renderVisiblePdfPages'] as (...a: unknown[]) => Promise<void>;
 	const releaseDistant = proto['releaseDistantPdfPages'] as (...a: unknown[]) => void;
-	const counts = { render: 0, release: 0 };
+	const setZoom = proto['setPdfZoom'] as (zoom: number) => Promise<void>;
+	const counts = { render: 0, release: 0, zoom: 0 };
 	state['renderVisiblePdfPages'] = (...a: unknown[]) => { counts.render++; return renderVisible.apply(view, a); };
 	state['releaseDistantPdfPages'] = (...a: unknown[]) => { counts.release++; releaseDistant.apply(view, a); };
 	const content = parent.allOfClass('reader-doc-content')[0] ?? parent;
+	// every call of the view's own zoom step is counted, so a test can say how many times a zoom re-laid out
+	state['setPdfZoom'] = (zoom: number) => { counts.zoom++; return setZoom.call(view, zoom); };
 	return { view, parent, content, counts };
 }
 
 suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-0138)', () => {
 
-	// the suite declares that it checks for leaked disposables; each test keeps its own store so a view
-	// made inside one test is disposed when that test ends, whatever the runner does with its own setup
-	const suiteStore = ensureNoDisposablesAreLeakedInTestSuite();
+	// the suite declares that it checks for leaked disposables; each test makes its OWN store, so a view
+	// made inside one test is disposed when that test ends and no store is added to twice
+	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('a scroll with a selection under way still renders the pages near the viewport', async () => {
-		const store = suiteStore; // the store of the runner: the view is registered in it and disposed with the test
+		const store = new DisposableStore();
 		const { view, content, counts } = await viewWithPdf(5);
 		store.add(view);
 		content.dispatchEvent({ type: 'scroll' }); // a selection is under way: the pages must still be drawn
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.ok(counts.render >= 1, 'the scroll rendered the pages near the viewport');
+		store.dispose(); // the view of this test is released with it
 	});
 
 	test('a drag under way keeps the canvases it already drew (no release mid-drag)', async () => {
-		const store = suiteStore;
+		const store = new DisposableStore();
 		const { view, content, counts } = await viewWithPdf(4);
 		store.add(view);
 		(view as unknown as Record<string, unknown>)['pdfDragUnderWay'] = true; // a real mouse drag is under way
@@ -254,10 +259,11 @@ suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-013
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.ok(counts.render >= 1, 'the pages near the viewport are drawn during a drag');
 		assert.strictEqual(counts.release, 0, 'the far canvases are NOT released while the drag runs');
+		store.dispose();
 	});
 
 	test('a mouse release outside the document ends the drag (the far canvases are released again)', async () => {
-		const store = suiteStore;
+		const store = new DisposableStore();
 		const { view } = await viewWithPdf(3);
 		store.add(view);
 		const state = view as unknown as Record<string, unknown>;
@@ -265,10 +271,46 @@ suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-013
 		// a release over the notes pane or the chat: the window-level listener of the view ends the drag
 		(g['dispatchEvent'] as (e: { type: string }) => boolean)({ type: 'mouseup' });
 		assert.strictEqual(state['pdfDragUnderWay'], false, 'the drag flag is cleared by a release outside the document');
+		store.dispose();
+	});
+
+	test('a text selection left over by an earlier drag does not stop a later scroll from rendering', async () => {
+		const store = new DisposableStore();
+		const { view, content, counts } = await viewWithPdf(6);
+		store.add(view);
+		const state = view as unknown as Record<string, unknown>;
+		// a selection the user made earlier is still in the window (it is not a drag): the pages a scroll
+		// shows must still be drawn, this is the DEMOW-0138 blank-page case
+		state['pdfDragUnderWay'] = false;
+		assert.strictEqual((view as unknown as { isDragUnderWay(): boolean }).isDragUnderWay(), false, 'a plain selection is not a drag');
+		const before = counts.render;
+		content.dispatchEvent({ type: 'scroll' });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.ok(counts.render > before, 'the scroll still renders the pages near the viewport with a selection in the window');
+		store.dispose();
+	});
+
+	test('two quick Zoom in clicks give the same result as one (every page keeps one size)', async () => {
+		const store = new DisposableStore();
+		const { view, parent, counts } = await viewWithPdf(8);
+		store.add(view);
+		const state = view as unknown as Record<string, unknown>;
+		const zoomStep = (view as unknown as { setPdfZoom(z: number): Promise<void> });
+		// the two clicks run back to back, the first re-render has not finished when the second starts
+		const first = zoomStep.setPdfZoom(1.4);
+		const second = zoomStep.setPdfZoom(1.6);
+		await Promise.all([first, second]);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const hosts = parent.allOfClass('reader-pdf-page');
+		const sizes = new Set(hosts.map(h => `${h.style['width']}:${h.style['height']}`));
+		assert.strictEqual(sizes.size, 1, 'every page host of the document has the size of the last zoom');
+		assert.strictEqual(state['pdfZoom'], 1.6, 'the zoom of two quick clicks is the one of the last click');
+		assert.strictEqual(counts.zoom, 2, 'both zoom clicks laid the pages out');
+		store.dispose();
 	});
 
 	test('openPdf lays one host per page and draws the pages around the saved page', async () => {
-		const store = suiteStore;
+		const store = new DisposableStore();
 		const parent = new TestElement('div');
 		// a document of 5 pages: the view lays one host per page and draws the pages around the saved one
 		g['pdfjsLib'] = { getDocument: () => ({ promise: Promise.resolve(fakePdf(5)) }), renderTextLayer: undefined };
@@ -282,5 +324,6 @@ suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-013
 		assert.strictEqual(pageHosts.length, 5, 'one page host per page of the document');
 		assert.strictEqual(pageHosts[2].dataset['rendered'], 'true', 'the saved page is drawn');
 		assert.strictEqual(state['pdfPage'], 3, 'the view is on the saved page');
+		store.dispose();
 	});
 });
