@@ -25,6 +25,13 @@ export interface IAgentCredential {
 	readonly fastModel?: string;
 	readonly strongModel?: string;
 	/**
+	 * DEMOW-0140: the speech (text-to-speech) model this key uses for "Read aloud", set by the user on a speech
+	 * model row ("Select Speech Model"). Kept on the credential and read on its own, so choosing a speech model
+	 * never changes the Default Model: chat keeps its own default and reading aloud keeps its own speech model.
+	 * Undefined: the user has not picked one, so the browser voice reads the text.
+	 */
+	readonly speechModel?: string;
+	/**
 	 * CI-212: "Runs on my own server (no per-token cost)", as the user set it; undefined: never set, the default by the
 	 * endpoint address is used (agentsManager/common/ownServer.ts, isOwnServerKey).
 	 */
@@ -110,6 +117,17 @@ export interface IAgentCredentialService {
 	/** The user's Default Model, used wherever a model can be chosen but was not. Undefined if none is set. */
 	getDefaultModel(): IAgentModelReference | undefined;
 	setDefaultModel(ref: IAgentModelReference | undefined): void;
+	/**
+	 * DEMOW-0140: the speech model the user picked for "Read aloud" (Settings > AI LLM Providers), or undefined when
+	 * none is set. Read on its own: it is NOT the Default Model, so setting it leaves the Default Model (and chat) alone.
+	 */
+	getSpeechModel(): IAgentModelReference | undefined;
+	/**
+	 * DEMOW-0140: remembers the speech model the user picked for "Read aloud" on one of its keys, without touching the
+	 * Default Model. `undefined` clears it, so the next Read aloud uses the browser voice. Only an enabled credential
+	 * can hold it; a disabled one is ignored.
+	 */
+	setDefaultSpeechModel(ref: IAgentModelReference | undefined): void;
 	addCredential(name: string, providerId: string, apiKey: string, customUrl?: string): Promise<IAgentCredential>;
 	updateCredential(credential: IAgentCredential): Promise<void>;
 	removeCredential(id: string): Promise<void>;

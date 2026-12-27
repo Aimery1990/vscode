@@ -76,6 +76,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 
 	private _credentials: IAgentCredential[] = [];
 	private _defaultModel: IAgentModelReference | undefined;
+	/** DEMOW-0140: the speech model the user picked for "Read aloud", kept apart from the Default Model. */
+	private _speechModel: IAgentModelReference | undefined;
 	private activeUserEmail: string = '';
 	private _userResolved = false;
 	private readonly initializationPromise: Promise<void>;
@@ -191,6 +193,15 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		this._applyDefaultModel(ref);
 	}
 
+	/**
+	 * DEMOW-0140: publishes the speech model a credential carries in its `speechModel` field. The first enabled key with
+	 * one wins. Kept apart from the Default Model, so picking a speech model never changes the app-wide default (chat).
+	 */
+	private _applySpeechModel(): void {
+		const cred = this._credentials.find(c => c.isEnabled !== false && typeof c.speechModel === 'string' && c.speechModel.length > 0);
+		this._speechModel = cred ? { providerId: cred.providerId, modelId: cred.speechModel!, credentialId: cred.id } : undefined;
+	}
+
 	/** Publishes the stored Default Model, ignoring it while its credential is missing or disabled. */
 	private _applyDefaultModel(stored: IAgentModelReference | undefined): void {
 		const usable = stored && this._credentials.some(c => c.isEnabled !== false && (stored.credentialId ? c.id === stored.credentialId : c.providerId === stored.providerId))
@@ -216,6 +227,32 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		this._applyDefaultModel(ref);
 	}
 
+	/** DEMOW-0140: the speech model the user picked for "Read aloud", or undefined when none is set. */
+	getSpeechModel(): IAgentModelReference | undefined {
+		return this._speechModel;
+	}
+
+	/**
+	 * DEMOW-0140: remembers the speech model the user picked for "Read aloud" on one of its keys, WITHOUT touching the
+	 * Default Model, so chat keeps its own default. The model is written into that key's `speechModel` field and saved
+	 * with the credentials; `_applySpeechModel()` publishes it right away and on the next load. `undefined` clears it on
+	 * every key, so the next Read aloud uses the browser voice. Only an enabled credential can hold it.
+	 */
+	setDefaultSpeechModel(ref: IAgentModelReference | undefined): void {
+		if (ref) {
+			const index = this._credentials.findIndex(c => c.isEnabled !== false && (ref.credentialId ? c.id === ref.credentialId : c.providerId === ref.providerId));
+			if (index === -1) {
+				return; // a key that is missing or disabled cannot hold the speech model
+			}
+			this._credentials[index] = { ...this._credentials[index], speechModel: ref.modelId };
+		} else {
+			this._credentials = this._credentials.map(c => (c.speechModel === undefined ? c : { ...c, speechModel: undefined }));
+		}
+		this._saveCredentials();
+		this._applySpeechModel();
+		this._onDidChangeCredentials.fire();
+	}
+
 	private get credentialsStorageKey(): string {
 		return accountStorageKey('workbench.agentsManager.credentials', this.storageService); // CI-186
 	}
@@ -231,12 +268,14 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		if (raw) {
 			try {
 				this._credentials = JSON.parse(raw) as IAgentCredential[];
+				this._applySpeechModel(); // DEMOW-0140: publish the speech model the keys carry
 				return;
 			} catch (e) {
 				console.error('Failed to parse stored credentials', e);
 			}
 		}
 		this._credentials = [];
+		this._applySpeechModel(); // DEMOW-0140: no keys, so no speech model either
 	}
 
 	private _saveCredentials(): void {
@@ -247,6 +286,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			StorageTarget.USER
 		);
 		this._loadDefaultModel();
+		this._applySpeechModel(); // DEMOW-0140: the keys changed, republish their speech model
 	}
 
 	async getCredentials(): Promise<IAgentCredential[]> {

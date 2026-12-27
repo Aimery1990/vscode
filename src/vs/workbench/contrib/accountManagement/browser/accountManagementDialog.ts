@@ -623,6 +623,42 @@ export class AccountManagementDialog extends Disposable {
 			await this.renderContent(container, targetDocument);
 		};
 		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
+
+		// DEMOW-0140: a speech model picker of its own for "Read aloud", kept apart from the Default Model above.
+		// The reader never picks a model the user did not set, so this is where the user names one; choosing it here
+		// leaves the Default Model (and chat) untouched, and changing the Default Model leaves this one untouched.
+		const speechCurrent = this.agentCredentialService.getSpeechModel();
+		const speechCard = append(page, $('div.aas-card.aas-speech-model-card'));
+		const speechRow = append(speechCard, $('div.aas-row'));
+		const speechText = append(speechRow, $('div.aas-row-main'));
+		append(speechText, $('div.aas-name.aas-name-sm', undefined, 'Speech Model'));
+		append(speechText, $('div.aas-desc', undefined, 'The model the Reader reads aloud with. The browser voice reads the text when none is set. Setting one here does not change the Default Model above.'));
+		const speechSelect = $<HTMLSelectElement>('select.aas-speech-model-select', { 'aria-label': 'Speech Model' });
+		speechSelect.appendChild(option('', 'Not set (the browser voice reads the text)'));
+		for (const cred of credentials) {
+			const speech = (cred.cachedModels || []).filter(m => isNonChatModelId(m)).sort((a, b) => a.localeCompare(b));
+			if (speech.length === 0) {
+				continue;
+			}
+			const group = $<HTMLOptGroupElement>('optgroup');
+			group.label = `${cred.name} (${cred.providerId})`;
+			for (const m of speech) {
+				const selected = !!speechCurrent && speechCurrent.modelId === m && (speechCurrent.credentialId ? speechCurrent.credentialId === cred.id : speechCurrent.providerId === cred.providerId);
+				group.appendChild(option(
+					JSON.stringify({ providerId: cred.providerId, modelId: m, credentialId: cred.id }),
+					m,
+					selected
+				));
+			}
+			speechSelect.appendChild(group);
+		}
+		speechSelect.onchange = async () => {
+			const ref = speechSelect.value ? JSON.parse(speechSelect.value) as IAgentModelReference : undefined;
+			this.agentCredentialService.setDefaultSpeechModel(ref);
+			this.notificationService.status(ref ? `Speech model set to ${ref.modelId} for Read aloud. The Default Model is unchanged.` : 'Speech model cleared; the browser voice reads the text.', { hideAfter: 3000 });
+			await this.renderContent(container, targetDocument);
+		};
+		append(speechRow, $('div.aas-control', undefined, accSelectWrap(speechSelect)));
 	}
 
 	/** CI-193: the app-wide switch "Choose the model automatically by task" (default on). */
@@ -900,10 +936,15 @@ export class AccountManagementDialog extends Disposable {
 					// used wherever a model can be chosen but was not, so a speech model can be the default too
 					// (DEMOW-0137 item 3: the setting path the Read aloud hint names must be doable). A chat model
 					// gets the same button; a non-chat model is marked so the user sees what it is.
-					const btn = append(actionCell, settingsButton('Set default', 'secondary', { small: true, title: row.chat ? 'Use this model by default' : 'Use this speech model by default' }));
+					const btn = append(actionCell, settingsButton(row.chat ? 'Set default' : 'Select Speech Model', 'secondary', { small: true, title: row.chat ? 'Use this model by default' : 'Read aloud with this speech model (the Default Model stays as it is)' }));
 					btn.onclick = async () => {
-						this.agentCredentialService.setDefaultModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
-						this.notificationService.status(`Default model set to ${row.id}.`, { hideAfter: 3000 });
+						if (row.chat) {
+							this.agentCredentialService.setDefaultModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
+							this.notificationService.status(`Default model set to ${row.id}.`, { hideAfter: 3000 });
+						} else {
+							this.agentCredentialService.setDefaultSpeechModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
+							this.notificationService.status(`Read aloud now uses the speech model ${row.id}. The Default Model is unchanged.`, { hideAfter: 3000 });
+						}
 						await this.renderContent(container, targetDocument);
 					};
 					if (!row.chat) {
