@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { commandTokens } from '../codingTools.js';
 import { classifyCommand } from '../commandKind.js';
 import { buildsProgram, isTemporary } from './builtProgram.js';
 import { onlyLooks } from './seenByTest.js';
@@ -43,18 +44,11 @@ const FILE = String.raw`(?:/dev/null|(?:/private)?/tmp/[\w.-]+)`, BOTH = String.
 /** What may stand between the words of a command and the next one. */
 const OUTPUT_TO = new RegExp(String.raw`^[^\S\n]*(${BOTH})?(?:${EACH})?[^\S\n]*(?=$|[;|)\n]|&&)`), PIPE = /^\|(?!\|)\s*/;
 /** What surely reads the output of the program to its end: `| head -3` and `| grep -q ready` end the program with them. */
-const READS_ALL = /^(?:[ef]?grep(?!.*\s-(?:\w*[qmlL]|-))|tail(?!.*\s-(?:\w*[fF]|-))|jq(?!.*(?:\s-(?:\w*n|-)|\binputs?\b|\bhalt))|wc|sort|uniq|cut|tr|cat)(?=\s|$)/s;
+const READS_ALL = /^(?:[ef]?grep(?!.*\s-(?:\w*[qmlLf]|-))|tail(?!.*\s-(?:\w*[fF]|-))|jq(?!.*(?:\s-(?:\w*[nf]|-)|\binputs?\b|\bhalt))|wc|sort|uniq|cut|tr|cat)(?=\s|$)/s;
 /** A line added to a log of the test before, or time for a child of the program: the next test would see another state than alone. */
 const NOT_BESIDE_OTHERS = />>|\bsleep\b/;
 /** What another shell says otherwise: its number, the time since it began. */
 const OF_THIS_SHELL = /\$\{?(?:[$!_]|(?:SECONDS|RANDOM|SRANDOM|PPID|BASHPID|EPOCH\w*)\b)/;
-/** A file by its name, as the command tool finds it. (Not a call: JSON.parse(...).) */
-const NAMED = /(?<![\w./@+$}~-])[\w./@+-]*[\w@+-]\.\w+(?![\w(])/g;
-/** A name the pattern above cannot give whole: with other letters than ASCII, or with a blank. */
-const NAMED_OTHERWISE = /[^\x00-\x7f][\w-]*\.\w|\/[\w.-]*[^\x00-\x7f]|['"][^'"/]*\/[^'"/]* [^'"]*\.\w+['"]/;
-/** The command tool looks at the first 20 names of a command, and the start has some of its own. */
-const MOST_NAMED = 10;
-
 /** Where the command that begins at `from` ends: at the first operator outside of quotes. Undefined: that is not known. */
 function endOf(command: string, from: number): number | undefined {
 	for (let i = from; i < command.length; i++) {
@@ -101,26 +95,18 @@ export function startOf(command: string): ISharedStart | undefined {
 	return files && { before: command.slice(0, from), program, merged: !!OUTPUT_TO.exec(behind)?.[1], files, look };
 }
 
-/** The files a test looks at, by their names. Undefined: it writes something, or the command tool could not find one of them by the name alone. */
+/**
+ * What the command tool compares before and after a test: the paths it names, and each word with an ending. Here it is the
+ * start that writes them, so the start has to name them all. Undefined: the test writes something, or it goes to another folder first.
+ */
 function filesIn(rest: string): string[] | undefined {
-	if (NAMED_OTHERWISE.test(rest)) {
+	const { paths } = classifyCommand(rest);
+	if (paths.some(p => p.role === 'cd' || p.base.length || (p.role === 'write' && !isTemporary(p.path)))) {
 		return undefined;
 	}
-	const names = new Set(rest.match(NAMED));
-	for (const { path, role, base } of classifyCommand(rest).paths) {
-		if (role === 'cd' || base.length || (role === 'write' && !isTemporary(path))) {
-			return undefined;
-		}
-		if (/^[\w./@+-]+$/.test(path)) {
-			// (not what jq looks for: `.ok`)
-			if (/^(?:\.\.?\/)*[\w@+-]/.test(path) && !path.startsWith('/dev/')) {
-				names.add(path);
-			}
-		} else if (!/[*?$]/.test(path) && /\/[^/]*$|\.\w+$/.test(path)) {
-			return undefined;
-		}
-	}
-	return [...names];
+	// (nor does the tool know what the shell makes of these signs)
+	const names = [...paths.map(p => p.path), ...commandTokens(rest).filter(t => /[^\\/.]\.\w+$/.test(t))].filter(t => !/[*?$`{}\n]/.test(t));
+	return names.some(n => n.includes('\'')) ? undefined : [...new Set(names)];
 }
 
 /** Whether nothing ends the program before it is done, by what stands behind it. */
@@ -141,8 +127,9 @@ function isReadToItsEnd(behind: string): boolean {
 		if (end === undefined || !reader) {
 			return false;
 		}
-		// (one that names a file reads that, at once, and not what the program prints. The words for jq look like a path.)
-		if (classifyCommand(behind.slice(from, end)).paths.filter(p => p.path !== '-').length > (reader === 'jq' ? 1 : 0)) {
+		// (one that names a file reads that, at once, and not what the program prints. What jq looks for counts as a path after -e.)
+		const words = behind.slice(from, end);
+		if (classifyCommand(words).paths.filter(p => p.path !== '-').length > (reader === 'jq' && /\s-e\s/.test(words) ? 1 : 0)) {
 			return false;
 		}
 		if (/^(?:tail|sort|wc)$/.test(reader)) {
@@ -169,19 +156,16 @@ const MOST_KB = 2_000_000;
 const SEEN = 3_000;
 const PROGRAM = 'anyagent_program';
 
-/** The command that starts the program once for these tests. `name`: of the files in the temporary folder that keep what it prints. Undefined: they look at too many files. */
-export function startCommand(starts: readonly ISharedStart[], name: string): string | undefined {
+/** The command that starts the program once for these tests. `name`: of the files in the temporary folder that keep what it prints. */
+export function startCommand(starts: readonly ISharedStart[], name: string): string {
 	const { before, program, merged } = starts[0];
 	const files = [...new Set(starts.flatMap(s => s.files))];
-	if (files.length > MOST_NAMED) {
-		return undefined;
-	}
 	const [out, err] = keptIn(name);
 	const show = `tail -c ${SEEN} ${out}; tail -c ${SEEN} ${err} >&2`;
 	return [
 		// (what is stopped shows what it has, and leaves nothing)
 		`${before} { : > ${out} && : > ${err} || exit ${NOT_SHARED}; trap '${show}; rm -f ${out} ${err}' EXIT; ulimit -f ${MOST_KB}`.trim(),
-		`${program} > ${out} ${merged ? `2>&1` : `2> ${err}`}; anyagent_c=$?${files.length ? `; true ${files.join(' ')}` : ''}`,
+		`${program} > ${out} ${merged ? `2>&1` : `2> ${err}`}; anyagent_c=$?${files.length ? `; stat ${files.map(f => `'${f}'`).join(' ')} > /dev/null 2>&1` : ''}`,
 		`[ $(($(wc -c < ${out}) + $(wc -c < ${err}))) -lt ${MOST_PRINTED} ] || anyagent_c=${NOT_SHARED}`,
 		`[ $anyagent_c -eq ${NOT_SHARED} ] || { trap - EXIT; ${show}; }; exit $anyagent_c; }`
 	].join('\n');

@@ -14,15 +14,11 @@ const MOST_SEC = 300;
 /**
  * AI-51: runs tests that start the same program (sharedStart.ts) as one: the program once, and then what each of them does
  * with it, as a command of its own, before anything of it goes back. `parts`: what each of them gave; undefined: there is
- * nothing to share, and each has to start the program itself. `name`: of the files that keep what it printed. Undefined: they
- * cannot be run as one.
+ * nothing to share, and each has to start the program itself. `name`: of the files that keep what it printed.
  */
-export function startingOnce(runCheck: RunCheck, commands: readonly string[], name: string): { readonly run: RunCheck; readonly parts: () => readonly ICheckCommandResult[] | undefined } | undefined {
+export function startingOnce(runCheck: RunCheck, commands: readonly string[], name: string): { readonly run: RunCheck; readonly parts: () => readonly ICheckCommandResult[] | undefined } {
 	const starts = commands.map(c => startOf(c)!);
 	const start = startCommand(starts, name);
-	if (start === undefined) {
-		return undefined;
-	}
 	let parts: readonly ICheckCommandResult[] | undefined;
 	const run: RunCheck = async (_command, timeoutSec, token) => {
 		parts = undefined;

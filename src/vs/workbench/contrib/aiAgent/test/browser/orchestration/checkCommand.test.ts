@@ -431,7 +431,7 @@ suite('AI-07 the command of a test case', () => {
 		const { check, ran, programs, played } = await setup();
 		played.shell = req => req.script.startsWith('kill') ? {} : { stdout: 'ok', stillRunning: [{ pid: 4711, name: 'node', command: 'node server.js', startedAt }, { pid: 4712, name: 'node', command: 'node other.js', startedAt }] };
 		programs.push(...[4711, 4712].map(pid => ({ pid, ppid: 1, pgid: pid, start: 's', name: 'node', command: 'node server.js', of: 'run' as const })));
-		assert.deepStrictEqual(await check('node server.js & sleep 1; curl -s localhost:3000'), passed);
+		assert.deepStrictEqual(await check('node server.js & sleep 1; curl -s localhost:3000'), { ...passed, leftRunning: true });
 		assert.deepStrictEqual(ran.map(r => r.script), ['node server.js & sleep 1; curl -s localhost:3000', 'kill 4711 4712; sleep 1'].map(tellingWhereItFails));
 	});
 

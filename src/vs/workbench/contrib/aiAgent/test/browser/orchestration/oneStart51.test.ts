@@ -131,6 +131,10 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 		const start = (x: ICheckCommandResult, starts: number): ICheckCommandResult => starts > 2 ? { ...x, output: '', exitCode: -1, timedOut: true, stoppedAfter: 300 } : x;
 		const r = await run({ start });
 		assert.deepStrictEqual([r.got?.map(x => x[1]), r.ran], [['not_run', 'not_run', 'not_run'], 'PLLLPLLL' + 'P'], r.b.story().join('\n'));
+		// (also when it had changed something that counts: nobody waits for the same once more, three times)
+		const PAGE = '/p/public/index.html';
+		const changed = await run({ writes: PAGE, start: x => ({ ...start(x, 3), changed: [PAGE] }), alone: x => ({ ...x, changed: [PAGE] }) });
+		assert.deepStrictEqual([changed.ran, changed.before], ['PP', ['not_run', 'not_run', 'not_run']]);
 	});
 
 	test('a look that hangs, or whose program is missing, takes nothing from the others', async () => {

@@ -862,9 +862,6 @@ export class Verification {
 		const run = async (cases: readonly OneCase[]) => {
 			const commands = cases.map(x => x.command!);
 			const once = cases.length > 1 ? startingOnce(runIt, commands, this.startName) : undefined;
-			if (cases.length > 1 && !once) {
-				return [];
-			}
 			const sights: (ISight | undefined)[] = [];
 			for (const command of commands) {
 				sights.push(await this.memory.begins(command, token, as === 'before'));
@@ -884,8 +881,8 @@ export class Verification {
 				this.e.facts.builtByTest(commands[0], ran.build === 'done');
 			}
 			const { changed, left, lacks, stoppedOnce } = ran;
-			// (when it changed something that counts, whose fault that is shows only when each of them runs by itself)
-			const parts = !once ? [ran] : ran.notRun || changed.length ? [] : once.parts() ?? [];
+			// (when it changed something that counts, whose fault that is shows only when each of them runs by itself. What was stopped would be stopped again.)
+			const parts = !once ? [ran] : ran.notRun || (changed.length && !ran.timedOut) ? [] : once.parts() ?? [];
 			const out: IRan[] = [];
 			for (const [i, part] of parts.entries()) {
 				out.push({ c: cases[i], r: { ...part, changed, left, lacks, stoppedOnce }, remember: await this.memory.ended(commands[i], part.ms, part.exitCode === 0, sights[i], ran.build === 'done', token) });
