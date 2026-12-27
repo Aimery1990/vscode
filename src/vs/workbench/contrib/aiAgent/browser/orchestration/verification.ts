@@ -21,12 +21,15 @@ import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
-import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected, notAgain, notNow, SKIPPED } from '../../common/orchestration/jobControl.js';
+import { brokenLine, caseNamed, correctedLines, IJudgeReply, isLook, newExpected, notAgain, notNow, SKIPPED } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
-import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
+import { countedCases, currentAttempt, currentPlan, ICaseOutcome, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
-import { stillCounts } from '../../common/orchestration/jobText.js';
+import { isLeftToTheEnd, isNoFault, JUDGE_NAMED, leftToTheEnd, stillCounts } from '../../common/orchestration/jobText.js';
+import { IFactsMark } from '../../common/orchestration/jobFacts.js';
+import { asksGit, leavesAllElse, programsOfTests } from '../../common/orchestration/seenByTest.js';
+import { formatClockTime } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { keyOfStart } from '../../common/orchestration/sharedStart.js';
 import { isAskedFor, isNamedFor, maybeResult, upToTheRequest, withoutQuestion } from '../../common/orchestration/testResults.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
@@ -50,6 +53,8 @@ import type { IJobEngine } from './taskWorker.js';
 const CASE_TIMEOUT_SEC = 120;
 /** AI-43: a test that ended before and was stopped at the last check (the computer was busy, or tests of other tasks ran too): so long it may take when it runs once more, and so many do. */
 const AGAIN_TIMEOUT_SEC = 300, AGAIN_MAX = 3;
+/** AI-64: a test that takes so long runs again only where it has to; one that took LONG_MS gets the time at once, else it would be stopped first. */
+const SLOW_MS = 20_000, LONG_MS = 60_000;
 /** The end of its output that is kept as evidence. */
 const EVIDENCE_CHARS = 1_500;
 /** AI-34: said with the result of a test that may have tried a mix. */
@@ -153,6 +158,9 @@ export class Verification {
 	private readonly aheads = new Map<string, { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; readonly plan: number; over?: boolean }>();
 	/** The second looks of the steps that were not tested yet. */
 	private readonly looks = new Map<string, ILook>();
+
+	/** AI-64: how each command of a test ended the last time in this run. `isMix`: with a program that may be part old, part new. */
+	private readonly last = new Map<string, { readonly run: Run; readonly ms: number; readonly at: number; readonly mark: IFactsMark; readonly isMix: boolean }>();
 
 	constructor(private readonly e: IJobEngine) {
 		this.memory = new TestMemory(e.host, e.facts);
@@ -478,13 +486,36 @@ export class Verification {
 
 	/** AI-45: what this test gave the last time, when nothing it can see has changed since. `orFailed`: also that it failed (before the work that is no news; after it a test that failed runs again). */
 	private async knownRun(c: IJobCase, token: CancellationToken, orFailed = false): Promise<Run | undefined> {
-		const known = c.how === 'command' ? await this.memory.known(c.command!, token) : undefined;
+		const known = c.how === 'command' ? await this.memory.known(c.command!, token) ?? this.nothingSince(c.command!) : undefined;
 		if (!known || (known.run.r.got !== 'pass' && !(orFailed && known.run.r.got === 'fail'))) {
 			return undefined;
 		}
 		const { ms: _ms, inFull, ...r } = known.run.r;
 		const why = (said: string | undefined) => [said, stillCounts(r.got === 'pass', known.at)].filter(x => x).join('. ');
 		return { ...known.run, r: { ...r, id: c.id, why: why(r.why), ...(inFull ? { inFull: { ...inFull, why: why(inFull.why ?? r.why) } } : {}) } };
+	}
+
+	/** AI-64: a slow test passed, and since then the run changed nothing at all. (TestMemory also knows it when something else changed, but only of tests of which it can tell what they look at.) */
+	private nothingSince(command: string): { readonly run: Run; readonly at: number } | undefined {
+		const had = this.last.get(command);
+		if (!had || had.isMix || had.ms < SLOW_MS || had.run.r.got !== 'pass') {
+			return undefined;
+		}
+		const { files, names, commands, built, ran } = this.e.facts.since(had.mark);
+		const tests = programsOfTests(this.last.keys());
+		return files.length || names.length || built || ran || commands.some(c => !leavesAllElse(c, tests) || (asksGit(c) && asksGit(command))) ? undefined : had;
+	}
+
+	/** AI-64: it takes long, as far as it ran in this run. */
+	isSlow(c: IJobCase): boolean {
+		return !!c.command && (this.last.get(c.command)?.ms ?? 0) >= SLOW_MS;
+	}
+
+	/** AI-64: why a report of a step does not run this test; undefined: it runs. A slow one runs until it passed; then once with all others, when the tasks are done. */
+	private atTheEnd(c: IJobCase): string | undefined {
+		const had = this.last.get(c.command!);
+		return !had ? undefined : had.run.stopped ? leftToTheEnd('it was stopped because it took too long, and there it gets more time')
+			: had.ms >= SLOW_MS && had.run.r.got === 'pass' ? leftToTheEnd(`it passed at ${formatClockTime(had.at)} and takes ${Math.round(had.ms / 1000)} seconds`) : undefined;
 	}
 
 	/** UI-234: which test runs now, or waits (`others`: for these tasks), for whoever looks at the job. `also`: the tests the same start is for. */
@@ -565,7 +596,9 @@ export class Verification {
 		const runs = (cases: readonly IJobCase[]) => buildsFirst(cases.filter(x => x.how === 'command' || x.how === 'file'));
 		/** AI-37: what a look in between does not run again, and why. AI-36: nor a report what nothing depends on. */
 		const out = new Map<IJobCase, string>();
-		const leaveOut = (c: IJobCase) => !host.runCheck || c.how !== 'command' || builds(c) ? undefined : (own.includes(c) ? undefined : notNow(task, attempt, c, failed)) ?? notAgain(step, attempt, c.id);
+		// (one task of one step has no end where all tests run)
+		const hasEnd = !isLook(attempt) && (plan.length > 1 || leafTasks(store.job).length > 1);
+		const leaveOut = (c: IJobCase) => !host.runCheck || c.how !== 'command' || builds(c) ? undefined : (hasEnd ? this.atTheEnd(c) : undefined) ?? (own.includes(c) ? undefined : notNow(task, attempt, c, failed)) ?? notAgain(step, attempt, c.id);
 		const list = runs([...own, ...earlier]);
 		for (const [i, c] of list.entries()) {
 			const why = leaveOut(c);
@@ -602,7 +635,7 @@ export class Verification {
 			return;
 		}
 		// (after those that ran: a check that is stopped before has nothing but real results)
-		out.forEach((why, c) => c.out ? undefined : (why === SKIPPED.test ? add : addTested)({ id: c.id, got: 'not_run', why }));
+		out.forEach((why, c) => c.out ? undefined : (why === SKIPPED.test || isLeftToTheEnd({ id: c.id, got: 'not_run', why }) ? add : addTested)({ id: c.id, got: 'not_run', why }));
 		this.coverAll(task, step, true);
 		own = countedCases(step);
 		const toRead = [...own.filter(c => c.how === 'look'), ...owed];
@@ -683,13 +716,24 @@ export class Verification {
 		const none: IJobCase[] = [];
 		const slow = new Map<string, IJobCase[]>();
 		const known = new Set<Run>();
+		/** AI-64: these are known to need the time, so they are not stopped first. */
+		const long = new Set<string>();
+		const needsTime = ({ command }: IJobCase) => {
+			const had = command === undefined || !patient || this.tooSlow.has(command) ? undefined : this.last.get(command);
+			if (!had || !(had.run.stopped || had.ms >= LONG_MS) || (!long.has(command!) && long.size + slow.size >= AGAIN_MAX)) {
+				return false;
+			}
+			long.add(command!);
+			return true;
+		};
 		const runAll = async (list: readonly IJobCase[], isSecond = false) => {
 			const ran = new Map<string, Run>();
 			const shared: SharedRuns = new Map();
 			for (const [i, c] of list.entries()) {
 				const had = c.command && ran.get(c.command) || (isSecond ? undefined : await this.knownRun(c, token));
 				const beside = { shared, next: list.slice(i + 1) };
-				const run = had || await (isSecond ? this.runBeside(c, token, beside, 'again', AGAIN_TIMEOUT_SEC) : this.runBeside(c, token, beside));
+				const isLong = !had && !isSecond && needsTime(c);
+				const run = had || await (isSecond ? this.runBeside(c, token, beside, 'again', AGAIN_TIMEOUT_SEC) : this.runBeside(c, token, beside, undefined, isLong ? AGAIN_TIMEOUT_SEC : undefined));
 				if (had && !ran.has(c.command!)) {
 					known.add(had);
 				}
@@ -698,10 +742,10 @@ export class Verification {
 				if (token.isCancellationRequested) {
 					break;
 				}
-				if (patient && !isSecond && run.stopped && c.command && !this.tooSlow.has(c.command) && (slow.has(c.command) || slow.size < AGAIN_MAX && list.some(o => o.command === c.command && this.endedBefore(o)))) {
+				if (patient && !isSecond && !isLong && run.stopped && c.command && !this.tooSlow.has(c.command) && (slow.has(c.command) || slow.size + long.size < AGAIN_MAX && list.some(o => o.command === c.command && this.endedBefore(o)))) {
 					getOrSet(slow, c.command, []).push(c);
 				} else {
-					if (isSecond && run.stopped) {
+					if ((isSecond || isLong) && run.stopped) {
 						this.tooSlow.add(c.command!);
 					}
 					if (r.got === 'fail') {
@@ -729,6 +773,12 @@ export class Verification {
 		return { failed, none, known: known.size };
 	}
 
+	/** AI-64: it passed before the work or at a step, or the test it takes the place of did: when it fails now, this work broke it. */
+	workedOnce(c: IJobCase): boolean {
+		const old = c.replaces === undefined ? undefined : stepOf(this.e.store.job, stepOfId(c.id))?.cases.find(x => x.id === c.replaces);
+		return c.before?.got === 'pass' || this.passedOnce(c) || (!!old && this.workedOnce(old));
+	}
+
 	private passedOnce(c: IJobCase): boolean {
 		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass');
 	}
@@ -740,12 +790,21 @@ export class Verification {
 		return c.before?.got === 'pass' || !!step?.attempts.some(a => ['pass', 'fail'].includes(outcomeOf(a, c.id)?.got ?? '')) || (!!old && this.endedBefore(old));
 	}
 
-	/** (what was written after the last attempt of its step has no result yet, or one from before a repair) */
+	/** What was written after the last attempt of its step has no result yet, or one from before a repair. AI-64: a step left it to the end, or was taken although it failed: what it gives now counts. */
 	private noteLate(c: IJobCase, r: Got): void {
-		const step = stepOf(this.e.store.job, stepOfId(c.id));
-		const attempt = currentAttempt(step);
-		if (step && attempt && c.late && outcomeOf(attempt, c.id)?.got !== r.got) {
-			this.e.store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
+		const { store } = this.e;
+		const home = stepOf(store.job, stepOfId(c.id));
+		for (const step of taskOf(store.job, taskOfId(c.id))?.steps ?? []) {
+			const attempt = currentAttempt(step);
+			const had = outcomeOf(attempt, c.id);
+			if (attempt && had?.got !== r.got && ((step === home && c.late) || isLeftToTheEnd(had) || had?.got === 'fail')) {
+				store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
+				// (nothing is open any more; that the words of its report were not read, because a test had failed, says nothing about the work)
+				const isFine = (x: ICaseOutcome) => x.got === 'pass' || isNoFault(step, attempt, x.id) || step.cases.some(o => o.id === x.id && (o.out || (o.how === 'auto' && x.got === 'not_run')));
+				if (step.state === 'unproven' && !step.stateWhy?.includes(JUDGE_NAMED) && countedCases(step).every(x => x.how === 'auto' || outcomeOf(attempt, x.id)) && attempt.check.every(isFine)) {
+					store.add({ e: 'step_state', id: step.id, state: 'accepted' });
+				}
+			}
 		}
 	}
 
@@ -853,6 +912,7 @@ export class Verification {
 		// (asked for once: Agent Central gives none any more when the right is taken back while the test waits, and then the command itself says so)
 		const { runCheck: runIt } = host;
 		let began = Date.now();
+		let mark = this.e.facts.mark();
 		if (c.how === 'file') {
 			return { r: { id: c.id, ...fileCaseResult(await host.readFile(c.file!, token), c) }, broken: false, began };
 		}
@@ -867,6 +927,7 @@ export class Verification {
 				sights.push(await this.memory.begins(command, token, as === 'before'));
 			}
 			began = Date.now();
+			mark = this.e.facts.mark();
 			const also = cases.slice(1).map(x => x.id);
 			this.tell(c.id, as, { also });
 			let runs = 0;
@@ -919,7 +980,11 @@ export class Verification {
 			this.tell(c.id, 'over');
 			throw err;
 		});
-		const [own, ...more] = ran.map(x => this.runOf(x, began, mixed, timeoutSec));
+		const [own, ...more] = ran.map(x => {
+			const run = this.runOf(x, began, mixed, timeoutSec);
+			this.last.set(x.c.command!, { run, ms: x.r.ms, at: Date.now(), mark, isMix: !!mixed });
+			return run;
+		});
 		more.forEach((run, i) => others!.shared.set(ran[i + 1].c.command!, { run, again: others!.again }));
 		return own;
 	}

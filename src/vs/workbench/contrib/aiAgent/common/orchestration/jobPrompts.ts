@@ -408,6 +408,11 @@ const UP_TO_YOU: Partial<Record<Decision, string>> = {
 	continue: 'by the request what is open is no fault. The step is taken',
 	retry: `${DECISION_MEANS.retry}: a file the request asks for is not there or not right, or a test failed`
 };
+/** AI-64: only what somebody read speaks against the step. */
+const WHAT_WAS_ASKED: Partial<Record<Decision, string>> = {
+	continue: 'what the request asks for is there, and what is open is something else. The step is taken, and the user reads what is open',
+	retry: `${DECISION_MEANS.retry}: something the request asks for is wrong or missing in the result`
+};
 const GOT: Readonly<Record<CaseResult, string>> = { pass: 'PASS', fail: 'FAIL', unclear: 'UNCLEAR', not_run: 'NOT RUN' };
 
 export interface IJudgeMaterial {
@@ -441,7 +446,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('THE TEST REPORT', testReport(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
 		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id), allowed: o.allowed })),
-		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${(isUpToTheJudge(t, step, a) ? UP_TO_YOU[d] : undefined) ?? (d === 'continue' && isTaken(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d])}`)))
+		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${(isUpToTheJudge(t, step, a) ? UP_TO_YOU[d] : !isLook(a) && o.allowed.includes('continue') && a.check.some(r => r.got === 'fail') ? WHAT_WAS_ASKED[d] : undefined) ?? (d === 'continue' && isTaken(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d])}`)))
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
 }
 
@@ -810,6 +815,7 @@ export function writerRequest(job: IJob, o: { readonly rules?: string; readonly 
 		const tested = planSteps(t).flatMap(s => countedCases(s).filter(c => c.how !== 'auto' && outcomeOf(s.attempts[s.attempts.length - 1], c.id)?.got === 'pass')).map(c => c.what);
 		return [
 			`--- ${t.title} (${t.state === 'completed' ? 'done' : 'not done'})`, t.state !== 'completed' && t.stateWhy ? `why: ${t.stateWhy}` : '',
+			t.output === 'answer' && t.serves.some(id => owed.some(r => r.id === id)) ? '(This was said before the last work was done: correct what does not fit any more, and add what is missing.)' : '',
 			t.result ? cutMiddle(t.resultInFull ?? t.result, room[i]) : '', t.files.some(f => !f.unsure) ? `files: ${t.files.filter(f => !f.unsure).map(f => f.path).join(', ')}` : '', tested.length ? `tested: ${tested.join('; ')}` : ''
 		].filter(x => x).join('\n');
 	}).join('\n\n');

@@ -33,7 +33,7 @@ suite('AI-45 a whole job does not run a slow test twice for nothing', () => {
 
 	test('the last check runs only what a later change can have broken, and says what did not run', async () => {
 		const [slow, fast, blind] = [await run({ work }), await run({ work }, 1000), await run({ work }, 60_000, false)];
-		assert.deepStrictEqual([slow, fast, blind].map(b => [b.store.job.requirements[0].state, times(b, A), times(b, B)]), [['met', 3, 2], ['met', 3, 3], ['met', 3, 3]], slow.story().join('\n'));
+		assert.deepStrictEqual([slow, fast, blind].map(b => [b.store.job.requirements[0].state, times(b, A), times(b, B)]), [['met', 3, 2], ['met', 3, 3], ['met', 3, 2]], slow.story().join('\n'));
 		assert.deepStrictEqual([slow, fast].map(lastNote), [
 			'note: None of these 2 tests failed. One did not run again: it passed before, and since then AnyAgent saw no change of what it depends on.', 'note: None of these 2 tests failed.'
 		]);
@@ -57,7 +57,7 @@ suite('AI-45 a whole job does not run a slow test twice for nothing', () => {
 		const script = { cases: (_user: string, n: number) => ({ cases: [n === 1 ? proof('b says red', B) : proof('a says red', A)] }), work: { ...work, T2: [act(write('/p/b.txt', 'red'), write('/p/a.txt', 'white')), say('b is red.')], T3: [act(write('/p/a.txt', 'red')), say('a is red again.')] } };
 		const [slow, blind] = [await run(script), await run(script, 60_000, false)];
 		assert.deepStrictEqual([slow, blind].map(b => [b.story('case_before'), b.store.job.requirements[0].state, times(b, A)]), [
-			[['before T1/S1/C1 fail', 'before T2/S1/C1 fail', 'before T3/S1/C1 fail'], 'met', 4], [['before T1/S1/C1 fail', 'before T2/S1/C1 fail', 'before T3/S1/C1 fail'], 'met', 6]
+			[['before T1/S1/C1 fail', 'before T2/S1/C1 fail', 'before T3/S1/C1 fail'], 'met', 4], [['before T1/S1/C1 fail', 'before T2/S1/C1 fail', 'before T3/S1/C1 fail'], 'met', 5]
 		], slow.story().join('\n'));
 		assert.strictEqual(slow.commands.at(-1), B, 'the repair can have broken it');
 	});

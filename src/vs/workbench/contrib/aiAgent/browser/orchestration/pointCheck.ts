@@ -23,8 +23,8 @@ import type { IJobEngine } from './taskWorker.js';
 /** A document with so many numbered points is gone through point by point (fewer are lines of the tasks themselves). */
 const LEAST_POINTS = 8;
 const POINTS_PER_CALL = 5;
-/** Everything once, then what was put right, twice at most: what is still wrong then stays open. (Continue begins the count anew.) */
-const MOST_READINGS = 3;
+/** Everything once, then what was put right, once (AI-64): what is still wrong then stays open. (Continue begins the count anew.) */
+const MOST_READINGS = 2;
 /** The number of the first of these calls beside each other. */
 const FIRST_BESIDE = 1;
 const THE_REQUEST = 'the request';

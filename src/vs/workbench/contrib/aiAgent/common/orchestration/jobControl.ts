@@ -4,7 +4,7 @@
 
 import { plain, quotedIn } from './jobGraph.js';
 import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
-import { isUpToTheRequest, NOT_AGAIN, progressWords } from './jobText.js';
+import { isLeftToTheEnd, isUpToTheRequest, NOT_AGAIN, progressWords } from './jobText.js';
 
 /*
  * AI-07: how the work on a step goes on (section 9 of the specification). What the tests can say is never asked from a
@@ -15,9 +15,11 @@ import { isUpToTheRequest, NOT_AGAIN, progressWords } from './jobText.js';
 export const CONTROL = {
 	/** retry: only with fewer attempts in a row without a newly passed case (the one that is judged included). */
 	attemptsWithoutGain: 2,
-	/** replan: only with fewer plan versions in a row without a finished step. */
-	plansWithoutGain: 3,
-	revisionsPerStep: 3,
+	/** AI-64: the work on a step is sent back so often at most (retry, or replan: another way), and with the corrections of its tests (revise) this makes so many rounds. Then the step is taken as it is, and what is open is said. */
+	sendBacksPerStep: 2,
+	roundsPerStep: 3,
+	/** replan: only with fewer plan versions in a row without a finished step. (AI-64: one other plan.) */
+	plansWithoutGain: 2,
 	/** Who still reads after so many model turns is asked for the plan. */
 	planTurns: 40,
 	/** AI-44: after so many turns without a report, and with new changes, one line reminds the worker of it. */
@@ -57,7 +59,7 @@ function resultsOf(step: IJobStep, attempt: IJobAttempt): ICaseOutcome[] {
  * It did not pass, and that matters for the step. A test of an earlier step without a result does not when it never had one:
  * that step was taken with it, and nothing done here gives it one. When it passed before, it does.
  */
-const isMissing = (step: IJobStep, r: ICaseOutcome) => r.got === 'fail' || (r.got !== 'pass' && (stepOfId(r.id) === step.id || !!r.worked));
+const isMissing = (step: IJobStep, r: ICaseOutcome) => r.got === 'fail' || (r.got !== 'pass' && !isLeftToTheEnd(r) && (stepOfId(r.id) === step.id || !!r.worked));
 const openOf = (step: IJobStep, attempt: IJobAttempt) => resultsOf(step, attempt).filter(r => isMissing(step, r));
 
 /** The tests ran at this attempt, and everything passed. */
@@ -179,6 +181,24 @@ export function sameAgain(step: IJobStep, attempt: IJobAttempt): boolean {
 	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail');
 	return sent?.judgment?.decision === 'retry' && failed.length > 0 && !since!.some(a => a.start === 'resume' || a.start === 'recheck' || gainOf(step, a).closer)
 		&& failed.every(r => { const was = outcomeOf(sent, r.id); return was?.got === 'fail' && shown(was) === shown(r); });
+}
+
+/**
+ * AI-64: how often the step was sent back, and its tests corrected, since the user pressed Continue. A new plan is one of
+ * these times, and its first step goes on with the count: it is there for what the step before it could not do.
+ */
+export function sentBack(task: IJobTask, step: IJobStep): { readonly work: number; readonly tests: number } {
+	const at = step.attempts.findLastIndex(a => a.start === 'resume');
+	const since = step.attempts.slice(Math.max(0, at));
+	const n = (d: Decision) => since.filter(a => a.judgment?.decision === d).length;
+	const isFirst = at < 0 && task.steps.find(s => s.v === step.v) === step;
+	const before = isFirst ? task.steps.filter(s => s.v < step.v && s.attempts.at(-1)?.judgment?.decision === 'replan').at(-1) : undefined;
+	const had = before ? sentBack(task, before) : { work: 0, tests: 0 };
+	return { work: had.work + n('retry') + n('replan'), tests: had.tests + n('revise') };
+}
+export function mayBeSentBack(task: IJobTask, step: IJobStep): boolean {
+	const { work, tests } = sentBack(task, step);
+	return work < CONTROL.sendBacksPerStep && work + tests < CONTROL.roundsPerStep;
 }
 
 export function progressOf(step: IJobStep, attempt: IJobAttempt): ProgressClass {
@@ -333,7 +353,9 @@ export function notNow(task: IJobTask, attempt: IJobAttempt, c: IJobCase, failed
  */
 export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
 	const looked = isLook(attempt);
-	const now = resultsOf(step, attempt).filter(r => !looked || r.got === 'pass' || isMissing(step, r));
+	const results = resultsOf(step, attempt);
+	const later = results.filter(isLeftToTheEnd).length;
+	const now = results.filter(r => !isLeftToTheEnd(r) && (!looked || r.got === 'pass' || isMissing(step, r)));
 	const before = testedSince(step, attempt).filter(a => a !== attempt);
 	if (looked && (allPassed(step, attempt) ? before.some(a => allPassed(step, a)) : before.length > 0) && !gainOf(step, attempt).closer) {
 		return undefined;
@@ -349,13 +371,13 @@ export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly p
 		const c = step.cases.find(x => x.id === r.id);
 		return c?.how === 'auto' ? r.got !== 'fail' : r.got === 'not_run' && isRead(c);
 	});
-	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || open.some(isUpToTheRequest) || (!passed && !noVerifier)) {
+	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || open.some(isUpToTheRequest) || (!passed && !noVerifier && (now.length || !later))) {
 		return undefined;
 	}
-	const all = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'
+	const all = !now.length ? 'Its tests passed before' : !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'
 		: passed ? `${now.length - open.length} of ${now.length} tests passed, none failed` : `The tests could not run${open[0].why ? `: ${open[0].why}` : ''}`;
 	return {
-		progress: progressOf(step, attempt), decision: 'continue', why: all,
+		progress: progressOf(step, attempt), decision: 'continue', why: later ? `${all}. ${later === 1 ? 'A slow one runs' : `${later} slow ones run`} at the end` : all,
 		unproven: open.map(r => `${step.cases.find(c => c.id === r.id)?.what ?? r.id}${r.why ? ` (${r.why})` : ''}`)
 	};
 }
@@ -387,12 +409,14 @@ export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, att
 	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail').length;
 	// a checkpoint goes on while something moves; who only repeats itself (a stall) never goes on as it is
 	// (AI-37: unless everything passes: then it is told once more to finish)
+	/** AI-64: only what somebody read speaks against it: whether the user asked for it the Judge can see. What a command shows to be wrong is corrected. */
+	const onlyRead = task.output === 'change' && attempt.check.every(r => r.got !== 'fail' || step.cases.find(c => c.id === r.id)?.how === 'look');
 	const moves = !isUsedUp(step, attempt) && (!failed || gainOf(step, attempt).same.length < failed);
 	const open: Readonly<Record<Decision, boolean>> = {
-		continue: takesAsItIs(task, step, attempt) || (by === 'checkpoint' ? moves : by === 'stall' ? moves && allPassed(step, attempt) : by !== 'blocked' && !failed),
+		continue: takesAsItIs(task, step, attempt) || (by === 'checkpoint' ? moves : by === 'stall' ? moves && allPassed(step, attempt) : by !== 'blocked' && (!failed || onlyRead)),
 		// (with an old program once more, not for ever: perhaps nothing had to be built)
-		retry: withoutGain(step, attempt, 'none') < CONTROL.attemptsWithoutGain + (oldBuild ? 1 : 0) && (oldBuild || !sameAgain(step, attempt)),
-		revise: step.attempts.filter(a => a.judgment?.decision === 'revise').length < CONTROL.revisionsPerStep,
+		retry: mayBeSentBack(task, step) && withoutGain(step, attempt, 'none') < CONTROL.attemptsWithoutGain + (oldBuild ? 1 : 0) && (oldBuild || !sameAgain(step, attempt)),
+		revise: mayBeSentBack(task, step),
 		replan: plansWithoutGain(task) < CONTROL.plansWithoutGain,
 		block: true,
 		abort: (task.plans.length > 1 || attempt.report?.kind === 'impossible') && !onlyDoubts(task, step, attempt)
@@ -461,13 +485,13 @@ function cannotRun(c: IJobCase, r: ICaseOutcome | undefined): boolean {
 const SHORTEST_QUOTE = 4;
 
 /** Why the way that was gone cannot be gone once more, for the model. */
-const noRetry = (step: IJobStep, attempt: IJobAttempt) => ` "retry" is not open any more: ${sameAgain(step, attempt) ? 'it was sent back already, and exactly the same failed again' : `${withoutGain(step, attempt, 'none')} attempts in a row passed no new test`}. What you found still counts: put it into "why" and "next" of the decision you take.`;
+const noRetry = (task: IJobTask, step: IJobStep, attempt: IJobAttempt) => ` "retry" is not open any more: ${!mayBeSentBack(task, step) ? `the step was sent back often enough` : sameAgain(step, attempt) ? 'it was sent back already, and exactly the same failed again' : `${withoutGain(step, attempt, 'none')} attempts in a row passed no new test`}. What you found still counts: put it into "why" and "next" of the decision you take.`;
 const noContinue = (step: IJobStep, attempt: IJobAttempt) => attempt.report?.by !== 'checkpoint' ? '' : ` "continue" is not open any more: ${isUsedUp(step, attempt) ? `${withoutGain(step, attempt, 'each')} looks in a row brought nothing new, and the same way brings the same again` : 'every test that fails now failed at the look before too, with the same words'}.`;
 
 /** What is wrong with a reply (empty: usable), for the model. `rules`: the rules of the host, a quote may come from there. */
 export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], rules = ''): string[] {
 	if (!allowed.includes(reply.decision)) {
-		return [`"decision" must be one of: ${allowed.join(', ')}.${reply.decision === 'retry' ? noRetry(step, attempt) : reply.decision === 'continue' ? noContinue(step, attempt) : ''}`];
+		return [`"decision" must be one of: ${allowed.join(', ')}.${reply.decision === 'retry' ? noRetry(task, step, attempt) : reply.decision === 'continue' ? noContinue(step, attempt) : ''}`];
 	}
 	const problems = reply.why ? [] : ['"why" is missing: say why you decide so.'];
 	const asked = [job.request, rules, ...job.constraints, ...job.requirements.filter(r => task.serves.includes(r.id)).flatMap(r => [r.quote ?? '', ...r.doneWhen]), ...task.doneWhen].join('\n');
@@ -554,7 +578,7 @@ const WHAT_IT_FOUND_COUNTS = 'what it found counts';
  * real run: twice "retry" with what was missing, and the program made a new plan with the words "The Judge gave no usable
  * answer"; once "revise" that named no test, and the program put the whole task aside.)
  */
-export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[]): JudgmentText | undefined {
+export function heldTo(reply: IJudgeReply, task: IJobTask, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[]): JudgmentText | undefined {
 	// (what it named as the cause, or as the next thing to do, says why as well)
 	const reason = reply.why || reply.causes.find(c => c.why)?.why || reply.next;
 	if (!reason) {
@@ -565,8 +589,8 @@ export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt,
 	const isNew = !!reply.next && !step.attempts.some(a => a.judgment?.next && sameApproach(a.judgment.next, reply.next));
 	const goesOn = open && (wants === 'retry' || wants === 'replan' || (wants === 'continue' && isLook(attempt)));
 	// (the same failed twice: with a new plan its new idea is tried, not in the same way once more)
-	const oneMore = !goesOn && !(sameAgain(step, attempt) && allowed.includes('replan')) && !allowed.includes('retry') && (wants === 'retry' || wants === 'revise') && isNew && !hadOneMore(step);
-	const other = fallbackJudgment(step, attempt, allowed.filter(d => d !== 'continue'), '');
+	const oneMore = !goesOn && !(sameAgain(step, attempt) && allowed.includes('replan')) && !allowed.includes('retry') && (wants === 'retry' || wants === 'revise') && isNew && !hadOneMore(step) && mayBeSentBack(task, step);
+	const other = fallbackJudgment(task, step, attempt, allowed.filter(d => d !== 'continue'), '');
 	const decision = goesOn ? wants : oneMore ? 'retry' : other.decision;
 	const next = reply.next || (decision === other.decision ? other.next ?? '' : '');
 	const own = judgmentOf({ ...reply, why: reason, decision, next }, step, attempt);
@@ -580,13 +604,13 @@ export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt,
  * puts a task aside for that alone: when nothing else is open, the step gets one more try with what was said last. It takes
  * no step either of which something was not checked (AI-37): `allowed` without "continue" where that would take it.
  */
-export function fallbackJudgment(step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], problem: string): JudgmentText {
+export function fallbackJudgment(task: IJobTask, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], problem: string): JudgmentText {
 	const results = resultsOf(step, attempt);
 	const failed = results.some(r => r.got === 'fail');
 	// (at a look in between nobody said that it is done: what passes and nothing against it is no reason to go another way)
 	const fine = isLook(attempt) && !failed && results.some(r => r.got === 'pass');
 	const open = (['continue', 'retry', 'replan'] as const).find(d => allowed.includes(d) && (d !== 'continue' || fine));
-	const decision = open ?? (hadOneMore(step) ? allowed.includes('block') || !allowed.includes('abort') ? 'block' : 'abort' : 'retry');
+	const decision = open ?? (hadOneMore(step) || !mayBeSentBack(task, step) ? allowed.includes('block') || !allowed.includes('abort') ? 'block' : 'abort' : 'retry');
 	const last = open ? undefined : step.attempts.map(a => a.judgment?.next).filter(n => n).pop();
 	const next = { continue: '', retry: last ?? (failed ? 'Correct what the failed tests show' : fine ? 'Finish what is missing and report the step' : 'Finish the step in another way than before'), replan: 'Take another way than before', block: '', abort: '' }[decision];
 	return { by: 'program', progress: progressOf(step, attempt), decision, why: problem, causes: [], evidence: openIds(step, attempt), ...(next ? { next } : {}) };

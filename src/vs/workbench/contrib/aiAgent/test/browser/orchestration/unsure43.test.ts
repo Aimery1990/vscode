@@ -20,7 +20,7 @@ suite('AI-43 a file somebody else may have changed', () => {
 	/** `by`: the command during which the file changes. */
 	const bench = (script: Partial<IScript> & Pick<IScript, 'work'>, over: object = {}, by = 'has a.txt red'): EngineBench => {
 		const b = disposables.add(new EngineBench({ 'a.txt': 'blue', [LIB]: OLD }, {
-			planner: () => TWO, cases: user => ({ cases: user.includes('Put back') ? [proof('As before', `has ${LIB} start(a, b)`)] : [proof('It says red', user.includes('- a.txt says red') ? 'has a.txt red' : 'has c.txt red')] }),
+			planner: () => TWO, cases: user => ({ cases: [proof('It says red', user.includes('- a.txt says red') ? 'has a.txt red' : 'has c.txt red')] }),
 			accept: () => complains, ...script
 		}, {
 			folders: () => ['/p'], changes: call => call.name === 'write_file' || call.name === RUN_COMMAND_TOOL ? 'files' : undefined,
@@ -81,10 +81,10 @@ suite('AI-43 a file somebody else may have changed', () => {
 		['a tool of the run wrote it too', [act(write('a.txt', 'red'), write(LIB, 'one\nstart(a, b, x)\ntwo')), act(command('has a.txt red')), say('a.txt is red.')]],
 		['a command names it', [act(write('a.txt', 'red')), act(command(`has a.txt red && has ${LIB} start`)), say('a.txt is red.')]]
 	] as const) {
-		test(`${what}: it is the work of the run, and the last check has it put back`, async () => {
-			const b = bench({ work: { T1: [...work], T2: [act(write('c.txt', 'red')), say('c.txt is red.')], T3: [act(write(LIB, OLD)), say('As before.')] } }, {}, `has a.txt red && has ${LIB} start`);
+		test(`${what}: it is the work of the run, and the user is told that nobody asked for it`, async () => {
+			const b = bench({ work: { T1: [...work], T2: [act(write('c.txt', 'red')), say('c.txt is red.')] } }, {}, `has a.txt red && has ${LIB} start`);
 			const r = await b.run();
-			assert.deepStrictEqual([r.stopReason, b.files.get(LIB), b.story('task').at(-1), notes(b)], ['done', OLD, 'task T3 by acceptance: Put back: start() takes one more value', []], b.story().join('\n'));
+			assert.deepStrictEqual([r.stopReason, b.files.get(LIB) !== OLD, b.story('task').length, r.job.requirements[0].why, notes(b)], ['done', true, 2, 'Changed though nobody asked for it, and left as it is: start() takes one more value (before the work: start(a, b))', []], b.story().join('\n'));
 		});
 	}
 

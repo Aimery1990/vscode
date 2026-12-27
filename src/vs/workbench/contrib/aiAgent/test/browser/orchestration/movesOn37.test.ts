@@ -266,7 +266,7 @@ suite('AI-37 going on only while something moves', () => {
 			cases: user => ({ cases: [/=== THE STEP ===[^=]*Expected:\n- b\.txt/.test(user) ? proof(RED, 'has b.txt red') : proof(SEEN, 'win a.txt')] })
 		});
 		assert.deepStrictEqual([ends(b)[0], b.files.get('a.txt'), story.at(-1)], ['completed', 'good', 'rule: continue, progress'], b.story().join('\n'));
-		assert.deepStrictEqual(got(b, 'C1'), ['pass', 'not_run', 'not_run', 'not_run', 'left', 'pass'], b.story().join('\n'));
+		assert.deepStrictEqual(got(b, 'C1'), ['pass', 'not_run', 'not_run', 'not_run', 'left', 'left', 'pass'], b.story().join('\n'));
 	});
 
 	test('the first look at which everything passes says so, also after a report was sent back', async () => {

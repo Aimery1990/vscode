@@ -99,6 +99,7 @@ Decisions:
 - block: it cannot go on now. Another task must first give or repair its result ("next" names the task; the worker does not do, repair or work around what another task gives). Or the user must do something, or decide something where a wrong guess does harm ("question").
 - abort: what is asked for cannot be done by anybody, and the evidence proves it. No answer of the user would help.
 The same failure again after the same way: do not take retry.
+Send the work back (retry, replan) only when something the request asks for is wrong or missing in the result itself. Never for a note or a README, for how a commit is made, for the words of a report, for one more run or picture, or for how a test is written: then take continue when it is open. The step is taken, and the user reads what is open.
 keep: false puts all files of this attempt back to what they were before it. Take it when most of the change was wrong or broke something, also when a small part was right: that is quickly done again. Never tell the worker to undo with git, it would also undo the work of others. Else true.
 
 Example 1. Expected: "the newest song is at the top". The worker says that all is done. src/playlist.js sorts with a.year - b.year. C2 FAIL: "first song: 1998".

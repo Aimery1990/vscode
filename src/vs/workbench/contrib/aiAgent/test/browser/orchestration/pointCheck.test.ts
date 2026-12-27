@@ -79,15 +79,15 @@ suite('AI-07 the finished work against the points of a document', () => {
 		assert.deepStrictEqual([short.count('scope') + short.count('points'), r.error ?? r.stopReason, answer.count('scope') + answer.count('points')], [0, 'done', 0]);
 	});
 
-	test('a point that is still wrong after two tasks stays open and is told; Continue reads only it again', async () => {
+	test('AI-64: a point that is still wrong after its task stays open and is told; Continue reads only it again', async () => {
 		// (each reading finds another case of the same point)
 		const louder = (n: number) => 'loud' + '!'.repeat(n);
 		const b: EngineBench = bench({
 			points: user => ({ points: pointsOf(user).map(p => p === 10 ? wrong(10, { command: `has a.txt ${louder(b.store.job.tasks.length)}` }) : { n: p, state: 'right', why: 'It is there' }) }),
-			work: { T1: [act(write('a.txt', 'red')), say('It is red.')], T2: [act(write('a.txt', `red ${louder(1)}`)), say('It is loud.')], T3: [act(write('a.txt', `red ${louder(2)}`)), say('It is louder.')] }
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.')], T2: [act(write('a.txt', `red ${louder(1)}`)), say('It is loud.')] }
 		});
 		const r = await b.run();
-		assert.deepStrictEqual([r.stopReason, r.job.tasks.length, r.job.readings.map(x => x.points), r.job.requirements.map(q => [q.state, q.missing])], ['no_progress', 3, [10, 1, 1], [['partly', '10. a.txt says loud. (The word loud is not there)']]]);
+		assert.deepStrictEqual([r.stopReason, r.job.tasks.length, r.job.readings.map(x => x.points), r.job.requirements.map(q => [q.state, q.missing])], ['no_progress', 2, [10, 1], [['partly', '10. a.txt says loud. (The word loud is not there)']]]);
 		assert.ok(/Not finished:[^]*10\. a\.txt says loud/.test(r.finalText), r.finalText);
 		const on = bench({ work: {} }, {}, Object.fromEntries(b.files), b.store.events);
 		const done = await on.run();

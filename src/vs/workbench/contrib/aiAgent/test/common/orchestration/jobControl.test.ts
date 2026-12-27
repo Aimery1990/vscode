@@ -418,10 +418,10 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			nothingFailed: 'continue retry revise replan block',
 			twoWithoutGain: 'revise replan block',
 			twoButCloser: 'retry revise replan block',
-			afterACloserOne: 'revise replan block',
+			afterACloserOne: 'replan block',
 			revisedOnce: 'retry revise replan block',
 			revisedTwice: 'retry revise replan block',
-			revisedThreeTimes: 'retry replan block',
+			revisedThreeTimes: 'replan block',
 			nothingLeft: 'block abort',
 			impossible: 'retry revise replan block abort',
 			blocked: 'retry revise replan block',
@@ -479,7 +479,7 @@ suite('AI-07 jobControl: which decisions are open', () => {
 		assert.deepStrictEqual([
 			plans(), plans(...replaced(2, 'b')), plans(...replaced(2, 'b'), ...replaced(3, 'c')), plans(...replaced(2, 'b', true), ...replaced(3, 'c')),
 			plans(...replaced(2, 'b'), ...replaced(3, 'c', true), ...replaced(4, 'd'), ...replaced(5, 'e'), ...replaced(6, 'f')), plans(...replaced(2, 'b'), ...replaced(3, 'c', true), ...replaced(4, 'd')), plans(...replaced(2, 'b'), ...replaced(3, 'c'), resumed)
-		], [true, true, false, true, false, true, true]);
+		], [true, false, false, true, false, true, true]);
 	});
 
 	test('at a look at the work: it goes on while something moves, a stall never as it is', () => {
@@ -513,7 +513,7 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			noResultTwice: 'continue retry revise replan block',
 			noResultThreeTimes: 'continue retry revise replan block',
 			closerInBetween: 'continue retry revise replan block',
-			sentBackTwice: 'revise replan block',
+			sentBackTwice: 'replan block',
 			stall: 'retry revise replan block'
 		});
 	});
@@ -673,17 +673,17 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 	});
 
 	test('no usable reply: the program takes the first way that is open', () => {
-		const { step, attempt } = played(['pass fail open'], { cases: 'command command look' });
-		const of = (...allowed: readonly Decision[]) => fallbackJudgment(step, attempt, allowed, 'It gave no answer');
+		const { task, step, attempt } = played(['pass fail open'], { cases: 'command command look' });
+		const of = (...allowed: readonly Decision[]) => fallbackJudgment(task, step, attempt, allowed, 'It gave no answer');
 		const base = { by: 'program', progress: 'partial', why: 'It gave no answer', causes: [], evidence: ['T1/S2/C2', 'T1/S2/C3'] };
 		const stalled = played([{ by: 'stall' }]);
-		assert.strictEqual(fallbackJudgment(stalled.step, stalled.attempt, ['retry'], 'w').next, 'Finish the step in another way than before');
+		assert.strictEqual(fallbackJudgment(stalled.task, stalled.step, stalled.attempt, ['retry'], 'w').next, 'Finish the step in another way than before');
 		assert.deepStrictEqual([of('continue', 'retry', 'replan', 'block'), of('revise', 'replan', 'block', 'abort'), of('block', 'abort'), of('abort'), of()], [
 			{ ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'replan', next: 'Take another way than before' }, { ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'retry', next: 'Correct what the failed tests show' }
 		]);
 		// (nothing else is open: one more try with what was said last; only after that the task is put aside)
 		const said = [{ got: 'fail fail', next: 'Write the names' }, 'fail fail'];
-		const after = (tries: readonly (string | ITry)[]) => { const p = played(tries); const j = fallbackJudgment(p.step, p.attempt, ['block'], 'w'); return [j.decision, j.next]; };
+		const after = (tries: readonly (string | ITry)[]) => { const p = played(tries); const j = fallbackJudgment(p.task, p.step, p.attempt, ['block'], 'w'); return [j.decision, j.next]; };
 		assert.deepStrictEqual([after(said), after([...said, 'fail fail'])], [['retry', 'Write the names'], ['block', undefined]]);
 	});
 
@@ -697,7 +697,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 
 	test('AI-37: "go on" is never said in the name of a Judge that wants something else, and it counts when it says so itself', () => {
 		const look = (got: string): ITry => ({ got, by: 'checkpoint', decision: 'continue', start: 'more' });
-		const held = (reply: Partial<IJudgeReply>, tries: readonly ITry[], ...allowed: readonly Decision[]) => { const { step, attempt } = played(tries); return heldTo({ ...REPLY, ...reply }, step, attempt, allowed)?.decision; };
+		const held = (reply: Partial<IJudgeReply>, tries: readonly ITry[], ...allowed: readonly Decision[]) => { const { task, step, attempt } = played(tries); return heldTo({ ...REPLY, ...reply }, task, step, attempt, allowed)?.decision; };
 		const four = Array.from({ length: 4 }, () => look('pass no'));
 		assert.deepStrictEqual([
 			held({ next: '' }, four, 'continue', 'revise', 'replan', 'block'), held({ decision: 'revise' }, four, 'continue', 'retry', 'replan', 'block'), held({ decision: 'abort' }, four, 'continue', 'retry', 'replan', 'block'),
@@ -710,8 +710,8 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 
 	test('the Judge stays with a decision that is not open: what it found counts, and "retry" gets one more try', () => {
 		const held = (reply: Partial<IJudgeReply>, tries: readonly (string | ITry)[], ...allowed: readonly Decision[]) => {
-			const { step, attempt } = played(tries);
-			const h = heldTo({ ...REPLY, ...reply }, step, attempt, allowed.length ? allowed : ['revise', 'replan', 'block']);
+			const { task, step, attempt } = played(tries);
+			const h = heldTo({ ...REPLY, ...reply }, task, step, attempt, allowed.length ? allowed : ['revise', 'replan', 'block']);
 			return h && [h.by, h.decision, h.why, h.next, h.corrected];
 		};
 		const stuck = ['fail:a fail:b', 'fail:c fail:d'];
@@ -724,7 +724,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			failedTheSame: held({}, ['fail fail', 'fail fail']),
 			failedTheSameNoPlanLeft: held({}, ['fail fail', 'fail fail'], 'revise', 'block'),
 			hadIt: held({}, [...stuck, 'fail fail']),
-			// (seen in a real run: each time it was only looked at in between, and the retry of the second look was an open one)
+			// (AI-64: it was sent back twice: it does not come back a third time, also when it was only looked at in between)
 			lookedAtInBetween: held({}, ['fail:a fail:b', 'fail:c fail:d', 'fail:e fail:f'].map(got => ({ got, by: 'checkpoint' }))),
 			lookedAtAndHadIt: held({}, ['fail:a fail:b', 'fail:c fail:d', 'fail:e fail:f', 'fail:g fail:h'].map(got => ({ got, by: 'checkpoint' }))),
 			saidBefore: held({}, [{ got: 'fail fail', next: 'Write the names' }, 'fail fail']),
@@ -739,7 +739,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			noWhy: held({ why: '' }, stuck)?.slice(0, 2),
 			noReason: held({ why: '', causes: [], next: '' }, stuck)
 		}, {
-			oneMore: says('retry', more), failedTheSame: says('replan', other('retry')), failedTheSameNoPlanLeft: says('retry', more), hadIt: says('replan', other('retry')), lookedAtInBetween: says('retry', more), lookedAtAndHadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
+			oneMore: says('retry', more), failedTheSame: says('replan', other('retry')), failedTheSameNoPlanLeft: says('retry', more), hadIt: says('replan', other('retry')), lookedAtInBetween: says('replan', other('retry')), lookedAtAndHadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
 			goesOn: says('replan', other('continue')), onlyWait: says('retry', other('continue')), waited: says('block', other('continue')),
 			detail: says('replan', 'something was missing in the reply of the Judge, what it found counts'), whichTest: says('retry', 'the Judge said "revise", but not what that needs, so it is "retry": what it found counts'),
 			whichTestAgain: says('replan', 'the Judge said "revise", but not what that needs, so it is "replan": what it found counts'), noWhy: ['judge', 'retry'], noReason: undefined

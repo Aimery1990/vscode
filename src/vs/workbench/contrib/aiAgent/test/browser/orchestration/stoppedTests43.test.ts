@@ -89,10 +89,10 @@ suite('AI-43 tests that are stopped at the last check', () => {
 		assert.deepStrictEqual([ran, notes], [['has a.js red 120 pass', 'npm test 120 stopped', 'has b.js red 120 pass', 'npm test 300 pass'], ['None of these 3 tests failed.']]);
 	});
 
-	test('a test that passed before the work is known to end; one that is stopped also with more time does not get it in the next round', async () => {
+	test('AI-64: a test that was stopped at a step gets the time at once; one that is stopped with it as well does not get it in the next round', async () => {
 		const { ran } = await play({}, now => ({ planner: () => redPlan('a.js', 'b.md'), cases: redCases('a.js', 'b.md'), work: { T1: [act(write('a.js', 'red')), say('It is red.')], T2: [act(write('b.md', 'red')), () => { now().files.set('a.js', 'green'); return say('It is red.'); }], T3: [act(write('a.js', 'red')), say('It is red.')] } }),
 			(_b, { command, nth }) => command !== 'npm test' ? undefined : nth === 1 ? 'pass' : 'stopped', { testsOf: async own => ({ files: [], commands: own.some(f => f.endsWith('.md')) ? [] : ['npm test'] }) });
-		assert.deepStrictEqual([ran.filter(l => l.startsWith('npm test')), ran.filter(l => l.startsWith('has a.js'))], [['npm test 120 stopped', 'npm test 300 stopped', 'npm test 120 stopped'], ['has a.js red 120 fail', 'has a.js red 120 pass']]);
+		assert.deepStrictEqual([ran.filter(l => l.startsWith('npm test')), ran.filter(l => l.startsWith('has a.js'))], [['npm test 300 stopped', 'npm test 120 stopped'], ['has a.js red 120 fail', 'has a.js red 120 pass']]);
 	});
 
 	test('the corrected form of a test gets the same time, and that it gave no result is said', async () => {
@@ -104,18 +104,5 @@ suite('AI-43 tests that are stopped at the last check', () => {
 		const [ends, never] = [await run('pass'), await run('stopped')];
 		assert.deepStrictEqual([ends.ran.slice(2), ends.notes.at(-1)], [['has a.js red 300 fail', 'has a.js red-sorted 120 stopped', 'has a.js red-sorted 300 pass'], 'Of these 2 tests, 1 failed.'], ends.b.story().join('\n'));
 		assert.deepStrictEqual([never.r.stopReason, never.notes.at(-1)], ['done', 'A corrected test gave no result, so this is not checked: It says red, sorted']);
-	});
-
-	test('a change was put back, and without it a failing test gives no result: that does not show that the change was needed', async () => {
-		let slow = 0;
-		const { b, r } = await play({ 'a.js': 'blue', 'b.js': 'ten a page' }, now => ({
-			planner: () => redPlan('a.js', 'c.js'), cases: user => user.includes('Put back') ? { cases: [proof('Ten again', 'has b.js ten')] } : redCases('a.js', 'c.js')(user),
-			accept: () => ({ requirements: [{ id: 'R1', state: 'met', why: '', missing: '', untested: '' }], left_out: [], changed: [{ what: 'A page has fifty lines, before it had ten', was: '-ten a page' }] }),
-			work: {
-				T1: [act(write('a.js', 'red'), write('b.js', 'fifty a page')), say('It is red.')], T2: [act(write('c.js', 'red')), say('It is red.')],
-				T3: [act(write('b.js', 'ten a page')), () => { now().files.set('a.js', 'green'); return say('Ten again.'); }], T4: [act(write('a.js', 'red')), say('It is red again.')]
-			}
-		}), (x, { command, sec, last }) => last && command.includes('a.js') && x.store.job.tasks.length === 3 ? sec === 120 ? 'stopped' : ++slow === 1 ? undefined : 'stopped' : undefined);
-		assert.deepStrictEqual([r.stopReason, b.files.get('b.js'), b.files.get('a.js'), r.job.tasks[2].result, r.job.tasks[3]?.title], ['done', 'ten a page', 'red', 'Ten again.', 'Repair: It says red (has a.js red)'], b.story().join('\n'));
 	});
 });

@@ -317,6 +317,11 @@ export const NOT_AGAIN = 'Not run again';
 /** AI-45: said of a result that was not tried again: when it was, and why it still counts. */
 export const stillCounts = (passed: boolean, at: number) => `${NOT_AGAIN}: it ${passed ? 'passed' : 'failed'} at ${formatClockTime(at)}, and since then AnyAgent saw no change of what it depends on`;
 export const isStillCounting = (r: ICaseOutcome | undefined) => r?.got === 'pass' && !!r.why?.includes(NOT_AGAIN);
+/** AI-64: a slow test that passed the last time, or that needs more time than a step gives it, runs once with all others when the tasks are done. */
+export const leftToTheEnd = (why: string) => `${NOT_AGAIN} at this step: ${why}. It runs with all other tests at the end`;
+export const isLeftToTheEnd = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(`${NOT_AGAIN} at this step`);
+/** AI-64: so begins what is said with a requirement when something was changed that nobody asked for. */
+export const UNASKED = 'Changed though nobody asked for it, and left as it is: ';
 /** AI-36: nobody could see by a test whether a file the request names is there and right. */
 export const isUpToTheRequest = (r: ICaseOutcome) => r.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST) && !r.why.startsWith(NOT_AGAIN);
 
@@ -339,7 +344,7 @@ export function notChecked(s: IJobStep): string[] {
 	}
 	const checked = s.attempts.filter(a => a.check.length).at(-1);
 	const open = countedCases(s).map(c => ({ c, r: outcomeOf(checked, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(s, checked, c.id) : c.how !== 'auto')
-		.map(({ c, r }) => `${oneLine(c.what)}${r?.why ? ` (${oneLine(withoutQuestion(r.why)).replace(/[.\s]+$/, '')})` : ''}`);
+		.map(({ c, r }) => `${oneLine(c.what)}${r?.got === 'fail' ? ': it did not pass' : ''}${r?.why ? ` (${oneLine(withoutQuestion(r.why)).replace(/[.\s]+$/, '')})` : ''}`);
 	const named = s.stateWhy?.split(JUDGE_NAMED)[1];
 	return open.length ? [...open, ...(named ? [JUDGE_NAMED + oneLine(named)] : [])] : [withoutHead(s.stateWhy) || 'the check could not run'];
 }

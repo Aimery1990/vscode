@@ -13,7 +13,7 @@ import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram, isTemporary } from '../../common/orchestration/builtProgram.js';
 import { aimingTools, aimRules, AIMS, newFindings, NOTE_TOOL, noteTools, quietMessage, withAim } from '../../common/orchestration/aims.js';
-import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
+import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, mayBeSentBack, onlyDoubts, progressOf, ruleJudgment, sentBack, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { FailuresAgain } from '../../common/orchestration/failuresAgain.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
@@ -961,6 +961,13 @@ export class TaskWorker {
 		if (rule) {
 			return { by: 'rule', progress: rule.progress, decision: rule.decision, why: rule.why, causes: [], evidence: [] };
 		}
+		if (!mayBeSentBack(this.task, step) && (report.by === 'text' || report.by === 'tool')) {
+			// (AI-64: seen in a real run: the code was right after 10 minutes, and its task ended after 134)
+			const { work, tests } = sentBack(this.task, step);
+			const times = (n: number) => n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`;
+			const why = [work ? `the work was sent back ${times(work)}` : '', tests ? `its tests were corrected ${times(tests)}` : ''].filter(x => x).join(', and ');
+			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: `${why.charAt(0).toUpperCase()}${why.slice(1)}. It is taken as it is, and what is open is said`, causes: [], evidence: [] };
+		}
 		const allowed = allowedDecisions(job, this.task, step, attempt, !!this.e.facts.oldBuild(this.task.id));
 		if (host.options.writesStuckAnswer && report.by === 'stall' && !allowed.includes('retry') && this.task.output === 'answer' && this.e.single() && !this.task.steps.some(s => s.attempts.some(a => a.files.length))) {
 			// (it only reads: with another plan it reads the same again)
@@ -990,15 +997,15 @@ export class TaskWorker {
 		const open = takesAsItIs(this.task, step, attempt) && !asTheTests ? allowed.filter(d => d !== 'continue') : allowed;
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
-			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed)
-			|| fallbackJudgment(step, attempt, open, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
+			: said && !token.isCancellationRequested && heldTo(said, this.task, step, attempt, allowed)
+			|| fallbackJudgment(this.task, step, attempt, open, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
 	}
 
 	/** The step is done: its results are there for the others, and the next step begins. */
 	private async accept(step: IJobStep, attempt: IJobAttempt, report: IReported): Promise<string | undefined> {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
-		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(step, attempt, c.id) : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.why ? ` (${withoutQuestion(r.why)})` : ''}`);
+		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(step, attempt, c.id) : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.got === 'fail' ? ': it did not pass' : ''}${r?.why ? ` (${withoutQuestion(r.why)})` : ''}`);
 		// (the program took it because the Judge could not be used: nobody looked whether what the Judge had named since the look before is there now)
 		const first = attempt.judgment?.by === 'program' ? lookBefore(step, attempt) : undefined;
 		const named = first && step.attempts.findLast(a => a.n >= first.n && a.n < attempt.n && a.judgment?.next)?.judgment?.next;

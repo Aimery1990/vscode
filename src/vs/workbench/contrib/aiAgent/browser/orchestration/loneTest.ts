@@ -68,10 +68,15 @@ export interface IWrittenResults {
 	shapes: ReadonlyMap<string, number>;
 	/** How the command ended then. */
 	exitCode?: number | null;
+	/** AI-64: of a file the work brought: what was in it then, and the places that were others in each of the two runs. */
+	vary?: ReadonlyMap<string, { readonly brought: string; readonly places: ReadonlySet<number> | undefined }>;
 }
 
 /** What a test left in a file of results, before it went back. */
 export interface ILeftFile { readonly path: string; readonly bytes: VSBuffer }
+
+/** AI-64: a test that takes so long is not run a second time for what an earlier run showed. */
+const SLOW_MS = 20_000;
 
 /** So many files are told with what is wrong with them. */
 const LACKS_TOLD = 3;
@@ -171,7 +176,7 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		return one;
 	}
 	const first = byPath(await points.since(before, one.changed));
-	if (results && areWritten(results, one.changed.map(p => first.get(p) ?? { path: p }))) {
+	if (results && areWritten(results, one.changed.map(p => first.get(p) ?? { path: p }), one.ms >= SLOW_MS)) {
 		// (who writes there was tried out: they go back at once)
 		const problem = await points.putBack(before, one.changed, true);
 		// (a new one too when the command ended otherwise than then: it may have written less, and somebody else this one)
@@ -180,7 +185,7 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		if (problem || copies) {
 			note(`The test ${id} itself changed ${someNames(one.changed)}. ${problem ?? BACK}${copies}`);
 		}
-		return { ...one, ...await withoutResults(points, results, { before, after, there: first, files: one.changed, vary: () => undefined }) };
+		return { ...one, ...await withoutResults(points, results, { before, after, there: first, files: one.changed, vary: p => results.written.vary?.get(p)?.places }) };
 	}
 	if (token.isCancellationRequested) {
 		// (a file that is gone holds nobody's work: it comes back)
@@ -229,13 +234,14 @@ const isLonger = (before: string | undefined, after: string | undefined) => befo
  * Whether nothing has to be tried out: these are results the command was seen to write in every run, or new ones with
  * another number in the name, where the numbers were others each time, and not more of them than it wrote then. And one
  * that was asked for says the same as the one the work brought: what may differ in it only a second run shows (the code
- * can be another one since the last time).
+ * can be another one since the last time). AI-64: a slow one shows it once, as long as the work brought no other file since.
+ * (Seen in a real run: after the last planned task such tests took 262 minutes, and 147 of them were second runs.)
  */
-function areWritten({ isResult, isAskedFor, written }: ITestResults, files: readonly IFileBeforeAfter[]): boolean {
+function areWritten({ isResult, isAskedFor, written }: ITestResults, files: readonly IFileBeforeAfter[], isSlow: boolean): boolean {
 	const now = shapesOf(files.filter(f => !written.paths.has(f.path)).map(f => f.path));
 	return files.every(({ path, before, after }) => isResult(path) && !isLonger(before, after)
 		&& (written.paths.has(path) || (before === undefined && now.get(shapeOf(path))! <= (written.shapes.get(shapeOf(path)) ?? 0)))
-		&& !(isAskedFor(path) && isText(before) && isText(after) && before !== after));
+		&& !(isAskedFor(path) && isText(before) && isText(after) && before !== after && !(isSlow && written.vary?.get(path)?.brought === before)));
 }
 
 interface ITestWrote {
@@ -435,6 +441,10 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 		Object.assign(results.written, { shapes: shapesOf(seen.filter(p => twins.has(p))), exitCode: two.exitCode });
 	}
 	const vary = (p: string) => placesThatVary(first.get(p)?.after ?? '', again.get(p)?.after ?? '');
+	if (results) {
+		const brought = ofTest.map(p => [p, first.get(p)?.before] as const).filter((x): x is readonly [string, string] => isText(x[1]) && !stayed.has(x[0]));
+		results.written.vary = new Map([...results.written.vary ?? [], ...brought.map(([p, text]) => [p, { brought: text, places: vary(p) }] as const)]);
+	}
 	const counting = results && last !== undefined ? await withoutResults(points, results, { before, after: last, there: new Map([...first, ...again]), files: ofTest, vary }) : { changed: ofTest };
 	const changed = [...counting.changed, ...mixed, ...unclear];
 	if ((!changed.length || (counting.lacks?.alone && changed.length === counting.changed.length)) && one.exitCode !== two.exitCode) {

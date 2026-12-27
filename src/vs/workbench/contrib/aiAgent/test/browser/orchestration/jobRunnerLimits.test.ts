@@ -145,18 +145,19 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.strictEqual(new Set(nos).size, nos.length);
 	});
 
-	test('Continue after a run that was finished but not everything was reached: only the failed task is tried again, in a new way', async () => {
+	test('Continue after a run that was finished but not everything was reached: only what a test showed to be missing is worked on again', async () => {
 		const script = (over: Partial<IScript>): IScript => ({ planner: () => twoFiles(), cases: byLine, work: {}, ...over });
 		const first = bench({}, script({
-			judge: (_u, n) => judged(n < 2 ? 'retry' : 'abort', { progress: n < 2 ? 'none' : 'none' }),
+			judge: () => judged('retry', { progress: 'none' }),
 			work: { T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('b.txt', 'green')), say('One'), act(write('b.txt', 'blue')), say('Two'), act(write('b.txt', 'pink')), say('Three'), act(write('b.txt', 'grey')), say('Four'), act(write('b.txt', 'gold')), say('Five'), act(write('b.txt', 'lime')), say('Six')] }
 		}));
 		const f = await first.run();
-		assert.deepStrictEqual([f.stopReason, first.store.job.tasks.map(t => t.state)], ['no_progress', ['completed', 'failed']], first.story('attempt', 'got', 'judge', 'plan').join('\n'));
-		const second = bench({ 'a.txt': 'red', 'b.txt': 'pink' }, script({ work: { T1: [], T2: [act(write('b.txt', 'red')), say('b.txt is red.')] } }), {}, first.store.events);
+		assert.deepStrictEqual([f.stopReason, first.store.job.tasks.map(t => t.state)], ['no_progress', ['completed', 'completed']], first.story('attempt', 'got', 'judge', 'plan').join('\n'));
+		const second = bench({ 'a.txt': 'red', 'b.txt': 'pink' }, script({ work: { T1: [], T2: [], T3: [act(write('b.txt', 'red')), say('b.txt is red.')] } }), {}, first.store.events);
 		const r = await second.run();
-		assert.deepStrictEqual([r.stopReason, second.store.job.tasks.map(t => t.state)], ['done', ['completed', 'completed']], second.story('attempt', 'got', 'judge', 'plan', 'task_state').join('\n'));
-		assert.ok(second.store.job.tasks[1].plans.length > first.store.job.tasks[1].plans.length, 'a new plan');
+		assert.deepStrictEqual([r.stopReason, second.store.job.tasks.map(t => t.state)], ['done', ['completed', 'completed', 'completed']], second.story('attempt', 'got', 'judge', 'plan', 'task_state').join('\n'));
+		const { title, repairs, why } = second.store.job.tasks[2];
+		assert.deepStrictEqual([title.startsWith('Repair: '), repairs, why.startsWith('T2 could not do this: ')], [true, 'T2', true], why);
 	});
 
 	test('a Planner nobody can read, three times: the request is one task, and that is said', async () => {

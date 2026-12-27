@@ -29,7 +29,7 @@ suite('AI-07 a test must not touch the work', () => {
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
 	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[]; timedOut?: boolean } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; /** Ignored by git, and gone after it. */ readonly gone?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly ms?: number; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; /** Ignored by git, and gone after it. */ readonly gone?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
@@ -80,7 +80,7 @@ suite('AI-07 a test must not touch the work', () => {
 			await call.after(changed);
 			await o.onRun?.(runs);
 			const [own, built] = [o.own, o.built].map(names => changed.map(f => f.path).filter(p => names?.includes(p.replace('/p/', ''))));
-			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ...(timedOut ? { timedOut } : {}), ...(o.gone ? { gone: o.gone.map(g => `/p/${g}`) } : {}), ms: 1 };
+			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ...(timedOut ? { timedOut } : {}), ...(o.gone ? { gone: o.gone.map(g => `/p/${g}`) } : {}), ms: o.ms ?? 1 };
 		};
 		const [toldBeside, toldGone] = [new Set<string>(), new Set<string>()];
 		const [asked, named, old] = [o.results?.asked, o.results?.named ?? o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
@@ -795,6 +795,19 @@ suite('AI-07 a test must not touch the work', () => {
 			// (the same text: nothing to try out)
 			await t.write(FILE, '{"total": 1234}');
 			assert.deepStrictEqual([t.changed(await t.run()), t.runs()], [[], 5]);
+		});
+
+		test('AI-64: a slow test showed it once: it runs once from then on, until the work brings another text; a result that is not right is still seen', async () => {
+			const FILE = 'reports/summary.json';
+			let total = 7;
+			const t = await lone({ [FILE]: '{"total": 7, "took": 100}' }, (disk, n) => { disk[FILE] = `{"total": ${total}, "took": ${900 - n}}`; }, { results: { asked: [FILE] }, ms: 20_000 });
+			const run = async () => { const before = t.runs(); const r = await t.run(); return [t.runs() - before, r.lacks?.why.includes('"total : 7')]; };
+			assert.deepStrictEqual([await run(), await run()], [[2, undefined], [1, undefined]]);
+			total = 8;
+			assert.deepStrictEqual((await run())[0], 1);
+			assert.ok((await t.run()).lacks?.why.includes('total : 8'));
+			await t.write(FILE, '{"total": 8, "took": 100}');
+			assert.deepStrictEqual([await run(), await run()], [[2, undefined], [1, undefined]]);
 		});
 
 		test('a name with the time in it, a file the test takes away, and a time of the clock: nobody is told to bring what is there', async () => {
