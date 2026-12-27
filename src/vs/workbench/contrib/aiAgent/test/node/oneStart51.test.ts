@@ -9,6 +9,7 @@ import { tmpdir } from 'os';
 import { join } from '../../../../../base/common/path.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { commandTokens } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
 import { tellingWhereItFails } from '../../common/failedCommand.js';
 import { crashIn, inWordsOf, keyOfStart, lookCommand, NOT_SHARED, startCommand, startOf } from '../../common/orchestration/sharedStart.js';
@@ -59,6 +60,10 @@ suite('AI-51 one start of a program for several tests', () => {
 		assert.deepStrictEqual(alone.filter(c => startOf(c)), []);
 		const starts = share.map(c => startOf(`cd /p && ${c}`)!);
 		assert.deepStrictEqual([startCommand(starts, 'n')!, ...starts.map((s, i) => lookCommand(s, 'n', 0, i === 9))].map(c => [classifyCommand(c).kind, c.startsWith('cd /p && ')]), Array(11).fill(['change', true]), 'the command tool asks nobody for them');
+		// (the command tool looks at so many words with an ending: those of the program come first there too)
+		const many = startCommand([startOf(`node merge.mjs ${Array.from({ length: 18 }, (_, i) => `ch${i}.md`).join(' ')} --out results/book.json && test -s other.json`)!], 'n');
+		const named = commandTokens(many).filter(t => /[^\\/.]\.\w+$/.test(t));
+		assert.deepStrictEqual([named[0], named[19], named.at(-1)], ['merge.mjs', 'results/book.json', 'other.json']);
 	});
 
 	(isWindows ? test.skip : test)('each test gives what it gives alone, says the same, and the program starts once', () => {

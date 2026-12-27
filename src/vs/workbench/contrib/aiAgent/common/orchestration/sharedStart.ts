@@ -186,5 +186,5 @@ export const crashIn = (output: string) => /: line \d+: +\d+ ([A-Z][a-z]+(?: [a-
 /** What such a command printed, in the words of the test. (When the program crashed the shell says so with the whole line.) */
 export const inWordsOf = ({ program }: ISharedStart, output: string, name: string) => output.replaceAll(PROGRAM, program).split('\n').filter(l => !l.includes(name)).join('\n');
 
-// (not in $TMPDIR: the test may have set it)
-const keptIn = (name: string) => ['out', 'err'].map(x => `/tmp/${name}.${x}`);
+// (not in $TMPDIR: the test may have set it. Without an ending: the command tool looks at the first 20 words that have one, and those are for the files of the program)
+const keptIn = (name: string) => ['out', 'err'].map(x => `/tmp/${name}-${x}`);
