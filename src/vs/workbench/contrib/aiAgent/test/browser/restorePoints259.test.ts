@@ -759,6 +759,19 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.deepStrictEqual([t.changed, t.said], [[], undefined]);
 	});
 
+	test('AI-36: a repository a command made, or a folder that is a link now: what cannot go back is said of it, and all the other files go back', async () => {
+		const t = await backAfter({ '/proj/a.ts': 'a', '/proj/docs/b.ts': 'b' }, 'git init lib && node change.js a.ts docs/b.ts', async (d, git) => {
+			await d.write('/proj/lib/.git/HEAD', 'ref', d.ofPrograms);
+			await d.write('/proj/a.ts', 'new', d.ofPrograms);
+			await d.write('/proj/docs/b.ts', 'new', d.ofPrograms);
+			git.state = [{ rel: 'a.ts' }, { rel: 'docs/b.ts' }, { rel: 'lib/', isNew: true }];
+		}, { head: { 'a.ts': 'a', 'docs/b.ts': 'b' } });
+		assert.deepStrictEqual([t.changed, t.said, await t.d.read('/proj/a.ts')], [['/proj/a.ts', '/proj/docs/b.ts', '/proj/lib'], 'Not put back: lib: its content now cannot be kept first (a folder is there now).', 'a']);
+		// (the tool looks each path up: "docs" leads to another folder now)
+		const r = await t.restore.begin().runTool({ action: 'restore', point: 2 }, async path => ({ real: path.replace('/proj/docs/', '/proj/other/') }));
+		assert.deepStrictEqual([r.data?.success, (r.data?.put_back as string[])[0], await t.d.read('/proj/a.ts')], [true, 'a.ts', 'new'], JSON.stringify(r));
+	});
+
 	test('AI-36: a text of which git may change the line ends goes back with those it had, and only when that is certain', async () => {
 		const back = async (sizes: Record<string, number>, more: (d: D) => Promise<unknown> = async () => { }) => {
 			const t = await backAfter({ '/proj/a.csv': 'a\nb\n' }, 'node change.js *.csv', async (d, git) => {

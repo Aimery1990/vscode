@@ -811,10 +811,11 @@ export class RestorePointRun {
 			if (r.real === undefined) {
 				return { refused: r.refused };
 			}
-			if (!this.index.files[r.real]) {
-				return fail(`No restore point has "${raw || path}": it is not a file AnyAgent saw this run change.`);
+			if (raw && !this.index.files[r.real]) {
+				return fail(`No restore point has "${raw}": it is not a file AnyAgent saw this run change.`);
 			}
-			paths.push(r.real);
+			// (AI-36: a link can lead away from one of all the files by now. That is said of this one, and the others go back)
+			paths.push(raw ? r.real : path);
 		}
 		if (!paths.length) {
 			return fail('This run changed no file that could be kept.');
