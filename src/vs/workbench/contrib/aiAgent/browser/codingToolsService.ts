@@ -24,6 +24,7 @@ import { IGitExecResult, ILocalGitService, IProgramNews, IRunningProgram, IStart
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { escapeGlobPattern } from '../../../services/search/common/queryBuilder.js';
 import { ISearchService, QueryType, resultIsMatch } from '../../../services/search/common/search.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
@@ -43,7 +44,7 @@ import { RESTORE_LIMITS, RESTORE_POINTS_TOOL, someNames } from '../common/restor
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
-import { globMeantBy, globsOfName, patternsMeantBy } from '../common/searchedText.js';
+import { globMeantBy, globsOfName, goesOverLines, matchesIn, matchesOver, patternsMeantBy } from '../common/searchedText.js';
 import { CommandTimes, leadingSleep, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines, withoutLeadingSleep } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
 import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
@@ -1967,8 +1968,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const given = file ? undefined : str(args.glob)?.trim() || undefined;
 		const pattern = given && globMeantBy(given);
 		const patterns = file ? globsOfName(this.path.basename(file)) : pattern ? [pattern] : [];
-		// (a text of several lines, as it is copied from a file)
-		const isMultiline = query.includes('\n') || (isRegex && query.includes('\\n'));
+		const isMultiline = goesOverLines(query, isRegex);
 		let isLimited = false;
 		let matches: string[] = [];
 		let total = 0;
@@ -1978,6 +1978,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const hidden = look.hiddenInside(root);
 		// CI-217 / CI-234: what the excludes really leave out: protected files whose text matches (filled below)
 		const leftOut = new Set<string>();
+		let isUnseen = false;
 		const push = (path: string, line: number, text: string) => {
 			if (file && path.normalize().toLowerCase() !== file.normalize().toLowerCase()) {
 				return;
@@ -1987,6 +1988,7 @@ export class CodingToolsService implements ICodingToolsService {
 				if (hit) {
 					leftOut.add(hit.entry);
 				}
+				isUnseen = true;
 				return;
 			}
 			total++;
@@ -1997,7 +1999,7 @@ export class CodingToolsService implements ICodingToolsService {
 		};
 		const searchFor = async (text: string, isRegExp: boolean, isGuess = false): Promise<RegExp | undefined> => {
 			const rx = asRegExp(isRegExp ? text : escapeRegExpCharacters(text));
-			[matches, total, isLimited] = [[], 0, false];
+			[matches, total, isLimited, isUnseen] = [[], 0, false, false];
 			try {
 				const search = this.instantiationService.invokeFunction(a => a.get(ISearchService));
 				const exclude: glob.IExpression = {};
@@ -2007,7 +2009,8 @@ export class CodingToolsService implements ICodingToolsService {
 				} else {
 					DEFAULT_SKIPPED_FOLDERS.forEach(f => exclude[`**/${f}`] = true);
 				}
-				hidden.forEach(h => { exclude[h] = true; exclude[`${h}/**`] = true; });
+				// (ripgrep tells large letters from small ones, also where the disk does not)
+				[...hidden, ...look.hiddenInsideExact(root)].map(escapeGlobPattern).forEach(h => { exclude[h] = true; exclude[`${h}/**`] = true; });
 				// CI-217: files protected by name, unless allowed in this project
 				builtInNameGlobs(this.permissionsService.ungrantedBuiltIns(this.permissionsService.projectOf(root, ctx.allowedFolders), ctx.approvedProtected, ctx.workspaceCode)).forEach(x => exclude[x] = true);
 				const complete = await search.textSearch({
@@ -2023,12 +2026,12 @@ export class CodingToolsService implements ICodingToolsService {
 				for (const fm of complete.results) {
 					for (const r of fm.results ?? []) {
 						if (resultIsMatch(r)) {
-							const line = (r.rangeLocations[0]?.source.startLineNumber ?? 0) + 1;
-							push(fm.resource.fsPath, line, r.previewText);
+							matchesIn(r).forEach(m => push(fm.resource.fsPath, m.line, m.text));
 						}
 					}
 				}
-				isLimited = !!complete.limitHit;
+				// (that there is more is not said when it may be in a protected location)
+				isLimited = !!complete.limitHit && !isUnseen;
 				return rx;
 			} catch {
 				[matches, total] = [[], 0];
@@ -2048,9 +2051,7 @@ export class CodingToolsService implements ICodingToolsService {
 					}
 					const all = c.value.toString().replace(/\r\n/g, '\n');
 					if (isMultiline) {
-						for (const m of all.matchAll(new RegExp(rx.source, `${rx.flags}gm`))) {
-							push(resource.fsPath, all.slice(0, m.index).split('\n').length, m[0]);
-						}
+						matchesOver(all, new RegExp(rx.source, `${rx.flags}gm`)).forEach(m => push(resource.fsPath, m.line, m.text));
 						return;
 					}
 					all.split('\n').forEach((l, i) => { if (rx.test(l)) { push(resource.fsPath, i + 1, l); } });
@@ -2104,8 +2105,9 @@ export class CodingToolsService implements ICodingToolsService {
 				leftOut.add(id);
 			}
 		}
+		const isBinary = !!file && total === 0 && await this.fileService.readFile(URI.file(file), { length: 4096 }).then(c => looksBinary(c.value.buffer), () => false);
 		const ignored = engine !== 'ripgrep' ? 'Links' : pattern ? 'What git ignores (unless the glob fits its name) and links' : 'What git ignores and links';
-		const notes = total === 0 && !isLimited
+		const notes = isBinary ? ['Nothing was searched: this is a binary file, not text.'] : total === 0 && !isLimited
 			? [`No matches. Searched for ${isRegex ? 'this regular expression' : asPattern ? 'this text, and for it as a regular expression' : 'this text'} in ${file ? 'this one file' : `the files ${pattern ? `that fit "${pattern}" ` : ''}in this folder and below. ${ignored} are left out`}.`]
 			: [
 				...(asPattern ? ['This text was not found as it is written. These are the matches for it as a regular expression (is_regex: true).'] : []),

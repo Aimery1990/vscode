@@ -51,3 +51,45 @@ function matchesSome(pattern: string): boolean {
 		return false;
 	}
 }
+
+/**
+ * Whether it can only fit over the end of a line. `[^\n]*` is how a pattern says "the rest of the line": were it looked for in
+ * several lines at once, ripgrep would give lines below each other as one match.
+ */
+export const goesOverLines = (query: string, isRegex: boolean) => query.includes('\n') || (isRegex && /\\n/.test(query.replace(/\\\\/g, '').replace(/\[\^(?:\\.|[^\]\\])*\]/g, '')));
+
+/** What is shown of a match: the line it begins in, and its whole lines. */
+export interface IMatchedLines { readonly line: number; readonly text: string }
+
+/** Matches of ripgrep: those that touch come as one, with a range for each. A range of the preview begins at the first line of the text. */
+interface IRipgrepMatch {
+	readonly previewText: string;
+	readonly rangeLocations: readonly { readonly source: { readonly startLineNumber: number }; readonly preview: { readonly startLineNumber: number; readonly endLineNumber: number; readonly endColumn: number } }[];
+}
+
+/** The matches of a result, each line once. */
+export function matchesIn(r: IRipgrepMatch): IMatchedLines[] {
+	const all = r.previewText.split('\n');
+	const found = r.rangeLocations.map(({ source, preview: p }) =>
+		withoutEmptyStart(source.startLineNumber + 1, all.slice(p.startLineNumber, p.endLineNumber > p.startLineNumber && !p.endColumn ? p.endLineNumber : p.endLineNumber + 1)));
+	return found.length ? distinct(found, m => m.line) : [{ line: 1, text: r.previewText }];
+}
+
+/** The same for a text that was read. `pattern` has the flag g. */
+export function matchesOver(text: string, pattern: RegExp): IMatchedLines[] {
+	const all = text.split('\n');
+	const found: IMatchedLines[] = [];
+	let [line, at] = [0, 0];
+	for (const m of text.matchAll(pattern)) {
+		line += text.slice(at, m.index).split('\n').length - 1;
+		at = m.index;
+		found.push(withoutEmptyStart(line + 1, all.slice(line, line + m[0].replace(/\n$/, '').split('\n').length)));
+	}
+	return distinct(found, m => m.line);
+}
+
+/** (`^\s*word` also fits the empty lines above the word) */
+function withoutEmptyStart(line: number, lines: readonly string[]): IMatchedLines {
+	const empty = Math.max(0, lines.findIndex(l => l.trim()));
+	return { line: line + empty, text: lines.slice(empty).join('\n') };
+}

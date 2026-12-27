@@ -35,7 +35,7 @@ import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../acco
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
-import { globMeantBy, patternsMeantBy } from '../../common/searchedText.js';
+import { globMeantBy, goesOverLines, patternsMeantBy } from '../../common/searchedText.js';
 
 /** The search the extension host runs for the window, with the real ripgrep. */
 async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promise<ISearchComplete> {
@@ -198,6 +198,26 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 			assert.strictEqual((await find({ query: 'class A \\{\\n\\}', is_regex: true, folder: 'src/app.php' })).total_matches, 1);
 		});
 
+		test(`${title}: a pattern with "the rest of the line" finds each line, and a pattern over lines each place`, async () => {
+			const { find } = await tool(search);
+			fs.writeFileSync(join(root, 'src/set.ts'), Array.from({ length: 40 }, (_, i) => `export const SET_${i} = ${i};\n`).join(''));
+			fs.writeFileSync(join(root, 'src/car.py'), 'import os\n\n\nclass Car:\n    def go(self):\n        pass\n\n    def stop(self):\n        pass\n');
+			const each = await find({ query: '^export\\s+const\\s+[^\\n]+', is_regex: true, folder: 'src' });
+			assert.deepStrictEqual([each.total_matches, each.matches.includes('set.ts:40: export const SET_39 = 39;')], [40, true]);
+			assert.deepStrictEqual((await find({ query: '^\\s*(class|def)\\s+\\w+[^\\n]*:', is_regex: true, folder: 'src' })).matches, ['car.py:4: class Car:', 'car.py:5:     def go(self):', 'car.py:8:     def stop(self):']);
+			// (these go over the end of a line: what touches is one match for ripgrep)
+			const pairs = await find({ query: '^\\s*export const SET_\\d*[02468] [^\\n]*\\n[^\\n]*;\\n', is_regex: true, folder: 'src' });
+			assert.deepStrictEqual([pairs.total_matches, pairs.matches.includes('set.ts:39: export const SET_38 = 38;\nexport const SET_39 = 39;')], [20, true], pairs.matches[0]);
+			assert.deepStrictEqual((await find({ query: '\\n+    def stop', is_regex: true, folder: 'src' })).matches, ['car.py:6:         pass\n\n    def stop(self):']);
+		});
+
+		test(`${title}: a file that is no text is said to be none`, async () => {
+			const { find } = await tool(search);
+			fs.writeFileSync(join(root, 'src/server.dat'), 'start\nopenDoor\0\0\0\nopenDoor\n');
+			assert.strictEqual((await find({ query: 'openDoor', folder: 'src/server.dat' })).note, 'Nothing was searched: this is a binary file, not text.');
+			assert.match((await find({ query: 'nowhere', folder: 'src/style.css' })).note!, /^No matches\. Searched for this text in this one file\./);
+		});
+
 		test(`${title}: a folder that is not there is said`, async () => {
 			const { find } = await tool(search);
 			const gone = await find({ query: 'x', folder: 'src/none' });
@@ -225,6 +245,27 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 		const many = await find({ query: 'needle', folder: 'many.txt' });
 		assert.deepStrictEqual([many.total_matches, many.note], [600, 'The search stopped at its limit: at least 600 lines match, maybe more. Narrow the query, the folder or the glob.']);
 		assert.match((await find({ query: 'yes', folder: 'wide.csv' })).note ?? '', /^The search stopped at its limit: at least \d+ lines match, maybe more\./);
+	});
+
+	test('that a protected folder has many matches is not told', async () => {
+		const { find, permissions } = await tool(ripgrep);
+		for (const [folder, text] of [['Contracts', 'ACME'], ['app/[secret]', 'Beta']]) {
+			fs.mkdirSync(join(root, folder), { recursive: true });
+			fs.writeFileSync(join(root, folder, 'list.csv'), `${text} Corp\n`.repeat(800));
+			await permissions.addEntry(join(root, folder));
+		}
+		const nowhere = await find({ query: 'Nowhere Corp' });
+		for (const query of ['ACME Corp', 'Beta Corp']) {
+			const r = await find({ query });
+			assert.deepStrictEqual([r.total_matches, r.note], [0, nowhere.note], query);
+		}
+	});
+
+	test('what goes over the end of a line', () => {
+		const over = (query: string) => goesOverLines(query, true);
+		assert.deepStrictEqual(['a\\nb', '\\r\\n', '[\\s\\n]x', '[^\\n]*\\n', 'a\nb'].map(over), Array(5).fill(true));
+		assert.deepStrictEqual(['[^\\n]*', 'x[^\\r\\n]+;', '[^\\]\\n]', 'C:\\\\new', 'a.b'].map(over), Array(5).fill(false));
+		assert.deepStrictEqual([goesOverLines('a\\nb', false), goesOverLines('a\nb', false)], [false, true]);
 	});
 
 	test('what a text may have been meant as', () => {
