@@ -701,7 +701,11 @@ export class ReaderDocumentView extends Disposable {
 				// times the zoom factor (DEMOW-0133 item 1). The canvas is rendered AT that size (the
 				// scale is the page width over the PDF page width), so the text is crisp at every zoom;
 				// a narrow column scales the page down instead of cutting it, and a zoomed-in page grows
-				// past the column and scrolls sideways.
+				// past the column and scrolls sideways. The size is read AFTER the await above: a second
+				// zoom (or a column resize) that started while this page was loading has already put the
+				// new width on the host, and drawing at the width of the zoom that has since been replaced
+				// would leave the page blank at the size the layout now uses (DEMOW-0138: two quick
+				// Zoom in clicks leave a page whose text layer is there and whose canvas is not).
 				const pageWidth = this.pdfPageWidth > 0 ? this.pdfPageWidth : Math.floor(viewport.width);
 				const drawScale = pageWidth / viewport.width;
 				// render at the display scale so the page is crisp (no upscale blur); the page ratio
@@ -724,8 +728,13 @@ export class ReaderDocumentView extends Disposable {
 						textLayer = child;
 					}
 				}
+				// A page that is drawn for the FIRST time gets its nodes only AFTER it is drawn (DEMOW-0138):
+				// two zoom clicks in a row clear the hosts and start a new render while the first one is still
+				// running, and a node put in the document before its render finishes would stay in the host of
+				// the render that was replaced - a page whose text layer is there and whose canvas is not.
+				const fresh = !canvas;
 				if (!canvas) {
-					canvas = appendTo(pageHost, DOM.$('canvas.reader-pdf-canvas')) as HTMLCanvasElement;
+					canvas = DOM.$('canvas.reader-pdf-canvas') as HTMLCanvasElement;
 				}
 				canvas.width = Math.floor(renderViewport.width);
 				canvas.height = Math.floor(renderViewport.height);
@@ -737,8 +746,16 @@ export class ReaderDocumentView extends Disposable {
 				canvas.style.pointerEvents = 'none';
 				const context = canvas.getContext('2d');
 				await page.render({ canvasContext: context, viewport: renderViewport }).promise;
+				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
+					continue; // the card moved to another document or the page was replaced while it drew
+				}
+				if (fresh) {
+					// only now the drawn page goes into the document: a render that was replaced never puts
+					// its half-done nodes in front of the user
+					appendTo(pageHost, canvas);
+				}
 				if (!textLayer) {
-					textLayer = appendTo(pageHost, DOM.$('div.reader-pdf-textlayer'));
+					textLayer = DOM.$('div.reader-pdf-textlayer');
 				}
 				textLayer.style.position = 'absolute';
 				textLayer.style.inset = '0';
@@ -752,9 +769,6 @@ export class ReaderDocumentView extends Disposable {
 				// a transparent layer over the canvas: the mouse selection lands on these spans
 				textLayer.style.opacity = '1';
 				textLayer.style.pointerEvents = 'auto';
-				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
-					continue;
-				}
 				// the page counts as rendered only after the text layer is laid out (the spans exist)
 				// The layer uses the DISPLAYED size: the canvas is drawn at drawScale (the page width
 				// divided by the PDF page width), so the layer's coordinates use the same effective
@@ -768,6 +782,12 @@ export class ReaderDocumentView extends Disposable {
 					rawDims: renderViewport.rawDims,
 				};
 				await this.layoutPdfTextLayer(page, textLayer, displayViewport);
+				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
+					continue; // a document switch or a newer zoom arrived while the layer was laid out
+				}
+				if (fresh) {
+					appendTo(pageHost, textLayer);
+				}
 				pageHost.dataset.rendered = 'true';
 				delete pageHost.dataset.rendering;
 			} catch (err) {
