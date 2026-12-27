@@ -28,7 +28,7 @@ import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } fro
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
 import { RunWatch } from '../../common/sameFailure.js';
-import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IOpenCommits, IPlannedStep, isOpenCommit, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, reportWhenDone, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { acceptedMessage, acceptedText, answerFirst, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IOpenCommits, IPlannedStep, isOpenCommit, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, reportWhenDone, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -178,6 +178,8 @@ export class TaskWorker {
 	private again: { readonly step: IJobStep; readonly failures: FailuresAgain } | undefined;
 	/** AI-53: the turns since something moved: a file of the work, or what the worker knows. `looked`: in this turn something ran that moved nothing. */
 	private quiet = { turns: 0, looked: false, told: false };
+	/** AI-50: the turn in which it was told that somebody else makes the change it began with. */
+	private toldToAnswer: number | undefined;
 	/** Files were changed since the worker was reminded that nobody looks before it reports. */
 	private newSinceReminder = false;
 
@@ -528,6 +530,10 @@ export class TaskWorker {
 		if (this.closing && changes && !(isOpenCommit(this.closing.commit) && call.name === RUN_COMMAND_TOOL)) {
 			return { text: NOT_AFTER_THE_END, isError: true, notRun: { by: 'rule' } };
 		}
+		const theirs = step && !this.closing && changes === 'files' && call.name !== RUN_COMMAND_TOOL ? this.workOfOthers(String(call.args?.path ?? '')) : undefined;
+		if (theirs) {
+			return { text: theirs, isError: true, notRun: { by: 'rule' } };
+		}
 		const attempt = currentAttempt(step);
 		if (step && changes) {
 			await this.e.checks.prepare(this.task, step, changes, this.worker, token);
@@ -589,6 +595,17 @@ export class TaskWorker {
 			return harm ? { ...outcome, text: `${outcome.text}\n\n${harm}` } : outcome;
 		}
 		return outcome;
+	}
+
+	/** AI-50: the task only asks for an answer, and this is a file another task is there to change. Told once, with all the calls of that turn. */
+	private workOfOthers(path: string): string | undefined {
+		const { task, toldToAnswer = this.turns } = this;
+		const other = path && task.output === 'answer' && toldToAnswer === this.turns && !isPlannedIn(task, path) ? leafTasks(this.store.job).find(o => o !== task && !isEnded(o) && isPlannedIn(o, path)) : undefined;
+		if (!other) {
+			return undefined;
+		}
+		this.toldToAnswer = this.turns;
+		return this.host.mask(answerFirst(task, other, path));
 	}
 
 	/** AI-44: a change of the work or of a check, and what fails after it. */

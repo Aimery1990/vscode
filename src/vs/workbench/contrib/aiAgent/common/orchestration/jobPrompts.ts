@@ -14,7 +14,7 @@ import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
 import { answeredAgain, isNotNeeded, isUpToTheRequest, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
-import { readingsOf } from './workerText.js';
+import { othersWork, readingsOf } from './workerText.js';
 
 /*
  * AI-07: what the Planner, the Verifier, the Judge and the Writer read, and how their replies are read (their prompts are
@@ -429,7 +429,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 	return ask([
 		theRequest(job), ...readingsOf(job, true), section('THE RULES', bullets(job.constraints)), ...documentParts(partOfRequest(o.known ?? []), 'PART OF THE REQUEST: '), theTerms(termsOf(o.known ?? [])),
 		section('THE TASK AND THE STEP', [
-			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, ...t.needs.map(n => needLine(job, n)),
+			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, onlyAnAnswer(job, t), ...t.needs.map(n => needLine(job, n)),
 			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, callsOf(step), step.files.length ? `Files: ${step.files.join(', ')}` : '',
 			laterSteps(t, step, 'leave it to them')
 		].filter(x => x).join('\n')),
@@ -443,6 +443,12 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id), allowed: o.allowed })),
 		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${(isUpToTheJudge(t, step, a) ? UP_TO_YOU[d] : undefined) ?? (d === 'continue' && isTaken(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d])}`)))
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
+}
+
+/** AI-50: the Judge reads the whole request, and asked a task that was to find a reason for the repair, its tests and a commit. */
+function onlyAnAnswer(job: IJob, t: IJobTask): string {
+	const others = t.output === 'answer' ? othersWork(job, t) : [];
+	return others.length ? `This task only asks for an answer: nothing has to be changed or committed for it. The rest is done by others, ask for none of it here:\n${bullets(others)}` : '';
 }
 
 /** Whether "continue" takes the step now, or the work only goes on. */

@@ -219,10 +219,17 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 const filesOf = (t: IJobTask) => t.changes.filter(c => c.toLowerCase() !== UNKNOWN).join(', ');
 
 /** What is still to be done by others. A worker sees the whole request: without this it does their work too. */
-function othersWork(job: IJob, t: IJobTask): string[] {
+export function othersWork(job: IJob, t: IJobTask): string[] {
 	return leafTasks(job).filter(x => x !== t && !isEnded(x) && !x.id.startsWith(`${t.id}.`)).slice(0, LIMITS.others)
 		.map(x => `${x.id} ${x.title}${filesOf(x) && ` (${filesOf(x)})`}`);
 }
+
+/**
+ * AI-50: a task that only asks for an answer begins to make the change that is the work of another one. (Seen in a real run:
+ * a task was to find out why pages stay empty. It had the reason after half an hour, and went on for more than an hour with
+ * the repair, its tests and a commit, while the task that was there for the repair waited for the reason.)
+ */
+export const answerFirst = (t: IJobTask, other: IJobTask, file: string) => `Not done yet: your task only asks for an answer, and ${other.id} "${other.title}" changes ${file}. Can you answer now? Then ${reportAgain(t).replace(' again', '')}, and say in it what has to be changed and where. Only when you cannot find the answer without changing this file, make the call once more: then it is done.`;
 
 /** What the tasks before this one gave, or the parts it has to put together. */
 function gifts(job: IJob, t: IJobTask): string {
