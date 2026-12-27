@@ -31,7 +31,7 @@ suite('UI-234: what is being done now, and since when', () => {
 
 	test('the test that runs is named with its place in the list; again, waiting and before the work are said', () => {
 		const j = job();
-		const words = (more: Partial<{ as: 'before' | 'again' | 'waits'; for: string[] }>) => {
+		const words = (more: Partial<{ as: 'before' | 'again' | 'waits'; for: string[]; also: string[] }>) => {
 			j.add({ e: 'trying', on, n: 1, id: `${on}/C2`, ...more });
 			const t = testNow(j.job, step(j))!;
 			assert.strictEqual(t.since, last(j), 'the time counts from this event');
@@ -41,6 +41,13 @@ suite('UI-234: what is being done now, and since when', () => {
 			['Test 2 of 3 is running', 'running', false, 'testing'], ['Test 2 of 3 is running once more', 'running once more', false, 'testing'],
 			['Test 2 of 3 waits for T2', 'waits for T2', true, 'waiting'], ['Test 2 of 3 is tried before the work', 'tried before the work', false, 'testing']
 		]);
+		// AI-51: one start of the program for several tests
+		const also = [`${on}/C1`, `${on}/C3`];
+		assert.deepStrictEqual([words({ also }), words({ also, as: 'again' }), words({ also: also.slice(1), as: 'before' })], [
+			['Test 2 of 3 and 2 others are running together', 'running together', false, 'testing'], ['Test 2 of 3 and 2 others are running once more', 'running once more', false, 'testing'],
+			['Test 2 of 3 and 1 other are tried before the work', 'tried before the work', false, 'testing']
+		]);
+		assert.deepStrictEqual([testNow(j.job, step(j))!.also, stepNow(j.job, step(j)).words], [[`${on}/C3`], 'test 2 of 3 and 1 other are tried before the work']);
 	});
 
 	test('a test of an earlier step runs with the last one: it is seen there only; at the end of the job it is seen in its own step', () => {
@@ -99,6 +106,11 @@ suite('UI-234: what is being done now, and since when', () => {
 		assert.deepStrictEqual([own(), stepNow(j.job, step(j))], [['Running the tests of all tasks again, test 2 of 3', began], { words: 'finished; test 2 of 3 is running again', since: last(j) }]);
 		j.add({ e: 'trying', on, n: 1 }, { e: 'trying', on: two, n: 1, id: `${two}/C2` });
 		assert.deepStrictEqual([own(), stepNow(j.job, stepOf(j.job, two)!).words], [['Running the tests of all tasks again, test 3 of 3', began], 'finished; test 2 of 2 is running again']);
+		// AI-51: one start for both tests of T2
+		j.add({ e: 'trying', on: two, n: 1, id: `${two}/C1`, also: [`${two}/C2`] });
+		assert.deepStrictEqual([own(), stepNow(j.job, stepOf(j.job, two)!).words], [['Running the tests of all tasks again, test 2 of 3 and 1 other', began], 'finished; test 1 of 2 and 1 other are running again']);
+		j.add({ e: 'trying', on: two, n: 1, id: `${two}/C1`, as: 'again', also: [`${two}/C2`] });
+		assert.deepStrictEqual(own(), ['Running test 2 of 3 and 1 other once more', began]);
 		// one that was stopped runs once more at the end
 		j.add({ e: 'trying', on: two, n: 1 }, { e: 'trying', on, n: 1, id: `${on}/C1`, as: 'again' });
 		assert.deepStrictEqual([own(), stepNow(j.job, step(j)).words], [['Running test 1 of 3 once more', began], 'finished; test 1 of 3 is running once more']);

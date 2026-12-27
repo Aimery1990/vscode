@@ -472,7 +472,7 @@ function testAt(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, c: IJ
 	}
 	const now = testNow(s.job, step);
 	if (now) {
-		return now.id === c.id ? { words: now.short, since: now.since, waits: now.waits } : undefined;
+		return now.id === c.id || now.also.includes(c.id) ? { words: now.short, since: now.since, waits: now.waits } : undefined;
 	}
 	// (all of them are read together: the time stands above)
 	return c.how === 'look' && !isDone && readingNow(s.job, step) ? { words: 'being read', waits: false } : undefined;

@@ -473,11 +473,13 @@ suite('Agent engine: the view of a job', () => {
 		const cases = tested.cases.map(c => c.id);
 		const n = tested.attempts.length;
 		after('runs', { e: 'trying', on, n, id: cases[cases.length - 1] });
+		after('together', { e: 'trying', on, n, id: cases[cases.length - 1], also: [cases[0]] });
 		after('waits', { e: 'trying', on, n, id: cases[cases.length - 1], as: 'waits', for: ['T2.1'] });
 		after('reads', { e: 'trying', on, n }, { e: 'asks', role: 'verifier', what: 'look at the work', task: 'T3', on });
 		after('decides', { e: 'use', role: 'verifier', what: 'look at the work', task: 'T3', on, calls: 1, input: 1, output: 1, ms: 1 }, { e: 'asks', role: 'judge', what: 'decide', task: 'T3', on });
 		assert.deepStrictEqual(Object.fromEntries(Object.entries(seen).map(([k, x]) => [k, [x.row.includes('<time>'), x.now, x.tests.filter(t => t.endsWith(' runs')).length, x.judge]])), {
 			runs: [true, ['Test 2 of 2 is running<time>'], 1, ['Waits for the check', 'Waits for the check']],
+			together: [true, ['Test 2 of 2 and 1 other are running together<time>'], 2, ['Waits for the check', 'Waits for the check']],
 			waits: [true, ['Test 2 of 2 waits for T2.1<time>'], 0, ['Waits for the check', 'Waits for the check']],
 			reads: [true, ['The Verifier reads the work<time>'], 0, ['Waits for the check', 'Waits for the check']],
 			decides: [true, [], 0, ['The Judge decides', 'The Judge decides']]

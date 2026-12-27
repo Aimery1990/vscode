@@ -19,7 +19,9 @@ export interface IAtWork {
 export interface ITestAtWork extends IAtWork {
 	/** The case. */
 	readonly id: string;
-	/** For its own row, where its name stands already: "running". */
+	/** AI-51: the other cases that run with it, in one start of the program. */
+	readonly also: readonly string[];
+	/** For its own row and those of `also`, where the name stands already: "running". */
 	readonly short: string;
 	/** It does not run yet. */
 	readonly waits: boolean;
@@ -44,6 +46,9 @@ function tryingIn(job: IJob, step: IJobStep): ITrying | undefined {
 	return step === last && checked ? step.trying ?? plan.find(s => s.trying)?.trying : checked && plan.includes(step) ? undefined : step.trying;
 }
 
+/** " and 2 others": the tests that run in the same start (AI-51). */
+const othersWith = (also: readonly string[] | undefined) => also?.length ? ` and ${also.length} other${also.length === 1 ? '' : 's'}` : '';
+
 /** The test that goes on in a step now. */
 export function testNow(job: IJob, step: IJobStep): ITestAtWork | undefined {
 	const now = tryingIn(job, step);
@@ -52,10 +57,11 @@ export function testNow(job: IJob, step: IJobStep): ITestAtWork | undefined {
 	}
 	const all = casesToRun(job, step);
 	const at = all.findIndex(c => c.id === now.id) + 1;
-	const name = at ? `Test ${at} of ${all.length}` : 'A test';
+	const also = now.as === 'waits' ? [] : now.also ?? [];
+	const name = `${at ? `Test ${at} of ${all.length}` : 'A test'}${othersWith(also)}`;
 	const others = listOf(now.for ?? []);
-	const short = now.as === 'waits' ? `waits for ${others || 'another test'}` : now.as === 'again' ? 'running once more' : now.as === 'before' ? 'tried before the work' : 'running';
-	return { id: now.id, short, waits: now.as === 'waits', words: `${name} ${now.as === 'waits' ? '' : 'is '}${short}`, since: Date.parse(now.at) };
+	const short = now.as === 'waits' ? `waits for ${others || 'another test'}` : now.as === 'again' ? 'running once more' : now.as === 'before' ? 'tried before the work' : also.length ? 'running together' : 'running';
+	return { id: now.id, also, short, waits: now.as === 'waits', words: `${name} ${now.as === 'waits' ? '' : also.length ? 'are ' : 'is '}${short}`, since: Date.parse(now.at) };
 }
 
 /** UI-237: everything is looked at once more at the end. (A task it added is work again: then this is over until the next look.) */
@@ -116,7 +122,7 @@ export function stepNow(job: IJob, step: IJobStep, replies?: RepliesNow): IAtWor
 	if (test && isFinalCheck(job)) {
 		// (else it reads as if the task were worked on again)
 		const { words, since } = small(test);
-		return { words: `finished; ${words.replace(/ is running$/, ' is running again')}`, since };
+		return { words: `finished; ${words.replace(/ (is|are) running(?: together)?$/, ' $1 running again')}`, since };
 	}
 	const checks = test ?? decidingNow(job, step) ?? readingNow(job, step);
 	if (checks) {
@@ -166,7 +172,7 @@ export function jobNow(job: IJob, events: readonly JobEvent[]): IAtWork | undefi
 		const test = a ? undefined : job.tasks.flatMap(t => t.steps).find(s => s.trying)?.trying;
 		const place = test && placeOfAll(job, test.id);
 		// (a second time, mostly after all the others: the number would seem to go back)
-		const tests = test?.as === 'again' ? `Running ${place ? `test ${place.at} of ${place.all}` : 'a test'} once more` : `Running the tests of all tasks again${place ? `, test ${place.at} of ${place.all}` : ''}`;
+		const tests = test?.as === 'again' ? `Running ${place ? `test ${place.at} of ${place.all}` : 'a test'}${othersWith(test.also)} once more` : `Running the tests of all tasks again${place ? `, test ${place.at} of ${place.all}${othersWith(test?.also)}` : ''}`;
 		return { words: a ? 'Final check: comparing the finished work with your request' : test ? tests : 'Final check', since: a ? since(a) : began && Date.parse(began.at) };
 	}
 	const words: Partial<Record<JobRole, string>> = { planner: 'Planning the work', verifier: job.phase === 'writing' ? 'Checking the answer' : 'Checking the finished work', judge: 'Deciding what to do next', writer: 'Writing the answer' };
