@@ -325,15 +325,20 @@ export class Acceptance {
 		const paths = [...new Set([...job.tasks.flatMap(t => t.files.map(f => f.path)), ...facts.changedPaths()])];
 		// (the files as they were before anybody changed one)
 		const start = job.tasks.flatMap(t => t.steps.flatMap(s => s.attempts)).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
-		const files = start !== undefined && host.points && paths.length ? await host.points.since(start, paths) : [];
+		const all = start !== undefined && host.points && paths.length ? await host.points.since(start, paths) : [];
+		// (AI-43: what nobody knows the author of is shown by itself: nothing of it is put back, no test is asked for because of it)
+		const unsure = facts.unsure().filter(u => !all.length || all.some(f => f.path === u.path));
+		const isUnsure = (path: string) => unsure.some(u => u.path === path);
+		const files = all.filter(f => !isUnsure(f.path));
+		const own = paths.filter(p => !isUnsure(p));
 		const diff = diffsText(files, DIFF_CHARS);
-		const project = paths.length ? await host.testsOf(paths, token) : undefined;
+		const project = own.length ? await host.testsOf(own, token) : undefined;
 		const tests = (project?.files ?? []).map(file => ({ file, ran: this.howItRan(file, project!.commands, broken) }));
 		let asked = 0;
-		const now = diff ? [] : await this.e.checks.asTheyAre(paths, DIFF_CHARS, token);
+		const now = diff ? [] : await this.e.checks.asTheyAre(own, DIFF_CHARS, token);
 		const reply = await roles.look<IAcceptReply>({
 			role: 'verifier', what: 'check the finished work against the request', system: ACCEPT_PROMPT,
-			user: acceptRequest(job, { diff, files: now, asides: facts.asides().filter(a => !diff || files.some(f => f.path === a.path)), known, tests, differ: this.e.checks.filesThatDiffer() }),
+			user: acceptRequest(job, { diff, files: now, unsure, meanwhile: diffsText(all.filter(f => isUnsure(f.path)), DIFF_CHARS), known, tests, differ: this.e.checks.filesThatDiffer() }),
 			read: json => readAccept(json, job, asked++ > 0), maxTurns: ACCEPT_TURNS
 		}, token);
 		if (!reply.value) {
@@ -377,7 +382,7 @@ export class Acceptance {
 		const all = tests.flat();
 		return this.addTask({
 			title: `Repair: ${titleOf(tests.map(([b]) => b.c.what))}`, why: each.join('\n\n'), serves: [...new Set(all.flatMap(b => b.t.serves))],
-			doneWhen: [...new Set(tests.map(([b]) => b.c.covers || b.c.what))], changes: [...new Set(all.flatMap(b => b.t.files.map(f => f.path)))], repairs: all[0].t.id, broke: all.map(b => b.c.id)
+			doneWhen: [...new Set(tests.map(([b]) => b.c.covers || b.c.what))], changes: [...new Set(all.flatMap(b => b.t.files.filter(f => !f.unsure).map(f => f.path)))], repairs: all[0].t.id, broke: all.map(b => b.c.id)
 		});
 	}
 

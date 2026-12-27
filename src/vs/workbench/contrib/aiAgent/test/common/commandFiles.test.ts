@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { filesOfCommand } from '../../common/commandFiles.js';
+import { changesByKind, filesOfCommand } from '../../common/commandFiles.js';
 
 /** AI-07: a file a command works on by its name is taken for its own change; one it only reads, runs or commits is not. */
 suite('AI-07 the files a command works on', () => {
@@ -23,6 +23,20 @@ suite('AI-07 the files a command works on', () => {
 		['python3 -c "open(\'../src/a.ts\',\'w\')"', [false, true, false]], ['rm "src/my file.txt"', [false, false, true]], ['npm test', [false, false, false]], ['node ba.ts a.tsx a.ts.map lib/a.ts', [false, false, false]],
 		['tool --out=./a.ts;ls', [true, true, false]], ['node src\\a.ts', [false, false, false]], ['node fix.js src\\a.ts', [false, true, false]], ['', [false, false, false]]
 	]));
+
+	test('AI-43: what a command changes by its kind, though it does not name it', () => {
+		const files = ['/proj/src/a.ts', '/proj/package.json', '/proj/build/x.js'];
+		for (const [command, want] of [
+			['git checkout main', [true, true, true]], ['git -C . stash pop', [true, true, true]], ['git stash list && node a.js', [false, false, false]], ['git commit -am x', [false, false, false]], ['bash -c "git merge x"', [true, true, true]],
+			['npm install lodash', [false, true, false]], ['yarn', [false, true, false]], ['npm test', [false, false, false]], ['npm run format', [false, false, false]], ['node gen.js src', [false, false, false]],
+			['npx prettier --write .', [true, true, true]], ['npx prettier --write src', [true, false, false]], ['npx prettier --check .', [false, false, false]], ['cd src && eslint --fix .', [true, false, false]], ['ruff check --fix', [true, true, true]],
+			['cd /other && black .', [false, false, false]], ['rm -rf build', [false, false, true]], ['cp -r x /proj/src', [true, false, false]], ['cargo fmt', [true, true, true]], ['', [false, false, false]]
+		] as const) {
+			assert.deepStrictEqual([files.map(f => changesByKind(command, '/proj')(f)), command], [want, command]);
+		}
+		// (nobody knows the folder it runs in: a folder is found by its name)
+		assert.deepStrictEqual(['prettier --write src', 'prettier --write .', 'rm -rf lib'].map(c => changesByKind(c)('/proj/src/a.ts')), [true, true, false]);
+	});
 
 	test('not what it only reads, runs, tests or commits; what another part of the line writes counts', () => check([
 		['node --test src/a.ts', [false, false, false]], ['node a.ts', [false, false, false]], ['npx jest src/a.ts', [false, false, false]], ['npm test -- src/a.ts', [false, false, false]],

@@ -152,6 +152,8 @@ export interface IJobAction {
 export interface IJobFile {
 	readonly path: string;
 	readonly change: 'created' | 'changed' | 'deleted';
+	/** AI-43: it changed while a command ran that does not name it: nobody knows who wrote it (JobFacts.unsure). */
+	readonly unsure?: true;
 }
 
 /**

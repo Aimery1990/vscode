@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { groupByMap } from '../../../../../base/common/collections.js';
 import { AgentLoopEvent, AgentStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
@@ -10,7 +11,7 @@ import { withLanguageRule } from '../../common/answerLanguage.js';
 import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
-import { buildsProgram } from '../../common/orchestration/builtProgram.js';
+import { buildsProgram, isTemporary } from '../../common/orchestration/builtProgram.js';
 import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
@@ -23,6 +24,7 @@ import { withoutQuestion } from '../../common/orchestration/testResults.js';
 import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
+import { someNames } from '../../common/restorePoints.js';
 import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
@@ -49,6 +51,8 @@ export interface IJobEngine {
 	readonly roles: RoleCalls;
 	readonly checks: Verification;
 	readonly facts: JobFacts;
+	/** AI-43: the changed files nobody knows the author of that the user was told of. */
+	readonly toldOfUnsure: Set<string>;
 	readonly budget: JobBudget;
 	/** Lets a test run while no other task changes anything. */
 	readonly gate: WriteGate;
@@ -885,7 +889,7 @@ export class TaskWorker {
 		let said: IJudgeReply | undefined;
 		const reply = await this.e.roles.ask<IJudgeReply>({
 			role: 'judge', what: 'decide', task: this.task.id, on: step.id, answers: 3, system: JUDGE_PROMPT,
-			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), known, language: this.host.language }),
+			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), meanwhile: await this.diffOf(step, true), known, language: this.host.language }),
 			read: json => {
 				const r = said = readJudgeReply(json, step);
 				const problems = judgeProblems(r, job, this.task, step, attempt, allowed, rules);
@@ -917,14 +921,7 @@ export class TaskWorker {
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
 		}
-		for (const a of await this.asides(step)) {
-			const begins = `${a.path} was there before, and it changed while `;
-			const text = this.host.mask(`${begins}${a.shared ? `this command and another one ran at the same time: ${inOneLine([a.command])}. Nobody can tell which of them wrote that` : `a command ran that does not name it (${inOneLine([a.command])})`}. Look whether you want that.`);
-			// (each of the tasks whose commands ran at the same time has a word for the same change: once is enough)
-			if (!this.store.job.notes.some(n => n.text === text || (a.shared && n.text.startsWith(this.host.mask(begins))))) {
-				this.store.add({ e: 'note', text });
-			}
-		}
+		await this.tellOfUnsure(step);
 		await this.host.points?.keep(`${step.id} (${step.title})`);
 		const next = this.step;
 		if (next) {
@@ -1051,6 +1048,11 @@ export class TaskWorker {
 
 	// ----- the files -----
 
+	/** AI-43: the changed files of this task nobody knows the author of. */
+	private unsurePaths(): ReadonlySet<string> {
+		return new Set(this.e.facts.unsure(this.task.id).map(u => u.path));
+	}
+
 	/** What differs from the beginning of the attempt. */
 	private async noteChanges(step: IJobStep, attempt: IJobAttempt): Promise<void> {
 		const paths = [...this.changedNow];
@@ -1060,6 +1062,8 @@ export class TaskWorker {
 		const files: IJobFile[] = attempt.before && this.host.points
 			? (await this.host.points.since(attempt.before, paths)).map(f => ({ path: f.path, change: f.before === undefined ? 'created' : f.after === undefined ? 'deleted' : 'changed' }))
 			: paths.map(path => ({ path, change: 'changed' }));
+		const unsure = this.unsurePaths();
+		files.forEach((f, i) => { files[i] = unsure.has(f.path) ? { ...f, unsure: true } : f; });
 		if (JSON.stringify(files) === JSON.stringify(attempt.files)) {
 			// (noted in between already)
 			return;
@@ -1093,7 +1097,8 @@ export class TaskWorker {
 	private async openPlaces(token: CancellationToken): Promise<string | undefined> {
 		const { step, host } = this;
 		const { facts } = this.e;
-		const paths = [...new Set([...step?.attempts.flatMap(a => a.files.map(f => f.path)) ?? [], ...this.changedNow])];
+		const unsure = this.unsurePaths();
+		const paths = [...new Set([...step?.attempts.flatMap(a => a.files.map(f => f.path)) ?? [], ...this.changedNow])].filter(p => !unsure.has(p));
 		const from = step?.attempts.find(a => a.before)?.before;
 		const isNew = (place: string) => !this.toldPlaces.has(place) && !!this.toldPlaces.add(place);
 		try {
@@ -1117,6 +1122,18 @@ export class TaskWorker {
 		}
 	}
 
+	/** AI-43: the user hears once of each file that was there before and that nobody knows who changed it: it stays as it is. */
+	private async tellOfUnsure(step: IJobStep): Promise<void> {
+		const from = step.attempts.find(a => a.before)?.before;
+		const all = this.e.facts.unsure(this.task.id).filter(u => !u.isNew && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.e.toldOfUnsure.has(u.path));
+		const differ = all.length && from !== undefined && this.host.points ? await this.host.points.since(from, all.map(u => u.path)) : undefined;
+		for (const [command, files] of groupByMap(all.filter(u => !differ || differ.some(d => d.path === u.path)), u => u.command)) {
+			files.forEach(u => this.e.toldOfUnsure.add(u.path));
+			const them = files.length > 1 ? 'them' : 'it';
+			this.store.add({ e: 'note', text: this.host.mask(`${someNames(files.map(u => u.path), 6)} changed while a command ran that does not name ${them} (${inOneLine([command])}). Nobody can tell who wrote that, so AI Agent left ${them} as ${files.length > 1 ? 'they are' : 'it is'}. Look whether you want that.`) });
+		}
+	}
+
 	/** The files a command changed by the way (JobFacts.asides), as far as they are still different and the plan does not name them. */
 	private async asides(step: IJobStep | undefined): Promise<readonly IAside[]> {
 		const planned = (t: IJobTask) => [...t.changes, ...t.steps.flatMap(s => s.files)];
@@ -1129,10 +1146,11 @@ export class TaskWorker {
 		return found.filter(a => differ.some(d => d.path === a.path));
 	}
 
-	/** What the step changed so far, over all its attempts (empty: nothing, or no copies are kept here). */
-	private async diffOf(step: IJobStep): Promise<string> {
+	/** What the step changed so far, over all its attempts (empty: nothing, or no copies are kept here). `unsure`: only the files nobody knows the author of, which are left out else. */
+	private async diffOf(step: IJobStep, unsure = false): Promise<string> {
 		const from = step.attempts.find(a => a.before)?.before;
-		const paths = [...new Set(step.attempts.flatMap(a => a.files.map(f => f.path)))];
+		const nobodys = this.unsurePaths();
+		const paths = [...new Set(step.attempts.flatMap(a => a.files.map(f => f.path)))].filter(p => nobodys.has(p) === unsure);
 		return from && paths.length && this.host.points ? diffsText(await this.host.points.since(from, paths), DIFF_CHARS) : '';
 	}
 
@@ -1155,7 +1173,8 @@ export class TaskWorker {
 	/** The files of this task that are not committed, when the job commits. */
 	private async openCommits(): Promise<readonly string[]> {
 		const all = this.store.job.commits ? await this.host.notCommitted?.() ?? [] : [];
-		const mine = this.e.facts.changedPaths(this.task.id);
+		const unsure = this.unsurePaths();
+		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.has(p));
 		return all.filter(f => mine.some(m => m === f || m.endsWith(`/${f}`)));
 	}
 

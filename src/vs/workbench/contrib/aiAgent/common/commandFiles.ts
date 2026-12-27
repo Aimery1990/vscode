@@ -184,6 +184,59 @@ export function filesOfCommand(command: string, cls: ICommandClass = classifyCom
 	};
 }
 
+/** Package managers, the words with which they change their lists, and what they keep. */
+const PACKAGES = /^(?:npm|yarn|pnpm|bun|pip[\d.]*|pipenv|poetry|uv|cargo|go|bundle|gem|composer|pod)$/;
+const CHANGES_LISTS = /^(?:install|i|ci|add|remove|rm|uninstall|un|update|up|upgrade|dedupe|audit|lock|sync|link|init|version|get|mod|require|exec|dlx|download|tidy)$/;
+const LISTS = /(?:^|\/)(?:package\.json|[\w.-]*lock(?:file)?(?:\.\w+)?|npm-shrinkwrap\.json|pnpm-workspace\.yaml|pyproject\.toml|Pipfile|Cargo\.toml|go\.(?:mod|sum)|Gemfile|Podfile|composer\.json|requirements[\w.-]*\.txt)$|(?:^|\/)(?:node_modules|vendor|Pods|\.venv|\.yarn)\//;
+/** Programs that write the files anew that lie in the folders they are given (without one: in the folder they run in). */
+const CORRECTORS: readonly (readonly [name: RegExp, words: RegExp])[] = [
+	[/^prettier$/, /(?:^| )(?:--write|-w)(?: |$)/], [LINTERS, /(?:^| )(?:--fix\S*|--write|--apply\S*|format|-[aA])(?: |$)/], [/^(?:black|isort|autopep8|rustfmt|swiftformat|ktlint)$/, /^/], [/^gofmt$/, /(?:^| )-w(?: |$)/],
+	[/^(?:clang-format|autoflake)$/, /(?:^| )(?:-i|--in-place)(?: |$)/], [/^(?:cargo|go|deno|dprint|terraform|dotnet|mix|zig)$/, /^(?:fmt|format)(?: |$)/], [/^dart$/, /^(?:format|fix)(?: |$)/]
+];
+/** They write, move or remove whole folders. */
+const ON_FOLDERS = /^(?:rm|rmdir|mv|cp|rsync|ditto|unzip|tar|ln|install|chmod|chown|touch)$/;
+
+/**
+ * AI-43: whether a command line works on a file by its kind, though it does not name it: git brings another state of the
+ * project, a package manager writes its lists, a program that corrects code goes through a folder. Not what a script does
+ * (npm run format, node gen.js): nobody sees that from the line.
+ */
+export function changesByKind(command: string, from?: string, cls: ICommandClass = classifyCommand(command)): IsNamed {
+	const is: IsNamed[] = [];
+	const isRoot = (p: string) => /^(?:\/|[A-Za-z]:\/)/.test(p);
+	/** The folder the part runs in, from the root; undefined: not known. */
+	let folder = from !== undefined && isRoot(slashes(from)) ? slashes(from) : undefined;
+	for (const s of cls.segments) {
+		const { name, args } = programOf(s.words);
+		const plain = args.filter(w => !w.v.startsWith('-')).map(w => slashes(w.v));
+		const text = args.map(w => w.v).join(' ');
+		/** What a word means, from the root when that is known. */
+		const inside = (word: string) => posix.normalize(isRoot(word) || folder === undefined ? word : posix.join(folder, word)).replace(/(?<=.)\/$/, '');
+		const below = (words: readonly string[]) => {
+			const all = words.filter(w => !/^(?:~|\$)/.test(w)).map(inside);
+			is.push(path => all.some(f => f === '.' || (isRoot(f) ? slashes(path).startsWith(f === '/' ? f : `${f}/`) : slashes(path).includes(`/${f.replace(/^(?:\.\.\/)+/, '')}/`))));
+		};
+		if (name === 'cd' || name === 'pushd') {
+			const to = plain[0] === undefined || s.toPipe ? folder : /^(?:~|\$)/.test(plain[0]) ? undefined : inside(plain[0]);
+			folder = to !== undefined && isRoot(to) ? to : undefined;
+		} else if (SHELL.test(name) && args.some(w => /^-\w*c$/.test(w.v))) {
+			const inner = args[args.findIndex(w => /^-\w*c$/.test(w.v)) + 1];
+			is.push(...(inner ? [changesByKind(inner.v, folder)] : []));
+		} else if (name === 'git') {
+			is.push(...(GIT_WRITES.has(gitCommand(args) ?? '') && !args.some(w => ONLY_LOOKS.test(w.v)) && !/\bstash (?:list|show)\b/.test(text) ? [() => true] : []));
+		} else if (CORRECTORS.some(([n, words]) => n.test(name) && words.test(text)) && !args.some(w => ONLY_LOOKS.test(w.v))) {
+			const where = plain.slice(/^(?:fmt|format|fix|check|lint)$/.test(plain[0] ?? '') ? 1 : 0);
+			below(where.length ? where : ['.']);
+		} else if (PACKAGES.test(name)) {
+			// (yarn alone installs)
+			is.push(...((plain[0] === undefined ? name === 'yarn' : CHANGES_LISTS.test(plain[0])) ? [(path: string) => LISTS.test(slashes(path))] : []));
+		} else if (ON_FOLDERS.test(name)) {
+			below(plain);
+		}
+	}
+	return (path, isNew) => is.some(f => f(path, isNew));
+}
+
 /** Whether a text names a file (its full path), from whatever folder. */
 function isNamedIn(text: string, file: string): boolean {
 	const name = file.slice(file.lastIndexOf('/') + 1);

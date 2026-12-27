@@ -91,7 +91,7 @@ suite('AI-07 what the program sees in a change', () => {
 		assert.strictEqual(openPlaces([], [], [{ path: '/p/data/books.json', command: 'npm test 2>&1 |\n  tail -40' }]), lines(
 			'Not taken yet. The program looked at what changed:',
 			'- /p/data/books.json was there before, and you did not write it: it changed while this ran: npm test 2>&1 | tail -40',
-			'Look at what is different in a file like that. When a test or a try-out of yours wrote it, it wrote into real data: take that out again, and let the test work on a copy. When it was asked for, or somebody else may have saved the file, leave it as it is and say so in your report.'
+			'You know what your commands run. Only when a test or a try-out of yours writes exactly this, it wrote into real data: take that out again, and let the test work on a copy. Else the user or another program saved the file at that time: leave it as it is, and do nothing about it.'
 		));
 	});
 });

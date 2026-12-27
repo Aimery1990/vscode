@@ -207,6 +207,6 @@ export function openPlaces(lacking: readonly { readonly path: string; readonly n
 	return lines.length ? `Not taken yet. The program looked at what changed:\n${lines.join('\n')}\n${[
 		lacking.length ? 'Import what is missing.' : '',
 		uses.length ? 'Read each of these places and run it once with an input it really gets: what worked there must still work, unless the request changes it.' : '',
-		asides.length ? 'Look at what is different in a file like that. When a test or a try-out of yours wrote it, it wrote into real data: take that out again, and let the test work on a copy. When it was asked for, or somebody else may have saved the file, leave it as it is and say so in your report.' : ''
+		asides.length ? 'You know what your commands run. Only when a test or a try-out of yours writes exactly this, it wrote into real data: take that out again, and let the test work on a copy. Else the user or another program saved the file at that time: leave it as it is, and do nothing about it.' : ''
 	].filter(x => x).join(' ')}` : undefined;
 }

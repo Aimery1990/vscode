@@ -55,6 +55,8 @@ interface ICall {
 	/** The task it works for, when several are worked on at the same time. */
 	readonly task: string | undefined;
 	readonly began: number;
+	/** The files a file tool writes in this call: another call may write the same one meanwhile, and it is still the work of the run. */
+	readonly writes: Set<string>;
 	/** A command: whether it works on the file. */
 	isNamed?: (path: string, isNew: boolean) => boolean;
 	/**
@@ -64,11 +66,16 @@ interface ICall {
 	readonly held: Map<string, { readonly bytes: VSBuffer | null; readonly left: RestoreContent | undefined; readonly program?: boolean }>;
 }
 
+/** The path that means every file the run changed, also what only changed while a command ran. */
+const ALL_FILES = '*';
+
 /** What going back did: the files put back, the ones left as they are with the reason, the ones somebody else's change is gone from too. */
 interface IWentBack {
 	readonly done: readonly IFileBeforeAfter[];
 	readonly left: readonly string[];
 	readonly mixed: readonly string[];
+	/** AI-43: the ones that changed while a command ran that does not name them, put back all the same. */
+	readonly guessed: readonly string[];
 	/** The point with the files as they were before. */
 	readonly undo?: number;
 	/** Why nothing was tried at all. */
@@ -185,7 +192,7 @@ export class RestorePointRun {
 
 	/** What one call uses until its `after` (ICodingToolContext.restore). `task`: the task it works for, when several are worked on at the same time. */
 	begin(task?: string): IRestoreCall {
-		const call: ICall = { task, began: Date.now(), held: new Map() };
+		const call: ICall = { task, began: Date.now(), writes: new Set(), held: new Map() };
 		this.calls.add(call);
 		return {
 			hold: (path, bytes, program) => {
@@ -195,6 +202,7 @@ export class RestorePointRun {
 			},
 			aboutToChange: async path => {
 				this.writing.set(path, call);
+				call.writes.add(path);
 				await this.inOrder(() => this.keepFirst(call, path));
 			},
 			names: isNamed => { call.isNamed = isNamed; },
@@ -260,7 +268,7 @@ export class RestorePointRun {
 				if (f.after === undefined && (held?.program ?? f.program)) {
 					entry.program = true;
 				}
-				if (!wrote && !call.isNamed?.(f.path, before.hash === null) && (before.hash === NOT_KEPT || before.hash !== entry.last)) {
+				if (!wrote && !call.writes.has(f.path) && !call.isNamed?.(f.path, before.hash === null) && (before.hash === NOT_KEPT || before.hash !== entry.last)) {
 					// (somebody may have saved it while the command ran)
 					entry.unsure = Math.max(lastPointWithout(this.index, f.path, entry.last) ?? 0, entry.unsure ?? 0);
 				}
@@ -792,7 +800,9 @@ export class RestorePointRun {
 		if (!point) {
 			return noPoint();
 		}
-		const raw = typeof args.path === 'string' ? args.path.trim() : '';
+		const asked = typeof args.path === 'string' ? args.path.trim() : '';
+		// (AI-43: the answer names this word: all files, also those perhaps somebody else wrote)
+		const every = asked === ALL_FILES && action === 'restore', raw = every ? '' : asked;
 		const paths: string[] = [];
 		for (const path of raw ? [raw] : this.changedBy(task).filter(p => !this.index.files[p].never)) {
 			const r = await check(path);
@@ -808,7 +818,7 @@ export class RestorePointRun {
 			return fail('This run changed no file that could be kept.');
 		}
 		// (another task may have kept points while the paths were checked, and this one went)
-		return this.order.queue(async () => !this.index.points.includes(point) ? noPoint() : action === 'compare' ? this.compare(point, paths, !!raw) : this.restore(point, paths, task));
+		return this.order.queue(async () => !this.index.points.includes(point) ? noPoint() : action === 'compare' ? this.compare(point, paths, !!raw) : this.restore(point, paths, task, every || !!raw));
 	}
 
 	/** The files a task changed; without a task: all of the run. */
@@ -820,6 +830,7 @@ export class RestorePointRun {
 		const paths = this.changedBy(task);
 		const left = paths.filter(p => this.index.files[p].why).map(p => this.named(p));
 		const used = paths.length > 0;
+		const unsure = paths.filter(p => this.index.files[p].unsure !== undefined && this.index.files[p].last !== null);
 		const points = this.index.points.filter(p => p.kind !== 'test');
 		// (tests keep points for the user too: they must not push the points of the work out of the list)
 		const saved = points.slice(1).filter(p => p.kind === 'saved').slice(-RESTORE_LIMITS.listedSaved);
@@ -828,7 +839,8 @@ export class RestorePointRun {
 		return {
 			success: true,
 			points: used ? shown.map(p => `${p.n}: ${pointTitle(p)}${p.kind === 'start' ? '' : ` (${this.names(Object.keys(p.files))})`}`) : [],
-			...(used ? { files_you_changed: paths.map(p => this.host.shown(p)) } : { note: 'You changed no file yet.' }),
+			...(used ? { files_you_changed: paths.filter(p => !unsure.includes(p)).map(p => this.host.shown(p)) } : { note: 'You changed no file yet.' }),
+			...(unsure.length ? { changed_while_a_command_ran: `${someNames(unsure.map(p => this.host.shown(p)), 12)}: the command does not name ${unsure.length > 1 ? 'them' : 'it'}, so perhaps somebody else wrote that` } : {}),
 			...(left.length ? { some_contents_not_kept: left } : {}),
 			...(this.index.leftOut ? { files_of_earlier_rounds: this.index.leftOut } : {}),
 			...(this.index.more?.length ? { too_many_files: `only the first ${RESTORE_LIMITS.files} are kept, not: ${this.names(this.index.more)}` } : {})
@@ -878,9 +890,9 @@ export class RestorePointRun {
 		}
 	}
 
-	private async restore(point: IRestorePoint, paths: readonly string[], task: string | undefined): Promise<IRestoreToolRun> {
+	private async restore(point: IRestorePoint, paths: readonly string[], task: string | undefined, named: boolean): Promise<IRestoreToolRun> {
 		const n = point.n;
-		const { done, left, mixed, undo, failed } = await this.goBack(point, paths, { tool: true, task });
+		const { done, left, mixed, guessed, undo, failed } = await this.goBack(point, paths, { tool: true, task, named });
 		if (!done.length) {
 			return failed ? fail(failed) : left.length ? fail(`Nothing was put back. ${left.join('; ')}.`) : { data: { success: true, note: `The files are already as at point ${n}.` } };
 		}
@@ -888,7 +900,7 @@ export class RestorePointRun {
 		return {
 			data: {
 				success: true, put_back: names, ...(left.length ? { not_put_back: left } : {}),
-				...(mixed.length ? { note: this.mixedNote(mixed, n, undo) } : {}),
+				...(mixed.length || guessed.length ? { note: [...(mixed.length ? [this.mixedNote(mixed, n, undo)] : []), ...(guessed.length ? [this.guessedNote(guessed, undo)] : [])].join(' ') } : {}),
 				undo: `restore point ${undo}`
 			},
 			files: done,
@@ -900,19 +912,26 @@ export class RestorePointRun {
 		return `Changes somebody else made to ${someNames(names)} after point ${n} are gone from the file too; they are in point ${undo}.`;
 	}
 
+	private guessedNote(names: readonly string[], undo: number | undefined): string {
+		return `${someNames(names)} changed while a command ran that does not name ${names.length > 1 ? 'them' : 'it'}: perhaps somebody else wrote that. If so, bring it back from point ${undo}.`;
+	}
+
 	/**
 	 * Puts files back to a point, for the tool (`tool`: its words are for the agent) and for the engine. What somebody else
 	 * changed after the run's last change is left as it is. So is a file that another task than `task` changed after the
-	 * point: its work would be gone (nobody said for which task: a file that more than one changed).
+	 * point: its work would be gone (nobody said for which task: a file that more than one changed). And what only changed
+	 * while a command ran, unless the file was asked for by its name or with ALL_FILES (`named`): then it is said that it may be somebody's work.
 	 *
 	 * The engine goes back without being asked: it also leaves what somebody else changed, or may have changed, at any time
 	 * after the point (`proven`: that these changes are a test's own was tried out), and what the run may not change now.
 	 */
-	private async goBack(point: IRestorePoint, paths: readonly string[], { tool, task, proven, again }: { readonly tool: boolean; readonly task?: string; readonly proven?: boolean; /** It took them away itself a moment before AnyAgent ended (the record may not say that yet). */ readonly again?: boolean }): Promise<IWentBack> {
+	private async goBack(point: IRestorePoint, paths: readonly string[], { tool, task, named, proven, again }: { readonly tool: boolean; readonly task?: string; readonly named?: boolean; readonly proven?: boolean; /** It took them away itself a moment before AnyAgent ended (the record may not say that yet). */ readonly again?: boolean }): Promise<IWentBack> {
 		const n = point.n;
 		const leave = tool ? 'so it was not overwritten. Read it and edit it instead' : 'so it was left as it is';
 		const then = contentsAt(this.index, n);
 		const left: string[] = [];
+		const notMine: string[] = [];
+		const guessed: string[] = [];
 		const todo: { path: string; to: RestoreContent; bytes?: VSBuffer; now: Now }[] = [];
 		for (const path of paths) {
 			const to = at(then, path);
@@ -935,14 +954,20 @@ export class RestorePointRun {
 										: await this.host.mayChange(path) ? undefined : `this run may not change it without asking, ${leave}`;
 			if (why) {
 				left.push(`${this.host.shown(path)}: ${why}`);
+			} else if (tool && !named && unsure) {
+				notMine.push(this.host.shown(path));
 			} else {
 				todo.push({ path, to, bytes, now });
 			}
 		}
+		if (notMine.length) {
+			const [them, are] = notMine.length > 1 ? ['them', 'they are'] : ['it', 'it is'];
+			left.push(`${someNames(notMine, 12)}: changed while a command ran that does not name ${them}. Perhaps somebody else wrote that, so ${are} left as ${are}. When you know that your command wrote ${them}, restore ${notMine.length > 1 ? `one by its path, or all with the path "${ALL_FILES}"` : 'it by its path'}`);
+		}
 		const done: IFileBeforeAfter[] = [];
 		const mixed: string[] = [];
 		if (!todo.length) {
-			return { done, left, mixed };
+			return { done, left, mixed, guessed };
 		}
 		// going back can be undone: the state now is kept first, or nothing is changed
 		let undo: number;
@@ -951,7 +976,7 @@ export class RestorePointRun {
 			undo = (await this.addPoint(proven ? 'test' : 'back', `going back to point ${n}`))?.n ?? this.newest.n;
 			await this.save();
 		} catch (err) {
-			return { done, left, mixed, failed: `Nothing was put back: the files as they are now could not be kept first. Original error: ${errText(err)}` };
+			return { done, left, mixed, guessed, failed: `Nothing was put back: the files as they are now could not be kept first. Original error: ${errText(err)}` };
 		}
 		const kept = contentsAt(this.index, undo);
 		for (const { path, to, bytes, now } of todo) {
@@ -974,6 +999,8 @@ export class RestorePointRun {
 				entry.last = to;
 				if (entry.others !== undefined && entry.others >= n) {
 					mixed.push(name);
+				} else if ((entry.unsure ?? 0) >= n && !proven) {
+					guessed.push(name);
 				}
 				// (what anybody changed after the point is gone from it)
 				const { others, unsure, by } = marksAt(this.index, n, path);
@@ -990,7 +1017,7 @@ export class RestorePointRun {
 		}
 		await this.save().catch(() => undefined);
 		await this.host.wentBack?.(todo.filter(f => done.some(d => d.path === f.path)));
-		return { done, left, mixed, undo };
+		return { done, left, mixed, guessed, undo };
 	}
 }
 

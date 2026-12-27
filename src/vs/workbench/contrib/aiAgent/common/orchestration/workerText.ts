@@ -10,7 +10,7 @@ import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
-import { isUpToTheRequest } from './jobText.js';
+import { howChanged, isUpToTheRequest } from './jobText.js';
 import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
@@ -222,7 +222,7 @@ function gifts(job: IJob, t: IJobTask): string {
 	const text = [...new Set(from)].filter(x => x.result || x.artifacts.length).map(x => [
 		`${x.id} ${x.title}`,
 		x.result ? cut(x.resultInFull ?? x.result, LIMITS.result) : x.artifacts.map(a => `${a.name}: ${cut(allOf(a) ?? '', LIMITS.artifact)}`).join('\n'),
-		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${f.change})`).join(', ')}` : ''
+		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${howChanged(f)})`).join(', ')}` : ''
 	].filter(l => l).join('\n')).join('\n\n');
 	return section(children.length ? 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', withReadAgain(text));
 }
@@ -357,7 +357,7 @@ export function closingMessage(t: IJobTask, o: { readonly commit: readonly strin
 /** What the Executor said about accepted work; the program's own words when it never reported. */
 export function acceptedText(a: IJobAttempt | undefined): string {
 	return !a?.report ? '' : a.report.by !== 'stall' && a.report.by !== 'checkpoint' ? allOf(a.report)!
-		: `${a.check.every(r => r.got === 'pass') ? 'It is done and all its tests passed.' : 'No test of it failed, and some gave no result.'} The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
+		: `${a.check.every(r => r.got === 'pass') ? 'It is done and all its tests passed.' : 'No test of it failed, and some gave no result.'} The AI gave no report of its own.${a.files.some(f => !f.unsure) ? ` Files: ${a.files.filter(f => !f.unsure).map(f => f.path).join(', ')}` : ''}`;
 }
 
 /** What the other tasks and the final answer get from a task: the reports of its accepted steps. */

@@ -100,9 +100,12 @@ export function jobEventLine(ev: JobEvent): IRunLogLine | undefined {
 	const { at, e, ...fields } = ev;
 	return {
 		t: JOB_LINE, at, e,
-		...Object.fromEntries(Object.entries(fields).map(([k, v]) => [nameInLine(k), k === 'files' && (ev.e === 'changed' || ev.e === 'result') ? ev.files.map(f => ({ path: f.path, how_changed: f.change })) : v]))
+		...Object.fromEntries(Object.entries(fields).map(([k, v]) => [nameInLine(k), k === 'files' && (ev.e === 'changed' || ev.e === 'result') ? ev.files.map(f => ({ path: f.path, how_changed: f.change, ...(f.unsure ? { author: NOT_KNOWN } : {}) })) : v]))
 	};
 }
+
+/** AI-43: the author of a changed file (IJobFile.unsure). */
+const NOT_KNOWN = 'not known';
 
 /** An id the program made: T1, T2.1/S3, T1/S1/C2, R4, Q1. */
 const OWN_ID = /^[A-Z]\d+(?:\.\d+)*(?:\/[A-Z]\d+)*$/;
@@ -143,7 +146,7 @@ const str = (v: unknown) => typeof v === 'string' ? v : undefined;
 const num = (v: unknown) => typeof v === 'number' && isFinite(v) ? v : undefined;
 const FILE_CHANGES: readonly unknown[] = ['created', 'changed', 'deleted'];
 
-function isFile(v: unknown): v is { readonly path: string; readonly how_changed: IJobFile['change'] } {
+function isFile(v: unknown): v is { readonly path: string; readonly how_changed: IJobFile['change']; readonly author?: unknown } {
 	const f = v as { readonly path?: unknown; readonly how_changed?: unknown } | undefined;
 	return typeof f?.path === 'string' && FILE_CHANGES.includes(f.how_changed);
 }
@@ -161,7 +164,7 @@ function valueOf(v: unknown, field: Needed | Optional): unknown {
 		case 'causes?': return Array.isArray(v) ? v.filter(x => FAILURE_CAUSES.includes(x)) : undefined;
 		case 'blocked?': return BLOCKED.some(w => w === v) ? v : undefined;
 		case 'trying?': return TRYING.some(w => w === v) ? v : undefined;
-		case 'files': return Array.isArray(v) ? v.filter(isFile).map((f): IJobFile => ({ path: f.path, change: f.how_changed })) : undefined;
+		case 'files': return Array.isArray(v) ? v.filter(isFile).map((f): IJobFile => ({ path: f.path, change: f.how_changed, ...(f.author === NOT_KNOWN ? { unsure: true } : {}) })) : undefined;
 	}
 }
 

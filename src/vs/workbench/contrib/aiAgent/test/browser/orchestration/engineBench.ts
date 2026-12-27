@@ -7,6 +7,7 @@ import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.j
 import { runJob } from '../../../browser/orchestration/jobRunner.js';
 import { IJobHost, IJobPlace, IJobResult } from '../../../browser/orchestration/jobHost.js';
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
+import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
@@ -276,6 +277,13 @@ export class EngineBench {
 				const same = this.files.get(path) === content;
 				this.files.set(path, content);
 				return { text: 'Written.', ...(same ? {} : { changedFiles: [path], made: [path], realChange: true }) };
+			}
+			case RUN_COMMAND_TOOL: {
+				// (as the card tells it: what differs after a command, and which of it was there before)
+				const before = new Set(this.files.keys());
+				const { exitCode, output, changed } = this.runCheck(String(call.args.command));
+				const overwritten = changed.filter(p => before.has(p));
+				return { text: JSON.stringify({ success: true, exit_code: exitCode, stdout: output }), ...(changed.length ? { changedFiles: changed, made: changed } : {}), ...(overwritten.length ? { overwritten } : {}), ...(exitCode ? { commandFailed: true as const } : {}) };
 			}
 			case 'answer': return typeof call.args.answer === 'object' ? { text: 'Taken.', final: true } : { text: 'The answer must be an object.', isError: true };
 		}

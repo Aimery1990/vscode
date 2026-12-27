@@ -4,7 +4,7 @@
 
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { someNames } from '../restorePoints.js';
-import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
 import { changeOf } from './attemptChange.js';
 import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
 import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
@@ -374,6 +374,14 @@ function resultLine(job: IJob, r: ICaseOutcome): string {
 
 /** "edit file src/a.ts" */
 export const actionWords = (a: IJobAction) => `${a.tool.replace(/^anyagent_/, '').replace(/_+/g, ' ')}${a.on ? ` ${oneLine(a.on)}` : ''}`;
+/** AI-43: how a file changed, and whether nobody knows who wrote it. */
+export const howChanged = (f: IJobFile) => f.unsure ? `${f.change} while a command ran, nobody knows by whom` : f.change;
+
+function changedText(files: readonly IJobFile[]): string {
+	const [own, others] = [false, true].map(u => files.filter(f => !!f.unsure === u).map(f => f.path));
+	return [...(own.length ? [`changed ${someNames(own)}`] : []), ...(others.length ? [`nobody knows who changed ${someNames(others)} while a command ran`] : [])].join('; ');
+}
+
 /** The names of what a call changed: a file may stand there with its path and with its name, and once is enough. */
 export function changedNames(changed: readonly string[]): string[] {
 	const nameOf = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -569,7 +577,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 			return text ? of('work', ev.on, `${ev.by === 'text' || ev.by === 'tool' ? 'the Executor says: ' : ''}${text}`) : undefined;
 		}
 		case 'changed':
-			return ev.files.length ? of('work', ev.on, `changed ${someNames(ev.files.map(f => f.path))}`) : undefined;
+			return ev.files.length ? of('work', ev.on, changedText(ev.files)) : undefined;
 		case 'got': {
 			const c = caseOf(job, ev.id);
 			return c && ev.got !== 'pass' ? of('test', ev.on, `${ev.got === 'fail' ? 'test failed' : ev.got === 'unclear' ? 'test not clear' : 'not tested'}: ${c.what}${ev.why ? ` (${oneLine(ev.why)})` : ''}`) : undefined;
@@ -714,7 +722,7 @@ function taskText(job: IJob, t: IJobTask): string[] {
 				];
 			}),
 			...(t.result ? ['Result:', ...indented([t.result])] : []),
-			...(t.files.length ? list('Changed files', t.files.map(f => `${f.path} (${f.change})`)) : [])
+			...(t.files.length ? list('Changed files', t.files.map(f => `${f.path} (${howChanged(f)})`)) : [])
 		])
 	];
 }

@@ -153,8 +153,8 @@ suite('AI-07 the card and the computer', () => {
 			});
 			assert.match(card.readBy('T1', 3), /^Not taken yet\.[^]*\/p\/books\.json was there before, and you did not write it: it changed while this ran: hold trying\n[^]*Then give your report again\./);
 			assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), await on.text('books.json'), card.results().filter(x => x.includes('/C1 '))], ['done', 'red', isBack ? '[1, 2, 3]' : '[1, 2, "borrowed"]', ['T1/S1 T1/S1/C1 fail: Exit code 1', 'T1/S1 T1/S1/C1 pass']]);
-			assert.deepStrictEqual([judged.length, /books\.json \(changed; no call wrote it: it changed while this ran: hold trying\./.test(judged[0])], [1, !isBack]);
-			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('books.json')), isBack ? [] : ['/p/books.json was there before, and it changed while a command ran that does not name it (hold trying). Look whether you want that.']);
+			assert.deepStrictEqual([judged.length, /=== CHANGED MEANWHILE, NOBODY KNOWS BY WHOM ===[^]*- while this ran: hold trying\n {2}\/p\/books\.json\n/.test(judged[0])], [1, !isBack]);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('books.json')), isBack ? [] : ['/p/books.json changed while a command ran that does not name it (hold trying). Nobody can tell who wrote that, so AI Agent left it as it is. Look whether you want that.']);
 		});
 	}
 
@@ -180,7 +180,7 @@ suite('AI-07 the card and the computer', () => {
 				}
 			});
 			assert.deepStrictEqual([await stateOf(on, r.stopReason), await on.text('prices.csv'), judged], [['done', 'red', undefined, 'blue'], 'apple,2', []]);
-			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('prices.csv')), ['/p/prices.csv was there before, and it changed while this command and another one ran at the same time: hold trying. Nobody can tell which of them wrote that. Look whether you want that.']);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('prices.csv')), ['/p/prices.csv changed while a command ran that does not name it (hold trying). Nobody can tell who wrote that, so AI Agent left it as it is. Look whether you want that.']);
 		});
 	}
 

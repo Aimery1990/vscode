@@ -290,7 +290,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.strictEqual((await use(run, { action: 'list' })).data.some_contents_not_kept, undefined);
 		const { changes } = (await use(run, { action: 'compare', point: 1 })).data;
 		assert.deepStrictEqual(String(changes).split('\n').sort(), ['hero.png: changed since (a picture)', 'logo.jpg: deleted since (a picture)', 'new.png: created since (a picture)']);
-		const r = await use(run, { action: 'restore', point: 1 });
+		const r = await use(run, { action: 'restore', point: 1, path: '*' });
 		assert.deepStrictEqual([[...r.data.put_back as string[]].sort(), (await bytes('/proj/hero.png')).equals(picture('one')), [...(await bytes('/proj/logo.jpg')).buffer], await d.read('/proj/new.png')], [['hero.png', 'logo.jpg', 'new.png (removed: it did not exist)'], true, [0xFF, 0xD8, 0xFF, 0, 7], undefined]);
 		// (nothing of it is given to a model or a list of changes as text)
 		assert.ok(!JSON.stringify(r).includes('PNG'), JSON.stringify(r).slice(0, 600));
@@ -314,7 +314,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		// the text goes back from every point, the picture only from the newer ones
 		const early = await use(run, { action: 'restore', point: 3 });
 		assert.deepStrictEqual([await d.read('/proj/a.ts'), early.data.put_back], ['v2', ['a.ts']]);
-		await use(run, { action: 'restore', point: 40 });
+		await use(run, { action: 'restore', point: 40, path: '*' });
 		assert.deepStrictEqual([await d.read('/proj/a.ts'), (await d.read('/proj/shot.png'))!.includes('39p')], ['v39', true]);
 	});
 
@@ -568,8 +568,12 @@ suite('CI-259 restore points of the files a run changed', () => {
 		};
 		const ran = await call('anyagent_run_command', { command: 'node change.js', cwd: '/proj' });
 		assert.deepStrictEqual([...restore.paths].sort(), ['/proj/clean.ts', '/proj/dirty.ts', '/proj/made.ts'], ran.text);
-		const r = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 });
-		assert.strictEqual(r.isError, false, r.text);
+		// (AI-43: the command names none of them: perhaps somebody else wrote that. The agent says that it knows)
+		const first = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 });
+		assert.ok(first.isError && first.text.includes('restore one by its path, or all with the path \\"*\\"'), first.text);
+		assert.strictEqual(await d.read('/proj/clean.ts'), 'broken too\n');
+		const r = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1, path: '*' });
+		assert.ok(!r.isError && /dirty\.ts, clean\.ts, made\.ts changed while a command ran that does not name them: perhaps somebody else wrote that\. If so, bring it back from point \d+\./.test(r.text), r.text);
 		assert.deepStrictEqual([await d.read('/proj/dirty.ts'), await d.read('/proj/clean.ts'), await d.read('/proj/made.ts')], ['dirty, not committed\n', 'clean\n', undefined]);
 		assert.deepStrictEqual(await snapshot(d, '/proj/.git'), gitBefore);
 		assert.deepStrictEqual(await restore.notCommitted(), ['dirty.ts', 'clean.ts', 'made.ts']);
@@ -598,6 +602,38 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const changed = (r.commandFiles ?? []).map(f => f.path);
 		return { d, git, changed, restore, said: await job.putBack(start, changed) };
 	}
+
+	test('AI-43: "all files" leaves what only changed while a command ran, and says so; by its path it goes back, and the text of now is kept', async () => {
+		const d = disk();
+		const { coding, git } = await setup(d);
+		for (const f of ['mine.ts', 'user.ts']) {
+			await d.write(`/proj/${f}`, 'old\n');
+		}
+		git.head = { 'mine.ts': 'old\n', 'user.ts': 'old\n' };
+		const restore = await coding.restorePoints('card', undefined, () => context());
+		const call = async (tool: string, args: Record<string, unknown>) => {
+			const kept = restore.begin();
+			const r = await coding.run(tool, args, context({ restore: kept, watchedFiles: [] }), CancellationToken.None);
+			await kept.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+		};
+		git.run = async () => {
+			await d.write('/proj/mine.ts', 'new\n', d.ofPrograms);
+			await d.write('/proj/user.ts', 'saved by the user\n', d.ofPrograms);
+			git.state = [{ rel: 'mine.ts' }, { rel: 'user.ts' }];
+		};
+		await call('anyagent_run_command', { command: 'node change.js mine.ts', cwd: '/proj' });
+		const listed = (await use(restore, { action: 'list' })).data;
+		assert.deepStrictEqual(['files_you_changed', 'changed_while_a_command_ran'].map(k => listed[k]), [['mine.ts'], 'user.ts: the command does not name it, so perhaps somebody else wrote that']);
+		const all = await use(restore, { action: 'restore', point: 1 });
+		assert.deepStrictEqual([all.data.put_back, all.data.not_put_back, await d.read('/proj/mine.ts'), await d.read('/proj/user.ts')], [
+			['mine.ts'], ['user.ts: changed while a command ran that does not name it. Perhaps somebody else wrote that, so it is left as it is. When you know that your command wrote it, restore it by its path'], 'old\n', 'saved by the user\n'
+		]);
+		const one = await use(restore, { action: 'restore', point: 1, path: 'user.ts' });
+		const back = Number(/^user\.ts changed while a command ran that does not name it: perhaps somebody else wrote that\. If so, bring it back from point (\d+)\.$/.exec(String(one.data.note))?.[1]);
+		assert.deepStrictEqual([one.data.put_back, await d.read('/proj/user.ts')], [['user.ts'], 'old\n'], JSON.stringify(one.data));
+		await use(restore, { action: 'restore', point: back, path: 'user.ts' });
+		assert.strictEqual(await d.read('/proj/user.ts'), 'saved by the user\n');
+	});
 
 	test('AI-07: outside a repository a new file is found when the command names it', async () => {
 		const t = await backAfter({ '/plain/gen.js': 'x' }, 'node change.js made.txt out/', d => d.write('/plain/made.txt', 'made', d.ofPrograms), { cwd: '/plain' });

@@ -76,6 +76,13 @@ suite('Agent engine: the job in the log of its run', () => {
 		assert.deepStrictEqual(KINDS.map(e => [throughLog(whole(e)), throughLog(least(e))]), KINDS.map(e => [[whole(e)], [least(e)]]));
 	});
 
+	test('AI-43: a changed file nobody knows the author of says so in the line, and comes back so', () => {
+		const files = [{ path: 'src/a.ts', change: 'changed' as const, unsure: true as const }, { path: 'b.ts', change: 'created' as const }];
+		for (const ev of [{ ...whole('changed'), files }, { ...whole('result'), files }] as JobEvent[]) {
+			assert.deepStrictEqual([jobEventLine(ev)!.files, throughLog(ev)], [[{ path: 'src/a.ts', how_changed: 'changed', author: 'not known' }, { path: 'b.ts', how_changed: 'created' }], [ev]]);
+		}
+	});
+
 	test('the lists of words have every word of their type: a line with another one would be lost', () => {
 		const all = <T extends string>(words: Readonly<Record<T, true>>) => Object.keys(words).sort();
 		assert.deepStrictEqual([TASK_STATES, DECISIONS, FAILURE_CAUSES, JOB_ROLES].map(words => [...words].sort()), [
