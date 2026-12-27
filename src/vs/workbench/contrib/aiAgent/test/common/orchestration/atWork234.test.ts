@@ -78,9 +78,43 @@ suite('UI-234: what is being done now, and since when', () => {
 	test('the tests are written, and the look at everything at the end', () => {
 		const j = job();
 		j.add({ e: 'asks', role: 'verifier', what: 'write the test cases', task: 'T1', on });
-		assert.deepStrictEqual([stepNow(j.job, step(j)).words, jobNow(j.job)], ['the Verifier writes the tests', undefined]);
+		assert.deepStrictEqual([stepNow(j.job, step(j)).words, jobNow(j.job, j.events)], ['the Verifier writes the tests', undefined]);
 		j.add({ e: 'asks', role: 'verifier', what: 'check the finished work against the request' });
-		assert.deepStrictEqual(jobNow(j.job), { words: 'Checking the finished work', since: last(j) });
+		assert.deepStrictEqual(jobNow(j.job, j.events), { words: 'Checking the finished work', since: last(j) });
+	});
+
+	test('UI-237: the final check says what it is, which test of all runs, and that the task itself is finished; a task it adds is work again', async () => {
+		const j = job();
+		const [two, own] = ['T2/S1', () => { const now = jobNow(j.job, j.events); return now && [now.words, now.since]; }];
+		j.add({ e: 'step_state', id: on, state: 'accepted' }, { e: 'result', task: 'T1', text: '', files: [{ path: 'a.txt', change: 'changed' }] }, { e: 'task_state', task: 'T1', state: 'completed' },
+			{ e: 'task_state', task: 'T2', state: 'running' }, { e: 'plan', task: 'T2', v: 1, by: 'planner' }, { e: 'step', id: two, title: 'Do 2', expected: [] },
+			// (the first is the same command as one of T1: it runs once)
+			...['t2', 't9'].map((command, i): JobEventInput => ({ e: 'case', id: `${two}/C${i + 1}`, covers: '', what: `Test ${command}`, how: 'command', kind: 'new', by: 'verifier', command })),
+			{ e: 'step_state', id: two, state: 'accepted' }, { e: 'result', task: 'T2', text: '', files: [{ path: 'b.txt', change: 'changed' }] }, { e: 'task_state', task: 'T2', state: 'completed' });
+		assert.strictEqual(own(), undefined);
+		j.add({ e: 'phase', phase: 'accepting' });
+		const began = last(j);
+		assert.deepStrictEqual(own(), ['Final check', began]);
+		j.add({ e: 'trying', on, n: 1, id: `${on}/C2` });
+		assert.deepStrictEqual([own(), stepNow(j.job, step(j))], [['Final check: running the tests of all tasks again, test 2 of 3', began], { words: 'finished; test 2 of 3 is running again', since: last(j) }]);
+		j.add({ e: 'trying', on, n: 1 }, { e: 'trying', on: two, n: 1, id: `${two}/C2` });
+		assert.deepStrictEqual([own(), stepNow(j.job, stepOf(j.job, two)!).words], [['Final check: running the tests of all tasks again, test 3 of 3', began], 'finished; test 2 of 2 is running again']);
+		// one that was stopped runs once more at the end
+		j.add({ e: 'trying', on: two, n: 1 }, { e: 'trying', on, n: 1, id: `${on}/C1`, as: 'again' });
+		assert.deepStrictEqual([own(), stepNow(j.job, step(j)).words], [['Final check: running test 1 of 3 once more', began], 'finished; test 1 of 3 is running once more']);
+		j.add({ e: 'trying', on, n: 1 }, { e: 'trying', on: two, n: 1, id: `${two}/C2` });
+		const w: IWebJob = { job: j.job, events: j.events, running: true, protectedCalls: new Set(), callText: async () => '' };
+		assert.deepStrictEqual((await webStepsOfJob(w, { now: true }, t => t)).now!.map(n => [n.text, n.what]), [['Final check: running the tests of all tasks again, test 3 of 3', undefined], ['T2: finished; test 2 of 2 is running again', 'Test t9']]);
+		j.add({ e: 'trying', on: two, n: 1 }, { e: 'asks', role: 'verifier', what: 'check the finished work against the request' });
+		assert.deepStrictEqual(own(), ['Final check: comparing the finished work with your request', last(j)]);
+		j.add({ e: 'use', role: 'verifier', what: 'check the finished work against the request', calls: 1, input: 1, output: 1, ms: 1 }, { e: 'task', id: 'T3', title: 'Repair', why: '', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'acceptance' }, { e: 'task_state', task: 'T3', state: 'running' });
+		assert.strictEqual(own(), undefined);
+	});
+
+	test('UI-237: the text for the user is checked: that is no check of the work', () => {
+		const j = job();
+		j.add({ e: 'phase', phase: 'writing' }, { e: 'asks', role: 'verifier', what: 'check the text' });
+		assert.deepStrictEqual(jobNow(j.job, j.events), { words: 'Checking the answer', since: last(j) });
 	});
 
 	test('a reply: asked for, being written, there; two conversations do not mix', () => {

@@ -7,6 +7,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
+import { jobNow } from '../../../common/orchestration/atWork.js';
 import { JobEvent, jobOfEvents } from '../../../common/orchestration/jobModel.js';
 import { CASES_AGAIN_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { act, EngineBench, IScript, planOf, proof, say, write } from './engineBench.js';
@@ -199,6 +200,23 @@ suite('UI-234 what runs now', () => {
 		await c.run();
 		assert.ok(!c.store.events.some(e => JSON.stringify(e).includes('is not a function')), c.story().join('\n'));
 		none(c);
+	});
+
+	test('UI-237: the final check of the engine: the number of each test and of all is the one that is told', async () => {
+		const seen: string[] = [];
+		const b: EngineBench = bench({
+			planner: () => two(), cases: user => ({ cases: user.includes('b.txt is whole') ? [proof('b.txt is whole', 'has b.txt whole')] : [proof('a.txt says red', 'has a.txt red'), proof('a.txt says red', 'has a.txt re')] }),
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.')], T2: [act(write('b.txt', 'whole')), say('It is whole.')] }
+		}, {
+			runCheck: async command => {
+				if (b.store.job.phase === 'accepting') {
+					seen.push(`${command} | ${jobNow(b.store.job, b.store.events)?.words}`);
+				}
+				return { ...b['runCheck'](command), ms: 1 };
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, seen], ['done', ['has a.txt red', 'has a.txt re', 'has b.txt whole'].map((c, i) => `${c} | Final check: running the tests of all tasks again, test ${i + 1} of 3`)], b.story().join('\n'));
 	});
 
 	test('the Writer gets no answer from the server: its beginning has an end all the same', async () => {

@@ -11,7 +11,7 @@ import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../..
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
-import { beginningNow, jobNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
+import { beginningNow, isFinalCheck, jobNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
@@ -477,7 +477,8 @@ export class JobView extends Disposable {
 	/** What goes on for the job as a whole: the first model call says nothing until it is ready; the look at everything at the end takes long too. */
 	private whole(): IKeyedPart[] {
 		const { job, live } = this.screen;
-		const whole = !live ? undefined : beginningNow(job, this.source?.events ?? []) ?? jobNow(job);
+		const events = this.source?.events ?? [];
+		const whole = !live ? undefined : beginningNow(job, events) ?? jobNow(job, events);
 		return whole ? [{ key: 'whole', sig: sigOf(whole), create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, whole.words), ...(whole.since === undefined ? [] : [this.clock(whole.since)]))) }] : [];
 	}
 
@@ -619,7 +620,8 @@ export class JobView extends Disposable {
 		const place = step ? `step ${steps.indexOf(step) + 1} of ${steps.length}${steps.length > 1 ? `, ${step.title}` : ''} ` : '';
 		// (for a moment after its last step a task has no current one: it is not planned again)
 		const doing = step && t.state !== 'analyzing' ? stepNow(job, step, replies) : { words: steps.length && t.state !== 'analyzing' ? 'finishing' : 'planning' };
-		const { since } = this.seen.time(t.id, true);
+		// (the time of a finished task says nothing about the test that runs again)
+		const { since } = isFinalCheck(job) ? { since: undefined } : this.seen.time(t.id, true);
 		return {
 			key: t.id, sig: '',
 			create: () => {
