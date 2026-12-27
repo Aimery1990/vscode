@@ -7,7 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { CaseResult, Decision, IJob, IJobAction, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
 import { EndBoxState, IEndBox } from '../../common/orchestration/finalCheck.js';
-import { taskNow } from '../../common/orchestration/jobText.js';
+import { failedAtLast, taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
 
 /*
@@ -37,6 +37,9 @@ const RETRY_LATER: IJobVisual = { icon: Codicon.debugRestart, tone: 'warn' };
 const NEVER_TRIED: IJobVisual = { icon: Codicon.circleSlash, tone: 'muted' };
 /** UI-229: done, but something could not be judged: green like Done, an open circle, nothing like Retry later. */
 const CONDITIONAL: IJobVisual = { icon: Codicon.pass, tone: 'ok' };
+
+/** AI-64: taken after enough tries, and a test of it did not pass: somebody has to look at it. */
+const NOT_ALL_DONE: IJobVisual = { icon: Codicon.dash, tone: 'warn' };
 
 export const TASK_VISUALS: Readonly<Record<TaskState, IJobVisual>> = {
 	draft: { icon: Codicon.circleLargeOutline, tone: 'muted' },
@@ -131,14 +134,14 @@ export function taskVisual(job: IJob, t: IJobTask, live: boolean): IJobVisual {
 	if (group === 'retry' || group === 'not_done') {
 		return group === 'retry' ? RETRY_LATER : NEVER_TRIED;
 	}
-	if (group === 'conditional') {
-		return CONDITIONAL;
+	if (group === 'conditional' || group === 'partly') {
+		return group === 'partly' ? NOT_ALL_DONE : CONDITIONAL;
 	}
 	return stillOr(TASK_VISUALS[group], live);
 }
 
 export function stepVisual(s: IJobStep, live: boolean): IJobVisual {
-	return stillOr(STEP_VISUALS[s.state], live);
+	return failedAtLast(s).length ? NOT_ALL_DONE : stillOr(STEP_VISUALS[s.state], live);
 }
 
 function stillOr(v: IJobVisual, live: boolean): IJobVisual {

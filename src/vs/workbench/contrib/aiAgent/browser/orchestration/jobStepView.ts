@@ -9,7 +9,7 @@ import { copyIconButton, showCopied } from '../../../../browser/copyIconButton.j
 import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../customModules/browser/componentCardStyles.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
+import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
 import { changeOf } from '../../common/orchestration/attemptChange.js';
 import { RepliesNow } from '../../common/orchestration/repliesNow.js';
@@ -583,7 +583,7 @@ function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Tone
 	}
 	switch (step.state) {
 		case 'running': case 'checking': return [waits ? 'not finished' : s.live ? stepNow(s.job, step, s.replies) : 'interrupted', ...said(tries)];
-		case 'unproven': return said<string | Toned>(tests, 'done conditionally', tries);
+		case 'unproven': return said<string | Toned>(tests, failedAtLast(step).length ? ['not all done', 'warn'] : 'done conditionally', tries);
 		case 'failed': return said<string | Toned>(tests, decision || ['not finished', 'bad'], tries);
 		default: return said<string | Toned>(tests, decision, a ? tries : 'not started');
 	}

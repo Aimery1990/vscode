@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { IJob, planSteps } from '../../../common/orchestration/jobModel.js';
-import { isLeftToTheEnd, uncheckedPoints } from '../../../common/orchestration/jobText.js';
+import { historyLine, isLeftToTheEnd, jobSummaryLine, taskNow, uncheckedPoints } from '../../../common/orchestration/jobText.js';
 import { act, EngineBench, IScript, planOf, proof, say, write } from './engineBench.js';
 
 /**
@@ -51,6 +51,11 @@ suite('AI-64 less waste', () => {
 			['judge: retry, none', 'judge: replan, stagnation', 'rule: continue, none'], 2, 'replaced', false, ['partly']
 		], b.story().join('\n'));
 		assert.ok(/It says red[^\n]*it did not pass/.test(uncheckedPoints(r.job).join('\n')) && /It says red/.test(r.finalText), `${uncheckedPoints(r.job)}\n---\n${r.finalText}`);
+		// (nor does it look like it: not the calm green of what only could not be checked)
+		const { label, group } = taskNow(r.job, r.job.tasks[0]);
+		const step = planSteps(r.job.tasks[0])[0];
+		assert.deepStrictEqual([label, group, jobSummaryLine(r.job)], ['Not all done', 'partly', '1 of 2 tasks done, 1 not all done']);
+		assert.ok(b.store.events.some(e => e.e === 'step_state' && e.id === step.id && /not all done: It says red/i.test(historyLine(r.job, e)?.text ?? '')));
 	});
 
 	test('one task that could not do it: Continue works on it once more', async () => {

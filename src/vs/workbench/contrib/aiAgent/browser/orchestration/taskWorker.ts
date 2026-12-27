@@ -20,7 +20,7 @@ import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js
 import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
-import { isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
+import { DID_NOT_PASS, isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
 import { withoutQuestion } from '../../common/orchestration/testResults.js';
 import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
@@ -1005,7 +1005,7 @@ export class TaskWorker {
 	private async accept(step: IJobStep, attempt: IJobAttempt, report: IReported): Promise<string | undefined> {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
-		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(step, attempt, c.id) : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.got === 'fail' ? ': it did not pass' : ''}${r?.why ? ` (${withoutQuestion(r.why)})` : ''}`);
+		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(step, attempt, c.id) : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.got === 'fail' ? DID_NOT_PASS : ''}${r?.why ? ` (${withoutQuestion(r.why)})` : ''}`);
 		// (the program took it because the Judge could not be used: nobody looked whether what the Judge had named since the look before is there now)
 		const first = attempt.judgment?.by === 'program' ? lookBefore(step, attempt) : undefined;
 		const named = first && step.attempts.findLast(a => a.n >= first.n && a.n < attempt.n && a.judgment?.next)?.judgment?.next;

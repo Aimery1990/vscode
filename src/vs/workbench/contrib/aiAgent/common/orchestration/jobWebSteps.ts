@@ -10,7 +10,7 @@ import { beginningNow, jobNow, replyWords, stepNow, stepsAtWork, testNow } from 
 import { childrenOf, IJob, IJobAttempt, IJobStep, JobEvent, stepOf, stepOfId } from './jobModel.js';
 import { repliesOf } from './repliesNow.js';
 import { changeOf } from './attemptChange.js';
-import { actionWords, changedNames, checkSummary, decisionWords, stepName, taskNow } from './jobText.js';
+import { actionWords, changedNames, checkSummary, decisionWords, failedAtLast, stepName, taskNow } from './jobText.js';
 
 /*
  * UI-223: "All steps" of the website and the phone for a run with a job: every tool call, also those made while the
@@ -65,7 +65,7 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 			const next = now ? now.group === 'retry' || now.group === 'failed' ? now.second : now.label : a.judgment && `Next: ${decisionWords(a.judgment).label}`;
 			out.push({
 				at: a.judgment?.at ?? a.endedAt ?? '',
-				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : resultState(a), ...(s.state === 'unproven' && a === s.attempts.at(-1) ? { conditional: true as const } : {}), ...(change ? { change: change.line } : {}), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
+				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : a === s.attempts.at(-1) && failedAtLast(s).length ? 'unfinished' : resultState(a), ...(s.state === 'unproven' && a === s.attempts.at(-1) && !failedAtLast(s).length ? { conditional: true as const } : {}), ...(change ? { change: change.line } : {}), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
 			});
 		}
 	}

@@ -218,7 +218,7 @@ const ENDS: Readonly<Record<JobEnd, readonly [IJobVisual, AccPillVariant]>> = {
 	error: [{ icon: Codicon.error, tone: 'bad' }, 'error']
 };
 /** The order of the groups of the list, and of the blocks of a bar with many tasks. */
-const POOL: readonly TaskGroup[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_done', 'conditional', 'completed', 'cancelled'];
+const POOL: readonly TaskGroup[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'partly', 'not_done', 'conditional', 'completed', 'cancelled'];
 const NOT_LIVE = 'Interrupted';
 const HISTORY_VISUALS: Readonly<Record<IHistoryLine['kind'], IJobVisual>> = {
 	plan: { icon: Codicon.listTree, tone: 'muted' },
@@ -802,7 +802,7 @@ export class JobView extends Disposable {
 	private startOf(t: IJobTask): { readonly label: string; readonly note: string; readonly can: boolean } | undefined {
 		const { job, live } = this.screen;
 		const { group } = this.taskWords(t);
-		if (!live || !this.host.startNow || t.startNow || works(t) || ['ready', 'completed', 'conditional', 'failed', 'not_done', 'cancelled'].includes(group) || childrenOf(job, t.id).length) {
+		if (!live || !this.host.startNow || t.startNow || works(t) || ['ready', 'completed', 'conditional', 'partly', 'failed', 'not_done', 'cancelled'].includes(group) || childrenOf(job, t.id).length) {
 			return undefined;
 		}
 		const { why, again } = canStartNow(job, t.id);

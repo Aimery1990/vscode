@@ -11,7 +11,7 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
 import { COMPARES, countedCases, currentAttempt, ICaseOutcome, IJobCase, IJobRequirement, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
 import { acceptRequest, IAcceptReply, quotable, readAccept } from '../../common/orchestration/jobPrompts.js';
-import { isLeftToTheEnd, isNotNeeded, onlyTold, UNASKED } from '../../common/orchestration/jobText.js';
+import { failedAtLast, isLeftToTheEnd, isNotNeeded, onlyTold, UNASKED } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine, oneLine, wordsOf } from '../../common/orchestration/textParts.js';
 import { PointCheck } from './pointCheck.js';
@@ -421,10 +421,7 @@ export class Acceptance {
 
 	/** AI-64: a step was taken although this failed: it had been sent back often enough, or the Judge found that what was asked for is there. */
 	private neverPassed(t: IJobTask, said: Verdict | undefined): string[] {
-		return t.output !== 'change' ? [] : planSteps(t).flatMap(s => {
-			const last = lastChecked(s);
-			return countedCases(s).filter(c => outcomeOf(last, c.id)?.got === 'fail' && (c.how === 'command' || c.how === 'file' || (last!.judgment?.by !== 'judge' && said?.state !== 'met'))).map(c => c.covers || c.what);
-		});
+		return t.output !== 'change' ? [] : planSteps(t).flatMap(failedAtLast).filter(c => c.how === 'command' || c.how === 'file' || said?.state !== 'met').map(c => c.covers || c.what);
 	}
 
 	private set(r: IJobRequirement, state: RequirementState, missing?: string, why?: string): void {
