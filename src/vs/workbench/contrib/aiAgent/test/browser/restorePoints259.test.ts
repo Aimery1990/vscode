@@ -573,7 +573,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.ok(first.isError && first.text.includes('restore one by its path, or all with the path \\"*\\"'), first.text);
 		assert.strictEqual(await d.read('/proj/clean.ts'), 'broken too\n');
 		const r = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1, path: '*' });
-		assert.ok(!r.isError && /dirty\.ts, clean\.ts, made\.ts changed while a command ran that does not name them: perhaps somebody else wrote that\. If so, bring it back from point \d+\./.test(r.text), r.text);
+		assert.ok(!r.isError && /dirty\.ts, clean\.ts, made\.ts changed while a command ran that does not name them: perhaps somebody else wrote that\. What they were right before you went back is in point \d+\./.test(r.text), r.text);
 		assert.deepStrictEqual([await d.read('/proj/dirty.ts'), await d.read('/proj/clean.ts'), await d.read('/proj/made.ts')], ['dirty, not committed\n', 'clean\n', undefined]);
 		assert.deepStrictEqual(await snapshot(d, '/proj/.git'), gitBefore);
 		assert.deepStrictEqual(await restore.notCommitted(), ['dirty.ts', 'clean.ts', 'made.ts']);
