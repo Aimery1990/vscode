@@ -14,6 +14,7 @@ import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
 import { answeredAgain, isNotNeeded, isUpToTheRequest, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
+import { readingsOf } from './workerText.js';
 
 /*
  * AI-07: what the Planner, the Verifier, the Judge and the Writer read, and how their replies are read (their prompts are
@@ -142,7 +143,7 @@ function earlierSteps(t: IJobTask, step: IJobStep): string {
 function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
 	const alone = leafTasks(job).length === 1 && planSteps(t).length <= 1;
 	return [
-		theRequest(job), theRules(job), ...documentParts(m.documents), theTerms(m.terms),
+		theRequest(job), ...readingsOf(job, true), theRules(job), ...documentParts(m.documents), theTerms(m.terms),
 		alone ? '' : section('THE TASK (the step is one part of it)', `${t.title}\nWhy: ${t.why}\nDone when:\n${bullets(t.doneWhen)}`),
 		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, callsOf(step), step.files.length ? `Files: ${step.files.join(', ')}` : '', laterSteps(t, step, 'not there yet when your tests run')].filter(x => x).join('\n')),
 		callsBefore(job, t), earlierSteps(t, step),
@@ -366,7 +367,7 @@ export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep 
 	const points = cases.map(c => `${step ? caseRef(step, c.id) : c.id}: ${c.what}${plain(c.what) === plain(c.covers) ? '' : `\n  It has to show: ${c.covers}`}`).join('\n');
 	const known = partOfRequest(o.known).map(k => `--- ${k.name} ---\n${k.text.trim()}`).join('\n\n');
 	return ask([
-		theRequest(job), theRules(job), section('WHAT IS KNOWN', cutMiddle(known, LIMITS.documents)), theTerms(termsOf(o.known)),
+		theRequest(job), ...readingsOf(job, true), theRules(job), section('WHAT IS KNOWN', cutMiddle(known, LIMITS.documents)), theTerms(termsOf(o.known)),
 		section('THE POINTS (fixed before the work began)', points || '(none: only look for a false claim and at the language)'),
 		section('WHAT THE RUN REALLY DID', o.facts.did(t?.id, LIMITS.did) || 'Nothing: no tool was called and nothing was changed.'),
 		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
@@ -426,7 +427,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 	const files = [...new Map(step.attempts.flatMap(x => x.files).map(f => [f.path, f])).values()];
 	const unsure = o.facts.unsure(t.id).filter(u => files.some(f => f.path === u.path));
 	return ask([
-		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts(partOfRequest(o.known ?? []), 'PART OF THE REQUEST: '), theTerms(termsOf(o.known ?? [])),
+		theRequest(job), ...readingsOf(job, true), section('THE RULES', bullets(job.constraints)), ...documentParts(partOfRequest(o.known ?? []), 'PART OF THE REQUEST: '), theTerms(termsOf(o.known ?? [])),
 		section('THE TASK AND THE STEP', [
 			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, ...t.needs.map(n => needLine(job, n)),
 			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, callsOf(step), step.files.length ? `Files: ${step.files.join(', ')}` : '',
@@ -628,7 +629,7 @@ export function readCondition(json: Record<string, unknown>): { readonly holds?:
 // ----- the numbered points of a document -----
 
 export function pointsRequest(job: IJob, document: string, points: readonly string[], language?: string): string {
-	return ask([theRequest(job), theRules(job), section(`THE NUMBERED POINTS OF ${document}`, points.map((p, i) => `[${i + 1}] ${p}`).join('\n'))], `Which of these points were asked for? (JSON only)${write('"why"', language)}`);
+	return ask([theRequest(job), ...readingsOf(job, true), theRules(job), section(`THE NUMBERED POINTS OF ${document}`, points.map((p, i) => `[${i + 1}] ${p}`).join('\n'))], `Which of these points were asked for? (JSON only)${write('"why"', language)}`);
 }
 
 /** The indexes of the points that were asked for. */
@@ -657,7 +658,7 @@ export interface IClaim extends IPointReply { readonly came?: string }
 /** `m.missing`: files of the work that did not fit in here. What several calls share stands first. */
 function pointCheckParts(job: IJob, document: string, points: readonly string[], m: IMaterial): string[] {
 	return [
-		theRequest(job), theRules(job), ...documentParts(m.documents, 'DOCUMENT '), theTerms(m.terms),
+		theRequest(job), ...readingsOf(job, true), theRules(job), ...documentParts(m.documents, 'DOCUMENT '), theTerms(m.terms),
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
 		section('MORE FILES OF THE WORK (read them when a point needs them)', m.missing.join('\n')),
 		section('WHERE COMMANDS RUN', `${m.folder ?? 'The project folder'}, with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}`),
@@ -742,7 +743,7 @@ const DIFFER = 'A test started the program once more, and it wrote these files w
 export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	const told = onlyTold(job).map(r => r.id);
 	return ask([
-		theRequest(job), section('THE RULES', cutMiddle(bullets(job.constraints), LIMITS.rules)),
+		theRequest(job), ...readingsOf(job, true), section('THE RULES', cutMiddle(bullets(job.constraints), LIMITS.rules)),
 		...partOfRequest(o.known).map(k => section(`DOCUMENT ${k.name}`, cutMiddle(k.text, LIMITS.document))), theTerms(termsOf(o.known)),
 		section('THE REQUIREMENTS', job.requirements.map(r => [`${r.id}: ${r.title}`, ...r.doneWhen.map(d => `   done when: ${d}`)].join('\n')).join('\n')),
 		section('THE FINAL ANSWER', told.length ? `Nobody wrote it yet: it is made after your check, from the results of the tasks. So "the answer does not say it in one place" is no fault. When all that is missing of ${listed(told)} is something the user has to be told (a fact that no result gives, or that a result gives wrongly), "missing" begins with ANSWER: and names that fact. When something in the files is missing or wrong, it does not begin so.` : ''),

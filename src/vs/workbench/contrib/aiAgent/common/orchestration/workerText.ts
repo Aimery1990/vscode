@@ -183,14 +183,19 @@ export function blockedArgs(args: Record<string, unknown>): { readonly kind: Blo
 
 // ----- the task -----
 
+/** What the request left open: how it is taken until somebody says it, and what the user answered. `isCheck`: for those who judge the work. (AI-58: they did not get it, so they took an unclear sentence in another way than the worker, and each of them in its own.) */
+export const readingsOf = (job: IJob, isCheck = false): [string, string] => [
+	section(`TAKEN FOR GRANTED, BECAUSE NOBODY SAID IT${isCheck ? ' (the work was done this way, so judge it this way)' : ''}`, bullets(job.questions.filter(q => q.assume && q.answer === undefined).map(q => `${q.question} We take: ${q.assume}`))),
+	section(`THE USER ANSWERED${isCheck ? ' (it counts like the request)' : ''}`, bullets(job.questions.filter(q => q.answer !== undefined).map(q => `${q.question} Answer: ${q.answer}`)))
+];
+
 /** What comes after the host's first message: the task, what others made, what was tried before. `gone`: the plan in use was given up, the worker makes a new one. */
 export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolean; readonly left?: string; readonly gone?: { readonly why: string; readonly next: string } }): string {
 	const children = childrenOf(job, t.id);
 	const own = t.size === 'large' && !children.length;
 	const earlier = earlierWork(job, t, o.left, o.gone);
 	const rules = section('RULES FOR ALL THE WORK', bullets(job.constraints));
-	const assumed = section('TAKEN FOR GRANTED, BECAUSE NOBODY SAID IT', bullets(job.questions.filter(q => q.assume && q.answer === undefined).map(q => `${q.question} We take: ${q.assume}`)));
-	const answers = section('THE USER ANSWERED', bullets(job.questions.filter(q => q.answer !== undefined).map(q => `${q.question} Answer: ${q.answer}`)));
+	const [assumed, answers] = readingsOf(job);
 	const first = own && o.gone ? `Change nothing yet. When nothing above shows why the old way failed, find that out first: run the program or a small part of it, measure, read the raw error and the log. Then call ${SUBMIT_PLAN_TOOL} with steps for the new way, and say in "differs" what is different this time and what you saw that speaks for it.`
 		: own && !currentPlan(t) ? `First look at what you need to know and change nothing yet, then call ${SUBMIT_PLAN_TOOL}.` : children.length ? `What is left for you: ${t.join || 'put the parts together'}. See that every line of "It is done when" holds for the whole, and correct what does not fit together.` : '';
 	if (o.single && !own && !earlier) {
