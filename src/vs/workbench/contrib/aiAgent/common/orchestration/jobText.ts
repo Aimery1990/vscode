@@ -316,7 +316,7 @@ export const JUDGE_NAMED = 'What the Judge named last: ';
 /** So begins why a look in between did not run a test again. */
 export const NOT_AGAIN = 'Not run again';
 /** AI-45: said of a result that was not tried again: when it was, and why it still counts. */
-export const stillCounts = (passed: boolean, at: number) => `${NOT_AGAIN}: it ${passed ? 'passed' : 'failed'} at ${formatClockTime(at)}, and nothing it depends on has changed since`;
+export const stillCounts = (passed: boolean, at: number) => `${NOT_AGAIN}: it ${passed ? 'passed' : 'failed'} at ${formatClockTime(at)}, and since then AnyAgent saw no change of what it depends on`;
 export const isStillCounting = (r: ICaseOutcome | undefined) => r?.got === 'pass' && !!r.why?.includes(NOT_AGAIN);
 /** AI-36: nobody could see by a test whether a file the request names is there and right. */
 export const isUpToTheRequest = (r: ICaseOutcome) => r.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST) && !r.why.startsWith(NOT_AGAIN);

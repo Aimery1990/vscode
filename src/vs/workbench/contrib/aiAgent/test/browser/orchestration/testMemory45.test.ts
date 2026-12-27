@@ -24,6 +24,13 @@ class World {
 	/** The files at the commit. */
 	private base = new Map(this.files);
 	readonly facts = new JobFacts(false, () => ['/p']);
+	/** `ignored`: files git does not list. */
+	constructor(private readonly ignored: readonly string[] = []) { }
+	/** It was there from the beginning. */
+	has(path: string, text: string): void {
+		this.files.set(path, text);
+		this.base.set(path, text);
+	}
 	private no = 0;
 	/** What the contents were asked. */
 	asked = 0;
@@ -32,10 +39,10 @@ class World {
 	readonly contents: IJobContents = {
 		repository: async (folder, commit) => {
 			this.asked++;
-			const names = [...new Set([...this.base.keys(), ...this.files.keys()])].filter(p => p.startsWith('/p/') && this.base.get(p) !== this.files.get(p));
+			const names = [...new Set([...this.base.keys(), ...this.files.keys()])].filter(p => p.startsWith('/p/') && !this.ignored.includes(p) && this.base.get(p) !== this.files.get(p));
 			return this.cannotSay || !`${folder}/`.startsWith('/p/') ? undefined : { root: '/p', head: this.head, commit: commit ?? this.head, files: new Map(names.map(p => [p, this.files.get(p) ?? ''])) };
 		},
-		of: async paths => this.cannotSay ? undefined : new Map(paths.map(p => [p, this.files.get(p) ?? ([...this.files.keys()].some(f => f.startsWith(`${p}/`)) || p === '/q/work/results' ? 'folder' : '')]))
+		of: async paths => this.cannotSay ? undefined : new Map(paths.flatMap(p => p.endsWith('.*') ? [...this.files].filter(([f]) => f.startsWith(p.slice(0, -1))) : [[p, this.files.get(p) ?? ([...this.files.keys()].some(f => f.startsWith(`${p}/`)) || p === '/q/work/results' ? 'folder' : '')] as const]))
 	};
 	readonly memory = new TestMemory<string>({ contents: this.contents, readFile: async p => this.files.get(p), folders: () => ['/p'], commandsRunIn: '/p' }, this.facts);
 
@@ -88,7 +95,8 @@ suite('AI-45 a slow test does not run again while nothing it can see has changed
 			['a file of the project, by a tool', w => w.edit('/p/src/a.js')], ['the same, by the user', w => { w.files.set('/p/src/a.js', 'by hand'); }], ['a new file of the project', w => { w.files.set('/p/src/b.js', 'b'); }],
 			['a file is gone', w => { w.files.delete('/p/src/a.js'); }], ['the script outside', w => { w.files.set('/q/check.mjs', 'import "./lib/open.mjs"; //'); }], ['what the script loads', w => { w.files.set('/q/lib/open.mjs', 'const wait = 20;'); }],
 			['a tool wrote into the folder a script names', w => w.edit('/q/work/results/new.json')], ['a tool changed a file git does not list', w => { w.call('anyagent_edit_file', { path: '/p/.env' }, { text: '{}', realChange: true, changedFiles: ['/p/.env'] }); }],
-			['a server was stopped', w => w.run('kill 4711')], ['packages', w => w.run('npm install')], ['a command in the background began', w => w.call(RUN_COMMAND_TOOL, { command: 'node server.js', background: true }, { text: '{ "success": true, "status": "running", "background_id": "bg1" }' })],
+			['a server was stopped', w => w.run('kill 4711')], ['packages', w => w.run('npm install')], ['a script of the project that may change what no file shows', w => w.run('node scripts/import.js')],
+			['a tool changed what an earlier build made', w => w.edit('/p/out/a.js')], ['a command in the background began', w => w.call(RUN_COMMAND_TOOL, { command: 'node server.js', background: true }, { text: '{ "success": true, "status": "running", "background_id": "bg1" }' })],
 			['a ticket ran', w => w.call('anyagent_run_ticket', { ticket_id: 'SHOP-0007' }, { text: '{}' })], ['it cannot be asked any more', w => { w.cannotSay = true; }]
 		];
 		const got = await Promise.all(table.map(([, what]) => after(what)));
@@ -114,6 +122,29 @@ suite('AI-45 a slow test does not run again while nothing it can see has changed
 
 	test('one that finds its files by itself: a file outside that nobody names may be one of them, one in the temporary folder is not', async () => {
 		assert.deepStrictEqual([await after(() => { }, 'npm test'), await after(w => w.edit('/q/other.mjs'), 'npm test'), await after(w => w.edit('/tmp/try.mjs'), 'npm test')], [true, false, true]);
+	});
+
+	test('what is named: a file that git ignores, a script loaded without its ending, one that a script of package.json or a Makefile starts', async () => {
+		const files = {
+			'/p/check.js': 'require("/q/lib/rules"); require("./.env"); require("../q/shop")', '/q/shop.js': 'ok', '/p/.env': 'A=1', '/q/check.py': 'import rules', '/q/rules.py': 'ok', '/q/real.js': 'ok', '/p/Makefile': 'all:\n\tnode ../q/real.js',
+			'/p/package.json': '{ "scripts": { "check": "npm run -s real", "real": "node ../q/real.js" } }'
+		};
+		const changed = async (command: string, path: string, byTool = false) => {
+			const w = new World(['/p/.env']);
+			Object.entries(files).forEach(([p, text]) => w.has(p, text));
+			await w.test(command);
+			const before = await w.known(command);
+			byTool ? w.edit(path) : w.files.set(path, 'new');
+			return [before, await w.known(command)];
+		};
+		const table: [string, string, boolean?][] = [['node check.js --env .env', '/p/.env'], ['node check.js', '/q/shop.js'], ['node check.js', '/q/shop.js', true], ['python3 /q/check.py', '/q/rules.py'], ['npm run check', '/q/real.js'], ['make all', '/q/real.js']];
+		assert.deepStrictEqual(await Promise.all(table.map(t => changed(...t))), table.map(() => [true, false]));
+	});
+
+	test('a script that somebody saved while the test ran is not the one that ran', async () => {
+		const w = new World();
+		await w.test(CHECK, 60_000, () => w.files.set('/q/check.mjs', 'something else'));
+		assert.strictEqual(await w.known(CHECK), false);
 	});
 
 	test('its own log changes with every run, and that is no news', async () => {

@@ -231,7 +231,7 @@ export class Acceptance {
 		const { failed, none, known } = await this.e.checks.again([...of.keys()], this.e.token, true);
 		if (!this.e.token.isCancellationRequested) {
 			const wrong = count(failed.map(f => f.c));
-			const left = !known ? '' : known === 1 ? ' One did not run again: it passed before, and nothing it depends on has changed since.' : ` ${known} did not run again: they passed before, and nothing they depend on has changed since.`;
+			const left = !known ? '' : known === 1 ? ' One did not run again: it passed before, and since then AnyAgent saw no change of what it depends on.' : ` ${known} did not run again: they passed before, and since then AnyAgent saw no change of what they depend on.`;
 			const without = none.length ? ` ${count(none)} gave no result.` : '';
 			this.e.store.add({ e: 'note', progress: true, text: `${wrong ? `Of these ${tests} tests, ${wrong} failed.` : `None of these ${tests} tests failed.`}${without}${left}` });
 		}

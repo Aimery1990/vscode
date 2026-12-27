@@ -4,6 +4,7 @@
 
 import { normalize } from '../../../../../base/common/path.js';
 import { classifyCommand } from '../commandKind.js';
+import { buildsProgram, isTemporary } from './builtProgram.js';
 
 /*
  * AI-45: what a test can see, as far as its command and the scripts it runs say it. Everything in the repository it runs in
@@ -46,7 +47,7 @@ export function namesInCommand(command: string): string[] {
 	const out = new Set<string>();
 	const take = (word: string, inQuotes = false) => {
 		const w = word.replace(/^[\w-]+=(?=[./~])/, '').replace(/[,:;]+$/, '');
-		if ((/^(?:\.{0,2}\/|~\/|[\w@.-]+\/)[^$]+$|^[\w@.-]+\.\w{1,5}$/.test(w) || (inQuotes && /^[\w@. -]+\/[^$]+$/.test(w))) && !/:\/\/|[\n\[\]{}<>|]/.test(w)) {
+		if ((/^(?:\.{0,2}\/|~\/|[\w@.-]+\/)[^$]+$|^[\w@.-]+\.\w{1,5}$|^\.(?:env[\w.-]*|\w+rc(?:\.\w+)?)$/.test(w) || (inQuotes && /^[\w@. -]+\/[^$]+$/.test(w))) && !/:\/\/|[\n\[\]{}<>|]/.test(w)) {
 			out.add(w);
 		}
 	};
@@ -70,6 +71,15 @@ export function namesInScript(text: string): string[] {
 			out.add(w);
 		}
 	}
+	// (what it loads without the ending of the file)
+	for (const [, , w] of text.matchAll(/\b(?:from|import|require\()\s*\(?\s*(["'])(\.{1,2}\/[^"'\n*?$]*[^"'\n*?$/])\1/g)) {
+		if (!/\.\w+$/.test(w)) {
+			out.add(`${w}.*`);
+		}
+	}
+	for (const [, from, all] of text.matchAll(/^(?!.*["'])[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b|import[ \t]+([\w., \t]+))/gm)) {
+		(from ?? all).split(',').map(n => n.trim().split(/\s/)[0].replace(/^\.+/, '')).forEach(n => n && out.add(`./${n.replaceAll('.', '/')}.py`));
+	}
 	for (const [w] of text.matchAll(/(?<![\w.:/~$})*\\-])(?:\.{1,2}|~)?\/[\w@+][\w.@+-]*(?:\/[\w.@+-]+)+/g)) {
 		out.add(w);
 	}
@@ -87,10 +97,80 @@ export const loadsByItself = (text: string) => LOADS_BY_ITSELF.test(text);
 /** It asks git, or a program that does (gh): what is committed, what the branch is called. */
 export const asksGit = (text: string) => /(?:^|[\s;&|(`"'$])(?:git|gh|hg|svn)(?=$|[\s"'`])/m.test(text);
 
+// ----- commands that leave everything as it was -----
+
+const LOOKS = new Set(('cd echo printf cat ls head tail grep egrep fgrep rg sed awk cut sort uniq wc tr jq diff cmp stat file find nl column test [ [[ true false sleep date which pwd'
+	+ ' set export for done fi esac exit break continue read wait ps pgrep lsof cksum shasum md5 basename dirname realpath').split(' '));
+/** ... but not with this: "sed -i", "find -delete", a program or a file of awk. */
+const BUT_NOT = /^-(?:exec|execdir|ok|okdir|delete|fprint\w*|i|i\..*|-in-place.*)$|system\(|\bprintf?\b[^;}]*[>|]|getline/;
+/** Git writes these into its own records only. */
+const RECORDS = new Set(['add', 'commit', 'push', 'fetch', 'tag', 'notes']);
+/** They change the files they name, and these are compared. */
+const FILE_COMMANDS = new Set(['mkdir', 'rm', 'cp', 'mv', 'touch', 'tee']);
+const CHECK_SCRIPT = /(?:^|[\\/_.-])(?:tests?|specs?|checks?|e2e)[\\/_.-](?:.*\.)?(?:[cm]?[jt]s|py|sh)$/i;
+
+/** Code in a command ("node -e", "python3 -c") that only reads files and prints: it loads nothing else, and none of the words for writing is in it. */
+function onlyReads(code: string): boolean {
+	const loaded = [...code.matchAll(/\brequire\(\s*(["'])([^"']+)\1\s*\)/g)].map(m => m[2]);
+	const imported = [...code.matchAll(/(?:^|[;\n])\s*(?:import\s+([\w., ]+)|from\s+([\w.]+)\s+import\b)/g)].flatMap(m => (m[1] ?? m[2]).split(',')).map(n => n.trim());
+	return loaded.length === [...code.matchAll(/\brequire\b/g)].length && loaded.every(n => /^(?:node:)?(?:fs|path|util)$|\.json$/.test(n)) && imported.every(n => /^(?:json|re|sys|collections|datetime|os\.path)$/.test(n))
+		&& !/(?<!stdout\.)writ|append|unlink|\brm|mkdir|renam|copy|\bcp\b|truncat|chmod|chown|link|utimes|\b(?:fetch|eval|exec|Function|WebSocket|__import__|import|getattr)\s*\(|\bprocess\.(?!argv|env|cwd|stdout|exit)|\bopen\([^)]*,\s*(?:mode\s*=\s*)?["'][^"']*[wax+]/i.test(code);
+}
+
+/** The programs a command starts: the words of each, without what stands before it ("then", "X=1", "env"). Undefined: it is not known in full. */
+function programsIn(command: string, depth = 0): readonly (readonly string[])[] | undefined {
+	const out: (readonly string[])[] = [];
+	let rest = command.replace(/<<-?\s*(["'])(\w+)\1([^\n]*)\n(?:[^]*?\n)?\s*\2(?=\n|$)/g, '$3');
+	for (let inner = /\$\(([^()]*)\)/.exec(rest); inner; inner = /\$\(([^()]*)\)/.exec(rest)) {
+		const its = depth < 4 ? programsIn(inner[1], depth + 1) : undefined;
+		if (!its) {
+			return undefined;
+		}
+		out.push(...its);
+		rest = `${rest.slice(0, inner.index)}x${rest.slice(inner.index + inner[0].length)}`;
+	}
+	if (/`|\$\(|<<|[<>]\(/.test(rest.replace(/'[^']*'/g, ''))) {
+		return undefined;
+	}
+	for (const segment of classifyCommand(rest).segments) {
+		let words = segment.words.map(w => w.v);
+		while (words.length && /^(?:do|then|else|elif|if|while|until|time|env|nice|command|[!{(]|\w+=.*)$/s.test(words[0])) {
+			words = words.slice(1);
+		}
+		if (words.length && !/^[)}]$/.test(words[0])) {
+			out.push(words);
+		}
+	}
+	return out;
+}
+
+const asText = (words: readonly string[]) => words.join(' ');
+/** The programs that ran as tests of the job. */
+export const programsOfTests = (commands: Iterable<string>): ReadonlySet<string> => new Set([...commands].flatMap(c => programsIn(c) ?? []).map(asText));
+
 /**
- * What a command changes that no file shows, or that git does not show: programs that run (a server, a container), a
- * database, installed packages, something sent to a server. (No such list is complete. A command that is not in it and
- * changes such a thing is as before a change of a file nobody sees: the test runs again the next time a file changes.)
+ * Whether a command surely left all as it was that no file of git and no named file shows: servers, databases, installed
+ * packages, files git ignores. Such a command only reads, works on the records of git, builds (the same code gives the same
+ * program), or is a test itself: `tests` are those of the job. One that is not known here may have changed something. (The
+ * other way round, a list of what changes such a thing, let "node scripts/import.js" pass. In four real runs this one still
+ * leaves out four fifths of what that list did.)
  */
-const NO_FILE = /(?:^|[\s;&|(`"'])(?:kill|pkill|killall|nohup|docker(?:-compose)?|podman|kubectl|launchctl|systemctl|service|supervisorctl|pm2|forever|redis-cli|psql|pg_ctl|mysql(?:admin)?|mariadb|mongo(?:sh)?|sqlite3|createdb|dropdb|prisma|knex|sequelize|typeorm|alembic|flyway|liquibase|defaults|crontab|ssh|scp|rsync)(?=$|[\s;&|)"'])|\b(?:npm|pnpm|yarn|bun|pip3?|pipx|uv|poetry|conda|brew|gem|bundle|composer|cargo|go|apt(?:-get)?)\s+(?:i|install|ci|add|remove|rm|uninstall|update|upgrade|sync|link|unlink|rebuild|get|prune|tap)\b|\bcurl\b[^\n;|&]*\s(?:-X(?!\s*GET)|--request(?!\s+GET)|-d\b|--data|-F\b|--form|-T\b)|\b(?:migrate|db:\w+|seed)\b|[^&>|]&\s*(?:$|\n|[a-z(])/i;
-export const changesNoFile = (command: string) => NO_FILE.test(command.replace(/\d?>&\d|&>/g, ''));
+export function leavesAllElse(command: string, tests: ReadonlySet<string>): boolean {
+	return !!programsIn(command)?.every(words => {
+		const name = words[0].split('/').pop()!;
+		const args = words.slice(1);
+		const text = asText(words);
+		if (LOOKS.has(name)) {
+			return !args.some(a => BUT_NOT.test(a));
+		}
+		if (name === 'git') {
+			const at = args.findIndex((a, i) => !a.startsWith('-') && !/^-[Cc]$/.test(args[i - 1] ?? ''));
+			return RECORDS.has(args[at]) || (args[at] === 'reset' && !args.some(a => /^--(?:hard|merge|keep)$/.test(a))) || (args[at] === 'rm' && args.includes('--cached')) || classifyCommand(text).kind === 'read';
+		}
+		if (FILE_COMMANDS.has(name)) {
+			return args.every(a => a.startsWith('-') || (!/[*?$]/.test(a) && (isTemporary(a) || /[^\\/]\.\w+$/.test(a))));
+		}
+		return tests.has(text) || buildsProgram(text) || loadsByItself(text) || (name === 'node' && args[0] === '--check') || words.slice(0, 4).some(w => CHECK_SCRIPT.test(w))
+			|| (/^(?:node|python3?)$/.test(name) && /^-[ecp]$/.test(args[0]) && args.length === 2 && onlyReads(args[1]));
+	});
+}

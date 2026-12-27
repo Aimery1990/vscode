@@ -5,9 +5,9 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { basename, dirname } from '../../../../../base/common/path.js';
 import { env } from '../../../../../base/common/process.js';
-import { isTemporary, maybeBuilt } from '../../common/orchestration/builtProgram.js';
+import { isTemporary } from '../../common/orchestration/builtProgram.js';
 import { IFactsMark, JobFacts } from '../../common/orchestration/jobFacts.js';
-import { asksGit, changesNoFile, foldersOfCommand, isScript, loadsByItself, namesInCommand, namesInScript, scriptsStarted, wholePath } from '../../common/orchestration/seenByTest.js';
+import { asksGit, foldersOfCommand, isScript, leavesAllElse, loadsByItself, namesInCommand, namesInScript, programsOfTests, scriptsStarted, wholePath } from '../../common/orchestration/seenByTest.js';
 import { IJobContents, IJobHost } from './jobHost.js';
 
 /*
@@ -18,9 +18,9 @@ import { IJobContents, IJobHost } from './jobHost.js';
  * What a test can see:
  * 1. Every file git knows or would list in the repositories its command runs in, whoever changed it. Only what is in them
  *    counts: a commit changes nothing, except for a test that asks git.
- * 2. The files outside of them that the command or the scripts it runs name, and what the tools of the run changed there.
- * 3. The built program, and what is no file (a server, a database, installed packages): a build that made another program,
- *    or a command that changes such a thing.
+ * 2. The files that the command or the scripts it runs name, also those git ignores, and what the tools of the run changed.
+ * 3. The built program, and what no file shows (a server, a database, installed packages): a build that made another
+ *    program, or a command that is not known to leave such things as they are.
  * Whatever of it is not known in full means that the test runs. Only this process remembers: after Continue all of them run.
  */
 
@@ -35,8 +35,8 @@ type Repository = NonNullable<Awaited<ReturnType<IJobContents['repository']>>>;
 
 interface ISeen {
 	readonly repositories: readonly Repository[];
-	/** The files outside of them that are named, with a sum of what is in them. */
-	readonly outside: ReadonlyMap<string, string>;
+	/** The files that are named, with a sum of what is in them. */
+	readonly named: ReadonlyMap<string, string>;
 	/** The folders outside that a script names: often only the place for its results, so what is in them is not compared. */
 	readonly folders: readonly string[];
 	/** All texts that were read for it. */
@@ -56,7 +56,7 @@ export interface ISight {
 interface IRemembered<R> extends ISight {
 	readonly run: R;
 	readonly at: number;
-	/** The files outside as the run left them: a log it writes is another one each time. */
+	/** The named files as the run left them: a log it writes is another one each time. */
 	readonly left: ReadonlyMap<string, string>;
 }
 
@@ -90,7 +90,7 @@ export class TestMemory<R> {
 		if (!sight || ms < SLOW_MS) {
 			return undefined;
 		}
-		const names = [...sight.seen.outside.keys()];
+		const names = [...sight.seen.named.keys()];
 		const left = names.length ? await this.host.contents!.of(names, token) : new Map<string, string>();
 		// (who builds first tries the new program, whatever there was before)
 		const program = this.facts.program();
@@ -106,7 +106,8 @@ export class TestMemory<R> {
 		const now = await this.look(command, had.seen.repositories, token);
 		const { seen, left } = had;
 		return now && now.repositories.length === seen.repositories.length && now.repositories.every((r, i) => sameFiles(r.files, seen.repositories[i].files) && (!seen.git || r.head === seen.repositories[i].head))
-			&& now.outside.size === seen.outside.size && [...now.outside].every(([p, sum]) => seen.outside.has(p) && (sum === seen.outside.get(p) || sum === left.get(p)))
+			// (a script that somebody saved while it ran is not the one that ran)
+			&& now.named.size === seen.named.size && [...now.named].every(([p, sum]) => seen.named.has(p) && (sum === seen.named.get(p) || (!isScript(p) && sum === left.get(p))))
 			&& !token.isCancellationRequested && this.asBefore(command, had) ? { run: had.run, at: had.at } : undefined;
 	}
 
@@ -114,16 +115,13 @@ export class TestMemory<R> {
 	private asBefore(command: string, { seen, mark, program }: IRemembered<R>): boolean {
 		const since = this.facts.since(mark);
 		const folders = this.host.folders?.() ?? [];
-		if (since.ran || since.commands.some(c => changesNoFile(c) || (seen.git && asksGit(c))) || since.names.some(n => n && command.includes(n)) || (since.built && (program !== 'new' || this.facts.program() === 'old'))) {
+		const tests = programsOfTests(this.took.keys());
+		if (since.ran || since.commands.some(c => !leavesAllElse(c, tests) || (seen.git && asksGit(c))) || since.names.some(n => n && command.includes(n)) || (since.built && (program !== 'new' || this.facts.program() === 'old'))) {
 			return false;
 		}
-		return since.files.map(plain).every(p => {
-			if (seen.repositories.some(r => p.startsWith(`${r.root}/`))) {
-				// (what git lists is compared anyway. A build of the same code made the same program; anything else git may not list)
-				return !!maybeBuilt(p, 'make', folders)?.folder;
-			}
-			return !seen.outside.has(p) && !seen.words.includes(basename(p)) && !seen.folders.some(f => p.startsWith(`${f}/`)) && (seen.whole || isTemporary(p, folders));
-		});
+		// (in a repository git may not list what changed)
+		return since.files.map(plain).every(p => !seen.repositories.some(r => p.startsWith(`${r.root}/`)) && !seen.named.has(p) && !seen.words.includes(basename(p))
+			&& !seen.folders.some(f => p.startsWith(`${f}/`)) && (seen.whole || isTemporary(p, folders)));
 	}
 
 	/** `as`: the repositories as they were then (their changes are said against the same commit). */
@@ -144,22 +142,28 @@ export class TestMemory<R> {
 			}
 		}
 		const isInside = (p: string) => repositories.some(r => p === r.root || p.startsWith(`${r.root}/`));
-		const outside = new Map<string, string>();
-		const named: string[] = [];
+		const files = new Map<string, string>();
+		const places: string[] = [];
 		const done = new Set<string>();
 		const texts = [command];
 		let whole = !loadsByItself(command);
-		let files = 0;
+		let read = 0;
 		let names = new Set(folders.flatMap(f => namesInCommand(command).map(n => wholePath(n, f, env['HOME']))).filter(p => p !== undefined));
-		for (const name of scriptsStarted(command)) {
+		const started = scriptsStarted(command);
+		// (one that starts another one adds it to the list)
+		for (const name of started) {
 			for (const folder of folders) {
 				const script = packageScript(await this.host.readFile(`${folder}/package.json`, token), name);
 				if (script !== undefined) {
 					texts.push(script);
 					whole &&= !loadsByItself(script);
 					namesInCommand(script).map(n => wholePath(n, folder, env['HOME'])).forEach(p => p && names.add(p));
+					started.push(...scriptsStarted(script).filter(n => !started.includes(n)));
 				}
 			}
+		}
+		if (texts.some(t => /\bmake\b/.test(t))) {
+			folders.forEach(f => names.add(`${f}/Makefile`));
 		}
 		for (let depth = 0; names.size; depth++) {
 			const fresh = [...names].filter(p => !done.has(p));
@@ -167,39 +171,39 @@ export class TestMemory<R> {
 			if (done.size > MOST_NAMES) {
 				return undefined;
 			}
-			const others = fresh.filter(p => !isInside(p));
-			const sums = others.length ? await contents.of(others, token) : new Map<string, string>();
-			if (!sums || (!depth && [...sums.values()].includes('folder'))) {
+			const sums = fresh.length ? await contents.of(fresh, token) : new Map<string, string>();
+			const all = [...sums ?? []].map(([p, sum]) => [plain(p), sum] as const);
+			// (what is in a folder inside, git knows)
+			const others = all.filter(([p, sum]) => sum === 'folder' && !isInside(p)).map(([p]) => p);
+			if (!sums || (!depth && others.length)) {
 				// (a folder the command itself names: what is in it nobody looks through)
 				return undefined;
 			}
-			const all = [...sums].map(([p, sum]) => [plain(p), sum] as const);
 			// (the temporary folder, or the one of the user, says nothing)
-			named.push(...all.filter(([p, sum]) => sum === 'folder' && p.split('/').length > 3).map(([p]) => p));
+			places.push(...others.filter(p => p.split('/').length > 3));
 			const found = all.filter(([, sum]) => sum !== 'folder');
-			found.forEach(([p, sum]) => outside.set(p, sum));
+			found.forEach(([p, sum]) => files.set(p, sum));
 			names = new Set();
-			for (const path of [...found.flatMap(([p, sum]) => sum ? [p] : []), ...fresh.filter(isInside)].filter(isScript)) {
-				const text = /[*?]/.test(path) ? undefined : await this.host.readFile(path, token);
+			for (const path of found.flatMap(([p, sum]) => sum && isScript(p) ? [p] : [])) {
+				const text = await this.host.readFile(path, token);
 				if (text === undefined || text.length > LONGEST) {
-					// (inside there may be no such file. Outside there is one, and it cannot be read)
-					whole &&= isInside(path) && text === undefined && !/[*?]/.test(path);
+					whole = false;
 					continue;
 				}
 				texts.push(text);
 				const next = namesInScript(text).map(n => wholePath(n, dirname(path), env['HOME'])).filter(p => p !== undefined && !done.has(p)) as string[];
-				if (depth + 1 >= (isInside(path) ? DEPTH_INSIDE : DEPTH) || ++files > MOST_FILES) {
+				if (depth + 1 >= (isInside(path) ? DEPTH_INSIDE : DEPTH) || ++read > MOST_FILES) {
 					whole &&= !next.some(isScript);
 					next.filter(p => !isInside(p)).slice(0, depth + 1 < DEPTH ? undefined : 0).forEach(p => names.add(p));
 				} else {
 					next.forEach(p => names.add(p));
 				}
 			}
-			if (files > MOST_FILES * 2 || texts.reduce((n, t) => n + t.length, 0) > MOST_CHARS || token.isCancellationRequested) {
+			if (read > MOST_FILES * 2 || texts.reduce((n, t) => n + t.length, 0) > MOST_CHARS || token.isCancellationRequested) {
 				return undefined;
 			}
 		}
-		return { repositories, outside, folders: named, words: texts.join('\n'), whole, git: texts.some(asksGit) };
+		return { repositories, named: files, folders: places, words: texts.join('\n'), whole, git: texts.some(asksGit) };
 	}
 }
 

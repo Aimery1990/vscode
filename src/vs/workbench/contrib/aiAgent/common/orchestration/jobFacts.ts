@@ -14,7 +14,7 @@ import { isPictureName, isThatPicture } from '../pictures.js';
 import { someNames } from '../restorePoints.js';
 import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
-import { buildsProgram, inFolder, isTemporary } from './builtProgram.js';
+import { buildsProgram, inFolder, isTemporary, maybeBuilt } from './builtProgram.js';
 import { IJob, IJobAction } from './jobModel.js';
 import { changedNames as names } from './jobText.js';
 import { isAmongResults } from './testResults.js';
@@ -548,7 +548,8 @@ export class JobFacts {
 		const calls = this.facts.slice(mark.calls).filter(f => !f.readOnly || f.files.length);
 		const commands = calls.filter(f => f.tool === RUN_COMMAND_TOOL).map(f => f.ran ?? f.call);
 		return {
-			files: [...new Set([...calls.flatMap(f => f.files), ...this.back.slice(mark.back).flatMap(b => b.files)])], commands,
+			// (what a build made is told by `built`)
+			files: [...new Set([...calls.flatMap(f => f.tool === RUN_COMMAND_TOOL ? f.files.filter(p => !(buildsProgram(f.call) && maybeBuilt(p, f.call, this.folders()))) : f.files), ...this.back.slice(mark.back).flatMap(b => b.files)])], commands,
 			names: calls.filter(f => !f.files.length && f.tool !== RUN_COMMAND_TOOL).flatMap(f => f.changed),
 			built: commands.some(buildsProgram) || this.testBuilds.length > mark.builds,
 			ran: calls.some(f => f.tool !== RUN_COMMAND_TOOL && /_(?:run|execute|resume|stop)_/.test(f.tool)) || this.running(mark.calls) !== this.running()

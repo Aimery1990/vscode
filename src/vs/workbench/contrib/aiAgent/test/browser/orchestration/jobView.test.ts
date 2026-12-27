@@ -357,7 +357,7 @@ suite('Agent engine: the view of a job', () => {
 		v.openAll();
 		const row = v.all('.job-case')[0];
 		assert.ok(/not run again/.test(textOf(row.querySelector('summary'))), textOf(row));
-		assert.ok(textOf(row).endsWith(`Passed: ${why}`) && /^Not run again: it passed at \d.+, and nothing it depends on has changed since$/.test(why), textOf(row));
+		assert.ok(textOf(row).endsWith(`Passed: ${why}`) && /^Not run again: it passed at \d.+, and since then AnyAgent saw no change of what it depends on$/.test(why), textOf(row));
 	});
 
 	test('a call that was not allowed says so everywhere and is seen at once, one that was only skipped is not', async () => {

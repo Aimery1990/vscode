@@ -35,7 +35,7 @@ suite('AI-45 a whole job does not run a slow test twice for nothing', () => {
 		const [slow, fast, blind] = [await run({ work }), await run({ work }, 1000), await run({ work }, 60_000, false)];
 		assert.deepStrictEqual([slow, fast, blind].map(b => [b.store.job.requirements[0].state, times(b, A), times(b, B)]), [['met', 3, 2], ['met', 3, 3], ['met', 3, 3]], slow.story().join('\n'));
 		assert.deepStrictEqual([slow, fast].map(lastNote), [
-			'note: None of these 2 tests failed. One did not run again: it passed before, and nothing it depends on has changed since.', 'note: None of these 2 tests failed.'
+			'note: None of these 2 tests failed. One did not run again: it passed before, and since then AnyAgent saw no change of what it depends on.', 'note: None of these 2 tests failed.'
 		]);
 	});
 
@@ -50,7 +50,7 @@ suite('AI-45 a whole job does not run a slow test twice for nothing', () => {
 		assert.deepStrictEqual([same, other].map(b => [b.story('report').length, b.store.job.requirements[0].state, times(b, A)]), [[2, 'met', 2], [2, 'met', 3]], same.story().join('\n'));
 		const got = [same, other].map(b => outcomeOf(currentAttempt(b.store.job.tasks[0].steps[0]), 'T1/S1/C1'));
 		assert.deepStrictEqual(got.map(r => [r?.got, isStillCounting(r), r?.ms]), [['pass', true, undefined], ['pass', false, 60_000]]);
-		assert.ok(/^Not run again: it passed at .+, and nothing it depends on has changed since$/.test(got[0]?.why ?? ''), got[0]?.why);
+		assert.ok(/^Not run again: it passed at .+, and since then AnyAgent saw no change of what it depends on$/.test(got[0]?.why ?? ''), got[0]?.why);
 	});
 
 	test('a test that failed at the last check is known to fail when its repair begins, and it runs after the repair', async () => {
