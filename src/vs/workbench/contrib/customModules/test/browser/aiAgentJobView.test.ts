@@ -78,7 +78,7 @@ suite('AI Agent run view: the job of a run', () => {
 			draw({ record: live.result, viewKey: key });
 		}
 		assert.deepStrictEqual([parts(), el.querySelector('.job-view') === view, el.querySelector('.job-answer') === field, field.value, mainWindow.document.activeElement === field],
-			[['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notice', 'ai-agent-changes', 'ai-agent-all-steps'], true, true, 'The one in', true]);
+			[['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-all-steps'], true, true, 'The one in', true]);
 	});
 
 	test('after a restart: the log is read, nothing that would be pushed down is drawn before; step numbers go to the call', async () => {
@@ -88,7 +88,8 @@ suite('AI Agent run view: the job of a run', () => {
 		draw({ record: record(job), viewKey: key });
 		assert.deepStrictEqual([parts(), texts('.ai-agent-job-note')], [['ai-agent-answer-box', 'ai-agent-job-note'], ['Reading the run log...']]);
 		await timeout(20);
-		assert.deepStrictEqual([parts(), texts('.job-state'), texts('.ai-agent-job-note'), el.querySelectorAll('.ai-agent-intent, .ai-agent-steps').length], [['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notice', 'ai-agent-changes', 'ai-agent-all-steps'], ['Not finished'], [], 0]);
+		assert.deepStrictEqual([parts(), texts('.job-state'), texts('.ai-agent-job-note'), el.querySelectorAll('.ai-agent-intent, .ai-agent-steps').length], [['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-all-steps'], ['Not finished'], [], 0]);
+		click('.ai-agent-notes > summary');
 		click('.ai-agent-notice .intent-step-link');
 		assert.deepStrictEqual(Array.from(el.querySelectorAll<HTMLElement>('.job-target')).map(t => t.dataset.no), ['2']);
 		click('.job-open-tab .acc-link');
@@ -102,7 +103,7 @@ suite('AI Agent run view: the job of a run', () => {
 		const { key, draw, parts, texts } = card();
 		draw({ record: record(played()), viewKey: key });
 		await timeout(20);
-		assert.deepStrictEqual([parts(), texts('.ai-agent-job-note')], [['ai-agent-answer-box', 'ai-agent-job-note', 'ai-agent-intent', 'ai-agent-notice', 'ai-agent-changes', 'ai-agent-steps'], [LEFT('')]]);
+		assert.deepStrictEqual([parts(), texts('.ai-agent-job-note')], [['ai-agent-answer-box', 'ai-agent-job-note', 'ai-agent-intent', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-steps'], [LEFT('')]]);
 		// (nothing else says how much was done)
 		draw({ record: record(played(), { intent: undefined }), viewKey: key });
 		assert.deepStrictEqual(texts('.ai-agent-job-note'), [LEFT(': 4 of 7 tasks were done')]);
@@ -134,10 +135,35 @@ suite('AI Agent run view: the job of a run', () => {
 		assert.strictEqual(el.querySelectorAll('.ai-agent-change').length, 0);
 	});
 
+	test('UI-239: the notes are one closed record; its title has the colour of the most important note, also while it runs; what is open stays open', () => {
+		const { el, key, draw, texts, click } = card();
+		const live = aiAgentLiveRuns.start(key, 0, store.add(new CancellationTokenSource()));
+		const show = () => draw({ ...liveRunViewState(live), viewKey: key });
+		const now = () => [...texts('.ai-agent-notes > summary .job-title'), el.querySelector<HTMLElement>('.ai-agent-notes')?.dataset.tone, el.querySelectorAll('.ai-agent-note-line').length];
+		show();
+		assert.deepStrictEqual(now(), [undefined, 0], 'nothing to say: no record');
+		live.usedSettings = 'This run uses A / b.';
+		live.notices.push('T2 waits for T1, because both change a.ts');
+		show();
+		assert.deepStrictEqual(now(), ['Notes (2)', 'info', 0]);
+		live.notices.push('b.txt was there before, and it changed. Look whether you want that.');
+		show();
+		assert.deepStrictEqual(now(), ['Notes (3)', 'warning', 0]);
+		click('.ai-agent-notes > summary');
+		const lines = () => Array.from(el.querySelectorAll<HTMLElement>('.ai-agent-notes .ai-agent-note-line')).map(l => l.dataset.tone);
+		assert.deepStrictEqual(lines(), ['info', 'info', 'warning']);
+		const { usedSettings, notices } = live;
+		aiAgentLiveRuns.finish(key, record(played(), { usedSettings, notices: notices.slice(0, 1), job: undefined }));
+		draw({ record: live.result, viewKey: key });
+		assert.deepStrictEqual([now(), lines()], [['Notes (2)', 'info', 2], ['info', 'info']]);
+		click('.ai-agent-notes > summary');
+		assert.deepStrictEqual(now(), ['Notes (2)', 'info', 0]);
+	});
+
 	test('a run from before the agent engine looks as before', () => {
 		const { key, draw, parts } = card();
 		draw({ record: record(played(), { job: undefined }), viewKey: key });
-		assert.deepStrictEqual(parts(), ['ai-agent-answer-box', 'ai-agent-intent', 'ai-agent-notice', 'ai-agent-changes', 'ai-agent-steps']);
+		assert.deepStrictEqual(parts(), ['ai-agent-answer-box', 'ai-agent-intent', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-steps']);
 	});
 
 	test('a workflow node: the log is in the folder of the workflow; files open in the window', async () => {
@@ -146,7 +172,7 @@ suite('AI Agent run view: the job of a run', () => {
 		await writeLog(job);
 		draw({ record: record(job), logFolder: folder });
 		await timeout(20);
-		assert.deepStrictEqual([parts(), el.querySelector<HTMLElement>('.job-view')!.dataset.place], [['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notice', 'ai-agent-changes', 'ai-agent-all-steps'], 'node']);
+		assert.deepStrictEqual([parts(), el.querySelector<HTMLElement>('.job-view')!.dataset.place], [['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-all-steps'], 'node']);
 		click('.job-task[data-task="T3"] > summary');
 		click('.job-task[data-task="T3"] .job-file .acc-link');
 		assert.deepStrictEqual(opened, ['src/days.js']);

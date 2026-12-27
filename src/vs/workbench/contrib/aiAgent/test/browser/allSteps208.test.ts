@@ -150,6 +150,7 @@ suite('UI-208: all steps in one list, step numbers that go to the step', () => {
 		assert.deepStrictEqual([...answer.querySelectorAll('.intent-step-link')].map(e => e.textContent), ['step 2']);
 		(answer.querySelector('.intent-step-link') as HTMLElement).click();
 		await until(() => (host.querySelector('details[data-no="2"]') as HTMLDetailsElement).open);
+		(host.querySelector('.ai-agent-notes > summary') as HTMLElement).click();
 		(host.querySelector('.ai-agent-notice .intent-step-link') as HTMLElement).click();
 		await until(() => (host.querySelector('details[data-no="4"]') as HTMLDetailsElement).open);
 	}));
