@@ -42,9 +42,32 @@ suite('AI-44 the same failure again', () => {
 		assert.deepStrictEqual(told(play(['a', 'b', 'c', 'd', 'e'].map(n => `FAIL ${n} is there\n1 failed`))), []);
 	});
 
-	test('one of several failures that stays while others go is the same; the lines that count are none', () => {
-		assert.deepStrictEqual(play([5, 4, 3, 2].map(n => `${Array.from({ length: n }, (_, i) => `FAIL point ${i}`).join('\n')}\nTOTAL 9 checks, ${n} failed`))[3], 'the same failure came 4 times, each time after another change: fail point 0; fail point 1');
+	test('the same tests fail, no more and no fewer: with one less each time the work moves; the lines that count are none', () => {
+		const points = (n: number) => `${Array.from({ length: n }, (_, i) => `FAIL point ${i}`).join('\n')}\nTOTAL 9 checks, ${n} failed`;
+		assert.deepStrictEqual([told(play([5, 4, 3, 2, 1].map(points))), play(times(4, points(2)))[3]], [[], 'the same failure came 4 times, each time after another change: fail point 0; fail point 1']);
 		assert.deepStrictEqual(told(play(times(5, 'TOTAL 60 checks, 28 failed'))), []);
+	});
+
+	test('what a test program prints at every failure does not make two failures the same: another test each time', () => {
+		const frames: Record<string, (t: string) => string> = {
+			'node --test': t => `\u2716 ${t} (3.4ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n    expected: 4,\n\u2139 fail 1\n\n\u2716 failing tests:\n\u2716 ${t} (3.4ms)`,
+			'make test': t => `${t}: FAILED\nmake: *** [test] Error 1`,
+			'python3 -m pytest': t => `=== FAILURES ===\nE   assert 3 == 4\nFAILED tests/a.py::${t} - assert 3 == 4\n=== 1 failed, 4 passed in 0.12s ===`,
+			'npx jest': t => `FAIL src/app.test.js\n  \u25CF menu \u203A ${t}\n    expect(received).toBe(expected)\nTests: 1 failed, 4 passed`
+		};
+		assert.deepStrictEqual(Object.entries(frames).map(([command, out]) => [told(play(['a', 'b', 'c', 'd', 'e'].map(out), { command })), told(play(times(5, out('a')), { command }))]), times(4, [[], [4]]));
+	});
+
+	test('the exit code is hidden by a pipe: a cross, "not ok" and "FAILED" say that it failed', () => {
+		for (const line of ['\u2716 the menu opens (3ms)', '\u2717 the menu opens', '\u274C the menu opens', 'not ok 2 - the menu opens', 'the menu opens: FAILED', 'test the_menu_opens ... FAILED']) {
+			assert.deepStrictEqual(told(play(times(4, { out: `it starts\n${line}`, exit: 0 }), { command: 'node check.mjs | tail -20' })), [4], line);
+		}
+	});
+
+	test('a failure that was put right in between begins anew; the answer of a server is no exit code', () => {
+		const good = { out: 'PASS the menu shows\n1 passed', exit: 0 };
+		assert.deepStrictEqual(told(play([...times(3, 'FAIL the menu shows'), good, ...times(3, 'FAIL the menu shows')])), []);
+		assert.deepStrictEqual(told(play(times(8, { out: 'GET /items status code: 200\nall is there', exit: 0 }))), []);
 	});
 
 	test('the exit code is hidden, as in the real run: what the output says counts', () => {

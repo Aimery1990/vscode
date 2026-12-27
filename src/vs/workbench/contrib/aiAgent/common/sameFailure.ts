@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { classifyCommand } from './commandKind.js';
+import { isSameFile } from './fileProgress.js';
 
 /*
  * CI-269: the same failure in the results of a goal, counted by code.
@@ -127,14 +128,15 @@ const SIGNAL_EXIT: Readonly<Record<number, FailureKind>> = { 132: 'crash', 133: 
 const PASS_LINE = /^\s*(?:[\u2713\u2714\u221A]|ok\b|\[?pass(?:ed)?\b|#\s)/i;
 const ERROR_WORD = /(?:error|exception|fatal|panic|uncaught|unhandled)\b/i;
 /** An error line whatever the exit code says. */
-const STRICT = /^\W*(?:FAILED|FAIL|FATAL|fatal)\b|^\s*(?:Uncaught\s+)?[A-Za-z_.]*(?:Error|Exception)\b[^:]*:|\berror(?: \w+\d+)?:|^error(?:\[\w+\])?:/;
+const STRICT = /^\W*(?:FAILED|FAIL|FATAL|fatal)\b|^\s*(?:[\u2717\u2718\u2715\u2716\u274C]|not ok\b)|(?::|\.\.\.)\s*FAILED\s*$|^\s*(?:Uncaught\s+)?[A-Za-z_.]*(?:Error|Exception)\b[^:]*:|\berror(?: \w+\d+)?:|^error(?:\[\w+\])?:/;
 const LOOSE = /\b\w*(?:error|exception)s?\b|\b(?:failed|failing|failures?|fatal|panic|cannot|can't|not found|denied|refused|unexpected|expected)\b/i;
 /** The title of a failed test: which one failed makes the difference. */
-const TEST_TITLE = /^\s*(?:\d+\)|[\u2717\u2718\u00D7\u2715]|not ok\b|--- FAIL\b)/;
+export const TEST_TITLE = /^\s*(?:\d+\)|[\u2717\u2718\u00D7\u2715\u2716\u274C\u25CF]|not ok\b|--- FAIL\b)/;
 const NOTHING_FAILED = /\b(?:0|no) (?:errors?|failures?|failed|failing|problems?)\b/i;
 const PASS_SUMMARY = /\b[1-9]\d* (?:passing|passed)\b|\ball (?:\w+ )?pass(?:ed)?\b/i;
 const FAIL_SUMMARY = /\b[1-9]\d* (?:failing|failed|errors?|failures?)\b/i;
-const PRINTED_EXIT = /\b(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code)\s*[=:]\s*(\d{1,3})\b/i;
+/** ("code: 404" is the answer of a server.) */
+const PRINTED_EXIT = /\b(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code(?=\s*[=:]\s*1?\d{1,2}\b))\s*[=:]\s*(\d{1,3})\b/i;
 
 /** A line without what changes from run to run: times, places, ids, long numbers, folders, temporary names, the script's name. */
 export function plainErrorLine(line: string, scripts: readonly string[] = []): string {
@@ -290,6 +292,12 @@ export class RunWatch {
 	/** Whether a command edits files (sed -i, patch, git). */
 	static edits(command: string): boolean {
 		return readRunCommand(command).edits;
+	}
+
+	/** Whether these files, which the command changed, are more than what it printed or left in a temporary folder. */
+	static changesMore(command: string, files: readonly string[], isTemporary: (path: string) => boolean): boolean {
+		const { edits, outputs } = readRunCommand(command);
+		return edits || files.some(f => isScript(f) || (!isTemporary(f) && !outputs.some(o => isSameFile(f, o))));
 	}
 
 	/** The checks a command would run. */

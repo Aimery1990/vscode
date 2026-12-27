@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunWatch } from '../sameFailure.js';
+import { RunWatch, TEST_TITLE } from '../sameFailure.js';
 
 /*
  * AI-44: whether the work goes round. A worker changes something, runs its check, and the same thing fails as before the
@@ -10,8 +10,10 @@ import { RunWatch } from '../sameFailure.js';
  * of the work. The way was given up after the third look at it.) That it takes many turns says nothing: in the same run 31 of
  * 33 looks that came after a number of turns ended with "go on".
  *
- * What counts is a line that says what failed, not the exit code: "node check.mjs > out.txt; echo done" ends well, whatever
- * the script found. How to read a run and its output is in sameFailure.ts.
+ * What counts are the lines that say what failed, not the exit code: "node check.mjs > out.txt; echo done" ends well, whatever
+ * the script found. How to read a run and its output is in sameFailure.ts. It is the same failure when the same tests fail as
+ * before, no more and no fewer: with one test less the work moves, and most test programs print some lines at every failure
+ * ("make: *** [test] Error 1"), whichever test it was.
  */
 
 /** So many times the same failure came, each time after a change, before the work is looked at. */
@@ -23,6 +25,8 @@ export const SAME_CHECK_AT = 6;
 const ONLY_COUNTS = /^\W*(?:[a-z]*\W*)?(?:#|\d+) (?:passing|passed|failing|failed|failures?|errors?|checks?|tests?|problems?)\b|\bwith (?:#|\d+) (?:errors?|problems?)\b/i;
 /** What stands behind the name of a test is what was measured this time: "FAIL the page grows - widths 234 -> 327". */
 const MEASURED = /\s+(?:\u2014|\u2013|--?|::|=>|->)\s.*$/;
+/** The line names the test that failed. */
+const NAMES_IT = /^\W*(?:failed|fail)\b.*\w/i;
 
 interface ISeen {
 	/** How many runs showed it, each after a change since the one before. */
@@ -34,6 +38,8 @@ interface ISeen {
 	/** So often at least it has to come once more after it was told. */
 	readonly step: number;
 	readonly says: string;
+	/** The checks it came from. */
+	readonly checks: Set<string>;
 }
 
 /** The failures in the runs of one step. */
@@ -53,22 +59,29 @@ export class FailuresAgain {
 		if (news?.passed) {
 			// (the same words also come when all is well)
 			news.passed.plain.forEach(l => this.watch.noise.add(l));
-			news.passed.checks.forEach(c => this.seen.delete(`check ${c}`));
+			this.seen.forEach((s, key) => news.passed!.checks.some(c => s.checks.has(c)) && this.seen.delete(key));
 		}
 		const checks = news?.failed?.checks ?? news?.unsaid?.checks ?? [];
-		checks.forEach(c => this.count(`check ${c}`, SAME_CHECK_AT, `${c} ended with a fault`));
+		checks.forEach(c => this.count(`check ${c}`, SAME_CHECK_AT, `${c} ended with a fault`, [c]));
 		const failure = news?.failed?.failure;
 		if (failure) {
-			const lines = failure.kind !== 'message' ? [failure.line] : failure.key.split('\n').filter(l => !ONLY_COUNTS.test(l)).map(l => l.replace(MEASURED, ''));
-			new Set(lines.filter(l => l.length > 3)).forEach(l => this.count(l, SAME_FAILURE_AT, l.slice(0, 300)));
+			const all = failure.kind !== 'message' ? [failure.line] : failure.key.split('\n').filter(l => !ONLY_COUNTS.test(l));
+			const named = all.filter(l => TEST_TITLE.test(l) || NAMES_IT.test(l));
+			const lines = [...new Set((named.length ? named : all).map(l => l.replace(/^not ok \d+ - /, 'not ok ').replace(MEASURED, '')).filter(l => l.length > 3))];
+			if (lines.length) {
+				this.count(lines.join('\n'), SAME_FAILURE_AT, lines.slice(0, 3).map(l => l.slice(0, 300)).join('; '), checks);
+			}
 		}
 	}
 
-	private count(key: string, step: number, says: string): void {
+	private count(key: string, step: number, says: string, checks: readonly string[]): void {
 		const had = this.seen.get(key);
 		if (!had) {
-			this.seen.set(key, { times: 1, at: this.changes, due: step, step, says });
-		} else if (had.at < this.changes) {
+			this.seen.set(key, { times: 1, at: this.changes, due: step, step, says, checks: new Set(checks) });
+			return;
+		}
+		checks.forEach(c => had.checks.add(c));
+		if (had.at < this.changes) {
 			had.times++;
 			had.at = this.changes;
 		}

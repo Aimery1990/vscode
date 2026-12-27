@@ -5,7 +5,8 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
-import { act, EngineBench, IScript, proof, read, say, WorkTurn, write } from './engineBench.js';
+import { SUBMIT_STEP_TOOL } from '../../../common/orchestration/workerText.js';
+import { act, EngineBench, IScript, planOf, proof, read, say, WorkTurn, write } from './engineBench.js';
 
 /*
  * AI-44: the work of a step is looked at in between when its own runs show the same failure again and again, not because it
@@ -41,6 +42,36 @@ suite('AI-44 when the work is looked at in between', () => {
 		const same = await run([...tries(3), ...Array.from({ length: 5 }, check), ...end]);
 		const other = await run([...tries(5, i => `\nFAIL ${['door', 'roof', 'wall', 'lamp', 'step'][i]} is there`), ...end]);
 		assert.deepStrictEqual([looks(same), looks(other)], [[], []], same.story().join('\n'));
+	});
+
+	test('a run that writes what it printed into a file of the project changes nothing; a change with a ticket tool is one', async () => {
+		const EDIT = 'anyagent_edit_components';
+		const run = async (n: number, edits: boolean) => {
+			const work = Array.from({ length: n }, (_, i) => [...(edits ? [act({ name: EDIT, args: { ticket: 'DEMO-0001', n: i } })] : []), act({ name: RUN_COMMAND_TOOL, args: { command: 'node check.mjs > result.txt; cat result.txt' } })]).flat();
+			let runs = 0;
+			const b: EngineBench = disposables.add(new EngineBench({ 'a.txt': 'white' }, { cases: () => ({ cases: [proof('a.txt says red', 'has a.txt red')] }), work: { T1: [...work, act(write('a.txt', 'red')), say('It is red.')] } }, {
+				changes: c => c.name === EDIT ? 'other' : 'files',
+				worker: () => ({
+					invokeTool: async call => call.name === EDIT ? { text: '{"success":true}', made: ['ticket DEMO-0001'] }
+						: call.name === RUN_COMMAND_TOOL ? { text: JSON.stringify({ success: true, exit_code: 0, status: 'succeeded', stdout: `run ${++runs}\nFAIL the door is open` }), changedFiles: ['/p/result.txt'] } : b.invoke(call),
+					onEvent: () => { }, repeated: () => undefined, approachChanged: () => { }, bind: () => { }, readLast: () => [], dispose: () => { }
+				})
+			}));
+			await b.run();
+			return b;
+		};
+		const [same, changed] = [await run(8, false), await run(4, true)];
+		assert.deepStrictEqual([looks(same), looks(changed)], [[], ['report checkpoint']], changed.story().join('\n'));
+	});
+
+	test('the fourth failure and the report in one turn: the work is judged once', async () => {
+		const report = { name: SUBMIT_STEP_TOOL, args: { result: 'It is red.' } };
+		const plan = act({ name: 'submit_plan', args: { steps: [{ title: 'Paint', why: 'x', expected: ['a.txt says red'], files: ['a.txt'] }] } });
+		const b = await run([plan, ...tries(3), act(write('a.txt', '\nFAIL the door is open'), { name: RUN_COMMAND_TOOL, args: { command: 'has a.txt red' } }, report), act(write('a.txt', 'red')), act(report), say('It is red.')], {
+			planner: () => planOf([{ title: 'Paint', done_when: ['a.txt says red'], changes: ['a.txt'], size: 'large' }]),
+			judge: () => ({ decision: 'retry', why: 'The door stays shut', evidence: ['C1'], progress: 'same', next: 'Look at the hinge first' })
+		});
+		assert.deepStrictEqual([looks(b), b.count('judge'), b.store.job.tasks[0].state], [['report tool', 'report tool'], 1, 'completed'], b.story().join('\n'));
 	});
 
 	test('the reminder is one line at the 40th turn; it comes again only when something was changed since, and nothing is tested for it', async () => {

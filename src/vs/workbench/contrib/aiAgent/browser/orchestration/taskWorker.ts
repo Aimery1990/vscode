@@ -575,9 +575,9 @@ export class TaskWorker {
 			this.again = { step, failures: new FailuresAgain() };
 		}
 		const { failures } = this.again;
-		const isRun = call.name === RUN_COMMAND_TOOL;
+		const files = outcome.changedFiles ?? [];
 		// (a run that only writes its log changes nothing; a command that edits does it before it runs something)
-		if (outcome.changedFiles?.some(f => !isRun || !isTemporary(f, this.host.folders?.() ?? [])) || (isRun && RunWatch.edits(String(call.args.command ?? '')))) {
+		if (call.name === RUN_COMMAND_TOOL ? RunWatch.changesMore(String(call.args.command ?? ''), files, f => isTemporary(f, this.host.folders?.() ?? [])) : files.length || outcome.made?.length) {
 			failures.changed();
 		}
 		failures.result(no, call.name, call.args, outcome.text);
@@ -794,6 +794,8 @@ export class TaskWorker {
 		const before = currentAttempt(step)?.before;
 		this.turns = 0;
 		this.changedSinceCheck = this.newSinceReminder = false;
+		// (what came back up to now was looked at with this decision)
+		this.again?.failures.take();
 		this.store.add({ e: 'step_state', id: step.id, state: 'running' });
 		const n = Math.max(0, ...step.attempts.map(a => a.n)) + 1;
 		this.store.add({ e: 'attempt', on: step.id, n, start });
