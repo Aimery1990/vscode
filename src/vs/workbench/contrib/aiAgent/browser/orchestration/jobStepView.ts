@@ -302,14 +302,17 @@ function boxPart(s: IJobScreen, b: IBox): IKeyedPart {
 	};
 }
 
-/** Files with what happened to them; a click opens one. */
+/** Files with what happened to them; a click opens one. Those nobody knows the author of (AI-43) stand by themselves: they need not be the work of the AI. */
 export function filesPart(s: IJobScreen, files: readonly IJobFile[]): IKeyedPart[] {
-	const shown = files.map(f => s.host.shownPath?.(f.path) ?? f.path);
+	const shownOf = (f: IJobFile) => s.host.shownPath?.(f.path) ?? f.path;
+	const row = (f: IJobFile) => $('div.job-file', { 'data-change': f.change },
+		$('span.job-file-change', undefined, f.change),
+		s.host.openFile && f.change !== 'deleted' ? accLink(shownOf(f), () => s.host.openFile?.(f.path), `Open ${f.path}`) : $('span.job-file-path', { title: f.path }, shownOf(f)));
+	const unsure = files.filter(f => f.unsure);
 	return files.length ? [{
-		key: 'files', sig: sigOf(files, shown),
-		create: () => $('div.job-files', undefined, ...files.map((f, i) => $('div.job-file', { 'data-change': f.change },
-			$('span.job-file-change', undefined, f.change),
-			s.host.openFile && f.change !== 'deleted' ? accLink(shown[i], () => s.host.openFile?.(f.path), `Open ${f.path}`) : $('span.job-file-path', { title: f.path }, shown[i]))))
+		key: 'files', sig: sigOf(files, files.map(shownOf)),
+		create: () => $('div.job-files', undefined, ...files.filter(f => !f.unsure).map(row),
+			...(unsure.length ? [$('div.job-small', undefined, 'Changed while a command ran, nobody knows by whom:'), ...unsure.map(row)] : []))
 	}] : [];
 }
 

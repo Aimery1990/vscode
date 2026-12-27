@@ -442,8 +442,9 @@ export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | und
 	const j = attempt?.judgment;
 	const idle = step.state === 'replaced' ? 'Not done: the plan was changed before' : 'Not started';
 	const again = !!attempt && onlyTestedAgain(step, attempt);
-	const files = attempt?.files.length && !again ? plural(attempt.files.length, 'file') : '';
-	const action = attempt?.actions.length ? `${plural(attempt.actions.length, 'tool call')}${files ? `, ${files} changed` : ''}` : files && `${files} changed`;
+	// (AI-43: a file nobody knows the author of is no work of this step)
+	const [own, unsure] = [false, true].map(u => again ? 0 : attempt?.files.filter(f => !!f.unsure === u).length ?? 0);
+	const action = [attempt?.actions.length ? plural(attempt.actions.length, 'tool call') : '', own ? `${plural(own, 'file')} changed` : '', unsure ? `${plural(unsure, 'file')} changed by an unknown author` : ''].filter(x => x).join(', ');
 	const report = attempt && !again ? reportFields(attempt) : { lines: [] };
 	const decision = j && decisionFields(job, step.id, j);
 	const ready = countedCases(step).length;
