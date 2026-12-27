@@ -22,6 +22,7 @@ import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMe
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { NoteTone, noteTone } from '../../aiAgent/common/noteTone.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { FOLDER_ACCESS_EXPLAINED, folderAccessSelect } from '../../aiAgent/browser/folderAccessSelect.js';
@@ -57,7 +58,7 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
  * - the settings form (goal, rules, cards the agent can read, model, thinking strength, tools (CI-143: a dropdown with
  *   the permission grid), change scope, limits, tasks at the same time, answer format);
  * - the run view (CI-152: first the Answer section like the AI Prompt card's output, with the run status, Copy and a failed
- *   run's error; then notices, what the agent changed (CI-141: from the successful tool calls, each item opens what
+ *   run's error; then the notes (UI-239: closed, its title has the colour of the most important one), what the agent changed (CI-141: from the successful tool calls, each item opens what
  *   it names), the steps (collapsed, expandable)). AI-07: a run of the agent engine has a job: its view (jobView.ts) stands
  *   under the answer, instead of the timeline and the steps.
  * Plain-language labels, codicons only, text buttons for the less known actions.
@@ -1075,8 +1076,8 @@ const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
 	command: ''
 };
 
-/** UI-223: a record at the bottom of the card, closed until the user opens it; what is in it is made only then. Looks like the rows of the job. */
-function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, body: () => readonly IKeyedPart[], budget: DrawBudget | undefined, copy?: () => HTMLElement): IKeyedPart {
+/** UI-223: a record at the bottom of the card, closed until the user opens it; what is in it is made only then. Looks like the rows of the job. `tone`: the colour of its title. */
+function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, body: () => readonly IKeyedPart[], budget: DrawBudget | undefined, copy?: () => HTMLElement, tone?: NoteTone): IKeyedPart {
 	const { opened } = view.kept;
 	const set = (open: boolean) => {
 		if (opened.has(key) !== open) {
@@ -1103,6 +1104,9 @@ function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, 
 		update: el => {
 			const open = opened.has(key);
 			(el as HTMLDetailsElement).open = open;
+			if (tone) {
+				el.dataset.tone = tone;
+			}
 			drawKeyed(el, [
 				{
 					key: 'summary', sig: '',
@@ -1701,33 +1705,8 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 		});
 	}
 
-	// 2. CI-236: the model, key, thinking and limits the run really uses (a plain line), then the notices
-	const usedSettings = state.running ? state.usedSettings : rec?.usedSettings;
-	if (usedSettings) {
-		parts.push(still('settings', usedSettings, () => $('div.ai-agent-run-settings-line', { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-descriptionForeground);' },
-			$(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, usedSettings))));
-	}
-	const links = stepLinksOf(view);
-	const noticeText = (n: string) => {
-		const el = $('span');
-		if (links) {
-			appendWithStepLinks(el, n, links);
-		} else {
-			el.textContent = n;
-		}
-		return el;
-	};
-	(state.running ? state.notices : (rec?.notices ?? [])).forEach((n, i) => parts.push(still(`notice${i}`, n, () => {
-		const answerWarning = n.startsWith('Check the answer:');
-		return $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; white-space: pre-line; overflow-wrap: anywhere; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
-			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), noticeText(n));
-	})));
-	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
-	[...(state.running ? state.leftOut ?? [] : []), ...state.notAllowed ?? []].forEach((key, i) => parts.push(still(`left${i}`, key, () => {
-		const el = $('div.ai-agent-left-out', { style: 'display: flex; align-items: center;' });
-		renderLeftOutNote(el, key);
-		return el;
-	})));
+	// 2. the notes
+	parts.push(...notesPart(view, rec));
 	// 3. what the agent changed
 	parts.push(changesPart(view, state.running ? (state.changes ?? []) : (rec?.changes ?? [])));
 	// 4. all steps (each step expands)
@@ -1746,6 +1725,47 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 		parts.push(stillBy('log', '', host => renderRunLog(host, logText, text => view.onCopy(text), 'ai-agent')));
 	}
 	return parts;
+}
+
+/**
+ * UI-239: everything the run has to say beside its answer, in one record that is closed until the user opens it: the model,
+ * key, thinking and limits it really uses (CI-236), its notes, and the protected items and requests that can be allowed.
+ * Its title has the colour of the most important one in it.
+ */
+function notesPart(view: IRunView, rec: IAiAgentRunRecord | undefined): IKeyedPart[] {
+	const { state } = view;
+	const usedSettings = state.running ? state.usedSettings : rec?.usedSettings;
+	const notes = state.running ? state.notices : (rec?.notices ?? []);
+	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
+	const toAllow = [...(state.running ? state.leftOut ?? [] : []), ...state.notAllowed ?? []];
+	const count = (usedSettings ? 1 : 0) + notes.length + toAllow.length;
+	if (!count) {
+		return [];
+	}
+	const line = (cls: string, icon: ThemeIcon, tone: NoteTone, text: HTMLElement) => $(`div.ai-agent-note-line.${cls}`, { 'data-tone': tone }, $(`span${ThemeIcon.asCSSSelector(icon)}`, { 'aria-hidden': 'true' }), text);
+	const noteText = (note: string) => {
+		const el = $('span');
+		const links = stepLinksOf(view);
+		if (links) {
+			appendWithStepLinks(el, note, links);
+		} else {
+			el.textContent = note;
+		}
+		return el;
+	};
+	const tone: NoteTone = toAllow.length || notes.some(n => noteTone(n) === 'warning') ? 'warning' : 'info';
+	return [recordPart(view, 'notes', 'ai-agent-notes', `Notes (${count})`, () => [
+		...(usedSettings ? [still('settings', usedSettings, () => line('ai-agent-run-settings-line', Codicon.info, 'info', $('span', undefined, usedSettings)))] : []),
+		...notes.map((n, i) => still(`notice${i}`, n, () => {
+			const answerWarning = n.startsWith('Check the answer:');
+			return line(`ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, answerWarning ? Codicon.warning : Codicon.info, noteTone(n), noteText(n));
+		})),
+		...toAllow.map((key, i) => still(`left${i}`, key, () => {
+			const el = $('div.ai-agent-left-out', { style: 'display: flex; align-items: center;' });
+			renderLeftOutNote(el, key);
+			return el;
+		}))
+	], undefined, undefined, tone)];
 }
 
 /** UI-208: the step numbers in the answer and the notes go to the step in the timeline of the same card (AI-07: to the call in its job). */
@@ -2006,7 +2026,7 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 	return item;
 }
 
-type RecordKey = 'changes' | 'steps';
+type RecordKey = 'notes' | 'changes' | 'steps';
 
 /** UI-175: what the user opened in a running card (the step list, step rows, "Show all N" lists), kept across re-renders. */
 interface IOpenState {

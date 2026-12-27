@@ -211,6 +211,37 @@
 	transform: rotate(90deg);
 }
 
+/* UI-239: the notes of a run: the title of the record has the colour of the most important one in it */
+.monaco-workbench .job-record[data-tone="info"] > summary :is(.job-title, .codicon.job-chevron),
+.ai-agent-note-line[data-tone="info"] {
+	color: var(--acc-muted);
+}
+
+.monaco-workbench .job-record[data-tone="warning"] > summary :is(.job-title, .codicon.job-chevron),
+.ai-agent-note-line[data-tone="warning"] {
+	color: var(--acc-warning);
+}
+
+.ai-agent-note-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+	font-size: 11.5px;
+	line-height: 1.45;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+}
+
+.monaco-workbench .ai-agent-note-line > .codicon {
+	flex: none;
+	color: inherit;
+}
+
+.ai-agent-note-line > :last-child {
+	min-width: 0;
+}
+
 /* (where the others have a chevron) */
 .job-task-link {
 	padding-left: 18px;
@@ -794,6 +825,16 @@
 	gap: 0;
 	max-height: 360px;
 	overflow: auto;
+}
+
+.ai-agent-notes > .job-body {
+	gap: 8px;
+	max-height: 360px;
+	overflow: auto;
+}
+
+.ai-agent-notes > .job-body > * {
+	flex: none;
 }
 
 /* UI-223: a row far down a long list costs nothing until it is scrolled to */
