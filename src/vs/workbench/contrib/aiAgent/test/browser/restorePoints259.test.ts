@@ -578,7 +578,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.deepStrictEqual(await snapshot(d, '/proj/.git'), gitBefore);
 		assert.deepStrictEqual(await restore.notCommitted(), ['dirty.ts', 'clean.ts', 'made.ts']);
 		const verbs = new Set(git.asked.map(a => a.filter((x, i) => !x.startsWith('-') && a[i - 1] !== '-c')[0]));
-		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree', 'cat-file', 'check-attr', 'ls-tree', 'ls-files', 'config', 'diff'].includes(v)), [...verbs].join());
+		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree', 'cat-file', 'check-attr', 'check-ignore', 'ls-tree', 'ls-files', 'config', 'diff'].includes(v)), [...verbs].join());
 		assert.ok(git.asked.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks')));
 	});
 
