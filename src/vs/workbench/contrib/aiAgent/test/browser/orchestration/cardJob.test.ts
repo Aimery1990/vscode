@@ -332,7 +332,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			work: { T1: [look(act(write('a.txt', 'blue'))), look(say('It is red now.')), look(act(write('a.txt', 'red'))), look(say('It is red.'))] }
 		});
 		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner cases judge check', 'red']);
-		assert.deepStrictEqual(b.commands.slice(1), Array(3).fill('has a.txt red'), 'before the work, and after each try');
+		assert.deepStrictEqual(b.commands.slice(1).filter(c => !c.startsWith('git rev-parse ')), Array(3).fill('has a.txt red'), 'before the work, and after each try');
 		assert.match(b.transport.roleRequests[1].read, /Commands run in \/p with /, 'where the commands of the Verifier run');
 		const toolsOf = (x: { body: { tools?: { function: { name: string } }[] } }) => (x.body.tools ?? []).map(t => t.function.name);
 		assert.ok(toolsOf(b.transport.requests[0] as never).includes('anyagent_run_component'), JSON.stringify(b.transport.requests[0].body));

@@ -35,7 +35,9 @@ suite('AI-36 long work', () => {
 		assert.deepStrictEqual(reports(await run([act(write('a.txt', 'red')), ...reads(38), say('It is red.')])), ['text after 39', 'pass']);
 	});
 
-	test('AI-44: 200 turns without a report are: the work is tested and goes on; when all of it passed the next look comes after 40 more and takes it', async () => {
+	test('AI-44: 200 turns without a report are: the work is tested and goes on; when all of it passed the next look comes after 40 more and takes it', async function () {
+		// (900 turns: slow when six groups of tests run at once)
+		this.timeout(30000);
 		assert.deepStrictEqual(reports(await run([act(write('a.txt', 'red')), ...reads(198), say('It is red.')])), ['text after 199', 'pass']);
 		assert.deepStrictEqual(reports(await run([act(write('a.txt', 'red')), ...reads(199), say('It is red.')])), ['checkpoint after 200', 'pass', 'text after 200', 'pass']);
 		assert.deepStrictEqual(reports(await run([...reads(200), act(write('a.txt', 'red')), ...reads(245), say('It is red.')])), ['checkpoint after 200', 'checkpoint after 400', 'pass', 'checkpoint after 440', 'pass']);

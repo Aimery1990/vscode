@@ -54,6 +54,8 @@ interface IFact extends IJobFact {
 	readonly read?: string;
 	/** The command in the background it looked at. */
 	readonly ran?: string;
+	/** The number of the command in the background it started or looked at. */
+	readonly background?: string;
 	/** The picture that was looked at. */
 	readonly picture?: string;
 	/** When it ended (not known of an earlier round). */
@@ -265,6 +267,20 @@ export interface IOldBuild {
 	readonly half?: true;
 }
 
+/** AI-45: a moment in the record. */
+export interface IFactsMark { readonly calls: number; readonly back: number; readonly builds: number }
+export interface IFactsSince {
+	/** The files that were changed, or put back. */
+	readonly files: readonly string[];
+	/** What was changed that is no file: tickets, workflows. */
+	readonly names: readonly string[];
+	readonly commands: readonly string[];
+	/** The program was built. */
+	readonly built: boolean;
+	/** Other commands run in the background now than then, or a tool ran something (a ticket, a component). */
+	readonly ran: boolean;
+}
+
 /** When something happened that is no call: after which call, and in which order after the same call. */
 interface IMoment {
 	readonly no: number;
@@ -350,7 +366,7 @@ export class JobFacts {
 		const unnamed = (paths: readonly string[] = []) => ran ? paths.filter(p => !ran.named(p)) : [];
 		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });
 		this.facts.push({
-			task, no, tool: call.name, call: words, ...(ran && ran.words !== words ? { ran: ran.words } : {}), text, readOnly, at: Date.now(),
+			task, no, tool: call.name, call: words, ...(ran && ran.words !== words ? { ran: ran.words } : {}), ...(id ?? call.args?.background_id ? { background: id ?? String(call.args.background_id) } : {}), text, readOnly, at: Date.now(),
 			ok: callWorked(outcome.text, !!outcome.isError) && !outcome.blocked && !outcome.notRun && !outcome.commandFailed && !call.argsProblem,
 			changed: outcome.made?.length ? outcome.made : files.length ? files : outcome.realChange ? [words || shortName(call.name)] : [],
 			files, aside: unnamed(outcome.overwritten), shared: unnamed(outcome.overwrittenBeside), unnamed: unnamed(files), repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
@@ -520,6 +536,37 @@ export class JobFacts {
 	/** The command of a test whose build may have stopped in the middle, as long as nothing was built after it. */
 	halfBuilt(): string | undefined {
 		return this.builds().half?.command;
+	}
+
+	/** AI-45: where the record ends now, for {@link since}. (In the order in which the calls ended: a long command began before others.) */
+	mark(): IFactsMark {
+		return { calls: this.facts.length, back: this.back.length, builds: this.testBuilds.length };
+	}
+
+	/** AI-45: what the work did since then, whoever looks at a test that ran at that time. */
+	since(mark: IFactsMark): IFactsSince {
+		const calls = this.facts.slice(mark.calls).filter(f => !f.readOnly || f.files.length);
+		const commands = calls.filter(f => f.tool === RUN_COMMAND_TOOL).map(f => f.ran ?? f.call);
+		return {
+			files: [...new Set([...calls.flatMap(f => f.files), ...this.back.slice(mark.back).flatMap(b => b.files)])], commands,
+			names: calls.filter(f => !f.files.length && f.tool !== RUN_COMMAND_TOOL).flatMap(f => f.changed),
+			built: commands.some(buildsProgram) || this.testBuilds.length > mark.builds,
+			ran: calls.some(f => f.tool !== RUN_COMMAND_TOOL && /_(?:run|execute|resume|stop)_/.test(f.tool)) || this.running(mark.calls) !== this.running()
+		};
+	}
+
+	/** The commands that ran in the background after so many calls, as far as the work looked at them. */
+	private running(calls = this.facts.length): string {
+		const now = new Set<string>();
+		this.facts.slice(0, calls).forEach(f => f.background && (f.ended ? now.delete(f.background) : now.add(f.background)));
+		return [...now].sort().join();
+	}
+
+	/** AI-45: whether the built program is the code as it is now; undefined: nobody saw a build. */
+	program(): 'new' | 'old' | undefined {
+		const { done, half } = this.builds();
+		const wrote = this.facts.filter(f => !this.gone.has(f.no) && !(f.tool === RUN_COMMAND_TOOL && buildsProgram(f.call)));
+		return half ? 'old' : done && ([...wrote, ...this.back].some(x => isLater(x, done) && this.codeOf(x.files).length) ? 'old' : 'new');
 	}
 
 	private codeOf(files: readonly string[]): string[] {

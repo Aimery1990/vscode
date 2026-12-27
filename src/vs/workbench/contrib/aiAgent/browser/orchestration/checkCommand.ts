@@ -291,7 +291,7 @@ const HELD_BACK = /operation not permitted|not permitted|\bEPERM\b|sandbox/i;
  * The limit of the run for one command that nobody is asked about. The system holds the command to the folders of the run
  * as always; what it stops stays stopped, and is remembered here.
  */
-class SilentLimit implements IAiRunLimit {
+export class SilentLimit implements IAiRunLimit {
 	/** It failed because of the limit: that says nothing about the work. */
 	stopped: string | undefined;
 	/** It failed and something was stopped, but its output does not say that this was the reason. */

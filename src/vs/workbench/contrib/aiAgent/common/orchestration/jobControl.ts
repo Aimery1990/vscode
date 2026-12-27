@@ -320,7 +320,7 @@ export function notNow(task: IJobTask, attempt: IJobAttempt, c: IJobCase, failed
 	if (last && before && last.of !== home && all.every(x => !x.r || x.r.got === 'not_run') && kindOf(last.r!) === kindOf(before.r!)) {
 		return `${NOT_AGAIN}: its step was taken without a result of it, and it gave none after that either${last.r!.why ? ` (${last.r!.why})` : ''}`;
 	}
-	return !isLook(attempt) && (last?.r?.ms ?? 0) >= SLOW_MS ? SKIPPED.test : undefined;
+	return !isLook(attempt) && (tried.find(x => x.r!.ms !== undefined)?.r!.ms ?? 0) >= SLOW_MS ? SKIPPED.test : undefined;
 }
 
 /**

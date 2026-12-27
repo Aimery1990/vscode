@@ -23,6 +23,7 @@ import { ICodingToolRun } from '../codingToolsService.js';
 import { maskToolText } from '../runLogProtection.js';
 import { changesOf } from './callChanges.js';
 import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS, withItsOwnFiles } from './checkCommand.js';
+import { folderContents } from './folderContents.js';
 import { FolderSign, JobFolders, workInFolders } from './jobFolders.js';
 import { IJobHost, IJobResult } from './jobHost.js';
 import { jobKnowledge } from './jobKnowledge.js';
@@ -162,7 +163,8 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		}
 		return { ...r, text };
 	};
-	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && c.agentTools.includes('files.read') ? { run: async (tool, args, ctx, t) => seen(tool, args, await coding.run(tool, args, t, ctx)), context } : undefined;
+	const plainly: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && { run: async (tool, args, ctx, t) => seen(tool, args, await coding.run(tool, args, t, ctx)), context };
+	const files = c.agentTools.includes('files.read') ? plainly : undefined;
 	const byTests = new Set<string>();
 	const commands: ICheckCommandDeps | undefined = coding && (coding.mayRunCommands?.() ?? c.agentTools.includes('commands.run')) ? {
 		context,
@@ -228,7 +230,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		changes: call => changesOf(call),
 		readTools, read: async (call, t, given) => work ? work.read(call, t, c => run.readQuietly(c, t, given)) : run.readQuietly(call, t, given),
 		folders: () => coding?.context.allowedFolders ?? [],
-		...(commands ? { runCheck: checkRunner(commands), commandsRunIn: coding?.context.allowedFolders[0], shell: SHELL_OF_TESTS, programs: await programsHere(commands) } : {}),
+		...(commands ? { runCheck: checkRunner(commands), contents: folderContents(plainly!), commandsRunIn: coding?.context.allowedFolders[0], shell: SHELL_OF_TESTS, programs: await programsHere(commands) } : {}),
 		...(points ? { points: { ...points, keep: async (title, forTest) => points.keep((await protection.masker())(title), forTest), since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
 		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
 		mask: text => protection.maskSeen(maskToolText(text)), maskSecrets: maskToolText,

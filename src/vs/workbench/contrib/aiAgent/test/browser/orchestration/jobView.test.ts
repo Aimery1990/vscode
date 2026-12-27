@@ -11,6 +11,7 @@ import { toneClass } from '../../../browser/orchestration/jobIcons.js';
 import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
 import { startNow } from '../../../common/orchestration/jobGraph.js';
 import { applyJobEvent, IJob, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import { stillCounts } from '../../../common/orchestration/jobText.js';
 import * as samples from '../../common/orchestration/jobSamples.js';
 
 /** A job made of events with a clock of its own, as the engine makes them. */
@@ -348,6 +349,15 @@ suite('Agent engine: the view of a job', () => {
 		v.click('.job-head .job-copy');
 		await timeout(0);
 		assert.ok(v.copied[1].startsWith('Goal: Add a login page') && v.copied[1].endsWith(v.copied[0]), 'the whole work, with every call');
+	});
+
+	test('AI-45: a test that did not run again says so in its row and in its result, and does not read as if it had run', () => {
+		const why = stillCounts(true, new Date(2026, 11, 26, 18, 3).getTime());
+		const v = show(smallJob(undefined, id()).add(1, { e: 'got', on: 'T1/S1', n: 1, id: 'T1/S1/C1', got: 'pass', why }).source(false));
+		v.openAll();
+		const row = v.all('.job-case')[0];
+		assert.ok(/not run again/.test(textOf(row.querySelector('summary'))), textOf(row));
+		assert.ok(textOf(row).endsWith(`Passed: ${why}`) && /^Not run again: it passed at \d.+, and nothing it depends on has changed since$/.test(why), textOf(row));
 	});
 
 	test('a call that was not allowed says so everywhere and is seen at once, one that was only skipped is not', async () => {

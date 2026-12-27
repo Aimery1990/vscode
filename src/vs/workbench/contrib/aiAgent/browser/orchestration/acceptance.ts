@@ -228,11 +228,12 @@ export class Acceptance {
 		const tests = count([...of.keys()]);
 		// (in a long job this takes half an hour in which nothing else is said)
 		this.e.store.add({ e: 'note', progress: true, text: `The tests of all finished tasks run once more: ${tests}.` });
-		const { failed, none } = await this.e.checks.again([...of.keys()], this.e.token, true);
+		const { failed, none, known } = await this.e.checks.again([...of.keys()], this.e.token, true);
 		if (!this.e.token.isCancellationRequested) {
 			const wrong = count(failed.map(f => f.c));
+			const left = !known ? '' : known === 1 ? ' One did not run again: it passed before, and nothing it depends on has changed since.' : ` ${known} did not run again: they passed before, and nothing they depend on has changed since.`;
 			const without = none.length ? ` ${count(none)} gave no result.` : '';
-			this.e.store.add({ e: 'note', progress: true, text: `${wrong ? `Of these ${tests} tests, ${wrong} failed.` : `None of these ${tests} tests failed.`}${without}` });
+			this.e.store.add({ e: 'note', progress: true, text: `${wrong ? `Of these ${tests} tests, ${wrong} failed.` : `None of these ${tests} tests failed.`}${without}${left}` });
 		}
 		return { broken: failed.map(({ c, r }) => brokenOf(of.get(c)!, c, r)), none };
 	}

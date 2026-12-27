@@ -24,12 +24,14 @@ import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { stillCounts } from '../../common/orchestration/jobText.js';
 import { isAskedFor, isNamedFor, maybeResult, upToTheRequest, withoutQuestion } from '../../common/orchestration/testResults.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { commandIn } from './checkCommand.js';
 import { IJobHost, IJobWorkerHost } from './jobHost.js';
 import { ILeftFile, ILoneResult, ITestResults, runTestAlone } from './loneTest.js';
 import { TestFiles } from './testFiles.js';
+import { TestMemory } from './testMemory.js';
 import type { IRoleReply } from './roleCalls.js';
 import type { IJobEngine } from './taskWorker.js';
 
@@ -117,6 +119,8 @@ export class Verification {
 	private readonly toldBeside = new Set<string>();
 	/** AI-43: the commands that were stopped also with more time: they do not get it again. */
 	private readonly tooSlow = new Set<string>();
+	/** AI-45: the slow tests that need not run again while nothing they can see changes. */
+	private readonly memory: TestMemory<Run>;
 	/** AI-36: what each command wrote another way than the work left it (ILacks.differ). */
 	private readonly differ = new Map<string, readonly string[]>();
 	/** AI-36: ITestResults.written, for each command. */
@@ -131,7 +135,9 @@ export class Verification {
 	/** The second looks of the steps that were not tested yet. */
 	private readonly looks = new Map<string, ILook>();
 
-	constructor(private readonly e: IJobEngine) { }
+	constructor(private readonly e: IJobEngine) {
+		this.memory = new TestMemory(e.host, e.facts);
+	}
 
 	/**
 	 * Fixes the test cases of a step: called before its first call that changes something (`changes`: what it changes) and
@@ -387,7 +393,7 @@ export class Verification {
 			if (c.how !== 'command' && c.how !== 'file') {
 				continue;
 			}
-			const now = counted(c, await this.runQuietly(task, c, token, r => c.kind === 'new' && counted(c, r).r.got === 'fail' && !r.broken, 'before'));
+			const now = counted(c, await this.knownRun(c, token, true) ?? await this.runQuietly(task, c, token, r => c.kind === 'new' && counted(c, r).r.got === 'fail' && !r.broken, 'before'));
 			if (token.isCancellationRequested) {
 				break;
 			}
@@ -428,6 +434,17 @@ export class Verification {
 			this.tell(c.id, 'waits', others);
 		}
 		return await gate.quiet(task.id, () => this.runCase(c, token, 'again'), token) ?? run;
+	}
+
+	/** AI-45: what this test gave the last time, when nothing it can see has changed since. `orFailed`: also that it failed (before the work that is no news; after it a test that failed runs again). */
+	private async knownRun(c: IJobCase, token: CancellationToken, orFailed = false): Promise<Run | undefined> {
+		const known = c.how === 'command' ? await this.memory.known(c.command!, token) : undefined;
+		if (!known || (known.run.r.got !== 'pass' && !(orFailed && known.run.r.got === 'fail'))) {
+			return undefined;
+		}
+		const { ms: _ms, inFull, ...r } = known.run.r;
+		const why = (said: string | undefined) => [said, stillCounts(r.got === 'pass', known.at)].filter(x => x).join('. ');
+		return { ...known.run, r: { ...r, id: c.id, why: why(r.why), ...(inFull ? { inFull: { ...inFull, why: why(inFull.why ?? r.why) } } : {}) } };
 	}
 
 	/** UI-234: which test runs now, or waits, for whoever looks at the job. `id` undefined: none of the step any more. */
@@ -484,7 +501,7 @@ export class Verification {
 		/** (the tests of the project belong to every step: once is enough) */
 		const ran = new Map<string, Run>();
 		const tryIt = async (c: IJobCase) => {
-			const run = c.command && ran.get(c.command) || await this.runQuietly(task, c, token);
+			const run = c.command && ran.get(c.command) || await this.knownRun(c, token) || await this.runQuietly(task, c, token);
 			ran.set(c.command ?? c.id, run);
 			const { unreadable } = run;
 			const r = { ...run.r, id: c.id };
@@ -620,14 +637,19 @@ export class Verification {
 	 * stopped although it is known to end runs once more after all others, with more time. (Seen in a real run: two tests that
 	 * had failed at the check before were stopped after 120 seconds, and the run went on as if nothing was wrong.)
 	 */
-	async again(cases: readonly IJobCase[], token: CancellationToken, patient = false): Promise<{ readonly failed: readonly IFailed[]; readonly none: readonly IJobCase[] }> {
+	async again(cases: readonly IJobCase[], token: CancellationToken, patient = false): Promise<{ readonly failed: readonly IFailed[]; readonly none: readonly IJobCase[]; readonly known: number }> {
 		const failed: IFailed[] = [];
 		const none: IJobCase[] = [];
 		const slow = new Map<string, IJobCase[]>();
+		const known = new Set<Run>();
 		const runAll = async (list: readonly IJobCase[], isSecond = false) => {
 			const ran = new Map<string, Run>();
 			for (const c of list) {
-				const run = c.command && ran.get(c.command) || await (isSecond ? this.runCase(c, token, 'again', AGAIN_TIMEOUT_SEC) : this.runCase(c, token));
+				const had = c.command && ran.get(c.command) || (isSecond ? undefined : await this.knownRun(c, token));
+				const run = had || await (isSecond ? this.runCase(c, token, 'again', AGAIN_TIMEOUT_SEC) : this.runCase(c, token));
+				if (had && !ran.has(c.command!)) {
+					known.add(had);
+				}
 				ran.set(c.command ?? c.id, run);
 				const r: Got = { ...run.r, id: c.id };
 				if (token.isCancellationRequested) {
@@ -661,7 +683,7 @@ export class Verification {
 			this.e.store.add({ e: 'note', progress: true, text: `${one ? 'One test was' : `${slow.size} tests were`} stopped because ${one ? 'it' : 'they'} took too long, but ended by ${one ? 'itself' : 'themselves'} before: ${one ? 'it runs' : 'they run'} once more with more time, up to ${AGAIN_TIMEOUT_SEC} seconds${one ? '' : ' each'}.` });
 			await runAll([...slow.values()].flat(), true);
 		}
-		return { failed, none };
+		return { failed, none, known: known.size };
 	}
 
 	private passedOnce(c: IJobCase): boolean {
@@ -800,10 +822,17 @@ export class Verification {
 			}
 			return runIt(...args);
 		};
-		const alone = () => {
+		let remember: ((run: Run) => void) | undefined;
+		const alone = async () => {
+			const sight = await this.memory.begins(c.command!, token, as === 'before');
 			began = Date.now();
 			this.tell(c.id, as);
-			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
+			const ran = await runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
+			if (ran.build) {
+				this.e.facts.builtByTest(c.command!, ran.build === 'done');
+			}
+			remember = await this.memory.ended(c.command!, ran.ms, ran.exitCode === 0, sight, ran.build === 'done', token);
+			return ran;
 		};
 		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
 		// (one that only reads does not wait for the others: what the last build left is known when it begins)
@@ -816,11 +845,7 @@ export class Verification {
 			try {
 				return await this.oneByOne.queue(async () => {
 					mixed = this.e.facts.halfBuilt();
-					const ran = await alone();
-					if (ran.build) {
-						this.e.facts.builtByTest(c.command!, ran.build === 'done');
-					}
-					return ran;
+					return await alone();
 				});
 			} finally {
 				this.inRow.splice(this.inRow.indexOf(taskOfId(c.id)), 1);
@@ -858,7 +883,11 @@ export class Verification {
 		if (unreadable) {
 			return { r: result('not_run', `The shell cannot read the command of this test: ${unreadable}`), broken: true, unreadable: true, began, left: r.left };
 		}
-		return { r: r.exitCode ? result('fail', [[`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': '), lacks?.asks ? lacks.why : ''].filter(x => x).join('. ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began, left: r.left };
+		const run: Run = { r: r.exitCode ? result('fail', [[`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': '), lacks?.asks ? lacks.why : ''].filter(x => x).join('. ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began, left: r.left };
+		if (!run.broken && !mixed) {
+			remember?.(run);
+		}
+		return run;
 	}
 
 	/** AI-36: files the work brought, and a test that still counts wrote them with something else in them when it ran the last time. Whether that is right only the request can say. */
