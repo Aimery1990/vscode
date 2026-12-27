@@ -152,7 +152,8 @@ suite('CI-252 review of the finished work', () => {
 		assert.strictEqual(host.querySelector('.intent-overall-text')?.textContent, '1 of 4 items done');
 		assert.strictEqual(host.querySelector('.intent-item[data-item="1"] .intent-item-state')?.textContent, ' (changed, not checked)');
 		assert.strictEqual(host.querySelector('.intent-item[data-item="1"] .intent-shortfall')?.textContent, 'Not checked yet: open a .txt file in the running viewer');
-		assert.strictEqual(host.querySelectorAll('.intent-item[data-item="1"] > .intent-node-head .intent-ok').length, 0);
+		// UI-243: calm, but not the filled mark of an item that is done
+		assert.deepStrictEqual([host.querySelectorAll('.intent-item[data-item="1"] > .intent-node-head .codicon-pass').length, host.querySelectorAll('.intent-item[data-item="1"] > .intent-node-head .codicon-pass-filled, .intent-item[data-item="1"] > .intent-node-head .codicon-question').length], [1, 0]);
 
 		// Continue goes on with what is open, says so to the agent, and its result is reviewed again
 		assert.deepStrictEqual(saved.progress!.plan!.items.map(i => i.state), ['open', 'open', 'answered', 'open']);
@@ -189,7 +190,7 @@ suite('CI-252 review of the finished work', () => {
 		});
 		assert.deepStrictEqual([reviews.length, agent.length], [2, work.length + 3]);
 		assert.deepStrictEqual([record.intent!.items[0].state, record.intent!.items[0].unchecked], ['unchecked', 'open a .txt file (tried in step 8)']);
-		assert.strictEqual(aiAgentRunStatus(record).label, 'Done conditionally');
+		assert.deepStrictEqual(aiAgentRunStatus(record), { state: 'succeeded', label: 'Done conditionally', partial: true, conditional: true });
 	});
 
 	test('small tasks and answers get no review call', async () => {

@@ -81,7 +81,6 @@
 }
 
 .intent-shortfall {
-	color: var(--vscode-editorWarning-foreground, #d7ba7d);
 	opacity: 1;
 }
 

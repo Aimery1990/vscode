@@ -10,7 +10,7 @@ import { AI_AGENT_CHANGE_GROUPS, IAiAgentChange } from './aiAgentChanges.js';
 import { formatUsageByModel } from './modelRouting.js';
 import { COMPLETION_CHECK } from './completionCheck.js';
 import { DELIVERY_CHECK } from './deliveryCheck.js';
-import { runShortfall } from './deliveryState.js';
+import { DONE_CONDITIONALLY, runShortfall } from './deliveryState.js';
 import { REFERENCE_CHECK } from './referenceCheck.js';
 import { ANSWER_CHECK } from './answerAccuracy.js';
 import { notRunHead, notRunOf, notRunReason } from './notRun.js';
@@ -41,12 +41,12 @@ export const OUTPUT_EMPTY_HINTS: Readonly<Record<OutputPlace, string>> = {
 export type AiAgentRunState = 'succeeded' | 'failed' | 'goal_not_reached' | 'limit' | 'stopped';
 
 /** The run's status in plain words. */
-export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'goalNotReached' | 'error' | 'intent'>): { readonly state: AiAgentRunState; readonly label: string; readonly partial?: boolean } {
+export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'goalNotReached' | 'error' | 'intent'>): { readonly state: AiAgentRunState; readonly label: string; readonly partial?: boolean; readonly conditional?: boolean } {
 	const reason: AgentStopReason = rec.stopReason;
 	if (reason === 'done' && !rec.goalNotReached) {
 		// CI-252: it ended by itself, but something is not checked or not done (no failure: a workflow goes on)
 		const open = runShortfall(rec.intent);
-		return open ? { state: 'succeeded', label: open, partial: true } : { state: 'succeeded', label: 'Succeeded' };
+		return open ? { state: 'succeeded', label: open, partial: true, ...(open === DONE_CONDITIONALLY ? { conditional: true } : {}) } : { state: 'succeeded', label: 'Succeeded' };
 	}
 	if (rec.goalNotReached || (reason === 'error' && /(did not|could not) reach (its|the) goal|goal (was )?not reached/i.test(rec.error || ''))) {
 		return { state: 'goal_not_reached', label: 'Goal not reached' };

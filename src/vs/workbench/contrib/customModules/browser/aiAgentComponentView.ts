@@ -22,6 +22,7 @@ import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMe
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { thingsToLookAt } from '../../aiAgent/common/deliveryState.js';
 import { NoteTone, noteTone } from '../../aiAgent/common/noteTone.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -1805,12 +1806,31 @@ function stepCallText(view: IRunView, intent: IIntentTimeline, index: number): s
 	return at === undefined ? undefined : at < 0 ? '' : formatAiAgentStep(trace[at]);
 }
 
+/** UI-243: beside "Done conditionally": how many things there are to look at; a click shows them under it. */
+function lookButton(view: IRunView, n: number): HTMLElement {
+	const { opened } = view.kept;
+	const open = opened.has('look');
+	const button = $<HTMLButtonElement>('button.ai-agent-to-look', { type: 'button', 'aria-expanded': String(open) },
+		$(`span${ThemeIcon.asCSSSelector(open ? Codicon.chevronDown : Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), `${n} thing${n === 1 ? '' : 's'} to look at`);
+	button.onclick = e => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (!opened.delete('look')) {
+			opened.add('look');
+		}
+		drawRunView(view);
+	};
+	return button;
+}
+
 function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRunRecord | undefined): void {
 	const { state } = view;
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
 	const done = rec?.stopReason === 'done';
+	const toLook = rec && done && !state.running ? thingsToLookAt(rec.intent) : [];
+	const looks = view.kept.opened.has('look');
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks], () => {
 		let statusPill: HTMLElement;
 		if (state.starting) {
 			statusPill = accPill('Starting', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
@@ -1823,14 +1843,18 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		} else if (rec) {
 			// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
 			const st = aiAgentRunStatus(rec);
-			statusPill = accPill(st.label, done && !st.partial ? 'success' : 'warning', done && !st.partial ? Codicon.check : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
+			const good = done && (!st.partial || !!st.conditional);
+			statusPill = accPill(st.label, good ? 'success' : 'warning', good ? (st.conditional ? Codicon.pass : Codicon.check) : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
 		} else {
 			statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 		}
 		// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
 		// Steps header only
-		return accSectionHeader(state.running && !state.starting ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill], aside: [view.format.button] })[0];
+		return accSectionHeader(state.running && !state.starting ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill, ...(toLook.length ? [lookButton(view, toLook.length)] : [])], aside: [view.format.button] })[0];
 	})];
+	if (looks && toLook.length) {
+		parts.push(still('look', toLook, () => $('ul.ai-agent-look-list', undefined, ...toLook.map(x => $('li', undefined, x)))));
+	}
 	if (state.running || rec) {
 		const statusText = state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
 			? `${state.job || state.step || state.toolCalls ? '' : `${GETTING_READY} · `}${formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0, earlierSteps: state.earlierSteps })}`
@@ -2026,7 +2050,7 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 	return item;
 }
 
-type RecordKey = 'notes' | 'changes' | 'steps';
+type RecordKey = 'notes' | 'changes' | 'steps' | 'look';
 
 /** UI-175: what the user opened in a running card (the step list, step rows, "Show all N" lists), kept across re-renders. */
 interface IOpenState {

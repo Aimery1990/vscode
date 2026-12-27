@@ -217,7 +217,10 @@ export function timelineOfJob(job: IJob): IIntentTimeline {
 	}
 	const open = (t: IJobTask) => t.state !== 'completed' && !isNotNeeded(t);
 	applyDelivery(timeline, {
-		unchecked: tasks.map((t, i) => ({ n: i + 1, missing: t.state === 'completed' ? list(planSteps(t).flatMap(s => notChecked(s).map(x => named(job, t, s.id, x))), 500) : '' })).filter(u => u.missing),
+		unchecked: tasks.flatMap((t, i) => {
+			const points = t.state === 'completed' ? planSteps(t).flatMap(s => notChecked(s).map(x => named(job, t, s.id, x))) : [];
+			return points.length ? [{ n: i + 1, missing: list(points, 500), points: points.map(p => short(p, 500)) }] : [];
+		}),
 		// what the acceptance missed although every task for it is done (else the item of the task says it)
 		leftOut: job.end && tasks.length ? job.requirements.filter(r => (r.state === 'partly' || r.state === 'not_met') && !tasks.some(t => t.serves.includes(r.id) && open(t))).map(r => short(named(job, undefined, undefined, r.missing || r.title))) : [],
 		tests: []

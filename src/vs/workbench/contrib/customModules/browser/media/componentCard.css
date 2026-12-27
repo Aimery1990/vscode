@@ -420,6 +420,35 @@
 	text-decoration: underline;
 }
 
+/* UI-243: beside "Done conditionally", and the things to look at under it, as plain text */
+.ai-agent-to-look {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font-family: var(--vscode-font-family);
+	font-size: 11px;
+	font-weight: normal;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.ai-agent-to-look:hover {
+	text-decoration: underline;
+}
+.ai-agent-to-look .codicon {
+	font-size: 12px;
+}
+.ai-agent-look-list {
+	margin: 0;
+	padding-left: 18px;
+	font-size: 12px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
 /* ---------------- toggle switch ---------------- */
 .acc-toggle {
 	position: relative;
@@ -1804,7 +1833,8 @@ button.acc-select {
 .ai-agent-run-result .codicon {
 	font-size: 13px;
 }
-.ai-agent-run-result[data-result="done"] .codicon {
+.ai-agent-run-result[data-result="done"] .codicon,
+.ai-agent-run-result[data-result="conditional"] .codicon {
 	color: var(--vscode-testing-iconPassed, #73c991);
 }
 .ai-agent-run-result[data-result="failed"] .codicon {

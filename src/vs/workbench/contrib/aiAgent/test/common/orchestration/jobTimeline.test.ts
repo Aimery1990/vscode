@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { deliveryText, runShortfall } from '../../../common/deliveryState.js';
+import { deliveryText, runShortfall, thingsToLookAt } from '../../../common/deliveryState.js';
 import { finalEvalLines, IIntentEntry, IIntentStepEntry, IIntentTimeline, notDoneItems, overallProgress, planOfCappedRun, readIntentTimeline, stepChain, timelineText } from '../../../common/intentPlan.js';
 import { applyJobEvent, IJob, JobEventInput, JobPhase, newJob, TaskState } from '../../../common/orchestration/jobModel.js';
 import { timelineOfJob } from '../../../common/orchestration/jobTimeline.js';
@@ -75,6 +75,11 @@ suite('Agent engine: a job as the timeline of the older readers', () => {
 			{ title: 'Keep the last 7 days', doneWhen: 'data/days.json has at most 7 days' }, 'saveDay() in src/save.js writes the day.', 'the service needs no key', 'Not needed: the service needs no key'
 		]);
 		assert.deepStrictEqual([overallProgress(t).text, runShortfall(t), notDoneItems(t), planOfCappedRun(t)], ['5 of 8 items done', 'Done conditionally', [], undefined]);
+		// UI-243: the points it speaks of, one line each, with the name of the task
+		assert.ok(thingsToLookAt(t).includes(`${weather.title}: The word is easy to understand (Nobody can say here how people read it)`), thingsToLookAt(t).join('\n'));
+		weather.uncheckedPoints = ['one', 'two'];
+		assert.deepStrictEqual(thingsToLookAt(t).slice(0, 2), [`${weather.title}: one`, `${weather.title}: two`]);
+		assert.deepStrictEqual(thingsToLookAt({ ...t, ended: undefined }), []);
 	});
 
 	test('the chain of a step: the reason and the check of its attempt, what is not known is left out', () => {

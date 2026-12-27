@@ -14,6 +14,8 @@ export interface IUncheckedItem {
 	readonly n: number;
 	/** The check that is missing, in plain words. */
 	readonly missing: string;
+	/** UI-243: the same as single points, when there are several. */
+	readonly points?: readonly string[];
 	/** The step that tried it and could not. */
 	readonly tried?: number;
 }
@@ -41,6 +43,7 @@ export function applyDelivery(t: IIntentTimeline, v: IDeliveryVerdict | undefine
 	for (const it of t.items) {
 		if (v) {
 			delete it.unchecked;
+			delete it.uncheckedPoints;
 		} else if (isDone(it) && it.unchecked) {
 			it.state = 'unchecked';
 		} else if (isDone(it) && it.leftOut) {
@@ -52,6 +55,9 @@ export function applyDelivery(t: IIntentTimeline, v: IDeliveryVerdict | undefine
 		if (it && isDone(it)) {
 			it.state = 'unchecked';
 			it.unchecked = `${u.missing}${u.tried !== undefined ? ` (tried in step ${u.tried})` : ''}`;
+			if (u.points && u.points.length > 1) {
+				it.uncheckedPoints = [...u.points];
+			}
 		}
 	}
 	if (v?.leftOut.length) {
@@ -59,6 +65,7 @@ export function applyDelivery(t: IIntentTimeline, v: IDeliveryVerdict | undefine
 		const had = t.items.find(i => i.leftOut);
 		if (had) {
 			delete had.unchecked;
+			delete had.uncheckedPoints;
 			Object.assign(had, { title, state: 'open', leftOut: [...v.leftOut] });
 		} else {
 			const n = Math.max(...t.items.map(i => i.n)) + 1;
@@ -97,12 +104,23 @@ export function itemShortfall(it: IIntentItem): string | undefined {
 	return it.unchecked ? `Not checked yet: ${it.unchecked}` : undefined;
 }
 
+/** UI-243: everything asked for is done, and a few things could not be checked. It is shown like "Done", in a calmer form: nobody has to repair anything. */
+export const DONE_CONDITIONALLY = 'Done conditionally';
+
+/** UI-243: the things to look at of a run that is done conditionally, one line each (ticket.js of the website has the same). */
+export function thingsToLookAt(t: IIntentTimeline | undefined): string[] {
+	return runShortfall(t) !== DONE_CONDITIONALLY ? [] : [
+		...t!.items.filter(it => it.state === 'unchecked').flatMap(it => (it.uncheckedPoints ?? [it.unchecked ?? 'not checked']).map(p => `${it.title}: ${p}`)),
+		...(t!.testsNotRun ?? []).map(x => `Existing test not run, or failed: ${x}`)
+	];
+}
+
 /** What an ended run left open, for its header: undefined when nothing is. */
 export function runShortfall(t: IIntentTimeline | undefined): string | undefined {
 	if (!t?.ended) {
 		return undefined;
 	}
-	return t.items.some(leftOutOpen) ? 'Finished, not all done' : t.items.some(it => it.state === 'unchecked') || t.testsNotRun?.length ? 'Done conditionally' : undefined;
+	return t.items.some(leftOutOpen) ? 'Finished, not all done' : t.items.some(it => it.state === 'unchecked') || t.testsNotRun?.length ? DONE_CONDITIONALLY : undefined;
 }
 
 /** What is said under the final answer (also saved with it, so the ticket and the web show it); undefined: nothing. */

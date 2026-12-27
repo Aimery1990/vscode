@@ -68,7 +68,7 @@ function itemIcon(t: IIntentTimeline, it: IIntentItem, running: boolean): HTMLEl
 		case 'answered': return icon(Codicon.check, 'intent-ok');
 		case 'failed': return icon(Codicon.error, 'intent-bad');
 		case 'aside': return icon(Codicon.clock, 'intent-part');
-		case 'unchecked': return icon(Codicon.question, 'intent-part');
+		case 'unchecked': return icon(Codicon.pass, 'intent-ok');
 		case 'active': return running && !t.ended ? icon(Codicon.loading, 'intent-run', true) : icon(Codicon.circleLargeOutline);
 		default: return icon(Codicon.circleLargeOutline, t.ended ? 'intent-bad' : 'intent-muted');
 	}

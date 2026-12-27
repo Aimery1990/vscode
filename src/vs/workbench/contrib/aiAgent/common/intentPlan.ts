@@ -182,6 +182,8 @@ export interface IIntentItem {
 	noChange?: string;
 	/** CI-252: the check that is missing (state `unchecked`; also while a later round works on it); the item holds requirements that were left out. */
 	unchecked?: string;
+	/** UI-243: `unchecked` as single points, when there are several. */
+	uncheckedPoints?: string[];
 	readonly leftOut?: readonly string[];
 	/** CI-255: a piece of a split item: the title and done-when of the item in the first plan, and its number. */
 	readonly first?: IFirstGoal;
