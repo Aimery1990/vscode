@@ -6,7 +6,7 @@ import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { filesOfCommand } from '../../common/commandFiles.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
-import { folderOf, HAS_TO_BRING, isInLogs, otherThan, placesThatVary, shapeOf } from '../../common/orchestration/testResults.js';
+import { folderOf, isInLogs, otherThan, placesThatVary, shapeOf, UP_TO_THE_REQUEST } from '../../common/orchestration/testResults.js';
 import { someNames } from '../../common/restorePoints.js';
 import { TEXT_NOT_KNOWN } from '../../common/repoEvidence.js';
 import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
@@ -28,9 +28,9 @@ import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
  * AI-36: a file that only has what the program found (testResults.ts) goes back too, also with another text each time, and
  * the test counts. Once a command was seen to write such a file in both runs, the next test with that command runs once. A
  * file like that which was asked for has to be there without the test and to say the same, but for what was another one in
- * each of the two runs. Else the test shows nothing, and it fails only when that is sure: the file was asked for by its name
- * and is not there, or it was made before the last change of the code and says something else now. (That they differ alone
- * proves nothing: the test may give the program an input of its own, or the program adds a line at every run.)
+ * each of the two runs. Else the test shows nothing. It does not fail: the test may give the program an input of its own,
+ * the program may add a line at every run, or the file had to stay as it was. When the request names the file, the Judge is
+ * asked (UP_TO_THE_REQUEST).
  *
  * An editor may save the same text again when its file goes back, and then it looks like the test. So what goes back and
  * is not named by the command stays in a restore point, and the user is told which one (not of new files with another
@@ -45,7 +45,7 @@ export interface ITestResults {
 	readonly isResult: (path: string) => boolean;
 	/** Whether the work may have to bring it. */
 	readonly isAskedFor: (path: string) => boolean;
-	/** Whether it surely has to: it was asked for by its name. */
+	/** Whether what is asked for names it. */
 	readonly isNamed: (path: string) => boolean;
 	/** Whether the work changed its code after it had written this one. Undefined: nobody can tell. */
 	readonly isOld: (path: string) => boolean | undefined;
@@ -65,24 +65,21 @@ export interface IWrittenResults {
 /** What a test left in a file of results, before it went back. */
 export interface ILeftFile { readonly path: string; readonly bytes: VSBuffer }
 
-/** So many files that are missing or old are told with their reason. */
+/** So many files are told with what is wrong with them. */
 const LACKS_TOLD = 3;
 
 /** Files the work has to bring, and that the test wrote as well. */
 export interface ILacks {
+	/** Why the test does not show whether they are right. */
 	readonly why: string;
-	/** The work surely did not bring them as they have to be. (Else only this test cannot show it.) */
-	readonly fails: boolean;
-	/** Those of them that are there and are older than the code. */
-	readonly old: readonly string[];
-	/** Every one that `fails` is older than the code: none is missing. */
-	readonly onlyOld: boolean;
+	/** The request names one of them (`why` says UP_TO_THE_REQUEST). `missing`: one that is not there. */
+	readonly asks?: 'missing' | 'other';
 	/** Nothing else is in `changed`: how the command ended says something about the work. */
 	readonly alone: boolean;
-	/** Those that are there and say something else than what the test wrote, one line each. */
+	/** What the final check has to know: those that are not there, or not as the test wrote them, one line each. */
 	readonly differ: readonly string[];
 }
-interface ILack extends Pick<ILacks, 'why' | 'fails'> { readonly path: string; readonly isOld?: true; readonly differs?: string }
+interface ILack { readonly path: string; readonly isNamed: boolean; readonly isMissing?: true; readonly is: string; readonly differs?: string }
 
 export interface ILoneResult extends ICheckCommandResult {
 	readonly left?: readonly ILeftFile[];
@@ -251,37 +248,46 @@ async function withoutResults(points: IJobPoints, results: ITestResults, { befor
 	return { changed, ...(left.length ? { left } : {}), ...(lacks.length ? { lacks: allOf(lacks, changed.length === lacks.length) } : {}) };
 }
 
-/** What is told of several files: all that surely fail (the worker can bring them at once), else the first one. */
+// (measured with the Judge: when it only read "when the work has to bring the file", it took a file the request asks for as there, since the program makes it when it runs)
+const MISSING = 'It is one when the request wants the file itself: whoever looks for it now finds nothing. It is none when the request only says what the program does whenever somebody starts it, or when only the test needs the file';
+const OTHER = 'It is one when the file has to show what the finished work gives, and none when it has to stay as it was, when the test gave the program something else to work on, or when every run writes something else';
+
+/** What is told of several files: all that the request names (they can be put right at once), those that are missing first; else the first one. */
 function allOf(lacks: readonly ILack[], alone: boolean): ILacks {
-	// (what is missing before what is old)
-	const failing = lacks.filter(l => l.fails).sort((a, b) => Number(!!a.isOld) - Number(!!b.isOld));
-	const old = failing.filter(l => l.isOld).map(l => l.path);
-	const more = failing.length - LACKS_TOLD;
+	const [missing, other] = [true, false].map(m => lacks.filter(l => l.isNamed && !!l.isMissing === m));
+	const named = [...missing, ...other];
+	const more = named.length - LACKS_TOLD;
+	const facts = [...named.slice(0, LACKS_TOLD).map(l => l.is), ...(more > 0 ? [`the same goes for ${more} more`] : [])].join('; ');
 	return {
-		why: failing.length ? [...failing.slice(0, LACKS_TOLD).map(l => l.why), ...(more > 0 ? [`The same goes for ${more} more`] : [])].join('. ') : lacks[0].why,
-		fails: failing.length > 0, old, onlyOld: failing.length > 0 && old.length === failing.length, alone, differ: lacks.flatMap(l => l.differs ?? [])
+		why: named.length ? [facts, UP_TO_THE_REQUEST, ...(missing.length ? [MISSING] : []), ...(other.length ? [OTHER] : [])].join('. ') : `${lacks[0].is}, so the test does not show whether it is right`,
+		...(named.length ? { asks: missing.length ? 'missing' as const : 'other' as const } : {}), alone, differ: lacks.flatMap(l => l.differs ?? [])
 	};
 }
 
 /** What is wrong with a file of results that was asked for. A test that makes it itself cannot show that it is there, or that it is right. */
-function lackOf({ isNamed, isOld }: ITestResults, { path, before, after }: IFileBeforeAfter, vary: ReadonlySet<number> | undefined): ILack | undefined {
-	const surely = isNamed(path);
+function lackOf(results: ITestResults, { path, before, after }: IFileBeforeAfter, vary: ReadonlySet<number> | undefined): ILack | undefined {
+	const isNamed = results.isNamed(path);
 	if (before === undefined) {
-		return surely ? { path, why: `${HAS_TO_BRING}, and it is not there: only the test makes it (${path})`, fails: true }
-			: { path, why: `this file is only there when the test makes it, so the test does not show what the work brought (${path})`, fails: false };
+		return { path, isNamed, isMissing: true, is: `${path} is not there: only the test made one, and that was taken away again`, differs: `${path}: it is not there, and the test made it` };
 	}
 	if (after === undefined) {
-		return { path, why: `the test itself takes this file away, so it does not show what the work did with it (${path})`, fails: false };
+		return { path, isNamed: false, is: `the test itself takes ${path} away` };
 	}
 	const other = isText(before) && isText(after) ? otherThan(before, after, vary) : undefined;
-	const old = isOld(path);
+	const old = results.isOld(path);
 	if (!other && (isText(before) || old === false)) {
 		return undefined;
 	}
-	const says = other ? `: "${other.brought}", and the test made "${other.made}"` : '';
-	const differs = other || old ? { differs: `${path}: ${other ? `it says "${other.brought}", and the test wrote "${other.made}"` : 'it was made before the last change of the code'}` } : {};
-	return old && surely ? { path, why: `${HAS_TO_BRING}, and the one that is there was made before the last change of the code${other ? '. The program gives something else now' : ''} (${path}${says})`, fails: true, isOld: true, ...differs }
-		: { path, why: `${old ? 'the file that is there was made before the last change of the code' : other ? 'the file that is there says something else than the one the test made' : 'nobody can tell when the file that is there was made'}, so the test does not show whether it is right (${path}${says})`, fails: false, ...differs };
+	if (!other && !old) {
+		return { path, isNamed: false, is: `nobody can tell when ${path} was made` };
+	}
+	const isOld = 'was made before the last change of the code';
+	// (a picture. Measured: the Judge took it for right, since the style it had read was the same as before)
+	const unread = other ? '' : ', and nobody can tell from here whether it shows the same as one made now (that it does is only a guess)';
+	return {
+		path, isNamed, is: `${path} ${[old ? isOld : '', other ? `${old ? 'it ' : ''}says something else than the one the test made ("${other.brought}", and the test made "${other.made}")` : ''].filter(x => x).join(', and ')}${unread}`,
+		differs: `${path}: ${other ? `it says "${other.brought}", and the test wrote "${other.made}"` : `it ${isOld}`}`
+	};
 }
 
 interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note' | 'results'> {
@@ -401,7 +407,7 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	const vary = (p: string) => placesThatVary(first.get(p)?.after ?? '', again.get(p)?.after ?? '');
 	const counting = results && last !== undefined ? await withoutResults(points, results, { before, after: last, there: new Map([...first, ...again]), files: ofTest, vary }) : { changed: ofTest };
 	const changed = [...counting.changed, ...mixed, ...unclear];
-	if (!changed.length && one.exitCode !== two.exitCode) {
+	if ((!changed.length || (counting.lacks?.alone && changed.length === counting.changed.length)) && one.exitCode !== two.exitCode) {
 		return { ...two, ...counting, changed, notRun: two.notRun ?? `It ended with exit code ${one.exitCode} and then with ${two.exitCode}, and files changed while it ran` };
 	}
 	return { ...two, ...counting, changed, ...(counting.lacks ? { lacks: { ...counting.lacks, alone: counting.lacks.alone && !mixed.length && !unclear.length } } : {}) };

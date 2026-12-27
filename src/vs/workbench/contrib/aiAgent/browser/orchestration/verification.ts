@@ -24,7 +24,7 @@ import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
-import { isAskedFor, isNamedFor, maybeResult } from '../../common/orchestration/testResults.js';
+import { isAskedFor, isNamedFor, maybeResult, upToTheRequest, withoutQuestion } from '../../common/orchestration/testResults.js';
 import { commandIn } from './checkCommand.js';
 import { IJobHost, IJobWorkerHost } from './jobHost.js';
 import { ILeftFile, ILoneResult, ITestResults, runTestAlone } from './loneTest.js';
@@ -82,8 +82,8 @@ type Run = {
 	readonly began: number;
 	/** AI-36: what it wrote in files of results. */
 	readonly left?: readonly ILeftFile[];
-	/** AI-36: it failed only because a file the work has to bring is not there, or is older than the code. */
-	readonly lacks?: 'missing' | 'old';
+	/** AI-36: the command found no fault, and it does not count only because of files the work may have to bring. `missing`: the request names one that is not there. */
+	readonly lacks?: { readonly missing: boolean };
 };
 
 /** A test that failed, and how. */
@@ -371,18 +371,34 @@ export class Verification {
 
 	private async tryEach(task: IJobTask, cases: readonly IJobCase[], token: CancellationToken): Promise<Map<string, Run>> {
 		const out = new Map<string, Run>();
+		// (AI-36: before the work nobody can have brought a file, so how the command ended counts. One that the request names is what the step is to bring)
+		const counted = (c: IJobCase, run: Run): Run => {
+			const { why, ...r } = run.r;
+			return !run.lacks ? run : { ...run, r: run.lacks.missing && c.kind === 'new' ? { ...r, got: 'fail', why } : { ...r, got: 'pass' } };
+		};
 		for (const c of cases) {
 			if (c.how !== 'command' && c.how !== 'file') {
 				continue;
 			}
-			const run = await this.runQuietly(task, c, token, r => c.kind === 'new' && r.r.got === 'fail' && !r.broken, 'before');
+			const now = counted(c, await this.runQuietly(task, c, token, r => c.kind === 'new' && counted(c, r).r.got === 'fail' && !r.broken, 'before'));
 			if (token.isCancellationRequested) {
 				break;
 			}
+			const run = now.r.got === 'fail' && c.by === 'program' && this.workedAtFirst(task, c) ? { ...now, r: { ...now.r, got: 'pass' as const, why: 'It passed before the work on this task began. What was done since then broke it' } } : now;
 			out.set(c.id, run);
 			this.e.store.add({ e: 'case_before', id: c.id, got: run.r.got, ...(run.r.why ? { why: run.r.why } : {}) });
 		}
 		return out;
+	}
+
+	/**
+	 * A test of the project that fails before this step, but passed before the task began: an earlier plan broke it and was
+	 * given up with its changes still there. (Seen in a play of a whole job: the second plan took the test for one that never
+	 * passed, and the job ended as done.) Not one that was found to be wrong or out of date since then.
+	 */
+	private workedAtFirst(task: IJobTask, c: IJobCase): boolean {
+		const same = task.steps.flatMap(s => s.cases).filter(o => o !== c && o.command === c.command);
+		return same.some(o => o.before?.got === 'pass') && !same.some(o => o.out);
 	}
 
 	/**
@@ -472,8 +488,8 @@ export class Verification {
 			} else {
 				left.add(c.command, run.left);
 				// (what the shell could read before the work and cannot read now: this is what the work says. And a file an
-				// earlier step brought is made anew at the end, not after each step that changes the code)
-				told(unreadable ? { ...r, got: 'fail' } : run.lacks && !own.includes(c) ? { ...r, got: 'not_run' } : r);
+				// earlier step brought is made anew at the end, not after each step that changes the code: filesThatDiffer)
+				told(unreadable ? { ...r, got: 'fail' } : run.lacks && !run.lacks.missing && !own.includes(c) ? { ...r, why: withoutQuestion(r.why!), ...(r.inFull ? { inFull: { ...r.inFull, why: withoutQuestion(r.inFull.why ?? r.why!) } } : {}) } : r);
 			}
 		};
 		// (what builds the program comes first: the others have to try the new one)
@@ -595,8 +611,7 @@ export class Verification {
 		for (const c of cases) {
 			const run = c.command && ran.get(c.command) || await this.runCase(c, token);
 			ran.set(c.command ?? c.id, run);
-			// (AI-36: "save what it gives now, then change it" leaves an older file on purpose, and nobody is sent to write over it by rule: filesThatDiffer)
-			const r: Got = { ...run.r, id: c.id, ...(run.lacks === 'old' ? { got: 'not_run' as const } : {}) };
+			const r: Got = { ...run.r, id: c.id };
 			if (token.isCancellationRequested) {
 				break;
 			}
@@ -776,13 +791,11 @@ export class Verification {
 		this.differ.set(c.command!, (lacks?.differ ?? []).map(host.mask));
 		/** A command that ends with a fault although it made the files anew: the work is wrong, whatever is in them. */
 		const isFault = !!r.exitCode && !!lacks?.alone;
-		if (lacks?.fails && !r.notRun && !r.timedOut) {
-			this.e.facts.tellOld(lacks.old);
-			if (!isFault) {
-				return { r: result('fail', [r.exitCode ? `Exit code ${r.exitCode}` : '', lacks.why].filter(x => x).join('. ')), broken: false, lacks: lacks.onlyOld ? 'old' : 'missing', began, left: r.left };
-			}
+		const ended = r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
+		if (lacks?.alone && !isFault && !ended) {
+			return { r: result('not_run', lacks.asks ? upToTheRequest(lacks.why) : lacks.why), broken: false, lacks: { missing: lacks.asks === 'missing' }, began, left: r.left };
 		}
-		const notRun = r.changed.length && !isFault ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${lacks ? `: ${lacks.why}` : ''}` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
+		const notRun = r.changed.length && !isFault && !(lacks?.alone && ended) ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${lacks ? `: ${lacks.why}` : ''}` : ended;
 		if (notRun) {
 			return { r: result('not_run', notRun), broken: false, began, left: r.left };
 		}
@@ -790,7 +803,7 @@ export class Verification {
 		if (unreadable) {
 			return { r: result('not_run', `The shell cannot read the command of this test: ${unreadable}`), broken: true, unreadable: true, began, left: r.left };
 		}
-		return { r: r.exitCode ? result('fail', [[`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': '), lacks?.fails ? lacks.why : ''].filter(x => x).join('. ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began, left: r.left };
+		return { r: r.exitCode ? result('fail', [[`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': '), lacks?.asks ? lacks.why : ''].filter(x => x).join('. ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began, left: r.left };
 	}
 
 	/** AI-36: files the work brought, and a test that still counts wrote them with something else in them when it ran the last time. Whether that is right only the request can say. */

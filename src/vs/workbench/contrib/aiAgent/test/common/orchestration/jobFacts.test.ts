@@ -334,7 +334,7 @@ suite('Agent engine: what the calls of a job really did', () => {
 		return facts;
 	}
 
-	test('AI-36: a file of results is older than the code until the command that wrote it ran again, also when it wrote the same; once that was told, any command counts', () => {
+	test('AI-36: a file of results is older than the code until the command that wrote it ran again, also when it wrote the same. A page is code, a page of a report is none', () => {
 		const FILE = '/p/results/total.json', makes = { changedFiles: [FILE] };
 		const old = (c: Calls, task = 'T1') => c.facts.isOlderThanCode(FILE, task);
 		const c = calls();
@@ -351,14 +351,10 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.strictEqual(old(c), false, 'it wrote the same bytes, so no change was seen');
 		c.edit('sum.js').run('sh all.sh', 0);
 		assert.strictEqual(old(c), true);
-		c.facts.tellOld([FILE]);
-		assert.strictEqual(old(c), true, 'only what comes after it was told');
-		c.edit('sum.js');
-		assert.strictEqual(old(c), true);
-		c.run('sh all.sh', 0);
-		assert.strictEqual(old(c), false);
-		c.edit('sum.js');
-		assert.strictEqual(old(c), true, 'the code changed once more');
+		for (const [file, is] of [['page.css', true], ['page.html', true], ['results/report.html', false], ['src/reports/list.html', true]] as const) {
+			const p = new Calls(new JobFacts(false, () => ['/p'])).run('node sum.js', 0, '', makes).edit(file);
+			assert.strictEqual(old(p), is, file);
+		}
 	});
 
 	test('Continue: what the round before did, also when the job was read from its log', () => {

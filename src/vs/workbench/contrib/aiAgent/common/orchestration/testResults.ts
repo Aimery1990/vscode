@@ -14,7 +14,9 @@ import { inFolder } from './builtProgram.js';
  * seen that a command writes there it runs once.
  *
  * A file the work itself has to bring must be there without the test, and say the same as the one the test made: a test
- * looks at what it made itself. In doubt a file is part of the work: then everything is as with any other file.
+ * looks at what it made itself. Else the test shows nothing, and whether something is wrong is for the Judge to say: no
+ * rule can tell a file that is missing from one that only the test needs, or one that is out of date from one that had to
+ * stay as it was. In doubt a file is part of the work: then everything is as with any other file.
  */
 
 /** A folder that is called after what programs leave in it: results, test-results, playwright-report, screenshots. */
@@ -76,30 +78,36 @@ export function isAskedFor(path: string, words: string, lines: string): boolean 
 		|| KINDS.some(([folder, said]) => own.some(p => folder.test(p)) && said.test(lines));
 }
 
-// allow-any-unicode-next-line
-const NOT_THERE = /\b(?:no|not|never|without|nothing|none|cannot|ignor\w*|delet\w*|remov\w*|clean\w*)\b|n['\u2019]t\b|不|没|无|勿|别|删|清/i;
-/** Right before a name: somebody reads this file, so nobody has to bring it. */
-// allow-any-unicode-next-line
-const IS_READ = /(?:\b(?:reads?|reading|loads?|opens?|imports?|uses?|using|parses?|from)\b|读|读取|打开|导入|根据|从)\s*(?:the\s+)?(?:files?\s+)?["'`\u201c\u300c]?$/i;
-
 /**
- * Whether one of these lines surely asks for this very file: by its name, and not in a sentence that says "not" or that only
- * reads it. (isAskedFor says yes in doubt, and that is right as long as it only means that a test proves nothing. A test
- * that FAILS because the file is not there needs more: "do not put anything into results/" names the folder as well.)
+ * Whether these lines name this very file: its name, with the folder in front of it when they say one. What they want of it
+ * nobody can tell from single words: "stays as it is", "prints the total of ..." and "lists every order that is not paid"
+ * all name a file, and only in the last one it is missing when it is not there. So this only says who has to look
+ * (UP_TO_THE_REQUEST): the Judge, not a rule.
  */
 export function isNamedFor(path: string, lines: string): boolean {
-	const at = path.replaceAll('\\', '/');
-	const name = at.slice(at.lastIndexOf('/') + 1);
-	const named = new RegExp(`(?<![A-Za-z0-9_-])((?:[\\w.@~-]*/)*)${escapeRegExpCharacters(name)}(?![A-Za-z0-9_-]|\\.[A-Za-z])`, 'gi');
-	// (a whole path may have spaces in it)
-	return lines.replaceAll('\\', '/').replaceAll(at, name).split(/\r?\n|(?<=[.;!?])\s+|(?<=[\u3002\uff1b\uff01\uff1f])/).some(line => !NOT_THERE.test(line.replaceAll(name, '')) && [...line.matchAll(named)].some(m => {
-		const folder = m[1].replace(/^(?:\.{0,2}\/|~\/)+/, '');
-		return `/${at}`.endsWith(`/${folder}${name}`) && !IS_READ.test(line.slice(0, m.index));
-	}));
+	const parts = path.replaceAll('\\', '/').split('/').filter(p => p);
+	const name = escapeRegExpCharacters(parts.pop() ?? '');
+	const folders = parts.reduce((before, p) => `(?:${before}${escapeRegExpCharacters(p)}/)?`, '');
+	return !!name && new RegExp(`(?<![A-Za-z0-9_/-])(?:(?:\\.{1,2}|~)?/)*${folders}${name}(?![A-Za-z0-9_-]|\\.[A-Za-z])`, 'i').test(lines.replaceAll('\\', '/'));
 }
 
-/** So begins why a test failed only because of a file: the command itself found no fault. */
-export const HAS_TO_BRING = 'The work has to bring this file';
+/** Whether a file lies among what programs leave: a page of a report is no code. */
+export function isAmongResults(path: string, folders: readonly string[]): boolean {
+	const parts = inFolder(path, folders)?.rest.split('/').slice(0, -1) ?? [];
+	return parts.some(p => RESULT_FOLDER.test(p)) && !parts.some(p => PROGRAM_FOLDER.test(p));
+}
+
+/** Said of a file that the request names and that the test made itself, when it is not there, or says something else. */
+export const UP_TO_THE_REQUEST = 'Only the request can say whether this is a fault';
+
+/** The same of a test that passed otherwise. Without these words the Judge took the program for one that never ran (measured). */
+export const upToTheRequest = (why: string) => `The commands of the test ran and ended well. But ${why}. If it is none, nothing is left to do for this test`;
+
+/** The same reason where nobody is asked that question (any more). */
+export function withoutQuestion(why: string): string {
+	const at = why.indexOf(UP_TO_THE_REQUEST);
+	return at < 0 ? why : `${why.slice(0, at).replace(/\.\s*$/, '')}, so the test does not show whether it is right`;
+}
 
 /** A text without what is another one every time a program runs. The order of the lines does not count either. */
 export function shapeOf(text: string): string {

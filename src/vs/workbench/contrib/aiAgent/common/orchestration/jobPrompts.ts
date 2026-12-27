@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
-import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, lookBefore, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
+import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, isUpToTheRequest, lookBefore, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
 import { asideText, IAside, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
@@ -389,8 +389,13 @@ const DECISION_MEANS: Readonly<Record<Decision, string>> = {
 	continue: 'go on working in the same way', retry: 'the way is right, something must be corrected', revise: 'a test case is wrong, or the step asks for the wrong thing',
 	replan: 'this way does not work, take another one', block: 'it cannot go on now: the user must decide or do something, or something outside is missing', abort: 'it cannot be done at all, and the evidence proves it'
 };
-/** `continue` at a look in between at which the work does not go on any more. */
+/** `continue` at a report, and at a look in between at which the work does not go on any more. */
 const TAKEN_AS_IT_IS = 'the step is taken now as it is, and the user reads what was not checked';
+/** AI-36: the same two when the tests passed, and only the request can say whether a file is a fault. */
+const UP_TO_YOU: Partial<Record<Decision, string>> = {
+	continue: 'by the request what is open is no fault. The step is taken',
+	retry: `${DECISION_MEANS.retry}: a file the request asks for is not there or not right, or a test failed`
+};
 const GOT: Readonly<Record<CaseResult, string>> = { pass: 'PASS', fail: 'FAIL', unclear: 'UNCLEAR', not_run: 'NOT RUN' };
 
 export interface IJudgeMaterial {
@@ -422,8 +427,16 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('THE TEST REPORT', testReport(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
 		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id), allowed: o.allowed })),
-		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${d === 'continue' && takesAsItIs(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d]}`)))
+		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${(isUpToTheJudge(t, step, a) ? UP_TO_YOU[d] : undefined) ?? (d === 'continue' && isTaken(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d])}`)))
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
+}
+
+/** Whether "continue" takes the step now, or the work only goes on. */
+const isTaken = (t: IJobTask, step: IJobStep, a: IJobAttempt) => !isLook(a) || takesAsItIs(t, step, a);
+/** AI-36: nothing else is open than files of which only the request can say whether they are a fault. */
+function isUpToTheJudge(t: IJobTask, step: IJobStep, a: IJobAttempt): boolean {
+	const open = a.check.filter(r => r.got !== 'pass');
+	return isTaken(t, step, a) && open.length > 0 && open.every(isUpToTheRequest);
 }
 
 /** AI-28, AI-34: the tests tried a program that is older than the work, or part old, part new. (Seen in a real run: the Judge had a change thrown away that never ran.) */
@@ -709,7 +722,7 @@ function tasksText(job: IJob): string {
 }
 
 /** AI-36. (Seen in a play of a whole job: the numbers "as they were before the change" were written over with those after it, because a rule called the file out of date.) */
-const DIFFER = 'A test started the program once more, and it wrote these files with something else in them. They were put back, so they are as the work left them. That is right when a file has to keep what was so at an earlier time, when the test gave the program something else to work on, or when every run writes something else or adds to it. It is a fault when the request wants the file to show what the finished work gives: then it is out of date, its requirement is not met, and "missing" names the file.';
+const DIFFER = 'A test started the program once more, and it wrote these files with something else in them, or made one that was not there. They were put back, so they are as the work left them. That is right when a file has to keep what was so at an earlier time, when the test gave the program something else to work on, or when every run writes something else or adds to it. It is a fault when the request wants the file to show what the finished work gives: then it is out of date, its requirement is not met, and "missing" names the file.';
 
 export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	const told = onlyTold(job).map(r => r.id);

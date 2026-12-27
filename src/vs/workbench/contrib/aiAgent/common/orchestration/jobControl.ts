@@ -5,7 +5,7 @@
 import { plain, quotedIn } from './jobGraph.js';
 import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
 import { progressWords } from './jobText.js';
-import { HAS_TO_BRING } from './testResults.js';
+import { UP_TO_THE_REQUEST } from './testResults.js';
 
 /*
  * AI-07: how the work on a step goes on (section 9 of the specification). What the tests can say is never asked from a
@@ -95,12 +95,7 @@ export const failureText = (text: string) => RUNNER_TIMES.reduce((t, r) => t.rep
 	.replace(/\(\d+(?:[.,]\d+)? ?[KMG]i?B?\)/g, '')
 	.replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?Z?/g, '').replace(/\[\d\d:\d\d:\d\d(?:[.,]\d+)?\]/g, '')
 	.replace(/\s+/g, ' ').trim();
-/** (the command itself may print the same "ok" while another file is missing) */
-const shown = (r: ICaseOutcome) => {
-	const { evidence, why = '' } = whole(r);
-	const at = evidence ? why.indexOf(HAS_TO_BRING) : -1;
-	return failureText([evidence || why, at < 0 ? '' : why.slice(at)].join('\n'));
-};
+const shown = (r: ICaseOutcome) => failureText(whole(r).evidence || whole(r).why || '');
 
 export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 	// (a text that claims nothing false is no result of the work: it neither counts as a gain nor as something broken)
@@ -266,6 +261,8 @@ const isLeft = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?
 /** Nobody looked, because something else has to be put right first. */
 export const SKIPPED = { look: 'Not looked at: a test that runs failed first', test: 'Not checked: a test failed first', text: 'Not checked: the text has to be corrected first' } as const;
 const isSkipped = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && Object.values(SKIPPED).some(w => r.why?.startsWith(w));
+/** AI-36: nobody could see by a test whether a file the request names is there and right. */
+export const isUpToTheRequest = (r: ICaseOutcome) => r.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST) && !isLeft(r);
 /** Why a test gave no result, without the files, numbers and names in it. */
 function kindOf(r: ICaseOutcome): string {
 	let [last, text] = ['', r.why ?? ''];
@@ -328,7 +325,8 @@ export function notNow(task: IJobTask, attempt: IJobAttempt, c: IJobCase, failed
  * checkpoint or a stall `continue` means that the Executor finishes the step, it is not taken yet. (AI-37: there it is only
  * said while something moves. That nothing failed is not enough: a test without a result says nothing, and that everything
  * passes is said once, also when the Judge sent the work back since then: who said what is missing looks whether it is there.
- * Whether the work is finished is for the Judge to see, see takesAsItIs.)
+ * Whether the work is finished is for the Judge to see, see takesAsItIs. AI-36: nor is a step taken by rule with a file the
+ * request names that is not there, or is another one than the finished work gives.)
  */
 export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
 	const looked = isLook(attempt);
@@ -348,7 +346,7 @@ export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly p
 		const c = step.cases.find(x => x.id === r.id);
 		return c?.how === 'auto' ? r.got !== 'fail' : r.got === 'not_run' && isRead(c);
 	});
-	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || (!passed && !noVerifier)) {
+	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || open.some(isUpToTheRequest) || (!passed && !noVerifier)) {
 		return undefined;
 	}
 	const all = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'

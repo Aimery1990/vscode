@@ -7,6 +7,7 @@ import { someNames } from '../restorePoints.js';
 import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
 import { changeOf } from './attemptChange.js';
 import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
+import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
 import { inOneLine } from './textParts.js';
 
 /*
@@ -312,14 +313,25 @@ const withoutHead = (why: string | undefined) => (why ?? '').replace(/^not check
 /** So begins the last of the reasons why a step is not fully checked: nobody looked whether what the Judge had named is there now. */
 export const JUDGE_NAMED = 'What the Judge named last: ';
 
+/**
+ * AI-36: a test passed but for a file that only the request can say something about, and the Judge, who read the request,
+ * took the step as it is: that is no point the user has to look after. Not when it had sent the work back for the same
+ * before: then the file was a fault, and nobody put it right.
+ */
+export function isNoFault(step: Pick<IJobStep, 'attempts'>, attempt: IJobAttempt | undefined, id: string): boolean {
+	const asks = (a: IJobAttempt | undefined) => { const r = outcomeOf(a, id); return r?.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST); };
+	return attempt?.judgment?.by === 'judge' && attempt.judgment.decision === 'continue' && asks(attempt)
+		&& !step.attempts.some(a => a !== attempt && asks(a) && (a.judgment?.decision === 'retry' || a.judgment?.decision === 'replan'));
+}
+
 /** What of a finished step could not be checked, each in a few words (empty: everything was). */
 export function notChecked(s: IJobStep): string[] {
 	if (s.state !== 'unproven') {
 		return [];
 	}
 	const checked = s.attempts.filter(a => a.check.length).at(-1);
-	const open = countedCases(s).map(c => ({ c, r: outcomeOf(checked, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' : c.how !== 'auto')
-		.map(({ c, r }) => `${oneLine(c.what)}${r?.why ? ` (${oneLine(r.why).replace(/[.\s]+$/, '')})` : ''}`);
+	const open = countedCases(s).map(c => ({ c, r: outcomeOf(checked, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(s, checked, c.id) : c.how !== 'auto')
+		.map(({ c, r }) => `${oneLine(c.what)}${r?.why ? ` (${oneLine(withoutQuestion(r.why)).replace(/[.\s]+$/, '')})` : ''}`);
 	const named = s.stateWhy?.split(JUDGE_NAMED)[1];
 	return open.length ? [...open, ...(named ? [JUDGE_NAMED + oneLine(named)] : [])] : [withoutHead(s.stateWhy) || 'the check could not run'];
 }

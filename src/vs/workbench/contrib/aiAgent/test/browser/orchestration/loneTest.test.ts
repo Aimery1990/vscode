@@ -695,26 +695,26 @@ suite('AI-07 a test must not touch the work', () => {
 			const FILE = 'results/facts.json';
 			const facts = (n: number, total = 1234, more = '') => `{"ms": ${n * 3}, "at": "2026-12-26 10:11:0${n}", "id": "a${n}f", "total": ${total}}${more}`;
 			const play: Play = (disk, n) => { disk[FILE] = facts(n); };
-			const lack = (r: ILoneResult) => r.lacks && `${r.lacks.fails ? '' : 'NOT SURE: '}${r.lacks.why.replace('/p/', '')}`;
-			const other = 'NOT SURE: the file that is there says something else than the one the test made, so the test does not show whether it is right (results/facts.json: ';
-			const old = 'the one that is there was made before the last change of the code. The program gives something else now (results/facts.json: ';
+			const lack = (r: ILoneResult) => r.lacks && `${r.lacks.asks ?? 'nobody'}: ${r.lacks.why.replace('/p/', '')}`;
+			const asks = '. Only the request can say whether this is a fault. It is one when the ', shows = 'file has to show what the finished work gives, and none when it has to stay as it was, when the test gave the program something else to work on, or when every run writes something else';
+			const says = 'says something else than the one the test made (', old = 'results/facts.json was made before the last change of the code';
 			for (const [brought, isOld, isNamed, not] of [
 				[facts(9), false, true, undefined],
 				[facts(9), true, true, undefined],
-				[undefined, false, true, 'it is not there: only the test makes it (results/facts.json)'],
+				[undefined, false, true, `missing: results/facts.json is not there: only the test made one, and that was taken away again${asks}request wants the file itself: whoever looks for it now finds nothing. It is none when the request only says what the program does whenever somebody starts it, or when only the test needs the file`],
 				// (the words only name the folder or the kind of file: perhaps nobody has to bring it)
-				[undefined, false, false, 'NOT SURE: this file is only there when the test makes it, so the test does not show what the work brought (results/facts.json)'],
+				[undefined, false, false, 'nobody: results/facts.json is not there: only the test made one, and that was taken away again, so the test does not show whether it is right'],
 				// (made of a part of the orders only: the test finds the number it made itself)
-				[facts(9, 12), true, true, `${old}", total : 12 }", and the test made ", total : 1234 }")`],
-				[facts(9, 1234, ' and an error'), true, true, `${old}"total : 1234 } and an error", and the test made "total : 1234 }")`],
+				[facts(9, 12), true, true, `other: ${old}, and it ${says}", total : 12 }", and the test made ", total : 1234 }")${asks}${shows}`],
+				[facts(9, 1234, ' and an error'), true, true, `other: ${old}, and it ${says}"total : 1234 } and an error", and the test made "total : 1234 }")${asks}${shows}`],
 				// (made after the last change of the code: the test can have an input of its own, or the program adds a line at every run)
-				[facts(9, 12), false, true, `${other}", total : 12 }", and the test made ", total : 1234 }")`],
-				[facts(9, 12), true, false, 'NOT SURE: the file that is there was made before the last change of the code, so the test does not show whether it is right (results/facts.json: ", total : 12 }", and the test made ", total : 1234 }")']
+				[facts(9, 12), false, true, `other: results/facts.json ${says}", total : 12 }", and the test made ", total : 1234 }")${asks}${shows}`],
+				[facts(9, 12), true, false, `nobody: ${old}, and it ${says}", total : 12 }", and the test made ", total : 1234 }"), so the test does not show whether it is right`]
 			] as const) {
 				const t = await lone({ [FILE]: brought }, play, { results: { asked: [FILE], ...(isNamed ? {} : { named: [] }), ...(isOld ? { old: [FILE] } : {}) } });
 				for (const runs of [2, brought ? 4 : 3]) {
 					const r = await t.run();
-					assert.deepStrictEqual([t.changed(r), t.runs(), lack(r)?.replace('The work has to bring this file, and ', ''), r.left], [not ? [FILE] : [], runs, not, undefined], t.notes.join('\n'));
+					assert.deepStrictEqual([t.changed(r), t.runs(), lack(r), r.left], [not ? [FILE] : [], runs, not, undefined], t.notes.join('\n'));
 					assert.deepStrictEqual(await t.disk(), brought ? { [FILE]: brought } : {});
 				}
 			}
@@ -722,11 +722,11 @@ suite('AI-07 a test must not touch the work', () => {
 
 		test('the work has to bring a picture: it has to be there, and to be newer than the code', async () => {
 			const FILE = 'results/shot.gif';
-			for (const [brought, old, not] of [['GIF89a x', false, undefined], ['GIF89a x', true, 'made before the last change of the code'], [undefined, false, 'it is not there: only the test makes it']] as const) {
+			for (const [brought, old, not] of [['GIF89a x', false, undefined], ['GIF89a x', true, 'made before the last change of the code'], [undefined, false, 'is not there: only the test made one, and that was taken away again']] as const) {
 				const t = await lone({ [FILE]: brought }, (disk, n) => { disk[FILE] = `GIF89a ${n}`; }, { results: { asked: [FILE], ...(old ? { old: [FILE] } : {}) } });
 				const r = await t.run();
 				assert.deepStrictEqual([t.changed(r), await t.disk()], [not ? [FILE] : [], brought ? { [FILE]: brought } : {}]);
-				assert.ok(not ? r.lacks?.fails && r.lacks.why.includes(not) : !r.lacks, r.lacks?.why);
+				assert.ok(not ? r.lacks?.asks && r.lacks.why.includes(not) : !r.lacks, r.lacks?.why);
 			}
 		});
 
@@ -735,9 +735,15 @@ suite('AI-07 a test must not touch the work', () => {
 			for (const spoils of [false, true]) {
 				const t = await lone({ 'a.txt': 'a', [names[4]]: '{"n": 1}' }, disk => { names.forEach(n => { disk[n] = '{"n": 2}'; }); disk['a.txt'] = spoils ? 'spoiled' : 'a'; return { exitCode: 1 }; }, { results: { asked: names, old: names.slice(4) } });
 				const { lacks, exitCode } = await t.run();
-				assert.deepStrictEqual([exitCode, lacks?.fails, lacks?.old, lacks?.onlyOld, lacks?.alone], [1, true, [`/p/${names[4]}`], false, !spoils], lacks?.why);
-				assert.strictEqual(lacks?.why.replaceAll('/p/', ''), [...names.slice(0, 3).map(n => `The work has to bring this file, and it is not there: only the test makes it (${n})`), 'The same goes for 2 more'].join('. '));
+				assert.deepStrictEqual([exitCode, lacks?.asks, lacks?.differ.length, lacks?.alone], [1, 'missing', 5, !spoils], lacks?.why);
+				assert.strictEqual(lacks?.why.replaceAll('/p/', '').split('. ')[0], [...names.slice(0, 3).map(n => `${n} is not there: only the test made one, and that was taken away again`), 'the same goes for 2 more'].join('; '));
 			}
+		});
+
+		test('the two runs end differently, and only files of results changed that the work did not bring: the test says nothing about the work, and nobody is asked for the file', async () => {
+			const t = await lone({}, (disk, n) => { disk['results/a.json'] = `{"n": ${n}}`; return { exitCode: n - 1 }; }, { results: { asked: ['results/a.json'] } });
+			const { notRun, lacks } = await t.run();
+			assert.deepStrictEqual([notRun, lacks?.alone, await t.disk()], ['It ended with exit code 0 and then with 1, and files changed while it ran', true, {}]);
 		});
 
 		test('what differs each time is found out anew when the work brought another text: a number the repair made right may not be wrong in the file it brought', async () => {
@@ -757,9 +763,9 @@ suite('AI-07 a test must not touch the work', () => {
 		test('a name with the time in it, a file the test takes away, and a time of the clock: nobody is told to bring what is there', async () => {
 			const stamp = await lone({ 'reports/2026-12-26-154001.json': '{"total": 7}' }, (disk, n) => { disk[`reports/2026-12-26-15400${n + 1}.json`] ??= '{"total": 7}'; }, { results: { asked: ['reports/2026-12-26-154002.json', 'reports/2026-12-26-154003.json'], named: [] } });
 			const gone = await lone({ 'results/run-1.json': '{}' }, disk => { disk['results/run-1.json'] = undefined; }, { results: { asked: ['results/run-1.json'] } });
-			for (const [t, why] of [[stamp, 'this file is only there when the test makes it, so the test does not show what the work brought'], [gone, 'the test itself takes this file away, so it does not show what the work did with it']] as const) {
+			for (const [t, why] of [[stamp, 'is not there: only the test made one, and that was taken away again, so the test does not show whether it is right'], [gone, 'the test itself takes /p/results/run-1.json away, so the test does not show whether it is right']] as const) {
 				const r = await t.run();
-				assert.deepStrictEqual([r.changed.length > 0, r.lacks?.why.startsWith(why), r.lacks?.fails], [true, true, false], r.lacks?.why);
+				assert.deepStrictEqual([r.changed.length > 0, r.lacks?.why.endsWith(why), r.lacks?.asks], [true, true, undefined], r.lacks?.why);
 			}
 			const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toTimeString().slice(0, 5);
 			for (const [opens, isFine] of [['09:00', true], ['10:00', false]] as const) {

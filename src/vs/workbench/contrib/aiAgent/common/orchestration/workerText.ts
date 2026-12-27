@@ -6,11 +6,11 @@ import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
 import { commitReminder, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
-import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
+import { allPassed, isUpToTheRequest, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
-import { HAS_TO_BRING } from './testResults.js';
+import { withoutQuestion } from './testResults.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -287,11 +287,14 @@ function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[
 			`- ${c?.what ?? `A test of an earlier step (${r.id})`}`,
 			c?.covers && plain(c.covers) !== plain(c.what) ? `  It has to show: ${c.covers}` : '',
 			c?.how === 'command' ? `  Command: ${c.command}` : c?.how === 'file' ? `  File: ${c.file}${c.contains ? ` must contain: ${c.contains}` : ' must be there'}` : '',
-			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '',
-			// (a command that prints "ok" does not say that a file is missing)
-			r.why && (!(c?.how === 'command' && r.evidence) || r.why.includes(HAS_TO_BRING)) ? `  ${r.why}` : ''
+			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '', r.why && !(c?.how === 'command' && r.evidence) ? `  ${r.why}` : ''
 		].filter(x => x).join('\n');
 	});
+}
+
+/** AI-36: what no test could decide: a file the request names is not there, or says something else. */
+function openLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[] {
+	return countedResults(t, attempt).filter(isUpToTheRequest).map(r => `- ${step.cases.find(x => x.id === r.id)?.what ?? `A test of an earlier step (${r.id})`}${r.why ? `\n  ${withoutQuestion(r.why)}` : ''}`);
 }
 
 const reportAgain = (t: IJobTask) => currentPlan(t)?.by === 'planner' ? `call ${SUBMIT_STEP_TOOL} again` : 'reply with the result';
@@ -311,11 +314,13 @@ const FIND_THE_CAUSE = 'First make sure of the cause. An output that only says t
 /** RETRY: what failed and what has to be done now. */
 export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
 	const failed = failedLines(t, step, attempt);
+	const open = openLines(t, step, attempt);
 	const tests = countedResults(t, attempt);
 	const passed = tests.filter(r => r.got === 'pass').length;
 	return paragraphs(
 		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now${step.calledLike?.length ? ' (where it says something else than "Called like this", it counts)' : ''}:\n${bullets(step.expected)}` : '',
 		failed.length ? `NOT DONE YET. ${passed} of ${tests.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
+		open.length ? `Nobody could see whether ${open.length === 1 ? 'this is' : 'these are'} right:\n${open.join('\n')}` : '',
 		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
 		failed.length ? FIND_THE_CAUSE : '',
 		// (seen in a real run: the user read "the row now explains ..., I ran the exact checker command from the failure")

@@ -55,19 +55,19 @@ suite('AI-36: what a test leaves', () => {
 		asks('results/a.json', '搜索结果正确'), asks('results/a.json', 'The page shows the results')], new Array(9).fill(false));
 	});
 
-	test('that a file is missing is a fault only where a line surely asks for this very file', () => {
-		const surely = (lines: string, path = '/w/shop_202612/results/q3.json') => isNamedFor(path, lines);
+	test('which file a line names: what it wants of it is not for a rule to say', () => {
+		const names = (lines: string, path = '/w/shop_202612/results/q3.json') => isNamedFor(path, lines);
 		assert.deepStrictEqual([
 			'node sum.js writes the total to results/q3.json', '/w/shop_202612/results/q3.json', 'q3.json has the total', './results/q3.json is there', 'The sum is right.\nresults\\q3.json has it', 'Nothing else is changed. "results/q3.json" has the total',
+			'Do not write results/q3.json', 'results/q3.json lists every order that is not paid', 'node show.js reads results/q3.json', '~/shop_202612/results/q3.json stays as it is', 'shop_202612/results/q3.json: the total',
 			// allow-any-unicode-next-line
-			'程序把总数写到results/q3.json', '不要改别的。总数在q3.json里'
-		].filter(l => !surely(l)), []);
-		assert.deepStrictEqual([
-			'', 'The results are saved', 'Do not write results/q3.json', 'q3.json is not there after a run', 'results/q3.json is removed at the end', 'node show.js reads results/q3.json', 'The page is made from q3.json', 'old/q3.json has the total', 'q3.jsonl is there', 'my-q3.json is there', 'results/q3.json.bak is there',
-			// allow-any-unicode-next-line
-			'不要写results/q3.json', '页面读取results/q3.json'
-		].filter(l => surely(l)), []);
-		assert.ok(surely('/w/my shop/results/a.json', '/w/my shop/results/a.json'));
+			'程序把总数写到results/q3.json', '不要改别的。总数在q3.json里', '页面读取results/q3.json'
+		].filter(l => !names(l)), []);
+		assert.deepStrictEqual(['', 'The results are saved', 'old/q3.json has the total', 'other/results/q3.json has it', 'q3.jsonl is there', 'my-q3.json is there', 'results/q3.json.bak is there'].filter(l => names(l)), []);
+		for (const line of ['/w/my shop/results/May 2026/a.json', 'It is in results/May 2026/a.json', 'May 2026/a.json has it', 'a.json']) {
+			assert.ok(names(line, '/w/my shop/results/May 2026/a.json'), line);
+		}
+		assert.ok(names('C:\\shop\\results\\a.json', 'c:/shop/results/a.json') && names('/tmp/shop/results/a.json', '/private/tmp/shop/results/a.json'));
 	});
 
 	test('an id with marks in it is one word, so a program that writes another one each time gives the same file', () => {
