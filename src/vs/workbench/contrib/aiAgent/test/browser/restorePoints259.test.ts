@@ -589,7 +589,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 	});
 
 	/** One command of a run, what it (or the user meanwhile) does, and then the engine goes back to before it. */
-	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Partial<Pick<IFakeGit, 'state' | 'head' | 'attributes' | 'sizes' | 'ignored'>> & { readonly cwd?: string } = {}) {
+	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Partial<Pick<IFakeGit, 'state' | 'head' | 'attributes' | 'sizes' | 'ignored'>> & { readonly cwd?: string; readonly watched?: readonly string[] } = {}) {
 		const d = disk();
 		const { coding, git } = await setup(d);
 		for (const [path, text] of Object.entries(texts)) {
@@ -602,7 +602,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const job = restore.forJob(() => { });
 		const start = (await job.keep('before the attempt'))!;
 		const kept = restore.begin();
-		const r = await coding.run('anyagent_run_command', { command, cwd }, context({ allowedFolders: [cwd], restore: kept, watchedFiles: [] }), CancellationToken.None);
+		const r = await coding.run('anyagent_run_command', { command, cwd }, context({ allowedFolders: [cwd], restore: kept, watchedFiles: o.watched ?? [] }), CancellationToken.None);
 		await kept.after(r.commandFiles ?? []);
 		git.scripts.length = 0;
 		const changed = (r.commandFiles ?? []).map(f => f.path);
@@ -789,6 +789,33 @@ suite('CI-259 restore points of the files a run changed', () => {
 		// a file in its place
 		const file = await play('rm -rf lib && node change.js && echo n > lib', async (d, git) => { await gone(d); await d.write('/proj/lib', 'n', d.ofPrograms); git.state = [{ rel: 'lib', isNew: true }]; }, own);
 		assert.deepStrictEqual(file, told);
+	});
+
+	test('AI-36: a file of the folder that is watched, or a folder in it, does not stand for the folder: only what git lists does', async () => {
+		const play = async (command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Parameters<typeof backAfter>[3] = {}) => {
+			const t = await backAfter({ '/proj/lib/u.txt': 'mine', '/proj/lib/in/v.txt': 'mine too' }, command, work, o);
+			return [t.changed.sort(), t.said, await t.d.read('/proj/lib/u.txt').catch(() => undefined)];
+		};
+		const gone = async (d: D) => d.ofPrograms.del(URI.file('/proj/lib'), { recursive: true });
+		const lost = (what: string) => `${what}: its content at point 1 was not kept (its content before the command is not known)`;
+		const own = { state: [{ rel: 'lib/', isNew: true }] };
+		assert.deepStrictEqual(await play('rm -rf lib && node change.js', async (d, git) => { await gone(d); git.state = []; }, { ...own, watched: ['/proj/lib/u.txt'] }), [['/proj/lib', '/proj/lib/u.txt'], `Not put back: ${lost('lib')}.`, 'mine']);
+		assert.deepStrictEqual(await play('rm -rf lib/in lib && node change.js', gone, { ignored: ['lib/u.txt', 'lib/in/v.txt'] }), [['/proj/lib', '/proj/lib/in'], `Not put back: ${lost('lib/in')}; ${lost('lib')}.`, undefined]);
+		// (git lists them, whoever looks at them)
+		const both = { head: { 'lib/u.txt': 'mine', 'lib/in/v.txt': 'mine too' } }, listed = [{ rel: 'lib/u.txt' }, { rel: 'lib/in/v.txt' }];
+		assert.deepStrictEqual(await play('rm -rf lib && node change.js', async (d, git) => { await gone(d); git.state = listed; }, { ...both, watched: ['/proj/lib/u.txt', '/proj/lib/in/v.txt'] }), [['/proj/lib/in/v.txt', '/proj/lib/u.txt'], undefined, 'mine']);
+		// (a file took its place: that is a new one, and all goes back)
+		assert.deepStrictEqual(await play('rm -rf lib && node change.js && echo n > lib', async (d, git) => { await gone(d); await d.write('/proj/lib', 'n', d.ofPrograms); git.state = [...listed, { rel: 'lib', isNew: true }]; }, both), [['/proj/lib', '/proj/lib/in/v.txt', '/proj/lib/u.txt'], undefined, 'mine']);
+	});
+
+	test('AI-43: the user saves a file while a command runs, and the command takes it away: it is told, and comes back', async () => {
+		const play = async (last: (d: D) => Promise<unknown>) => {
+			const t = await backAfter({ '/proj/a.txt': 'old' }, 'sleep 2; rm a.txt; node change.js', async d => { await d.write('/proj/a.txt', 'saved'); await last(d); });
+			return [t.changed, await t.d.read('/proj/a.txt').catch(() => undefined)];
+		};
+		assert.deepStrictEqual(await play(d => d.ofPrograms.del(URI.file('/proj/a.txt'))), [['/proj/a.txt'], 'old']);
+		// (deleted by the user: that is no work of the command)
+		assert.deepStrictEqual(await play(d => d.files.del(URI.file('/proj/a.txt'))), [[], undefined]);
 	});
 
 	test('AI-36: a text of which git may change the line ends goes back with those it had, and only when that is certain', async () => {

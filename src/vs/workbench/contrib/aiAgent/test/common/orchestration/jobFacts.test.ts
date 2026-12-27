@@ -106,6 +106,13 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual([inTemp(['/tmp/shop']), inTemp(['/p'])], [['/private/tmp/shop/a.ts'], undefined]);
 	});
 
+	test('AI-43: a test that ran before a file changed did not see that, whoever changed it', () => {
+		const c = calls().edit('src/a.ts').run('npm test', 0);
+		assert.strictEqual(c.facts.changedAfter(2), false);
+		c.run('npx prettier --write .', 0, '', { changedFiles: ['/p/src/b.ts'] });
+		assert.deepStrictEqual([c.facts.changedAfter(2), c.facts.changedAfter(3)], [true, false]);
+	});
+
 	test('AI-34: the build of a test counts as a build, and one that may have stopped in the middle is remembered until the next one', () => {
 		const c = calls().run('npm run build', 0).edit('src/a.ts').edit('src/b.ts', 'T2');
 		const now = (task = 'T1') => c.facts.oldBuild(task);

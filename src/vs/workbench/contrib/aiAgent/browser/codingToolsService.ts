@@ -433,8 +433,9 @@ class WrittenMeanwhile {
 		this.listener = undefined;
 	}
 
-	has(p: IPath, path: string): boolean {
-		return this.files.has(path) || [...this.folders].some(f => isInsideFolder(p, path, f));
+	/** (one that was written and is gone: somebody else took it away) */
+	has(p: IPath, path: string, isGone: boolean): boolean {
+		return (!isGone && this.files.has(path)) || [...this.folders].some(f => isInsideFolder(p, path, f));
 	}
 }
 const MAX_BACKGROUND_COMMANDS = 5;
@@ -2748,11 +2749,11 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
-	/** CI-251: the files a command changed in a repository (without `known`, compared by their contents) and its commits. */
-	private async changedInRepo(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>, ctx: ICodingToolContext): Promise<{ files: IFileBeforeAfter[]; commits: readonly ICommitMade[] }> {
+	/** CI-251: the files a command changed in a repository (without `known`, compared by their contents) and its commits. `listed`: the files git had to say something of. */
+	private async changedInRepo(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>, ctx: ICodingToolContext): Promise<{ files: IFileBeforeAfter[]; commits: readonly ICommitMade[]; listed: readonly string[] }> {
 		const now = await this.gitState(svc, before.root, ctx);
 		if (!now) {
-			return { files: [], commits: [] };
+			return { files: [], commits: [], listed: [] };
 		}
 		const git: GitRead = async args => {
 			try {
@@ -2832,7 +2833,7 @@ export class CodingToolsService implements ICodingToolsService {
 				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text, ...(!s.stamp && (entry ?? now.files.get(rel)?.was) === 'program' ? { program: true } : {}) });
 			}
 		}
-		return { files, commits };
+		return { files, commits, listed: [...all].filter(rel => !rel.endsWith('/')).map(rel => this.path.join(before.root, rel)) };
 	}
 
 	/** AI-36: the command changed what git does with files between a commit and the folder: how a file lay there before it nobody can say then. */
@@ -3246,6 +3247,7 @@ export class CodingToolsService implements ICodingToolsService {
 	private async changedByCommand(job: ICommandJob): Promise<{ readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[] }> {
 		const files: IFileBeforeAfter[] = [];
 		const commits: ICommitMade[] = [];
+		const listed: string[] = [];
 		try {
 			for (const [path, before] of job.compared ?? []) {
 				const now = await this.contentForDiff(path, undefined, NO_FILE_TEXT);
@@ -3260,14 +3262,16 @@ export class CodingToolsService implements ICodingToolsService {
 				const found = await this.changedInRepo(job.svc, repo, this.outputTest(look!, job.checked.cwd, repo.root), new Set(job.compared?.keys()), job.ctx);
 				files.push(...found.files);
 				commits.push(...found.commits);
+				listed.push(...found.listed);
 			}
 		} catch (err) {
 			if (!job.id) {
 				throw err;
 			}
 		}
-		const isToldByFiles = (f: IFileBeforeAfter) => f.before === NO_FILE_TEXT && files.some(o => o !== f && isInsideFolder(this.path, o.path, f.path));
-		return { files: files.filter(f => !isToldByFiles(f) && (job.ownFiles.has(f.path) ? job.ownFiles.get(f.path) !== f.after : !job.written?.has(this.path, f.path))), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
+		// (a folder of which git told the files: only what is in its place now is left to tell)
+		const told = files.flatMap(f => f.before !== NO_FILE_TEXT || !listed.some(p => p !== f.path && isInsideFolder(this.path, p, f.path)) ? [f] : f.after === undefined ? [] : [{ path: f.path, before: undefined, after: f.after }]);
+		return { files: told.filter(f => job.ownFiles.has(f.path) ? job.ownFiles.get(f.path) !== f.after : !job.written?.has(this.path, f.path, f.after === undefined)), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
 	}
 
 	/** The output of a command without what comes from protected locations (CI-217, asked anew for every look) and with secrets masked. */

@@ -476,10 +476,9 @@ export class JobFacts {
 		return [...out.values()];
 	}
 
-	/** Whether the work changed anything after this call. (What nobody knows the author of is no work.) */
+	/** Whether anything changed after this call, whoever did it. */
 	changedAfter(no: number): boolean {
-		const unsure = this.unsurePaths(undefined);
-		return this.list(undefined).some(f => f.no > no && changedBy(f, unsure).own.length > 0);
+		return this.facts.some(f => f.no > no && f.changed.length > 0);
 	}
 
 	private unsurePaths(task: string | undefined): ReadonlySet<string> {

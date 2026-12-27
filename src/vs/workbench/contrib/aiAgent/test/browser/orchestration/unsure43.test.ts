@@ -122,6 +122,29 @@ When your command wrote it, it belongs to your work: commit it too. When somebod
 		assert.deepStrictEqual([r.stopReason, asked('T1'), readBy(b, 'T1').includes('while a command of yours ran'), asked('T2')], ['done', 'a.txt, b.txt', false, 'c.txt, d.txt'], b.story().join('\n'));
 	});
 
+	test('a job that commits: a task commits what its own tool wrote, also when another one wrote it later and still works', async () => {
+		const wait = Array.from({ length: 14 }, () => act({ name: 'read_file', args: { path: 'c.txt' } }));
+		const b = benchOf({ 'a.txt': 'blue' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'] }], { commits: true }),
+			cases: user => ({ cases: [proof('It says red', user.includes('- a.txt says red') ? 'has a.txt red' : 'has c.txt red')] }),
+			work: {
+				T1: [act(write('s.txt', 'of T1')), ...wait.slice(0, 4), act(write('a.txt', 'red')), say('It is red.'), say('Committed.')],
+				T2: [wait[0], wait[1], act({ name: 'read_file', args: { path: 's.txt' } }), act(write('s.txt', 'of T1 and T2')), ...wait, act(write('c.txt', 'red')), say('It is red.'), say('Committed.')]
+			}
+		}, {}, { notCommitted: async () => ['a.txt', 's.txt', 'c.txt'], options: { maxWorkers: 2, verifyAnswersByReading: false } });
+		await b.run();
+		assert.deepStrictEqual([b.files.get('s.txt') ?? b.files.get('/p/s.txt'), /not committed yet: ([^\n]*)\. Commit now/.exec(readBy(b, 'T1'))?.[1]], ['of T1 and T2', 'a.txt, s.txt'], b.story().join('\n'));
+	});
+
+	test('a command changes what the tool of an earlier task wrote: the user is told of that too', async () => {
+		const b = benchOf({ 'a.txt': 'blue' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'], needs: ['T1'] }]),
+			work: { T1: [act(write('a.txt', 'red'), write('/p/b.txt', 'of T1')), say('It is red.')], T2: [act(write('c.txt', 'red')), act(command('npx prettier --write .')), say('It is red.')] }
+		}, { 'npx prettier --write .': { '/p/b.txt': 'of T1, formatted' } });
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.store.job.notes.map(n => n.text).filter(t => t.includes('b.txt')).map(t => t.split(':')[0])], ['done', ['/p/b.txt changed while a command ran that does not name it (npx prettier --write .). That command may have written it, or somebody else did']], b.story().join('\n'));
+	});
+
 	test('a job that commits: what is still open at the end is told, also a new file', async () => {
 		const b = benchOf({ 'a.txt': 'blue' }, {
 			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }], { commits: true }), work: { T1: [act(write('a.txt', 'red')), act(command('pnpm run gen')), say('It is red.'), say('It is somebody else\'s.')] }

@@ -85,8 +85,8 @@ export function filesOfCommand(command: string, cls: ICommandClass = classifyCom
 	const leave = (words: readonly Word[]) => words.forEach(w => { text = `${text.slice(0, w.s)}${blank(text.slice(w.s, w.e))}${text.slice(w.e)}`; });
 	for (const s of cls.segments) {
 		const { name, before, args } = programOf(s.words);
-		const src = s.words.length ? command.slice(s.words[0].s, s.words[s.words.length - 1].e) : '';
-		if (/^(?:cd|pushd|find)$/.test(name) || onlyLooks(name, args, src)) {
+		const src = before.length ? command.slice(before[before.length - 1].s, s.words[s.words.length - 1].e) : '';
+		if (/^(?:cd|pushd|find|\[\[?)$/.test(name) || onlyLooks(name, args, src)) {
 			leave(s.words);
 			continue;
 		}
@@ -117,7 +117,8 @@ function isNamedIn(text: string, file: string): boolean {
 		}
 		// (what stands before the first folder says only where the command runs)
 		const word = text.slice(from, end).replace(/^(?:(?:\.{0,2}|~|\$\w+)\/)+/, '');
-		if ((end === text.length || WORD_ENDS.test(text[end])) && file.endsWith(`/${word}`)) {
+		// (a folder with a blank in its name: the whole path)
+		if ((end === text.length || WORD_ENDS.test(text[end])) && (file.endsWith(`/${word}`) || text.endsWith(file, end))) {
 			return true;
 		}
 	}

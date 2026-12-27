@@ -353,7 +353,7 @@ const leftByTests = (files: ICheckMaterial['left']) => section('WRITTEN BY THE T
 
 const filesNow = (files: readonly INamedText[] | undefined) => (files ?? []).map(f => section(`FILE ${f.path} (as it is now)`, f.text));
 
-const MEANWHILE = 'No tool of the run wrote these files. They changed while a command ran that does not name them: that command may have written them, or another one, the user or another program that worked at the same time. Nobody can tell. So whatever the rules say of these files, that they changed is no fault of this work, and nobody asks for them to be put back. What the request wants in such a file counts as done when it is there.';
+const MEANWHILE = 'No tool of this work wrote these files. They changed while a command ran that does not name them: that command may have written them, or another one, the user or another program that worked at the same time. Nobody can tell. So whatever the rules say of these files, that they changed is no fault of this work, and nobody asks for them to be put back. What the request wants in such a file counts as done when it is there.';
 
 /** AI-43: the files nobody knows the author of (JobFacts.unsure). `diff`: what is different in them. */
 function changedMeanwhile(files: readonly IUnsure[], diff = ''): string {

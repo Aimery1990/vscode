@@ -1138,15 +1138,14 @@ export class TaskWorker {
 
 	/**
 	 * AI-43: when the work on the task is over, however it ended, the user hears once of each file that nobody knows who
-	 * changed it: it stays as it is. Not of one another task works on. A file that was not there before only when the job commits and this one is still open.
+	 * changed it: it stays as it is. Not of one that another task works on. A file that was not there before only when the job commits and this one is still open.
 	 */
 	private async tellOfUnsure(): Promise<void> {
 		const { facts, toldOfUnsure } = this.e;
 		const { job } = this.store;
-		const nobodys = new Set(facts.unsure().map(u => u.path));
 		const open = job.commits ? await this.host.notCommitted?.() : undefined;
 		const isTold = (path: string) => toldOfUnsure.has(path) || job.notes.some(n => n.text.includes(NOT_NAMED) && n.text.includes(this.host.mask(path)));
-		const all = facts.unsure(this.task.id).filter(u => nobodys.has(u.path) && !job.tasks.some(t => isPlannedIn(t, u.path)) && !isTemporary(u.path, this.host.folders?.() ?? [])
+		const all = facts.unsure(this.task.id).filter(u => !this.isOthers(u.path) && !job.tasks.some(t => isPlannedIn(t, u.path)) && !isTemporary(u.path, this.host.folders?.() ?? [])
 			&& (open ? open.some(f => isSameFile(f, u.path)) : !u.isNew) && !isTold(u.path));
 		const from = this.pointBefore();
 		const differ = all.length && from !== undefined && this.host.points ? await this.host.points.since(from, all.map(u => u.path)) : undefined;
@@ -1194,6 +1193,12 @@ export class TaskWorker {
 		this.e.facts.putBack(back, this.task.id);
 	}
 
+	/** What the tool of another task wrote last, which has not ended: that one goes on with it. */
+	private isOthers(path: string): boolean {
+		const by = this.e.facts.toolWriter(path);
+		return by !== this.task.id && leafTasks(this.store.job).some(t => t.id === by && !isEnded(t));
+	}
+
 	/** The files of this task that are not committed, when the job commits. What a command of it has perhaps written is asked about once. */
 	private async openCommits(): Promise<IOpenCommits> {
 		const all = this.store.job.commits ? await this.host.notCommitted?.() ?? [] : [];
@@ -1202,11 +1207,9 @@ export class TaskWorker {
 		}
 		const isIt = (path: string) => all.some(f => path === f || path.endsWith(`/${f}`));
 		const unsure = this.e.facts.unsure(this.task.id);
-		// (what the tool of another task wrote last, which has not ended: that one commits it)
-		const isOthers = (path: string) => { const by = this.e.facts.toolWriter(path); return by !== this.task.id && leafTasks(this.store.job).some(t => t.id === by && !isEnded(t)); };
-		const perhaps = unsure.filter(u => isIt(u.path) && !isOthers(u.path) && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.askedToCommit.has(u.path)).map(({ path, command }) => ({ path, command }));
+		const perhaps = unsure.filter(u => isIt(u.path) && !this.isOthers(u.path) && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.askedToCommit.has(u.path)).map(({ path, command }) => ({ path, command }));
 		perhaps.forEach(p => this.askedToCommit.add(p.path));
-		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.some(u => u.path === p) && !isOthers(p));
+		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.some(u => u.path === p));
 		return { own: all.filter(f => mine.some(m => m === f || m.endsWith(`/${f}`))), perhaps };
 	}
 

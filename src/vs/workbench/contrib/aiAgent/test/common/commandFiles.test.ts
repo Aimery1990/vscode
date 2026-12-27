@@ -45,8 +45,15 @@ suite('AI-07 the files a command works on', () => {
 		['NODE_ENV=test node src/a.ts', [false, false, false]], ['npx tsx src/a.ts', [false, false, false]], ['timeout 60 node a.ts', [false, false, false]], ['env A=1 nice node a.ts', [false, false, false]], ['./a.ts x', [false, false, false]],
 		['npx eslint src/a.ts', [false, false, false]], ['npx eslint --fix src/a.ts', [false, true, false]], ['NODE_ENV=test npx prettier --write src/a.ts', [false, true, false]], ['GIT_EDITOR=true git commit -m "tidy a.ts"', [false, false, false]],
 		['python3 -m py_compile src/a.ts', [false, false, false]], ['deno test src/a.ts', [false, false, false]], ['npx playwright test src/a.ts', [false, false, false]], ['go run src/a.ts', [false, false, false]], ['npm run fmt -- src/a.ts', [false, true, false]],
-		['npx tsx fix.ts src/a.ts', [false, true, false]], ['cp src/a.ts b.ts', [false, false, false]], ['cp b.ts src/a.ts', [false, true, false]], ['mv src/a.ts b.ts', [false, true, false]]
+		['npx tsx fix.ts src/a.ts', [false, true, false]], ['cp src/a.ts b.ts', [false, false, false]], ['cp b.ts src/a.ts', [false, true, false]], ['mv src/a.ts b.ts', [false, true, false]],
+		['if grep -q x src/a.ts; then npm run build; fi', [false, false, false]], ['[ -f src/a.ts ] && npm run build', [false, false, false]], ['CI=1 cat src/a.ts && npm run build', [false, false, false]], ['timeout 60 grep x src/a.ts; npm run build', [false, false, false]],
+		['if grep -q x b.ts; then sed -i.bak s/x/y/ src/a.ts; fi', [false, true, false]], ['CI=1 sed -i "" s/x/y/ src/a.ts', [false, true, false]]
 	]));
+
+	test('a project in a folder with a blank in its name: the whole path names the file', () => {
+		const files = ['/My Projects/shop/src/a.ts', '/My Projects/shop/a.ts'];
+		assert.deepStrictEqual(['sed -i "" s/x/y/ "/My Projects/shop/src/a.ts"', 'node gen.js > "/My Projects/shop/src/a.ts"', 'cat "/My Projects/shop/src/a.ts"'].map(c => files.map(f => filesOfCommand(c)(f))), [[true, false], [true, false], [false, false]]);
+	});
 
 	test('the words of a quoted script say nothing about the program; what code only loads is not written', () => check([
 		['sed -i "" "s/ jest / vitest /" a.ts', [true, true, false]], ['node -e "require(\'fs\').writeFileSync(\'src/a.ts\', \'node --test\')"', [false, true, false]], ['node --eval "fs.writeFileSync(\'src/a.ts\', 1)"', [false, true, false]],
