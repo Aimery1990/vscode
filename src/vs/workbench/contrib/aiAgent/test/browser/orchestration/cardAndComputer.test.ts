@@ -154,7 +154,7 @@ suite('AI-07 the card and the computer', () => {
 			assert.match(card.readBy('T1', 3), /^Not taken yet\.[^]*\/p\/books\.json was there before, and you did not write it: it changed while this ran: hold trying\n[^]*Then give your report again\./);
 			assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), await on.text('books.json'), card.results().filter(x => x.includes('/C1 '))], ['done', 'red', isBack ? '[1, 2, 3]' : '[1, 2, "borrowed"]', ['T1/S1 T1/S1/C1 fail: Exit code 1', 'T1/S1 T1/S1/C1 pass']]);
 			assert.deepStrictEqual([judged.length, /=== CHANGED MEANWHILE, NOBODY KNOWS BY WHOM ===[^]*- while this ran: hold trying\n {2}\/p\/books\.json\n/.test(judged[0])], [1, !isBack]);
-			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('books.json')), isBack ? [] : ['/p/books.json changed while a command ran that does not name it (hold trying). Nobody can tell who wrote that, so AI Agent left it as it is. Look whether you want that.']);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('books.json')), isBack ? [] : ['/p/books.json changed while a command ran that does not name it (hold trying). That command may have written it, or somebody else did: AI Agent left it as it is. Look whether you want that.']);
 		});
 	}
 
@@ -180,7 +180,7 @@ suite('AI-07 the card and the computer', () => {
 				}
 			});
 			assert.deepStrictEqual([await stateOf(on, r.stopReason), await on.text('prices.csv'), judged], [['done', 'red', undefined, 'blue'], 'apple,2', []]);
-			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('prices.csv')), ['/p/prices.csv changed while a command ran that does not name it (hold trying). Nobody can tell who wrote that, so AI Agent left it as it is. Look whether you want that.']);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('prices.csv')), ['/p/prices.csv changed while a command ran that does not name it (hold trying). That command may have written it, or somebody else did: AI Agent left it as it is. Look whether you want that.']);
 		});
 	}
 
@@ -742,7 +742,8 @@ suite('AI-07 the card and the computer', () => {
 			}
 		});
 		assert.deepStrictEqual([r.stopReason, back, await on.text('b.txt')], ['done', ['blue, and theirs', 'theirs', undefined], 'theirs']);
-		assert.ok(r.notices.some(n => /Not everything could be put back for T1: Not put back: (?=.*a\.txt)(?=.*b\.txt).*nobody can tell who wrote that/.test(n)), r.notices.join('\n'));
+		// (the one it worked on is told when it goes back, the other one once at the end)
+		assert.deepStrictEqual([/Not everything could be put back for T1: Not put back: a\.txt: .*nobody can tell who wrote that/, /^\/p\/b\.txt changed while a command ran that does not name it/].map(is => r.notices.filter(n => is.test(n)).length), [1, 1], r.notices.join('\n'));
 	});
 
 	test('a file outside the folders that the user let one command change is not changed again by itself when the attempt goes back', async () => {

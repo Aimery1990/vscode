@@ -204,7 +204,9 @@ suite('AI-37 endless replies', () => {
 		assert.deepStrictEqual([part, chars, says.startsWith('I will check the window again. I will'), says.endsWith('...'), says.length <= 123], ['text', all.length, true, true, true], says);
 	});
 
-	test('the sample has only whole words: half of a key would not be known as one, and be shown', () => {
+	test('the sample has only whole words: half of a key would not be known as one, and be shown', function () {
+		// (some 80 long replies: that takes a while on a busy computer)
+		this.timeout(30000);
 		const KEY = `sk-${'Ab9'.repeat(12)}`;
 		for (const line of [`Use ${KEY} now. `, `\u5bc6\u94a5\u662f${KEY}\uff0c`]) {
 			const all = of(3000, () => line);

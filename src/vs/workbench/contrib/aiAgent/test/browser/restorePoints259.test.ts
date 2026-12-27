@@ -470,8 +470,8 @@ suite('CI-259 restore points of the files a run changed', () => {
 	// ----- with the real file and command tools -----
 
 	const TREE = '/proj';
-	/** git, for one repository at /proj: `state` is what `git status` lists, `head` the texts of HEAD, `attributes` those of every file, `sizes` what the index says. */
-	interface IFakeGit { ignored?: readonly string[]; attributes?: Record<string, string>; sizes?: Record<string, number>; state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
+	/** git, for one repository at /proj: `run` is what a command with "change.js" does (`everyCommand`: any), `state` is what `git status` lists, `head` the texts of HEAD, `attributes` those of every file, `sizes` what the index says. */
+	interface IFakeGit { everyCommand?: true; ignored?: readonly string[]; attributes?: Record<string, string>; sizes?: Record<string, number>; state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
 
 	async function setup(d: D) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
@@ -490,7 +490,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
 		const done = (stdout: string, exitCode = 0): IGitExecResult => ({ exitCode, stdout, stderr: '', durationMs: 1, timedOut: false });
 		inst.stub(ILocalGitService, {
-			execShell: async (_id: string, req: IShellExecRequest) => { git.scripts.push(req.script); if (req.script.includes('change.js')) { await git.run(req.script); } return done('ok\n'); },
+			execShell: async (_id: string, req: IShellExecRequest) => { git.scripts.push(req.script); if (git.everyCommand || req.script.includes('change.js')) { await git.run(req.script); } return done('ok\n'); },
 			exec: async (_id: string, args: readonly string[]) => {
 				git.asked.push(args);
 				const line = args.join(' ');
@@ -644,6 +644,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 				await d.write(`/proj/${f}`, 'old\n');
 			}
 			git.head = Object.fromEntries(files.map(f => [f, 'old\n']));
+			git.everyCommand = true;
 			const restore = await coding.restorePoints('card', undefined, () => context());
 			git.run = async () => {
 				for (const [f, text] of Object.entries(now)) {
@@ -744,7 +745,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 				await more(d);
 				git.state = [{ rel: 'my.local' }, { rel: '.gitignore' }];
 			}, { head, ignored });
-			const tool = await use(t.restore, { action: 'restore', point: 1 });
+			const tool = await use(t.restore, { action: 'restore', point: 1, path: '*' });
 			assert.deepStrictEqual([await t.d.read(mine), JSON.stringify(tool).includes('my.local (removed')], stays ? ['mine\n', false] : [undefined, true], `${what}: ${JSON.stringify(tool)}`);
 		}
 	});
