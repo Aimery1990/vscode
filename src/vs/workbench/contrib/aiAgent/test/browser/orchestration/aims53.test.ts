@@ -6,8 +6,8 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentLoopTool, IAgentToolCall } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
-import { AIMS, aimingTools, aimRules, findingsText, newFindings, NOTE_TOOL, noteTools, QUESTION_FIELD, withAim } from '../../../common/orchestration/aims.js';
-import { act, EngineBench, planOf, proof, say, tool, WorkTurn, write } from './engineBench.js';
+import { AIMS, aimingTools, aimRules, findingsText, newFindings, NOTE_TOOL, noteTools, QUESTION_FIELD, quietMessage, withAim } from '../../../common/orchestration/aims.js';
+import { act, EngineBench, planOf, proof, read, say, tool, WorkTurn, write } from './engineBench.js';
 
 /*
  * AI-53: whoever works knows what a command is for. Nothing of it is ever asked for again, and what is switched off is not
@@ -75,6 +75,29 @@ suite('AI-53 what a command is for', () => {
 		const many = newFindings({ found_out: Array.from({ length: 30 }, (_, i) => `fact ${i} ${'x'.repeat(500)}`) }, undefined)!;
 		assert.deepStrictEqual([many.found.length, many.found.at(-1)!.length, many.found[0].slice(0, 8), many.open], [10, 300, 'fact 20 ', []]);
 		assert.deepStrictEqual([newFindings({}, undefined), newFindings({ found_out: 'one line' }, undefined)?.found, findingsText(newFindings({}, many))], [undefined, ['one line'], '']);
+	});
+
+	test('many turns and nothing new: said once, until a file or the list changes', async () => {
+		Object.assign(AIMS, { quietTurns: 5 });
+		const SAYS = /^Your last (\d+) replies changed no file/;
+		// (each of them brings something new: a call that repeats itself is another rule)
+		let n = 0;
+		const looks = (count: number): WorkTurn[] => Array.from({ length: count }, () => act(read(`n${n++}.txt`)));
+		const told = async (work: WorkTurn[]) => {
+			n = 0;
+			const b = await job([...work, act(write('a.txt', 'red')), say('It is red.')]);
+			return b.asked.filter(a => a.by === 'T1').flatMap((a, i) => SAYS.test(a.text) ? [i] : []);
+		};
+		assert.deepStrictEqual([await told(looks(4)), await told(looks(14)), await told([...looks(4), act(write('b.txt', 'x')), ...looks(4), act(note(['x'])), ...looks(4)])], [[], [5], []]);
+		assert.deepStrictEqual(await told([...looks(6), act(write('b.txt', 'x')), ...looks(6)]), [5, 12], 'and again after something moved');
+		Object.assign(AIMS, { quietTurns: 0 });
+		assert.deepStrictEqual(await told(looks(14)), []);
+	});
+
+	test('the words of it name the list only when there is one', () => {
+		assert.ok(quietMessage(7).startsWith('Your last 7 replies changed no file and nothing in your list.') && quietMessage(7).includes(NOTE_TOOL));
+		Object.assign(AIMS, { findings: false });
+		assert.ok(quietMessage(7).startsWith('Your last 7 replies changed no file. ') && !quietMessage(7).includes('list'), quietMessage(7));
 	});
 
 	test('switched off: no word, no field and no tool of it', async () => {

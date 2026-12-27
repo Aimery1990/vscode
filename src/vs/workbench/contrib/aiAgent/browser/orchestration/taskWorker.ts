@@ -12,7 +12,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram, isTemporary } from '../../common/orchestration/builtProgram.js';
-import { aimingTools, aimRules, newFindings, NOTE_TOOL, noteTools, withAim } from '../../common/orchestration/aims.js';
+import { aimingTools, aimRules, AIMS, newFindings, NOTE_TOOL, noteTools, quietMessage, withAim } from '../../common/orchestration/aims.js';
 import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { FailuresAgain } from '../../common/orchestration/failuresAgain.js';
@@ -176,6 +176,8 @@ export class TaskWorker {
 	private changedSinceCheck = false;
 	/** AI-44: what fails again and again in the runs of this step. */
 	private again: { readonly step: IJobStep; readonly failures: FailuresAgain } | undefined;
+	/** AI-53: the turns since something moved: a file of the work, or what the worker knows. `looked`: in this turn something ran that moved nothing. */
+	private quiet = { turns: 0, looked: false, told: false };
 	/** Files were changed since the worker was reminded that nobody looks before it reports. */
 	private newSinceReminder = false;
 
@@ -402,6 +404,8 @@ export class TaskWorker {
 			return { stop: true };
 		}
 		await this.noteInBetween();
+		this.quiet.turns += this.quiet.looked ? 1 : 0;
+		this.quiet.looked = false;
 		const repeated = this.worker.repeated();
 		if (this.closing && (repeated || ++this.closing.turns > CLOSING_TURNS)) {
 			// the work itself is accepted: nothing is worth more turns now
@@ -412,6 +416,10 @@ export class TaskWorker {
 		const many = this.turns >= (!step ? CONTROL.planTurns : allPassed(step, lookBefore(step, currentAttempt(step)!)) ? CONTROL.checkpointTurnsWhenPassed : this.host.lookAfterTurns ?? CONTROL.checkpointTurns);
 		const failures = !this.closing && step && this.again?.step === step ? this.again.failures.take() : undefined;
 		if (token.isCancellationRequested || this.closing || (!repeated && !many && !failures)) {
+			if (step && !this.closing && AIMS.quietTurns && !this.quiet.told && this.quiet.turns >= AIMS.quietTurns) {
+				this.quiet.told = true;
+				return { say: this.inLanguage(quietMessage(this.quiet.turns)) };
+			}
 			if (step && !this.closing && this.newSinceReminder && this.turns % CONTROL.reminderTurns === 0) {
 				this.newSinceReminder = false;
 				return { say: this.inLanguage(reportWhenDone(this.task)) };
@@ -558,6 +566,12 @@ export class TaskWorker {
 		files.forEach(f => this.changedNow.add(f));
 		this.changedSinceCheck ||= changed.length > 0 || !!outcome.commits?.length;
 		this.newSinceReminder ||= changed.length > 0;
+		if (outcome.commits?.length || changed.some(f => !isTemporary(f, this.host.folders?.() ?? []))) {
+			this.quiet = { turns: 0, looked: false, told: false };
+		} else if (!call.args.background_id) {
+			// (who waits for a program in the background is not lost)
+			this.quiet.looked = true;
+		}
 		if (step) {
 			this.watchFailures(step, call, outcome, no);
 		}
@@ -673,6 +687,7 @@ export class TaskWorker {
 				const now = newFindings(call.args, this.task.known);
 				const safe = (lines: readonly string[]) => lines.map(l => this.host.mask(l));
 				if (now) {
+					this.quiet = { turns: 0, looked: false, told: false };
 					this.store.add({ e: 'known', on: this.step?.id ?? this.task.id, found: safe(now.found), ruledOut: safe(now.ruledOut), open: safe(now.open) });
 				}
 				return { text: 'Noted.' };
@@ -810,6 +825,7 @@ export class TaskWorker {
 		const before = currentAttempt(step)?.before;
 		this.turns = 0;
 		this.changedSinceCheck = this.newSinceReminder = false;
+		this.quiet = { turns: 0, looked: false, told: false };
 		// (what came back up to now was looked at with this decision)
 		this.again?.failures.take();
 		this.store.add({ e: 'step_state', id: step.id, state: 'running' });

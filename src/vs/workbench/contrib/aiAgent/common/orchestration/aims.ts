@@ -16,7 +16,13 @@ export const AIMS = {
 	/** A command can say what it is to find out. */
 	question: true,
 	/** One short list of what is known, ruled out and still open (NOTE_TOOL). */
-	findings: true
+	findings: true,
+	/**
+	 * After so many model turns in a row that changed no file and nothing in the list, the worker is told once to stop and
+	 * think. 0: never. (Of four long runs 46 such stretches were read: at 20 turns 12 of 28 went round in circles or half of
+	 * it, the others looked for something and found it. Earlier it is wrong more often, later there is little left to save.)
+	 */
+	quietTurns: 20
 };
 
 /** The argument of the command tool. In the log and on the card it is the `why` of the call. */
@@ -73,6 +79,11 @@ export function newFindings(args: Record<string, unknown>, before: Findings | un
 export function findingsText(f: Findings | undefined): string {
 	const part = (title: string, lines: readonly string[] | undefined) => lines?.length ? `${title}:\n${bullets(lines)}` : '';
 	return [part('Found out', f?.found), part('Ruled out', f?.ruledOut), part('Still open', f?.open)].filter(x => x).join('\n');
+}
+
+/** Many turns and nothing new: said once, until something moves again. (It is no question for a report: whoever reads on for a good reason goes on.) */
+export function quietMessage(turns: number): string {
+	return `Your last ${turns} replies changed no file${AIMS.findings ? ' and nothing in your list' : ''}. Stop and think: what do you know now, what is ruled out, and which one question is still open? ${AIMS.findings ? `Bring the list up to date with ${NOTE_TOOL}. ` : ''}Then do the work with what you know, or take another way to the answer: the smallest command that decides that question. Write no report about this.`;
 }
 
 /** The call as the tool knows it, and its question as the reason for it. */
