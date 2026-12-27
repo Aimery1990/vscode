@@ -164,7 +164,7 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			exitCode, output, ...files,
 			// (a commit is a change that no copy of a file puts back)
 			changed: [...files.changed, ...(run.commits?.length ? [`${cwd}/.git`] : [])],
-			...(beside.length ? { beside } : {}), ...(ended ? { build: ended } : {}),
+			...(beside.length ? { beside } : {}), ...(ended ? { build: ended } : {}), ...(left ? { leftRunning: true } : {}),
 			ms: typeof data.duration_ms === 'number' ? data.duration_ms : Date.now() - started
 		};
 		if (/^stopped after the time limit/.test(status)) {

@@ -109,6 +109,8 @@ export interface ICheckCommandResult {
 	readonly built?: readonly string[];
 	/** AI-34: there is a build in the command, and it surely ran to its end, or it may have stopped in the middle. */
 	readonly build?: 'done' | 'half';
+	/** A program it started still ran when it was over, and was ended. */
+	readonly leftRunning?: boolean;
 	/** Files that changed meanwhile, while a program of the run worked in the background: nobody can tell which of the two it was. */
 	readonly beside?: readonly string[];
 	readonly ms: number;

@@ -28,7 +28,7 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 	async function run(o: ISetup = {}) {
 		const commands: string[] = [];
 		const seconds: number[] = [];
-		let starts = 0;
+		let starts = 0, forgotten = 0;
 		/** The program writes what it sees, and each look finds a word in it. */
 		const one = (command: string): number => o.ends?.(command, starts) ?? (command.includes('grep -q red') ? Number(b.files.get('/p/a.txt') !== 'red') : command.includes('grep -q page') ? Number(!b.files.has('/p/page.txt')) : 0);
 		const b: EngineBench = disposables.add(new EngineBench({ '/p/a.txt': 'white', '/p/page.txt': 'x' }, {
@@ -37,6 +37,10 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 			work: { T1: [act(write('/p/a.txt', 'red')), say('a is red.')] }, ...o.script
 		}, {
 			folders: () => ['/p'], runCheck: async (command, timeoutSec) => {
+				if (command.startsWith('rm -f /tmp/')) {
+					forgotten++;
+					return { exitCode: 0, output: '', changed: [], ms: 1 };
+				}
 				commands.push(command);
 				seconds.push(timeoutSec);
 				if (command.includes('anyagent_program()')) {
@@ -53,7 +57,7 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 		await b.run();
 		const step = b.store.job.tasks[0].steps[0];
 		return {
-			b, commands, seconds, starts: () => starts, before: step.cases.filter(c => c.by === 'verifier').map(c => c.before?.got),
+			b, commands, seconds, starts: () => starts, forgotten, before: step.cases.filter(c => c.by === 'verifier').map(c => c.before?.got),
 			/** What ran: P: the program for several, L: one look, A: a test by itself. */
 			ran: commands.map(c => c.includes('anyagent_program()') ? 'L' : c.includes('anyagent_c') ? 'P' : 'A').join(''),
 			got: step.attempts[0]?.check.filter(r => r.ms).map(r => [r.id, r.got, r.evidence, r.ms])
@@ -82,30 +86,35 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 		assert.deepStrictEqual([r.got?.map(x => x[1]), r.ran], [['fail', 'pass', 'pass'], 'PLLLPLLL' + 'PLLL'], r.b.story().join('\n'));
 	});
 
-	test('one that fails where the first one passed starts the program itself before that counts: it may need the second start', async () => {
+	test('one that fails at a start that was for another one starts the program itself before that counts: it may need the second start', async () => {
 		// (the program says "still there" when it was started before)
 		const cases = [`${P} && grep -q red ${FACTS}`, `${P} | grep -c "still there"`];
 		const second = (command: string) => command.includes('still there') ? Number(command.includes('anyagent_program()')) : undefined;
 		const r = await run({ cases, ends: second });
 		assert.deepStrictEqual([r.got?.map(x => [x[1], x[2]]), r.ran.slice(-4), r.b.store.job.requirements[0].state], [[['pass', 'looked'], ['pass', 'alone']], 'PLLA', 'met'], r.b.story().join('\n'));
+		// (also where the first one failed, or gave nothing)
+		const first = await run({ cases: [`${P} && grep -q blue ${FACTS}`, cases[1]], ends: command => command.includes('blue') ? 1 : second(command), script: { judge: () => giveUp } });
+		assert.deepStrictEqual([first.got?.map(x => x[1]), first.ran.slice(-4)], [['fail', 'pass'], 'PLLA'], first.b.story().join('\n'));
+		let looked = 0;
+		const none = await run({ cases, ends: second, look: (x, command) => command.includes('grep -q red') && ++looked > 2 ? { ...x, notRun: 'The program "jq" was not found on this computer.' } : x });
+		assert.deepStrictEqual([none.b.store.job.tasks[0].steps[0].attempts[0]?.check.slice(0, 2).map(x => x.got), none.ran.slice(-4)], [['not_run', 'pass'], 'PLLA'], none.b.story().join('\n'));
 		// (several of them share that start: a test that is wrong costs one more, however many there are)
 		const wrong = await run({ cases: [cases[0], ...['a', 'b', 'c'].map(x => `${P} && grep -q ${x} ${FACTS}`)], ends: command => /grep -q [abc] /.test(command) ? 1 : undefined, script: { judge: () => giveUp } });
 		assert.deepStrictEqual([wrong.got?.map(x => x[1]), wrong.ran.slice(-9)], [['pass', 'fail', 'fail', 'fail'], 'PLLLL' + 'PLLL'], wrong.b.story().join('\n'));
 	});
 
-	test('the program cannot be started, or prints without end: each test runs by itself, and nobody tries again to share it', async () => {
-		for (const start of [(r: ICheckCommandResult) => ({ ...r, notRun: 'It was stopped by AnyAgent: memory was nearly used up.' }), (r: ICheckCommandResult) => ({ ...r, exitCode: 127 })]) {
+	test('the program cannot be started, prints too much, or left another one running: each test runs by itself, and nobody tries again to share it', async () => {
+		for (const start of [(r: ICheckCommandResult) => ({ ...r, notRun: 'It was stopped by AnyAgent: memory was nearly used up.' }), (r: ICheckCommandResult) => ({ ...r, exitCode: 127 }), (r: ICheckCommandResult) => ({ ...r, leftRunning: true })]) {
 			const r = await run({ start });
 			assert.deepStrictEqual([r.got?.map(x => [x[1], x[2]]), r.ran.lastIndexOf('P'), r.b.store.job.requirements[0].state], [[['pass', 'alone'], ['pass', 'alone'], ['pass', 'alone']], 1, 'met'], r.b.story().join('\n'));
+			assert.strictEqual(r.forgotten, start({ exitCode: 0, output: '', changed: [], ms: 1 }).leftRunning ? 2 : 0, 'what was kept is not left there');
 		}
 	});
 
-	test('the program was stopped: that holds for all of them, but not where a look ends it early', async () => {
+	test('the program was stopped: that holds for all of them', async () => {
 		const start = (x: ICheckCommandResult, starts: number): ICheckCommandResult => starts > 2 ? { ...x, output: '', exitCode: -1, timedOut: true, stoppedAfter: 300 } : x;
 		const r = await run({ start });
 		assert.deepStrictEqual([r.got?.map(x => x[1]), r.ran], [['not_run', 'not_run', 'not_run'], 'PLLLPLLL' + 'P'], r.b.story().join('\n'));
-		const early = await run({ start, cases: [looks[0], `${P} | grep -q ready`, looks[2]] });
-		assert.deepStrictEqual([early.got?.map(x => x[1]), early.ran], [['pass', 'pass', 'pass'], 'PLLLPLLL' + 'PAAA'], early.b.story().join('\n'));
 	});
 
 	test('a look that hangs, or whose program is missing, takes nothing from the others', async () => {

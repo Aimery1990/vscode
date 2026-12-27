@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { distinct } from '../../../../../base/common/arrays.js';
-import { crashIn, inWordsOf, lookCommand, NOT_SHARED, startCommand, startOf } from '../../common/orchestration/sharedStart.js';
+import { crashIn, forgetCommand, inWordsOf, lookCommand, NOT_SHARED, startCommand, startOf } from '../../common/orchestration/sharedStart.js';
 import { ICheckCommandResult, IJobHost } from './jobHost.js';
 
 type RunCheck = NonNullable<IJobHost['runCheck']>;
@@ -14,21 +14,31 @@ const MOST_SEC = 300;
 /**
  * AI-51: runs tests that start the same program (sharedStart.ts) as one: the program once, and then what each of them does
  * with it, as a command of its own, before anything of it goes back. `parts`: what each of them gave; undefined: there is
- * nothing to share, and each has to start the program itself. `name`: of the files that keep what it printed.
+ * nothing to share, and each has to start the program itself. `name`: of the files that keep what it printed. Undefined: they
+ * cannot be run as one.
  */
-export function startingOnce(runCheck: RunCheck, commands: readonly string[], name: string): { readonly run: RunCheck; readonly parts: () => readonly ICheckCommandResult[] | undefined } {
+export function startingOnce(runCheck: RunCheck, commands: readonly string[], name: string): { readonly run: RunCheck; readonly parts: () => readonly ICheckCommandResult[] | undefined } | undefined {
 	const starts = commands.map(c => startOf(c)!);
+	const start = startCommand(starts, name);
+	if (start === undefined) {
+		return undefined;
+	}
 	let parts: readonly ICheckCommandResult[] | undefined;
 	const run: RunCheck = async (_command, timeoutSec, token) => {
 		parts = undefined;
 		// (one by one they would have had this time together)
-		const program = await runCheck(startCommand(starts[0], name), Math.min(MOST_SEC, timeoutSec * commands.length), token);
-		if (token.isCancellationRequested || (program.timedOut && !starts.some(s => s.early))) {
+		const program = await runCheck(start, Math.min(MOST_SEC, timeoutSec * commands.length), token);
+		if (token.isCancellationRequested || program.timedOut) {
 			// (what was stopped was stopped for all of them)
 			parts = starts.map(s => ({ ...program, output: inWordsOf(s, program.output, name) }));
 			return program;
 		}
-		if (program.timedOut || program.notRun || program.exitCode === NOT_SHARED) {
+		if (program.leftRunning) {
+			// (that was ended with it, and a test may look for it)
+			await runCheck(forgetCommand(name), timeoutSec, token);
+			return program;
+		}
+		if (program.notRun || program.exitCode === NOT_SHARED) {
 			return program;
 		}
 		const crash = program.exitCode > 128 ? crashIn(program.output) : undefined;

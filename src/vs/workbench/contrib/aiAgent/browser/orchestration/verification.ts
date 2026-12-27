@@ -98,8 +98,8 @@ type Run = {
 };
 
 type OneCase = Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'> & Partial<Pick<IJobCase, 'covers'>>;
-/** AI-51: what tests gave when their program ran for one before them, by their command. `first`: what that one gave. */
-type SharedRuns = Map<string, { readonly run: Run; readonly first: Run }>;
+/** AI-51: what tests gave when their program ran for one before them, by their command. `again`: it had been started for them before. */
+type SharedRuns = Map<string, { readonly run: Run; readonly again: boolean }>;
 /** `next`: the tests that come after this one. */
 interface IBeside { readonly shared: SharedRuns; readonly next: readonly IJobCase[] }
 const builds = (c: IJobCase) => Number(!!c.command && buildsProgram(c.command));
@@ -459,13 +459,13 @@ export class Verification {
 
 	/**
 	 * AI-51: what the test gave when its program ran for one before it, else it runs now, together with the next ones that
-	 * only look at something else of the same program. One that failed where the first one passed gets a start of its own:
-	 * it may need the second one ("it is still there after a restart").
+	 * only look at something else of the same program. One that failed at a start that was for another one gets a later start:
+	 * it may need the second one ("it is still there after a restart"). Those that failed share that.
 	 */
 	private async runBeside(c: IJobCase, token: CancellationToken, { shared, next }: IBeside, as?: TryingAs, timeoutSec?: number, isExpected?: (run: Run) => boolean): Promise<Run> {
 		const settled = (command: string) => {
 			const had = shared.get(command);
-			return had && (had.run.r.got !== 'fail' || had.first.r.got !== 'pass' || isExpected?.(had.run)) ? had.run : undefined;
+			return had && (had.run.r.got !== 'fail' || had.again || isExpected?.(had.run)) ? had.run : undefined;
 		};
 		const had = c.command && settled(c.command);
 		if (had) {
@@ -473,7 +473,7 @@ export class Verification {
 		}
 		const key = isWindows || !c.command ? undefined : keyOfStart(c.command);
 		const others = key === undefined || this.inVain.has(key) ? [] : distinct(next.filter(o => o.command && o.command !== c.command && !settled(o.command) && stepOfId(o.id) === stepOfId(c.id) && keyOfStart(o.command) === key), o => o.command);
-		return await this.runCase(c, token, as, timeoutSec, { cases: others, shared });
+		return await this.runCase(c, token, as, timeoutSec, { cases: others, shared, again: !!c.command && shared.has(c.command) });
 	}
 
 	/** AI-45: what this test gave the last time, when nothing it can see has changed since. `orFailed`: also that it failed (before the work that is no news; after it a test that failed runs again). */
@@ -848,7 +848,7 @@ export class Verification {
 	// ----- one case -----
 
 	/** `others` (AI-51): tests with the same start (keyOfStart). The program runs once for all, and what each of them gave goes into `shared`. */
-	private async runCase(c: OneCase, token: CancellationToken, as?: TryingAs, timeoutSec = CASE_TIMEOUT_SEC, others?: { readonly cases: readonly OneCase[]; readonly shared: SharedRuns }): Promise<Run> {
+	private async runCase(c: OneCase, token: CancellationToken, as?: TryingAs, timeoutSec = CASE_TIMEOUT_SEC, others?: { readonly cases: readonly OneCase[]; readonly shared: SharedRuns; readonly again: boolean }): Promise<Run> {
 		const { host } = this.e;
 		// (asked for once: Agent Central gives none any more when the right is taken back while the test waits, and then the command itself says so)
 		const { runCheck: runIt } = host;
@@ -861,6 +861,10 @@ export class Verification {
 		}
 		const run = async (cases: readonly OneCase[]) => {
 			const commands = cases.map(x => x.command!);
+			const once = cases.length > 1 ? startingOnce(runIt, commands, this.startName) : undefined;
+			if (cases.length > 1 && !once) {
+				return [];
+			}
 			const sights: (ISight | undefined)[] = [];
 			for (const command of commands) {
 				sights.push(await this.memory.begins(command, token, as === 'before'));
@@ -868,7 +872,6 @@ export class Verification {
 			began = Date.now();
 			const also = cases.slice(1).map(x => x.id);
 			this.tell(c.id, as, { also });
-			const once = cases.length > 1 ? startingOnce(runIt, commands, this.startName) : undefined;
 			let runs = 0;
 			const runCheck: typeof host.runCheck = (...args) => {
 				if (runs++) {
@@ -919,7 +922,7 @@ export class Verification {
 			throw err;
 		});
 		const [own, ...more] = ran.map(x => this.runOf(x, began, mixed, timeoutSec));
-		more.forEach((run, i) => others!.shared.set(ran[i + 1].c.command!, { run, first: own }));
+		more.forEach((run, i) => others!.shared.set(ran[i + 1].c.command!, { run, again: others!.again }));
 		return own;
 	}
 

@@ -24,8 +24,8 @@ export interface ISharedStart {
 	readonly program: string;
 	/** What it says as errors goes where the rest goes (`2>&1`): which of them came first is part of what a test sees. */
 	readonly merged: boolean;
-	/** What reads the output may end the program before it is done (`| grep -q ready`): one that never ends by itself is no fault then. */
-	readonly early: boolean;
+	/** What the test looks at behind the program, by name: only then the command tool sees that the program changed a file that git does not know. */
+	readonly files: readonly string[];
 	/** The test without `before`, with this in the place of the program. */
 	readonly look: (program: string) => string;
 }
@@ -36,14 +36,20 @@ const BEFORE = /^\s*(?:cd\s+(?:"[^"$`\\]+"|'[^']+'|[\w./~@+-]+)|(?:export\s+)?[A
 const KEPT_IN = /^\s*(?:[A-Za-z_]\w*="?\$\(\s*)?/;
 /** Words of the shell, which begin more than one command. */
 const OF_THE_SHELL = /^(?:for|while|until|if|case|select|function|time|exec|eval|source|\.|!|\[\[?|[({].*)$/;
-/** What may stand between the words of the program and the next command: where its output goes. (No input, no more words, no folder that may not be there.) */
-const OUTPUT_TO = /^(?:[^\S\n]*(?:[12]?>|&>)[^\S\n]*(?:&[12]|\/dev\/null|(?:\/private)?\/tmp\/[\w.-]+))*[^\S\n]*(?:$|[;|)\n]|&&)/;
-const MERGED = /^\s*(?:2>\s*&1(?!\s*>)|>\s*[\w./-]+\s+2>\s*&1|&>)/;
-/** They read a few lines and end, and the program with them. */
-const PIPED = '^[^\\n;|)]*\\|(?!\\|)(?:\\s*[ef]?grep\\b[^|;]*\\|(?!\\|))*\\s*';
-const FEW_LINES = new RegExp(`${PIPED}(?:head\\b|sed\\b[^|]*[\\d;'"{/ ]q\\b|awk\\b[^|]*\\bexit\\b)`), FIRST_MATCH = new RegExp(`${PIPED}[ef]?grep\\s+(?:-\\S+\\s+)*-(?:\\w*[qm]|-quiet|-silent|-max-count)`);
+/** Where output may go: both together, or each to one place. (No input, no folder that may not be there, no other order.) */
+const FILE = String.raw`(?:/dev/null|(?:/private)?/tmp/[\w.-]+)`, BOTH = String.raw`2>\s*&1|1?>\s*${FILE}\s+2>\s*&1|&>\s*${FILE}`, EACH = String.raw`1?>\s*${FILE}(?:\s+2>\s*${FILE})?|2>\s*${FILE}(?:\s+1?>\s*${FILE})?`;
+/** What may stand between the words of a command and the next one. */
+const OUTPUT_TO = new RegExp(String.raw`^[^\S\n]*(${BOTH})?(?:${EACH})?[^\S\n]*(?=$|[;|)\n]|&&)`), PIPE = /^\|(?!\|)\s*/;
+/** What surely reads the output of the program to its end: `| head -3` and `| grep -q ready` end the program with them. */
+const READS_ALL = /^(?:[ef]?grep(?!.*\s-(?:\w*[qmlL]|-))|tail(?!.*\s-(?:\w*[fF]|-))|jq(?!.*(?:\s-(?:\w*n|-)|\binputs?\b|\bhalt))|wc|sort|uniq|cut|tr|cat)(?=\s|$)/s;
 /** A line added to a log of the test before, or time for a child of the program: the next test would see another state than alone. */
 const NOT_BESIDE_OTHERS = />>|\bsleep\b/;
+/** What another shell says otherwise: its number, the time since it began. */
+const OF_THIS_SHELL = /\$\{?(?:[$!_]|(?:SECONDS|RANDOM|SRANDOM|PPID|BASHPID|EPOCH\w*)\b)/;
+/** A file by its name, as the command tool finds it. (Not a call: JSON.parse(...).) */
+const NAMED = /(?<![\w./@+$}~-])[\w./@+-]*[\w@+-]\.\w+(?![\w(])/g;
+/** The command tool looks at the first 20 names of a command. */
+const MOST_NAMED = 15;
 
 /** Where the command that begins at `from` ends: at the first operator outside of quotes. Undefined: that is not known. */
 function endOf(command: string, from: number): number | undefined {
@@ -70,7 +76,7 @@ function endOf(command: string, from: number): number | undefined {
 /** The start of a test, when others can share it. */
 export function startOf(command: string): ISharedStart | undefined {
 	// (a text for the program, a program in the background, output as a file: not looked at any further)
-	if (/<<|[<>]\(|(?<![&>])&(?![&>\d])/.test(command)) {
+	if (/<<|[<>]\(|(?<![&>])&(?![&>\d])/.test(command) || OF_THIS_SHELL.test(command)) {
 		return undefined;
 	}
 	let from = 0;
@@ -82,13 +88,39 @@ export function startOf(command: string): ISharedStart | undefined {
 	const program = end === undefined ? '' : command.slice(at, end).trimEnd();
 	const behind = command.slice(at + program.length);
 	const first = program.replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').split(/\s/)[0];
-	if (!first || OF_THE_SHELL.test(first) || classifyCommand(program).kind !== 'change' || onlyLooks(program) || buildsProgram(command) || !OUTPUT_TO.test(behind) || FEW_LINES.test(behind)) {
+	if (!first || OF_THE_SHELL.test(first) || classifyCommand(program).kind !== 'change' || onlyLooks(program) || buildsProgram(command) || !isReadToItsEnd(behind)) {
 		return undefined;
 	}
 	const look = (p: string) => `${command.slice(from, at)}${p}${behind}`;
 	const rest = look('true');
 	return !NOT_BESIDE_OTHERS.test(rest) && onlyLooks(rest) && classifyCommand(rest).paths.every(p => p.role !== 'write' || isTemporary(p.path))
-		? { before: command.slice(0, from), program, merged: MERGED.test(behind), early: FIRST_MATCH.test(behind), look } : undefined;
+		? { before: command.slice(0, from), program, merged: !!OUTPUT_TO.exec(behind)?.[1], files: rest.match(NAMED) ?? [], look } : undefined;
+}
+
+/** Whether nothing ends the program before it is done, by what stands behind it. */
+function isReadToItsEnd(behind: string): boolean {
+	for (let at = 0; ;) {
+		const to = OUTPUT_TO.exec(behind.slice(at));
+		if (!to) {
+			return false;
+		}
+		at += to[0].length;
+		const pipe = PIPE.exec(behind.slice(at));
+		if (!pipe) {
+			return true;
+		}
+		const from = at + pipe[0].length;
+		const end = endOf(behind, from);
+		const reader = end === undefined ? undefined : READS_ALL.exec(behind.slice(from, end))?.[0];
+		if (end === undefined || !reader) {
+			return false;
+		}
+		if (/^(?:tail|sort|wc)$/.test(reader)) {
+			// (they write nothing before they have it all: who reads them does not matter any more)
+			return true;
+		}
+		at = end;
+	}
 }
 
 /** The same for all tests that can share a start. */
@@ -97,23 +129,30 @@ export function keyOfStart(command: string): string | undefined {
 	return start && `${start.before.trim()}\n${start.program}${start.merged ? '\n2>&1' : ''}`;
 }
 
-/** The program could not be started, or printed more than is kept: nothing to share. */
+/** The program could not be started, or what it printed cannot be kept as the test would get it: nothing to share. */
 export const NOT_SHARED = 127;
+/** Characters: a pipe holds no more at a time, and what a program does then is not what it does with a file. (Node loses the rest at `process.exit`.) */
+const MOST_PRINTED = 64_000;
 /** kB: a program that prints without end would fill the disk before its time is over. */
 const MOST_KB = 2_000_000;
 /** Bytes of each output that the tool gets to see: there it says when a program is missing. */
 const SEEN = 3_000;
 const PROGRAM = 'anyagent_program';
 
-/** The command that starts the program once. `name`: of the files in the temporary folder that keep what it prints. */
-export function startCommand({ before, program, merged }: ISharedStart, name: string): string {
+/** The command that starts the program once for these tests. `name`: of the files in the temporary folder that keep what it prints. Undefined: they look at too many files. */
+export function startCommand(starts: readonly ISharedStart[], name: string): string | undefined {
+	const { before, program, merged } = starts[0];
+	const files = [...new Set(starts.flatMap(s => s.files))];
+	if (files.length > MOST_NAMED) {
+		return undefined;
+	}
 	const [out, err] = keptIn(name);
 	const show = `tail -c ${SEEN} ${out}; tail -c ${SEEN} ${err} >&2`;
 	return [
 		// (what is stopped shows what it has, and leaves nothing)
-		`${before} { trap '${show}; rm -f ${out} ${err}' EXIT; ulimit -f ${MOST_KB}`.trim(),
-		`${program} > ${out} ${merged ? `2>&1; anyagent_c=$?; : > ${err}` : `2> ${err}; anyagent_c=$?`}`,
-		`[ $(($(wc -c < ${out}) / 1000 + $(wc -c < ${err}) / 1000)) -lt ${MOST_KB} ] || anyagent_c=${NOT_SHARED}`,
+		`${before} { : > ${out} && : > ${err} || exit ${NOT_SHARED}; trap '${show}; rm -f ${out} ${err}' EXIT; ulimit -f ${MOST_KB}`.trim(),
+		`${program} > ${out} ${merged ? `2>&1` : `2> ${err}`}; anyagent_c=$?${files.length ? `; true ${files.join(' ')}` : ''}`,
+		`[ $(($(wc -c < ${out}) + $(wc -c < ${err}))) -lt ${MOST_PRINTED} ] || anyagent_c=${NOT_SHARED}`,
 		`[ $anyagent_c -eq ${NOT_SHARED} ] || { trap - EXIT; ${show}; }; exit $anyagent_c; }`
 	].join('\n');
 }
@@ -124,10 +163,14 @@ export function lookCommand({ before, look }: ISharedStart, name: string, exitCo
 	return `${before} ${PROGRAM}() { cat ${out}; cat ${err} >&2; ${isLast ? `rm -f ${out} ${err}; ` : ''}return ${exitCode}; } && ${look(PROGRAM).trim()}`.trim();
 }
 
+/** When no test looks at what was kept. */
+export const forgetCommand = (name: string) => `rm -f ${keptIn(name).join(' ')}`;
+
 /** What the shell said of a program that crashed or was ended: "Segmentation fault: 11", "Killed: 9". */
 export const crashIn = (output: string) => /: line \d+: +\d+ ([A-Z][a-z]+(?: [a-z]+)*(?:: \d+)?)/.exec(output)?.[1];
 
 /** What such a command printed, in the words of the test. (When the program crashed the shell says so with the whole line.) */
 export const inWordsOf = ({ program }: ISharedStart, output: string, name: string) => output.replaceAll(PROGRAM, program).split('\n').filter(l => !l.includes(name)).join('\n');
 
-const keptIn = (name: string) => ['out', 'err'].map(x => `"\${TMPDIR:-/tmp}/${name}.${x}"`);
+// (not in $TMPDIR: the test may have set it)
+const keptIn = (name: string) => ['out', 'err'].map(x => `/tmp/${name}.${x}`);

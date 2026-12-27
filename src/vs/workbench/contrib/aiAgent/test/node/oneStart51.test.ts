@@ -25,23 +25,28 @@ suite('AI-51 one start of a program for several tests', () => {
 	test('which tests can share a start: the program is the same word for word, and the rest only looks', () => {
 		assert.deepStrictEqual(share.map(keyOfStart), share.map(() => `\n${P}`));
 		// (which of the two outputs came first is part of what these see)
-		const merged = [`${P} > /tmp/x.log 2>&1; grep -q "^PASS" /tmp/x.log`, `out=$(${P} 2>&1); echo "$out" | tail -5`, `${P} 2>&1 | tail -1`, `${P} &> /tmp/x.log; tail -1 /tmp/x.log`];
-		assert.deepStrictEqual([merged.map(keyOfStart), startOf(`${P} 2>&1 >/dev/null | grep -c warn`)?.merged], [merged.map(() => `\n${P}\n2>&1`), false]);
+		const merged = [`${P} > /tmp/x.log 2>&1; grep -q "^PASS" /tmp/x.log`, `out=$(${P} 2>&1); echo "$out" | tail -5`, `${P} 2>&1 | tail -1`, `${P} &> /tmp/x.log; tail -1 /tmp/x.log`, `${P} 1>/tmp/x.log 2>&1; tail -1 /tmp/x.log`];
+		assert.deepStrictEqual(merged.map(keyOfStart), merged.map(() => `\n${P}\n2>&1`));
 		assert.deepStrictEqual([`cd /p && ${P} && cat a.txt`, `cd "/p q"; B=2; ${P}`, `set -o pipefail; ${P} | tail -3`].map(c => startOf(c)?.before), ['cd /p &&', 'cd "/p q"; B=2;', 'set -o pipefail;']);
-		assert.deepStrictEqual([`${P} | grep -q ready`, `${P} 2>&1 | grep -v x | grep -m1 ready`, `${P} | grep -c ready`, `${P} && grep -q a a.txt`].map(c => startOf(c)?.early), [true, true, false, false], 'these may end a program that never ends by itself');
+		assert.deepStrictEqual([`${P} | grep -v "a|b" | wc -l`, `out=$(${P} 2>/dev/null | sort | uniq -c); test -n "$out"`, `${P} 2>&1 | grep -cE 'x|y' 2>/dev/null || true`, `${P} 2>&1 | grep -v x | tail -1 | grep -q ready`, `echo "a"; ${P}`].map(c => !!startOf(c)), [true, true, true, true, false], 'read to the end');
+		assert.deepStrictEqual([`cd /p && ${P} && jq .a r/facts.json && test -s "$D/x.log" && node -e "const f=JSON.parse(require('fs').readFileSync('/p/b.json'))"`, P].map(c => startOf(c)?.files), [['r/facts.json', '/p/b.json'], []]);
 		const alone = [
 			`${P} && node other.mjs`, `${P} && ${P}`, `${P}; rm -rf results`, `${P} && sed -i '' 's/a/b/' a.txt`, `${P} & curl localhost:3000`, `rm -rf results && ${P}`, `d=$(mktemp -d); ${P} > "$d/x"; cat "$d/x"`, `for f in *.mjs; do node "$f"; done`,
 			`grep -c red a.txt && ${P}`, `npm run build && test -f out/a.js`, `${P} <<'E'\nx\nE`, `node -e "console.log(1)" && cat a.txt`, `! ${P}`, `${P} "$(cat x)"; true`, `${P} && jq . a.json > b.json`, `${P} && python3 -c "open('a.txt','w').write('x')"`, `rm -rf / && true`, '',
 			// its input, or words behind its output, belong to the program; a log in a folder that may not be there
 			`${P} < good.txt | grep -q 6`, `${P} > /tmp/x.log light; true`, `${P} > /tmp/run/x.log; test -f a.txt`,
-			// it would never end
-			`${P} | head -5 | tail -1`, `out=$(${P} 2>&1 | grep -v x | head -3)`, `${P} | sed -n '3p;3q'`, `${P} | awk 'NR==3{print;exit}'`,
+			// what reads it ends it
+			`${P} | head -5 | tail -1`, `out=$(${P} 2>&1 | grep -v x | head -3)`, `${P} | sed -n '3p;3q'`, `${P} | awk 'NR==3{print;exit}'`, `${P} | grep -q ready`, `${P} 2>&1 | grep -v x | grep -m1 ready`, `${P} | grep -Eiq "a|b"`, `${P} | grep -l ready`, `${P} | cat | tail -f`, `${P} | node -e 1`, `${P} | grep "$(cat x)"`,
+			// another shell says something else
+			`${P} && test $SECONDS -lt 2`, `${P} /tmp/$$ && test -d /tmp/$$`, `${P} && test "\${RANDOM}" -gt 0`,
+			// which output came first is not known
+			`${P} 2>&1 1>/tmp/x.log; tail -1 /tmp/x.log`, `${P} 2>&1 >/dev/null | grep -c warn`, `${P} 2>/tmp/x.log 1>&2; tail -1 /tmp/x.log`,
 			// the next test would see it
 			`${P} >> /tmp/x.log; true`, `${P}; sleep 2; ls`, `${P} && sort -o a.txt a.txt`, `${P} && sort -ro a.txt a.txt`, `${P} && awk -f x.awk a.txt`, `${P} && rg --pre ./x.sh a`, `${P} && node -e "require('fs').cpSync('a','b')"`, `${P} && node -e "require('fs').openSync('a','w')"`
 		];
 		assert.deepStrictEqual(alone.filter(c => startOf(c)), []);
 		const starts = share.map(c => startOf(`cd /p && ${c}`)!);
-		assert.deepStrictEqual([startCommand(starts[0], 'n'), ...starts.map((s, i) => lookCommand(s, 'n', 0, i === 9))].map(c => [classifyCommand(c).kind, c.startsWith('cd /p && ')]), Array(11).fill(['change', true]), 'the command tool asks nobody for them');
+		assert.deepStrictEqual([startCommand(starts, 'n')!, ...starts.map((s, i) => lookCommand(s, 'n', 0, i === 9))].map(c => [classifyCommand(c).kind, c.startsWith('cd /p && ')]), Array(11).fill(['change', true]), 'the command tool asks nobody for them');
 	});
 
 	(isWindows ? test.skip : test)('each test gives what it gives alone, says the same, and the program starts once', () => {
@@ -49,7 +54,7 @@ suite('AI-51 one start of a program for several tests', () => {
 		try {
 			writeFileSync(join(dir, 'prog.mjs'), `import { appendFileSync, writeFileSync } from 'fs';
 appendFileSync('starts.txt', 'x'); console.error('warn: something'); console.log('h\\u00e9llo ' + process.argv[2] + ' A=' + process.env.A); writeFileSync('facts.json', '{"a":1,"b":[true,true]}'); process.exit(Number(process.argv[3] || 0));`);
-			const name = 'anyagent-start-test';
+			const name = `anyagent-start-test-${process.pid}`;
 			const env = { ...process.env, TMPDIR: dir };
 			const bash = (command: string) => { const r = spawnSync('bash', ['-c', tellingWhereItFails(command)], { cwd: dir, encoding: 'utf8', env }); return { code: r.status!, out: r.stdout, err: r.stderr }; };
 			const look = `node -e "const d=JSON.parse(require('fs').readFileSync('facts.json','utf8'));if(d.b.length!==2)process.exit(4);console.log('two')"`;
@@ -62,7 +67,7 @@ appendFileSync('starts.txt', 'x'); console.error('warn: something'); console.log
 				assert.strictEqual(new Set(commands.map(keyOfStart)).size, 1);
 				const starts = commands.map(c => startOf(c)!);
 				rmSync(join(dir, 'starts.txt'), { force: true });
-				const program = bash(startCommand(starts[0], name));
+				const program = bash(startCommand(starts, name)!);
 				const shared = starts.map((s, i) => { const r = bash(lookCommand(s, name, program.code, i === starts.length - 1)); return [r.code, r.out, inWordsOf(s, r.err, name)]; });
 				return { starts: readFileSync(join(dir, 'starts.txt'), 'utf8').length, shared, alone: commands.map(c => { const r = bash(c); return [r.code, r.out, r.err]; }) };
 			});
@@ -72,15 +77,20 @@ appendFileSync('starts.txt', 'x'); console.error('warn: something'); console.log
 			assert.ok(/It failed at: node prog\.mjs dark 3$/m.test(String(got[2].shared[0][2])), String(got[2].shared[0][2]));
 
 			// a crash is named; what gives nothing to share, or is stopped, leaves nothing in the temporary folder
-			const left = () => readdirSync(dir).filter(f => f.startsWith(name));
+			const left = () => readdirSync('/tmp').filter(f => f.startsWith(name));
 			assert.deepStrictEqual(left(), []);
 			writeFileSync(join(dir, 'crash.mjs'), `process.kill(process.pid, 'SIGKILL'); setInterval(() => { }, 100);`);
-			const crash = bash(startCommand(startOf('node crash.mjs; true')!, name));
+			const crash = bash(startCommand([startOf('node crash.mjs; true')!], name)!);
 			assert.deepStrictEqual([crash.code, crashIn(crash.err)?.replace(/: \d+$/, '')], [137, 'Killed']);
-			const missing = bash(startCommand(startOf('nosuchprogram a && true')!, name));
+			const missing = bash(startCommand([startOf('nosuchprogram a && true')!], name)!);
 			assert.deepStrictEqual([missing.code, /nosuchprogram: command not found/.test(missing.err), left()], [NOT_SHARED, true, []]);
 			writeFileSync(join(dir, 'stay.mjs'), `console.log('begins'); process.kill(process.ppid, 'SIGTERM'); setTimeout(() => { }, 300);`);
-			assert.deepStrictEqual([bash(startCommand(startOf('node stay.mjs; true')!, name)).out, left()], ['begins\n', []]);
+			assert.deepStrictEqual([bash(startCommand([startOf('node stay.mjs; true')!], name)!).out, left()], ['begins\n', []]);
+			// more than a pipe holds: alone Node loses the rest at its end. And no more names than the command tool looks at
+			writeFileSync(join(dir, 'much.mjs'), `process.stdout.write('x'.repeat(70000)); process.exit(0);`);
+			assert.deepStrictEqual([bash(startCommand([startOf('node much.mjs; true')!], name)!).code, left()], [NOT_SHARED, []]);
+			const looks = (n: number) => startCommand([startOf(`node much.mjs && cat ${Array.from({ length: n }, (_, i) => `r/${i}.json`).join(' ')}`)!], name);
+			assert.deepStrictEqual([looks(16), looks(2)?.includes('; true r/0.json r/1.json\n')], [undefined, true]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
