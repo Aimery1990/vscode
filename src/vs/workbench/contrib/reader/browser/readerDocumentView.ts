@@ -351,27 +351,31 @@ export class ReaderDocumentView extends Disposable {
 				// 1. move the page label to the page now in view (the label must follow the scroll),
 				// 2. render the pages that are near the viewport,
 				// 3. release the canvases far from the new current page.
-				// While a selection or a drag is under way the page content is NOT re-rendered: a redraw
-				// replaces the canvas and the text layer nodes and drops the selection (a drag that
-				// scrolls the document would otherwise collapse the selection to empty). Only the page
-				// label is updated; the pages render again once the selection / drag is over.
+				// A drag under way only SKIPS the releasing of the far canvases: the pages near the viewport
+				// are still drawn, so a scroll during a drag shows a drawn page and not a blank one
+				// (DEMOW-0138: a drag leaves a selection in the window, and the old code then re-rendered
+				// nothing at all - every page scrolled to stayed empty until the drag ended).
 				this.updateCurrentPageFromScroll();
-				if (this.isSelectionOrDragUnderWay()) {
-					return;
-				}
+				const dragUnderWay = this.isDragUnderWay();
 				void this.renderVisiblePdfPages(host, pdf, liveToken).then(() => {
 					// B3: release the canvases far from the current page (once per scroll, not from
-					// renderPdfRange - that would recurse without end, ticket DEMOW-0120)
-					this.releaseDistantPdfPages(host, liveToken);
+					// renderPdfRange - that would recurse without end, ticket DEMOW-0120). While a drag is
+					// under way the far canvases stay: releasing them replaces the nodes the selection lives
+					// on and drops it (DEMOW-0125).
+					if (!dragUnderWay) {
+						this.releaseDistantPdfPages(host, liveToken);
+					}
 				});
 			}, { passive: true }));
-			// A real mouse drag over the pages sets the drag flag so the scroll handler does NOT re-render
-			// the pages mid-drag (a redraw would replace the nodes the selection lives on and drop it,
-			// DEMOW-0125). The three listeners below also snap the selection to the line the drag ran over
-			// (DEMOW-0134): a press in the blank at the left of a line starts the selection at that line,
-			// a drag that ends past the end of the line keeps the selection inside that line and never
-			// picks up the next one. None of them calls preventDefault or stopPropagation, so the native
-			// text selection keeps working and is only narrowed to the line afterwards.
+			// A real mouse drag over the pages sets the drag flag so the scroll handler does NOT release the
+			// canvases it already drew mid-drag (a redraw would replace the nodes the selection lives on and
+			// drop it, DEMOW-0125); the pages near the viewport are still drawn during the drag so a scroll
+			// while dragging shows a drawn page and not a blank one (DEMOW-0138). The three listeners below
+			// also snap the selection to the line the drag ran over (DEMOW-0134): a press in the blank at the
+			// left of a line starts the selection at that line, a drag that ends past the end of the line keeps
+			// the selection inside that line and never picks up the next one. None of them calls preventDefault
+			// or stopPropagation, so the native text selection keeps working and is only narrowed to the line
+			// afterwards.
 			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_DOWN, e => {
 				this.pdfDragUnderWay = true;
 				this.pdfDragStartBand = pdfBandAtPoint(e.target, e.clientX, e.clientY);
@@ -379,7 +383,14 @@ export class ReaderDocumentView extends Disposable {
 			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_MOVE, () => {
 				// nothing to do while the drag runs: the selection is snapped when it ends (MOUSE_UP)
 			}));
-			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_UP, e => {
+			// a press that starts in the document and is RELEASED outside it (over the notes pane, the chat or
+			// the toolbar) never fires MOUSE_UP on `host`, so the drag flag would stay up for the rest of the
+			// session and the far canvases would never be released again (DEMOW-0138). The window-level listener
+			// ends the drag on any release; the pages then render once more through onPdfMouseUp.
+			this.docDisposables.add(DOM.addDisposableListener(mainWindow, DOM.EventType.MOUSE_UP, e => {
+				if (!this.pdfDragUnderWay) {
+					return; // no drag of this document is under way
+				}
 				const startBand = this.pdfDragStartBand;
 				const endBand = pdfBandAtPoint(e.target, e.clientX, e.clientY);
 				this.pdfDragUnderWay = false;
@@ -951,18 +962,12 @@ export class ReaderDocumentView extends Disposable {
 		this.pageLabel.textContent = `Page ${this.pdfPage} of ${this.pdfDoc?.numPages ?? 0}`;
 	}
 
-	/** True while a text selection exists or a mouse drag is under way in this document: the scroll
-	 *  handler then does NOT re-render the pages, so a redraw cannot replace the nodes the selection
-	 *  lives on and drop it (DEMOW-0125: a drag that scrolls the document keeps its selection). */
-	private isSelectionOrDragUnderWay(): boolean {
-		try {
-			const sel = mainWindow.getSelection();
-			if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-				return true;
-			}
-		} catch {
-			// a window without a selection API simply has no selection
-		}
+	/** True while a mouse drag is under way in this document: the scroll handler then keeps the canvases
+	 *  it already drew instead of releasing the far ones, so a redraw cannot replace the nodes the drag's
+	 *  selection lives on and drop it (DEMOW-0125: a drag that scrolls the document keeps its selection;
+	 *  DEMOW-0138: the pages near the viewport are still drawn during the drag). A plain text selection is
+	 *  NOT a drag: it must not stop the pages from rendering while the user scrolls (DEMOW-0138). */
+	private isDragUnderWay(): boolean {
 		return this.pdfDragUnderWay === true;
 	}
 
