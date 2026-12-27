@@ -51,7 +51,10 @@ class TestElement {
 	private readonly listeners: Record<string, Array<(e: { type: string }) => void>> = {};
 	constructor(readonly tagName: string) { }
 	appendChild(child: TestElement): TestElement {
-		child.parentNode = this;
+		// the stand-in element carries the parent link; a real DOM node (the browser's own
+		// document.createElement result) owns its `parentNode`, so the link is only set when the child
+		// allows it (a real node's `parentNode` is a getter that would throw on assignment)
+		try { child.parentNode = this; } catch { /* a real DOM node owns its parent link */ }
 		this.children.push(child);
 		return child;
 	}
