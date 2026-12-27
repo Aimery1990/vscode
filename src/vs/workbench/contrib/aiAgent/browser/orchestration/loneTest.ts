@@ -137,6 +137,9 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 			beside.forEach(p => toldBeside.add(p));
 			note(`${someNames(beside)} changed while the test ${id} and a program in the background ran. Nobody can tell which of them wrote that, so it stays as it is.`);
 		}
+		if (done.gone?.length) {
+			note(`Deleted while the test ${id} ran: ${someNames(done.gone)}. Git ignores that, so there is no copy to bring back.`);
+		}
 		return r;
 	};
 	const one = await run();

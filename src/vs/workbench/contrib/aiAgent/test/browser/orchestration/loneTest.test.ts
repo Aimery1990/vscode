@@ -29,7 +29,7 @@ suite('AI-07 a test must not touch the work', () => {
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
 	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[]; timedOut?: boolean } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; /** Ignored by git, and gone after it. */ readonly gone?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
@@ -80,7 +80,7 @@ suite('AI-07 a test must not touch the work', () => {
 			await call.after(changed);
 			await o.onRun?.(runs);
 			const [own, built] = [o.own, o.built].map(names => changed.map(f => f.path).filter(p => names?.includes(p.replace('/p/', ''))));
-			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ...(timedOut ? { timedOut } : {}), ms: 1 };
+			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ...(timedOut ? { timedOut } : {}), ...(o.gone ? { gone: o.gone.map(g => `/p/${g}`) } : {}), ms: 1 };
 		};
 		const toldBeside = new Set<string>();
 		const [asked, named, old] = [o.results?.asked, o.results?.named ?? o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
@@ -100,6 +100,12 @@ suite('AI-07 a test must not touch the work', () => {
 		const r = await t.run();
 		assert.deepStrictEqual([t.changed(r).sort(), t.runs(), await t.disk()], [['a.txt', 'b.txt', 'new.txt'], 2, { 'a.txt': 'a', 'b.txt': 'b' }], t.notes.join('\n'));
 		assert.deepStrictEqual(t.notes, ['The test C1 itself changed a.txt, b.txt, new.txt. It was put back to what it was before the test. Should somebody else have saved it just then: what a.txt, new.txt were after the first run is in restore point 2.']);
+	});
+
+	test('AI-49: a file that git ignores is gone after it: that is said, and the test counts after one run', async () => {
+		const t = await lone({ 'a.txt': 'a' }, () => { }, { gone: ['old.db', 'cache'] });
+		const r = await t.run();
+		assert.deepStrictEqual([r.exitCode, t.changed(r), t.runs(), t.notes], [0, [], 1, ['Deleted while the test C1 ran: old.db, cache. Git ignores that, so there is no copy to bring back.']]);
 	});
 
 	test('a file it makes only once (init), and one it formats only when needed: the second run begins from the same files, so both go back', async () => {

@@ -156,15 +156,16 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 		}
 		const ofWork = (f: string) => !KEPT_BY_TOOLS.some(k => k.test(f));
 		const beside = (run.besideFiles ?? []).filter(f => ofWork(f) && !isTemporary(f, base.allowedFolders));
+		const gone = (run.commandFiles ?? []).filter(f => f.ignored && ofWork(f.path) && !isTemporary(f.path, base.allowedFolders)).map(f => f.path);
 		const output = outputOf(data, limit?.note);
-		const files = await sortedChanges((run.commandFiles ?? []).map(f => f.path).filter(ofWork), command, cwd, base.allowedFolders,
+		const files = await sortedChanges((run.commandFiles ?? []).filter(f => !f.ignored).map(f => f.path).filter(ofWork), command, cwd, base.allowedFolders,
 			(what, paths, folder) => askGit(deps, { ...ctx, limit: base.limit && new SilentLimit(base.limit) }, what, paths, folder, token));
 		const ended = status.startsWith('stopped') || limit?.stopped ? buildEnded(command, 1, '') : exitCode === -1 ? undefined : buildEnded(command, exitCode, output);
 		const result: ICheckCommandResult = {
 			exitCode, output, ...files,
 			// (a commit is a change that no copy of a file puts back)
 			changed: [...files.changed, ...(run.commits?.length ? [`${cwd}/.git`] : [])],
-			...(beside.length ? { beside } : {}), ...(ended ? { build: ended } : {}),
+			...(beside.length ? { beside } : {}), ...(gone.length ? { gone } : {}), ...(ended ? { build: ended } : {}),
 			ms: typeof data.duration_ms === 'number' ? data.duration_ms : Date.now() - started
 		};
 		if (/^stopped after the time limit/.test(status)) {

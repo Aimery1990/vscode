@@ -199,6 +199,26 @@ suite('AI-07 the command of a test case', () => {
 		assert.deepStrictEqual((await check('npm test')).changed.slice().sort(), ['/p/coverage/plan.ts', '/p/seen.txt', '/p/src/a.ts']);
 	});
 
+	test('AI-49: a file that git ignores and that is gone after it is no change of the work: it is told by itself', async () => {
+		let isGone = false;
+		const { check, files, disk, write, git } = await setup(async () => {
+			isGone = true;
+			for (const f of ['old.db', 'local', 'tmp/run', 'x.pyc']) {
+				await disk.del(URI.file(`/p/${f}`), { recursive: true });
+			}
+			return { stdout: 'ok' };
+		});
+		await write('/p/.git/HEAD', 'ref: refs/heads/main\n');
+		for (const f of ['old.db', 'local/notes.txt', 'tmp/run', 'x.pyc', 'kept.db']) {
+			await write(`/p/${f}`, 'x');
+		}
+		const h = '1'.repeat(40);
+		git.answer = args => args.includes('status') ? `# branch.oid ${h}\0` : args.includes('--ignored') ? [...(isGone ? [] : ['old.db', 'local/', 'tmp/run', 'x.pyc']), 'kept.db', ''].join('\0') : '';
+		const r = await check('npm test');
+		assert.deepStrictEqual([r.exitCode, r.changed, r.own, r.built, r.gone], [0, [], undefined, undefined, ['/p/old.db', '/p/local']]);
+		assert.ok(await files.exists(URI.file('/p/kept.db')));
+	});
+
 	test('AI-34: a log it was told to write and temporary files are its own; what else it writes is a change of the work', async () => {
 		const { check, write, disk, files } = await setup(async () => {
 			for (const f of ['/tmp/run.log', '/tmp/seen.json', '/p/check.log', '/p/server.log', '/p/report.json', '/p/tests/a.test.ts']) {
