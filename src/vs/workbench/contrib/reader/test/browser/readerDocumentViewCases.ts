@@ -15,7 +15,7 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import type { IFileService } from '../../../../../platform/files/common/files.js';
 import { ReaderDocumentView } from '../../browser/readerDocumentView.js';
@@ -125,7 +125,7 @@ export async function twoQuickZoomClicksKeepOneSize(doc: Document): Promise<void
 		// the two clicks run back to back, the first re-render has not finished when the second starts
 		await Promise.all([zoomStep.setPdfZoom(1.4), zoomStep.setPdfZoom(1.6)]);
 		await settle();
-		const hosts = container.querySelectorAll('.reader-pdf-page') as Array<HTMLElement & { style: { width: string; height: string } }>;
+		const hosts = Array.from(container.querySelectorAll('.reader-pdf-page')) as Array<HTMLElement & { style: { width: string; height: string } }>;
 		const sizes = new Set(hosts.map(h => `${h.style.width}:${h.style.height}`));
 		assert.strictEqual(sizes.size, 1, 'every page host of the document has the size of the last zoom');
 		assert.strictEqual(counts.zoom, 2, 'both zoom clicks laid the pages out');
@@ -141,7 +141,7 @@ export async function openPdfLaysOneHostPerPage(doc: Document): Promise<void> {
 		const { view, container } = await buildView(doc, 5, { page: 3, zoom: 1 }, store);
 		// a 5-page document lays 5 page hosts (a real browser page answers querySelectorAll, a bare node
 		// answers queryAll, the stand-in in the test entry)
-		const pageHosts = container.querySelectorAll('.reader-pdf-page') as Array<HTMLElement & { dataset: Record<string, string> }>;
+		const pageHosts = Array.from(container.querySelectorAll('.reader-pdf-page')) as Array<HTMLElement & { dataset: Record<string, string> }>;
 		assert.strictEqual(pageHosts.length, 5, 'one page host per page of the document');
 		assert.strictEqual(pageHosts[2].dataset['rendered'], 'true', 'the saved page is drawn');
 		assert.strictEqual((view as unknown as Record<string, unknown>)['pdfPage'], 3, 'the view is on the saved page');
@@ -215,7 +215,7 @@ async function buildView(doc: Document, numPages: number, state: { page?: number
 		}
 		return (node.queryAll?.(selector) ?? []) as HTMLElement[]; // a bare node answers queryAll (the stand-in)
 	};
-	return { view, container, content: pickAll(container, '.reader-doc-content')[0], counts, store };
+	return { view, container, content: pickAll(container as unknown as { querySelectorAll?(s: string): unknown[]; queryAll?(s: string): unknown[] }, '.reader-doc-content')[0], counts, store };
 }
 
 /** Lets the pending renders and the timer callbacks of the view finish. */

@@ -82,14 +82,25 @@ class ShimElement {
 		}
 		return true;
 	}
-	/** The nodes with this class, searched through the stand-in tree (a bare node has no real selector). */
+	/** The nodes with this class, searched through the stand-in tree (a bare node has no real selector). A
+	 *  runner that put its own node in the tree (the project's Node unit entry) has no `hasClass`: its class
+	 *  is read from `className` / `classList` instead, and a node without either is not one of the match. */
 	queryAll(selector: string): ShimElement[] {
 		const name = selector.replace(/^\./, '');
 		const found: ShimElement[] = [];
+		const hasName = (node: ShimElement): boolean => {
+			if (typeof node.hasClass === 'function') {
+				return node.hasClass(name);
+			}
+			const classes = typeof node.className === 'string' && node.className !== ''
+				? node.className.split(/\s+/)
+				: (node.classList && typeof node.classList.contains === 'function' ? [name] : []);
+			return classes.includes(name);
+		};
 		const walk = (node: ShimElement): void => {
 			for (const child of node.children) {
-				if (child.hasClass(name)) { found.push(child); }
-				walk(child);
+				if (child && typeof child === 'object' && hasName(child)) { found.push(child); }
+				if (child && Array.isArray(child.children)) { walk(child); }
 			}
 		};
 		walk(this);
@@ -139,56 +150,14 @@ class ShimEvent {
 // `base/browser/dom.js` reads `mainWindow.location.href`, appends nodes to the document and registers its
 // own classes with customElements at import time.
 const g = globalThis as Record<string, unknown>;
-if (typeof g['window'] !== 'object' || g['window'] === null) {
-	g['window'] = g; // mainWindow = window, so globalThis stands in for the window object
+// A runner may already have put a `window` and a `document` in place (the project's Node unit entry does);
+// the guards below then leave them alone and only fill in what a case still needs.
+{
 	// the view puts a window-level listener on `mainWindow` (a release outside the document ends a drag), so
-	// the stand-in window itself has to take and keep listeners and hand them out on `dispatchEvent`
-	const windowListeners = new Map<string, Array<(event: unknown) => void>>();
-	(g['addEventListener'] as unknown) = ((type: string, handler: (event: unknown) => void) => {
-		const list = windowListeners.get(type) ?? [];
-		list.push(handler);
-		windowListeners.set(type, list);
-	}) as unknown;
-	(g['removeEventListener'] as unknown) = ((type: string, handler: (event: unknown) => void) => {
-		const list = windowListeners.get(type);
-		if (list) {
-			const at = list.indexOf(handler);
-			if (at >= 0) { list.splice(at, 1); }
-		}
-	}) as unknown;
-	(g['dispatchEvent'] as unknown) = ((event: { type: string }) => {
-		for (const handler of [...(windowListeners.get(event.type) ?? [])]) {
-			handler(event);
-		}
-		return true;
-	}) as unknown;
-	g['location'] ??= { href: 'file:///reader-test/', protocol: 'file:', host: '', hostname: '', pathname: '/reader-test/', search: '', hash: '' };
-	g['devicePixelRatio'] ??= 1;
-	g['scrollX'] ??= 0;
-	g['scrollY'] ??= 0;
-	if (typeof g['document'] !== 'object' || g['document'] === null) {
-		const body = new ShimElement('body');
-		const head = new ShimElement('head');
-		g['document'] = {
-			body, head,
-			createElement: (tag: string) => new ShimElement(tag),
-			createElementNS: (_ns: string, tag: string) => new ShimElement(tag),
-			querySelector: () => null, querySelectorAll: () => [], addEventListener: () => undefined, removeEventListener: () => undefined
-		};
-	}
-	if (typeof g['HTMLElement'] !== 'function') { g['HTMLElement'] = ShimElement; }
-	if (typeof g['Element'] !== 'function') { g['Element'] = ShimElement; }
-	if (typeof g['Node'] !== 'function') { g['Node'] = ShimElement; }
-	if (typeof g['Event'] !== 'function') { g['Event'] = ShimEvent; }
-	if (typeof g['MouseEvent'] !== 'function') { g['MouseEvent'] = ShimEvent; }
-	// a runner that has no DOM of its own (the project's Node unit entry) takes a stand-in element from here:
-	// `buildView` uses it when the document it gets cannot make a node it can read back
-	((g['document'] as { __readerShimMake?: unknown }).__readerShimMake ??= (tag: string) => new ShimElement(tag));
-	// the window a runner gave has no listeners of its own: the view puts a window-level listener on it (a
-	// release outside the document ends a drag) and a case dispatches on it, so it takes and keeps listeners
-	// and hands them out on `dispatchEvent` when it cannot do that itself
-	const win = g['window'] as Record<string, unknown> | undefined;
-	if (win && typeof win.dispatchEvent !== 'function') {
+	// the window has to take and keep listeners and hand them out on `dispatchEvent` when it cannot do that
+	// itself (a bare node and the project's Node unit entry both have no such window)
+	const win = (typeof g['window'] === 'object' && g['window'] !== null ? g['window'] : (g['window'] = g)) as Record<string, unknown>;
+	if (typeof win['dispatchEvent'] !== 'function') {
 		const windowListeners = new Map<string, Array<(event: unknown) => void>>();
 		win['addEventListener'] = ((type: string, handler: (event: unknown) => void) => {
 			const list = windowListeners.get(type) ?? [];
@@ -209,6 +178,28 @@ if (typeof g['window'] !== 'object' || g['window'] === null) {
 			return true;
 		});
 	}
+	win['location'] ??= { href: 'file:///reader-test/', protocol: 'file:', host: '', hostname: '', pathname: '/reader-test/', search: '', hash: '' };
+	win['devicePixelRatio'] ??= 1;
+	win['scrollX'] ??= 0;
+	win['scrollY'] ??= 0;
+	if (typeof g['document'] !== 'object' || g['document'] === null) {
+		const body = new ShimElement('body');
+		const head = new ShimElement('head');
+		g['document'] = {
+			body, head,
+			createElement: (tag: string) => new ShimElement(tag),
+			createElementNS: (_ns: string, tag: string) => new ShimElement(tag),
+			querySelector: () => null, querySelectorAll: () => [], addEventListener: () => undefined, removeEventListener: () => undefined
+		};
+	}
+	if (typeof g['HTMLElement'] !== 'function') { g['HTMLElement'] = ShimElement; }
+	if (typeof g['Element'] !== 'function') { g['Element'] = ShimElement; }
+	if (typeof g['Node'] !== 'function') { g['Node'] = ShimElement; }
+	if (typeof g['Event'] !== 'function') { g['Event'] = ShimEvent; }
+	if (typeof g['MouseEvent'] !== 'function') { g['MouseEvent'] = ShimEvent; }
+	// a runner whose document is only a plain object (the project's Node unit entry) takes a stand-in element
+	// from here: `buildView` uses it when the document it gets cannot make a node it can read back
+	((g['document'] as { __readerShimMake?: unknown }).__readerShimMake ??= (tag: string) => new ShimElement(tag));
 	if (typeof g['customElements'] !== 'object' || g['customElements'] === null) {
 		g['customElements'] = { get: () => undefined, define: () => undefined, whenDefined: () => Promise.resolve() };
 	}
@@ -252,7 +243,7 @@ const cssCopies = [
 ];
 /** The text of the style sheet `url`, read from the compiled copy first and the source copy second. */
 function readCssText(url: string): string {
-	const read = globalThis['readFileSync'] as ((path: URL | string, encoding: string) => string) | undefined;
+	const read = (globalThis as Record<string, unknown>)['readFileSync'] as ((path: URL | string, encoding: string) => string) | undefined;
 	if (typeof read !== 'function') {
 		return ''; // no file reader here (a browser page): an empty style sheet, the cases read the DOM
 	}
