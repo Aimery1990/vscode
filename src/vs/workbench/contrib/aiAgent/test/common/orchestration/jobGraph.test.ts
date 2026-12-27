@@ -204,6 +204,10 @@ suite('AI-07 jobGraph: the plan a model wrote', () => {
 		});
 	});
 
+	test('AI-46: two tasks that write into the same ticket wait for each other, whatever words stand beside it', () => {
+		assert.deepStrictEqual(checked([{ changes: ['src/a.ts', 'DEMO-0133 worklog'] }, { changes: ['src/b.ts', 'Ticket DEMO-0133'] }]).notes, ['T2 waits for T1, because both change DEMO-0133']);
+	});
+
 	test('two tasks that change the same file come one after the other', () => {
 		const { intake, notes } = checked([{ changes: ['src/a.ts'] }, { changes: ['src/b.ts', './src/a.ts'] }, { changes: ['src/'] }, { changes: ['src/a.ts'], needs: ['T3'] }, { changes: ['unknown'] }, { changes: ['the old files'] }, { changes: ['docs/a.ts'], needs: ['T8'] }, { changes: ['docs'] }]);
 		assert.deepStrictEqual({ needs: intake.tasks.map(needs), notes }, {
@@ -273,6 +277,26 @@ suite('AI-07 jobGraph: files', () => {
 			applyJobEvent(job, { ...ev, at: AT });
 		}
 		assert.deepStrictEqual(beside(), ['T3 T4 T5 T6', 'T3 T4 T5 T6', 'T1 T2 T5 T6', 'T1 T2 T5 T6', 'T1 T2 T3 T4 T6', 'T1 T2 T3 T4 T5']);
+	});
+
+	test('AI-46: words with a ticket in them are that ticket, and a step without a file says nothing against the others', () => {
+		const beside = (one: readonly string[][], two: readonly string[], changes: readonly string[] = ['src/a.ts', 'DEMO-0133']) => {
+			const { job } = new Play([{ changes: [...changes] }, { changes: [...two] }]);
+			for (const ev of [{ e: 'plan', task: 'T1', v: 1, by: 'planner' }, ...one.map((files, i) => ({ e: 'step' as const, id: `T1/S${i + 1}`, title: 's', expected: [], files }))] satisfies JobEventInput[]) {
+				applyJobEvent(job, { ...ev, at: AT });
+			}
+			return mayRunTogether(job.tasks[0], job.tasks[1]) && mayRunTogether(job.tasks[1], job.tasks[0]);
+		};
+		const real = [['src/a.ts'], [], ['/tmp/check/ (pictures)'], ['DEMO-0133 worklog']];
+		assert.deepStrictEqual({
+			asInTheRealRun: beside(real, ['src/b.ts', 'DEMO-0136']), sameFile: beside(real, ['src/a.ts']), sameTicket: beside(real, ['DEMO-0133']), wordsOnBothSides: beside(real, ['The description of DEMO-0133']),
+			// allow-any-unicode-next-line
+			inChinese: beside([['src/a.ts'], ['票 DEMO-0133 的工作记录']], ['src/b.ts']), twoTickets: beside([['src/a.ts'], ['DEMO-0133 and DEMO-0134']], ['DEMO-0134']),
+			// still not known
+			onlyWords: beside([['src/a.ts'], ['the old log files']], ['src/b.ts']), aStandard: beside([['src/a.ts'], ['the ISO-8601 dates']], ['src/b.ts']), noFileAnywhere: beside([[], []], ['src/b.ts'], ['the old log files']), unknown: beside([[], []], ['src/b.ts'], ['unknown'])
+		}, {
+			asInTheRealRun: true, sameFile: false, sameTicket: false, wordsOnBothSides: false, inChinese: true, twoTickets: false, onlyWords: false, aStandard: false, noFileAnywhere: false, unknown: false
+		});
 	});
 });
 
