@@ -55,11 +55,13 @@ suite('UI-236: the graph for the phone', () => {
 		assert.deepStrictEqual(boxes.map(b => [b.id, b.title, b.icon, b.tone, b.spin, b.lines[0]]), [
 			['T1', 'Table of the users', 'pass-filled', 'ok', undefined, 'Done'],
 			['T2', 'Login page of [protected]/plan.txt', 'loading', 'run', true, 'Running, step 1 of 2'],
-			['T3', 'Reset e-mail', 'clock', 'muted', undefined, boxes[2].lines[0]]
+			['T3', 'Reset e-mail', 'clock', 'muted', undefined, boxes[2].lines[0]],
+			['Run tests again', '', 'beaker', 'muted', undefined, 'Not started'],
+			['Final check', '', 'checklist', 'muted', undefined, 'Not started']
 		]);
 		assert.match(boxes[2].lines.join(' '), /T2/, 'what it waits for');
 		assert.deepStrictEqual([direction, boxes.every(b => b.w === GRAPH_BOX.width && b.x + b.w <= width), boxes[0].y < boxes[1].y && boxes[1].y < boxes[2].y], ['down', true, true]);
-		assert.deepStrictEqual(lines.map(l => [l.kind, l.state]).sort(), [['data', 'met'], ['logical', 'open']]);
+		assert.deepStrictEqual(lines.map(l => [l.kind, l.state]).sort(), [['completion', 'open'], ['completion', 'open'], ['data', 'met'], ['logical', 'open']]);
 		const head = g.head!.map(words).join('\n');
 		assert.match(head, /1 of 3 tasks done/);
 		assert.deepStrictEqual(all(g.head!).filter(p => p.task).map(p => p.task), ['T2'], 'a tap on what goes on opens its task');

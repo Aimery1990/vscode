@@ -6,6 +6,8 @@ import { $, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { hash } from '../../../../../base/common/hash.js';
 import { ACC_HIDDEN_CLASS } from '../../../customModules/browser/componentCardStyles.js';
 import { IWebJob } from '../../common/orchestration/jobWebSteps.js';
+import { endBoxOf } from '../../common/orchestration/finalCheck.js';
+import { oneAfterTheOther } from '../../common/orchestration/jobGraph.js';
 import { boxesAcross, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { currentStep, IJob, IJobAttempt, IJobTask, JobEvent, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
 import { repliesOf, shareReplies } from '../../common/orchestration/repliesNow.js';
@@ -44,10 +46,13 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask:
 		const run = safeRun(w, mask);
 		return {
 			...base, head: partsOf(run, w.running, { turned: [] }),
-			...(w.job.tasks.length ? { graph: pictureOf(run, request.width ?? PHONE, running) } : { none: running ? 'The graph appears here as soon as the work is planned.' : 'This run ended before its work was planned.' })
+			...(w.job.tasks.length ? { graph: pictureOf(run, request.width ?? PHONE, running, w.job) } : { none: running ? 'The graph appears here as soon as the work is planned.' : 'This run ended before its work was planned.' })
 		};
 	}
 	const t = taskOf(w.job, request.task);
+	if (!t && endBoxOf(w.job, request.task) !== undefined) {
+		return { ...base, task: { id: request.task, open: [], parts: partsOf(safeRun(w, mask), w.running, { task: request.task, turned: [] }) } };
+	}
 	if (!t) {
 		return { ...base, none: 'This task is not there any more.' };
 	}
@@ -100,18 +105,18 @@ function safeRun({ job, events, protectedCalls, noReason }: IWebJob, mask: Safe)
 
 // ----- the graph -----
 
-function pictureOf({ job, safe }: ISafeRun, width: number, running: boolean): IWebGraphPicture {
+/** `whole`: the job with all of its paths: two that were masked look the same. Only the ids of tasks are taken from it. */
+function pictureOf({ job, safe }: ISafeRun, width: number, running: boolean, whole: IJob): IWebGraphPicture {
 	const direction = width >= WIDE ? 'right' : 'down';
-	const layout = layoutJobGraph(job, { direction, across: boxesAcross(direction, (direction === 'right' ? HIGH : width) / 0.9) });
+	const layout = layoutJobGraph(job, { direction, across: boxesAcross(direction, (direction === 'right' ? HIGH : width) / 0.9) }, oneAfterTheOther(whole));
 	const slowest = slowestLinks(job, layout);
 	return {
 		direction, width: layout.width, height: layout.height,
 		boxes: layout.boxes.map(b => {
-			const t = taskOf(job, b.id)!;
-			const { visual, words, second, more, lines } = boxWords(job, t, running);
+			const { title, visual, words, second, more, lines } = boxWords(job, b, running);
 			return {
-				id: b.id, x: b.x, y: b.y, w: b.width, h: b.height, title: safe(t.title), icon: visual.icon.id, tone: visual.tone, ...(visual.spin ? { spin: true } : {}),
-				lines: lines.map(safe), label: safe([`${t.id} ${t.title}`, words, second, more].filter(x => x).join('. '))
+				id: b.id, x: b.x, y: b.y, w: b.width, h: b.height, title: safe(title), icon: visual.icon.id, tone: visual.tone, ...(visual.spin ? { spin: true } : {}), ...(b.end ? { check: true } : {}),
+				lines: lines.map(safe), label: safe([title ? `${b.id} ${title}` : b.id, words, second, more].filter(x => x).join('. '))
 			};
 		}),
 		lines: layout.edges.map(e => ({ d: e.path, ...linkLook(job, e), slow: slowest.has(e) })).sort((a, b) => lineHeight(a) - lineHeight(b))
