@@ -8,9 +8,11 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { toneClass } from '../../../browser/orchestration/jobIcons.js';
+import { filesPart, IJobScreen } from '../../../browser/orchestration/jobStepView.js';
 import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
 import { startNow } from '../../../common/orchestration/jobGraph.js';
-import { applyJobEvent, IJob, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import { applyJobEvent, IJob, IJobFile, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import { stepFields } from '../../../common/orchestration/jobText.js';
 import * as samples from '../../common/orchestration/jobSamples.js';
 
 /** A job made of events with a clock of its own, as the engine makes them. */
@@ -348,6 +350,17 @@ suite('Agent engine: the view of a job', () => {
 		v.click('.job-head .job-copy');
 		await timeout(0);
 		assert.ok(v.copied[1].startsWith('Goal: Add a login page') && v.copied[1].endsWith(v.copied[0]), 'the whole work, with every call');
+	});
+
+	test('AI-43: a file nobody knows the author of stands by itself, after those the AI changed', () => {
+		const files = (...list: IJobFile[]) => filesPart({ host: {} } as IJobScreen, list).map(p => Array.from(p.create().children).map(textOf));
+		const mine: IJobFile = { path: 'a.txt', change: 'changed' }, other: IJobFile = { path: 'b.txt', change: 'created', unsure: true };
+		assert.deepStrictEqual([files(other, mine), files(mine), files()], [[['changeda.txt', 'Changed while a command ran, nobody knows by whom:', 'createdb.txt']], [['changeda.txt']], []]);
+		const s = smallJob();
+		const act = () => { const step = s.job.tasks[0].steps[0]; return stepFields(s.job, step).find(f => f.label === 'Action')?.text; };
+		const before = act();
+		s.add(1, { e: 'changed', on: 'T1/S1', n: s.job.tasks[0].steps[0].attempts.at(-1)!.n, files: [mine, other] });
+		assert.strictEqual(act(), `${before!.replace(/, .*/, '')}, 1 file changed, 1 file changed by an unknown author`);
 	});
 
 	test('a call that was not allowed says so everywhere and is seen at once, one that was only skipped is not', async () => {
