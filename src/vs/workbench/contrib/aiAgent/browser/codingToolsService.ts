@@ -5,7 +5,7 @@
 import { mainWindow } from '../../../../base/browser/window.js';
 import { raceCancellation, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
 import { hashAsync } from '../../../../base/common/hash.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
@@ -326,6 +326,15 @@ const MAX_TEXTS_BEFORE = 8 * 1024 * 1024;
 const SYNTAX_CHECK_WAIT_MS = 2000;
 /** AI-39: a list of files is stopped after this time, and says so. */
 const LIST_WAIT_MS = 10_000;
+/** CI-289: the order of a list: in each folder first its folders, then its files, by name. */
+function compareListed(a: string, b: string): number {
+	const [x, y] = [a.split('/'), b.split('/')];
+	let i = 0;
+	while (i < x.length - 1 && i < y.length - 1 && x[i] === y[i]) {
+		i++;
+	}
+	return Number(i === x.length - 1) - Number(i === y.length - 1) || x[i].localeCompare(y[i]);
+}
 /** Stands for a text that is not read: a file that may hold secrets. */
 const NOT_READ = '(not shown: it may hold secrets)';
 
@@ -1578,8 +1587,11 @@ export class CodingToolsService implements ICodingToolsService {
 			return g;
 		}
 		const depthRaw = Number(args.depth);
-		const depth = Number.isFinite(depthRaw) && depthRaw >= 1 ? Math.min(CODING_LIMITS.listMaxDepth, Math.floor(depthRaw)) : CODING_LIMITS.listDefaultDepth;
+		const givenDepth = Number.isFinite(depthRaw) && depthRaw >= 1 ? Math.min(CODING_LIMITS.listMaxDepth, Math.floor(depthRaw)) : undefined;
 		const pattern = str(args.glob)?.trim();
+		// CI-289: a name is looked for at any depth ("*.ts" can match only in the folder itself)
+		const onlyTop = !!pattern && !pattern.includes('/') && !pattern.includes('**');
+		const depth = givenDepth ?? (onlyTop ? 1 : pattern ? Infinity : CODING_LIMITS.listDefaultDepth);
 		const includeSkipped = args.include_skipped === true || args.include_skipped === 'true';
 		// AI-39: with a large depth a very large folder takes minutes, and nobody waits that long for a list of a few hundred entries
 		const until = Date.now() + LIST_WAIT_MS;
@@ -1598,6 +1610,8 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		/** The folders nobody had time to open. */
 		const closed: string[] = [];
+		/** CI-289: the folders not opened because of the depth. */
+		let deeper = 0;
 		const entries: string[] = [];
 		let more = 0;
 		const skipped = new Set<string>();
@@ -1629,7 +1643,12 @@ export class CodingToolsService implements ICodingToolsService {
 					if (!pattern) {
 						if (entries.length < CODING_LIMITS.listMaxEntries) { entries.push(`${rel}/`); } else { more++; }
 					}
-					if (level < depth) {
+					if (pattern && child.isSymbolicLink) {
+						continue; // (as ripgrep does: a link can lead out of the folder, or in a circle)
+					}
+					if (level >= depth) {
+						deeper++;
+					} else {
 						let full: IFileStat | undefined;
 						try {
 							full = Date.now() < until ? await open(child.resource) : undefined;
@@ -1653,15 +1672,96 @@ export class CodingToolsService implements ICodingToolsService {
 				}
 			}
 		};
-		await walk(root, 1);
+		const byName = pattern ? await this.findByName(g.real, pattern, onlyTop ? 1 : givenDepth, includeSkipped, look.hiddenInsideExact(g.real), until, token) : undefined;
+		if (byName && pattern) {
+			if (!includeSkipped) {
+				DEFAULT_SKIPPED_FOLDERS.forEach(f => skipped.add(f));
+			}
+			// (the files of the folder itself are known: also its links, which ripgrep leaves out)
+			const top = (root.children ?? []).filter(c => !c.isDirectory && glob.match(pattern, c.name)).map(c => c.name);
+			const shown: string[] = [];
+			for (const rel of [...new Set([...top, ...byName.files])].sort(compareListed)) {
+				const hit = look.isProtected(this.path.join(g.real, rel));
+				if (hit) {
+					leftOut.add(hit.entry);
+				} else if (isHiddenRel(rel, hidden)) {
+					continue;
+				} else if (shown.length < CODING_LIMITS.listMaxEntries) {
+					shown.push(rel);
+				} else {
+					more++;
+				}
+			}
+			const stat = (path: string) => raceTimeout(this.fileService.stat(URI.file(path)), Math.max(1000, until - Date.now())).catch(() => undefined);
+			entries.push(...await Promise.all(shown.map(async rel => {
+				const size = (await stat(this.path.join(g.real, rel)))?.size;
+				return `${rel}${size !== undefined ? ` (${size} bytes)` : ''}`;
+			})));
+			// protected places were not searched: noted when they are there, as in a list
+			for (const hit of look.insideAll(g.real)) {
+				const rel = this.rel(g.real, hit.path);
+				const parts = rel.split('/');
+				if (parts.length <= depth && (includeSkipped || !parts.some(p => DEFAULT_SKIPPED_FOLDERS.includes(p)))) {
+					const there = await stat(hit.path);
+					if (there && (there.isDirectory || glob.match(pattern, rel))) {
+						leftOut.add(hit.entry);
+					}
+				}
+			}
+		} else {
+			await walk(root, 1);
+		}
+		const mayExist = 'A file that is not listed here may still exist.';
+		const notAll = byName?.stopped === 'time' ? `The search was stopped after ${LIST_WAIT_MS / 1000} seconds, before it was finished. ${mayExist} Search in a subfolder, or give a depth.`
+			: byName?.stopped === 'limit' ? `The search was stopped at ${CODING_LIMITS.searchMaxFiles} files. ${mayExist} Use a narrower glob or a subfolder.`
+				: closed.length ? `The list was stopped after ${LIST_WAIT_MS / 1000} seconds. ${closed.length} folder${closed.length === 1 ? ' was' : 's were'} not opened, so what is in there is missing here: ${closed.slice(0, 10).join(', ')}${closed.length > 10 ? ', ...' : ''}. ${pattern ? `${mayExist} ` : ''}List one of them, or use a smaller depth.` : undefined;
+		const notDeeper = pattern ? (givenDepth && !onlyTop ? `Searched only ${depth} level${depth === 1 ? '' : 's'} down: a file may be deeper. Leave depth out to search them all.` : undefined)
+			: deeper ? `${deeper} folder${deeper === 1 ? ' was' : 's were'} not opened (depth ${depth}). Use a larger depth, list one of them, or find a file by its name with glob.` : undefined;
+		const note = more > 0 ? (pattern ? `${notAll ? 'At least ' : ''}${more} more matching files not shown. Use a narrower glob or a subfolder.` : `${notAll ? 'At least ' : ''}${more} more entries not shown. List a subfolder, use a glob, or a smaller depth.`)
+			: pattern && !entries.length && !notAll ? (onlyTop ? `No matching file in the folder itself. To search the folders below too, use the glob "**/${pattern}".` : 'No matching file found. Links to other folders are not followed.') : undefined;
 		const listed = ok({
 			folder: g.real,
 			entries,
-			...(closed.length ? { not_all: `The list was stopped after ${LIST_WAIT_MS / 1000} seconds. ${closed.length} folder${closed.length === 1 ? ' was' : 's were'} not opened, so what is in there is missing here: ${closed.slice(0, 10).join(', ')}${closed.length > 10 ? ', ...' : ''}. List one of them, or use a smaller depth.` } : {}),
-			...(more > 0 ? { note: `${closed.length ? 'At least ' : ''}${more} more entries not shown. List a subfolder, use a glob, or a smaller depth.` } : {}),
+			...(notAll ? { not_all: notAll } : {}),
+			...(notDeeper ? { not_deeper: notDeeper } : {}),
+			...(note ? { note } : {}),
 			...(skipped.size > 0 ? { skipped_folders: `Not listed: ${[...skipped].join(', ')} (set include_skipped to true to list them).` } : {})
 		});
 		return leftOut.size ? { ...listed, leftOut: [...leftOut] } : listed;
+	}
+
+	/**
+	 * CI-289: the files (relative to the folder) whose path matches the glob, found by ripgrep: also hidden ones and ones git
+	 * ignores. undefined: there is no search service, or it failed.
+	 */
+	private async findByName(folder: string, pattern: string, depth: number | undefined, includeSkipped: boolean, hidden: readonly string[], until: number, token: CancellationToken): Promise<{ readonly files: readonly string[]; readonly stopped?: 'time' | 'limit' } | undefined> {
+		const exclude: glob.IExpression = {};
+		// (what is in these folders: a file can have such a name, like .git in a worktree)
+		(includeSkipped ? [] : DEFAULT_SKIPPED_FOLDERS).forEach(f => exclude[`**/${f}/**`] = true);
+		// (a name with glob characters is not excluded here: the caller leaves out what is in it)
+		hidden.filter(h => !/[*?{}[\]]/.test(h)).forEach(h => exclude[h] = true);
+		if (depth) {
+			exclude[Array(depth + 1).fill('*').join('/')] = true;
+		}
+		// (for ripgrep "?" and "[...]" are one byte, here one character: it gets the wider pattern, and the exact one decides below)
+		const one = '(?:\\[[^\\]]*\\]|\\?)';
+		const wider = pattern.replace(new RegExp(`\\**${one}(?:${one}|\\*)*`, 'g'), '*');
+		const source = new CancellationTokenSource(token);
+		try {
+			const search = this.instantiationService.invokeFunction(a => a.get(ISearchService));
+			const complete = await raceTimeout(search.fileSearch({
+				type: QueryType.File,
+				folderQueries: [{ folder: URI.file(folder), disregardIgnoreFiles: true, ignoreSymlinks: true }],
+				includePattern: { [wider]: true },
+				excludePattern: exclude,
+				maxResults: CODING_LIMITS.searchMaxFiles
+			}, source.token), Math.max(0, until - Date.now()), () => source.cancel());
+			return complete ? { files: complete.results.map(r => this.rel(folder, r.resource.fsPath)).filter(f => glob.match(pattern, f)), ...(complete.limitHit ? { stopped: 'limit' } : {}) } : { files: [], stopped: 'time' };
+		} catch {
+			return undefined;
+		} finally {
+			source.dispose();
+		}
 	}
 
 	// ----- read_file -----

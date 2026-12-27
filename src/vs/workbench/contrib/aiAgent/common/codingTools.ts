@@ -88,14 +88,14 @@ const PATH_DESC = 'Absolute path, or a path relative to the first allowed folder
 export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	{
 		id: LIST_FILES_TOOL, displayName: 'List Files', permissions: ['files.read'], changes: false,
-		description: `Lists the files and folders under a folder (one you may read), depth-first, as "path/" for folders and "path (size)" for files. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')} unless include_skipped is true. At most ${CODING_LIMITS.listMaxEntries} entries; then it says how many more there are.`,
-		use: 'List files and folders under a folder (optional glob filter, depth).',
+		description: `Lists the files and folders under a folder (one you may read), depth-first, as "path/" for folders and "path (size)" for files. To find a file by its name at any depth, use glob. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')} unless include_skipped is true. At most ${CODING_LIMITS.listMaxEntries} entries; then it says how many more there are.`,
+		use: 'List files and folders under a folder, or find files by name at any depth (glob).',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				folder: { type: 'string', description: `The folder. ${PATH_DESC} Default: the first allowed folder.` },
-				glob: { type: 'string', description: 'Only files whose path (relative to folder) matches this glob, e.g. "**/*.ts" or "src/**".' },
-				depth: { type: 'number', description: `How many folder levels to go down (1 = only the folder itself). Default ${CODING_LIMITS.listDefaultDepth}, at most ${CODING_LIMITS.listMaxDepth}.` },
+				glob: { type: 'string', description: 'Only files whose path (relative to folder) matches this glob, e.g. "**/name.ts" (at any depth) or "src/**".' },
+				depth: { type: 'number', description: `How many folder levels to go down (1 = only the folder itself). Default ${CODING_LIMITS.listDefaultDepth} (with glob: all), at most ${CODING_LIMITS.listMaxDepth}.` },
 				include_skipped: { type: 'boolean', description: `true: also go into ${DEFAULT_SKIPPED_FOLDERS.join(', ')}.` }
 			}
 		}
