@@ -87,10 +87,7 @@ suite('AI-43 a file somebody else may have changed', () => {
 	const readBy = (b: EngineBench, who: string) => b.asked.filter(a => a.by === who).map(a => a.text).join('\n');
 	const ONE = planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }]);
 
-	for (const [line, own, perhaps] of [
-		['pnpm --filter web add zod', ['a.txt', '/p/web/package.json'], undefined],
-		['pnpm run format', ['a.txt'], /\nThis file changed while a command of yours ran that does not name it, and it is not committed either:\n- \/p\/web\/package\.json, while this ran: pnpm run format\nWhen your command wrote it, it belongs to your work: commit it too\. When somebody else did, leave it\.\n/]
-	] as const) {
+	for (const line of ['pnpm --filter web add zod', 'pnpm run format']) {
 		test(`a job that commits: what a command changed is not left out (${line})`, async () => {
 			let open: readonly string[] = ['a.txt', '/p/web/package.json'];
 			const b = benchOf({ 'a.txt': 'blue', '/p/web/package.json': '{}' }, {
@@ -99,11 +96,31 @@ suite('AI-43 a file somebody else may have changed', () => {
 			}, { [line]: { '/p/web/package.json': '{ "zod": 1 }' } }, { notCommitted: async () => open });
 			const r = await b.run();
 			const read = readBy(b, 'T1');
-			assert.ok(read.includes(`this is not committed yet: ${own.join(', ')}. Commit now`) && (perhaps ? perhaps.test(read) : !read.includes('while a command of yours ran')), read.slice(-1500));
+			assert.ok(read.includes(`this is not committed yet: a.txt. Commit now`) && read.includes(`
+This file changed while a command of yours ran that does not name it, and it is not committed either:
+- /p/web/package.json, while this ran: ${line}
+When your command wrote it, it belongs to your work: commit it too. When somebody else did, leave it.
+`), read.slice(-1500));
 			// (it is committed: there is nothing to tell the user)
 			assert.deepStrictEqual([r.stopReason, b.store.job.notes.map(n => n.text).filter(t => t.includes('package.json'))], ['done', []]);
 		});
 	}
+
+	test('a job that commits: nobody is asked to commit what the tool of another task wrote last that still works on it', async () => {
+		const more = (t: string | undefined) => `${t}, formatted`, wait = Array.from({ length: 14 }, () => act({ name: 'read_file', args: { path: 'c.txt' } }));
+		const b = benchOf({ 'a.txt': 'blue' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt', 'b.txt'] }], { commits: true }),
+			cases: user => ({ cases: [proof('It says red', user.includes('- a.txt says red') ? 'has a.txt red' : 'has c.txt red')] }),
+			work: {
+				T1: [...wait.slice(0, 3), act(write('a.txt', 'red'), write('b.txt', 'its own')), act(command('pnpm prettier --write .')), say('It is red.'), say('Committed.')],
+				T2: [act(write('c.txt', 'half of it'), write('d.txt', 'half of it')), ...wait, act(write('c.txt', 'red')), say('It is red.'), say('Committed.')]
+			}
+		}, {}, { notCommitted: async () => ['a.txt', 'b.txt', 'c.txt', 'd.txt'], options: { maxWorkers: 2, verifyAnswersByReading: false } });
+		b.meanwhile = l => { if (l === 'pnpm prettier --write .') { ['a.txt', 'c.txt', 'd.txt'].forEach(p => b.files.set(p, more(b.files.get(p)))); } };
+		const r = await b.run();
+		const asked = (by: string) => /not committed yet: ([^\n]*)\. Commit now/.exec(readBy(b, by))?.[1];
+		assert.deepStrictEqual([r.stopReason, asked('T1'), readBy(b, 'T1').includes('while a command of yours ran'), asked('T2')], ['done', 'a.txt, b.txt', false, 'c.txt, d.txt'], b.story().join('\n'));
+	});
 
 	test('a job that commits: what is still open at the end is told, also a new file', async () => {
 		const b = benchOf({ 'a.txt': 'blue' }, {

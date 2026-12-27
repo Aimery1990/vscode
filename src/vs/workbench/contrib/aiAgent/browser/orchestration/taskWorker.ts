@@ -16,7 +16,7 @@ import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment,
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
@@ -1202,9 +1202,11 @@ export class TaskWorker {
 		}
 		const isIt = (path: string) => all.some(f => path === f || path.endsWith(`/${f}`));
 		const unsure = this.e.facts.unsure(this.task.id);
-		const perhaps = unsure.filter(u => isIt(u.path) && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.askedToCommit.has(u.path)).map(({ path, command }) => ({ path, command }));
+		// (what the tool of another task wrote last, which has not ended: that one commits it)
+		const isOthers = (path: string) => { const by = this.e.facts.toolWriter(path); return by !== this.task.id && leafTasks(this.store.job).some(t => t.id === by && !isEnded(t)); };
+		const perhaps = unsure.filter(u => isIt(u.path) && !isOthers(u.path) && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.askedToCommit.has(u.path)).map(({ path, command }) => ({ path, command }));
 		perhaps.forEach(p => this.askedToCommit.add(p.path));
-		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.some(u => u.path === p));
+		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.some(u => u.path === p) && !isOthers(p));
 		return { own: all.filter(f => mine.some(m => m === f || m.endsWith(`/${f}`))), perhaps };
 	}
 

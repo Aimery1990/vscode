@@ -58,7 +58,7 @@ interface ICall {
 	/** The files a file tool writes in this call: another call may write the same one meanwhile, and it is still the work of the run. */
 	readonly writes: Set<string>;
 	/** A command: whether it works on the file. */
-	isNamed?: (path: string, isNew: boolean) => boolean;
+	isNamed?: (path: string) => boolean;
 	/**
 	 * What files were before the call, and what the run had left in them at that moment. `left` undefined: nobody can tell,
 	 * because another call was changing the file just then, or the run had not changed it yet.
@@ -66,7 +66,7 @@ interface ICall {
 	readonly held: Map<string, { readonly bytes: VSBuffer | null; readonly left: RestoreContent | undefined; readonly program?: boolean }>;
 }
 
-/** The path that means every file the run changed, also what only changed while a command ran. */
+/** The path that means every file the run changed, also what only changed while a command ran. (A new one of those stays: nobody has a copy of it.) */
 const ALL_FILES = '*';
 
 /** What going back did: the files put back, the ones left as they are with the reason, the ones somebody else's change is gone from too. */
@@ -270,7 +270,7 @@ export class RestorePointRun {
 				if (f.after === undefined && (held?.program ?? f.program)) {
 					entry.program = true;
 				}
-				if (!wrote && !call.writes.has(f.path) && !call.isNamed?.(f.path, before.hash === null) && (before.hash === NOT_KEPT || before.hash !== entry.last)) {
+				if (!wrote && !call.writes.has(f.path) && !call.isNamed?.(f.path) && (before.hash === NOT_KEPT || before.hash !== entry.last)) {
 					// (somebody may have saved it while the command ran)
 					entry.unsure = Math.max(lastPointWithout(this.index, f.path, entry.last) ?? 0, entry.unsure ?? 0);
 				}
@@ -821,7 +821,7 @@ export class RestorePointRun {
 			return fail('This run changed no file that could be kept.');
 		}
 		// (another task may have kept points while the paths were checked, and this one went)
-		return this.order.queue(async () => !this.index.points.includes(point) ? noPoint() : action === 'compare' ? this.compare(point, paths, !!raw) : this.restore(point, paths, task, every || !!raw));
+		return this.order.queue(async () => !this.index.points.includes(point) ? noPoint() : action === 'compare' ? this.compare(point, paths, !!raw) : this.restore(point, paths, task, raw ? 'one' : every ? 'all' : undefined));
 	}
 
 	/** The files a task changed; without a task: all of the run. */
@@ -893,7 +893,7 @@ export class RestorePointRun {
 		}
 	}
 
-	private async restore(point: IRestorePoint, paths: readonly string[], task: string | undefined, named: boolean): Promise<IRestoreToolRun> {
+	private async restore(point: IRestorePoint, paths: readonly string[], task: string | undefined, named: 'one' | 'all' | undefined): Promise<IRestoreToolRun> {
 		const n = point.n;
 		const { done, left, more = 0, mixed, guessed, undo, failed } = await this.goBack(point, paths, { tool: true, task, named });
 		if (!done.length) {
@@ -923,12 +923,13 @@ export class RestorePointRun {
 	 * Puts files back to a point, for the tool (`tool`: its words are for the agent) and for the engine. What somebody else
 	 * changed after the run's last change is left as it is. So is a file that another task than `task` changed after the
 	 * point: its work would be gone (nobody said for which task: a file that more than one changed). And what only changed
-	 * while a command ran, unless the file was asked for by its name or with ALL_FILES (`named`): then it is said that it may be somebody's work.
+	 * while a command ran, unless the file was asked for by its name or with ALL_FILES (`named`): then it is said that it may be
+	 * somebody's work. A new file of that kind is only taken away by its name.
 	 *
 	 * The engine goes back without being asked: it also leaves what somebody else changed, or may have changed, at any time
 	 * after the point (`proven`: that these changes are a test's own was tried out), and what the run may not change now.
 	 */
-	private async goBack(point: IRestorePoint, paths: readonly string[], { tool, task, named, proven, again }: { readonly tool: boolean; readonly task?: string; readonly named?: boolean; readonly proven?: boolean; /** It took them away itself a moment before AnyAgent ended (the record may not say that yet). */ readonly again?: boolean }): Promise<IWentBack> {
+	private async goBack(point: IRestorePoint, paths: readonly string[], { tool, task, named, proven, again }: { readonly tool: boolean; readonly task?: string; readonly named?: 'one' | 'all'; readonly proven?: boolean; /** It took them away itself a moment before AnyAgent ended (the record may not say that yet). */ readonly again?: boolean }): Promise<IWentBack> {
 		const n = point.n;
 		const leave = tool ? 'so it was not overwritten. Read it and edit it instead' : 'so it was left as it is';
 		const then = contentsAt(this.index, n);
@@ -957,7 +958,7 @@ export class RestorePointRun {
 										: await this.host.mayChange(path) ? undefined : `this run may not change it without asking, ${leave}`;
 			if (why) {
 				left.push(`${this.host.shown(path)}: ${why}`);
-			} else if (tool && !named && unsure) {
+			} else if (tool && unsure && named !== 'one' && (!named || to === null)) {
 				notMine.push(this.host.shown(path));
 			} else {
 				todo.push({ path, to, bytes, now });
@@ -965,7 +966,7 @@ export class RestorePointRun {
 		}
 		if (notMine.length) {
 			const [them, are] = notMine.length > 1 ? ['them', 'they are'] : ['it', 'it is'];
-			left.push(`${someNames(notMine, 12)}: changed while a command ran that does not name ${them}. Perhaps somebody else wrote that, so ${are} left as ${are}. When you know that your command wrote ${them}, restore ${notMine.length > 1 ? `one by its path, or all with the path "${ALL_FILES}"` : 'it by its path'}`);
+			left.push(`${someNames(notMine, 12)}: changed while a command ran that does not name ${them}. Perhaps somebody else wrote that, so ${are} left as ${are}. When you know that your command wrote ${them}, restore ${notMine.length > 1 ? `one by its path${named ? '' : `, or all that were there before with the path "${ALL_FILES}"`}` : 'it by its path'}`);
 		}
 		const done: IFileBeforeAfter[] = [];
 		const mixed: string[] = [];
