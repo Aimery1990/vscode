@@ -14,6 +14,7 @@
 // It also runs under the project runner (`node --test --import ./test/unit/node/index.js <file>`), whose
 // window stand-in is a superset; the overrides below are kept when a stand-in is already present.
 import assert from 'assert';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -120,7 +121,13 @@ g['document'] ??= {
 	createElement: (tag: string) => new TestElement(tag),
 	createElementNS: (_ns: string, tag: string) => new TestElement(tag),
 	querySelector: () => null,
-	querySelectorAll: () => []
+	querySelectorAll: () => [],
+	getElementsByTagName: () => [],
+	getElementsByClassName: () => [],
+	getElementById: () => null,
+	addEventListener: () => undefined,
+	removeEventListener: () => undefined,
+	dispatchEvent: () => true
 };
 // the window carries the two events the view listens to on it (a release outside the document)
 const winListeners: Record<string, Array<(e: { type: string }) => void>> = {};
@@ -174,7 +181,7 @@ try {
 }
 
 /** A file service that hands out the bytes of one file and nothing else. */
-class FakeFileService implements Partial<IFileService> {
+class FakeFileService {
 	constructor(private readonly bytes: Uint8Array) { }
 	async readFile(): Promise<{ value: VSBuffer }> {
 		return { value: VSBuffer.wrap(this.bytes) };
@@ -205,16 +212,13 @@ function fakePdf(numPages: number) {
 
 /** A view with a fake PDF of `numPages` pages open (its page hosts, toolbar and scrolling box built by
  *  the view itself) and its two render steps counted, so a test can say what the view did on a scroll or
- *  on a drag. The scrolling box is the element with the class `reader-doc-content` inside the parent.
- *  The view is registered in `store`, so a test that uses the shared disposable store of the runner has
- *  nothing left to dispose. */
-async function viewWithPdf(numPages: number, store?: { add(d: { dispose(): void }): void }) {
+ *  on a drag. The scrolling box is the element with the class `reader-doc-content` inside the parent. */
+async function viewWithPdf(numPages: number) {
 	const parent = new TestElement('div');
 	// the view reads the pdfjs library from the window; the stand-in library hands out the fake document
 	g['pdfjsLib'] = { getDocument: () => ({ promise: Promise.resolve(fakePdf(numPages)) }), renderTextLayer: undefined };
 	g['pdfjsWorker'] = {}; // the worker is pre-loaded: the stand-in skips the script element
-	const view = new ReaderDocumentView(parent as unknown as HTMLElement, { fileService: new FakeFileService(new Uint8Array([1, 2, 3])) as IFileService });
-	store?.add(view);
+	const view = new ReaderDocumentView(parent as unknown as HTMLElement, { fileService: new FakeFileService(new Uint8Array([1, 2, 3])) as unknown as IFileService });
 	await view.open(URI.file('/tmp/book.pdf'), 'book.pdf', { page: 1, zoom: 1 });
 	const state = view as unknown as Record<string, unknown>;
 	const proto = Object.getPrototypeOf(view) as Record<string, (...a: unknown[]) => unknown>;
@@ -229,45 +233,49 @@ async function viewWithPdf(numPages: number, store?: { add(d: { dispose(): void 
 
 suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-0138)', () => {
 
-	// the views of the suite are registered in the shared disposable store of the runner, so nothing is
-	// left to dispose when a test ends (the store exists under mocha and under a bare node run)
-	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	// the suite declares that it checks for leaked disposables; each test keeps its own store so a view
+	// made inside one test is disposed when that test ends, whatever the runner does with its own setup
+	const suiteStore = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('a scroll with a selection under way still renders the pages near the viewport', async () => {
-		const { view, content, counts } = await viewWithPdf(5, store);
+		const store = suiteStore; // the store of the runner: the view is registered in it and disposed with the test
+		const { view, content, counts } = await viewWithPdf(5);
+		store.add(view);
 		content.dispatchEvent({ type: 'scroll' }); // a selection is under way: the pages must still be drawn
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.ok(counts.render >= 1, 'the scroll rendered the pages near the viewport');
-		view.dispose();
 	});
 
 	test('a drag under way keeps the canvases it already drew (no release mid-drag)', async () => {
-		const { view, content, counts } = await viewWithPdf(4, store);
+		const store = suiteStore;
+		const { view, content, counts } = await viewWithPdf(4);
+		store.add(view);
 		(view as unknown as Record<string, unknown>)['pdfDragUnderWay'] = true; // a real mouse drag is under way
 		content.dispatchEvent({ type: 'scroll' });
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.ok(counts.render >= 1, 'the pages near the viewport are drawn during a drag');
 		assert.strictEqual(counts.release, 0, 'the far canvases are NOT released while the drag runs');
-		view.dispose();
 	});
 
 	test('a mouse release outside the document ends the drag (the far canvases are released again)', async () => {
-		const { view } = await viewWithPdf(3, store);
+		const store = suiteStore;
+		const { view } = await viewWithPdf(3);
+		store.add(view);
 		const state = view as unknown as Record<string, unknown>;
 		state['pdfDragUnderWay'] = true;
 		// a release over the notes pane or the chat: the window-level listener of the view ends the drag
-		g['dispatchEvent']({ type: 'mouseup' });
+		(mainWindow as unknown as { dispatchEvent: (e: { type: string }) => boolean }).dispatchEvent({ type: 'mouseup' });
 		assert.strictEqual(state['pdfDragUnderWay'], false, 'the drag flag is cleared by a release outside the document');
-		view.dispose();
 	});
 
 	test('openPdf lays one host per page and draws the pages around the saved page', async () => {
+		const store = suiteStore;
 		const parent = new TestElement('div');
 		// a document of 5 pages: the view lays one host per page and draws the pages around the saved one
 		g['pdfjsLib'] = { getDocument: () => ({ promise: Promise.resolve(fakePdf(5)) }), renderTextLayer: undefined };
 		g['pdfjsWorker'] = {};
-		const view = new ReaderDocumentView(parent as unknown as HTMLElement, { fileService: new FakeFileService(new Uint8Array([1])) as IFileService });
-		store?.add(view);
+		const view = new ReaderDocumentView(parent as unknown as HTMLElement, { fileService: new FakeFileService(new Uint8Array([1])) as unknown as IFileService });
+		store.add(view);
 		const state = view as unknown as Record<string, unknown>;
 		await view.open(URI.file('/tmp/book.pdf'), 'book.pdf', { page: 3, zoom: 1 });
 		// the hosts are read from the tree the view built (a 5-page document lays 5 page hosts)
@@ -275,6 +283,5 @@ suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-013
 		assert.strictEqual(pageHosts.length, 5, 'one page host per page of the document');
 		assert.strictEqual(pageHosts[2].dataset['rendered'], 'true', 'the saved page is drawn');
 		assert.strictEqual(state['pdfPage'], 3, 'the view is on the saved page');
-		view.dispose();
 	});
 });
