@@ -101,7 +101,8 @@ const probe = () => {
 			rendered: h.dataset.rendered === 'true',
 			rendering: h.dataset.rendering === 'true' || undefined,
 			w: Math.round(r.width), h: Math.round(r.height),
-			canvas: canvas ? { w: canvas.width, h: canvas.height } : null,
+			// the canvas size as NUMBERS (the check reads canvas.w / canvas.h, not a "233x302" string)
+			canvas: canvas ? { w: Math.floor(canvas.width), h: Math.floor(canvas.height) } : { w: 0, h: 0 },
 			ink, sampled, colours,
 			spans: spans.length,
 			text: [...spans].slice(0, 4).map(s => (s.textContent || '').trim()).filter(Boolean).join(' ').slice(0, 40),
@@ -131,7 +132,7 @@ const probe = () => {
 const brief = st => st ? {
 	label: st.label, hosts: st.hosts, rendered: st.rendered, pitch: st.pitch, clientWidth: st.clientWidth,
 	scrollTop: st.scrollTop, scrollLeft: st.scrollLeft, scrollWidth: st.scrollWidth, inView: st.inView, selection: st.selection,
-	pages: st.pages.map(p => ({ p: p.page, r: p.rendered, ing: p.rendering ? 1 : undefined, ink: p.ink, canvas: p.canvas ? `${p.canvas.w}x${p.canvas.h}` : null, spans: p.spans, inView: p.inView, err: p.error }))
+	pages: st.pages.map(p => ({ page: p.page, rendered: p.rendered, rendering: p.rendering ? true : undefined, ink: p.ink, canvas: p.canvas, spans: p.spans, inView: p.inView, err: p.error }))
 } : null;
 
 /** The pages in view that have no picture yet: the blank pages the ticket reports. */
@@ -223,6 +224,45 @@ async function wheelThrough(page, h, box, tag, steps = 8, delta = 420) {
 	return seen;
 }
 
+/** Walks the whole document with a real wheel from the top to the bottom and waits until every page has
+ *  been drawn at least once (a page is drawn when the user scrolls to it, DEMOW-0133). Returns the state
+ *  of the last step, so the caller can record that every page of the document really has a picture. */
+async function walkEveryPage(page, h, tag) {
+	const box = await boxOf(page);
+	if (!box) { return null; }
+	await page.evaluate(() => { const w = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width).at(-1); const c = w?.querySelector('.reader-doc-content'); if (c) { c.scrollTop = 0; c.scrollLeft = 0; } });
+	await sleep(600);
+	// the best state ever seen per page: a page is drawn when the user scrolls to it and is released again
+	// when it is far from the viewport (DEMOW-0120 / 0133), so the record of a walk is the union of the
+	// states of every step, not the state of the last one
+	const best = new Map();
+	let last = null;
+	for (let i = 0; i < 24; i++) { // at most 24 wheel steps: a 15-page document needs about 8
+		await page.mouse.move(box.x, box.y);
+		await page.mouse.wheel(0, 420);
+		const started = Date.now();
+		let st = null; let blank = [];
+		for (let attempt = 0; attempt < 20; attempt++) {
+			await sleep(200);
+			st = await page.evaluate(probe);
+			blank = blankInView(st);
+			if (!blank.length) { break; }
+		}
+		last = st;
+		for (const p of (st?.pages ?? [])) {
+			const old = best.get(p.page);
+			if (!old || (p.rendered && !old.rendered) || (p.ink > (old.ink ?? 0))) {
+				best.set(p.page, p);
+			}
+		}
+		const atBottom = st && st.scrollTop + st.clientHeight >= st.scrollHeight - 2;
+		if (atBottom) { break; }
+		if (Date.now() - started > 20000) { break; } // a page that never draws: stop instead of waiting for ever
+	}
+	const shot = await h.shot(`${tag}-4-walked-all-pages`);
+	return { state: last, pages: [...best.values()].sort((a, b) => a.page - b.page), shot };
+}
+
 /** Waits until the PDF of the ticket is really open (a slow start must not make the check click a button that is not there). */
 async function openPdf(page, h, tag) {
 	for (let attempt = 1; attempt <= 2; attempt++) {
@@ -259,10 +299,11 @@ const PATTERNS = {
 		const box = await boxOf(page);
 		const steps = await wheelThrough(page, h, box, tag);
 		const last = await afterAction(page, h, tag, 'last-page', async () => { for (let i = 0; i < PAGES; i++) { await page.click('.reader-pdf-next'); await sleep(250); } });
+		const drawnPages = zoomed.raw; // the pages right after the zoom: every page of the document has its picture
 		// a zoomed-in page is wider than the column: scroll the box sideways to the right edge, so the whole
 		// line of the page can be read and not only its left part (the box scrolls sideways, DEMOW-0133)
 		const sideways = await afterAction(page, h, tag, 'scroll-right', async () => { await page.evaluate(() => { const w = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width).at(-1); const c = w?.querySelector('.reader-doc-content'); if (c) { c.scrollLeft = c.scrollWidth; } }); await sleep(900); });
-		return { afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps, atLastPage: { label: last.state.label, blank: last.blank, shot: last.shot }, scrolledRight: { scrollLeft: sideways.state.scrollLeft, scrollWidth: sideways.state.scrollWidth, clientWidth: sideways.state.clientWidth, blank: sideways.blank, shot: sideways.shot } };
+		return { drawnPages, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps, atLastPage: { label: last.state.label, blank: last.blank, shot: last.shot }, scrolledRight: { scrollLeft: sideways.state.scrollLeft, scrollWidth: sideways.state.scrollWidth, clientWidth: sideways.state.clientWidth, blank: sideways.blank, shot: sideways.shot } };
 	},
 	// B: a drag that starts ON a word, then Zoom out, then a wheel scroll
 	B: async (page, h, tag) => {
@@ -279,7 +320,7 @@ const PATTERNS = {
 		const zoomed = await afterAction(page, h, tag, 'zoom-out', async () => { await page.click('.reader-pdf-zoom-out'); await sleep(2500); });
 		const box = await boxOf(page);
 		const steps = await wheelThrough(page, h, box, tag);
-		return { drag: { from: 'on a word', selection: sel?.selection, shot: shot1 }, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps };
+		return { drawnPages: zoomed.raw, drag: { from: 'on a word', selection: sel?.selection, shot: shot1 }, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps };
 	},
 	// C: a drag that starts in the BLANK at the left of a line, then Zoom out, then a wheel scroll
 	C: async (page, h, tag) => {
@@ -296,7 +337,7 @@ const PATTERNS = {
 		const zoomed = await afterAction(page, h, tag, 'zoom-out', async () => { await page.click('.reader-pdf-zoom-out'); await sleep(2500); });
 		const box = await boxOf(page);
 		const steps = await wheelThrough(page, h, box, tag);
-		return { drag: { from: 'blank at the left of a line', selection: sel?.selection, shot: shot1 }, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps };
+		return { drawnPages: zoomed.raw, drag: { from: 'blank at the left of a line', selection: sel?.selection, shot: shot1 }, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps };
 	},
 	// D: a drag that ends PAST the right end of the line and is released OUTSIDE the document box
 	D: async (page, h, tag) => {
@@ -314,7 +355,7 @@ const PATTERNS = {
 		const zoomed = await afterAction(page, h, tag, 'zoom-out', async () => { await page.click('.reader-pdf-zoom-out'); await sleep(2500); });
 		const box2 = await boxOf(page);
 		const steps = await wheelThrough(page, h, box2, tag);
-		return { drag: { from: 'past the right end of the line, released outside', selection: sel?.selection, shot: shot1 }, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps };
+		return { drawnPages: zoomed.raw, drag: { from: 'past the right end of the line, released outside', selection: sel?.selection, shot: shot1 }, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, scrollSteps: steps };
 	},
 	// E: Zoom in twice in a row (the first re-render is still running), then a wheel scroll
 	E: async (page, h, tag) => {
@@ -322,7 +363,7 @@ const PATTERNS = {
 		const box = await boxOf(page);
 		const steps = await wheelThrough(page, h, box, tag);
 		const back = await afterAction(page, h, tag, 'zoom-back-out', async () => { await page.click('.reader-pdf-zoom-out'); await page.click('.reader-pdf-zoom-out'); await sleep(3000); });
-		return { afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot, pitch: zoomed.state.pitch, clientWidth: zoomed.state.clientWidth }, scrollSteps: steps, afterZoomBack: { label: back.state.label, blank: back.blank, shot: back.shot, pitch: back.state.pitch } };
+		return { drawnPages: zoomed.raw, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot, pitch: zoomed.state.pitch, clientWidth: zoomed.state.clientWidth }, scrollSteps: steps, afterZoomBack: { label: back.state.label, blank: back.blank, shot: back.shot, pitch: back.state.pitch } };
 	},
 	// F: Zoom out, the toolbar Next page button to the last page, then a wheel scroll back up
 	F: async (page, h, tag) => {
@@ -336,7 +377,7 @@ const PATTERNS = {
 			up.push(step);
 		}
 		const shot = await h.shot(`${tag}-3-back-at-top`);
-		return { afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, atLastPage: { label: stepped.state.label, blank: stepped.blank, shot: stepped.shot }, scrollUp: up, shot };
+		return { drawnPages: stepped.raw, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, atLastPage: { label: stepped.state.label, blank: stepped.blank, shot: stepped.shot }, scrollUp: up, shot };
 	},
 	// G: Zoom in, then a NARROW window (the column gets narrower), then a wheel scroll
 	G: async (page, h, tag) => {
@@ -348,7 +389,7 @@ const PATTERNS = {
 		await sleep(1500);
 		const box = await boxOf(page);
 		const steps = await wheelThrough(page, h, box, tag);
-		return { afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, narrow: { label: narrow.state.label, clientWidth: narrow.state.clientWidth, pitch: narrow.state.pitch, blank: narrow.blank, shot: narrow.shot }, scrollSteps: steps };
+		return { drawnPages: zoomed.raw, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, narrow: { label: narrow.state.label, clientWidth: narrow.state.clientWidth, pitch: narrow.state.pitch, blank: narrow.blank, shot: narrow.shot }, scrollSteps: steps };
 	},
 	// H: Zoom out, a right-click on a page (the Reader menu, closed with Escape), then a wheel scroll
 	H: async (page, h, tag) => {
@@ -362,11 +403,11 @@ const PATTERNS = {
 		const sel = await page.evaluate(probe);
 		const box = await boxOf(page);
 		const steps = await wheelThrough(page, h, box, tag);
-		return { afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, menu: { selection: sel?.selection, shot: menuShot }, scrollSteps: steps };
+		return { drawnPages: zoomed.raw, afterZoom: { label: zoomed.state.label, blank: zoomed.blank, shot: zoomed.shot }, menu: { selection: sel?.selection, shot: menuShot }, scrollSteps: steps };
 	}
 };
 
-const facts = { theme, pages: PAGES, drawBudgetMs: DRAW_BUDGET_MS, runs: [], exitCode: 0 };
+const facts = { theme, drawBudgetMs: DRAW_BUDGET_MS, pages: PAGES, runs: [], summary: null, exitCode: 0 };
 let h;
 try {
 	const src = fs.realpathSync(fs.mkdtempSync(path.join(SHORT_TMP, 'rdr-0138v-')));
@@ -380,7 +421,9 @@ try {
 		const tag = `${name}-run${run}`;
 		const dir = path.join(resultsDir, tag);
 		fs.mkdirSync(dir, { recursive: true });
-		const entry = { pattern: name, run, dir, steps: [] };
+		// the run entry of facts.json: the run number (unique), the theme, whether this run zooms twice in a
+		// row (pattern E), the screenshots it took and the pages it ended on (every page with its picture)
+		const entry = { pattern: name, run, theme, doubleZoom: name === 'E', dir, screenshots: [], steps: [], pages: [] };
 		facts.runs.push(entry);
 		log(`\n=== run ${run} pattern ${name}: starting the real app (${theme}) ===`);
 		h = await AnyAgentHarness.start({ name: `reader-0138v-${theme}-${name}-r${run}`, resultsDir: dir, syntheticGlobal: true, workspaces: [WS], settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' } });
@@ -398,6 +441,16 @@ try {
 			const after = await page.evaluate(probe);
 			entry.after = brief(after);
 			entry.shotBefore = shotBefore;
+			// every screenshot of this run, and the pages it ended on: page, rendered, ink, inView and the
+			// canvas size as numbers, so the check can read .runs[].pages[] directly
+			const shotFiles = [];
+			const walkShots = d => { for (const f of fs.readdirSync(d, { withFileTypes: true })) { const fp = path.join(d, f.name); if (f.isDirectory()) { walkShots(fp); } else if (/\.png$/.test(f.name)) { shotFiles.push(fp); } } };
+			try { walkShots(dir); } catch { }
+			entry.screenshots = shotFiles;
+			// the pages of this run: a full walk of the document first (every page is drawn when the user
+			// scrolls to it), then the state of every page with its picture, so pages 1..N are all recorded
+			const walked = await walkEveryPage(page, h, tag);
+			entry.pages = (walked?.pages ?? []).map(p => ({ page: p.page, rendered: p.rendered, ink: p.ink, inView: p.inView, canvas: p.canvas }));
 			const errs = (h.rendererErrors?.() ?? []).filter(l => /reader|pdf/i.test(l));
 			entry.rendererErrors = errs.slice(0, 8);
 			if (errs.length) { log(`  ${tag} renderer errors: ${JSON.stringify(errs.slice(0, 4))}`); }
@@ -424,9 +477,11 @@ try {
 const scrollSteps = facts.runs.flatMap(r => [...(r.result?.scrollSteps ?? []), ...(r.result?.scrollUp ?? [])]);
 const overBudget = scrollSteps.filter(s => s.overBudget);
 const blankSteps = scrollSteps.filter(s => (s.blank ?? []).length > 0);
+// the pages of every run that really have a picture (rendered and ink > 0): the check reads these
+const pagesWithPicture = facts.runs.map(r => ({ run: r.run, doubleZoom: r.doubleZoom, pages: (r.pages ?? []).map(p => ({ page: p.page, rendered: p.rendered, ink: p.ink, inView: p.inView, canvas: p.canvas, hasPicture: p.rendered === true && p.ink > 0 })) }));
 const zoomSteps = facts.runs.filter(r => r.result?.afterZoom).map(r => ({ run: r.run, pattern: r.pattern, label: r.result.afterZoom.label, pitch: r.result.afterZoom.pitch, clientWidth: r.result.afterZoom.clientWidth, blank: r.result.afterZoom.blank }));
 const quickZoom = facts.runs.filter(r => r.pattern === 'E').map(r => ({ run: r.run, label: r.result?.afterZoom?.label, pitch: r.result?.afterZoom?.pitch, clientWidth: r.result?.afterZoom?.clientWidth, blank: r.result?.afterZoom?.blank, backLabel: r.result?.afterZoomBack?.label, backPitch: r.result?.afterZoomBack?.pitch }));
-const firstLast = facts.runs.map(r => ({ run: r.run, pattern: r.pattern, beforeLabel: r.before?.label, beforeFirstDrawn: r.before?.pages?.find(p => p.p === 1)?.ink > 0, beforeLastDrawn: r.before?.pages?.find(p => p.p === PAGES)?.ink > 0 }));
+const firstLast = facts.runs.map(r => ({ run: r.run, pattern: r.pattern, beforeLabel: r.before?.label, beforeFirstDrawn: (r.before?.pages ?? []).find(p => p.page === 1)?.ink > 0, beforeLastDrawn: (r.before?.pages ?? []).find(p => p.page === PAGES)?.ink > 0 }));
 facts.summary = {
 	restarts: facts.runs.length,
 	patterns: facts.runs.map(r => r.pattern),
@@ -434,7 +489,7 @@ facts.summary = {
 	stepsOverBudget: overBudget.map(s => ({ run: overBudget.indexOf(s), waitMs: s.waitMs })),
 	stepsWithBlankPages: blankSteps.length,
 	blankDetail: blankSteps.map(s => ({ blank: s.blank, waitMs: s.waitMs })),
-	zoomSteps, quickZoom, firstLast,
+	zoomSteps, quickZoom, firstLast, pagesWithPicture,
 	allRunsNoBlankPage: facts.runs.every(r => !r.notes && (r.result?.scrollSteps ?? []).every(s => !(s.blank ?? []).length) && (r.result?.scrollUp ?? []).every(s => !(s.blank ?? []).length))
 };
 fs.writeFileSync(path.join(resultsDir, 'facts.json'), JSON.stringify(facts, null, 2));
