@@ -152,6 +152,8 @@ export interface IJobAction {
 export interface IJobFile {
 	readonly path: string;
 	readonly change: 'created' | 'changed' | 'deleted';
+	/** AI-43: it changed while a command ran that does not name it: nobody knows who wrote it (JobFacts.unsure). */
+	readonly unsure?: true;
 }
 
 /**
@@ -430,7 +432,8 @@ interface IJobEvents {
 	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; ms: number; error?: string; /** The last reply, when it could not be used. */ said?: string };
 	/** The finished work was read against the numbered points of a document (IJobReading). */
 	reading: { of: string; points: number; wrong: readonly string[]; why: readonly string[] };
-	note: { text: string };
+	/** `progress`: it only says how far the work is. The history shows it, the end of the run does not. */
+	note: { text: string; progress?: boolean };
 	end: { state: JobEnd; why?: string };
 }
 
@@ -683,7 +686,9 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.readings.push({ of: ev.of, points: ev.points, wrong: ev.wrong, why: ev.why, at: ev.at });
 			return true;
 		case 'note':
-			job.notes.push({ at: ev.at, text: ev.text });
+			if (!ev.progress) {
+				job.notes.push({ at: ev.at, text: ev.text });
+			}
 			return true;
 		case 'end':
 			job.end = { state: ev.state, why: ev.why, at: ev.at };

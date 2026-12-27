@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -14,7 +15,7 @@ import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
 import { formatAiAgentStep } from '../../../common/aiAgentOutput.js';
 import { limitsOfToolCalls } from '../../../common/aiRunLimit.js';
 import { jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
-import { act, Card, cases, command, Computer, decide, edit, ICardWorld, IHeld, plan, read, rewrite, say, taskOf, write } from './cardOnComputer.js';
+import { act, Card, cases, command, Computer, decide, edit, ICardWorld, IHeld, pictureOf, plan, read, rewrite, say, taskOf, write } from './cardOnComputer.js';
 
 suite('AI-07 the card and the computer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -25,7 +26,7 @@ suite('AI-07 the card and the computer', () => {
 		resetCurrentAnyAgentAccountForTests();
 	});
 
-	const computer = async (files: Readonly<Record<string, string>> = { 'a.txt': 'green', 'b.txt': 'green' }, git = true) => {
+	const computer = async (files: Readonly<Record<string, string | VSBuffer>> = { 'a.txt': 'green', 'b.txt': 'green' }, git = true) => {
 		const on = store.add(new Computer());
 		if (!git) {
 			on.commit = undefined;
@@ -152,8 +153,8 @@ suite('AI-07 the card and the computer', () => {
 			});
 			assert.match(card.readBy('T1', 3), /^Not taken yet\.[^]*\/p\/books\.json was there before, and you did not write it: it changed while this ran: hold trying\n[^]*Then give your report again\./);
 			assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), await on.text('books.json'), card.results().filter(x => x.includes('/C1 '))], ['done', 'red', isBack ? '[1, 2, 3]' : '[1, 2, "borrowed"]', ['T1/S1 T1/S1/C1 fail: Exit code 1', 'T1/S1 T1/S1/C1 pass']]);
-			assert.deepStrictEqual([judged.length, /books\.json \(changed; no call wrote it: it changed while this ran: hold trying\./.test(judged[0])], [1, !isBack]);
-			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('books.json')), isBack ? [] : ['/p/books.json was there before, and it changed while a command ran that does not name it (hold trying). Look whether you want that.']);
+			assert.deepStrictEqual([judged.length, /=== CHANGED MEANWHILE, NOBODY KNOWS BY WHOM ===[^]*- while this ran: hold trying\n {2}\/p\/books\.json\n/.test(judged[0])], [1, !isBack]);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('books.json')), isBack ? [] : ['/p/books.json changed while a command ran that does not name it (hold trying). That command may have written it, or somebody else did: AI Agent left it as it is. Look whether you want that.']);
 		});
 	}
 
@@ -179,7 +180,7 @@ suite('AI-07 the card and the computer', () => {
 				}
 			});
 			assert.deepStrictEqual([await stateOf(on, r.stopReason), await on.text('prices.csv'), judged], [['done', 'red', undefined, 'blue'], 'apple,2', []]);
-			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('prices.csv')), ['/p/prices.csv was there before, and it changed while this command and another one ran at the same time: hold trying. Nobody can tell which of them wrote that. Look whether you want that.']);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('prices.csv')), ['/p/prices.csv changed while a command ran that does not name it (hold trying). That command may have written it, or somebody else did: AI Agent left it as it is. Look whether you want that.']);
 		});
 	}
 
@@ -697,6 +698,31 @@ suite('AI-07 the card and the computer', () => {
 		assert.deepStrictEqual(await stateOf(on, r.stopReason), ['done', 'red', 'theirs too', 'theirs']);
 	});
 
+	test('AI-36: a committed picture that a test draws anew goes back, byte by byte; one whose old content nobody knows for certain stays as it is, and a protected one is not read', async () => {
+		const SHOT = 'results/shot.png';
+		const run = async (world: (on: Computer) => void | Promise<void>, line = 'shoot new') => {
+			const on = await computer({ 'a.txt': 'green', [SHOT]: pictureOf('old') });
+			await world(on);
+			const card = store.add(new Card(on));
+			const r = await card.run({
+				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', `${line} && has a.txt red`]) },
+				work: { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] }
+			});
+			const now = (await on.files.readFile(URI.file(`/p/${SHOT}`))).value;
+			return { end: r.stopReason, now: now.equals(pictureOf('old')) ? 'old' : now.equals(pictureOf('new')) ? 'new' : now.toString(), read: [...new Set(on.bytesRead)], notes: r.notices.join('\n') };
+		};
+		const back = await run(() => { });
+		assert.deepStrictEqual([back.end, back.now, back.read, /shot\.png\. It was put back/.test(back.notes)], ['done', 'old', [SHOT], true], back.notes);
+		// (the command names it, so it was looked at before; both pictures have the same size)
+		const named = await run(() => { }, `draw ${SHOT} new`);
+		assert.deepStrictEqual([named.end, named.now, named.read, /shot\.png\. It was put back/.test(named.notes)], ['done', 'old', [], true], named.notes);
+		// (the commit has only what stands for the picture: that must never come into its place)
+		const large = await run(on => { on.filter = 'lfs'; });
+		assert.deepStrictEqual([large.end, large.now, large.read, /Not put back: results\/shot\.png: its content at point \d+ was not kept/.test(large.notes)], ['done', 'new', [], true], large.notes);
+		const locked = await run(on => on.permissions.addEntry('/p/results').then(() => undefined));
+		assert.deepStrictEqual([locked.end, locked.now, locked.read, locked.notes.includes('shot')], ['done', 'new', [], false], locked.notes);
+	});
+
 	test('another program writes files while a command of the Executor runs that does not name them: they stay when the attempt goes back, and what the command names goes back', async () => {
 		const on = await computer();
 		const card = store.add(new Card(on));
@@ -716,7 +742,8 @@ suite('AI-07 the card and the computer', () => {
 			}
 		});
 		assert.deepStrictEqual([r.stopReason, back, await on.text('b.txt')], ['done', ['blue, and theirs', 'theirs', undefined], 'theirs']);
-		assert.ok(r.notices.some(n => /Not everything could be put back for T1: Not put back: (?=.*a\.txt)(?=.*b\.txt).*nobody can tell who wrote that/.test(n)), r.notices.join('\n'));
+		// (the one it worked on is told when it goes back, the other one once at the end)
+		assert.deepStrictEqual([/Not everything could be put back for T1: Not put back: a\.txt: .*nobody can tell who wrote that/, /^\/p\/b\.txt changed while a command ran that does not name it/].map(is => r.notices.filter(n => is.test(n)).length), [1, 1], r.notices.join('\n'));
 	});
 
 	test('a file outside the folders that the user let one command change is not changed again by itself when the attempt goes back', async () => {

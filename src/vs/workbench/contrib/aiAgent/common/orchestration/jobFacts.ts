@@ -7,16 +7,17 @@ import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
 import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
 import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
-import { filesOfCommand, IsNamed } from '../commandFiles.js';
+import { changesByKind, filesOfCommand, IsNamed } from '../commandFiles.js';
 import { callWorked, changesText, isProgramFile } from '../deliveryCheck.js';
 import { IFileBeforeAfter, isSameFile } from '../fileProgress.js';
 import { isPictureName, isThatPicture } from '../pictures.js';
 import { someNames } from '../restorePoints.js';
 import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
-import { buildsProgram, isTemporary } from './builtProgram.js';
+import { buildsProgram, inFolder, isTemporary } from './builtProgram.js';
 import { IJob, IJobAction } from './jobModel.js';
 import { changedNames as names } from './jobText.js';
+import { isAmongResults } from './testResults.js';
 import { isOwnCode } from './usedElsewhere.js';
 
 /*
@@ -51,6 +52,8 @@ interface IFact extends IJobFact {
 	readonly earlier?: boolean;
 	/** The file a read tool was called on. */
 	readonly read?: string;
+	/** The command in the background it looked at. */
+	readonly ran?: string;
 	/** The picture that was looked at. */
 	readonly picture?: string;
 	/** When it ended (not known of an earlier round). */
@@ -63,6 +66,8 @@ interface IFact extends IJobFact {
 	readonly aside: readonly string[];
 	/** The same, when a command of another task ran at the same time and may have written them. */
 	readonly shared: readonly string[];
+	/** AI-43: all changed files the command does not name and does not change by its kind, also new ones. */
+	readonly unnamed: readonly string[];
 	/** The text as quotes are looked up in it (made once: a run may have thousands of calls). */
 	readonly keys: readonly string[];
 }
@@ -149,16 +154,27 @@ function newestThatFit(sizes: readonly number[], max: number): number {
 
 const headOf = (f: IFact) => `${shortName(f.tool)} ${clip(oneLine(f.call), 400)}`.trim();
 const NAMES = 12;
+/** AI-43: before the names of files that changed while a command ran that does not name them. */
+const MEANWHILE = 'changed meanwhile, nobody knows by whom';
 
-function didLine(f: IFact): string {
-	const changed = f.changed.length ? `changed: ${someNames(f.changed, NAMES)}` : '';
+/** AI-43: what a call changed, and what only changed while it ran (`unsure`: JobFacts.unsure). */
+function changedBy(f: IFact, unsure: ReadonlySet<string>): { readonly own: readonly string[]; readonly meanwhile: readonly string[] } {
+	const not = f.unnamed.filter(p => unsure.has(p));
+	const isNot = (name: string) => not.some(p => p === name || isSameFile(p, name));
+	return not.length ? { own: f.changed.filter(n => !isNot(n)), meanwhile: f.changed.filter(isNot) } : { own: f.changed, meanwhile: [] };
+}
+
+function didLine(f: IFact, unsure: ReadonlySet<string>): string {
+	const { own, meanwhile } = changedBy(f, unsure);
+	const changed = [own.length ? `changed: ${someNames(own, NAMES)}` : '', meanwhile.length ? `${MEANWHILE}: ${someNames(meanwhile, NAMES)}` : ''].filter(Boolean).join(', ');
 	return `${f.no}. ${headOf(f)} -> ${f.ok || f.ended ? [f.ended ?? 'ok', changed].filter(Boolean).join(', ') : `FAILED, ${changed || 'nothing changed'}: ${oneLine(f.text).slice(0, 200)}`}`;
 }
 
 /** The same with what the call gave: the start and the end, where the output of a program says how it went. */
-function lastLine(f: IFact): string {
+function lastLine(f: IFact, unsure: ReadonlySet<string>): string {
+	const { own: files, meanwhile } = changedBy(f, unsure);
 	const own = f.changed.length > 0 && f.tool !== RUN_COMMAND_TOOL;
-	const head = `${f.no}. ${f.changed.length ? `CHANGED ${someNames(f.changed, NAMES)} with ` : ''}${own ? shortName(f.tool) : headOf(f)}`;
+	const head = `${f.no}. ${files.length ? `CHANGED ${someNames(files, NAMES)} with ` : ''}${own ? shortName(f.tool) : headOf(f)}${meanwhile.length ? ` (${MEANWHILE}: ${someNames(meanwhile, NAMES)})` : ''}`;
 	if (f.repeat) {
 		return `${head} -> not run again: the same was read before`;
 	}
@@ -222,12 +238,20 @@ export interface IAside {
 	/** Another command ran at the same time (of another task, card or chat) and may have written it. */
 	readonly shared?: true;
 }
-/** For the Judge and the last check, behind the name of a file. */
-export const asideText = (a: IAside) => a.shared
-	? `this call does not name it, and another command ran at the same time: ${clip(oneLine(a.command), 200)}. Nobody can tell which of them wrote it, so it is no fault of this task; it is only taken out when the request says that it must stay as it was`
-	: `no call wrote it: it changed while this ran: ${clip(oneLine(a.command), 200)}. What a test or a try-out wrote into real data is a fault; what the request asks for, or somebody else may have saved just then, is none`;
+
+/** AI-43: a file that changed while a command ran that does not name it, and that no tool of the run wrote: nobody can tell whose work it is. */
+export interface IUnsure {
+	readonly path: string;
+	readonly command: string;
+	/** It was not there before the command. */
+	readonly isNew?: true;
+}
 /** What a tool changes by the way because that is its work: the lists of package managers, what test runners and builds keep. */
 const KEPT_BY_TOOLS = /(?:^|\/)(?:package\.json|[\w.-]*lock(?:file)?(?:\.\w+)?|npm-shrinkwrap\.json|pyproject\.toml|Cargo\.toml|go\.(?:mod|sum)|Gemfile|composer\.json|requirements[\w.-]*\.txt|[\w.-]+\.(?:snap|tsbuildinfo|log|map|pyc)|\.coverage)$|(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|__snapshots__|\.[\w-]+)\//i;
+/** Of these, what nobody writes by hand. (A folder "build" often holds code of its own: there only what changes while something is built is made by the build.) */
+const MADE_BY_TOOLS = /\.(?:snap|tsbuildinfo|pyc)$|(?:^|\/)(?:node_modules|coverage|__pycache__|__snapshots__)\//i;
+
+const MADE_BY_BUILDS = /\.map$|(?:^|\/)(?:dist|build|out|target)\//i;
 
 /** Why the built program is not the work as it is now (JobFacts.oldBuild). */
 export interface IOldBuild {
@@ -259,13 +283,13 @@ export class JobFacts {
 	/** Files that went back, and the calls whose own changes went back (what they built is gone). */
 	private readonly back: (IMoment & { readonly task: string; readonly files: readonly string[] })[] = [];
 	private readonly gone = new Set<number>();
-	/** What the commands in the background work on by name (background_id). */
-	private readonly background = new Map<string, IsNamed>();
+	/** The commands in the background, and what they work on by name (background_id). */
+	private readonly background = new Map<string, { readonly words: string; readonly named: IsNamed; readonly kind: IsNamed }>();
 	/** The builds in the commands of tests, and whether each surely ran to its end. */
 	private readonly testBuilds: (IMoment & { readonly command: string; readonly done: boolean })[] = [];
 
-	/** `folders`: those the run works in. */
-	constructor(windows = false, private readonly folders: () => readonly string[] = () => []) {
+	/** `folders`: those the run works in. `isPlanned`: whether the plan of a task says that it changes this file. */
+	constructor(windows = false, private readonly folders: () => readonly string[] = () => [], private readonly isPlanned: (task: string, path: string) => boolean = () => false) {
 		this.evidence = new RunEvidence(windows);
 	}
 
@@ -274,7 +298,8 @@ export class JobFacts {
 		for (const task of job.tasks) {
 			const attempts = task.steps.flatMap(s => s.attempts);
 			const paths = [...new Set(attempts.flatMap(a => a.files.map(f => f.path)))];
-			for (const a of attempts.flatMap(x => x.actions)) {
+			// (each attempt says it for its own calls: a later one may have worked on the file)
+			for (const [a, unsure] of attempts.flatMap(x => { const not = new Set(x.files.filter(f => f.unsure).map(f => f.path)); return x.actions.map(c => [c, not] as const); })) {
 				const changed = a.changed ?? [];
 				// (a job that was read again has the names of the changed files only: the lists of the attempts have the paths)
 				const files = [...new Set(changed.flatMap(name => {
@@ -283,7 +308,7 @@ export class JobFacts {
 				}))];
 				const reads = !changed.length && readOnly(a.tool);
 				const ended = ENDED[a.state];
-				this.facts.push({ task: task.id, no: a.no, tool: a.tool, call: a.on, text: '', readOnly: reads, ok: a.state === 'ok', changed: names(changed), files, aside: [], shared: [], repeat: false, keys: [], earlier: true, ...(ended ? { ended } : {}) });
+				this.facts.push({ task: task.id, no: a.no, tool: a.tool, call: a.on, text: '', readOnly: reads, ok: a.state === 'ok', changed: names(changed), files, aside: [], shared: [], unnamed: a.tool === RUN_COMMAND_TOOL ? files.filter(f => unsure.has(f)) : [], repeat: false, keys: [], earlier: true, ...(ended ? { ended } : {}) });
 				this.evidence.record({ tool: a.tool, args: a.tool === RUN_COMMAND_TOOL ? { command: a.on } : { path: a.on }, text: '', failed: a.state !== 'ok', readOnly: reads, files: files.length ? files : changed });
 			}
 		}
@@ -318,18 +343,25 @@ export class JobFacts {
 		const read = call.args?.path;
 		const cwd = call.args?.cwd;
 		const id = backgroundIdOf(call.args, outcome.text);
-		const names = () => filesOfCommand(words, undefined, typeof cwd === 'string' ? cwd : undefined);
+		const line = () => {
+			// (without a folder, and seen from it: the first one of the run)
+			const top = this.folders()[0];
+			const from = typeof cwd !== 'string' || !cwd ? top : /^(?:[\\/]|[A-Za-z]:[\\/])/.test(cwd) || top === undefined ? cwd : `${top}/${cwd}`;
+			const named = [filesOfCommand(words, undefined, from), ...(from === cwd ? [] : [filesOfCommand(words, undefined, typeof cwd === 'string' && cwd ? cwd : undefined)])];
+			return { words, named: (path: string, isNew?: boolean) => named.some(is => is(path, isNew)), kind: changesByKind(words, from) };
+		};
 		if (id) {
-			this.background.set(id, names());
+			this.background.set(id, line());
 		}
-		const named = call.name === RUN_COMMAND_TOOL && (outcome.overwritten || outcome.overwrittenBeside) ? this.background.get(id ?? String(call.args?.background_id)) ?? names() : undefined;
-		const unnamed = (paths: readonly string[] = []) => named ? paths.filter(p => !named(p)) : [];
+		const ran = call.name === RUN_COMMAND_TOOL && files.length ? this.background.get(id ?? String(call.args?.background_id)) ?? line() : undefined;
+		const were = new Set([...outcome.overwritten ?? [], ...outcome.overwrittenBeside ?? []]);
+		const unnamed = (paths: readonly string[] = []) => ran ? paths.filter(p => !ran.named(p, !were.has(p)) && !ran.kind(p)) : [];
 		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });
 		this.facts.push({
-			task, no, tool: call.name, call: words, text, readOnly, at: Date.now(),
+			task, no, tool: call.name, call: words, ...(ran && ran.words !== words ? { ran: ran.words } : {}), text, readOnly, at: Date.now(),
 			ok: callWorked(outcome.text, !!outcome.isError) && !outcome.blocked && !outcome.notRun && !outcome.commandFailed && !call.argsProblem,
 			changed: outcome.made?.length ? outcome.made : files.length ? files : outcome.realChange ? [words || shortName(call.name)] : [],
-			files, aside: unnamed(outcome.overwritten), shared: unnamed(outcome.overwrittenBeside), repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
+			files, aside: unnamed(outcome.overwritten), shared: unnamed(outcome.overwrittenBeside), unnamed: unnamed(files), repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
 			...(ended ? { ended } : {}), ...(call.name === READ_FILE_TOOL && typeof read === 'string' ? { read } : {}), ...(call.name === LOOK_AT_IMAGE_TOOL && typeof read === 'string' ? { picture: read } : {}), ...(outcome.passed ? { passed: outcome.passed } : {})
 		});
 	}
@@ -349,12 +381,13 @@ export class JobFacts {
 		if (!all.length) {
 			return 'Nothing: no tool was called and nothing was changed.';
 		}
-		const whole = all.map(didLine).join('\n');
+		const unsure = this.unsurePaths(task);
+		const whole = all.map(f => didLine(f, unsure)).join('\n');
 		if (whole.length <= max) {
 			return whole;
 		}
 		const work = all.filter(f => !f.readOnly);
-		const lines = (work.length ? work : all).map(didLine);
+		const lines = (work.length ? work : all).map(f => didLine(f, unsure));
 		const count = newestThatFit(lines.map(l => l.length + 1), max - 80);
 		return [
 			...(count < lines.length ? [`[cut: ${lines.length - count} earlier calls]`] : []), ...lines.slice(-count),
@@ -395,7 +428,8 @@ export class JobFacts {
 
 	/** The last calls with what they gave in a few words, one line each (for the Judge). */
 	last(task: string | undefined, count: number): string[] {
-		return this.list(task, true).slice(-count).map(lastLine);
+		const unsure = this.unsurePaths(task);
+		return this.list(task, true).slice(-count).map(f => lastLine(f, unsure));
 	}
 
 	/** The files the work was done with: every one that was read. */
@@ -419,9 +453,9 @@ export class JobFacts {
 		const sure = new Map<string, IAside & { readonly task: string }>();
 		const maybe: (IAside & { readonly task: string })[] = [];
 		for (const f of this.list(undefined)) {
-			const data = (p: string) => !isOwnCode(p) && !KEPT_BY_TOOLS.test(p.replaceAll('\\', '/'));
-			f.aside.filter(p => data(p) && !known.has(p) && !sure.has(p)).forEach(path => sure.set(path, { path, command: f.call, task: f.task }));
-			maybe.push(...f.shared.filter(p => data(p) && !known.get(p)?.has(f.task)).map(path => ({ path, command: f.call, task: f.task, shared: true as const })));
+			const data = (p: string) => !isOwnCode(p) && !KEPT_BY_TOOLS.test(p.replaceAll('\\', '/')) && !isTemporary(p, this.folders());
+			f.aside.filter(p => data(p) && !known.has(p) && !sure.has(p)).forEach(path => sure.set(path, { path, command: f.ran ?? f.call, task: f.task }));
+			maybe.push(...f.shared.filter(p => data(p) && !known.get(p)?.has(f.task)).map(path => ({ path, command: f.ran ?? f.call, task: f.task, shared: true as const })));
 			f.files.filter(p => !f.aside.includes(p) && !f.shared.includes(p)).forEach(p => getOrSet(known, p, new Set<string>()).add(f.task));
 		}
 		const of = (a: { readonly task: string }) => task === undefined || a.task === task;
@@ -429,6 +463,35 @@ export class JobFacts {
 		// (the first one of each file; one that surely changed it says more than two that may have)
 		maybe.filter(of).forEach(a => out.some(o => o.path === a.path) || out.push(a));
 		return out.map(({ path, command, shared }) => ({ path, command, ...(shared ? { shared } : {}) }));
+	}
+
+	/**
+	 * AI-43: the files that only changed while commands ran that do not name them. No tool of the run wrote them, and no plan
+	 * says that the task changes them. The command may have written them, or another one, the user or another program: so
+	 * they are never a fault, and nobody puts them back. (Seen in a real run: another program changed a file during a test,
+	 * and the last check had it taken out again.) What only builds and test runners write is their work.
+	 * `task`: as it is for this task; without one: those that are nobody's.
+	 */
+	unsure(task?: string): IUnsure[] {
+		const all = this.facts.filter(f => f.files.length);
+		const isMade = (p: string, command: string) => { const file = inFolder(p, this.folders())?.rest ?? p.replaceAll('\\', '/'); return MADE_BY_TOOLS.test(file) || (MADE_BY_BUILDS.test(file) && buildsProgram(command)); };
+		const isOwn = (f: IFact, p: string) => !f.unnamed.includes(p) || this.isPlanned(f.task, p) || isMade(p, f.ran ?? f.call);
+		const own = new Set(all.filter(f => task === undefined || f.task === task).flatMap(f => f.files.filter(p => isOwn(f, p))));
+		const out = new Map<string, IUnsure>();
+		for (const f of this.list(task)) {
+			f.unnamed.filter(p => !own.has(p) && !out.has(p)).forEach(path => out.set(path, { path, command: f.ran ?? f.call, ...(f.aside.includes(path) || f.shared.includes(path) || f.earlier ? {} : { isNew: true as const }) }));
+		}
+		return [...out.values()];
+	}
+
+	/** Whether the work changed anything after this call. (What nobody knows the author of is no work.) */
+	changedAfter(no: number): boolean {
+		const unsure = this.unsurePaths(undefined);
+		return this.list(undefined).some(f => f.no > no && changedBy(f, unsure).own.length > 0);
+	}
+
+	private unsurePaths(task: string | undefined): ReadonlySet<string> {
+		return new Set(this.unsure(task).map(u => u.path));
 	}
 
 	/** AI-35: the pictures its calls made or looked at, the newest first. */
@@ -486,6 +549,21 @@ export class JobFacts {
 		return build && { files, command: build.command, no: Math.max(0, half?.no ?? 0, ...newer.map(x => x.no)), ...(half ? { half: true } : {}) };
 	}
 
+	/**
+	 * AI-36: the task changed its code, or that went back, after a call of it wrote this file the last time (or none did):
+	 * what is in it can be of the work before. A command that writes the same again changes nothing, so nobody sees it: the
+	 * same command after the last change counts. A page and its style are code here (a picture shows them), but not the pages
+	 * of a report.
+	 */
+	isOlderThanCode(path: string, task: string): boolean {
+		const mine = this.list(task).filter(f => !this.gone.has(f.no));
+		const wrote = mine.findLast(f => f.files.some(p => isSameFile(p, path)));
+		const newer = [...mine, ...this.back.filter(b => b.task === task)].filter(x => (!wrote || isLater(x, wrote))
+			&& x.files.some(p => (isOwnCode(p) || (isProgramFile(p) && !isAmongResults(p, this.folders()))) && !isTemporary(p, this.folders())));
+		return newer.length > 0 && !mine.some(f => f.tool === RUN_COMMAND_TOOL && f.ok && newer.every(x => isLater(f, x))
+			&& wrote?.tool === RUN_COMMAND_TOOL && f.call === wrote.call);
+	}
+
 	/** Whether a file was written by a tool that is given its content, not by a command. */
 	writtenByTool(path: string): boolean {
 		// (the whole path: src/a.js is not what out/a.js is built from)
@@ -504,7 +582,8 @@ export class JobFacts {
 	 */
 	shows(task: string | undefined, words: string, others: readonly string[] = []): boolean {
 		const facts = this.list(task);
-		const texts = [facts.map(didLine).join('\n'), ...others];
+		const unsure = this.unsurePaths(task);
+		const texts = [facts.map(f => didLine(f, unsure)).join('\n'), ...others];
 		return isShown(words, [...facts, ...texts.map(text => ({ text, keys: keysOf(text) }))]);
 	}
 }

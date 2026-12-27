@@ -440,6 +440,25 @@ suite('AI-07 the closed loop', () => {
 			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt says red (has a.txt red)', 'task T4 by acceptance: Put right: Make it red', 'R1 met', 'end done'
 		]);
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), b.files.get('c.txt'), b.count('accept'), r.job.requirements[0].why], ['done', 'red', 'red', 2, undefined]);
+		// (it is said how many tests run again, and what came out: in a long job that takes a while)
+		assert.deepStrictEqual(b.story('note').filter(n => /tests/.test(n)), ['note: The tests of all finished tasks run once more: 2.', 'note: Of these 2 tests, 1 failed.', 'note: The tests of all finished tasks run once more: 3.', 'note: None of these 3 tests failed.']);
+	});
+
+	test('AI-36: the acceptance says how many of the tests gave no result', async () => {
+		const b: EngineBench = bench({}, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['b.txt says red'], changes: ['b.txt'] }]),
+			cases: user => ({ cases: [user.includes('- a.txt says red') ? proof('a.txt says red', 'has a.txt red') : proof('b.txt says red', 'has b.txt red')] }),
+			accept: () => ({ requirements: [{ id: 'R1', state: 'met', why: '', missing: '', untested: '' }], left_out: [] }),
+			work: { T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('b.txt', 'red')), say('b.txt is red.')] }
+		}, {
+			// (the test of the first task hangs once the second one has done its work)
+			runCheck: async command => {
+				const hangs = command === 'has a.txt red' && b.files.has('b.txt');
+				return { exitCode: hangs ? 124 : b.files.get(command.split(' ')[1]) === 'red' ? 0 : 1, output: command, timedOut: hangs, changed: [], ms: 1 };
+			}
+		});
+		await b.run();
+		assert.deepStrictEqual(b.story('note').filter(n => /tests?\b/.test(n)), ['note: The tests of all finished tasks run once more: 2.', 'note: One test was stopped because it took too long, but ended by itself before: it runs once more with more time, up to 300 seconds.', 'note: None of these 2 tests failed. 1 gave no result.']);
 	});
 
 	test('the acceptance: what nobody asked to change is put back, once; what stood nowhere is no such change', async () => {
@@ -487,7 +506,7 @@ suite('AI-07 the closed loop', () => {
 				since: async (point, paths) => paths.map(path => ({ path, before: kept.get(point)?.get(path), after: b.files.get(path) })).filter(f => f.before !== f.after),
 				// (the user saved the file while it was away)
 				putBack: async point => point.startsWith('before the change of') ? 'Not put back: b.txt: somebody else changed it.' : undefined,
-				release: async () => undefined,
+				release: async () => undefined, contentOf: async () => undefined,
 				tryOut: async () => async () => { }
 			}
 		});
@@ -517,6 +536,7 @@ suite('AI-07 the closed loop', () => {
 			}, {
 				points: {
 					keep: async title => { order.push(`keep ${title}`); return String(kept.push(new Map(b.files))); },
+					contentOf: async () => undefined,
 					since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1].get(path), after: b.files.get(path) })).filter(f => f.before !== f.after),
 					putBack: async (point, paths) => {
 						order.push(`put back ${paths.join()} ${kept[Number(point) - 1].get(paths[0])}`);

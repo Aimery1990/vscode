@@ -4,7 +4,7 @@
 
 import { plain, quotedIn } from './jobGraph.js';
 import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
-import { progressWords } from './jobText.js';
+import { isUpToTheRequest, NOT_AGAIN, progressWords } from './jobText.js';
 
 /*
  * AI-07: how the work on a step goes on (section 9 of the specification). What the tests can say is never asked from a
@@ -255,7 +255,6 @@ export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly 
 	});
 }
 
-const NOT_AGAIN = 'Not run again at this look';
 const isLeft = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(NOT_AGAIN);
 /** Nobody looked, because something else has to be put right first. */
 export const SKIPPED = { look: 'Not looked at: a test that runs failed first', test: 'Not checked: a test failed first', text: 'Not checked: the text has to be corrected first' } as const;
@@ -290,7 +289,31 @@ export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): stri
 		return undefined;
 	}
 	const end = runs.findIndex(a => outcomeOf(a, id)!.got !== 'not_run');
-	return `${NOT_AGAIN}: it gave no result ${end < 0 ? runs.length : end} times in a row${last.why ? ` (${last.why})` : ''}. It runs when the step is reported`;
+	return `${NOT_AGAIN} at this look: it gave no result ${end < 0 ? runs.length : end} times in a row${last.why ? ` (${last.why})` : ''}. It runs when the step is reported`;
+}
+
+/** AI-36: from here on a test is slow: it is not run where nothing depends on it. */
+const SLOW_MS = 20_000;
+
+/**
+ * AI-36: why a test of an earlier step is not run at this check; undefined: it runs. Only when a test of the step itself has
+ * failed: then the step is not taken now, and before it is taken they all run.
+ * - Its step was taken without a result of it, and here it gave none again for the same reason: it says nothing new. (After
+ *   Continue it runs again: something may be different then.)
+ * - A slow one waits for the next report.
+ */
+export function notNow(task: IJobTask, attempt: IJobAttempt, c: IJobCase, failed: boolean): string | undefined {
+	if (!failed) {
+		return undefined;
+	}
+	const home = stepOfId(c.id);
+	const all = task.steps.flatMap(s => s.attempts.map(a => ({ a, of: s.id, r: outcomeOf(a, c.id) })));
+	const tried = all.slice(Math.max(0, all.findLastIndex(x => x.a.start === 'resume'))).filter(x => x.r && !isLeft(x.r) && !isSkipped(x.r));
+	const [last, before] = tried.reverse();
+	if (last && before && last.of !== home && all.every(x => !x.r || x.r.got === 'not_run') && kindOf(last.r!) === kindOf(before.r!)) {
+		return `${NOT_AGAIN}: its step was taken without a result of it, and it gave none after that either${last.r!.why ? ` (${last.r!.why})` : ''}`;
+	}
+	return !isLook(attempt) && (last?.r?.ms ?? 0) >= SLOW_MS ? SKIPPED.test : undefined;
 }
 
 /**
@@ -298,7 +321,8 @@ export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): stri
  * checkpoint or a stall `continue` means that the Executor finishes the step, it is not taken yet. (AI-37: there it is only
  * said while something moves. That nothing failed is not enough: a test without a result says nothing, and that everything
  * passes is said once, also when the Judge sent the work back since then: who said what is missing looks whether it is there.
- * Whether the work is finished is for the Judge to see, see takesAsItIs.)
+ * Whether the work is finished is for the Judge to see, see takesAsItIs. AI-36: nor is a step taken by rule with a file the
+ * request names that is not there, or is another one than the finished work gives.)
  */
 export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
 	const looked = isLook(attempt);
@@ -318,7 +342,7 @@ export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly p
 		const c = step.cases.find(x => x.id === r.id);
 		return c?.how === 'auto' ? r.got !== 'fail' : r.got === 'not_run' && isRead(c);
 	});
-	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || (!passed && !noVerifier)) {
+	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || open.some(isUpToTheRequest) || (!passed && !noVerifier)) {
 		return undefined;
 	}
 	const all = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'

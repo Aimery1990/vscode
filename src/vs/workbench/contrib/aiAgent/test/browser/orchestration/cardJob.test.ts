@@ -241,7 +241,7 @@ class CardBench extends Disposable {
 		if (!ctx.allowedFolders.some(f => file.startsWith(`${f}/`))) {
 			return { text: refusalResultFor({ whereToAdd: 'the card' }, { kind: 'folder', missing: '/out', whereToAdd: 'the card', error: `Refused: ${path} is not in the allowed folders.` }), isError: true };
 		}
-		const before = await this.text(file);
+		const before = ctx.given?.toString() ?? await this.text(file);
 		if (tool === 'anyagent_read_file') {
 			return before === undefined ? failed(`${path} does not exist`) : { text: JSON.stringify(args.whole_text ? { success: true, text: before } : { success: true, path, content: before.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n') }), isError: false };
 		}
@@ -347,6 +347,26 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([b.now().tokens, r.usage.total].map(n => n - secondLooks(b)), [880, 880]);
 		const events = await b.eventsOf(r);
 		assert.deepStrictEqual(events.saved, events.live);
+	});
+
+	test('AI-36: what a test wrote in a file of results goes back at once; whoever checks the work still reads it with the tool', async () => {
+		const FACTS = '/p/results/facts.json', LINE = 'a.txt says red';
+		const b = bench();
+		const there: (string | undefined)[] = [];
+		b.during = async (tool, args) => { if (tool === 'anyagent_read_file' && !args.whole_text && args.path === FACTS) { there.push(await b.text(FACTS)); } };
+		const r = await b.run({
+			files: { 'a.txt': 'green' },
+			roles: {
+				...RED,
+				cases: () => jsonReply({ cases: [{ covers: LINE, what: 'It runs', kind: 'new', how: 'command', command: 'put results/facts.json {"seen":"crimson"} && has a.txt red' }, { covers: LINE, what: 'What the program showed', kind: 'new', how: 'look' }] }),
+				check: text => there.length ? jsonReply({ results: [...text.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It was seen', evidence: 'crimson' })), false_claim: '', wrong_language: false }) : act(read('results/facts.json'))
+			},
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([endOf(r), there, await b.text(FACTS)], [{
+			stopReason: 'done', done: '1 of 1', continues: false, notices: [`The test T1/S1/C1 itself changed ${FACTS}. It was put back to what it was before the test.`]
+		}, [undefined], undefined], JSON.stringify(b.transport.roleRequests.map(x => [x.role, x.read.slice(-600)])));
+		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
 	});
 
 	/** Two tasks that both change a.txt, which their plan does not say (else they would not be done at the same time), and a third one that needs both. */

@@ -4,12 +4,14 @@
 
 import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
-import { commitReminder, someNames } from '../restorePoints.js';
+import { commitReminder, IPerhapsOwn, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
 import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
+import { howChanged, isUpToTheRequest } from './jobText.js';
+import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -220,7 +222,7 @@ function gifts(job: IJob, t: IJobTask): string {
 	const text = [...new Set(from)].filter(x => x.result || x.artifacts.length).map(x => [
 		`${x.id} ${x.title}`,
 		x.result ? cut(x.resultInFull ?? x.result, LIMITS.result) : x.artifacts.map(a => `${a.name}: ${cut(allOf(a) ?? '', LIMITS.artifact)}`).join('\n'),
-		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${f.change})`).join(', ')}` : ''
+		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${howChanged(f)})`).join(', ')}` : ''
 	].filter(l => l).join('\n')).join('\n\n');
 	return section(children.length ? 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', withReadAgain(text));
 }
@@ -270,9 +272,13 @@ export function planAcceptedMessage(t: IJobTask, first: IJobStep): string {
 	return paragraphs('The plan is taken.', stepMessage(t, first));
 }
 
-export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, notCommitted: readonly string[]): string {
+/** What is not committed when the job commits: files of the work, and those a command of the task has perhaps written. */
+export interface IOpenCommits { readonly own: readonly string[]; readonly perhaps: readonly IPerhapsOwn[] }
+export const isOpenCommit = (c: IOpenCommits) => c.own.length + c.perhaps.length > 0;
+
+export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, notCommitted: IOpenCommits): string {
 	const n = planSteps(t).indexOf(step) + 1;
-	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, notCommitted.length ? commitReminder(notCommitted) : '', stepMessage(t, next));
+	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, isOpenCommit(notCommitted) ? commitReminder(notCommitted.own, notCommitted.perhaps) : '', stepMessage(t, next));
 }
 
 /** What the tests gave that still count: the Judge can have taken a wrong one out. */
@@ -287,19 +293,27 @@ function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[
 			c?.covers && plain(c.covers) !== plain(c.what) ? `  It has to show: ${c.covers}` : '',
 			c?.how === 'command' ? `  Command: ${c.command}` : c?.how === 'file' ? `  File: ${c.file}${c.contains ? ` must contain: ${c.contains}` : ' must be there'}` : '',
 			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '',
-			r.why && !(c?.how === 'command' && r.evidence) ? `  ${r.why}` : ''
+			// (a file the request names is missing as well: said now, or the next report ends with it)
+			r.why && (!(c?.how === 'command' && r.evidence) || r.why.includes(UP_TO_THE_REQUEST)) ? `  ${withoutQuestion(r.why)}` : ''
 		].filter(x => x).join('\n');
 	});
+}
+
+/** AI-36: what no test could decide: a file the request names is not there, or says something else. */
+function openLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[] {
+	return countedResults(t, attempt).filter(isUpToTheRequest).map(r => `- ${step.cases.find(x => x.id === r.id)?.what ?? `A test of an earlier step (${r.id})`}${r.why ? `\n  ${withoutQuestion(r.why)}` : ''}`);
 }
 
 const reportAgain = (t: IJobTask) => currentPlan(t)?.by === 'planner' ? `call ${SUBMIT_STEP_TOOL} again` : 'reply with the result';
 
 function takenBack(attempt: IJobAttempt): string {
-	const left = attempt.notBack ?? [];
-	const back = attempt.files.map(f => f.path).filter(p => !left.includes(p));
+	const unsure = attempt.files.filter(f => f.unsure).map(f => f.path);
+	const left = (attempt.notBack ?? []).filter(p => !unsure.includes(p));
+	const back = attempt.files.map(f => f.path).filter(p => !left.includes(p) && !unsure.includes(p));
 	return attempt.judgment?.keep !== false ? '' : [
 		back.length ? `Your last changes were taken back: ${back.join(', ')} ${back.length > 1 ? 'are' : 'is'} as before this attempt.` : '',
-		left.length ? `Your last changes in ${left.join(', ')} are still there: they could not be taken back, for somebody else changed ${left.length > 1 ? 'these files' : 'this file'} too, or may have. Read ${left.length > 1 ? 'them' : 'it'} before you go on.` : ''
+		left.length ? `Your last changes in ${left.join(', ')} are still there: they could not be taken back, for somebody else changed ${left.length > 1 ? 'these files' : 'this file'} too, or may have. Read ${left.length > 1 ? 'them' : 'it'} before you go on.` : '',
+		unsure.length ? `${unsure.join(', ')} changed while a command ran that does not name ${unsure.length > 1 ? 'them' : 'it'}. Nobody knows whether that command wrote ${unsure.length > 1 ? 'them' : 'it'}, so ${unsure.length > 1 ? 'they were' : 'it was'} left as ${unsure.length > 1 ? 'they are' : 'it is'}.` : ''
 	].filter(x => x).join(' ');
 }
 
@@ -309,11 +323,13 @@ const FIND_THE_CAUSE = 'First make sure of the cause. An output that only says t
 /** RETRY: what failed and what has to be done now. */
 export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
 	const failed = failedLines(t, step, attempt);
+	const open = openLines(t, step, attempt);
 	const tests = countedResults(t, attempt);
 	const passed = tests.filter(r => r.got === 'pass').length;
 	return paragraphs(
 		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now${step.calledLike?.length ? ' (where it says something else than "Called like this", it counts)' : ''}:\n${bullets(step.expected)}` : '',
 		failed.length ? `NOT DONE YET. ${passed} of ${tests.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
+		open.length ? `Nobody could see whether ${open.length === 1 ? 'this is' : 'these are'} right:\n${open.join('\n')}` : '',
 		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
 		failed.length ? FIND_THE_CAUSE : '',
 		// (seen in a real run: the user read "the row now explains ..., I ran the exact checker command from the failure")
@@ -335,19 +351,19 @@ export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt, b
 }
 
 /** Everything is accepted; what is left is a commit, or the text the user reads. */
-export function closingMessage(t: IJobTask, o: { readonly commit: readonly string[]; readonly final: boolean; readonly answerTool?: string }): string {
+export function closingMessage(t: IJobTask, o: { readonly commit: IOpenCommits; readonly final: boolean; readonly answerTool?: string }): string {
 	return paragraphs(
 		'EVERYTHING IS ACCEPTED. Change nothing any more.',
-		o.commit.length ? commitReminder(o.commit) : '',
+		isOpenCommit(o.commit) ? commitReminder(o.commit.own, o.commit.perhaps) : '',
 		!o.final ? 'Then reply with one sentence.'
-			: `${o.commit.length ? 'Then give' : 'Give'} the final answer for the user${o.answerTool ? ` with ${o.answerTool}` : ''}: the result of the whole task, not only of the last step. What was done:\n${withReadAgain(cut(resultText(t), LIMITS.answerSteps))}`
+			: `${isOpenCommit(o.commit) ? 'Then give' : 'Give'} the final answer for the user${o.answerTool ? ` with ${o.answerTool}` : ''}: the result of the whole task, not only of the last step. What was done:\n${withReadAgain(cut(resultText(t), LIMITS.answerSteps))}`
 	);
 }
 
 /** What the Executor said about accepted work; the program's own words when it never reported. */
 export function acceptedText(a: IJobAttempt | undefined): string {
 	return !a?.report ? '' : a.report.by !== 'stall' && a.report.by !== 'checkpoint' ? allOf(a.report)!
-		: `${a.check.every(r => r.got === 'pass') ? 'It is done and all its tests passed.' : 'No test of it failed, and some gave no result.'} The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
+		: `${a.check.every(r => r.got === 'pass') ? 'It is done and all its tests passed.' : 'No test of it failed, and some gave no result.'} The AI gave no report of its own.${a.files.some(f => !f.unsure) ? ` Files: ${a.files.filter(f => !f.unsure).map(f => f.path).join(', ')}` : ''}`;
 }
 
 /** What the other tasks and the final answer get from a task: the reports of its accepted steps. */

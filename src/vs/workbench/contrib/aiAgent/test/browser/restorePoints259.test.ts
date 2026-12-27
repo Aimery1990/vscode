@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../base/common/event.js';
@@ -31,7 +32,8 @@ import { effectiveAiAgentConfig, IAiAgentConfig } from '../../common/aiAgentConf
 import { IAiAgentProgress, pickAiAgentProgress } from '../../common/aiAgentProgress.js';
 import { IAiAgentRunInProgress } from '../../common/aiAgentRunInProgress.js';
 import { buildPlanRequest, IntentTracker, parseIntentPlan } from '../../common/intentPlan.js';
-import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, newRestoreIndex, parseRestoreIndex, RESTORE_LIMITS, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../../common/restorePoints.js';
+import { pictureTypeOf } from '../../common/pictures.js';
+import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, newRestoreIndex, NOT_KEPT, parseRestoreIndex, RESTORE_LIMITS, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../../common/restorePoints.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
@@ -76,14 +78,16 @@ suite('CI-259 restore points of the files a run changed', () => {
 	type D = ReturnType<typeof disk>;
 
 	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true, ...o });
-	/** One call of the run that writes files (undefined: deletes), the way a file tool does it. */
+	/** One call of the run that writes files (undefined: deletes), the way a file tool does it, and a picture the way a command does. */
 	async function change(d: D, run: RestorePointRun, texts: Record<string, string | VSBuffer | undefined>) {
 		const call = run.begin();
 		const list = [];
 		for (const [path, text] of Object.entries(texts)) {
 			const before = await d.files.exists(URI.file(path)) ? (await d.files.readFile(URI.file(path))).value : undefined;
 			call.hold(path, before?.buffer);
-			await call.aboutToChange(path);
+			if (!(text instanceof VSBuffer) || !pictureTypeOf(text.buffer)) {
+				await call.aboutToChange(path);
+			}
 			if (text === undefined) {
 				await d.files.del(URI.file(path));
 			} else {
@@ -272,6 +276,118 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.strictEqual(await d.read('/proj/a.ts'), 'start');
 	});
 
+	/** The beginning of a real picture, then anything. */
+	const picture = (rest: string, size = 0) => VSBuffer.concat([VSBuffer.wrap(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0])), VSBuffer.fromString(rest.padEnd(size, 'p'))]);
+
+	test('AI-36: a picture is kept and goes back as it was; it is named, and never shown as text', async () => {
+		const d = disk();
+		const bytes = async (path: string) => (await d.files.readFile(URI.file(path))).value;
+		await d.write('/proj/hero.png', picture('one'));
+		await d.write('/proj/logo.jpg', VSBuffer.wrap(new Uint8Array([0xFF, 0xD8, 0xFF, 0, 7])));
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, run, { '/proj/hero.png': picture('two'), '/proj/logo.jpg': undefined, '/proj/new.png': picture('three') });
+		await run.keep('item 1 (All)');
+		assert.strictEqual((await use(run, { action: 'list' })).data.some_contents_not_kept, undefined);
+		const { changes } = (await use(run, { action: 'compare', point: 1 })).data;
+		assert.deepStrictEqual(String(changes).split('\n').sort(), ['hero.png: changed since (a picture)', 'logo.jpg: deleted since (a picture)', 'new.png: created since (a picture)']);
+		const r = await use(run, { action: 'restore', point: 1, path: '*' });
+		assert.deepStrictEqual([[...r.data.put_back as string[]].sort(), (await bytes('/proj/hero.png')).equals(picture('one')), [...(await bytes('/proj/logo.jpg')).buffer], await d.read('/proj/new.png')], [['hero.png', 'logo.jpg', 'new.png (removed: it did not exist)'], true, [0xFF, 0xD8, 0xFF, 0, 7], undefined]);
+		// (nothing of it is given to a model or a list of changes as text)
+		assert.ok(!JSON.stringify(r).includes('PNG'), JSON.stringify(r).slice(0, 600));
+	});
+
+	test('AI-36: the pictures of a run stay under 60 MB by themselves: the oldest ones go, never one of the newest point, and no copy of a text', async function () {
+		this.timeout(20000);
+		const d = disk();
+		await d.write('/proj/a.ts', 'v0');
+		await d.write('/proj/shot.png', picture('0', 1.9 * 1024 * 1024));
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		for (let i = 1; i <= 40; i++) {
+			await change(d, run, { '/proj/shot.png': picture(`${i}`, 1.9 * 1024 * 1024), '/proj/a.ts': `v${i}` });
+			await run.keep(`item ${i} (I)`);
+		}
+		const index = await indexOf(d, run.id);
+		const texts = index.points.map(p => contentsAt(index, p.n).get('/proj/a.ts'));
+		assert.deepStrictEqual([index.points.length, texts.includes(NOT_KEPT), index.pictures!.length], [41, false, 31]);
+		assert.ok(index.pictures!.reduce((n, h) => n + index.sizes[h], 0) <= RESTORE_LIMITS.pictureBytes);
+		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
+		// the text goes back from every point, the picture only from the newer ones
+		const early = await use(run, { action: 'restore', point: 3 });
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), early.data.put_back], ['v2', ['a.ts']]);
+		await use(run, { action: 'restore', point: 40, path: '*' });
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), (await d.read('/proj/shot.png'))!.includes('39p')], ['v39', true]);
+	});
+
+	test('AI-36: new pictures only tests made go before a picture that was there, and pictures do not push out the text a note names', async function () {
+		this.timeout(20000);
+		const d = disk();
+		const size = 1.9 * 1024 * 1024;
+		await d.write('/proj/logo.png', picture('yesterday'));
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		const job = run.forJob(() => { });
+		const keep = async (files: Record<string, string | VSBuffer>, title: string) => {
+			await change(d, run, files);
+			const point = (await job.keep(title, true))!;
+			await job.release(point, title, Object.keys(files));
+			return point;
+		};
+		for (let i = 1; i <= RESTORE_LIMITS.points - 6; i++) {
+			await change(d, run, { '/proj/a.ts': `v${i}` });
+			await run.keep(`item ${i} (I)`);
+		}
+		const mine = await keep({ '/proj/logo.png': picture('of the user'), '/proj/notes.txt': 'of the user' }, 'after the test C1');
+		for (let i = 1; i <= 8; i++) {
+			const shots = (of: number) => [1, 2, 3, 4, 5, 6].map(n => `/proj/results/${of}-${n}.png`);
+			await keep(Object.fromEntries(shots(i).map(p => [p, picture(p, size)])), `after the test ${i}`);
+			await change(d, run, Object.fromEntries(shots(i).map(p => [p, undefined])));
+		}
+		const index = await indexOf(d, run.id);
+		assert.deepStrictEqual([(await job.contentOf(mine, '/proj/logo.png'))?.equals(picture('of the user')), (await job.contentOf(mine, '/proj/notes.txt'))?.toString()], [true, 'of the user']);
+		const first = await job.contentOf(mine.replace(/\/.*$/, '/1'), '/proj/logo.png');
+		assert.deepStrictEqual([first?.equals(picture('yesterday')), index.points.length, index.pictures!.length], [true, RESTORE_LIMITS.points, 2 + 31]);
+	});
+
+	test('AI-36: what a file was at a point, as it was on the disk; a file that is protected now stays out', async () => {
+		const d = disk();
+		await d.write('/proj/shot.png', picture('one'));
+		await d.write('/proj/big.bin', VSBuffer.wrap(new Uint8Array([1, 0, 2, 0])));
+		let isSecret = false;
+		const run = await RestorePointRun.open(host(d, { isProtected: async p => isSecret && p.endsWith('.txt') }), 'card', undefined);
+		await change(d, run, { '/proj/shot.png': picture('two'), '/proj/a.txt': 'text', '/proj/big.bin': 'now a text' });
+		const job = run.forJob(() => { });
+		const point = (await job.keep('item 1'))!;
+		await change(d, run, { '/proj/shot.png': undefined, '/proj/a.txt': 'later' });
+		const of = async (path: string, at = point) => (await job.contentOf(at, path))?.toString();
+		const first = point.replace(/\/.*$/, '/1');
+		assert.deepStrictEqual([await of('/proj/shot.png') === picture('two').toString(), await of('/proj/shot.png', first) === picture('one').toString(), await of('/proj/a.txt'), await of('/proj/a.txt', first), await of('/proj/big.bin', first), await of('/proj/none.txt'), await of('/proj/a.txt', 'gone/7')],
+			[true, true, 'text', undefined, undefined, undefined, undefined]);
+		isSecret = true;
+		assert.strictEqual(await of('/proj/a.txt'), undefined);
+	});
+
+	test('AI-36: the pictures of all runs stay under 200 MB by themselves: those of the runs used longest ago go, their texts stay', async () => {
+		const d = disk();
+		const day = 24 * 60 * 60 * 1000, mb = 1024 * 1024;
+		const now = Date.now();
+		const add = async (id: string, days: number, pictures: number) => {
+			const index = newRestoreIndex(id, 'k', new Date(now - days * day).toISOString());
+			const file = (hash: string) => ({ last: hash });
+			Object.assign(index, { sizes: { text: 40 * mb, shot: pictures * mb }, pictures: ['shot'], files: { '/proj/a.ts': file('text'), '/proj/shot.png': file('shot') } });
+			index.points[0].files = { '/proj/a.ts': 'text', '/proj/shot.png': 'shot' };
+			await d.write(`${ROOT.path}/${id}/index.json`, JSON.stringify(index));
+			await d.write(`${ROOT.path}/${id}/contents/text`, 'x');
+			await d.write(`${ROOT.path}/${id}/contents/shot`, 'x');
+		};
+		await add('six', 6, 60);
+		await add('five', 5, 60);
+		await add('four', 4, 60);
+		await add('today', 0.5, 90);
+		await cleanRestorePoints(d.files, ROOT, 'mine', now);
+		assert.deepStrictEqual([await d.kept('six'), await d.kept('five'), (await d.kept('four')).sort(), (await d.kept('today')).sort()], [['text'], ['text'], ['shot', 'text'], ['shot', 'text']]);
+		const index = await indexOf(d, 'six');
+		assert.deepStrictEqual([Object.keys(index.sizes), index.pictures ?? [], index.points[0].files, Date.parse(index.usedAt) < now - 5 * day], [['text'], [], { '/proj/a.ts': 'text', '/proj/shot.png': NOT_KEPT }, true]);
+	});
+
 	test('old runs are cleaned: unused for 14 days, then the oldest while all are over 300 MB; never this run or one of today', async () => {
 		const d = disk();
 		const day = 24 * 60 * 60 * 1000;
@@ -354,8 +470,8 @@ suite('CI-259 restore points of the files a run changed', () => {
 	// ----- with the real file and command tools -----
 
 	const TREE = '/proj';
-	/** git, for one repository at /proj: `state` is what `git status` lists, `head` the texts of HEAD. */
-	interface IFakeGit { state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
+	/** git, for one repository at /proj: `run` is what a command with "change.js" does (`everyCommand`: any), `state` is what `git status` lists, `head` the texts of HEAD, `attributes` those of every file, `sizes` what the index says. */
+	interface IFakeGit { everyCommand?: true; ignored?: readonly string[]; attributes?: Record<string, string>; sizes?: Record<string, number>; state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
 
 	async function setup(d: D) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
@@ -374,16 +490,36 @@ suite('CI-259 restore points of the files a run changed', () => {
 		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
 		const done = (stdout: string, exitCode = 0): IGitExecResult => ({ exitCode, stdout, stderr: '', durationMs: 1, timedOut: false });
 		inst.stub(ILocalGitService, {
-			execShell: async (_id: string, req: IShellExecRequest) => { git.scripts.push(req.script); if (req.script.includes('change.js')) { await git.run(req.script); } return done('ok\n'); },
+			execShell: async (_id: string, req: IShellExecRequest) => { git.scripts.push(req.script); if (git.everyCommand || req.script.includes('change.js')) { await git.run(req.script); } return done('ok\n'); },
 			exec: async (_id: string, args: readonly string[]) => {
 				git.asked.push(args);
 				const line = args.join(' ');
 				if (line.includes('rev-parse')) {
-					return done(`${TREE}\n`);
+					return done(args.includes('--git-path') ? '.git/index\n.git/info/exclude\n' : `${TREE}\n`);
 				}
 				if (line.includes('status')) {
 					const z = '0'.repeat(40);
 					return done([`# branch.oid ${oid}`, '# branch.head main', ...git.state.map(f => f.line ? `${f.line.replaceAll('OID', z)}` : f.isNew ? `? ${f.rel}` : `1 .M N... 100644 100644 100644 ${z} ${z} ${f.rel}`)].join('\0') + '\0');
+				}
+				if (args.includes('check-ignore')) {
+					const names = args.filter(a => git.ignored?.some(f => a === `./${f}`));
+					return done(names.map(f => `${f}\n`).join(''), names.length ? 0 : 1);
+				}
+				if (args[0] === 'check-attr') {
+					const at = args.indexOf('--');
+					return done([...args.slice(at + 1).flatMap(f => args.slice(2, at).flatMap(n => [f, n, git.attributes?.[n] ?? 'unspecified'])), ''].join('\0'));
+				}
+				if (args.includes('ls-tree')) {
+					return done(args.slice(args.indexOf('--') + 1).filter(f => Object.hasOwn(git.head, f)).map(f => `${f.endsWith('.sh') ? 100755 : f === 'latest' ? 120000 : 100644} blob ${oid}\t${f}\0`).join(''));
+				}
+				if (args.includes('ls-files')) {
+					return done(Object.entries(git.sizes ?? {}).map(([f, size]) => `${f}\0  ctime: 1:2\n  size: ${size}\tflags: 0\n`).join(''));
+				}
+				if (args.includes('diff')) {
+					return done('');
+				}
+				if (args.includes('config')) {
+					return done('', 1);
 				}
 				const shown = args.find(a => a.startsWith(`${oid}:`))?.slice(oid.length + 1);
 				return shown !== undefined && Object.hasOwn(git.head, shown) ? done(git.head[shown]) : done('', 1);
@@ -432,24 +568,29 @@ suite('CI-259 restore points of the files a run changed', () => {
 		};
 		const ran = await call('anyagent_run_command', { command: 'node change.js', cwd: '/proj' });
 		assert.deepStrictEqual([...restore.paths].sort(), ['/proj/clean.ts', '/proj/dirty.ts', '/proj/made.ts'], ran.text);
-		const r = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 });
-		assert.strictEqual(r.isError, false, r.text);
+		// (AI-43: the command names none of them: perhaps somebody else wrote that. The agent says that it knows)
+		const first = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 });
+		assert.ok(first.isError && first.text.includes('restore one by its path, or all with the path \\"*\\"'), first.text);
+		assert.strictEqual(await d.read('/proj/clean.ts'), 'broken too\n');
+		const r = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1, path: '*' });
+		assert.ok(!r.isError && /dirty\.ts, clean\.ts, made\.ts changed while a command ran that does not name them: perhaps somebody else wrote that\. What they were right before you went back is in point \d+\./.test(r.text), r.text);
 		assert.deepStrictEqual([await d.read('/proj/dirty.ts'), await d.read('/proj/clean.ts'), await d.read('/proj/made.ts')], ['dirty, not committed\n', 'clean\n', undefined]);
 		assert.deepStrictEqual(await snapshot(d, '/proj/.git'), gitBefore);
 		assert.deepStrictEqual(await restore.notCommitted(), ['dirty.ts', 'clean.ts', 'made.ts']);
 		const verbs = new Set(git.asked.map(a => a.filter((x, i) => !x.startsWith('-') && a[i - 1] !== '-c')[0]));
-		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree'].includes(v)), [...verbs].join());
+		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree', 'cat-file', 'check-attr', 'check-ignore', 'ls-tree', 'ls-files', 'config', 'diff'].includes(v)), [...verbs].join());
 		assert.ok(git.asked.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks')));
 	});
 
 	/** One command of a run, what it (or the user meanwhile) does, and then the engine goes back to before it. */
-	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: { readonly cwd?: string; readonly state?: IFakeGit['state']; readonly head?: Record<string, string> } = {}) {
+	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Partial<Pick<IFakeGit, 'state' | 'head' | 'attributes' | 'sizes' | 'ignored'>> & { readonly cwd?: string } = {}) {
 		const d = disk();
 		const { coding, git } = await setup(d);
 		for (const [path, text] of Object.entries(texts)) {
 			await d.write(path, text);
 		}
-		Object.assign(git, { head: o.head ?? {}, state: o.state ?? [], run: async () => { await work(d, git); } });
+		await timeout(2); // (the index is older than the command)
+		Object.assign(git, { head: o.head ?? {}, state: o.state ?? [], attributes: o.attributes, sizes: o.sizes, ignored: o.ignored, run: async () => { await work(d, git); } });
 		const cwd = o.cwd ?? '/proj';
 		const restore = await coding.restorePoints('card', undefined, () => context({ allowedFolders: [cwd] }));
 		const job = restore.forJob(() => { });
@@ -459,8 +600,72 @@ suite('CI-259 restore points of the files a run changed', () => {
 		await kept.after(r.commandFiles ?? []);
 		git.scripts.length = 0;
 		const changed = (r.commandFiles ?? []).map(f => f.path);
-		return { d, git, changed, said: await job.putBack(start, changed) };
+		return { d, git, changed, restore, said: await job.putBack(start, changed) };
 	}
+
+	test('AI-43: "all files" leaves what only changed while a command ran, and says so; by its path it goes back, and the text of now is kept', async () => {
+		const d = disk();
+		const { coding, git } = await setup(d);
+		for (const f of ['mine.ts', 'user.ts']) {
+			await d.write(`/proj/${f}`, 'old\n');
+		}
+		git.head = { 'mine.ts': 'old\n', 'user.ts': 'old\n' };
+		const restore = await coding.restorePoints('card', undefined, () => context());
+		const call = async (tool: string, args: Record<string, unknown>) => {
+			const kept = restore.begin();
+			const r = await coding.run(tool, args, context({ restore: kept, watchedFiles: [] }), CancellationToken.None);
+			await kept.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+		};
+		git.run = async () => {
+			await d.write('/proj/mine.ts', 'new\n', d.ofPrograms);
+			await d.write('/proj/user.ts', 'saved by the user\n', d.ofPrograms);
+			git.state = [{ rel: 'mine.ts' }, { rel: 'user.ts' }];
+		};
+		await call('anyagent_run_command', { command: 'node change.js mine.ts', cwd: '/proj' });
+		const listed = (await use(restore, { action: 'list' })).data;
+		assert.deepStrictEqual(['files_you_changed', 'changed_while_a_command_ran'].map(k => listed[k]), [['mine.ts'], 'user.ts: the command does not name it, so perhaps somebody else wrote that']);
+		const all = await use(restore, { action: 'restore', point: 1 });
+		assert.deepStrictEqual([all.data.put_back, all.data.not_put_back, await d.read('/proj/mine.ts'), await d.read('/proj/user.ts')], [
+			['mine.ts'], ['user.ts: changed while a command ran that does not name it. Perhaps somebody else wrote that, so it is left as it is. When you know that your command wrote it, restore it by its path'], 'old\n', 'saved by the user\n'
+		]);
+		const one = await use(restore, { action: 'restore', point: 1, path: 'user.ts' });
+		const back = Number(/^user\.ts changed while a command ran that does not name it: perhaps somebody else wrote that\. What it was right before you went back is in point (\d+)\.$/.exec(String(one.data.note))?.[1]);
+		assert.deepStrictEqual([one.data.put_back, await d.read('/proj/user.ts')], [['user.ts'], 'old\n'], JSON.stringify(one.data));
+		await use(restore, { action: 'restore', point: back, path: 'user.ts' });
+		assert.strictEqual(await d.read('/proj/user.ts'), 'saved by the user\n');
+	});
+
+	test('AI-43: what a formatter, git or a package manager changed is the run\'s own; a file a command deleted holds nobody\'s work; the line for the user counts files', async () => {
+		const files = ['a.ts', 'b.ts', 'package.json'];
+		const play = async (command: string, now: Record<string, string | undefined>) => {
+			const d = disk();
+			const { coding, git } = await setup(d);
+			for (const f of files) {
+				await d.write(`/proj/${f}`, 'old\n');
+			}
+			git.head = Object.fromEntries(files.map(f => [f, 'old\n']));
+			git.everyCommand = true;
+			const restore = await coding.restorePoints('card', undefined, () => context());
+			git.run = async () => {
+				for (const [f, text] of Object.entries(now)) {
+					await (text === undefined ? d.ofPrograms.del(URI.file(`/proj/${f}`)) : d.write(`/proj/${f}`, text, d.ofPrograms));
+				}
+				git.state = Object.keys(now).map(rel => ({ rel }));
+			};
+			const kept = restore.begin();
+			const r = await coding.run('anyagent_run_command', { command, cwd: '/proj' }, context({ restore: kept, watchedFiles: [] }), CancellationToken.None);
+			await kept.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			const all = await use(restore, { action: 'restore', point: 1 });
+			return [all.data.put_back, all.data.note, all.wentBack?.replace(/^.*?: /, '')];
+		};
+		assert.deepStrictEqual([
+			await play('npx prettier --write .', { 'a.ts': 'tidy\n', 'b.ts': 'tidy\n' }), await play('git checkout other', { 'a.ts': 'theirs\n' }), await play('npm install x', { 'package.json': 'x\n' }),
+			await play('node change.js', { 'a.ts': undefined }), await play('node change.js b.ts', { 'a.ts': 'x\n', 'b.ts': 'x\n', 'package.json': 'x\n' })
+		], [
+			[['a.ts', 'b.ts'], undefined, 'a.ts, b.ts (undo: point 2)'], [['a.ts'], undefined, 'a.ts (undo: point 2)'], [['package.json'], undefined, 'package.json (undo: point 2)'],
+			[['a.ts'], undefined, 'a.ts (undo: point 2)'], [['b.ts'], undefined, 'b.ts; 2 not put back (undo: point 2)']
+		]);
+	});
 
 	test('AI-07: outside a repository a new file is found when the command names it', async () => {
 		const t = await backAfter({ '/plain/gen.js': 'x' }, 'node change.js made.txt out/', d => d.write('/plain/made.txt', 'made', d.ofPrograms), { cwd: '/plain' });
@@ -511,6 +716,81 @@ suite('CI-259 restore points of the files a run changed', () => {
 		}, { head: { latest: 'v2/file.txt' } });
 		assert.match(link.said ?? '', /^Not put back: latest: its content at point 1 was not kept/);
 		assert.strictEqual(await link.d.read('/proj/latest'), undefined);
+	});
+
+	test('AI-36: a committed file that git calls new after the command was there before: it is put back, never deleted', async () => {
+		// (a soft reset, a file taken out of the index, a merge where both sides added it)
+		for (const line of ['1 A. N... 000000 100644 100644 OID OID a.json', '? a.json', 'u AA N... 000000 100644 100644 100644 OID OID OID a.json']) {
+			const t = await backAfter({ '/proj/a.json': 'mine' }, 'node change.js *.json', async (d, git) => {
+				await d.write('/proj/a.json', 'other', d.ofPrograms);
+				git.state = [{ rel: 'a.json', line }];
+			}, { head: { 'a.json': 'mine' } });
+			assert.deepStrictEqual([t.changed, t.said, await t.d.read('/proj/a.json')], [['/proj/a.json'], undefined, 'mine'], line);
+		}
+	});
+
+	test('AI-36: git lists a file only now that it may have ignored before: nobody knows whether it was there, so it is never deleted', async () => {
+		const mine = '/proj/my.local', files = { [mine]: 'mine\n', '/proj/.gitignore': '# own\n*.local\n' }, head = { '.gitignore': '# own\n*.local\n' };
+		// (as "sed -i" does it: the file is a new one with the same text)
+		const anew = async (d: D) => { await d.ofPrograms.del(URI.file(mine)); await d.write(mine, 'mine\n', d.ofPrograms); };
+		const cases: [string, string[] | undefined, (d: D) => Promise<unknown>, boolean][] = [
+			['added by force', ['my.local'], async () => { }, true],
+			['a line is out of .gitignore', undefined, d => d.write('/proj/.gitignore', '# own\n', d.ofPrograms), true],
+			['the rules of this copy were changed', undefined, d => d.write('/proj/.git/info/exclude', '', d.ofPrograms), true],
+			['only a line more in .gitignore: the command made the file', undefined, d => d.write('/proj/.gitignore', '*.local\ndist/\n', d.ofPrograms), false]
+		];
+		for (const [what, ignored, more, stays] of cases) {
+			const t = await backAfter(files, 'node change.js', async (d, git) => {
+				await anew(d);
+				await more(d);
+				git.state = [{ rel: 'my.local' }, { rel: '.gitignore' }];
+			}, { head, ignored });
+			const tool = await use(t.restore, { action: 'restore', point: 1, path: '*' });
+			assert.deepStrictEqual([await t.d.read(mine), JSON.stringify(tool).includes('my.local (removed')], stays ? ['mine\n', false] : [undefined, true], `${what}: ${JSON.stringify(tool)}`);
+		}
+	});
+
+	test('AI-36: a repository of its own in the folder: only the date of its folder changed, so the command changed nothing', async () => {
+		const state = [{ rel: 'lib/', isNew: true }];
+		const t = await backAfter({ '/proj/lib/a.js': 'a' }, 'node change.js', async d => {
+			await d.write('/proj/lib/tmp', 'x', d.ofPrograms);
+			await d.ofPrograms.del(URI.file('/proj/lib/tmp'));
+		}, { state });
+		assert.deepStrictEqual([t.changed, t.said], [[], undefined]);
+	});
+
+	test('AI-36: a text of which git may change the line ends goes back with those it had, and only when that is certain', async () => {
+		const back = async (sizes: Record<string, number>, more: (d: D) => Promise<unknown> = async () => { }) => {
+			const t = await backAfter({ '/proj/a.csv': 'a\nb\n' }, 'node change.js *.csv', async (d, git) => {
+				await d.write('/proj/a.csv', 'other', d.ofPrograms);
+				await more(d);
+				git.state = [{ rel: 'a.csv' }];
+			}, { head: { 'a.csv': 'a\nb\n' }, attributes: { text: 'auto', eol: 'crlf' }, sizes });
+			return [await t.d.read('/proj/a.csv'), t.said];
+		};
+		const notKnown = 'Not put back: a.csv: its content at point 1 was not kept (its content before the command is not known).';
+		assert.deepStrictEqual(await back({ 'a.csv': 4 }), ['a\nb\n', undefined]);
+		assert.deepStrictEqual(await back({ 'a.csv': 6 }), ['a\r\nb\r\n', undefined]);
+		assert.deepStrictEqual([await back({}), await back({ 'a.csv': 9 })], [['other', notKnown], ['other', notKnown]]);
+		// (the command had git look at the files again: the size is that of now)
+		assert.deepStrictEqual(await back({ 'a.csv': 4 }, async d => { await d.write('/proj/.git/index', 'INDEX 2', d.ofPrograms); }), ['other', notKnown]);
+	});
+
+	test('AI-36: how a file lay in the folder nobody can say when the command changed what git does with files, or when it was a link', async () => {
+		const attributes = await backAfter({ '/proj/a.txt': 'one' }, 'node change.js *.txt', async (d, git) => {
+			await d.write('/proj/a.txt', 'two', d.ofPrograms);
+			await d.write('/proj/.gitattributes', '* text=auto', d.ofPrograms);
+			git.state = [{ rel: 'a.txt' }, { rel: '.gitattributes', isNew: true }];
+		}, { head: { 'a.txt': 'one' } });
+		assert.match(attributes.said ?? '', /^Not put back: a\.txt: its content at point 1 was not kept/);
+		assert.strictEqual(await attributes.d.read('/proj/a.txt'), 'two');
+		// (it led to a folder and leads to another one now: there is nothing to read, and it is told all the same)
+		const link = await backAfter({ '/proj/releases/1/x': '1' }, 'node change.js latest', async (d, git) => {
+			await d.ofPrograms.createFolder(URI.file('/proj/latest'));
+			git.state = [{ rel: 'latest', line: '1 .M N... 120000 120000 120000 OID OID latest' }];
+		}, { head: { latest: 'releases/1' } });
+		assert.deepStrictEqual(link.changed, ['/proj/latest']);
+		assert.match(link.said ?? '', /^Not put back: latest: /);
 	});
 
 	test('the tool: outside a card run it says so; going back needs "Change files" and the folder, looking only needs reading', async () => {

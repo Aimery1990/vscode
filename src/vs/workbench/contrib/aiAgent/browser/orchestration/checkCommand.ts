@@ -119,6 +119,8 @@ async function sortedChanges(changed: readonly string[], command: string, cwd: s
 }
 
 export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runCheck']> {
+	/** After how many seconds each command was stopped here the last time. */
+	const stoppedAt = new Map<string, number>();
 	return async (command, timeoutSec, token) => {
 		const started = Date.now();
 		const notRun = (why: string): ICheckCommandResult => ({ exitCode: -1, output: '', notRun: why, changed: [], ms: Date.now() - started });
@@ -136,8 +138,9 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			changeOnce: undefined, approvedCommands: undefined, approvedProtected: undefined
 		};
 		let run: ICodingToolRun;
+		let given = timeoutSec;
 		try {
-			run = await inItsTime(seconds => deps.run(RUN_COMMAND_TOOL, { command, timeout_sec: seconds }, ctx, token), timeoutSec);
+			run = await inItsTime(seconds => deps.run(RUN_COMMAND_TOOL, { command, timeout_sec: given = seconds }, ctx, token), timeoutSec, stoppedAt.get(command));
 		} catch (err) {
 			return notRun(`It could not be run. Original error: ${err instanceof Error ? err.message : String(err)}`);
 		}
@@ -165,7 +168,8 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			ms: typeof data.duration_ms === 'number' ? data.duration_ms : Date.now() - started
 		};
 		if (/^stopped after the time limit/.test(status)) {
-			return { ...result, timedOut: true };
+			stoppedAt.set(command, given);
+			return { ...result, timedOut: true, stoppedAfter: given };
 		}
 		const why = status.startsWith('stopped') ? `It was ${status}.` : limit?.stopped
 			?? (exitCode === -1 ? `It could not be started. Original error: ${textOf(data.error) || status}`
@@ -189,8 +193,12 @@ async function askGit(deps: ICheckCommandDeps, ctx: ICodingToolContext, what: 'i
 	return exitCode === 1 ? [] : /not a git repository/i.test(`${textOf(data.stderr)}\n${textOf(data.stdout)}`) ? undefined : 'unknown';
 }
 
+/** A test that was stopped gets more time by itself, up to this: one that hangs would get more each time. */
+const MOST_SEC = 300;
+
 /** The tool says once when such a command took longer in this run than the time it is given, and which time is enough. */
-async function inItsTime(run: (seconds: number) => Promise<ICodingToolRun>, timeoutSec: number): Promise<ICodingToolRun> {
+async function inItsTime(run: (seconds: number) => Promise<ICodingToolRun>, timeoutSec: number, stoppedAt: number | undefined): Promise<ICodingToolRun> {
+	const most = stoppedAt === undefined ? Infinity : Math.max(timeoutSec, stoppedAt, MOST_SEC);
 	for (let seconds = timeoutSec, tries = 1; ; tries++) {
 		const r = await run(seconds);
 		const error = r.isError ? textOf(jsonOf(r.text).error) : '';
@@ -198,7 +206,7 @@ async function inItsTime(run: (seconds: number) => Promise<ICodingToolRun>, time
 			return r;
 		}
 		// (no time in it: it is at the limit already, and the same call again is run)
-		seconds = Number(/\btimeout_sec (\d+)/.exec(error)?.[1]) || seconds;
+		seconds = Math.min(Number(/\btimeout_sec (\d+)/.exec(error)?.[1]) || seconds, most);
 	}
 }
 

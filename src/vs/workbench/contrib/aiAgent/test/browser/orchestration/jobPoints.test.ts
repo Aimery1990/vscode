@@ -15,7 +15,7 @@ import { filesOfCommand } from '../../../common/commandFiles.js';
 import { IFileBeforeAfter } from '../../../common/fileProgress.js';
 import { changedSince, contentsAt, IRestoreCall, IRestoreIndex, lastPointWithout, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS } from '../../../common/restorePoints.js';
 import { IJobPoints } from '../../../browser/orchestration/jobHost.js';
-import { TEXT_NOT_KNOWN } from '../../../browser/repoEvidence.js';
+import { TEXT_NOT_KNOWN } from '../../../common/repoEvidence.js';
 import { IRestoreHost, RestorePointRun } from '../../../browser/restorePointRun.js';
 
 /*
@@ -92,7 +92,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		const points: IJobPoints = {
 			keep: async (title, forTest) => (await job.keep(title, forTest))?.replace(`${run.id}/`, ''),
 			since: (n, paths) => job.since(ref(n), paths), putBack: (n, paths, proven) => job.putBack(ref(n), paths, proven), release: (n, keepAs, files) => job.release(ref(n), keepAs, files),
-			tryOut: (before, after, paths, work) => job.tryOut(ref(before), ref(after), paths, work)
+			tryOut: (before, after, paths, work) => job.tryOut(ref(before), ref(after), paths, work), contentOf: (n, path) => job.contentOf(ref(n), path)
 		};
 		return { run, points, back, job };
 	}

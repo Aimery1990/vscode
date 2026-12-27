@@ -9,6 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
 import { hashAsync } from '../../../../base/common/hash.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { getOrSet } from '../../../../base/common/map.js';
 import { IPath, posix, win32 } from '../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
@@ -27,18 +28,18 @@ import { ISearchService, QueryType, resultIsMatch } from '../../../services/sear
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
-import { filesOfCommand } from '../common/commandFiles.js';
+import { changesByKind, filesOfCommand } from '../common/commandFiles.js';
 import { classifyCommand, CommandKind, ICommandClass, ICommandPath, RiskKind } from '../common/commandKind.js';
 import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { INotRun } from '../common/notRun.js';
 import { IAgentImage } from '../common/agentLoop.js';
-import { openedOnScreen, openShowsTheUser, PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, pictureArea, pictureTypeOf } from '../common/pictures.js';
+import { openedOnScreen, openShowsTheUser, isPictureName, PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, pictureArea, pictureTypeOf } from '../common/pictures.js';
 import { openPicture } from './modelImage.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
-import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
+import { bytesInCommit, entriesInCommit, filesOfNewCommits, formsInFolder, GitRead, IAsInFolder, ignoredByRules, InCommit, LARGE_FILE_TEXT, NO_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, ShellRead, sizesInIndex, textInCommit } from '../common/repoEvidence.js';
 import { endInterruptedTries, IBroughtBack, IRestoreHost, RestorePointRun } from './restorePointRun.js';
-import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
+import { RESTORE_LIMITS, RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
@@ -313,6 +314,8 @@ const READING_TOOLS: readonly string[] = [LIST_FILES_TOOL, READ_FILE_TOOL, SEARC
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 /** CI-251: at most this many files of a repository are compared around a command. */
 const MAX_COMPARED_REPO_FILES = 200;
+/** AI-36: so many pictures (and other files that are no plain text) a command changed are read from git, each with programs of its own. */
+const MAX_BYTES_BEFORE = 20;
 /** AI-07: at most this many files a command names are compared around it. */
 const MAX_NAMED_FILES = 20;
 /** CI-251: a repository that takes longer to ask for its state is not asked again. */
@@ -321,6 +324,8 @@ const SLOW_GIT_STATE_MS = 2000;
 const MAX_TEXTS_BEFORE = 8 * 1024 * 1024;
 /** CI-258: a syntax check that takes longer is left out of the result. */
 const SYNTAX_CHECK_WAIT_MS = 2000;
+/** AI-39: a list of files is stopped after this time, and says so. */
+const LIST_WAIT_MS = 10_000;
 /** Stands for a text that is not read: a file that may hold secrets. */
 const NOT_READ = '(not shown: it may hold secrets)';
 
@@ -1575,15 +1580,23 @@ export class CodingToolsService implements ICodingToolsService {
 		const depth = Number.isFinite(depthRaw) && depthRaw >= 1 ? Math.min(CODING_LIMITS.listMaxDepth, Math.floor(depthRaw)) : CODING_LIMITS.listDefaultDepth;
 		const pattern = str(args.glob)?.trim();
 		const includeSkipped = args.include_skipped === true || args.include_skipped === 'true';
-		let root: IFileStat;
+		// AI-39: with a large depth a very large folder takes minutes, and nobody waits that long for a list of a few hundred entries
+		const until = Date.now() + LIST_WAIT_MS;
+		const open = (folder: URI) => raceTimeout(this.fileService.resolve(folder, { resolveMetadata: true }), Math.max(0, until - Date.now()));
+		let root: IFileStat | undefined;
 		try {
-			root = await this.fileService.resolve(URI.file(g.real), { resolveMetadata: true });
+			root = await open(URI.file(g.real));
 		} catch (err) {
 			return fail(`Could not open the folder "${String(args.folder ?? g.real)}". Original error: ${errText(err)}`);
+		}
+		if (!root) {
+			return fail(`The folder "${String(args.folder ?? g.real)}" could not be opened within ${LIST_WAIT_MS / 1000} seconds: it holds very many files, or its disk does not answer.`);
 		}
 		if (!root.isDirectory) {
 			return fail(`"${String(args.folder)}" is a file, not a folder. Read it with anyagent_read_file.`);
 		}
+		/** The folders nobody had time to open. */
+		const closed: string[] = [];
 		const entries: string[] = [];
 		let more = 0;
 		const skipped = new Set<string>();
@@ -1618,7 +1631,10 @@ export class CodingToolsService implements ICodingToolsService {
 					if (level < depth) {
 						let full: IFileStat | undefined;
 						try {
-							full = await this.fileService.resolve(child.resource, { resolveMetadata: true });
+							full = Date.now() < until ? await open(child.resource) : undefined;
+							if (!full) {
+								closed.push(rel);
+							}
 						} catch {
 							full = undefined;
 						}
@@ -1640,7 +1656,8 @@ export class CodingToolsService implements ICodingToolsService {
 		const listed = ok({
 			folder: g.real,
 			entries,
-			...(more > 0 ? { note: `${more} more entries not shown. List a subfolder, use a glob, or a smaller depth.` } : {}),
+			...(closed.length ? { not_all: `The list was stopped after ${LIST_WAIT_MS / 1000} seconds. ${closed.length} folder${closed.length === 1 ? ' was' : 's were'} not opened, so what is in there is missing here: ${closed.slice(0, 10).join(', ')}${closed.length > 10 ? ', ...' : ''}. List one of them, or use a smaller depth.` } : {}),
+			...(more > 0 ? { note: `${closed.length ? 'At least ' : ''}${more} more entries not shown. List a subfolder, use a glob, or a smaller depth.` } : {}),
 			...(skipped.size > 0 ? { skipped_folders: `Not listed: ${[...skipped].join(', ')} (set include_skipped to true to list them).` } : {})
 		});
 		return leftOut.size ? { ...listed, leftOut: [...leftOut] } : listed;
@@ -1657,11 +1674,14 @@ export class CodingToolsService implements ICodingToolsService {
 		if (stat.size > CODING_LIMITS.readHardMaxBytes) {
 			return { error: `The file is too large to read (${stat.size} bytes; at most ${CODING_LIMITS.readHardMaxBytes}). Search it with anyagent_search_files or run a command (e.g. head / tail).` };
 		}
-		const content = await this.fileService.readFile(uri);
-		if (looksBinary(content.value.buffer) || pictureTypeOf(content.value.buffer)) {
-			return { error: pictureTypeOf(content.value.buffer) ? `It is a picture, not text. To see it, call ${LOOK_AT_IMAGE_TOOL} with this path.` : `It is a binary file (${stat.size} bytes), not text, so it cannot be read as lines.`, binary: true };
+		return this.textIn((await this.fileService.readFile(uri)).value);
+	}
+
+	private textIn(bytes: VSBuffer): { text: string; bytes: VSBuffer } | { error: string; binary: boolean } {
+		if (looksBinary(bytes.buffer) || pictureTypeOf(bytes.buffer)) {
+			return { error: pictureTypeOf(bytes.buffer) ? `It is a picture, not text. To see it, call ${LOOK_AT_IMAGE_TOOL} with this path.` : `It is a binary file (${bytes.byteLength} bytes), not text, so it cannot be read as lines.`, binary: true };
 		}
-		return { text: content.value.toString(), bytes: content.value };
+		return { text: bytes.toString(), bytes };
 	}
 
 	private async readFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
@@ -1669,12 +1689,14 @@ export class CodingToolsService implements ICodingToolsService {
 		if (isRun(g)) {
 			return g;
 		}
-		const known = this.knownFilesOf(ctx);
-		if (!(await this.fileService.exists(URI.file(g.real)))) {
+		const { given } = ctx;
+		// (what a test wrote there is not what is in the file now)
+		const known = given ? undefined : this.knownFilesOf(ctx);
+		if (!given && !(await this.fileService.exists(URI.file(g.real)))) {
 			known?.gone(g.real);
 			return fail(`The file "${String(args.path)}" does not exist.`);
 		}
-		const r = await this.readText(g.real);
+		const r = given ? this.textIn(given) : await this.readText(g.real);
 		if (isError(r)) {
 			// (it cannot learn more about this file)
 			const now = known && await this.fileNow(g.real).catch(() => undefined);
@@ -1758,17 +1780,20 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const file = `"${String(args.path)}"`;
 		const uri = URI.file(g.real);
-		if (!(await this.fileService.exists(uri))) {
-			return fail(`The file ${file} does not exist.`);
+		let [value, changed] = [ctx.given, Date.now()];
+		if (!value) {
+			if (!(await this.fileService.exists(uri))) {
+				return fail(`The file ${file} does not exist.`);
+			}
+			const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
+			if (stat.isDirectory) {
+				return fail(`${file} is a folder, not a picture. List it with ${LIST_FILES_TOOL}.`);
+			}
+			if (stat.size > PICTURE_MAX_BYTES) {
+				return fail(`${file} is too large to look at (${stat.size} bytes; at most ${PICTURE_MAX_BYTES}). Make a smaller copy with a command and look at that.`);
+			}
+			[value, changed] = [(await this.fileService.readFile(uri)).value, stat.mtime];
 		}
-		const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
-		if (stat.isDirectory) {
-			return fail(`${file} is a folder, not a picture. List it with ${LIST_FILES_TOOL}.`);
-		}
-		if (stat.size > PICTURE_MAX_BYTES) {
-			return fail(`${file} is too large to look at (${stat.size} bytes; at most ${PICTURE_MAX_BYTES}). Make a smaller copy with a command and look at that.`);
-		}
-		const { value } = await this.fileService.readFile(uri);
 		const type = pictureTypeOf(value.buffer);
 		if (!type) {
 			return fail(`${file} is not a picture that can be shown (png, jpg, gif, webp). ${looksBinary(value.buffer) ? 'Make a PNG of it with a command and look at that.' : `It is text: read it with ${READ_FILE_TOOL}.`}`);
@@ -1787,7 +1812,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const smaller = !area && sent.width < picture.width ? ` It is shown at ${Math.round(100 * sent.width / picture.width)} % of its size: for small text look at a part of it with "area".` : '';
 		return {
-			...ok({ path: String(args.path), size: `${picture.width} x ${picture.height}`, changed: new Date(stat.mtime).toISOString(), ...(area ? { area } : {}), note: `The picture follows.${smaller}` }),
+			...ok({ path: String(args.path), size: `${picture.width} x ${picture.height}`, changed: new Date(changed).toISOString(), ...(area ? { area } : {}), note: `The picture follows.${smaller}` }),
 			images: [{ ...sent.image, path: g.real, name: area ? `${String(args.path)} (the part ${area.width} x ${area.height} at ${area.x},${area.y})` : String(args.path) }]
 		};
 	}
@@ -2045,11 +2070,13 @@ export class CodingToolsService implements ICodingToolsService {
 				return NOT_KNOWN_BEFORE;
 			}
 			if (stat.size > MAX_DIFF_SOURCE_BYTES) {
-				return `${LARGE_FILE_TEXT}, ${stat.size} bytes]`;
+				// (another state of a database can have just as many bytes)
+				return `${LARGE_FILE_TEXT}, ${stat.size} bytes, of ${new Date(stat.mtime).toISOString()}]`;
 			}
 			const c = await this.fileService.readFile(uri);
 			ctx?.restore?.hold(path, c.value.buffer, stat.executable);
-			return looksBinary(c.value.buffer) ? `[binary file, ${stat.size} bytes]` : c.value.toString();
+			// (another picture can have just as many bytes)
+			return looksBinary(c.value.buffer) ? `[binary file, ${stat.size} bytes, sha1 ${(await hashAsync(c.value)).slice(0, 10)}]` : c.value.toString();
 		} catch {
 			return undefined;
 		}
@@ -2069,7 +2096,7 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/** CI-258: what the result says about a change that was just written (changeFeedback.ts); a file that likely holds secrets: nothing. */
 	private async feedbackOn(path: string, before: string | undefined, after: string, rewrite: boolean, ctx: ICodingToolContext): Promise<Record<string, unknown>> {
-		if (isLikelySecretPath(path) || (rewrite && (before === undefined || /^\[(?:large|binary) file, \d+ bytes\]$/.test(before)))) {
+		if (isLikelySecretPath(path) || (rewrite && (before === undefined || /^\[(?:large|binary) file, \d+ bytes(?:, (?:sha1|of) [\w:.-]+)?\]$/.test(before)))) {
 			return {};
 		}
 		let syntax: ISyntaxCheckResult | undefined;
@@ -2733,13 +2760,36 @@ export class CodingToolsService implements ICodingToolsService {
 				return undefined;
 			}
 		};
+		const shell: ShellRead = async script => {
+			try {
+				return await svc.execShell(generateUuid(), { shell: 'sh', script, cwd: before.root, timeoutMs: 5000, maxOutputBytes: 2 * RESTORE_LIMITS.fileBytes, ...insideLimit(ctx) });
+			} catch {
+				return undefined;
+			}
+		};
+		let read = 0;
 		const moved = now.head !== before.state.head;
 		const log = moved ? await git(GIT_HEAD_LOG_ARGS) : undefined;
 		const commits = log?.exitCode === 0 ? newCommits(log.stdout, before.state.head) : [];
 		// "edit and commit" in one command: git lists such a file in the commit only
 		const committed = new Set(await filesOfNewCommits(git, commits, before.at));
 		const files: IFileBeforeAfter[] = [];
-		for (const rel of new Set([...before.stamps.keys(), ...now.files.keys(), ...committed])) {
+		const all = new Set([...before.stamps.keys(), ...now.files.keys(), ...committed]);
+		// what git did not list before the command: nothing was there, or it was as in the commit
+		const unlisted = [...all].filter(rel => !before.stamps.has(rel) && !before.state.files.has(rel));
+		const had = unlisted.length && /^[0-9a-f]{40,64}$/i.test(before.state.head) ? await entriesInCommit(git, before.state.head, unlisted) : new Map<string, InCommit>();
+		const clean = unlisted.filter(rel => had.get(rel) === 'file' || had.get(rel) === 'program');
+		const { other, lines } = clean.length && !await this.attributesChanged(git, before, now, all) ? await formsInFolder(git, clean) : { other: new Set(clean), lines: new Map<string, 'all' | 'texts'>() };
+		const { index, exclude } = unlisted.length ? await this.whenGitWrote(git, before.root) : { index: 0, exclude: 0 };
+		// (undefined: the command wrote the list of git itself, by a checkout or an "add")
+		const sizes = clean.length && index > 0 && index < before.at ? await sizesInIndex(git, clean) : undefined;
+		const asBefore = (rel: string): IAsInFolder => ({ size: sizes?.get(rel), lines: lines.get(rel) });
+		// new for git, or ignored before: the user can have had it all the time
+		const fresh = unlisted.filter(rel => !had.has(rel));
+		const maybeThere = !fresh.length ? new Set<string>() : exclude >= before.at || await this.ignoresLess(git, before, now, all) ? new Set(fresh) : await ignoredByRules(git, fresh);
+		const spelled = new Map([...clean, ...before.state.files.keys()].map(rel => [rel.toLowerCase(), rel]));
+		const byLink = this.linkTest(before.root);
+		for (const rel of all) {
 			if (files.length >= MAX_COMPARED_REPO_FILES) {
 				break;
 			}
@@ -2748,24 +2798,90 @@ export class CodingToolsService implements ICodingToolsService {
 			if (known.has(path) || (stamp === undefined && before.state.files.has(rel))) {
 				continue;
 			}
-			const s = await this.fileStamp(path);
+			// (a link took the place of its folder: what is there is another file)
+			const s = await byLink(rel) ? { stamp: '', mtime: 0 } : await this.fileStamp(path);
 			// a file listed only now: changed, unless only the commit it is compared with moved
 			const changed = stamp !== undefined ? s.stamp !== stamp : !moved || !s.stamp || committed.has(rel) || s.mtime >= before.at - 1000;
 			if (!changed || isProtected(rel, 'repo') || isProjectMapIndexPath(path)) {
 				continue;
 			}
+			const entry = had.get(rel);
+			const twin = stamp === undefined && !entry ? spelled.get(rel.toLowerCase()) : undefined;
+			if (entry === 'repository' || (twin !== undefined && s.stamp && (await this.fileStamp(this.path.join(before.root, twin))).stamp === s.stamp)) {
+				// (a repository of its own. Or only the spelling of a name changed, and the disk does not tell the two apart: it is one
+				// file, and git still lists the old name)
+				continue;
+			}
 			const secret = isLikelySecretPath(rel);
-			const old = stamp === '' || (stamp === undefined && now.files.get(rel)?.isNew) ? undefined
+			const old = stamp === '' || (stamp === undefined && (!entry || entry === 'folder') && !maybeThere.has(rel)) ? undefined
 				: secret ? NOT_READ
-					: stamp === undefined ? await textInCommit(git, before.state.head, rel)
-						: before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE;
-			const was = s.stamp ? undefined : now.files.get(rel)?.was;
-			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path);
-			if (!sameText(old, text)) {
-				files.push({ path, ...(old !== undefined ? { before: was === 'link' ? NOT_KNOWN_BEFORE : old } : {}), after: text, ...(was === 'program' ? { program: true } : {}) });
+					: stamp !== undefined ? before.texts.has(rel) ? before.texts.get(rel) ?? NO_FILE_TEXT : NOT_KNOWN_BEFORE
+						// (of a link the commit only has where it leads)
+						: (entry !== 'file' && entry !== 'program') || other.has(rel) ? NOT_KNOWN_BEFORE : await textInCommit(git, before.state.head, rel, asBefore(rel));
+			if (ctx.restore && stamp === undefined && old !== undefined && old !== NOT_KNOWN_BEFORE && !secret && (isPictureName(rel) || (old.includes('\uFFFD') && !old.includes('\0'))) && read++ < MAX_BYTES_BEFORE) {
+				// AI-36: this is not its text, and a restore point has to know what it was
+				const bytes = await bytesInCommit(git, shell, before.state.head, rel, asBefore(rel));
+				if (bytes) {
+					ctx.restore.hold(path, bytes.buffer);
+				}
+			}
+			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path) ?? NO_FILE_TEXT;
+			// (two texts nobody knows are not the same: git says that the link leads to another file)
+			if (old === NOT_KNOWN_BEFORE || old !== text) {
+				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text, ...(!s.stamp && (entry ?? now.files.get(rel)?.was) === 'program' ? { program: true } : {}) });
 			}
 		}
 		return { files, commits };
+	}
+
+	/** AI-36: the command changed what git does with files between a commit and the folder: how a file lay there before it nobody can say then. */
+	private async attributesChanged(git: GitRead, before: IRepoBefore, now: IGitState, all: ReadonlySet<string>): Promise<boolean> {
+		for (const rel of all) {
+			if (this.path.basename(rel) === '.gitattributes' && (await this.fileStamp(this.path.join(before.root, rel))).stamp !== before.stamps.get(rel)) {
+				return true;
+			}
+		}
+		// (another branch or commit can have others, and git lists none of them)
+		const moved = now.head !== before.state.head ? await git(['diff', '--name-only', '-z', before.state.head, now.head, '--', ':(glob)**/.gitattributes']) : undefined;
+		return now.head !== before.state.head && (moved?.exitCode !== 0 || !!moved.stdout);
+	}
+
+	/** AI-36: when git wrote its list of files, and when somebody wrote the rules only this copy of the repository has (0: not known, or there are none). */
+	private async whenGitWrote(git: GitRead, root: string): Promise<{ readonly index: number; readonly exclude: number }> {
+		const r = await git(['rev-parse', '--git-path', 'index', '--git-path', 'info/exclude']);
+		const [index, exclude] = await Promise.all((r?.exitCode === 0 ? r.stdout.split(/\r?\n/) : []).slice(0, 2).map(p => this.fileStamp(this.path.resolve(root, p))));
+		return { index: index?.mtime ?? 0, exclude: exclude?.mtime ?? 0 };
+	}
+
+	/** AI-36: the command took a line out of a .gitignore: git lists files now that it said nothing of before, and nobody can tell them from new ones. */
+	private async ignoresLess(git: GitRead, before: IRepoBefore, now: IGitState, all: ReadonlySet<string>): Promise<boolean> {
+		const { head } = before.state;
+		const moved = now.head !== head && head ? await git(['diff', '--name-only', '--diff-filter=a', '-z', head, now.head, '--', ':(glob)**/.gitignore']) : undefined;
+		const names = new Set([...[...all].filter(rel => this.path.basename(rel) === '.gitignore'), ...(moved?.exitCode === 0 ? moved.stdout.split('\0').filter(Boolean) : [])]);
+		for (const rel of names) {
+			const stamp = before.stamps.get(rel);
+			const old = stamp ? before.texts.get(rel) ?? NOT_KNOWN_BEFORE : stamp === undefined && head ? await textInCommit(git, head, rel) : undefined;
+			const lines = new Set((await this.contentForDiff(this.path.join(before.root, rel)) ?? '').split(/\r?\n/));
+			if (old?.split(/\r?\n/).some(l => l && !l.startsWith('#') && !lines.has(l))) {
+				return true;
+			}
+		}
+		return !!moved && moved.exitCode !== 0;
+	}
+
+	/** AI-36: whether a folder above a file of the repository is a link: what is read there lies somewhere else, perhaps in a protected folder. */
+	private linkTest(root: string): (rel: string) => Promise<boolean> {
+		const known = new Map<string, Promise<boolean>>();
+		const key = (p: string) => (isLinux ? p : p.toLowerCase()).normalize('NFC');
+		const real = this.realpath(root).then(r => r ?? root);
+		const isLink = async (folder: string) => {
+			const at = await this.realpath(this.path.join(root, folder));
+			return at !== undefined && key(at) !== key(this.path.join(await real, folder));
+		};
+		return async rel => {
+			const folder = this.path.dirname(rel);
+			return folder !== '.' && getOrSet(known, folder, isLink(folder));
+		};
 	}
 
 	private async runCommand(args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
@@ -2965,9 +3081,9 @@ export class CodingToolsService implements ICodingToolsService {
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
 		// AI-07: its own changes are the files it works on by name, what is in a folder it makes, and what it copies or moves
 		// into one that was there. Somebody else may save any other file while it runs.
-		const named = filesOfCommand(command, cls, g.real);
+		const named = filesOfCommand(command, cls, g.real), ofKind = changesByKind(command, g.real, cls);
 		const sources = cls.paths.filter(x => x.role !== 'cd').map(x => this.path.basename(x.path)).filter(x => x && !/^\.+$/.test(x));
-		ctx.restore?.names((path, isNew) => named(path, isNew) || !!watch?.targets.some(t => t.writes && (t.path === path
+		ctx.restore?.names((path, isNew) => named(path, isNew) || ofKind(path, isNew) || !!watch?.targets.some(t => t.writes && (t.path === path
 			|| (!t.existed && isNew && isInsideFolder(this.path, path, t.made))
 			|| (t.existed && sources.some(n => n !== this.path.basename(t.path) && isInsideFolder(this.path, path, this.path.join(t.path, n)))))));
 		const runIt = async (): Promise<void> => {

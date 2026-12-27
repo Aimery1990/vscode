@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { filesOfCommand } from '../../common/commandFiles.js';
+import { changesByKind, filesOfCommand } from '../../common/commandFiles.js';
 
 /** AI-07: a file a command works on by its name is taken for its own change; one it only reads, runs or commits is not. */
 suite('AI-07 the files a command works on', () => {
@@ -23,6 +23,29 @@ suite('AI-07 the files a command works on', () => {
 		['python3 -c "open(\'../src/a.ts\',\'w\')"', [false, true, false]], ['rm "src/my file.txt"', [false, false, true]], ['npm test', [false, false, false]], ['node ba.ts a.tsx a.ts.map lib/a.ts', [false, false, false]],
 		['tool --out=./a.ts;ls', [true, true, false]], ['node src\\a.ts', [false, false, false]], ['node fix.js src\\a.ts', [false, true, false]], ['', [false, false, false]]
 	]));
+
+	test('AI-43: what a command changes by its kind, though it does not name it', () => {
+		const files = ['/proj/src/a.ts', '/proj/package.json', '/proj/build/x.js'];
+		for (const [command, want] of [
+			['git checkout main', [true, true, true]], ['git -C . stash pop', [true, true, true]], ['git stash list && node a.js', [false, false, false]], ['git commit -am x', [false, false, false]], ['bash -c "git merge x"', [true, true, true]],
+			// git writes only what it is told to, and a new branch, a reset without --hard or a look at the list writes nothing
+			['git checkout -b fix && npm test', [false, false, false]], ['git switch -c fix', [false, false, false]], ['git checkout -b fix origin/main', [true, true, true]], ['git checkout -- src', [true, false, false]], ['git checkout HEAD -- src/a.ts', [true, false, false]], ['git checkout lib/b.ts', [false, false, false]],
+			['git restore src/b.ts', [false, false, false]], ['git restore .', [true, true, true]], ['git restore --staged .', [false, false, false]], ['git reset -q', [false, false, false]], ['git reset --soft HEAD~1', [false, false, false]], ['git reset --hard', [true, true, true]], ['git rm --cached x.log', [false, false, false]], ['git rm -r src', [true, false, false]],
+			['git clean -nd', [false, false, false]], ['git stash drop', [false, false, false]], ['git stash push -- src', [true, false, false]], ['cd /other && git pull && npm test', [false, false, false]], ['git -C /other pull', [false, false, false]], ['cd src && git pull', [true, true, true]], ['git apply --check x.patch', [false, false, false]],
+			// however the program is started
+			['npx -y prettier@3 --write .', [true, true, true]], ['npx @biomejs/biome@latest check --write src', [true, false, false]], ['pnpm exec prettier --write src', [true, false, false]], ['yarn eslint src --fix', [true, false, false]], ['npm exec -- prettier --write .', [true, true, true]], ['pnpm prettier --check .', [false, false, false]],
+			['python3 -m black src', [true, false, false]], ['uv run ruff format src', [true, false, false]], ['poetry run black src', [true, false, false]], ['go fmt ./...', [true, true, true]], ['cargo clippy --fix --allow-dirty', [true, true, true]], ['prettier --config x.json --write src', [true, false, false]], ['patch -p1 < x.patch', [true, true, true]],
+			['pnpm --filter web add zod', [false, true, false]], ['npm --prefix web install', [false, true, false]], ['yarn workspace web add zod', [false, true, false]], ['pnpm -F web test', [false, false, false]], ['npm audit', [false, false, false]], ['npm audit fix', [false, true, false]],
+			['(cd build && npm ci); npx prettier --write src', [true, true, false]], ['(cd build && prettier --write .)', [false, false, true]],
+			['npm install lodash', [false, true, false]], ['yarn', [false, true, false]], ['npm test', [false, false, false]], ['npm run format', [false, false, false]], ['node gen.js src', [false, false, false]],
+			['npx prettier --write .', [true, true, true]], ['npx prettier --write src', [true, false, false]], ['npx prettier --check .', [false, false, false]], ['cd src && eslint --fix .', [true, false, false]], ['ruff check --fix', [true, true, true]],
+			['cd /other && black .', [false, false, false]], ['rm -rf build', [false, false, true]], ['cp -r x /proj/src', [true, false, false]], ['cp -r src /tmp/backup', [false, false, false]], ['tar czf /tmp/b.tgz src', [false, false, false]], ['rsync -a src/ /tmp/b/', [false, false, false]], ['tar xzf x.tgz -C src', [true, false, false]], ['cp x.ts src', [false, false, false]], ['cp lib/a.ts src', [true, false, false]], ['cargo fmt', [true, true, true]], ['', [false, false, false]]
+		] as const) {
+			assert.deepStrictEqual([files.map(f => changesByKind(command, '/proj')(f)), command], [want, command]);
+		}
+		// (nobody knows the folder it runs in: a folder is found by its name)
+		assert.deepStrictEqual(['prettier --write src', 'prettier --write .', 'rm -rf lib'].map(c => changesByKind(c)('/proj/src/a.ts')), [true, true, false]);
+	});
 
 	test('not what it only reads, runs, tests or commits; what another part of the line writes counts', () => check([
 		['node --test src/a.ts', [false, false, false]], ['node a.ts', [false, false, false]], ['npx jest src/a.ts', [false, false, false]], ['npm test -- src/a.ts', [false, false, false]],
@@ -63,7 +86,7 @@ suite('AI-07 the files a command works on', () => {
 		check([
 			['find src -name "*.ts" -exec sed -i "" s/x/y/ {} +', [false, true, true, false]], ['find . -name "*.md" -delete', [false, false, false, true]], ['find src -type f -exec sed -i "" s/x/y/ {} +', [false, true, true, true]],
 			['find src -name "*.ts" -exec grep -l x {} +', [false, false, false, false]], ['find src -name "*.ts" | xargs sed -i "" s/x/y/', [false, true, true, false]], ['find src -name "*.ts" | xargs -n 1 grep x', [false, false, false, false]],
-			['grep -rl x src | xargs sed -i "" s/x/y/', [false, true, true, true]], ['git ls-files "*.ts" | xargs npx prettier --write', [true, true, true, false]], ['find src -name "*.ts"', [false, false, false, false]]
+			['grep -rl x src | xargs sed -i "" s/x/y/', [false, true, true, true]], ['git ls-files "*.ts" | xargs npx prettier --write', [true, true, true, false]], ['git grep -l x | xargs sed -i "" s/x/y/', [true, true, true, true]], ['rg -l x | xargs sed -i "" s/x/y/', [true, true, true, true]], ['rg -l x src | xargs sed -i "" s/x/y/', [false, true, true, true]], ['rg -l x | xargs cat', [false, false, false, false]], ['find src -name "*.ts"', [false, false, false, false]]
 		], all, '/proj');
 	});
 

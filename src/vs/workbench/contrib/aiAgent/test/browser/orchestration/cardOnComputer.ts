@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { DeferredPromise, raceCancellation, raceTimeout } from '../../../../../../base/common/async.js';
-import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
@@ -53,6 +53,8 @@ import { FakeLlmTransport, FakeRole, IRecordedRequest, jsonReply, ScriptedReply 
  *   put a.txt red     writes the file; outside the limit the system stops it
  *   erase a.txt       deletes it
  *   hold x            waits here when the test asked for it (`Computer.hold`)
+ *   draw x.png red    writes a picture (pictureOf), without a limit
+ *   shoot red         the same for results/shot.png, which the command does not name
  */
 
 export type Args = Record<string, unknown>;
@@ -87,6 +89,9 @@ const credentials = new class extends mock<IAgentCredentialService>() {
 	override getApiKey = async () => API_KEY;
 };
 
+/** The bytes of a picture, which no text can hold. */
+export const pictureOf = (what: string) => VSBuffer.concat([VSBuffer.wrap(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0xFF, 0xFE])), VSBuffer.fromString(what)]);
+
 export interface IHeld {
 	readonly there: DeferredPromise<void>;
 	readonly goOn: DeferredPromise<void>;
@@ -100,10 +105,16 @@ export class Computer extends Disposable {
 	readonly disk = this._register(new FileService(new NullLogService()));
 	readonly inst = this._register(new TestInstantiationService());
 	readonly coding: CodingToolsService;
+	readonly permissions: AgentPermissionsService;
 	/** Every program that was started, with what the system let it change. */
 	readonly ran: IShellExecRequest[] = [];
 	/** The files of the last commit; undefined: /p is no git repository. */
 	commit: Map<string, string> | undefined = new Map();
+	/** The bytes of the pictures in it, and the filter git has for them. */
+	readonly pictures = new Map<string, VSBuffer>();
+	filter = 'unspecified';
+	/** The files whose bytes were asked for in the commit. */
+	readonly bytesRead: string[] = [];
 	/** A program starts: the how many-th. */
 	onProgram: ((n: number) => void) | undefined;
 	private readonly held = new Map<string, IHeld>();
@@ -137,20 +148,24 @@ export class Computer extends Disposable {
 			commandOutput: async () => undefined,
 			runningPrograms: async () => []
 		});
-		inst.stub(IAgentPermissionsService, this._register(inst.createInstance(AgentPermissionsService)));
+		this.permissions = this._register(inst.createInstance(AgentPermissionsService));
+		inst.stub(IAgentPermissionsService, this.permissions);
 		this.coding = inst.createInstance(CodingToolsService);
 	}
 
 	/** The files at the start; in a git repository they are committed. */
-	async begin(files: Readonly<Record<string, string>>): Promise<void> {
+	async begin(files: Readonly<Record<string, string | VSBuffer>>): Promise<void> {
 		await this.files.createFolder(URI.file('/work/out'));
 		await this.files.createFolder(URI.file('/p'));
 		if (this.commit) {
 			await this.put('/p/.git/HEAD', 'ref: refs/heads/main\n');
 		}
 		for (const [name, text] of Object.entries(files)) {
-			await this.put(name, text);
-			this.commit?.set(name, text);
+			await this.files.writeFile(this.uri(name), typeof text === 'string' ? VSBuffer.fromString(text) : text);
+			this.commit?.set(name, text.toString());
+			if (typeof text !== 'string') {
+				this.pictures.set(name, text);
+			}
 		}
 	}
 
@@ -196,11 +211,29 @@ export class Computer extends Disposable {
 			}
 			return { exitCode: 0, stdout: [...lines, ''].join('\0') };
 		}
-		const shown = args[0] === 'show' ? commit.get(args.at(-1)!.split(':').at(-1)!) : '';
+		if (args[0] === 'check-attr') {
+			const [names, files] = [args.slice(2, args.indexOf('--')), args.slice(args.indexOf('--') + 1)];
+			return { exitCode: 0, stdout: [...files.flatMap(f => names.flatMap(n => [f, n, n === 'filter' ? this.filter : 'unspecified'])), ''].join('\0') };
+		}
+		if (args.includes('ls-tree')) {
+			return { exitCode: 0, stdout: args.slice(args.indexOf('--') + 1).filter(f => commit.has(f)).map(f => `100644 blob ${'b'.repeat(40)}\t${f}\0`).join('') };
+		}
+		if (args.includes('ls-files') || args.includes('diff')) {
+			return { exitCode: 0, stdout: '' };
+		}
+		if (args.includes('config')) {
+			return { exitCode: 1, stdout: '' };
+		}
+		const shown = args[0] === 'cat-file' ? commit.get(args.at(-1)!.split(':').at(-1)!) : '';
 		return shown === undefined ? { exitCode: 128, stdout: '' } : { exitCode: 0, stdout: shown };
 	}
 
 	private async shell(id: string, req: IShellExecRequest): Promise<IGitExecResult> {
+		const [, wanted] = /git cat-file blob '[0-9a-f]+:([^']+)'/.exec(req.script) ?? [];
+		if (wanted) {
+			this.bytesRead.push(wanted);
+			return { exitCode: 0, stdout: encodeBase64(VSBuffer.concat([this.pictures.get(wanted)!, VSBuffer.fromString(':whole')])), stderr: '', durationMs: 1, timedOut: false };
+		}
 		this.ran.push(req);
 		this.onProgram?.(this.ran.length);
 		const stop = new CancellationTokenSource();
@@ -229,6 +262,8 @@ export class Computer extends Disposable {
 						return end(1, { stderr: `${verb}: ${path}: Operation not permitted`, blocked: [{ kind: 'write', path, program: verb }] });
 					}
 					await (verb === 'put' ? this.put(name, word, this.disk) : this.disk.del(this.uri(name)));
+				} else if (verb === 'draw' || verb === 'shoot') {
+					await this.disk.writeFile(this.uri(verb === 'draw' ? name : 'results/shot.png'), pictureOf(verb === 'draw' ? word : name));
 				} else if (verb === 'has') {
 					const text = await this.text(name);
 					if (!text?.includes(word)) {

@@ -2,11 +2,13 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { filesOfCommand } from '../../common/commandFiles.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
+import { folderOf, isInLogs, otherThan, placesThatVary, shapeOf, UP_TO_THE_REQUEST } from '../../common/orchestration/testResults.js';
 import { someNames } from '../../common/restorePoints.js';
-import { TEXT_NOT_KNOWN } from '../repoEvidence.js';
+import { TEXT_NOT_KNOWN } from '../../common/repoEvidence.js';
 import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
 
 /*
@@ -23,6 +25,13 @@ import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
  * AI-34: its own log, and what the build in it made, are no work: it runs once and counts. The log goes back, or the next
  * run would read what this one left (`test -s run.log || node check.js > run.log`); what was built stays.
  *
+ * AI-36: a file that only has what the program found (testResults.ts) goes back too, also with another text each time, and
+ * the test counts. Once a command was seen to write such a file in both runs, the next test with that command runs once. A
+ * file like that which was asked for has to be there without the test and to say the same, but for what was another one in
+ * each of the two runs. Else the test shows nothing. It does not fail: the test may give the program an input of its own,
+ * the program may add a line at every run, or the file had to stay as it was. When the request names the file, the Judge is
+ * asked (UP_TO_THE_REQUEST).
+ *
  * An editor may save the same text again when its file goes back, and then it looks like the test. So what goes back and
  * is not named by the command stays in a restore point, and the user is told which one (not of new files with another
  * number in their name each time: these are reports). While the test runs the second
@@ -30,9 +39,54 @@ import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
  * next start brings them back (IJobPoints.tryOut).
  */
 
-/** A text without what is another one every time a program runs. The order of the lines does not count either. */
-export function shapeOf(text: string): string {
-	return text.split(/\r?\n/).map(line => line.replace(/\w+/g, word => /\d/.test(word) ? '#' : word).replace(/#(?:[-:.,+/ ]*#)+/g, '#')).sort().join('\n');
+/** AI-36: which of the files a test writes are no work, only what the program found. */
+export interface ITestResults {
+	/** Whether this file can be such a result. */
+	readonly isResult: (path: string) => boolean;
+	/** Whether the work may have to bring it. */
+	readonly isAskedFor: (path: string) => boolean;
+	/** Whether what is asked for names it. */
+	readonly isNamed: (path: string) => boolean;
+	/** Whether the work changed its code after it had written this one. Undefined: nobody can tell. */
+	readonly isOld: (path: string) => boolean | undefined;
+	/** What this command was seen to write in every run (whoever has the test keeps it). */
+	readonly written: IWrittenResults;
+}
+
+export interface IWrittenResults {
+	/** The files. */
+	readonly paths: Set<string>;
+	/** The forms of the names that had another number each time (shapeOf), and how many there were of each. */
+	shapes: ReadonlyMap<string, number>;
+	/** How the command ended then. */
+	exitCode?: number | null;
+}
+
+/** What a test left in a file of results, before it went back. */
+export interface ILeftFile { readonly path: string; readonly bytes: VSBuffer }
+
+/** So many files are told with what is wrong with them. */
+const LACKS_TOLD = 3;
+
+/** Files the work has to bring, and that the test wrote as well. */
+export interface ILacks {
+	/** Why the test does not show whether they are right. */
+	readonly why: string;
+	/** The request names one of them (`why` says UP_TO_THE_REQUEST). `missing`: one that is not there. */
+	readonly asks?: 'missing' | 'other';
+	/** Nothing else is in `changed`: how the command ended says something about the work. */
+	readonly alone: boolean;
+	/** What the final check has to know: those that are not there, or not as the test wrote them, one line each. */
+	readonly differ: readonly string[];
+}
+interface ILack { readonly path: string; readonly isNamed: boolean; readonly isMissing?: true; readonly is: string; readonly differs?: string }
+
+export interface ILoneResult extends ICheckCommandResult {
+	readonly left?: readonly ILeftFile[];
+	/** Why files of results are among `changed`. */
+	readonly lacks?: ILacks;
+	/** One of its two runs was stopped because it took too long, the other one ended: with more time it may give a result. */
+	readonly stoppedOnce?: boolean;
 }
 
 export interface ILoneTest {
@@ -44,9 +98,10 @@ export interface ILoneTest {
 	readonly toldBeside: Set<string>;
 	/** AI-34: whether a file is part of the work all the same, though it looks like the test's own, or like the output of a build. */
 	readonly isWork?: (path: string, as: 'own' | 'built') => boolean;
+	readonly results?: ITestResults;
 }
 
-export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: NonNullable<IJobHost['runCheck']>, test: ILoneTest, token: CancellationToken): Promise<ICheckCommandResult> {
+export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: NonNullable<IJobHost['runCheck']>, test: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
 	/** They are needed until the test is over: with many points one of them would be the next to go. */
 	const kept: string[] = [];
 	const { points } = host;
@@ -66,7 +121,7 @@ export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: Non
 	}
 }
 
-async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, isWork = () => false }: ILoneTest, token: CancellationToken): Promise<ICheckCommandResult> {
+async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, isWork = () => false, results }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
 	const before = await keep(`before the test ${id}`);
 	const run = async () => {
 		const done = await runCheck(command, timeoutSec, token);
@@ -94,6 +149,17 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		return one;
 	}
 	const first = byPath(await points.since(before, one.changed));
+	if (results && areWritten(results, one.changed.map(p => first.get(p) ?? { path: p }))) {
+		// (who writes there was tried out: they go back at once)
+		const problem = await points.putBack(before, one.changed, true);
+		// (a new one too when the command ended otherwise than then: it may have written less, and somebody else this one)
+		const maybe = one.changed.filter(p => !filesOfCommand(command)(p) && (first.get(p)?.before !== undefined || one.exitCode !== results.written.exitCode));
+		const copies = await named(points, id, [[after, 'after it ran', maybe]]);
+		if (problem || copies) {
+			note(`The test ${id} itself changed ${someNames(one.changed)}. ${problem ?? BACK}${copies}`);
+		}
+		return { ...one, ...await withoutResults(points, results, { before, after, there: first, files: one.changed, vary: () => undefined }) };
+	}
 	if (token.isCancellationRequested) {
 		// (a file that is gone holds nobody's work: it comes back)
 		const gone = one.changed.filter(p => first.has(p) && first.get(p)!.after === undefined);
@@ -115,7 +181,7 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 	const tryOut = async (point: string, paths: readonly string[]) => { over.push(await points.tryOut(before, point, paths)); };
 	try {
 		await tryOut(after, there);
-		return await onceMore(points, { keep, tryOut, run }, { id, command, note, before, after, one, first }, token);
+		return await onceMore(points, { keep, tryOut, run }, { id, command, note, results, before, after, one, first }, token);
 	} catch (err) {
 		await points.putBack(after, there, true);
 		throw err;
@@ -127,10 +193,112 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 }
 
 /** The file is there, and what is in it is known. */
-const isText = (text: string | undefined) => text !== undefined && !TEXT_NOT_KNOWN.some(t => text.startsWith(t));
+const isText = (text: string | undefined): text is string => text !== undefined && !TEXT_NOT_KNOWN.some(t => text.startsWith(t));
 const byPath = (files: readonly IFileBeforeAfter[]) => new Map(files.map(f => [f.path, f]));
 
-interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note'> {
+/** How many names there are of each form. */
+const shapesOf = (paths: readonly string[]) => new Map(paths.map(shapeOf).map((s, _, all) => [s, all.filter(x => x === s).length]));
+
+const BACK = 'It was put back to what it was before the test.';
+/** It was there before, and the test only wrote more at its end: a log, and somebody else's program may write there too. */
+const isLonger = (before: string | undefined, after: string | undefined) => before !== undefined && !!after?.startsWith(before);
+
+/**
+ * Whether nothing has to be tried out: these are results the command was seen to write in every run, or new ones with
+ * another number in the name, where the numbers were others each time, and not more of them than it wrote then. And one
+ * that was asked for says the same as the one the work brought: what may differ in it only a second run shows (the code
+ * can be another one since the last time).
+ */
+function areWritten({ isResult, isAskedFor, written }: ITestResults, files: readonly IFileBeforeAfter[]): boolean {
+	const now = shapesOf(files.filter(f => !written.paths.has(f.path)).map(f => f.path));
+	return files.every(({ path, before, after }) => isResult(path) && !isLonger(before, after)
+		&& (written.paths.has(path) || (before === undefined && now.get(shapeOf(path))! <= (written.shapes.get(shapeOf(path)) ?? 0)))
+		&& !(isAskedFor(path) && isText(before) && isText(after) && before !== after));
+}
+
+interface ITestWrote {
+	readonly before: string;
+	/** Where what the test wrote is kept, and what is there. */
+	readonly after: string;
+	readonly there: ReadonlyMap<string, IFileBeforeAfter>;
+	readonly files: readonly string[];
+	/** The places in a file that were others when the command ran twice from the same files. */
+	readonly vary: (path: string) => ReadonlySet<number> | undefined;
+}
+
+/** The test wrote these files, and they went back. Which of them say that it does not count: every one that is no result, one the work did not bring, and one that could not go back. */
+async function withoutResults(points: IJobPoints, results: ITestResults, { before, after, there, files, vary }: ITestWrote): Promise<Pick<ILoneResult, 'changed' | 'left' | 'lacks'>> {
+	const still = new Set((await points.since(before, files)).map(f => f.path));
+	const back = files.filter(p => results.isResult(p) && !still.has(p));
+	const left: ILeftFile[] = [];
+	const lacks: ILack[] = [];
+	const nothing = new Set<string>();
+	for (const path of back) {
+		const isAskedFor = results.isAskedFor(path);
+		const lack = isAskedFor && there.has(path) ? lackOf(results, there.get(path)!, vary(path)) : undefined;
+		const bytes = isAskedFor ? undefined : await points.contentOf(after, path);
+		if (bytes) {
+			left.push({ path, bytes });
+		}
+		if (lack) {
+			lacks.push(lack);
+		} else {
+			nothing.add(path);
+		}
+	}
+	const changed = files.filter(p => !nothing.has(p));
+	return { changed, ...(left.length ? { left } : {}), ...(lacks.length ? { lacks: allOf(lacks, changed.length === lacks.length) } : {}) };
+}
+
+// (measured with the Judge: when it only read "when the work has to bring the file", it took a file the request asks for as there, since the program makes it when it runs)
+const MISSING = 'It is one when the request wants the file itself: whoever looks for it now finds nothing. It is none when the request only says what the program does whenever somebody starts it, or when only the test needs the file';
+const OTHER = 'It is one when the file has to show what the finished work gives, and none when it has to stay as it was, when the test gave the program something else to work on, or when every run writes something else';
+
+/** What is told of several files: all that the request names (they can be put right at once), those that are missing first; else the first one. */
+function allOf(lacks: readonly ILack[], alone: boolean): ILacks {
+	const [missing, other] = [true, false].map(m => lacks.filter(l => l.isNamed && !!l.isMissing === m));
+	const named = [...missing, ...other];
+	const more = (isMissing: boolean) => named.slice(LACKS_TOLD).filter(l => !!l.isMissing === isMissing).map(l => l.path);
+	const [gone, wrong] = [more(true), more(false)];
+	const facts = [
+		...named.slice(0, LACKS_TOLD).map(l => l.is), ...(gone.length ? [`${someNames(gone)} ${gone.length > 1 ? 'are' : 'is'} not there either`] : []),
+		...(wrong.length ? [`${someNames(wrong)} ${wrong.length > 1 ? 'are' : 'is'} not as the test made ${wrong.length > 1 ? 'them' : 'it'}`] : [])
+	].join('; ');
+	return {
+		why: named.length ? [facts, UP_TO_THE_REQUEST, ...(missing.length ? [MISSING] : []), ...(other.length ? [OTHER] : [])].join('. ') : `${lacks[0].is}, so the test does not show whether it is right`,
+		...(named.length ? { asks: missing.length ? 'missing' as const : 'other' as const } : {}), alone, differ: lacks.flatMap(l => l.differs ?? [])
+	};
+}
+
+/** What is wrong with a file of results that was asked for. A test that makes it itself cannot show that it is there, or that it is right. */
+function lackOf(results: ITestResults, { path, before, after }: IFileBeforeAfter, vary: ReadonlySet<number> | undefined): ILack | undefined {
+	const isNamed = results.isNamed(path);
+	if (before === undefined) {
+		return { path, isNamed, isMissing: true, is: `${path} is not there: only the test made one, and that was taken away again`, differs: `${path}: it is not there, and the test made it` };
+	}
+	if (after === undefined) {
+		return { path, isNamed: false, is: `the test itself takes ${path} away` };
+	}
+	const other = isText(before) && isText(after) ? otherThan(before, after, vary) : undefined;
+	const old = results.isOld(path);
+	if (!other && (isText(before) || old === false)) {
+		return undefined;
+	}
+	if (!other && !old) {
+		return { path, isNamed: false, is: `nobody can tell when ${path} was made` };
+	}
+	// (or the same: who makes it anew with the same in it changes nothing, and nobody sees it. Measured: when it is only said
+	// that the file has not changed since, the Judge sends right work back in 8 of 12 cases, with these words in 2)
+	const isOld = 'was made before the last change of the code (or is the same as then)';
+	// (a picture. Measured: the Judge took it for right, since the style it had read was the same as before)
+	const unread = other ? '' : ', and nobody can tell from here whether it shows the same as one made now (that it does is only a guess)';
+	return {
+		path, isNamed, is: `${path} ${[old ? isOld : '', other ? `${old ? 'it ' : ''}says something else than the one the test made ("${other.brought}", and the test made "${other.made}")` : ''].filter(x => x).join(', and ')}${unread}`,
+		differs: `${path}: ${other ? `it says "${other.brought}", and the test wrote "${other.made}"` : `it ${isOld}`}`
+	};
+}
+
+interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note' | 'results'> {
 	/** The points before the test and after its first run. */
 	readonly before: string;
 	readonly after: string;
@@ -146,7 +314,7 @@ interface IOnceMoreSteps {
 	readonly run: () => Promise<ICheckCommandResult>;
 }
 
-async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreSteps, { id, command, note, before, after, one, first }: IOnceMore, token: CancellationToken): Promise<ICheckCommandResult> {
+async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreSteps, { id, command, note, results, before, after, one, first }: IOnceMore, token: CancellationToken): Promise<ILoneResult> {
 	const notBack = await points.putBack(before, one.changed, true);
 	const stayed = byPath(await points.since(before, one.changed));
 	// (somebody saved it since the first run, and the second one may write over it)
@@ -160,8 +328,10 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	const last = await keep(`after the second run of the test ${id}`);
 	const again = byPath(await points.since(before, [...one.changed, ...two.changed]));
 	const other = byPath(await points.since(after, one.changed));
-	const named = filesOfCommand(command);
-	const sameKind = (a: string | undefined, b: string | undefined) => a === b || (a !== undefined && b !== undefined && shapeOf(a) === shapeOf(b));
+	const isNamed = filesOfCommand(command);
+	// (what is no text has no form that could be the same: another picture is another picture)
+	const sameKind = (a: string | undefined, b: string | undefined) => a === undefined || b === undefined ? a === b : isText(a) && isText(b) && shapeOf(a) === shapeOf(b);
+	const isTwin = (a: string, b: string) => sameKind(first.get(a)?.after, again.get(b)?.after) || (!!results?.isResult(a) && results.isResult(b) && !isText(first.get(a)?.after) && !isText(again.get(b)?.after));
 
 	const ofTest: string[] = [];
 	const unclear: string[] = [];
@@ -175,14 +345,14 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 		const then = first.get(p);
 		const now = again.get(p);
 		if (stayed.has(p)) {
-			(named(p) ? ofTest : two.changed.includes(p) ? mixed : left).push(p);
+			(isNamed(p) ? ofTest : two.changed.includes(p) ? mixed : left).push(p);
 		} else if (now) {
-			(!other.has(p) || named(p) || sameKind(then?.after, now.after) ? ofTest : unclear).push(p);
+			(!other.has(p) || isNamed(p) || sameKind(then?.after, now.after) ? ofTest : unclear).push(p);
 		} else if (!then || then.after === undefined) {
 			deleted.push(p);
 		} else {
 			// (a new file with another name every time: report-17.txt, then report-18.txt)
-			const twin = then.before !== undefined ? undefined : onlyThen.find(o => !ofTest.includes(o) && shapeOf(o) === shapeOf(p) && again.get(o)?.before === undefined && sameKind(again.get(o)?.after, then.after));
+			const twin = then.before !== undefined ? undefined : onlyThen.find(o => !ofTest.includes(o) && shapeOf(o) === shapeOf(p) && again.get(o)?.before === undefined && again.get(o)?.after !== undefined && isTwin(p, o));
 			if (twin) {
 				ofTest.push(p, twin);
 				twins.add(p).add(twin);
@@ -192,31 +362,26 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 		}
 	}
 
-	/** What a file was at these points may be somebody's work. Where it is not that any more, the point stays and is named. */
-	const copies = async (...of: readonly [point: string | undefined, when: string, files: readonly string[]][]) => {
-		const said: string[] = [];
-		for (const [point, when, files] of of) {
-			const gone = point === undefined || !files.length ? [] : (await points.since(point, files)).filter(f => isText(f.before)).map(f => f.path);
-			const n = gone.length ? await points.release(point!, `${when} of the test ${id}, which changed ${gone.length === 1 ? 'a file' : 'files'} somebody else may have saved`, gone) : undefined;
-			if (n !== undefined) {
-				said.push(`what ${someNames(gone)} ${gone.length === 1 ? 'was' : 'were'} ${when} is in restore point ${n}`);
-			}
-		}
-		return said.length ? ` Should somebody else have saved it just then: ${said.join('; ')}.` : '';
-	};
+	// AI-36: a result may have another text each time. But a log that only grows is somebody else's as well, and in a folder of
+	// logs so is a file that was there before (a server writes its state there), unless the test surely writes in this folder.
+	const isLog = (p: string) => isLonger(first.get(p)?.before, first.get(p)?.after) || isLonger(again.get(p)?.before, again.get(p)?.after);
+	const inFolder = new Set([...ofTest, ...unclear.filter(p => first.get(p)?.before === undefined || !isInLogs(p))].filter(p => results?.isResult(p) && !isLog(p)).map(folderOf));
+	unclear.splice(0).forEach(p => (results?.isResult(p) && !isLog(p) && inFolder.has(folderOf(p)) ? ofTest : unclear).push(p));
+
+	const copies = (...of: readonly [point: string | undefined, when: string, files: readonly string[]][]) => named(points, id, of);
 	const lost = others.length ? await points.putBack(after, others, true) : undefined;
 	if (ofTest.length) {
 		// (a file the command names is the test's own, unless its text was another one the second time; a report it makes anew
 		// each time differs in its times and numbers only)
 		const report = (p: string) => first.get(p)?.before === undefined && sameKind(first.get(p)?.after, again.get(p)?.after);
-		const maybe = ofTest.filter(p => !twins.has(p) && (!named(p) || other.has(p) && !report(p)));
+		const maybe = ofTest.filter(p => !twins.has(p) && (!isNamed(p) || other.has(p) && !report(p)));
 		const another = maybe.filter(p => other.has(p));
 		// (AnyAgent ends before the user was told of it: the text of the second run is named too)
 		if (last !== undefined) {
 			await tryOut(last, another.filter(p => isText(again.get(p)?.after)));
 		}
 		const problem = await points.putBack(before, ofTest, true);
-		note(`The test ${id} itself changed ${someNames(ofTest)}. ${problem ?? 'It was put back to what it was before the test.'}${await copies(
+		note(`The test ${id} itself changed ${someNames(ofTest)}. ${problem ?? BACK}${await copies(
 			[after, 'after the first run', maybe], [between, 'between the two runs', ofTest.filter(p => stayed.has(p))], [last, 'after the second run', another])}`);
 	}
 	if (mixed.length) {
@@ -242,9 +407,35 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	if (late.length) {
 		note(`${someNames(late)} changed only when the test ${id} ran once more. Nobody can tell who wrote that, so it stays as it is now.`);
 	}
-	const changed = [...ofTest, ...mixed, ...unclear];
-	if (!changed.length && one.exitCode !== two.exitCode) {
-		return { ...two, changed, notRun: two.notRun ?? `It ended with exit code ${one.exitCode} and then with ${two.exitCode}, and files changed while it ran` };
+	if (results) {
+		const seen = ofTest.filter(p => one.changed.includes(p) && results.isResult(p));
+		seen.filter(p => !twins.has(p)).forEach(p => results.written.paths.add(p));
+		Object.assign(results.written, { shapes: shapesOf(seen.filter(p => twins.has(p))), exitCode: two.exitCode });
 	}
-	return { ...two, changed };
+	const vary = (p: string) => placesThatVary(first.get(p)?.after ?? '', again.get(p)?.after ?? '');
+	const counting = results && last !== undefined ? await withoutResults(points, results, { before, after: last, there: new Map([...first, ...again]), files: ofTest, vary }) : { changed: ofTest };
+	const changed = [...counting.changed, ...mixed, ...unclear];
+	if ((!changed.length || (counting.lacks?.alone && changed.length === counting.changed.length)) && one.exitCode !== two.exitCode) {
+		return { ...two, ...counting, changed, notRun: two.notRun ?? `It ended with exit code ${one.exitCode} and then with ${two.exitCode}, and files changed while it ran`, ...(one.timedOut || two.timedOut ? { stoppedOnce: true } : {}) };
+	}
+	return { ...two, ...counting, changed, ...(counting.lacks ? { lacks: { ...counting.lacks, alone: counting.lacks.alone && !mixed.length && !unclear.length } } : {}) };
+}
+
+/** What a file was at these points may be somebody's work. Where it is not that any more, the point stays and is named. */
+async function named(points: IJobPoints, id: string, of: readonly (readonly [point: string | undefined, when: string, files: readonly string[]])[]): Promise<string> {
+	const said: string[] = [];
+	for (const [point, when, files] of of) {
+		const gone: string[] = [];
+		for (const f of point === undefined || !files.length ? [] : await points.since(point, files)) {
+			// (a picture has no text, but there is a copy of it)
+			if (isText(f.before) || (f.before !== undefined && await points.contentOf(point!, f.path))) {
+				gone.push(f.path);
+			}
+		}
+		const n = gone.length ? await points.release(point!, `${when === 'after it ran' ? 'after' : `${when} of`} the test ${id}, which changed ${gone.length === 1 ? 'a file' : 'files'} somebody else may have saved`, gone) : undefined;
+		if (n !== undefined) {
+			said.push(`what ${someNames(gone)} ${gone.length === 1 ? 'was' : 'were'} ${when} is in restore point ${n}`);
+		}
+	}
+	return said.length ? ` Should somebody else have saved it just then: ${said.join('; ')}.` : '';
 }

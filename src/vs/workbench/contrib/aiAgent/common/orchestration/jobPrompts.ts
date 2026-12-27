@@ -2,16 +2,17 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { groupByMap } from '../../../../../base/common/collections.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
 import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, lookBefore, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
-import { asideText, IAside, JobFacts } from './jobFacts.js';
+import { IUnsure, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
-import { answeredAgain, isNotNeeded, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
+import { answeredAgain, isNotNeeded, isUpToTheRequest, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
 
 /*
@@ -25,6 +26,8 @@ const LIMITS = {
 	did: 3_000, gave: 24_000, claim: 4_000, output: 1_500, result: 8_000, lastCalls: 20,
 	/** the Judge: the changes, a test that failed (only with the whole of it can be seen whether the test is wrong), one that passed */
 	judgeDiff: 24_000, failedTest: 5_000, test: 300,
+	/** AI-43: what changed while a command ran, and nobody knows by whom */
+	meanwhile: 6_000,
 	/** acceptance: what a task says, and one of its tests */
 	taskSays: 2_000, taskTest: 600,
 	/** the answer: the results of all tasks together */
@@ -306,6 +309,8 @@ export interface ICheckMaterial {
 	readonly language?: string;
 	/** AI-35: the pictures the points are about. */
 	readonly pictures?: ICheckPictures;
+	/** AI-36: files of results the tests wrote just now. They went back, but the read tools of this call show them. */
+	readonly left?: readonly { readonly name: string; readonly commands: readonly string[] }[];
 }
 
 /** AI-35: what whoever checks is told about pictures. */
@@ -343,7 +348,18 @@ export function picturesPart(p: ICheckPictures | undefined): string {
 	].filter(x => x).join('\n'));
 }
 
+const leftByTests = (files: ICheckMaterial['left']) => section('WRITTEN BY THE TESTS THAT RAN JUST NOW', files?.length
+	? `${files.slice(0, 20).map(f => `${f.name} (written by: ${oneLine(f.commands.join('; '), 160)})`).join('\n')}${files.length > 20 ? `\nand ${files.length - 20} more in the same folders` : ''}\nThis is what the program showed when it was tried out. The files are gone again, so no list of a folder has them, but the read tools open them by these paths. They are not a part of the work.` : '');
+
 const filesNow = (files: readonly INamedText[] | undefined) => (files ?? []).map(f => section(`FILE ${f.path} (as it is now)`, f.text));
+
+const MEANWHILE = 'No tool of the run wrote these files. They changed while a command ran that does not name them: that command may have written them, or another one, the user or another program that worked at the same time. Nobody can tell. So whatever the rules say of these files, that they changed is no fault of this work, and nobody asks for them to be put back. What the request wants in such a file counts as done when it is there.';
+
+/** AI-43: the files nobody knows the author of (JobFacts.unsure). `diff`: what is different in them. */
+function changedMeanwhile(files: readonly IUnsure[], diff = ''): string {
+	const lines = [...groupByMap([...files], f => oneLine(f.command, 200))].map(([command, all]) => `- while this ran: ${command}\n  ${someNames(all.map(f => `${f.path}${f.isNew ? ' (new)' : ''}`), 12)}`);
+	return section('CHANGED MEANWHILE, NOBODY KNOWS BY WHOM', files.length ? [MEANWHILE, ...lines, cutMiddle(diff, LIMITS.meanwhile)].filter(x => x).join('\n') : '');
+}
 
 /** `task` undefined: a text about the whole job. */
 export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], o: ICheckMaterial): string {
@@ -354,7 +370,7 @@ export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep 
 		section('THE POINTS (fixed before the work began)', points || '(none: only look for a false claim and at the language)'),
 		section('WHAT THE RUN REALLY DID', o.facts.did(t?.id, LIMITS.did) || 'Nothing: no tool was called and nothing was changed.'),
 		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
-		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)), ...filesNow(o.files), picturesPart(o.pictures),
+		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)), changedMeanwhile(o.facts.unsure(t?.id)), ...filesNow(o.files), picturesPart(o.pictures), leftByTests(o.left),
 		o.text !== undefined && o.language ? section('ANSWER LANGUAGE', `${o.language} (the user's language)`) : '',
 		section('THE ANSWER', cutMiddle(o.text ?? '', LIMITS.answer)),
 		section('WHAT THE WORKER ANSWERS (for a point that asks something of the answer; of the work itself it proves nothing)', cutMiddle(o.report ?? '', LIMITS.answer))
@@ -384,8 +400,13 @@ const DECISION_MEANS: Readonly<Record<Decision, string>> = {
 	continue: 'go on working in the same way', retry: 'the way is right, something must be corrected', revise: 'a test case is wrong, or the step asks for the wrong thing',
 	replan: 'this way does not work, take another one', block: 'it cannot go on now: the user must decide or do something, or something outside is missing', abort: 'it cannot be done at all, and the evidence proves it'
 };
-/** `continue` at a look in between at which the work does not go on any more. */
+/** `continue` at a report, and at a look in between at which the work does not go on any more. */
 const TAKEN_AS_IT_IS = 'the step is taken now as it is, and the user reads what was not checked';
+/** AI-36: the same two when the tests passed, and only the request can say whether a file is a fault. */
+const UP_TO_YOU: Partial<Record<Decision, string>> = {
+	continue: 'by the request what is open is no fault. The step is taken',
+	retry: `${DECISION_MEANS.retry}: a file the request asks for is not there or not right, or a test failed`
+};
 const GOT: Readonly<Record<CaseResult, string>> = { pass: 'PASS', fail: 'FAIL', unclear: 'UNCLEAR', not_run: 'NOT RUN' };
 
 export interface IJudgeMaterial {
@@ -393,6 +414,8 @@ export interface IJudgeMaterial {
 	readonly facts: JobFacts;
 	/** What the step changed so far, over all its attempts. */
 	readonly diff: string;
+	/** AI-43: the same of the files nobody knows the author of. */
+	readonly meanwhile?: string;
 	/** The tickets and documents the request names. */
 	readonly known?: readonly IJobSource[];
 	readonly language?: string;
@@ -401,8 +424,7 @@ export interface IJudgeMaterial {
 export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: IJudgeMaterial): string {
 	const plan = planSteps(t);
 	const files = [...new Map(step.attempts.flatMap(x => x.files).map(f => [f.path, f])).values()];
-	const asides = o.facts.asides(t.id);
-	const byItself = (path: string) => asides.filter(x => x.path === path).map(x => `; ${asideText(x)}`).join('');
+	const unsure = o.facts.unsure(t.id).filter(u => files.some(f => f.path === u.path));
 	return ask([
 		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts(partOfRequest(o.known ?? []), 'PART OF THE REQUEST: '), theTerms(termsOf(o.known ?? [])),
 		section('THE TASK AND THE STEP', [
@@ -411,14 +433,23 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 			laterSteps(t, step, 'leave it to them')
 		].filter(x => x).join('\n')),
 		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),
-		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change}${byItself(f.path)})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
+		section('WHAT REALLY CHANGED', [...files.filter(f => !unsure.some(u => u.path === f.path)).map(f => `${f.path} (${f.change})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
+		changedMeanwhile(unsure, o.meanwhile),
 		section('WHAT THE RUN DID (the last calls)', o.facts.last(t.id, LIMITS.lastCalls).join('\n')),
 		section('THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW', oldBuild(o.facts, t.id)),
 		section('THE TEST REPORT', testReport(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
 		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id), allowed: o.allowed })),
-		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${d === 'continue' && takesAsItIs(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d]}`)))
+		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${(isUpToTheJudge(t, step, a) ? UP_TO_YOU[d] : undefined) ?? (d === 'continue' && isTaken(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d])}`)))
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
+}
+
+/** Whether "continue" takes the step now, or the work only goes on. */
+const isTaken = (t: IJobTask, step: IJobStep, a: IJobAttempt) => !isLook(a) || takesAsItIs(t, step, a);
+/** AI-36: nothing else is open than files of which only the request can say whether they are a fault. */
+function isUpToTheJudge(t: IJobTask, step: IJobStep, a: IJobAttempt): boolean {
+	const open = a.check.filter(r => r.got !== 'pass');
+	return isTaken(t, step, a) && open.length > 0 && open.every(isUpToTheRequest);
 }
 
 /** AI-28, AI-34: the tests tried a program that is older than the work, or part old, part new. (Seen in a real run: the Judge had a change thrown away that never ran.) */
@@ -467,7 +498,7 @@ function testReport(step: IJobStep, a: IJobAttempt): string {
 /** Every case with what it gave before the work and now; for a failed one the end of its output. */
 function reportLines(step: IJobStep, a: IJobAttempt): string {
 	const off = a.report?.by === 'blocked';
-	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && (r.got === 'fail' || r.worked)).map(whole);
+	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && (r.got === 'fail' || r.worked || isUpToTheRequest(r))).map(whole);
 	const lines = countedCases(step).map(c => {
 		const had = outcomeOf(a, c.id);
 		const r = had && whole(had);
@@ -479,7 +510,7 @@ function reportLines(step: IJobStep, a: IJobAttempt): string {
 	});
 	return [
 		off && lines.length ? '(The program did not run the test cases, because the worker says that it cannot go on.)' : '', ...lines,
-		...earlier.map(r => `${caseRef(step, r.id)} (a test of an earlier step, it passed then)\n  now: ${GOT[r.got]}${r.why ? ` (${r.why})` : ''}${r.evidence ? `\n  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''}`)
+		...earlier.map(r => `${caseRef(step, r.id)} (a test of an earlier step, ${r.got === 'fail' || r.worked ? 'it passed then' : 'which was taken with this open'})\n  now: ${GOT[r.got]}${r.why ? ` (${r.why})` : ''}${r.evidence ? `\n  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''}`)
 	].filter(x => x).join('\n');
 }
 
@@ -540,6 +571,7 @@ function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: {
 	const c = gainOf(step, a);
 	const names = (ids: readonly string[]) => ids.map(id => caseRef(step, id)).join(', ');
 	const ran = a.report?.by !== 'blocked' && a.check.length > 0;
+	const own = a.files.filter(f => !f.unsure);
 	return [
 		`Attempt ${a.n}, plan ${currentPlan(t)?.v ?? 1}.${a.check.length ? ` ${passed} of ${a.check.length} test cases pass${c.best !== undefined ? `, ${c.best} in the best attempt before` : ''}.` : ''}`,
 		ran ? `Newly passed: ${names(c.passed) || 'none'}.` : '',
@@ -548,7 +580,7 @@ function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: {
 		ran ? nothingNew(t, step, a, o) : '',
 		...(ran ? atOdds(step, a) : []).slice(0, 2).map(p => `${caseRef(step, p.passed)} and ${caseRef(step, p.failed)} were never passed together: attempt ${p.at} passed ${caseRef(step, p.passed)} and failed ${caseRef(step, p.failed)}, and when that was corrected ${caseRef(step, p.passed)} failed. Perhaps they contradict each other, and no work can pass both. Work out from the words of the request, one step after the other, which of them is right. If one is wrong: revise. Do not send the worker back to what was there before.`),
 		ran && sameAgain(step, a) && !o.oldBuild ? 'It was sent back for this before, and every failing test fails exactly as then: what was taken for the cause is not the cause. Say what it is now, with what shows it: the test is wrong (revise), the work is wrong at another place than was thought or this way cannot work (replan). When nothing you see shows it, take replan, and "next" begins with what has to be measured or read to find it.' : '',
-		ran ? a.files.length ? `Changed in this attempt: ${someNames(a.files.map(f => f.path), 8)}.` : 'Nothing was changed in this attempt.' : '',
+		ran ? own.length ? `Changed in this attempt: ${someNames(own.map(f => f.path), 8)}.` : a.files.length ? 'In this attempt only files changed that nobody knows the author of.' : 'Nothing was changed in this attempt.' : '',
 		a.files.length ? a.before ? 'The files of this attempt can be put back to what they were before it.' : 'The files cannot be put back.' : '',
 		othersNow(job, t, a.at),
 		`Tokens used for this task: ${(t.use.input + t.use.output).toLocaleString('en-US')}.`
@@ -678,8 +710,11 @@ export interface IAcceptMaterial {
 	readonly diff: string;
 	/** Without a diff: the files that were changed, as they are now. */
 	readonly files?: readonly INamedText[];
-	/** Of the changed files, the ones no call wrote (JobFacts.asides). */
-	readonly asides?: readonly IAside[];
+	/** AI-43: the files nobody knows the author of (they are not in `diff`), and what is different in them. */
+	readonly unsure?: readonly IUnsure[];
+	readonly meanwhile?: string;
+	/** AI-36: files of the work that say something else than what a test wrote just now, one line each. */
+	readonly differ?: readonly string[];
 	readonly known: readonly IJobSource[];
 	/** The tests of the project that name a changed file, and how they ran. */
 	readonly tests: readonly { readonly file: string; readonly ran: string }[];
@@ -701,6 +736,9 @@ function tasksText(job: IJob): string {
 	}).join('\n');
 }
 
+/** AI-36. (Seen in a play of a whole job: the numbers "as they were before the change" were written over with those after it, because a rule called the file out of date.) */
+const DIFFER = 'A test started the program once more, and it wrote these files with something else in them, or made one that was not there. They were put back, so they are as the work left them. That is right when a file has to keep what was so at an earlier time, when the test gave the program something else to work on, or when every run writes something else or adds to it. It is a fault when the request wants the file to show what the finished work gives: then it is out of date, its requirement is not met, and "missing" names the file.';
+
 export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	const told = onlyTold(job).map(r => r.id);
 	return ask([
@@ -710,8 +748,8 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 		section('THE FINAL ANSWER', told.length ? `Nobody wrote it yet: it is made after your check, from the results of the tasks. So "the answer does not say it in one place" is no fault. When all that is missing of ${listed(told)} is something the user has to be told (a fact that no result gives, or that a result gives wrongly), "missing" begins with ANSWER: and names that fact. When something in the files is missing or wrong, it does not begin so.` : ''),
 		section('THE TASKS, WHAT THEY GAVE AND HOW THEY WERE TESTED', tasksText(job)),
 		section('EXISTING TESTS THAT NAME A CHANGED FILE', bullets(o.tests.map(t => `${t.file}: ${t.ran}`))),
-		section('CHANGED BY THE WAY', bullets((o.asides ?? []).map(a => `${a.path}: ${asideText(a)}`))),
-		section('THE CHANGES', o.diff || (o.files?.length ? 'What stood in these files before the work is not known. They are shown as they are now.' : '(no file was changed)')), ...filesNow(o.files)
+		section('FILES OF THE WORK THAT A TEST WROTE ANOTHER WAY JUST NOW', o.differ?.length ? `${DIFFER}\n${bullets(o.differ)}` : ''),
+		section('THE CHANGES', o.diff || (o.files?.length ? 'What stood in these files before the work is not known. They are shown as they are now.' : '(no file was changed)')), changedMeanwhile(o.unsure ?? [], o.meanwhile), ...filesNow(o.files)
 	], 'Check it now (JSON only).');
 }
 
@@ -765,7 +803,7 @@ export function writerRequest(job: IJob, o: { readonly rules?: string; readonly 
 		const tested = planSteps(t).flatMap(s => countedCases(s).filter(c => c.how !== 'auto' && outcomeOf(s.attempts[s.attempts.length - 1], c.id)?.got === 'pass')).map(c => c.what);
 		return [
 			`--- ${t.title} (${t.state === 'completed' ? 'done' : 'not done'})`, t.state !== 'completed' && t.stateWhy ? `why: ${t.stateWhy}` : '',
-			t.result ? cutMiddle(t.resultInFull ?? t.result, room[i]) : '', t.files.length ? `files: ${t.files.map(f => f.path).join(', ')}` : '', tested.length ? `tested: ${tested.join('; ')}` : ''
+			t.result ? cutMiddle(t.resultInFull ?? t.result, room[i]) : '', t.files.some(f => !f.unsure) ? `files: ${t.files.filter(f => !f.unsure).map(f => f.path).join(', ')}` : '', tested.length ? `tested: ${tested.join('; ')}` : ''
 		].filter(x => x).join('\n');
 	}).join('\n\n');
 	const assumed = job.questions.filter(q => q.assume && q.answer === undefined).map(q => `${q.question} ${q.assume}`);

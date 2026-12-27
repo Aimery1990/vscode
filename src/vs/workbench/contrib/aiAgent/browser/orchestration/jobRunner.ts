@@ -10,7 +10,7 @@ import { AgentStopReason, describeStopReason, IAgentLoopResult } from '../../com
 import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
 import { withPlans } from '../../common/orchestration/howCalled.js';
-import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, limitsOfUser, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
+import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, isPlannedIn, limitsOfUser, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentPlan, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, SECOND_ROUND, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
 import { conditionRequest, IJobSource, intakeRequest, quotable, readCondition, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, openPoints } from '../../common/orchestration/jobText.js';
@@ -49,7 +49,7 @@ export const runJob: RunJob = async (host, store, token) => {
 class JobRunner extends Disposable implements IJobEngine {
 	readonly roles: RoleCalls;
 	readonly checks: Verification;
-	readonly facts = new JobFacts(isWindows, () => this.host.folders?.() ?? []);
+	readonly facts = new JobFacts(isWindows, () => this.host.folders?.() ?? [], (task, path) => isPlannedIn(taskOf(this.store.job, task), path));
 	readonly budget: JobBudget;
 	readonly gate = new WriteGate();
 	readonly transport: SlottedTransport;
@@ -72,6 +72,7 @@ class JobRunner extends Disposable implements IJobEngine {
 	private readonly starts = new Map<string, WorkStart>();
 	/** The tasks that had their second round. */
 	private readonly takenUp = new Set<string>();
+	readonly toldOfUnsure = new Set<string>();
 	private news = new DeferredPromise<void>();
 
 	constructor(readonly host: IJobHost, readonly store: JobStore, private readonly userToken: CancellationToken) {

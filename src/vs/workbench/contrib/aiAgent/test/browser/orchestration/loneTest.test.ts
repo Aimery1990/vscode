@@ -12,8 +12,9 @@ import { FileService } from '../../../../../../platform/files/common/fileService
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { ICheckCommandResult, IJobPoints } from '../../../browser/orchestration/jobHost.js';
-import { runTestAlone, shapeOf } from '../../../browser/orchestration/loneTest.js';
+import { ILoneResult, ITestResults, runTestAlone } from '../../../browser/orchestration/loneTest.js';
 import { cleanRestorePoints, endInterruptedTries, IRestoreHost, RestorePointRun } from '../../../browser/restorePointRun.js';
+import { maybeResult, shapeOf } from '../../../common/orchestration/testResults.js';
 import { contentsAt, NOT_KEPT, parseRestoreIndex, RESTORE_LIMITS } from '../../../common/restorePoints.js';
 import { IFileBeforeAfter } from '../../../common/fileProgress.js';
 
@@ -26,17 +27,20 @@ suite('AI-07 a test must not touch the work', () => {
 
 	type Disk = Record<string, string | undefined>;
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
-	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[] } | void;
+	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[]; timedOut?: boolean } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
 		const write = (p: string, text: string | undefined) => text === undefined ? files.del(URI.file(p)) : files.writeFile(URI.file(p), VSBuffer.fromString(text));
-		const all = async (): Promise<Disk> => Object.fromEntries(await Promise.all(((await files.resolve(URI.file('/p'))).children ?? []).map(async c => [c.name, await read(c.resource.path)])));
+		const filesIn = async (dir: string): Promise<string[]> => (await Promise.all(((await files.resolve(URI.file(dir))).children ?? []).map(async c => c.isDirectory ? filesIn(c.resource.path) : [c.resource.path]))).flat();
+		const all = async (): Promise<Disk> => Object.fromEntries(await Promise.all((await filesIn('/p')).map(async p => [p.slice(3), await read(p)])));
 		await files.createFolder(URI.file('/p'));
 		for (const [name, text] of Object.entries(texts)) {
-			await write(`/p/${name}`, text);
+			if (text !== undefined) {
+				await write(`/p/${name}`, text);
+			}
 		}
 		const host: IRestoreHost = { files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true, ...o.host };
 		const restore = await RestorePointRun.open(host, 'card', undefined);
@@ -63,7 +67,7 @@ suite('AI-07 a test must not touch the work', () => {
 			const before = await all();
 			Object.entries(before).forEach(([name, text]) => call.hold(`/p/${name}`, VSBuffer.fromString(text!).buffer));
 			const disk = { ...before };
-			const { exitCode = 0, beside = [] } = play(disk, ++runs) ?? {};
+			const { exitCode = 0, beside = [], timedOut } = play(disk, ++runs) ?? {};
 			const changed: IFileBeforeAfter[] = [];
 			for (const name of new Set([...Object.keys(before), ...Object.keys(disk)])) {
 				if (before[name] !== disk[name]) {
@@ -76,10 +80,12 @@ suite('AI-07 a test must not touch the work', () => {
 			await call.after(changed);
 			await o.onRun?.(runs);
 			const [own, built] = [o.own, o.built].map(names => changed.map(f => f.path).filter(p => names?.includes(p.replace('/p/', ''))));
-			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ms: 1 };
+			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ...(timedOut ? { timedOut } : {}), ms: 1 };
 		};
 		const toldBeside = new Set<string>();
-		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, ...(o.isWork ? { isWork: o.isWork } : {}) }, stop.token);
+		const [asked, named, old] = [o.results?.asked, o.results?.named ?? o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
+		const results: ITestResults | undefined = o.results && { isResult: p => maybeResult(p, ['/p']), written: { paths: new Set(), shapes: new Map() }, isAskedFor: asked, isNamed: named, isOld: old };
+		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, ...(o.isWork ? { isWork: o.isWork } : {}), results }, stop.token);
 		const index = async () => parseRestoreIndex((await read(`/points/${restore.id}/index.json`))!)!;
 		return { id: restore.id, host, index, write: (name: string, text: string) => write(`/p/${name}`, text), run, change, points, stop, notes, disk: all, runs: () => runs, changed: (r: ICheckCommandResult) => r.changed.map(p => p.replace('/p/', '')) };
 	}
@@ -599,6 +605,17 @@ suite('AI-07 a test must not touch the work', () => {
 		assert.deepStrictEqual([r.notRun, r.changed, await t.disk()], ['It ended with exit code 0 and then with 1, and files changed while it ran', [], { 'a.txt': 'a of the user' }]);
 	});
 
+	test('AI-43: one of the two runs was stopped, the other one ended: with more time it may give a result', async () => {
+		const t = await lone({ 'a.txt': 'a' }, (disk, n) => {
+			if (n === 1) {
+				disk['lock.js'] = 'mine';
+			}
+			return n === 1 ? { exitCode: 124, timedOut: true } : { exitCode: 1 };
+		});
+		const r = await t.run();
+		assert.deepStrictEqual([r.notRun, r.timedOut, r.stoppedOnce], ['It ended with exit code 124 and then with 1, and files changed while it ran', undefined, true]);
+	});
+
 	test('a file no copy can be kept of: it stays and is said; made anew by the second run, it is the test\'s', async () => {
 		const same = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['shot.png'] ??= 'PNG\0one'; return { exitCode: n - 1 }; });
 		const r = await same.run();
@@ -641,6 +658,245 @@ suite('AI-07 a test must not touch the work', () => {
 		await t.run();
 		assert.deepStrictEqual(await t.disk(), { 'cli.js': 'new', 'data.json': '{"v":2}' });
 		assert.deepStrictEqual([await t.points.putBack(start, ['/p/cli.js', '/p/data.json']), await t.disk()], [undefined, { 'cli.js': 'old', 'data.json': '{}' }]);
+	});
+
+	suite('AI-36: what a test writes in files of results', () => {
+		/** A test that starts the program: facts with other numbers and other words each time, a picture, and one file only now and then. */
+		const harness: Play = (disk, n) => {
+			disk['results/e2e/facts.json'] = `{"ms": ${n * 7}, "said": "${['no', 'one', 'two', 'three', 'four'][n]}"}`;
+			disk['results/e2e/shot.gif'] = `GIF89a run ${n}`;
+			if (n === 1) {
+				disk['results/e2e/slow.txt'] = 'the first start is slow';
+			}
+		};
+		const leftOf = (r: ILoneResult) => Object.fromEntries((r.left ?? []).map(f => [f.path.replace('/p/', ''), f.bytes.toString()]));
+		/** The text of a file at the restore point a note names. */
+		const keptAt = async (t: Awaited<ReturnType<typeof lone>>, name: string, note = t.notes.findLast(x => x.includes(name))) => {
+			const n = Number(new RegExp(`what [^;]*${name.replace(/^.*\//, '').replaceAll('.', '\\.')}[^;]*? is in restore point (\\d+)`).exec(note ?? '')?.[1] ?? 0);
+			return (await t.points.contentOf(`${t.id}/${n}`, `/p/${name}`))?.toString();
+		};
+
+		test('it goes back and the test counts; the first time it runs twice, from then on once', async () => {
+			const texts = { 'a.txt': 'a', 'results/e2e/facts.json': '{"ms": 1, "said": "of the work"}' };
+			const t = await lone(texts, harness, { results: {} });
+			const words = ['two', 'three', 'four'];
+			for (const [i, runs] of [2, 3, 4].entries()) {
+				const r = await t.run();
+				assert.deepStrictEqual([t.changed(r), t.runs(), t.notes.length], [[], runs, i + 2], t.notes.join('\n'));
+				// (a file it writes only now and then: nobody can tell who that was, so it stays)
+				assert.deepStrictEqual(await t.disk(), { ...texts, 'results/e2e/slow.txt': 'the first start is slow' });
+				// (whoever checks the work gets what the newest run wrote)
+				assert.deepStrictEqual(leftOf(r), { 'results/e2e/facts.json': `{"ms": ${runs * 7}, "said": "${words[i]}"}`, 'results/e2e/shot.gif': `GIF89a run ${runs}` });
+				// (somebody could have saved a file that was there before: a copy is named each time)
+				assert.strictEqual(await keptAt(t, 'results/e2e/facts.json'), `{"ms": ${i ? runs * 7 : 7}, "said": "${i ? words[i] : 'one'}"}`, t.notes.join('\n'));
+			}
+		});
+
+		test('without knowing files of results it is as before: it runs twice every time and does not count', async () => {
+			const t = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['results/facts.json'] = `{"ms": ${n}}`; });
+			assert.deepStrictEqual([[t.changed(await t.run()), t.changed(await t.run())], t.runs(), await t.disk()], [[['results/facts.json'], ['results/facts.json']], 4, { 'a.txt': 'a' }]);
+		});
+
+		test('it changes the work as well: it does not count, and it runs twice every time', async () => {
+			const t = await lone({ 'a.txt': 'a' }, (disk, n) => { harness(disk, n); disk['a.txt'] = 'spoiled'; }, { results: {} });
+			assert.deepStrictEqual([[t.changed(await t.run()), t.changed(await t.run())], t.runs(), (await t.disk())['a.txt']], [[['a.txt'], ['a.txt']], 4, 'a']);
+		});
+
+		test('the work has to bring it: a test that makes it itself counts only when it is there, and says the same but for what is another one in each run', async () => {
+			const FILE = 'results/facts.json';
+			const facts = (n: number, total = 1234, more = '') => `{"ms": ${n * 3}, "at": "2026-12-26 10:11:0${n}", "id": "a${n}f", "total": ${total}}${more}`;
+			const play: Play = (disk, n) => { disk[FILE] = facts(n); };
+			const lack = (r: ILoneResult) => r.lacks && `${r.lacks.asks ?? 'nobody'}: ${r.lacks.why.replace('/p/', '')}`;
+			const asks = '. Only the request can say whether this is a fault. It is one when the ', shows = 'file has to show what the finished work gives, and none when it has to stay as it was, when the test gave the program something else to work on, or when every run writes something else';
+			const says = 'says something else than the one the test made (', old = 'results/facts.json was made before the last change of the code (or is the same as then)';
+			for (const [brought, isOld, isNamed, not] of [
+				[facts(9), false, true, undefined],
+				[facts(9), true, true, undefined],
+				[undefined, false, true, `missing: results/facts.json is not there: only the test made one, and that was taken away again${asks}request wants the file itself: whoever looks for it now finds nothing. It is none when the request only says what the program does whenever somebody starts it, or when only the test needs the file`],
+				// (the words only name the folder or the kind of file: perhaps nobody has to bring it)
+				[undefined, false, false, 'nobody: results/facts.json is not there: only the test made one, and that was taken away again, so the test does not show whether it is right'],
+				// (made of a part of the orders only: the test finds the number it made itself)
+				[facts(9, 12), true, true, `other: ${old}, and it ${says}", total : 12 }", and the test made ", total : 1234 }")${asks}${shows}`],
+				[facts(9, 1234, ' and an error'), true, true, `other: ${old}, and it ${says}"total : 1234 } and an error", and the test made "total : 1234 }")${asks}${shows}`],
+				// (made after the last change of the code: the test can have an input of its own, or the program adds a line at every run)
+				[facts(9, 12), false, true, `other: results/facts.json ${says}", total : 12 }", and the test made ", total : 1234 }")${asks}${shows}`],
+				[facts(9, 12), true, false, `nobody: ${old}, and it ${says}", total : 12 }", and the test made ", total : 1234 }"), so the test does not show whether it is right`]
+			] as const) {
+				const t = await lone({ [FILE]: brought }, play, { results: { asked: [FILE], ...(isNamed ? {} : { named: [] }), ...(isOld ? { old: [FILE] } : {}) } });
+				for (const runs of [2, brought ? 4 : 3]) {
+					const r = await t.run();
+					assert.deepStrictEqual([t.changed(r), t.runs(), lack(r), r.left], [not ? [FILE] : [], runs, not, undefined], t.notes.join('\n'));
+					assert.deepStrictEqual(await t.disk(), brought ? { [FILE]: brought } : {});
+				}
+			}
+		});
+
+		test('the work has to bring a picture: it has to be there, and to be newer than the code', async () => {
+			const FILE = 'results/shot.gif';
+			for (const [brought, old, not] of [['GIF89a x', false, undefined], ['GIF89a x', true, 'made before the last change of the code (or is the same as then)'], [undefined, false, 'is not there: only the test made one, and that was taken away again']] as const) {
+				const t = await lone({ [FILE]: brought }, (disk, n) => { disk[FILE] = `GIF89a ${n}`; }, { results: { asked: [FILE], ...(old ? { old: [FILE] } : {}) } });
+				const r = await t.run();
+				assert.deepStrictEqual([t.changed(r), await t.disk()], [not ? [FILE] : [], brought ? { [FILE]: brought } : {}]);
+				assert.ok(not ? r.lacks?.asks && r.lacks.why.includes(not) : !r.lacks, r.lacks?.why);
+			}
+		});
+
+		test('all files that are missing are told at once, each with its reason, and whether anything else changed', async () => {
+			const names = ['a', 'b', 'c', 'd', 'e'].map(n => `results/${n}.json`);
+			for (const spoils of [false, true]) {
+				const t = await lone({ 'a.txt': 'a', [names[4]]: '{"n": 1}' }, disk => { names.forEach(n => { disk[n] = '{"n": 2}'; }); disk['a.txt'] = spoils ? 'spoiled' : 'a'; return { exitCode: 1 }; }, { results: { asked: names, old: names.slice(4) } });
+				const { lacks, exitCode } = await t.run();
+				assert.deepStrictEqual([exitCode, lacks?.asks, lacks?.differ.length, lacks?.alone], [1, 'missing', 5, !spoils], lacks?.why);
+				assert.strictEqual(lacks?.why.replaceAll('/p/', '').split('. ')[0], [...names.slice(0, 3).map(n => `${n} is not there: only the test made one, and that was taken away again`), 'results/d.json is not there either', 'results/e.json is not as the test made it'].join('; '));
+			}
+		});
+
+		test('the two runs end differently, and only files of results changed that the work did not bring: the test says nothing about the work, and nobody is asked for the file', async () => {
+			const t = await lone({}, (disk, n) => { disk['results/a.json'] = `{"n": ${n}}`; return { exitCode: n - 1 }; }, { results: { asked: ['results/a.json'] } });
+			const { notRun, lacks } = await t.run();
+			assert.deepStrictEqual([notRun, lacks?.alone, await t.disk()], ['It ended with exit code 0 and then with 1, and files changed while it ran', true, {}]);
+		});
+
+		test('what differs each time is found out anew when the work brought another text: a number the repair made right may not be wrong in the file it brought', async () => {
+			const FILE = 'reports/summary.json';
+			const texts: Record<string, string> = { [FILE]: '{"total": 412}' };
+			let isRepaired = false;
+			const t = await lone(texts, (disk, n) => { disk[FILE] = `{"total": ${isRepaired ? 1234 : 900 - n}}`; }, { results: { asked: [FILE] } });
+			assert.deepStrictEqual([(await t.run()).lacks, t.runs()], [undefined, 2]);
+			isRepaired = true;
+			const r = await t.run();
+			assert.deepStrictEqual([t.changed(r), t.runs(), r.lacks?.why.includes('"{ total : 412 }", and the test made "{ total : 1234 }"')], [[FILE], 4, true], r.lacks?.why);
+			// (the same text: nothing to try out)
+			await t.write(FILE, '{"total": 1234}');
+			assert.deepStrictEqual([t.changed(await t.run()), t.runs()], [[], 5]);
+		});
+
+		test('a name with the time in it, a file the test takes away, and a time of the clock: nobody is told to bring what is there', async () => {
+			const stamp = await lone({ 'reports/2026-12-26-154001.json': '{"total": 7}' }, (disk, n) => { disk[`reports/2026-12-26-15400${n + 1}.json`] ??= '{"total": 7}'; }, { results: { asked: ['reports/2026-12-26-154002.json', 'reports/2026-12-26-154003.json'], named: [] } });
+			const gone = await lone({ 'results/run-1.json': '{}' }, disk => { disk['results/run-1.json'] = undefined; }, { results: { asked: ['results/run-1.json'] } });
+			for (const [t, why] of [[stamp, 'is not there: only the test made one, and that was taken away again, so the test does not show whether it is right'], [gone, 'the test itself takes /p/results/run-1.json away, so the test does not show whether it is right']] as const) {
+				const r = await t.run();
+				assert.deepStrictEqual([r.changed.length > 0, r.lacks?.why.endsWith(why), r.lacks?.asks], [true, true, undefined], r.lacks?.why);
+			}
+			const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toTimeString().slice(0, 5);
+			for (const [opens, isFine] of [['09:00', true], ['10:00', false]] as const) {
+				const t = await lone({ 'reports/summary.txt': `Report of ${at(90)}\nopens ${opens}` }, disk => { disk['reports/summary.txt'] = `Report of ${at(0)}\nopens 09:00 `; }, { results: { asked: ['reports/summary.txt'] } });
+				const isNow = [at(-10), at(10)].some(x => x.slice(1, 2) === '9' || x.slice(1, 2) === '0');
+				const r = await t.run();
+				assert.ok(isNow || !r.lacks === isFine, r.lacks?.why);
+			}
+		});
+
+		test('two pictures the user saves outside of the results, one in each run, and a picture he saves twice: they stay', async () => {
+			const mine = (n: number) => `Screenshot at 15.4${n}.12.gif`;
+			const t = await lone({ 'design/logo.gif': 'GIF89a yesterday' }, (disk, n) => { harness(disk, n); disk[mine(n)] = `GIF89a ${n}`; disk['design/logo.gif'] = `GIF89a logo ${n}`; }, { results: {} });
+			await t.run();
+			const disk = await t.disk();
+			assert.deepStrictEqual([disk[mine(1)], disk[mine(2)], disk['design/logo.gif'], disk['results/e2e/facts.json']], ['GIF89a 1', 'GIF89a 2', 'GIF89a logo 2', undefined], t.notes.join('\n'));
+		});
+
+		test('a new file of the user with a name like those of the test stays: only names that were others each time stand for each other', async () => {
+			for (const [usual, mine] of [[['results/e2e.txt'], 'results/notes2.txt'], [['results/shot-1.gif', 'results/shot-2.gif'], 'results/shot-9.gif']] as const) {
+				let isShort = false;
+				const t = await lone({}, (disk, n) => {
+					usual.slice(isShort ? 1 : 0).forEach(p => { disk[p] = p.endsWith('.gif') ? `GIF89a ${n}` : `run ${n}`; });
+					if (isShort && t.runs() === 3) {
+						disk[mine] = USER;
+					}
+				}, { results: {} });
+				await t.run();
+				assert.strictEqual(t.runs(), 2);
+				isShort = true;
+				await t.run();
+				assert.deepStrictEqual(await t.disk(), { [mine]: USER }, t.notes.join('\n'));
+			}
+		});
+
+		test('the test ends otherwise than it did: a copy of what went back is named, also of a new file', async () => {
+			let isMine = false;
+			const t = await lone({}, (disk, n) => {
+				disk['results/facts.json'] = isMine ? USER : `${n}`;
+				disk[`results/run-${n}.json`] = isMine ? 'an hour of measuring' : `{"ms": ${n}}`;
+				return { exitCode: isMine ? 1 : 0 };
+			}, { results: {} });
+			await t.run();
+			await t.run();
+			assert.strictEqual(t.notes.length, 1, t.notes.join('\n'));
+			isMine = true;
+			await t.run();
+			assert.deepStrictEqual([t.runs(), await t.disk(), await keptAt(t, 'results/facts.json'), await keptAt(t, 'results/run-4.json')], [4, {}, USER, 'an hour of measuring'], t.notes.join('\n'));
+		});
+
+		test('in a folder of logs a file of a server that runs beside the test stays, also one that was empty', async () => {
+			const words = ['', 'one', 'two', 'three', 'four', 'five', 'six'];
+			const t = await lone({ 'logs/state.json': '["zero"]', 'logs/dev.log': '' }, (disk, n) => { disk['logs/state.json'] = JSON.stringify(words.slice(1, n + 1)); disk['logs/dev.log'] += `GET /${words[n]}\n`; }, { results: {} });
+			for (const n of [2, 4]) {
+				await t.run();
+				const disk = await t.disk();
+				assert.deepStrictEqual([t.runs(), disk['logs/state.json'], disk['logs/dev.log']?.includes(`GET /${words[n]}`)], [n, JSON.stringify(words.slice(1, n + 1)), true], t.notes.join('\n'));
+			}
+		});
+
+		test('the user saves a text or a picture beside the results while the test runs: it stays', async () => {
+			for (const name of ['results/notes.txt', 'results/e2e/seen.txt', 'results/e2e/new.csv', 'results/e2e/bug.gif', 'results/e2e/old.gif']) {
+				const mine = name.endsWith('.gif') ? 'GIF89a of the user' : USER;
+				for (const at of [1, 2, 3]) {
+					const t = await lone({ 'results/notes.txt': 'old', 'results/e2e/seen.txt': 'old', 'results/e2e/old.gif': 'GIF89a old' }, (disk, n) => { harness(disk, n); if (n === at) { disk[name] = mine; } }, { results: {} });
+					const first = t.changed(await t.run());
+					const second = t.changed(await t.run());
+					assert.deepStrictEqual([first, second, (await t.disk())[name], (await t.disk())['results/e2e/facts.json'], t.runs()], [[], [], mine, undefined, at === 3 ? 4 : 3], `${name} ${at}: ${t.notes.join('\n')}`);
+				}
+			}
+		});
+
+		test('the user saves the very file the test writes: his text or picture is in a point that is named', async () => {
+			for (const [name, mine] of [['results/e2e/facts.json', USER], ['results/e2e/shot.gif', 'GIF89a of the user']]) {
+				for (const at of [1, 2, 3]) {
+					const t = await lone({ 'results/e2e/facts.json': 'old', 'results/e2e/shot.gif': 'GIF89a old' }, (disk, n) => { harness(disk, n); if (n === at) { disk[name] = mine; } }, { results: {} });
+					await t.run();
+					if (at === 3) {
+						await t.run();
+					}
+					const n = [...t.notes.join('\n').matchAll(/is in restore point (\d+)/g)].map(m => m[1]);
+					const kept = await Promise.all(n.map(async p => (await t.points.contentOf(`${t.id}/${p}`, `/p/${name}`))?.toString()));
+					assert.ok(kept.includes(mine), `${name} ${at}: ${kept.join(' | ')}\n${t.notes.join('\n')}`);
+				}
+			}
+		});
+
+		test('a log in such a folder that only gets longer: somebody else may write there too, so it stays as before, and a copy is named', async () => {
+			const t = await lone({ 'results/server.log': 'up\n' }, (disk, n) => { harness(disk, n); disk['results/server.log'] += ['', 'one', 'two times', 'and three', 'or four'][n]; disk['results/e2e/server.log'] = 'x'; }, { results: {} });
+			for (const text of ['up\ntwo times', 'up\ntwo timesor four']) {
+				assert.deepStrictEqual([t.changed(await t.run()), (await t.disk())['results/server.log'], (await t.disk())['results/e2e/facts.json']], [['results/server.log'], text, undefined], t.notes.join('\n'));
+				assert.ok(t.notes.at(-1)!.includes('results/server.log changed each time'), t.notes.join('\n'));
+			}
+		});
+
+		test('a new file with another number in its name each time: it runs once from then on, and one more than the test makes is tried out', async () => {
+			let mine: string | undefined;
+			const t = await lone({}, (disk, n) => {
+				disk[`results/run-${n}.json`] = `{"ms": ${n}}`;
+				disk['results/facts.json'] = `${n}`;
+				disk['results/shot-1.gif'] = `GIF89a ${n}`;
+				if (mine) {
+					disk[mine] = mine.endsWith('.gif') ? 'GIF89a of the user' : USER;
+					mine = undefined;
+				}
+			}, { results: {} });
+			for (const runs of [2, 3, 4]) {
+				assert.deepStrictEqual([t.changed(await t.run()), t.runs(), await t.disk()], [[], runs, {}], t.notes.join('\n'));
+			}
+			mine = 'results/shot-7.gif';
+			assert.deepStrictEqual([t.changed(await t.run()), t.runs(), await t.disk()], [[], 6, { 'results/shot-7.gif': 'GIF89a of the user' }], t.notes.join('\n'));
+			mine = 'results/run-77.json';
+			assert.deepStrictEqual([t.changed(await t.run()), t.runs(), (await t.disk())['results/run-77.json']], [[], 8, USER], t.notes.join('\n'));
+			assert.deepStrictEqual([t.changed(await t.run()), t.runs()], [[], 9]);
+		});
+
+		test('one that cannot go back: the test does not count, and it is said', async () => {
+			const t = await lone({ 'results/facts.json': '{"ms": 0}' }, (disk, n) => { disk['results/facts.json'] = `{"ms": ${n}}`; }, { results: {}, host: { mayChange: async () => false } });
+			assert.deepStrictEqual([t.changed(await t.run()), t.notes.length > 0], [['results/facts.json'], true]);
+		});
 	});
 
 	test('the shape of a text: only what is another one every time is left out', () => {

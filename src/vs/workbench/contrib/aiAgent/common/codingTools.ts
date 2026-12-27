@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { VSBuffer } from '../../../../base/common/buffer.js';
 import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { IPath } from '../../../../base/common/path.js';
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
@@ -278,6 +279,11 @@ export interface ICodingToolContext {
 	readonly protectedWaitDone?: boolean;
 	/** CI-247: files to compare before and after a command that changes things (undefined: nothing is compared). */
 	readonly watchedFiles?: readonly string[];
+	/**
+	 * AI-36: for one call of read_file or look_at_image: what the file it names was when a test had just run. The tool shows
+	 * that instead of what is in it now. Whether the file may be read is decided for its path, as always.
+	 */
+	readonly given?: VSBuffer;
 	/** CI-259: keeps the contents of the files the run changes (undefined: Agent Central, or a call outside a run). */
 	readonly restore?: IRestoreWatch;
 	/** CI-257: the run the commands belong to: what they leave running is closed when it ends. Undefined: it stays open. */

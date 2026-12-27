@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { buildEnded, buildsProgram, isTemporary, maybeBuilt } from '../../../common/orchestration/builtProgram.js';
 import { claimState, looksBroken, tookOut, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
-import { asideText, callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
+import { callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
 import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
 import { jobEventsOf } from '../../../common/orchestration/jobLog.js';
 import { buildFirstMessage } from '../../../common/orchestration/workerText.js';
@@ -157,9 +157,37 @@ suite('Agent engine: what the calls of a job really did', () => {
 		const c = calls().run('npm test', 0, 'ok', both).run('node build.js', 0, '', both, 'T2').run('node gen.js > data/books.json', 0, '', both, 'T3');
 		const shared = (command: string) => ({ path, command, shared: true });
 		assert.deepStrictEqual([c.facts.asides(), c.facts.asides('T1'), c.facts.asides('T2'), c.facts.asides('T3')], [[shared('npm test')], [shared('npm test')], [shared('node build.js')], []]);
-		assert.match(asideText(c.facts.asides()[0]), /^this call does not name it, and another command ran at the same time: npm test\. Nobody can tell which of them wrote it, so it is no fault of this task/);
 		const d = calls().run('npm test', 0, 'ok', both).run('node try.js', 0, '', alone, 'T2').run('node again.js', 0, '', alone, 'T1');
 		assert.deepStrictEqual([d.facts.asides(), d.facts.asides('T1'), d.facts.asides('T2')], [[{ path, command: 'node try.js' }], [shared('npm test')], [{ path, command: 'node try.js' }]]);
+	});
+
+	test('AI-43: files nobody knows the author of: not named, not changed by the kind of the command, not planned, and written by no tool of the run', () => {
+		const wrote = (...files: string[]) => ({ changedFiles: files.map(f => `/p/${f}`), overwritten: files.filter(f => !f.includes('new')).map(f => `/p/${f}`) });
+		const c = new Calls(new JobFacts(false, () => ['/p'], (task, path) => task === 'T1' && path === '/p/src/planned.ts'))
+			.run('node check.js', 0, 'ok', { ...wrote('src/a.ts', 'src/new.ts', 'package.json', 'dist/a.js', 'src/planned.ts', 'src/later.ts'), made: ['a.ts', 'new.ts', 'package.json', 'a.js', 'planned.ts', 'later.ts'] })
+			.edit('src/later.ts').run('npm install x', 0, '', wrote('package-lock.json')).run('git checkout main', 0, '', wrote('src/b.ts')).run('npm test', 0, '', wrote('src/planned.ts', 'src/a.ts'), 'T2');
+		const at = (path: string, command = 'node check.js', isNew = false) => ({ path: `/p/${path}`, command, ...(isNew ? { isNew: true } : {}) });
+		assert.deepStrictEqual(c.facts.unsure('T1'), [at('src/a.ts'), at('src/new.ts', undefined, true), at('package.json'), at('dist/a.js')]);
+		assert.deepStrictEqual(c.facts.unsure('T2'), [at('src/planned.ts', 'npm test'), at('src/a.ts', 'npm test')]);
+		// (of all tasks: what one of them planned is its work)
+		assert.deepStrictEqual(c.facts.unsure().map(u => u.path), ['/p/src/a.ts', '/p/src/new.ts', '/p/package.json', '/p/dist/a.js']);
+		assert.strictEqual(c.facts.did('T1', 10_000).split('\n')[0], '1. run_command node check.js -> exit code 0, changed: planned.ts, later.ts, changed meanwhile, nobody knows by whom: a.ts, new.ts, package.json, a.js');
+		assert.strictEqual(c.facts.last('T1', 9)[0], '1. CHANGED planned.ts, later.ts with run_command node check.js (changed meanwhile, nobody knows by whom: a.ts, new.ts, package.json, a.js) -> ok: ok');
+		// a command in the background is told by its line, not by the number it is looked at with
+		const d = calls().add(RUN, { command: 'node long.js', background: true }, { text: '{ "success": true, "background_id": "bg1" }' }).add(RUN, { background_id: 'bg1', wait_sec: 60 }, { text: '{ "success": true, "exit_code": 0 }', ...wrote('src/a.ts') });
+		assert.deepStrictEqual(d.facts.unsure(), [at('src/a.ts', 'node long.js')]);
+	});
+
+	test('AI-43: a folder "build" holds code too: there only a build makes files; the folder the project lies in says nothing', () => {
+		const unsure = (folder: string, command: string, file: string, cwd?: string) => {
+			const path = `${folder}/${file}`;
+			const c = new Calls(new JobFacts(false, () => [folder])).add(RUN, { command, ...(cwd ? { cwd } : {}) }, { text: '{ "success": true, "exit_code": 0 }', changedFiles: [path], overwritten: [path] });
+			return c.facts.unsure().length > 0;
+		};
+		assert.deepStrictEqual([['npm test', 'build/webpack.config.js'], ['npm run build', 'build/app.js'], ['npm test', 'dist/a.js'], ['npm test', 'src/__snapshots__/a.snap'], ['npm test', 'coverage/index.html']].map(([c, f]) => unsure('/p', c, f)), [true, false, true, false, false]);
+		assert.deepStrictEqual([unsure('/home/me/build/shop', 'npm test', 'src/a.ts'), unsure('/home/me/build/shop', 'npm run build', 'src/a.ts')], [true, true]);
+		// (a command without a folder runs in the first one of the run, one with "web" in the folder of that name there)
+		assert.deepStrictEqual([unsure('/p', 'rg -l old | xargs sed -i "" s/old/new/', 'src/a.ts'), unsure('/p', 'sed -i "" s/old/new/ src/*.ts', 'web/src/a.ts', 'web'), unsure('/p', 'prettier --write .', 'src/a.ts', 'web')], [false, false, true]);
 	});
 
 	test('a file the task makes itself, made again beside a command of another task: it is no surprise in this one', () => {
@@ -176,7 +204,7 @@ suite('Agent engine: what the calls of a job really did', () => {
 	});
 
 	test('what each call did: the exit code, the changed files, why one failed; a skipped repeat is no call', () => {
-		const c = calls().read('src/a.ts', '1: let a;').edit('src/a.ts').run('npm test', 1, '2 failing').run('npm run build', 0, 'done', { made: ['out.js', 'out.css'], changedFiles: ['/p/out.js', '/p/out.css'], passed: 'npm run build' })
+		const c = calls().read('src/a.ts', '1: let a;').edit('src/a.ts').run('npm test', 1, '2 failing').run('npm run build', 0, 'done', { made: ['out.js', 'out.css'], changedFiles: ['/p/dist/out.js', '/p/dist/out.css'], passed: 'npm run build' })
 			.add(READ, { path: 'src/b.ts' }, { text: json({ success: false, error: 'There is no file src/b.ts' }) })
 			.add(EDIT, { path: 'src/a.ts' }, { text: 'The user did not allow it', blocked: 'denied', isError: true, notRun: { by: 'user' } })
 			.add(READ, { path: 'src/a.ts' }, { text: 'You have this already', notRun: { by: 'skipped' } })
@@ -191,7 +219,7 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual(c.facts.of('T1').map(f => [f.no, f.ok, f.readOnly, f.passed]), [
 			[1, true, true, undefined], [2, true, false, undefined], [3, false, false, undefined], [4, true, false, 'npm run build'], [5, false, true, undefined], [6, false, false, undefined], [8, false, false, undefined], [9, true, true, undefined]
 		]);
-		assert.deepStrictEqual(c.facts.changedPaths(), ['/p/src/a.ts', '/p/out.js', '/p/out.css']);
+		assert.deepStrictEqual(c.facts.changedPaths(), ['/p/src/a.ts', '/p/dist/out.js', '/p/dist/out.css']);
 		assert.deepStrictEqual(c.facts.last('T1', 4), [
 			'6. edit_file src/a.ts -> FAILED: The user did not allow it', '7. read_file src/a.ts -> not run again: the same was read before', '8. run_command npm start -> FAILED: stopped after 120 s; listening on 8086', '9. CHANGED SHOP-7 with update_ticket -> ok'
 		]);
@@ -333,6 +361,29 @@ suite('Agent engine: what the calls of a job really did', () => {
 		facts.earlier(jobOfEvents(again ? jobEventsOf(j.lines()) : live)!, tool => tool === READ);
 		return facts;
 	}
+
+	test('AI-36: a file of results is older than the code until the command that wrote it ran again, also when it wrote the same. A page is code, a page of a report is none', () => {
+		const FILE = '/p/results/total.json', makes = { changedFiles: [FILE] };
+		const old = (c: Calls, task = 'T1') => c.facts.isOlderThanCode(FILE, task);
+		const c = calls();
+		assert.strictEqual(old(c), false, 'nothing was changed');
+		c.edit('sum.js');
+		assert.deepStrictEqual([old(c), old(c, 'T2')], [true, false], 'never written by the task');
+		c.run('node sum.js', 0, '', makes);
+		assert.strictEqual(old(c), false);
+		c.edit('notes.md').edit('sum.js').run('node check.js', 0);
+		assert.strictEqual(old(c), true, 'another command says nothing of it');
+		c.run('node sum.js', 1);
+		assert.strictEqual(old(c), true, 'it did not get to its end');
+		c.run('node sum.js', 0);
+		assert.strictEqual(old(c), false, 'it wrote the same bytes, so no change was seen');
+		c.edit('sum.js').run('sh all.sh', 0);
+		assert.strictEqual(old(c), true);
+		for (const [file, is] of [['page.css', true], ['page.html', true], ['results/report.html', false], ['src/reports/list.html', true]] as const) {
+			const p = new Calls(new JobFacts(false, () => ['/p'])).run('node sum.js', 0, '', makes).edit(file);
+			assert.strictEqual(old(p), is, file);
+		}
+	});
 
 	test('Continue: what the round before did, also when the job was read from its log', () => {
 		for (const facts of [firstRound(false), firstRound(true)]) {

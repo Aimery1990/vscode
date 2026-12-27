@@ -55,7 +55,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	result: { has: { task: 'T1', text: 'It is there', files: [{ path: 'src/a.ts', change: 'changed' }] }, may: {} },
 	use: { has: { role: 'verifier', what: 'cases', calls: 1, input: 100, output: 10, ms: 5 }, may: { task: 'T1', on: 'T1/S2', model: 'gpu-llm', error: 'timeout', said: 'Hm, not good.' } },
 	reading: { has: { of: 'rules.md', points: 12, wrong: ['3. Two places'], why: ['it has one'] }, may: {} },
-	note: { has: { text: 'So it is' }, may: {} },
+	note: { has: { text: 'So it is' }, may: { progress: true } },
 	end: { has: { state: 'stopped' }, may: { why: 'Stopped by you' } }
 };
 const AT = '2026-12-25T09:00:00.000Z';
@@ -74,6 +74,13 @@ suite('Agent engine: the job in the log of its run', () => {
 
 	test('every event comes back as it was, with all it may have and with only what it must have', () => {
 		assert.deepStrictEqual(KINDS.map(e => [throughLog(whole(e)), throughLog(least(e))]), KINDS.map(e => [[whole(e)], [least(e)]]));
+	});
+
+	test('AI-43: a changed file nobody knows the author of says so in the line, and comes back so', () => {
+		const files = [{ path: 'src/a.ts', change: 'changed' as const, unsure: true as const }, { path: 'b.ts', change: 'created' as const }];
+		for (const ev of [{ ...whole('changed'), files }, { ...whole('result'), files }] as JobEvent[]) {
+			assert.deepStrictEqual([jobEventLine(ev)!.files, throughLog(ev)], [[{ path: 'src/a.ts', how_changed: 'changed', author: 'not known' }, { path: 'b.ts', how_changed: 'created' }], [ev]]);
+		}
 	});
 
 	test('the lists of words have every word of their type: a line with another one would be lost', () => {

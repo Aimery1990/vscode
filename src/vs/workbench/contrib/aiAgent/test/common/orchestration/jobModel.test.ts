@@ -83,7 +83,7 @@ suite('AI-07 jobModel: events make the job', () => {
 	});
 
 	test('phase, goal and notes', () => {
-		const job = jobOf({ e: 'phase', phase: 'accepting' }, { e: 'goal', goal: 'A page', constraints: ['no colours'] }, { e: 'note', text: 'one' }, { e: 'note', text: 'two' });
+		const job = jobOf({ e: 'phase', phase: 'accepting' }, { e: 'goal', goal: 'A page', constraints: ['no colours'] }, { e: 'note', text: 'one' }, { e: 'note', text: 'two' }, { e: 'note', text: 'how far it is', progress: true });
 		assert.deepStrictEqual([job.phase, job.goal, job.constraints], ['accepting', 'A page', ['no colours']]);
 		assert.deepStrictEqual(job.notes, [{ at: time(2), text: 'one' }, { at: time(3), text: 'two' }]);
 	});

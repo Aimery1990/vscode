@@ -173,6 +173,9 @@ function placesOf(t: IJobTask): readonly string[] {
 	return steps.length && steps.every(s => s.files.some(isPlace)) ? all.filter(isPlace) : all;
 }
 
+/** AI-43: whether the plan of a task says that it changes this file, or a folder it lies in. */
+export const isPlannedIn = (t: IJobTask | undefined, path: string): boolean => !!t && placesOf(t).some(p => isPlace(p) && samePlace(p, path));
+
 /** Two tasks cannot be worked on at the same time: both change `file`, or nobody knows yet which files `unknown` changes. */
 interface IClash { readonly file?: string; readonly unknown?: 'this' | 'that' }
 

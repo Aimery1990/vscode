@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { groupByMap } from '../../../../../base/common/collections.js';
 import { AgentLoopEvent, AgentStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
@@ -10,19 +11,21 @@ import { withLanguageRule } from '../../common/answerLanguage.js';
 import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
-import { buildsProgram } from '../../common/orchestration/builtProgram.js';
+import { buildsProgram, isTemporary } from '../../common/orchestration/builtProgram.js';
 import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
-import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
+import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
-import { JUDGE_NAMED } from '../../common/orchestration/jobText.js';
+import { isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
+import { withoutQuestion } from '../../common/orchestration/testResults.js';
 import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
-import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { someNames } from '../../common/restorePoints.js';
+import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IOpenCommits, IPlannedStep, isOpenCommit, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -48,6 +51,8 @@ export interface IJobEngine {
 	readonly roles: RoleCalls;
 	readonly checks: Verification;
 	readonly facts: JobFacts;
+	/** AI-43: the changed files nobody knows the author of that the user was told of. */
+	readonly toldOfUnsure: Set<string>;
 	readonly budget: JobBudget;
 	/** Lets a test run while no other task changes anything. */
 	readonly gate: WriteGate;
@@ -78,6 +83,9 @@ export type WorkStart = 'first' | 'resume' | 'again' | 'join';
 
 /** Parts of parts: deeper than this a plan with steps says the same with less overhead. */
 const MOST_DEPTH = 2;
+const NOTHING_OPEN: IOpenCommits = { own: [], perhaps: [] };
+/** AI-43: the words of the note about a file that changed while a command ran. */
+const NOT_NAMED = 'changed while a command ran that does not name';
 /** What the Judge gets of the changes. */
 const DIFF_CHARS = 24_000;
 /** So many conversations in a row may end without a plan, a report or a decision. */
@@ -142,7 +150,9 @@ export class TaskWorker {
 	/** AI-31: commands in the background that were started to find out why, by background_id: the point from before each of them. */
 	private readonly lookedFrom = new Map<string, string>();
 	/** The whole work is accepted; the Executor only commits or writes the final answer (`final`). */
-	private closing: { readonly final: boolean; readonly commit: readonly string[]; asked: boolean; turns: number } | undefined;
+	private closing: { readonly final: boolean; readonly commit: IOpenCommits; asked: boolean; turns: number } | undefined;
+	/** The files it was asked about whether they belong into its commit. */
+	private readonly askedToCommit = new Set<string>();
 	private planRefused = 0;
 	/** Texts that were no answer in the form the card asks for. */
 	private unformed = 0;
@@ -202,6 +212,7 @@ export class TaskWorker {
 		} finally {
 			await this.endLooks();
 			await this.noteOpenWork();
+			await this.tellOfUnsure().catch(() => undefined);
 			this.worker.dispose();
 		}
 	}
@@ -491,7 +502,7 @@ export class TaskWorker {
 		if (!step && !this.closing && changes && !(looks && changes === 'files')) {
 			return { text: NOT_BEFORE_PLAN, isError: true, notRun: { by: 'rule' } };
 		}
-		if (this.closing && changes && !(this.closing.commit.length && call.name === RUN_COMMAND_TOOL)) {
+		if (this.closing && changes && !(isOpenCommit(this.closing.commit) && call.name === RUN_COMMAND_TOOL)) {
 			return { text: NOT_AFTER_THE_END, isError: true, notRun: { by: 'rule' } };
 		}
 		const attempt = currentAttempt(step);
@@ -598,7 +609,7 @@ export class TaskWorker {
 	/** A command changed files after everything was accepted (a commit that formats them): the tests must still pass, else they go back. */
 	private async changedAtTheEnd(files: readonly string[], ref: string | undefined, token: CancellationToken): Promise<string | undefined> {
 		const cases = planSteps(this.task).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file');
-		const [failed] = await this.e.checks.again(cases, token);
+		const { failed: [failed] } = await this.e.checks.again(cases, token);
 		const step = planSteps(this.task).at(-1)!;
 		if (!failed || ref === undefined || !this.host.points) {
 			await this.noteChanges(step, currentAttempt(step)!);
@@ -623,7 +634,7 @@ export class TaskWorker {
 				return this.split(call.args, token);
 			case SUBMIT_STEP_TOOL: {
 				if (!this.step) {
-					return { text: this.closing ? this.closingText({ ...this.closing, commit: [] }) : PLAN_FIRST, isError: true };
+					return { text: this.closing ? this.closingText({ ...this.closing, commit: NOTHING_OPEN }) : PLAN_FIRST, isError: true };
 				}
 				const r = stepArgs(call.args);
 				if (typeof r === 'string') {
@@ -884,7 +895,7 @@ export class TaskWorker {
 		let said: IJudgeReply | undefined;
 		const reply = await this.e.roles.ask<IJudgeReply>({
 			role: 'judge', what: 'decide', task: this.task.id, on: step.id, answers: 3, system: JUDGE_PROMPT,
-			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), known, language: this.host.language }),
+			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), meanwhile: await this.diffOf(step, true), known, language: this.host.language }),
 			read: json => {
 				const r = said = readJudgeReply(json, step);
 				const problems = judgeProblems(r, job, this.task, step, attempt, allowed, rules);
@@ -907,7 +918,7 @@ export class TaskWorker {
 	private async accept(step: IJobStep, attempt: IJobAttempt, report: IReported): Promise<string | undefined> {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
-		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
+		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(step, attempt, c.id) : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.why ? ` (${withoutQuestion(r.why)})` : ''}`);
 		// (the program took it because the Judge could not be used: nobody looked whether what the Judge had named since the look before is there now)
 		const first = attempt.judgment?.by === 'program' ? lookBefore(step, attempt) : undefined;
 		const named = first && step.attempts.findLast(a => a.n >= first.n && a.n < attempt.n && a.judgment?.next)?.judgment?.next;
@@ -915,14 +926,6 @@ export class TaskWorker {
 		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${inOneLine(unproven)}` } : {}) });
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
-		}
-		for (const a of await this.asides(step)) {
-			const begins = `${a.path} was there before, and it changed while `;
-			const text = this.host.mask(`${begins}${a.shared ? `this command and another one ran at the same time: ${inOneLine([a.command])}. Nobody can tell which of them wrote that` : `a command ran that does not name it (${inOneLine([a.command])})`}. Look whether you want that.`);
-			// (each of the tasks whose commands ran at the same time has a word for the same change: once is enough)
-			if (!this.store.job.notes.some(n => n.text === text || (a.shared && n.text.startsWith(this.host.mask(begins))))) {
-				this.store.add({ e: 'note', text });
-			}
 		}
 		await this.host.points?.keep(`${step.id} (${step.title})`);
 		const next = this.step;
@@ -941,7 +944,7 @@ export class TaskWorker {
 	private async close(reported: boolean): Promise<string | undefined> {
 		const commit = await this.openCommits();
 		const final = this.e.single() && (planSteps(this.task).length > 1 || !reported);
-		if (!final && !commit.length) {
+		if (!final && !isOpenCommit(commit)) {
 			await this.finish();
 			return undefined;
 		}
@@ -949,7 +952,7 @@ export class TaskWorker {
 		return this.closingText(this.closing);
 	}
 
-	private closingText(o: { readonly final: boolean; readonly commit: readonly string[] }): string {
+	private closingText(o: { readonly final: boolean; readonly commit: IOpenCommits }): string {
 		return closingMessage(this.task, { answerTool: this.host.options.answerTool, commit: o.commit, final: o.final });
 	}
 
@@ -990,15 +993,23 @@ export class TaskWorker {
 		const files = new Map<string, IJobFile>();
 		t.steps.forEach(s => s.attempts.forEach(a => a.files.forEach(f => {
 			const had = files.get(f.path);
-			files.set(f.path, had?.change === 'created' && f.change === 'changed' ? had : f);
+			files.set(f.path, { path: f.path, change: had?.change === 'created' && f.change === 'changed' ? had.change : f.change });
 		})));
+		// (what only a command had made may have been worked on since)
+		const unsure = this.unsurePaths();
+		unsure.forEach(path => files.has(path) && files.set(path, { ...files.get(path)!, unsure: true }));
 		// (what an attempt changed may have been put back)
-		const from = t.steps.flatMap(s => s.attempts).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
+		const from = this.pointBefore();
 		const real = from !== undefined && files.size && this.host.points ? new Set((await this.host.points.since(from, [...files.keys()])).map(f => f.path)) : undefined;
 		this.store.add({ e: 'result', task: t.id, ...this.said(answer ?? resultText(t)), files: [...files.values()].filter(f => !real || real.has(f.path)) });
 		const unproven = planSteps(t).filter(s => s.state === 'unproven');
 		this.setState('completed', unproven.length ? inOneLine(unproven.map(s => s.stateWhy ?? '').filter(x => x)) : undefined);
 		this.over = true;
+	}
+
+	/** The point before anything of this task was done. */
+	private pointBefore(): string | undefined {
+		return this.task.steps.flatMap(s => s.attempts).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
 	}
 
 	/** The work on this task cannot go on now: the user, another task or something outside is needed. */
@@ -1041,14 +1052,20 @@ export class TaskWorker {
 			return open;
 		}
 		const id = nextTaskId(job);
+		const own = lacking.files.filter(f => !f.unsure).map(f => f.path);
 		store.add({
 			e: 'task', id, title: `Correct the result of ${lacking.id}: ${lacking.title}`, why: `${t.id} (${t.title}) needs it and cannot use it as it is: ${what}`, serves: lacking.serves, output: lacking.output,
-			doneWhen: [what], changes: lacking.files.length ? lacking.files.map(f => f.path) : lacking.changes, size: 'small', by: 'repair', repairs: lacking.id
+			doneWhen: [what], changes: own.length ? own : lacking.changes, size: 'small', by: 'repair', repairs: lacking.id
 		});
 		return taskOf(job, id);
 	}
 
 	// ----- the files -----
+
+	/** AI-43: the changed files of this task nobody knows the author of. */
+	private unsurePaths(): ReadonlySet<string> {
+		return new Set(this.e.facts.unsure(this.task.id).map(u => u.path));
+	}
 
 	/** What differs from the beginning of the attempt. */
 	private async noteChanges(step: IJobStep, attempt: IJobAttempt): Promise<void> {
@@ -1059,6 +1076,8 @@ export class TaskWorker {
 		const files: IJobFile[] = attempt.before && this.host.points
 			? (await this.host.points.since(attempt.before, paths)).map(f => ({ path: f.path, change: f.before === undefined ? 'created' : f.after === undefined ? 'deleted' : 'changed' }))
 			: paths.map(path => ({ path, change: 'changed' }));
+		const unsure = this.unsurePaths();
+		files.forEach((f, i) => { files[i] = unsure.has(f.path) ? { ...f, unsure: true } : f; });
 		if (JSON.stringify(files) === JSON.stringify(attempt.files)) {
 			// (noted in between already)
 			return;
@@ -1092,7 +1111,8 @@ export class TaskWorker {
 	private async openPlaces(token: CancellationToken): Promise<string | undefined> {
 		const { step, host } = this;
 		const { facts } = this.e;
-		const paths = [...new Set([...step?.attempts.flatMap(a => a.files.map(f => f.path)) ?? [], ...this.changedNow])];
+		const unsure = this.unsurePaths();
+		const paths = [...new Set([...step?.attempts.flatMap(a => a.files.map(f => f.path)) ?? [], ...this.changedNow])].filter(p => !unsure.has(p));
 		const from = step?.attempts.find(a => a.before)?.before;
 		const isNew = (place: string) => !this.toldPlaces.has(place) && !!this.toldPlaces.add(place);
 		try {
@@ -1116,6 +1136,27 @@ export class TaskWorker {
 		}
 	}
 
+	/**
+	 * AI-43: when the work on the task is over, however it ended, the user hears once of each file that nobody knows who
+	 * changed it: it stays as it is. Not of one another task works on. A file that was not there before only when the job commits and this one is still open.
+	 */
+	private async tellOfUnsure(): Promise<void> {
+		const { facts, toldOfUnsure } = this.e;
+		const { job } = this.store;
+		const nobodys = new Set(facts.unsure().map(u => u.path));
+		const open = job.commits ? await this.host.notCommitted?.() : undefined;
+		const isTold = (path: string) => toldOfUnsure.has(path) || job.notes.some(n => n.text.includes(NOT_NAMED) && n.text.includes(this.host.mask(path)));
+		const all = facts.unsure(this.task.id).filter(u => nobodys.has(u.path) && !job.tasks.some(t => isPlannedIn(t, u.path)) && !isTemporary(u.path, this.host.folders?.() ?? [])
+			&& (open ? open.some(f => isSameFile(f, u.path)) : !u.isNew) && !isTold(u.path));
+		const from = this.pointBefore();
+		const differ = all.length && from !== undefined && this.host.points ? await this.host.points.since(from, all.map(u => u.path)) : undefined;
+		for (const [command, files] of groupByMap(all.filter(u => !differ || differ.some(d => d.path === u.path)), u => u.command)) {
+			files.forEach(u => toldOfUnsure.add(u.path));
+			const [them, are] = files.length > 1 ? ['them', 'they are'] : ['it', 'it is'];
+			this.store.add({ e: 'note', text: this.host.mask(`${someNames(files.map(u => u.path), 6)} ${NOT_NAMED} ${them} (${inOneLine([command])}). That command may have written ${them}, or somebody else did: AI Agent left ${them} as ${are}${open ? ` and did not commit ${them}` : ''}. Look whether you want that.`) });
+		}
+	}
+
 	/** The files a command changed by the way (JobFacts.asides), as far as they are still different and the plan does not name them. */
 	private async asides(step: IJobStep | undefined): Promise<readonly IAside[]> {
 		const planned = (t: IJobTask) => [...t.changes, ...t.steps.flatMap(s => s.files)];
@@ -1128,16 +1169,18 @@ export class TaskWorker {
 		return found.filter(a => differ.some(d => d.path === a.path));
 	}
 
-	/** What the step changed so far, over all its attempts (empty: nothing, or no copies are kept here). */
-	private async diffOf(step: IJobStep): Promise<string> {
+	/** What the step changed so far, over all its attempts (empty: nothing, or no copies are kept here). `unsure`: only the files nobody knows the author of, which are left out else. */
+	private async diffOf(step: IJobStep, unsure = false): Promise<string> {
 		const from = step.attempts.find(a => a.before)?.before;
-		const paths = [...new Set(step.attempts.flatMap(a => a.files.map(f => f.path)))];
+		const nobodys = this.unsurePaths();
+		const paths = [...new Set(step.attempts.flatMap(a => a.files.map(f => f.path)))].filter(p => nobodys.has(p) === unsure);
 		return from && paths.length && this.host.points ? diffsText(await this.host.points.since(from, paths), DIFF_CHARS) : '';
 	}
 
 	/** `keep` false: the files of this attempt go back to what they were before it. */
 	private async putBack(step: IJobStep, attempt: IJobAttempt, keep: boolean | undefined): Promise<void> {
-		const paths = attempt.files.map(f => f.path);
+		// (AI-43: what nobody knows the author of stays, and nobody is asked for it)
+		const paths = attempt.files.filter(f => !f.unsure).map(f => f.path);
 		if (keep !== false || !attempt.before || !paths.length || !this.host.points) {
 			return;
 		}
@@ -1151,11 +1194,18 @@ export class TaskWorker {
 		this.e.facts.putBack(back, this.task.id);
 	}
 
-	/** The files of this task that are not committed, when the job commits. */
-	private async openCommits(): Promise<readonly string[]> {
+	/** The files of this task that are not committed, when the job commits. What a command of it has perhaps written is asked about once. */
+	private async openCommits(): Promise<IOpenCommits> {
 		const all = this.store.job.commits ? await this.host.notCommitted?.() ?? [] : [];
-		const mine = this.e.facts.changedPaths(this.task.id);
-		return all.filter(f => mine.some(m => m === f || m.endsWith(`/${f}`)));
+		if (!all.length) {
+			return NOTHING_OPEN;
+		}
+		const isIt = (path: string) => all.some(f => path === f || path.endsWith(`/${f}`));
+		const unsure = this.e.facts.unsure(this.task.id);
+		const perhaps = unsure.filter(u => isIt(u.path) && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.askedToCommit.has(u.path)).map(({ path, command }) => ({ path, command }));
+		perhaps.forEach(p => this.askedToCommit.add(p.path));
+		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.some(u => u.path === p));
+		return { own: all.filter(f => mine.some(m => m === f || m.endsWith(`/${f}`))), perhaps };
 	}
 
 	private setState(state: TaskState, why?: string): void {
