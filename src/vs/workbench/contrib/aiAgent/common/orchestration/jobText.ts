@@ -313,14 +313,20 @@ const withoutHead = (why: string | undefined) => (why ?? '').replace(/^not check
 /** So begins the last of the reasons why a step is not fully checked: nobody looked whether what the Judge had named is there now. */
 export const JUDGE_NAMED = 'What the Judge named last: ';
 
+/** So begins why a look in between did not run a test again. */
+export const NOT_AGAIN = 'Not run again';
+/** AI-36: nobody could see by a test whether a file the request names is there and right. */
+export const isUpToTheRequest = (r: ICaseOutcome) => r.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST) && !r.why.startsWith(NOT_AGAIN);
+
 /**
  * AI-36: a test passed but for a file that only the request can say something about, and the Judge, who read the request,
- * took the step as it is: that is no point the user has to look after. Not when it had sent the work back for the same
- * before: then the file was a fault, and nobody put it right.
+ * took the step as it is: that is no point the user has to look after. Not when something else was open too: then the Judge
+ * was told that the user reads what was not checked. Not when it had sent the work back for the same before: then the file
+ * was a fault, and nobody put it right.
  */
 export function isNoFault(step: Pick<IJobStep, 'attempts'>, attempt: IJobAttempt | undefined, id: string): boolean {
-	const asks = (a: IJobAttempt | undefined) => { const r = outcomeOf(a, id); return r?.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST); };
-	return attempt?.judgment?.by === 'judge' && attempt.judgment.decision === 'continue' && asks(attempt)
+	const asks = (a: IJobAttempt | undefined) => { const r = outcomeOf(a, id); return !!r && isUpToTheRequest(r); };
+	return attempt?.judgment?.by === 'judge' && attempt.judgment.decision === 'continue' && asks(attempt) && attempt.check.every(r => r.got === 'pass' || isUpToTheRequest(r))
 		&& !step.attempts.some(a => a !== attempt && asks(a) && (a.judgment?.decision === 'retry' || a.judgment?.decision === 'replan'));
 }
 

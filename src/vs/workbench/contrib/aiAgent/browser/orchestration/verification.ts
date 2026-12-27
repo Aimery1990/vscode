@@ -331,7 +331,7 @@ export class Verification {
 	 */
 	private async tryBefore(task: IJobTask, step: IJobStep, cases: readonly IJobCase[], material: IMaterial, token: CancellationToken): Promise<void> {
 		const { store, roles } = this.e;
-		const runs = await this.tryEach(task, cases, token);
+		const runs = await this.tryEach(task, cases, material, token);
 		const broken = cases.filter(c => {
 			const x = runs.get(c.id);
 			return c.by === 'verifier' && !!x && (x.r.got === 'not_run' || x.broken);
@@ -347,7 +347,7 @@ export class Verification {
 			for (const id of new Set(better.map(d => d.replaces!))) {
 				store.add({ e: 'case_out', id, why: `Written again, it did not work: ${runs.get(id)?.r.why ?? 'no reason was given'}` });
 			}
-			(await this.tryEach(task, this.addDrafts(step, better, material), token)).forEach((x, id) => runs.set(id, x));
+			(await this.tryEach(task, this.addDrafts(step, better, material), material, token)).forEach((x, id) => runs.set(id, x));
 		}
 		for (const c of countedCases(step)) {
 			const got = runs.get(c.id)?.r;
@@ -369,7 +369,7 @@ export class Verification {
 		this.addLines(step, step.expected.filter(l => left.some(c => c.covers === l) && !left.some(c => c.covers === l && shows(c))), 'look', 'program');
 	}
 
-	private async tryEach(task: IJobTask, cases: readonly IJobCase[], token: CancellationToken): Promise<Map<string, Run>> {
+	private async tryEach(task: IJobTask, cases: readonly IJobCase[], m: IMaterial, token: CancellationToken): Promise<Map<string, Run>> {
 		const out = new Map<string, Run>();
 		// (AI-36: before the work nobody can have brought a file, so how the command ended counts. One that the request names is what the step is to bring)
 		const counted = (c: IJobCase, run: Run): Run => {
@@ -384,7 +384,7 @@ export class Verification {
 			if (token.isCancellationRequested) {
 				break;
 			}
-			const run = now.r.got === 'fail' && c.by === 'program' && this.workedAtFirst(task, c) ? { ...now, r: { ...now.r, got: 'pass' as const, why: 'It passed before the work on this task began. What was done since then broke it' } } : now;
+			const run = now.r.got === 'fail' && this.workedAtFirst(task, c, m) ? { ...now, r: { ...now.r, got: 'pass' as const, why: 'It passed before the work on this task began. What was done since then broke it' } } : now;
 			out.set(c.id, run);
 			this.e.store.add({ e: 'case_before', id: c.id, got: run.r.got, ...(run.r.why ? { why: run.r.why } : {}) });
 		}
@@ -396,8 +396,13 @@ export class Verification {
 	 * given up with its changes still there. (Seen in a play of a whole job: the second plan took the test for one that never
 	 * passed, and the job ended as done.) Not one that was found to be wrong or out of date since then.
 	 */
-	private workedAtFirst(task: IJobTask, c: IJobCase): boolean {
-		const same = task.steps.flatMap(s => s.cases).filter(o => o !== c && o.command === c.command);
+	private workedAtFirst(task: IJobTask, c: IJobCase, m: IMaterial): boolean {
+		const plain = (o: { readonly command?: string }) => o.command && plainTest(m, o.command);
+		// (the Verifier may have written it down itself, in other words)
+		if (c.by !== 'program' && !m.commands.some(command => plain({ command }) === plain(c))) {
+			return false;
+		}
+		const same = task.steps.flatMap(s => s.cases).filter(o => o !== c && plain(o) === plain(c));
 		return same.some(o => o.before?.got === 'pass') && !same.some(o => o.out);
 	}
 
@@ -617,6 +622,10 @@ export class Verification {
 			}
 			if (r.got === 'fail') {
 				failed.push({ c, r });
+			} else if (run.lacks?.missing && this.passedOnce(c)) {
+				// (AI-36: the work had brought the file, and a later task took it away)
+				const gone = (why = '') => `It passed before, and now a file is gone. ${withoutQuestion(why)}`;
+				failed.push({ c, r: { ...r, got: 'fail', why: gone(r.why), ...(r.inFull ? { inFull: { ...r.inFull, why: gone(r.inFull.why ?? r.why) } } : {}) } });
 			} else if (r.got !== 'pass') {
 				none.push(c);
 			}
@@ -626,6 +635,10 @@ export class Verification {
 			}
 		}
 		return { failed, none };
+	}
+
+	private passedOnce(c: IJobCase): boolean {
+		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass');
 	}
 
 	/** (what was written after the last attempt of its step has no result yet, or one from before a repair) */
@@ -795,7 +808,10 @@ export class Verification {
 		if (lacks?.alone && !isFault && !ended) {
 			return { r: result('not_run', lacks.asks ? upToTheRequest(lacks.why) : lacks.why), broken: false, lacks: { missing: lacks.asks === 'missing' }, began, left: r.left };
 		}
-		const notRun = r.changed.length && !isFault && !(lacks?.alone && ended) ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count${lacks ? `: ${lacks.why}` : ''}` : ended;
+		// (and how it ended, or nobody would hear that it failed: whether a file it made is a fault is not the only thing that is open)
+		const how = ended ?? (r.exitCode ? [`It ended with exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': ') : '');
+		const notRun = r.changed.length && !isFault && !(lacks?.alone && ended)
+			? [`The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count`, ...(lacks ? [how, withoutQuestion(lacks.why)] : [])].filter(x => x).join('. ') : ended;
 		if (notRun) {
 			return { r: result('not_run', notRun), broken: false, began, left: r.left };
 		}
@@ -1046,9 +1062,7 @@ export class Verification {
 	 */
 	private addProjectTests(step: IJobStep, drafts: readonly ICaseDraft[], m: IMaterial): IJobCase[] {
 		const command = m.commands[0] && commandIn(m.goTo, m.commands[0]);
-		// ("npm test" is "npm run test")
-		const plain = (c: string) => commandIn(m.goTo, c).replace(/\s*(?:\d?>|\|).*$/s, '').replace(/\bnpm (?:run )?test\b/, 'npm test').trim();
-		const same = (d: ICaseDraft) => !!d.command && plain(d.command) === plain(command);
+		const same = (d: ICaseDraft) => !!d.command && plainTest(m, d.command) === plainTest(m, command);
 		if (!command || !this.e.host.runCheck || this.cannotRun.has(command) || drafts.some(same) || (step.files.length && step.files.every(f => DOCUMENT.test(f)))) {
 			return [];
 		}
@@ -1078,6 +1092,9 @@ function quoteFor(reply: Pick<IJudgeReply, 'wrongCases'>, c: IJobCase, task: IJo
 	const quote = reply.wrongCases.find(w => caseNamed(task, step, w.id) === c)?.quote || reply.wrongCases.find(w => w.quote)?.quote;
 	return quote ? { quote } : undefined;
 }
+
+/** A command that runs the tests of the project, without what is only another way to write it ("npm test" is "npm run test"). */
+const plainTest = (m: IMaterial, command: string) => commandIn(m.goTo, command).replace(/\s*(?:\d?>|\|).*$/s, '').replace(/\bnpm (?:run )?test\b/, 'npm test').trim();
 
 /** AI-35: the pictures a case is about; the ones of its Expected line only when it names none itself. */
 function picturesOf(c: IJobCase): readonly string[] {

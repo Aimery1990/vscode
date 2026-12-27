@@ -256,8 +256,12 @@ const OTHER = 'It is one when the file has to show what the finished work gives,
 function allOf(lacks: readonly ILack[], alone: boolean): ILacks {
 	const [missing, other] = [true, false].map(m => lacks.filter(l => l.isNamed && !!l.isMissing === m));
 	const named = [...missing, ...other];
-	const more = named.length - LACKS_TOLD;
-	const facts = [...named.slice(0, LACKS_TOLD).map(l => l.is), ...(more > 0 ? [`the same goes for ${more} more`] : [])].join('; ');
+	const more = (isMissing: boolean) => named.slice(LACKS_TOLD).filter(l => !!l.isMissing === isMissing).map(l => l.path);
+	const [gone, wrong] = [more(true), more(false)];
+	const facts = [
+		...named.slice(0, LACKS_TOLD).map(l => l.is), ...(gone.length ? [`${someNames(gone)} ${gone.length > 1 ? 'are' : 'is'} not there either`] : []),
+		...(wrong.length ? [`${someNames(wrong)} ${wrong.length > 1 ? 'are' : 'is'} not as the test made ${wrong.length > 1 ? 'them' : 'it'}`] : [])
+	].join('; ');
 	return {
 		why: named.length ? [facts, UP_TO_THE_REQUEST, ...(missing.length ? [MISSING] : []), ...(other.length ? [OTHER] : [])].join('. ') : `${lacks[0].is}, so the test does not show whether it is right`,
 		...(named.length ? { asks: missing.length ? 'missing' as const : 'other' as const } : {}), alone, differ: lacks.flatMap(l => l.differs ?? [])
@@ -281,7 +285,9 @@ function lackOf(results: ITestResults, { path, before, after }: IFileBeforeAfter
 	if (!other && !old) {
 		return { path, isNamed: false, is: `nobody can tell when ${path} was made` };
 	}
-	const isOld = 'was made before the last change of the code';
+	// (or the same: who makes it anew with the same in it changes nothing, and nobody sees it. Measured: when it is only said
+	// that the file has not changed since, the Judge sends right work back in 8 of 12 cases, with these words in 2)
+	const isOld = 'was made before the last change of the code (or is the same as then)';
 	// (a picture. Measured: the Judge took it for right, since the style it had read was the same as before)
 	const unread = other ? '' : ', and nobody can tell from here whether it shows the same as one made now (that it does is only a guess)';
 	return {

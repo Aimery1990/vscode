@@ -6,11 +6,12 @@ import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
 import { commitReminder, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
-import { allPassed, isUpToTheRequest, sameApproach, triedApproaches } from './jobControl.js';
+import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
-import { withoutQuestion } from './testResults.js';
+import { isUpToTheRequest } from './jobText.js';
+import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -287,7 +288,9 @@ function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[
 			`- ${c?.what ?? `A test of an earlier step (${r.id})`}`,
 			c?.covers && plain(c.covers) !== plain(c.what) ? `  It has to show: ${c.covers}` : '',
 			c?.how === 'command' ? `  Command: ${c.command}` : c?.how === 'file' ? `  File: ${c.file}${c.contains ? ` must contain: ${c.contains}` : ' must be there'}` : '',
-			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '', r.why && !(c?.how === 'command' && r.evidence) ? `  ${r.why}` : ''
+			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '',
+			// (a file the request names is missing as well: said now, or the next report ends with it)
+			r.why && (!(c?.how === 'command' && r.evidence) || r.why.includes(UP_TO_THE_REQUEST)) ? `  ${withoutQuestion(r.why)}` : ''
 		].filter(x => x).join('\n');
 	});
 }

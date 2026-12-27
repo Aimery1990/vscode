@@ -697,7 +697,7 @@ suite('AI-07 a test must not touch the work', () => {
 			const play: Play = (disk, n) => { disk[FILE] = facts(n); };
 			const lack = (r: ILoneResult) => r.lacks && `${r.lacks.asks ?? 'nobody'}: ${r.lacks.why.replace('/p/', '')}`;
 			const asks = '. Only the request can say whether this is a fault. It is one when the ', shows = 'file has to show what the finished work gives, and none when it has to stay as it was, when the test gave the program something else to work on, or when every run writes something else';
-			const says = 'says something else than the one the test made (', old = 'results/facts.json was made before the last change of the code';
+			const says = 'says something else than the one the test made (', old = 'results/facts.json was made before the last change of the code (or is the same as then)';
 			for (const [brought, isOld, isNamed, not] of [
 				[facts(9), false, true, undefined],
 				[facts(9), true, true, undefined],
@@ -722,7 +722,7 @@ suite('AI-07 a test must not touch the work', () => {
 
 		test('the work has to bring a picture: it has to be there, and to be newer than the code', async () => {
 			const FILE = 'results/shot.gif';
-			for (const [brought, old, not] of [['GIF89a x', false, undefined], ['GIF89a x', true, 'made before the last change of the code'], [undefined, false, 'is not there: only the test made one, and that was taken away again']] as const) {
+			for (const [brought, old, not] of [['GIF89a x', false, undefined], ['GIF89a x', true, 'made before the last change of the code (or is the same as then)'], [undefined, false, 'is not there: only the test made one, and that was taken away again']] as const) {
 				const t = await lone({ [FILE]: brought }, (disk, n) => { disk[FILE] = `GIF89a ${n}`; }, { results: { asked: [FILE], ...(old ? { old: [FILE] } : {}) } });
 				const r = await t.run();
 				assert.deepStrictEqual([t.changed(r), await t.disk()], [not ? [FILE] : [], brought ? { [FILE]: brought } : {}]);
@@ -736,7 +736,7 @@ suite('AI-07 a test must not touch the work', () => {
 				const t = await lone({ 'a.txt': 'a', [names[4]]: '{"n": 1}' }, disk => { names.forEach(n => { disk[n] = '{"n": 2}'; }); disk['a.txt'] = spoils ? 'spoiled' : 'a'; return { exitCode: 1 }; }, { results: { asked: names, old: names.slice(4) } });
 				const { lacks, exitCode } = await t.run();
 				assert.deepStrictEqual([exitCode, lacks?.asks, lacks?.differ.length, lacks?.alone], [1, 'missing', 5, !spoils], lacks?.why);
-				assert.strictEqual(lacks?.why.replaceAll('/p/', '').split('. ')[0], [...names.slice(0, 3).map(n => `${n} is not there: only the test made one, and that was taken away again`), 'the same goes for 2 more'].join('; '));
+				assert.strictEqual(lacks?.why.replaceAll('/p/', '').split('. ')[0], [...names.slice(0, 3).map(n => `${n} is not there: only the test made one, and that was taken away again`), 'results/d.json is not there either', 'results/e.json is not as the test made it'].join('; '));
 			}
 		});
 

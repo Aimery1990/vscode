@@ -7,11 +7,11 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
-import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, isUpToTheRequest, lookBefore, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
+import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, lookBefore, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
 import { asideText, IAside, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
-import { answeredAgain, isNotNeeded, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
+import { answeredAgain, isNotNeeded, isUpToTheRequest, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
 
 /*
@@ -485,7 +485,7 @@ function testReport(step: IJobStep, a: IJobAttempt): string {
 /** Every case with what it gave before the work and now; for a failed one the end of its output. */
 function reportLines(step: IJobStep, a: IJobAttempt): string {
 	const off = a.report?.by === 'blocked';
-	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && (r.got === 'fail' || r.worked)).map(whole);
+	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && (r.got === 'fail' || r.worked || isUpToTheRequest(r))).map(whole);
 	const lines = countedCases(step).map(c => {
 		const had = outcomeOf(a, c.id);
 		const r = had && whole(had);
@@ -497,7 +497,7 @@ function reportLines(step: IJobStep, a: IJobAttempt): string {
 	});
 	return [
 		off && lines.length ? '(The program did not run the test cases, because the worker says that it cannot go on.)' : '', ...lines,
-		...earlier.map(r => `${caseRef(step, r.id)} (a test of an earlier step, it passed then)\n  now: ${GOT[r.got]}${r.why ? ` (${r.why})` : ''}${r.evidence ? `\n  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''}`)
+		...earlier.map(r => `${caseRef(step, r.id)} (a test of an earlier step, ${r.got === 'fail' || r.worked ? 'it passed then' : 'which was taken with this open'})\n  now: ${GOT[r.got]}${r.why ? ` (${r.why})` : ''}${r.evidence ? `\n  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''}`)
 	].filter(x => x).join('\n');
 }
 

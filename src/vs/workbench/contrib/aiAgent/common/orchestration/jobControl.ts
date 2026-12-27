@@ -4,8 +4,7 @@
 
 import { plain, quotedIn } from './jobGraph.js';
 import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
-import { progressWords } from './jobText.js';
-import { UP_TO_THE_REQUEST } from './testResults.js';
+import { isUpToTheRequest, NOT_AGAIN, progressWords } from './jobText.js';
 
 /*
  * AI-07: how the work on a step goes on (section 9 of the specification). What the tests can say is never asked from a
@@ -256,13 +255,10 @@ export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly 
 	});
 }
 
-const NOT_AGAIN = 'Not run again';
 const isLeft = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(NOT_AGAIN);
 /** Nobody looked, because something else has to be put right first. */
 export const SKIPPED = { look: 'Not looked at: a test that runs failed first', test: 'Not checked: a test failed first', text: 'Not checked: the text has to be corrected first' } as const;
 const isSkipped = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && Object.values(SKIPPED).some(w => r.why?.startsWith(w));
-/** AI-36: nobody could see by a test whether a file the request names is there and right. */
-export const isUpToTheRequest = (r: ICaseOutcome) => r.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST) && !isLeft(r);
 /** Why a test gave no result, without the files, numbers and names in it. */
 function kindOf(r: ICaseOutcome): string {
 	let [last, text] = ['', r.why ?? ''];
