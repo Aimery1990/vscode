@@ -123,15 +123,17 @@
 
 .reader-widget.reader-stacked .reader-chat-host {
 	flex: 0 0 auto;
-	height: 300px;
+	height: 360px;
 }
 
-/* DEMOW-0135: the read aloud box keeps its share of the right column (about a third) and scrolls
- * inside it, so it can never take the room the notes and the chat need. */
+/* DEMOW-0139: the read aloud box keeps a small share of the right column (about a quarter) and scrolls
+ * inside it, so it never takes the room the notes and the chat need (the chat needs about 300px: its
+ * header 40 + the messages at least 80 + the input area about 234 with the Send button and the model
+ * picker). */
 .reader-audio-host {
-	flex: 1 1 30%;
+	flex: 1 1 25%;
 	min-height: 0;
-	max-height: 30%;
+	max-height: 25%;
 	overflow-y: auto;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
@@ -226,11 +228,12 @@
 	font-size: 11px;
 }
 
-/* DEMOW-0135 / design section 1: the right column is two halves - the notes above, the chat below.
- * `flex: 1` gives each half the same share of the column; `min-height: 120px` keeps both halves
- * usable when the card is short, and the chat's own min-height (below) is the one the messages need. */
+/* DEMOW-0135 / DEMOW-0139: the right column is the notes above and the chat below. The notes keep a
+ * smaller share (about a third) so the chat below gets the room it needs (about 300px: its header 40 +
+ * the messages at least 80 + the input area about 234 with the Send button and the model picker); the
+ * notes list scrolls inside its own box, so a shorter notes box does not hide anything. */
 .reader-notes-host {
-	flex: 1 1 50%;
+	flex: 1 1 33%;
 	min-height: 120px;
 	background: var(--vscode-editor-background);
 	border: 1px solid var(--vscode-panel-border);
@@ -391,13 +394,14 @@
 	background: var(--vscode-button-secondaryHoverBackground);
 }
 
-/* DEMOW-0128 item 5 + DEMOW-0135: the docked chat fills its box. The messages get the height
- * (flex: 1) and never less than 80px, so a few lines of an answer are always visible and the list
- * scrolls inside them; the header and the input area keep their own height and are never squeezed,
- * so the input box and the Send button stay inside the card. All colours are theme variables. */
+/* DEMOW-0128 item 5 + DEMOW-0135 + DEMOW-0139: the docked chat fills its box. The box keeps a fixed
+ * height that fits the whole chat (header 40 + the messages at least 80 + the input area about 234 with
+ * the Send button and the model picker), so nothing is squeezed and the input box, the Send button and
+ * the model picker stay inside the card; the messages scroll inside their own box. All colours are
+ * theme variables, so dark and light are both readable. */
 .reader-chat-host {
-	flex: 1 1 50%;
-	min-height: 220px;
+	flex: 0 0 360px;
+	min-height: 360px;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
 	overflow: hidden;
@@ -407,26 +411,16 @@
 	color: var(--vscode-editor-foreground);
 }
 
-/* DEMOW-0135: the docked chat host itself is a flex column that fills the box (the widget inside
- * takes the height, the messages take the room the header and the input leave). */
+/* DEMOW-0139: the docked chat host itself is a flex column that fills the card's chat box. The widget
+ * inside is a flex child that takes the room left by the box, so the header, the messages and the input
+ * area share the height instead of the widget being a fixed 100%-tall block whose bottom (the input
+ * area with the Send button) is clipped by the `overflow: hidden` when the card's chat box is short. */
 .reader-chat-docked {
 	display: flex;
 	flex-direction: column;
-	flex: 1;
-	min-height: 0;
-	height: 100%;
-	overflow: hidden;
-}
-
-/* DEMOW-0135: the messages list of the docked chat inside the card: at least 80px high, a few lines
- * of an answer visible, and it scrolls (the widget's own rule already scrolls, the min-height is the
- * missing part that made the list a thin strip in the card). Theme colours only, so dark and light
- * are both readable. */
-.reader-chat-host .centered-chat-popup-messages {
 	flex: 1 1 auto;
-	min-height: 80px;
-	overflow-y: auto;
-	user-select: text;
+	min-height: 0;
+	overflow: hidden;
 }
 
 /* DEMOW-0135: the docked chat has no floating-window chrome: its header is not a drag handle and the
@@ -435,10 +429,17 @@
 	cursor: default;
 }
 
+/* DEMOW-0128 item 5 + DEMOW-0135 + DEMOW-0139: the docked widget fills the card's chat box as a flex
+ * column (it is a flex child of `.reader-chat-docked`, `flex: 1` + `min-height: 0` let it take the room
+ * the host has), so the header, the messages and the input area share the height: the messages take the
+ * rest (at least 80px, see below) and the input area keeps its own height, so the input box, the Send
+ * button and the model picker stay inside the card even when the chat box is short. */
 .reader-chat-host .centered-chat-popup-container.agent-central-docked {
 	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
 	width: 100%;
-	height: 100%;
 	min-width: 0;
 	min-height: 0;
 	border: none;
@@ -450,11 +451,26 @@
 	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
 }
 
-/* DEMOW-0135: the input area keeps its own height and is never compressed, so the input box and the
- * Send button stay inside the card even when the messages take the rest. Theme colours. */
+/* DEMOW-0135 / DEMOW-0139: the messages list of the docked chat inside the card: at least 80px high, a
+ * few lines of an answer visible, and it scrolls. `flex: 1 1 auto` lets it absorb the height the header
+ * and the input area leave; `min-height: 80px` keeps the list readable; `overflow-y: auto` scrolls the
+ * list inside it. Theme colours only, so dark and light are both readable. */
+.reader-chat-host .centered-chat-popup-messages {
+	flex: 1 1 auto;
+	min-height: 80px;
+	overflow-y: auto;
+	user-select: text;
+}
+
+/* DEMOW-0135 / DEMOW-0139: the input area keeps its own height and is never compressed, so the input
+ * box, the Send button and the model picker stay inside the card even when the messages take the rest.
+ * The side bar's `margin: 8px` is tightened to 4px here: the card's chat box is short, and the extra
+ * 8px top and bottom of the side bar margin pushed the input area's bottom (the model picker row) past
+ * the box. Theme colours. */
 .reader-chat-host .centered-chat-popup-input-area {
 	flex: 0 0 auto;
 	min-height: 0;
+	margin: 4px 8px 8px;
 	background: var(--vscode-input-background);
 	border: 1px solid var(--vscode-input-border);
 	border-radius: 10px;
