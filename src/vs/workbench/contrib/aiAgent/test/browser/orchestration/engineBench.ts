@@ -226,6 +226,9 @@ export class EngineBench {
 	/** How many times a `found` ran. */
 	starts = 0;
 
+	/** AI-49: files git ignores that the next command deletes. */
+	readonly ignoredGone: string[] = [];
+
 	private runCheck(line: string): { exitCode: number; output: string; timedOut?: boolean; changed: string[] } {
 		this.commands.push(line);
 		const before = new Map(this.files);
@@ -287,7 +290,7 @@ export class EngineBench {
 				const before = new Set(this.files.keys());
 				const { exitCode, output, changed } = this.runCheck(String(call.args.command));
 				const overwritten = changed.filter(p => before.has(p));
-				return { text: JSON.stringify({ success: true, exit_code: exitCode, stdout: output }), ...(changed.length ? { changedFiles: changed, made: changed } : {}), ...(overwritten.length ? { overwritten } : {}), ...(exitCode ? { commandFailed: true as const } : {}) };
+				return { text: JSON.stringify({ success: true, exit_code: exitCode, stdout: output }), ...(changed.length ? { changedFiles: changed, made: changed } : {}), ...(overwritten.length ? { overwritten } : {}), ...(exitCode ? { commandFailed: true as const } : {}), ...(this.ignoredGone.length ? { gone: this.ignoredGone.splice(0) } : {}) };
 			}
 			case 'answer': return typeof call.args.answer === 'object' ? { text: 'Taken.', final: true } : { text: 'The answer must be an object.', isError: true };
 		}

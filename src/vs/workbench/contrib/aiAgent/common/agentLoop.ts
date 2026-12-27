@@ -94,6 +94,8 @@ export interface IAgentToolOutcome {
 	readonly overwritten?: readonly string[];
 	/** AI-07: the same, when a command of another task ran at the same time and may have written them. */
 	readonly overwrittenBeside?: readonly string[];
+	/** AI-49: files and folders that git ignored and that are gone since a command ran: nobody has a copy. */
+	readonly gone?: readonly string[];
 	/** CI-251: a command that ended with an error (what it changed does not count as the fix of an earlier step). */
 	readonly commandFailed?: true;
 	/** CI-251: the commits a command made. */

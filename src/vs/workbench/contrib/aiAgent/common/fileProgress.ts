@@ -9,8 +9,6 @@ export interface IFileBeforeAfter {
 	readonly after?: string;
 	/** It is gone, and it could be run (macOS, Linux). */
 	readonly program?: boolean;
-	/** AI-49: it is gone, and git ignored it: there is no copy of it. */
-	readonly ignored?: true;
 }
 
 const slashes = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');

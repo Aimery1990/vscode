@@ -803,7 +803,7 @@ export class Verification {
 		const alone = () => {
 			began = Date.now();
 			this.tell(c.id, as);
-			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
+			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, toldGone: this.e.toldGone, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
 		};
 		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
 		// (one that only reads does not wait for the others: what the last build left is known when it begins)

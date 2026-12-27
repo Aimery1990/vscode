@@ -30,6 +30,7 @@ import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
 import { IJobHost, IJobPlace, IJobWorkerHost } from './jobHost.js';
+import { newlyGone } from './loneTest.js';
 import { RoleCalls } from './roleCalls.js';
 import { Verification } from './verification.js';
 import { WriteGate } from './writeGate.js';
@@ -53,6 +54,8 @@ export interface IJobEngine {
 	readonly facts: JobFacts;
 	/** AI-43: the changed files nobody knows the author of that the user was told of. */
 	readonly toldOfUnsure: Set<string>;
+	/** AI-49: the files git ignores that the user was told to be gone (newlyGone). */
+	readonly toldGone: Set<string>;
 	readonly budget: JobBudget;
 	/** Lets a test run while no other task changes anything. */
 	readonly gate: WriteGate;
@@ -85,7 +88,7 @@ export type WorkStart = 'first' | 'resume' | 'again' | 'join';
 const MOST_DEPTH = 2;
 const NOTHING_OPEN: IOpenCommits = { own: [], perhaps: [] };
 /** AI-43: the words of the note about a file that changed while a command ran. */
-const NOT_NAMED = 'changed while a command ran that does not name';
+const NOT_NAMED = 'a command ran that does not name';
 /** What the Judge gets of the changes. */
 const DIFF_CHARS = 24_000;
 /** So many conversations in a row may end without a plan, a report or a decision. */
@@ -543,6 +546,10 @@ export class TaskWorker {
 		files.forEach(f => this.changedNow.add(f));
 		this.changedSinceCheck ||= changed.length > 0 || !!outcome.commits?.length;
 		this.e.facts.add(this.task.id, call, outcome, no, !changes);
+		const gone = newlyGone(outcome.gone, this.e.toldGone);
+		if (gone.length) {
+			this.store.add({ e: 'note', text: this.host.mask(`Deleted while a command ran (${inOneLine([String(call.args.command ?? '')])}): ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`) });
+		}
 		if (back) {
 			this.e.facts.putBack(back.files, this.task.id, back.left.length ? undefined : no);
 			return { ...outcome, text: `${outcome.text}\n\n${putBackBeforePlan(back.files, back.left, back.problem)}` };
@@ -1149,15 +1156,19 @@ export class TaskWorker {
 			&& (open ? open.some(f => isSameFile(f, u.path)) : !u.isNew) && !isTold(u.path));
 		const from = this.pointBefore();
 		const differ = all.length && from !== undefined && this.host.points ? await this.host.points.since(from, all.map(u => u.path)) : undefined;
-		for (const [command, files] of groupByMap(all.filter(u => !differ || differ.some(d => d.path === u.path)), u => u.command)) {
-			files.forEach(u => toldOfUnsure.add(u.path));
-			const [them, are] = files.length > 1 ? ['them', 'they are'] : ['it', 'it is'];
-			this.store.add({ e: 'note', text: this.host.mask(`${someNames(files.map(u => u.path), 6)} ${NOT_NAMED} ${them} (${inOneLine([command])}). That command may have written ${them}, or somebody else did: AI Agent left ${them} as ${are}${open ? ` and did not commit ${them}` : ''}. Look whether you want that.`) });
+		const isGone = (path: string) => !!differ?.some(d => d.path === path && d.after === undefined);
+		for (const gone of [false, true]) {
+			for (const [command, files] of groupByMap(all.filter(u => (!differ || differ.some(d => d.path === u.path)) && isGone(u.path) === gone), u => u.command)) {
+				files.forEach(u => toldOfUnsure.add(u.path));
+				const [them, are, is] = files.length > 1 ? ['them', 'they are', 'are'] : ['it', 'it is', 'is'];
+				const [happened, did, left] = gone ? [`${is} gone since`, 'deleted', `did not bring ${them} back`] : ['changed while', 'written', `left ${them} as ${are}`];
+				this.store.add({ e: 'note', text: this.host.mask(`${someNames(files.map(u => u.path), 6)} ${happened} ${NOT_NAMED} ${them} (${inOneLine([command])}). That command may have ${did} ${them}, or somebody else did: AI Agent ${left}${open ? ` and did not commit ${gone ? 'that' : them}` : ''}. Look whether you want that.`) });
+			}
 		}
 	}
 
 	/** The files a command changed by the way (JobFacts.asides), as far as they are still different and the plan does not name them. */
-	private async asides(step: IJobStep | undefined): Promise<readonly IAside[]> {
+	private async asides(step: IJobStep | undefined): Promise<readonly (IAside & { readonly isGone?: boolean })[]> {
 		const planned = (t: IJobTask) => [...t.changes, ...t.steps.flatMap(s => s.files)];
 		const found = this.e.facts.asides(this.task.id).filter(a => ![...this.task.changes, ...step?.files ?? [], ...(a.shared ? this.store.job.tasks.flatMap(planned) : [])].some(f => isSameFile(f, a.path)));
 		const from = step?.attempts.find(a => a.before)?.before;
@@ -1165,7 +1176,7 @@ export class TaskWorker {
 			return found;
 		}
 		const differ = await this.host.points.since(from, found.map(a => a.path));
-		return found.filter(a => differ.some(d => d.path === a.path));
+		return found.flatMap(a => differ.filter(d => d.path === a.path).slice(0, 1).map(d => ({ ...a, isGone: d.after === undefined })));
 	}
 
 	/** What the step changed so far, over all its attempts (empty: nothing, or no copies are kept here). `unsure`: only the files nobody knows the author of, which are left out else. */

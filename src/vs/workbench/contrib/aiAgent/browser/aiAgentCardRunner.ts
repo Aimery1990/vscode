@@ -1130,7 +1130,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const commits = (r.commits ?? []).map(x => ({ id: x.id, title: maskToolText(x.title) }));
 			if (r.command) {
 				// CI-251: what the files and git show it changed
-				const effect = maskToolText(effectText(commandFiles.map(f => producedName(f.path)), commits));
+				const effect = maskToolText(effectText(commandFiles.map(f => producedName(f.path)), commits, r.gone?.map(p => producedName(p))));
 				const item = commandChangeItem(++commandCount, touched ? PROTECTED_NOT_RECORDED : r.command.command, r.command.cwd, r.command.exitCode, r.command.status, effect, classifyCommand(r.command.command, isWindows).kind === 'read');
 				change(list => [...list, item]);
 			}
@@ -1148,6 +1148,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					...producedBy([...(r.file ? [r.file] : []), ...commandFiles, ...(r.restored?.files ?? []), ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
 					...(changedFiles.length ? { changedFiles } : {}),
 					...(overwritten.length ? own.met(r.beside).length ? { overwrittenBeside: overwritten } : { overwritten } : {}),
+					...(r.gone ? { gone: r.gone } : {}),
 					...(commits.length ? { commits } : {}),
 					...(r.restored ? { wentBack: r.restored.line } : {}),
 					...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {})

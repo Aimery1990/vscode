@@ -100,6 +100,8 @@ export interface ICodingToolRun {
 	readonly beside?: readonly string[];
 	/** AI-07: files that changed while a test ran `beside` those commands (withItsOwnFiles). */
 	readonly besideFiles?: readonly string[];
+	/** AI-49: files and folders that git ignored and that are gone since the command: nobody has a copy. (Not a folder that is made again.) */
+	readonly gone?: readonly string[];
 	/** CI-259: the files a restore put back, and the line for the timeline. */
 	readonly restored?: { readonly files: readonly IFileBeforeAfter[]; readonly line: string };
 	/** CI-251: the commits a command made. */
@@ -316,8 +318,11 @@ const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 const MAX_COMPARED_REPO_FILES = 200;
 /** Of so many files that git ignores it is looked whether a command changed them. */
 const MAX_IGNORED_FILES = 300;
-/** Folders of which nobody misses a single file: what is in them is made again. (That such a folder is gone is told.) */
-const MADE_AGAIN = /(?:^|\/)(?:node_modules|dist|build|out|target|coverage|vendor|venv|__pycache__|\.(?!env)[^/]+)\/$/i;
+/** AI-49: folders and files that are made again: nobody misses what is in them, and nobody has to hear that such a file changed. (The agent hears that the folder is gone.) */
+const MADE_AGAIN = '(?:^|/)(?:node_modules|dist|build|out|target|coverage|htmlcov|test-results|playwright-report|vendor|venv|__pycache__|\\.(?!env)[^/]+)/';
+const [IS_MADE_AGAIN, IN_MADE_AGAIN] = [new RegExp(`${MADE_AGAIN}$`, 'i'), new RegExp(`${MADE_AGAIN}.|(?:^|/)(?:[^/]+\\.(?:pyc|tsbuildinfo)|\\.(?:coverage[^/]*|eslintcache|DS_Store))$`, 'i')];
+/** So long the files in the folders git ignores may be looked for: one with very many takes seconds. */
+const MAX_IGNORED_WALK_MS = 500;
 /** AI-36: so many pictures (and other files that are no plain text) a command changed are read from git, each with programs of its own. */
 const MAX_BYTES_BEFORE = 20;
 /** AI-07: at most this many files a command names are compared around it. */
@@ -378,8 +383,8 @@ interface ICommandJob {
 	beside?: readonly string[];
 	readonly ownCommits: Set<string>;
 	readonly edited: Set<string>;
-	/** `ignored`: files that git ignores and that are not the same as before. */
-	changed: { readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[]; readonly ignored: readonly string[] };
+	/** `gone`, `ignored`: files (and folders, with "/" at their end) git ignores that are gone, or not the same as before. */
+	changed: { readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[]; readonly gone: readonly string[]; readonly ignored: readonly string[] };
 	/** CI-265: which programs AnyAgent closed for it, by number. */
 	closedNote?: string;
 	/** CI-275: how long its "sleep" was, and what ended. */
@@ -411,7 +416,7 @@ interface IRunState {
 	readonly times: CommandTimes;
 	/** Calls that were told that their time limit is likely too short. */
 	readonly warned: Set<string>;
-	/** AI-49: files that git ignores, of which it was told that a command changed them. */
+	/** AI-49: files that git ignores, of which a conversation was told that they changed. */
 	readonly toldIgnored: Set<string>;
 }
 
@@ -1175,7 +1180,7 @@ export class CodingToolsService implements ICodingToolsService {
 			await this.ownWritesOf(ctx).wrote(r.file.path);
 		}
 		// AI-07: (what one of its own commands deleted is no surprise)
-		r.commandFiles?.filter(f => f.after === undefined).forEach(f => this.knownFilesOf(ctx)?.gone(f.path));
+		[...(r.commandFiles ?? []).filter(f => f.after === undefined).map(f => f.path), ...r.gone ?? []].forEach(p => this.knownFilesOf(ctx)?.gone(p));
 		// CI-217: the request of a protected location knows the run's workspace (the "This workspace" scope)
 		const asked = r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
 		return r.isError ? { ...asked, place: await this.placeOf(toolId, args, ctx, r.ask) } : asked;
@@ -2713,10 +2718,12 @@ export class CodingToolsService implements ICodingToolsService {
 				continue;
 			}
 			const started = Date.now();
-			const [state, ignored] = await Promise.all([this.gitState(svc, root, ctx), this.ignoredIn(svc, root, ctx)]);
-			if (Date.now() - started > SLOW_GIT_STATE_MS) {
-				this.slowRepos.add(root);
-			}
+			const [state, ignored] = await Promise.all([this.gitState(svc, root, ctx).then(state => {
+				if (Date.now() - started > SLOW_GIT_STATE_MS) {
+					this.slowRepos.add(root);
+				}
+				return state;
+			}), this.ignoredIn(svc, root, ctx)]);
 			if (state) {
 				const stamps = new Map<string, string>();
 				const texts = new Map<string, string | undefined>();
@@ -2741,6 +2748,8 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/** Repositories whose state takes too long to ask for around every command. */
 	private readonly slowRepos = new Set<string>();
+	/** AI-49: those with so many files in the folders git ignores that only the folders are looked at. */
+	private readonly slowWalks = new Set<string>();
 
 	private async gitState(svc: ILocalGitService, root: string, ctx: ICodingToolContext): Promise<IGitState | undefined> {
 		try {
@@ -2753,25 +2762,29 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/**
 	 * AI-49: the files and folders git ignores: it says nothing of them, whatever a command does to them. (In a folder of
-	 * which it ignores all, an own one of the user has its files listed too.) undefined: not known.
+	 * which it ignores all, an own one of the user has its files listed too. Not what is in another repository inside.) undefined: not known.
 	 */
 	private async ignoredIn(svc: ILocalGitService, root: string, ctx: ICodingToolContext): Promise<string[] | undefined> {
-		const list = async (...args: string[]) => {
+		const list = async (timeoutMs: number, ...args: string[]) => {
 			try {
-				const r = await svc.exec(generateUuid(), ['--no-optional-locks', '--literal-pathspecs', 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', ...args], { cwd: root, timeoutMs: 5000, maxOutputBytes: 1024 * 1024, ...insideLimit(ctx) });
-				return r.exitCode === 0 && !r.stdoutTruncated ? r.stdout.split('\0').filter(Boolean) : undefined;
+				const r = await svc.exec(generateUuid(), ['--no-optional-locks', '-c', 'core.fsmonitor=false', '--literal-pathspecs', 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', ...args], { cwd: root, timeoutMs, maxOutputBytes: 1024 * 1024, ...insideLimit(ctx) });
+				return r.exitCode === 0 && !r.stdoutTruncated ? r.stdout.split('\0').filter(rel => rel && !IN_MADE_AGAIN.test(rel)) : undefined;
 			} catch {
 				return undefined;
 			}
 		};
-		const all = await list('--directory');
-		const open = all?.filter(rel => rel.endsWith('/') && !MADE_AGAIN.test(rel)).slice(0, 50) ?? [];
-		return all && [...all, ...(open.length ? await list('--', ...open) ?? [] : [])];
+		const all = await list(5000, '--directory');
+		const open = this.slowWalks.has(root) ? [] : all?.filter(rel => rel.endsWith('/') && !IS_MADE_AGAIN.test(rel)).slice(0, 50) ?? [];
+		const inside = open.length ? await list(MAX_IGNORED_WALK_MS, '--', ...open) : [];
+		if (!inside) {
+			this.slowWalks.add(root);
+		}
+		return all && [...all, ...inside ?? []];
 	}
 
 	/** AI-49: which of the files and folders that git ignored before the command are gone, and which files it changed (without `known`). */
-	private async ignoredSince(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>, ctx: ICodingToolContext): Promise<{ readonly gone: readonly IFileBeforeAfter[]; readonly changed: readonly string[] }> {
-		const gone: IFileBeforeAfter[] = [];
+	private async ignoredSince(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>, ctx: ICodingToolContext): Promise<{ readonly gone: readonly string[]; readonly changed: readonly string[] }> {
+		const gone: string[] = [];
 		const changed: string[] = [];
 		const now = before.ignored.size ? await this.ignoredIn(svc, before.root, ctx) : undefined;
 		const still = new Set(now);
@@ -2785,8 +2798,8 @@ export class CodingToolsService implements ICodingToolsService {
 			const s = (await this.fileStamp(path)).stamp;
 			if (s && stamp && s !== stamp) {
 				changed.push(path);
-			} else if (!s && gone.length < MAX_COMPARED_REPO_FILES && !gone.some(f => isInsideFolder(this.path, path, f.path))) {
-				gone.push({ path, before: isFolder ? NO_FILE_TEXT : NOT_KNOWN_BEFORE, after: undefined, ignored: true });
+			} else if (!s && !gone.some(f => f.endsWith('/') && path.startsWith(f))) {
+				gone.push(isFolder ? `${path}/` : path);
 			}
 		}
 		return { gone, changed };
@@ -3129,7 +3142,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const job: ICommandJob = {
 			redirects: cls.paths.filter(x => x.redirect && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)),
 			id: background ? `bg${++run.lastJob}` : '', opId: generateUuid(), svc, run, command, cwd: g.real, project: project0 ?? g.real, timeoutSec, startedAt: Date.now(), ctx, checked, closed, listing, leftBefore, compared, repos,
-			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [], ignored: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(written ? { written } : {}), ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
+			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [], gone: [], ignored: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(written ? { written } : {}), ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
 		};
 		const own = this.ownWritesOf(ctx);
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
@@ -3298,7 +3311,7 @@ export class CodingToolsService implements ICodingToolsService {
 	 */
 	private async changedByCommand(job: ICommandJob): Promise<ICommandJob['changed']> {
 		const files: IFileBeforeAfter[] = [];
-		const gone: IFileBeforeAfter[] = [];
+		const gone: string[] = [];
 		const ignored: string[] = [];
 		const commits: ICommitMade[] = [];
 		const listed: string[] = [];
@@ -3330,8 +3343,8 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// (a folder of which git told the files: only what is in its place now is left to tell)
 		const told = files.flatMap(f => f.before !== NO_FILE_TEXT || !listed.some(p => p !== f.path && isInsideFolder(this.path, p, f.path)) ? [f] : f.after === undefined ? [] : [{ path: f.path, before: undefined, after: f.after }]);
-		told.push(...gone.filter(g => !told.some(f => f.path === g.path || (f.before === NO_FILE_TEXT && f.after === undefined && isInsideFolder(this.path, g.path, f.path)))));
-		return { ignored: ignored.filter(p => !job.ownFiles.has(p) && !job.written?.has(this.path, p, false)), files: told.filter(f => job.ownFiles.has(f.path) ? job.ownFiles.get(f.path) !== f.after : !job.written?.has(this.path, f.path, f.after === undefined)), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
+		const isOwn = (path: string, isGone: boolean) => job.ownFiles.has(path) || !!job.written?.has(this.path, path, isGone);
+		return { gone: gone.filter(p => !isOwn(p.replace(/\/$/, ''), true)), ignored: ignored.filter(p => !isOwn(p, false)), files: told.filter(f => job.ownFiles.has(f.path) ? job.ownFiles.get(f.path) !== f.after : !job.written?.has(this.path, f.path, f.after === undefined)), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
 	}
 
 	/** The output of a command without what comes from protected locations (CI-217, asked anew for every look) and with secrets masked. */
@@ -3385,16 +3398,22 @@ export class CodingToolsService implements ICodingToolsService {
 		leftOut.delete('');
 		leftOut.delete(CLOSED_ENTRY);
 		// (a command in the background is looked at more than once: what it changed is told once)
-		const { files, commits, ignored } = job.told ? { files: [], commits: [], ignored: [] } : job.changed;
-		// (nobody has a copy of how these were: said once of each, for a log changes with every command)
-		const fresher = ignored.filter(p => !job.run.toldIgnored.has(p));
-		fresher.forEach(p => job.run.toldIgnored.add(p));
-		if (fresher.length) {
-			data.changed_too = `${someNames(fresher, 5)}: git ignores ${fresher.length > 1 ? 'them' : 'it'}, so there is no copy of how ${fresher.length > 1 ? 'they were' : 'it was'} before this command.`;
+		const { files, commits, gone, ignored } = job.told ? { files: [], commits: [], gone: [], ignored: [] } : job.changed;
+		// AI-49 (nobody has a copy of these. That one changed is said once in a conversation, for a log changes with every command; a test has no reader)
+		const reader = `${CodingToolsService.runKey(job.ctx)}|${job.ctx.reader ?? ''}|`;
+		const fresher = job.ctx.byProgram ? [] : ignored.filter(p => !job.run.toldIgnored.has(reader + p));
+		fresher.forEach(p => job.run.toldIgnored.add(reader + p));
+		const them = (list: readonly string[]) => list.length > 1 ? 'them' : 'it';
+		if (gone.length || fresher.length) {
+			data.ignored_by_git = [
+				gone.length ? `Gone since this command began: ${someNames(gone, 5)}. Git ignores ${them(gone)}, so nobody has a copy.` : '',
+				fresher.length ? `Changed while this ran: ${someNames(fresher, 5)}, by this command or by somebody else (nobody can tell). Git ignores ${them(fresher)}, so there is no copy of how ${fresher.length > 1 ? 'they were' : 'it was'}.` : ''
+			].filter(Boolean).join(' ');
 		}
+		const missed = gone.filter(p => !IS_MADE_AGAIN.test(p)).map(p => p.replace(/\/$/, ''));
 		const told = job.told;
 		job.told = true;
-		return { text: JSON.stringify(data, undefined, 2), isError: false, ...(told ? {} : { command: { command, cwd: job.cwd, exitCode: r.exitCode, status: String(data.status) } }), ...(files.length ? { commandFiles: files } : {}), ...(files.length && job.beside?.length ? { beside: job.beside } : {}), ...(commits.length ? { commits } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
+		return { text: JSON.stringify(data, undefined, 2), isError: false, ...(told ? {} : { command: { command, cwd: job.cwd, exitCode: r.exitCode, status: String(data.status) } }), ...(files.length ? { commandFiles: files } : {}), ...(missed.length ? { gone: missed } : {}), ...(files.length && job.beside?.length ? { beside: job.beside } : {}), ...(commits.length ? { commits } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
 	}
 
 	// ----- CI-260: commands in the background -----

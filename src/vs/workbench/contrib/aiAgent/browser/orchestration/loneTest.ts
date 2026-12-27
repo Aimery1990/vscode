@@ -39,6 +39,14 @@ import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
  * next start brings them back (IJobPoints.tryOut).
  */
 
+/** AI-49: what of these files the user was not told yet. Of files with another number in their name each time (what a build makes anew) once in a folder. */
+export function newlyGone(gone: readonly string[] | undefined, told: Set<string>): readonly string[] {
+	const kind = (path: string) => `${folderOf(path)}/${shapeOf(path.slice(folderOf(path).length))}`;
+	const fresh = gone?.filter(p => !told.has(kind(p))) ?? [];
+	fresh.forEach(p => told.add(kind(p)));
+	return fresh;
+}
+
 /** AI-36: which of the files a test writes are no work, only what the program found. */
 export interface ITestResults {
 	/** Whether this file can be such a result. */
@@ -96,6 +104,8 @@ export interface ILoneTest {
 	readonly note: (text: string) => void;
 	/** The files that were said to change beside a program in the background (a log of a server changes in every test). */
 	readonly toldBeside: Set<string>;
+	/** AI-49: the files git ignores that were said to be gone (newlyGone). */
+	readonly toldGone: Set<string>;
 	/** AI-34: whether a file is part of the work all the same, though it looks like the test's own, or like the output of a build. */
 	readonly isWork?: (path: string, as: 'own' | 'built') => boolean;
 	readonly results?: ITestResults;
@@ -121,7 +131,7 @@ export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: Non
 	}
 }
 
-async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, isWork = () => false, results }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
+async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, toldGone, isWork = () => false, results }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
 	const before = await keep(`before the test ${id}`);
 	const run = async () => {
 		const done = await runCheck(command, timeoutSec, token);
@@ -135,10 +145,18 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		const beside = (r.beside ?? []).filter(p => !toldBeside.has(p));
 		if (beside.length) {
 			beside.forEach(p => toldBeside.add(p));
-			note(`${someNames(beside)} changed while the test ${id} and a program in the background ran. Nobody can tell which of them wrote that, so it stays as it is.`);
+			const gone = before === undefined ? [] : (await points!.since(before, beside)).filter(f => f.after === undefined).map(f => f.path);
+			const other = beside.filter(p => !gone.includes(p));
+			if (gone.length) {
+				note(`${someNames(gone)} is gone since the test ${id} and a program in the background ran. Nobody can tell which of them deleted that, so it was not brought back.`);
+			}
+			if (other.length) {
+				note(`${someNames(other)} changed while the test ${id} and a program in the background ran. Nobody can tell which of them wrote that, so it stays as it is.`);
+			}
 		}
-		if (done.gone?.length) {
-			note(`Deleted while the test ${id} ran: ${someNames(done.gone)}. Git ignores that, so there is no copy to bring back.`);
+		const gone = newlyGone(done.gone, toldGone);
+		if (gone.length) {
+			note(`Deleted while the test ${id} ran: ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`);
 		}
 		return r;
 	};

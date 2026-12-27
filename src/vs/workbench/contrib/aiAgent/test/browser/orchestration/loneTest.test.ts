@@ -12,7 +12,7 @@ import { FileService } from '../../../../../../platform/files/common/fileService
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { ICheckCommandResult, IJobPoints } from '../../../browser/orchestration/jobHost.js';
-import { ILoneResult, ITestResults, runTestAlone } from '../../../browser/orchestration/loneTest.js';
+import { ILoneResult, ITestResults, newlyGone, runTestAlone } from '../../../browser/orchestration/loneTest.js';
 import { cleanRestorePoints, endInterruptedTries, IRestoreHost, RestorePointRun } from '../../../browser/restorePointRun.js';
 import { maybeResult, shapeOf } from '../../../common/orchestration/testResults.js';
 import { contentsAt, NOT_KEPT, parseRestoreIndex, RESTORE_LIMITS } from '../../../common/restorePoints.js';
@@ -82,10 +82,10 @@ suite('AI-07 a test must not touch the work', () => {
 			const [own, built] = [o.own, o.built].map(names => changed.map(f => f.path).filter(p => names?.includes(p.replace('/p/', ''))));
 			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ...(timedOut ? { timedOut } : {}), ...(o.gone ? { gone: o.gone.map(g => `/p/${g}`) } : {}), ms: 1 };
 		};
-		const toldBeside = new Set<string>();
+		const [toldBeside, toldGone] = [new Set<string>(), new Set<string>()];
 		const [asked, named, old] = [o.results?.asked, o.results?.named ?? o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
 		const results: ITestResults | undefined = o.results && { isResult: p => maybeResult(p, ['/p']), written: { paths: new Set(), shapes: new Map() }, isAskedFor: asked, isNamed: named, isOld: old };
-		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, ...(o.isWork ? { isWork: o.isWork } : {}), results }, stop.token);
+		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, toldGone, ...(o.isWork ? { isWork: o.isWork } : {}), results }, stop.token);
 		const index = async () => parseRestoreIndex((await read(`/points/${restore.id}/index.json`))!)!;
 		return { id: restore.id, host, index, write: (name: string, text: string) => write(`/p/${name}`, text), run, change, points, stop, notes, disk: all, runs: () => runs, changed: (r: ICheckCommandResult) => r.changed.map(p => p.replace('/p/', '')) };
 	}
@@ -106,6 +106,14 @@ suite('AI-07 a test must not touch the work', () => {
 		const t = await lone({ 'a.txt': 'a' }, () => { }, { gone: ['old.db', 'cache'] });
 		const r = await t.run();
 		assert.deepStrictEqual([r.exitCode, t.changed(r), t.runs(), t.notes], [0, [], 1, ['Deleted while the test C1 ran: old.db, cache. Git ignores that, so there is no copy to bring back.']]);
+		// (told once of files with another number in the name each time, and of others when they are gone)
+		await t.run();
+		assert.strictEqual(t.notes.length, 1);
+	});
+
+	test('AI-49: what a build makes anew under another name each time is told once, another file in that folder is told', () => {
+		const told = new Set<string>();
+		assert.deepStrictEqual([['/p/a/app-7e29.css', '/p/a/x.js'], ['/p/a/app-e250.css', '/p/b/app-1.css'], ['/p/a/notes.txt', '/p/a/x.js'], undefined].map(gone => newlyGone(gone, told)), [['/p/a/app-7e29.css', '/p/a/x.js'], ['/p/b/app-1.css'], ['/p/a/notes.txt'], []]);
 	});
 
 	test('a file it makes only once (init), and one it formats only when needed: the second run begins from the same files, so both go back', async () => {
@@ -648,6 +656,13 @@ suite('AI-07 a test must not touch the work', () => {
 		const t = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['a.txt'] = n === 1 ? 'a of the user' : disk['a.txt']; }, { onRun: n => { if (n === 2) { t.stop.cancel(); } } });
 		await t.run();
 		assert.deepStrictEqual([await t.disk(), t.notes], [{ 'a.txt': 'a of the user' }, ['a.txt changed while the test C1 ran, and then the run was stopped. Nobody can tell who wrote that, so it was left as it is.']]);
+	});
+
+	test('beside a program in the background a file is gone: that is what it says, not that the file changed', async () => {
+		const t = await lone({ 'a.db': 'a', 'server.log': '' }, disk => { delete disk['a.db']; disk['server.log'] += 'GET /\n'; return { beside: ['a.db', 'server.log'] }; });
+		await t.run();
+		assert.deepStrictEqual(t.notes, ['a.db is gone since the test C1 and a program in the background ran. Nobody can tell which of them deleted that, so it was not brought back.',
+			'server.log changed while the test C1 and a program in the background ran. Nobody can tell which of them wrote that, so it stays as it is.']);
 	});
 
 	test('beside a program in the background: said once, nothing goes back, the test counts', async () => {
