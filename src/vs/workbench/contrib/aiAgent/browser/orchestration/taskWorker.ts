@@ -12,6 +12,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram, isTemporary } from '../../common/orchestration/builtProgram.js';
+import { aimingTools, aimRules, withAim } from '../../common/orchestration/aims.js';
 import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { FailuresAgain } from '../../common/orchestration/failuresAgain.js';
@@ -278,14 +279,14 @@ export class TaskWorker {
 		const time = budget.timeLeftMs();
 		const answers = [options.answerTool, options.cannotTool];
 		const tools: IAgentLoopTool[] = [
-			...loop.tools.filter(t => single || !answers.includes(t.name)),
+			...aimingTools(loop.tools.filter(t => single || !answers.includes(t.name))),
 			...workerTools({ plans: !planned, again: !!this.givenUp, maySplit: depthOf(this.store.job, task.id) < MOST_DEPTH, steps: !planned || currentPlan(task)?.by === 'planner', cannotTool: single && !!options.cannotTool })
 		];
 		const long = loop.longRun;
 		const result = await runAgentLoop(transport, {
 			...loop,
 			provider: this.host.provider,
-			systemPrompt: `${loop.systemPrompt}\n\n${single && options.cannotTool ? WORKER_RULES.replaceAll(REPORT_BLOCKED_TOOL, options.cannotTool) : WORKER_RULES}`,
+			systemPrompt: `${loop.systemPrompt}\n\n${single && options.cannotTool ? WORKER_RULES.replaceAll(REPORT_BLOCKED_TOOL, options.cannotTool) : WORKER_RULES}${aimRules()}`,
 			userMessage: base(),
 			tools,
 			maxSteps: budget.stepLimitFor(loopName),
@@ -388,7 +389,7 @@ export class TaskWorker {
 					const notRun = ev.call.argsProblem ? 'Not run: its arguments were not valid JSON' : outcome.notRun && notRunHead(outcome.notRun);
 					this.store.add({ e: 'action', on, n, no, tool: ev.call.name, target: this.host.mask(callWords(ev.call)), state: notRun ? 'blocked' : outcome.isError ? 'failed' : 'ok', ms: ev.durationMs, ...(notRun ? { notRun } : {}) });
 				}
-				this.worker.onEvent({ ...ev, call: { ...ev.call, id } }, { ...this.place(no), ...(ev.kind === 'tool_call' ? { target: this.host.mask(callWords(ev.call)) } : {}) });
+				this.worker.onEvent({ ...ev, call: withAim({ ...ev.call, id }) }, { ...this.place(no), ...(ev.kind === 'tool_call' ? { target: this.host.mask(callWords(ev.call)) } : {}) });
 				return;
 			}
 		}
@@ -501,7 +502,7 @@ export class TaskWorker {
 
 	private async invoke(sent: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> {
 		const { id, no } = this.numbered(sent);
-		const call = { ...sent, id };
+		const call = withAim({ ...sent, id });
 		if (this.over || this.leaving) {
 			return { text: 'Not run: this task has ended.', final: true, notRun: { by: 'skipped' } };
 		}
