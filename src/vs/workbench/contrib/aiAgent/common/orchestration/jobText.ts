@@ -587,6 +587,10 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 		}
 		case 'artifact':
 			return of('work', ev.task, `the result "${ev.name}" is ready`);
+		case 'known': {
+			const text = sentences(...([['Found out', ev.found], ['Ruled out', ev.ruledOut], ['Still open', ev.open]] as const).map(([what, lines]) => lines.length ? `${what}: ${inOneLine(lines)}` : ''));
+			return text ? of('work', ev.on, text) : undefined;
+		}
 		case 'use':
 			return ev.error && ev.error !== ROLE_STOPPED ? line('note', `A call of the model failed (${ROLE_LABELS[ev.role]}): ${ev.error}`) : undefined;
 		case 'reading':

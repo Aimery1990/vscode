@@ -397,6 +397,10 @@ suite('Agent engine: the words about a job', () => {
 				[{ e: 'report', on, n: 1, by: 'text', text: 'It is\ndone.' }, 'work: T1, step 1: the Executor says: It is done'], [{ e: 'report', on, n: 1, by: 'text', text: '' }, undefined],
 				[{ e: 'report', on, n: 1, by: 'blocked', kind: 'user', text: 'Which one?' }, 'work: T1, step 1: It cannot go on without you: Which one?']
 			],
+			known: [
+				[{ e: 'known', on, found: ['the port is taken', 'by the old server'], ruledOut: [], open: ['who started it?'] }, 'work: T1, step 1: Found out: the port is taken; by the old server. Still open: who started it?'],
+				[{ e: 'known', on: 'T1', found: [], ruledOut: ['the network'], open: [] }, 'work: T1: Ruled out: the network'], [{ e: 'known', on, found: [], ruledOut: [], open: [] }, undefined]
+			],
 			before: [[{ e: 'before', on, n: 1, ref: '1' }, undefined]],
 			not_back: [[{ e: 'not_back', on, n: 1, paths: ['a.ts'] }, undefined]],
 			changed: [[{ e: 'changed', on, n: 1, files: ['a', 'b', 'c', 'd', 'e'].map(path => ({ path, change: 'changed' as const })) }, 'work: T1, step 1: changed a, b, c, d and 1 more'], [{ e: 'changed', on, n: 1, files: [] }, undefined]],

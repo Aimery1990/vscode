@@ -7,6 +7,7 @@ import { formatUsageByModel } from '../../aiAgent/common/modelRouting.js';
 import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { notRunRowReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
 import { IReachState, reachStatusText, reachStepText } from '../../aiAgent/common/modelReach.js';
+import { NOTE_TOOL } from '../../aiAgent/common/orchestration/aims.js';
 import { REPORT_BLOCKED_TOOL, SPLIT_TASK_TOOL, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL } from '../../aiAgent/common/orchestration/workerText.js';
 import { AgentCentralThinking, parseThinking, thinkingSummaryLabel } from './agentCentralThinking.js';
 
@@ -88,7 +89,8 @@ const ENGINE_TOOL_PLAIN_NAMES: ReadonlyMap<string, string> = new Map([
 	[SUBMIT_PLAN_TOOL, 'Planning the steps'],
 	[SUBMIT_STEP_TOOL, 'Handing in a step'],
 	[SPLIT_TASK_TOOL, 'Splitting the task into parts'],
-	[REPORT_BLOCKED_TOOL, 'Saying why it cannot go on']
+	[REPORT_BLOCKED_TOOL, 'Saying why it cannot go on'],
+	[NOTE_TOOL, 'Noting what it knows now']
 ]);
 
 /** The plain name of a tool; a tool without one keeps its id. */

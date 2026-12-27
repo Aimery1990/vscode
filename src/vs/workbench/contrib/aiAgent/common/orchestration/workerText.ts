@@ -5,6 +5,7 @@
 import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
 import { commitReminder, IPerhapsOwn, someNames } from '../restorePoints.js';
+import { findingsText } from './aims.js';
 import { calledLines, callsBefore } from './howCalled.js';
 import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
@@ -198,7 +199,7 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	const [assumed, answers] = readingsOf(job);
 	const first = own && o.gone ? `Change nothing yet. When nothing above shows why the old way failed, find that out first: run the program or a small part of it, measure, read the raw error and the log. Then call ${SUBMIT_PLAN_TOOL} with steps for the new way, and say in "differs" what is different this time and what you saw that speaks for it.`
 		: own && !currentPlan(t) ? `First look at what you need to know and change nothing yet, then call ${SUBMIT_PLAN_TOOL}.` : children.length ? `What is left for you: ${t.join || 'put the parts together'}. See that every line of "It is done when" holds for the whole, and correct what does not fit together.` : '';
-	if (o.single && !own && !earlier) {
+	if (o.single && !own && !earlier && !t.known) {
 		return paragraphs(`It is done when:\n${bullets(t.doneWhen)}\nSomebody else tests your work against these lines.`, rules, assumed, answers);
 	}
 	const of = leafTasks(job).length;
@@ -210,7 +211,7 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	return paragraphs(
 		section(o.single ? 'YOUR TASK' : children.length ? `YOUR TASK (${t.id}: its parts were done by others)` : `YOUR TASK (${t.id}, one of ${of}; the others are done by others: do only yours)`, body),
 		section('OTHER TASKS OF THIS REQUEST (somebody else does them: leave their work to them)', bullets(othersWork(job, t))),
-		rules, assumed, answers, gifts(job, t), callsBefore(job, t), section('EARLIER WORK ON THIS TASK', earlier), first
+		rules, assumed, answers, gifts(job, t), callsBefore(job, t), section('EARLIER WORK ON THIS TASK', earlier), section('WHAT YOU KNOW BY NOW (your own list: correct it when you see something else)', findingsText(t.known)), first
 	);
 }
 
@@ -227,10 +228,10 @@ function othersWork(job: IJob, t: IJobTask): string[] {
 function gifts(job: IJob, t: IJobTask): string {
 	const children = childrenOf(job, t.id);
 	const from = children.length ? children : t.needs.filter(n => n.state === 'met').map(n => taskOf(job, n.on)).filter((x): x is IJobTask => !!x);
-	const text = [...new Set(from)].filter(x => x.result || x.artifacts.length).map(x => [
+	const text = [...new Set(from)].filter(x => x.result || x.artifacts.length || x.known).map(x => [
 		`${x.id} ${x.title}`,
 		x.result ? cut(x.resultInFull ?? x.result, LIMITS.result) : x.artifacts.map(a => `${a.name}: ${cut(allOf(a) ?? '', LIMITS.artifact)}`).join('\n'),
-		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${howChanged(f)})`).join(', ')}` : ''
+		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${howChanged(f)})`).join(', ')}` : '', x.known ? `Known there at the end:\n${findingsText(x.known)}` : ''
 	].filter(l => l).join('\n')).join('\n\n');
 	return section(children.length ? 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', withReadAgain(text));
 }

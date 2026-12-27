@@ -28,7 +28,7 @@ const NO_CHANGE: ReadonlySet<string> = new Set([
 	TOOL_HELP_TOOL, GOAL_NOT_REACHED_TOOL,
 	// (SUBMIT_FINAL_ANSWER_TOOL of aiAgentCardRunner.ts, which loads the engine)
 	'submit_final_answer',
-	'submit_plan', 'submit_step_result', 'split_task', 'report_blocked'
+	'submit_plan', 'submit_step_result', 'split_task', 'report_blocked', 'note_findings'
 ]);
 
 type Args = Readonly<Record<string, unknown>>;

@@ -12,7 +12,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram, isTemporary } from '../../common/orchestration/builtProgram.js';
-import { aimingTools, aimRules, withAim } from '../../common/orchestration/aims.js';
+import { aimingTools, aimRules, newFindings, NOTE_TOOL, noteTools, withAim } from '../../common/orchestration/aims.js';
 import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { FailuresAgain } from '../../common/orchestration/failuresAgain.js';
@@ -280,7 +280,7 @@ export class TaskWorker {
 		const answers = [options.answerTool, options.cannotTool];
 		const tools: IAgentLoopTool[] = [
 			...aimingTools(loop.tools.filter(t => single || !answers.includes(t.name))),
-			...workerTools({ plans: !planned, again: !!this.givenUp, maySplit: depthOf(this.store.job, task.id) < MOST_DEPTH, steps: !planned || currentPlan(task)?.by === 'planner', cannotTool: single && !!options.cannotTool })
+			...noteTools(), ...workerTools({ plans: !planned, again: !!this.givenUp, maySplit: depthOf(this.store.job, task.id) < MOST_DEPTH, steps: !planned || currentPlan(task)?.by === 'planner', cannotTool: single && !!options.cannotTool })
 		];
 		const long = loop.longRun;
 		const result = await runAgentLoop(transport, {
@@ -669,6 +669,14 @@ export class TaskWorker {
 				return this.takePlan(call.args, token);
 			case SPLIT_TASK_TOOL:
 				return this.split(call.args, token);
+			case NOTE_TOOL: {
+				const now = newFindings(call.args, this.task.known);
+				const safe = (lines: readonly string[]) => lines.map(l => this.host.mask(l));
+				if (now) {
+					this.store.add({ e: 'known', on: this.step?.id ?? this.task.id, found: safe(now.found), ruledOut: safe(now.ruledOut), open: safe(now.open) });
+				}
+				return { text: 'Noted.' };
+			}
 			case SUBMIT_STEP_TOOL: {
 				if (!this.step) {
 					return { text: this.closing ? this.closingText({ ...this.closing, commit: NOTHING_OPEN }) : PLAN_FIRST, isError: true };

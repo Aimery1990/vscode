@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentLoopTool, IAgentToolCall } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
-import { AIMS, aimingTools, aimRules, QUESTION_FIELD, withAim } from '../../../common/orchestration/aims.js';
+import { AIMS, aimingTools, aimRules, findingsText, newFindings, NOTE_TOOL, noteTools, QUESTION_FIELD, withAim } from '../../../common/orchestration/aims.js';
 import { act, EngineBench, planOf, proof, say, tool, WorkTurn, write } from './engineBench.js';
 
 /*
@@ -47,8 +47,40 @@ suite('AI-53 what a command is for', () => {
 		assert.deepStrictEqual(withAim(call('other', 'x')), call('other', 'x'));
 	});
 
-	test('switched off: no word and no field of it', () => {
-		Object.assign(AIMS, { question: false });
-		assert.deepStrictEqual([aimRules(), aimingTools([command])], ['', [command]]);
+	const note = (found_out: unknown, ruled_out: unknown = [], open: unknown = []) => ({ name: NOTE_TOOL, args: { found_out, ruled_out, open } });
+
+	test('the list: a new conversation of the task and a task that waits for it begin with the newest one', async () => {
+		const b = disposables.add(new EngineBench({ 'a.txt': 'white', 'b.txt': 'white' }, {
+			planner: () => planOf([{ title: 'Make a red', done_when: ['a.txt says red'] }, { title: 'Make b red', done_when: ['b.txt says red'], needs: [{ task: 'T1', what: 'how it is done' }] }]),
+			cases: user => ({ cases: [user.includes('Make b red') && !user.includes('Make a red') ? proof('b.txt says red', 'has b.txt red') : proof('a.txt says red', 'has a.txt red')] }),
+			judge: (_user, n) => ({ decision: n ? 'replan' : 'retry', why: 'It is not red', evidence: ['C1'], progress: 'same', causes: ['planning: green never becomes red'], next: 'Write the word itself', keep: true }),
+			work: {
+				T1: [
+					act(note(['green is no red'], [], ['who paints?']), write('a.txt', 'green')), say('Done.'), act(write('a.txt', 'blue')), say('Done.'),
+					act(note(['only the word counts'], ['paint'])), act(note(['only the word counts'], ['paint'])), act(write('a.txt', 'red')), say('It is red.')
+				],
+				T2: [act(write('b.txt', 'red')), say('It is red.')]
+			}
+		}));
+		await b.run();
+		const reads = b.asked.filter(a => a.by === 'T1').map(a => a.text), known = b.store.events.flatMap(e => e.e === 'known' ? [[e.on, e.found, e.ruledOut, e.open]] : []);
+		assert.deepStrictEqual(known, [['T1/S1', ['green is no red'], [], ['who paints?']], ['T1/S2', ['only the word counts'], ['paint'], []]], `the same list again is no news\n${b.story().join('\n')}`);
+		const again = reads.find(t => t.includes('given up'))!;
+		assert.ok(again.includes('WHAT YOU KNOW BY NOW') && again.includes('Found out:\n- green is no red\nStill open:\n- who paints?'), again);
+		assert.ok(!reads[0].includes('KNOW BY NOW'), reads[0]);
+		assert.ok(b.readBy('T2', 0).includes('Known there at the end:\nFound out:\n- only the word counts\nRuled out:\n- paint'), b.readBy('T2', 0));
+	});
+
+	test('the list is short, and what is no list does no harm', () => {
+		const many = newFindings({ found_out: Array.from({ length: 30 }, (_, i) => `fact ${i} ${'x'.repeat(500)}`) }, undefined)!;
+		assert.deepStrictEqual([many.found.length, many.found.at(-1)!.length, many.found[0].slice(0, 8), many.open], [10, 300, 'fact 20 ', []]);
+		assert.deepStrictEqual([newFindings({}, undefined), newFindings({ found_out: 'one line' }, undefined)?.found, findingsText(newFindings({}, many))], [undefined, ['one line'], '']);
+	});
+
+	test('switched off: no word, no field and no tool of it', async () => {
+		Object.assign(AIMS, { question: false, findings: false });
+		assert.deepStrictEqual([aimRules(), aimingTools([command]), noteTools()], ['', [command], []]);
+		Object.assign(AIMS, { question: false, findings: true });
+		assert.deepStrictEqual([aimRules().includes(QUESTION_FIELD), aimRules().includes(NOTE_TOOL), noteTools().length], [false, true, 1]);
 	});
 });

@@ -65,6 +65,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	case_before: { id: 'id', got: RESULTS, why: 'text?' },
 	case_out: { id: 'id', why: 'text', quote: 'text?' },
 	attempt: { on: 'id', n: 'number', start: wordsOf<AttemptStart>({ first: true, retry: true, more: true, recheck: true, resume: true }) },
+	known: { on: 'id', found: 'texts', ruledOut: 'texts', open: 'texts' },
 	report: { on: 'id', n: 'number', by: wordsOf<ReportBy>({ text: true, tool: true, stall: true, checkpoint: true, blocked: true }), kind: 'blocked?', text: 'text', selfTest: 'texts?', problems: 'texts?' },
 	before: { on: 'id', n: 'number', ref: 'text' },
 	not_back: { on: 'id', n: 'number', paths: 'texts' },

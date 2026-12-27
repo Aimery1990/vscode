@@ -31,6 +31,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	task: { has: { id: 'T2.1', title: 'Write', serves: ['R1', 'R2'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'repair' }, may: { parent: 'T2', why: 'It is needed', gives: ['page'], changes: ['src/a.ts'], repairs: 'T1', broke: ['T1/S1/C1'], proofs: ['node a.js | grep x', ''] } },
 	task_state: { has: { task: 'T1', state: 'queued' }, may: { why: 'Waits for its turn' } },
 	split: { has: { task: 'T2' }, may: { join: 'put together' } },
+	known: { has: { on: 'T1/S1', found: ['the port is taken', ''], ruledOut: [], open: ['who took it?'] }, may: {} },
 	need: { has: { task: 'T2', on: 'T1', kind: 'condition', state: 'not_met' }, may: { what: 'page', when: 'it is large', why: 'it is small' } },
 	blocker: { has: { task: 'T2', kind: 'aside', what: 'no server' }, may: { question: 'Q1' } },
 	unblocked: { has: { task: 'T2' }, may: { why: 'you answered' } },

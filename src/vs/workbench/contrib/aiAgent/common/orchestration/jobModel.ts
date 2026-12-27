@@ -322,6 +322,8 @@ export interface IJobTask {
 	startNow?: boolean;
 	readonly plans: IJobPlan[];
 	readonly steps: IJobStep[];
+	/** Always the whole list: the newest one counts. */
+	known?: IKnown;
 	/** What the other tasks and the final answer get from it. */
 	result?: string;
 	/** All of it, as long as the run goes on (ISaid). */
@@ -331,6 +333,9 @@ export interface IJobTask {
 	readonly artifacts: (ISaid & { readonly name: string; readonly from: string })[];
 	readonly use: ITokenUse;
 }
+
+/** AI-53: what the Executor knows about its task by now, in short lines. `on`: the step it was at (the task: it still planned). */
+export interface IKnown { readonly on: string; readonly at: string; readonly found: readonly string[]; readonly ruledOut: readonly string[]; readonly open: readonly string[] }
 
 /** Something only the user can decide: what was taken instead, or the answer. */
 export interface IJobQuestion {
@@ -439,6 +444,8 @@ interface IJobEvents {
 	attempt: { on: string; n: number; start: AttemptStart };
 	/** A tool call of the Executor began or ended (the log has it as its `step` line: jobLog.ts). */
 	action: { on: string; n: number; no: number; tool: string; target: string; why?: string; state: IJobAction['state']; ms?: number; changed?: readonly string[]; notRun?: string };
+	/** AI-53: the list of what the Executor knows changed (IJobTask.known). `on`: the step, or the task while it plans. */
+	known: { on: string; found: readonly string[]; ruledOut: readonly string[]; open: readonly string[] };
 	report: { on: string; n: number; by: ReportBy; kind?: BlockedKind; text: string; selfTest?: readonly string[]; problems?: readonly string[] };
 	/** The restore point kept before the first change of the attempt. */
 	before: { on: string; n: number; ref: string };
@@ -763,6 +770,13 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 				s.stateWhy = ev.why;
 			}
 			return !!s;
+		}
+		case 'known': {
+			const t = taskOf(job, taskOfId(ev.on));
+			if (t) {
+				t.known = { on: ev.on, at: ev.at, found: ev.found, ruledOut: ev.ruledOut, open: ev.open };
+			}
+			return !!t;
 		}
 		case 'case': case 'case_before': case 'case_out': {
 			const s = stepOf(job, stepOfId(ev.id));

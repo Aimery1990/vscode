@@ -41,6 +41,7 @@ const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
 	req_state: { e: 'req_state', id: 'R9', state: 'met' },
 	task_state: { e: 'task_state', task: 'T9', state: 'running' },
 	split: { e: 'split', task: 'T9', join: 'all' },
+	known: { e: 'known', on: 'T9/S1', found: ['x'], ruledOut: [], open: [] },
 	need: { e: 'need', task: 'T9', on: 'T1', kind: 'completion', state: 'open' },
 	blocker: { e: 'blocker', task: 'T9', kind: 'user', what: 'Which one?' },
 	unblocked: { e: 'unblocked', task: 'T9' },
