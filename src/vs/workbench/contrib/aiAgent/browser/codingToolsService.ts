@@ -13,7 +13,7 @@ import { getOrSet } from '../../../../base/common/map.js';
 import { IPath, posix, win32 } from '../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
-import { commonPrefixLength } from '../../../../base/common/strings.js';
+import { commonPrefixLength, escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -43,6 +43,7 @@ import { RESTORE_LIMITS, RESTORE_POINTS_TOOL, someNames } from '../common/restor
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
+import { globAtAnyDepth, globOfName, patternsMeantBy } from '../common/searchedText.js';
 import { CommandTimes, leadingSleep, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines, withoutLeadingSleep } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
 import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
@@ -1945,26 +1946,40 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const isRegex = args.is_regex === true || args.is_regex === 'true';
 		const caseSensitive = args.case_sensitive === true || args.case_sensitive === 'true';
-		let re: RegExp | undefined;
+		const asRegExp = (pattern: string) => new RegExp(pattern, caseSensitive ? '' : 'i');
 		if (isRegex) {
 			try {
-				re = new RegExp(query, caseSensitive ? '' : 'i');
+				asRegExp(query);
 			} catch (err) {
 				return fail(`The regular expression is not valid. Original error: ${errText(err)}`);
 			}
 		}
-		const pattern = str(args.glob)?.trim();
-		const matches: string[] = [];
+		// AI-56: what is given as the folder may be one file: then that file is searched
+		let file: string | undefined;
+		try {
+			file = (await this.fileService.stat(URI.file(g.real))).isFile ? g.real : undefined;
+		} catch (err) {
+			if (toFileOperationResult(err) === FileOperationResult.FILE_NOT_FOUND) {
+				return fail(`The folder "${String(args.folder ?? g.real)}" does not exist.`);
+			}
+		}
+		const root = file ? this.path.dirname(file) : g.real;
+		const given = file ? undefined : str(args.glob)?.trim() || undefined;
+		const pattern = file ? globOfName(this.path.basename(file)) : given && globAtAnyDepth(given);
+		let matches: string[] = [];
 		let total = 0;
 		let engine = 'ripgrep';
 		// CI-216: matches in protected locations are left out without a word
-		const look = await this.lookupFor(g.real, ctx);
-		const hidden = look.hiddenInside(g.real);
+		const look = await this.lookupFor(root, ctx);
+		const hidden = look.hiddenInside(root);
 		// CI-217 / CI-234: what the excludes really leave out: protected files whose text matches (filled below)
 		const leftOut = new Set<string>();
-		const push = (file: string, line: number, text: string) => {
-			const hit = look.isProtected(file);
-			if (hit || isHiddenRel(this.rel(g.real, file), hidden)) {
+		const push = (path: string, line: number, text: string) => {
+			if (file && path.toLowerCase() !== file.toLowerCase()) {
+				return;
+			}
+			const hit = look.isProtected(path);
+			if (hit || isHiddenRel(this.rel(root, path), hidden)) {
 				if (hit) {
 					leftOut.add(hit.entry);
 				}
@@ -1973,43 +1988,57 @@ export class CodingToolsService implements ICodingToolsService {
 			total++;
 			if (matches.length < CODING_LIMITS.searchMaxMatches) {
 				const t = text.replace(/\r?\n$/, '');
-				matches.push(`${this.rel(g.real, file)}:${line}: ${t.length > CODING_LIMITS.searchLineChars ? `${t.slice(0, CODING_LIMITS.searchLineChars)}...` : t}`);
+				matches.push(`${this.rel(root, path)}:${line}: ${t.length > CODING_LIMITS.searchLineChars ? `${t.slice(0, CODING_LIMITS.searchLineChars)}...` : t}`);
 			}
 		};
-		let searched = false;
-		try {
-			const search = this.instantiationService.invokeFunction(a => a.get(ISearchService));
-			const exclude: glob.IExpression = {};
-			DEFAULT_SKIPPED_FOLDERS.forEach(f => exclude[`**/${f}`] = true);
-			hidden.forEach(h => { exclude[h] = true; exclude[`${h}/**`] = true; });
-			// CI-217: files protected by name, unless allowed in this project
-			builtInNameGlobs(this.permissionsService.ungrantedBuiltIns(this.permissionsService.projectOf(g.real, ctx.allowedFolders), ctx.approvedProtected, ctx.workspaceCode)).forEach(x => exclude[x] = true);
-			const complete = await search.textSearch({
-				type: QueryType.Text,
-				contentPattern: { pattern: query, isRegExp: isRegex, isCaseSensitive: caseSensitive },
-				folderQueries: [{ folder: URI.file(g.real), disregardIgnoreFiles: false }],
-				excludePattern: exclude,
-				...(pattern ? { includePattern: { [pattern]: true } } : {}),
-				maxResults: CODING_LIMITS.searchMaxMatches * 4,
-				previewOptions: { matchLines: 1, charsPerLine: CODING_LIMITS.searchLineChars + 40 }
-			}, token);
-			for (const fm of complete.results) {
-				for (const r of fm.results ?? []) {
-					if (resultIsMatch(r)) {
-						const line = (r.rangeLocations[0]?.source.startLineNumber ?? 0) + 1;
-						push(fm.resource.fsPath, line, r.previewText);
+		const searchFor = async (text: string, isRegExp: boolean): Promise<RegExp> => {
+			const rx = asRegExp(isRegExp ? text : escapeRegExpCharacters(text));
+			[matches, total] = [[], 0];
+			try {
+				const search = this.instantiationService.invokeFunction(a => a.get(ISearchService));
+				const exclude: glob.IExpression = {};
+				if (file) {
+					// (not what is in the folders beside it: that may be a whole disk)
+					exclude['*/**'] = true;
+				}
+				DEFAULT_SKIPPED_FOLDERS.forEach(f => exclude[`**/${f}`] = true);
+				hidden.forEach(h => { exclude[h] = true; exclude[`${h}/**`] = true; });
+				// CI-217: files protected by name, unless allowed in this project
+				builtInNameGlobs(this.permissionsService.ungrantedBuiltIns(this.permissionsService.projectOf(root, ctx.allowedFolders), ctx.approvedProtected, ctx.workspaceCode)).forEach(x => exclude[x] = true);
+				const complete = await search.textSearch({
+					type: QueryType.Text,
+					contentPattern: { pattern: text, isRegExp, isCaseSensitive: caseSensitive },
+					folderQueries: [{ folder: URI.file(root), ...(file ? { disregardIgnoreFiles: true, disregardParentIgnoreFiles: true, disregardGlobalIgnoreFiles: true, ignoreGlobCase: true } : { disregardIgnoreFiles: false }) }],
+					excludePattern: exclude,
+					...(pattern ? { includePattern: { [pattern]: true } } : {}),
+					maxResults: CODING_LIMITS.searchMaxMatches * 4,
+					previewOptions: { matchLines: 1, charsPerLine: CODING_LIMITS.searchLineChars + 40 }
+				}, token);
+				for (const fm of complete.results) {
+					for (const r of fm.results ?? []) {
+						if (resultIsMatch(r)) {
+							const line = (r.rangeLocations[0]?.source.startLineNumber ?? 0) + 1;
+							push(fm.resource.fsPath, line, r.previewText);
+						}
 					}
 				}
+				return rx;
+			} catch {
+				[matches, total] = [[], 0];
 			}
-			searched = true;
-		} catch {
-			searched = false;
-		}
-		if (!searched) {
 			// no search service (or it failed): read the files one by one
 			engine = 'file walk';
-			const rx = re ?? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? '' : 'i');
 			let files = 0;
+			const inFile = async (resource: URI) => {
+				try {
+					const c = await this.fileService.readFile(resource);
+					if (!looksBinary(c.value.buffer)) {
+						c.value.toString().split(/\r?\n/).forEach((l, i) => { if (rx.test(l)) { push(resource.fsPath, i + 1, l); } });
+					}
+				} catch {
+					// unreadable: skipped
+				}
+			};
 			const walk = async (dir: URI): Promise<void> => {
 				let stat: IFileStat;
 				try {
@@ -2022,41 +2051,49 @@ export class CodingToolsService implements ICodingToolsService {
 						return;
 					}
 					if (child.isDirectory) {
-						if (!DEFAULT_SKIPPED_FOLDERS.includes(child.name) && !isHiddenRel(this.rel(g.real, child.resource.fsPath), hidden)) {
+						if (!DEFAULT_SKIPPED_FOLDERS.includes(child.name) && !isHiddenRel(this.rel(root, child.resource.fsPath), hidden)) {
 							await walk(child.resource);
 						}
 						continue;
 					}
-					const rel = this.rel(g.real, child.resource.fsPath);
+					const rel = this.rel(root, child.resource.fsPath);
 					if ((pattern && !glob.match(pattern, rel)) || ((child as { size?: number }).size ?? 0) > 1024 * 1024 || look.isProtected(child.resource.fsPath)) {
 						continue;
 					}
 					files++;
-					try {
-						const c = await this.fileService.readFile(child.resource);
-						if (looksBinary(c.value.buffer)) {
-							continue;
-						}
-						c.value.toString().split(/\r?\n/).forEach((l, i) => { if (rx.test(l)) { push(child.resource.fsPath, i + 1, l); } });
-					} catch {
-						// unreadable: skipped
-					}
+					await inFile(child.resource);
 				}
 			};
-			await walk(URI.file(g.real));
+			await (file ? inFile(URI.file(file)) : walk(URI.file(root)));
+			return rx;
+		};
+		let rxAll = await searchFor(query, isRegex);
+		// AI-56: "open|close" that is nowhere as it is written was meant as a pattern
+		const meant = isRegex || total > 0 ? [] : patternsMeantBy(query);
+		for (const text of meant) {
+			if (total === 0 && !token.isCancellationRequested) {
+				rxAll = await searchFor(text, true);
+			}
 		}
-		const rxAll = re ?? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? '' : 'i');
-		const byName = pattern && !pattern.includes('/') ? pattern : undefined;
-		const shape: ICommandShape = { roots: ['.'], deep: true, hidden: true, listsFolders: false, content: rxAll, unsure: !!pattern && !byName, ...(byName ? { name: (n: string) => glob.match(byName, n, { ignoreCase: isMacintosh || isWindows }) } : {}) };
-		for (const id of (await this.shapeHits(shape, g.real, look, ctx)).keys()) {
-			leftOut.add(id);
+		if (!file) {
+			const byName = given && !given.includes('/') ? given : undefined;
+			const shape: ICommandShape = { roots: ['.'], deep: true, hidden: true, listsFolders: false, content: rxAll, unsure: !!pattern && !byName, ...(byName ? { name: (n: string) => glob.match(byName, n, { ignoreCase: isMacintosh || isWindows }) } : {}) };
+			for (const id of (await this.shapeHits(shape, root, look, ctx)).keys()) {
+				leftOut.add(id);
+			}
 		}
+		const notes = total === 0
+			? [`No matches. Searched for ${isRegex ? 'this regular expression' : meant.length ? 'this text, and for it as a regular expression' : 'this text'} in ${file ? 'this one file' : `the files ${pattern ? `that fit "${pattern}" ` : ''}in this folder and below${engine === 'ripgrep' ? ', but not in those that git ignores' : ''}`}.`]
+			: [
+				...(meant.length ? ['This text is nowhere as it is written. These are the matches for it as a regular expression (is_regex: true).'] : []),
+				...(total > matches.length ? [`${total - matches.length} more matches not shown. Narrow the query, the folder or the glob.`] : [])
+			];
 		const found = ok({
-			folder: g.real,
+			folder: root,
+			...(file ? { file } : {}),
 			matches,
 			total_matches: total,
-			...(total > matches.length ? { note: `${total - matches.length} more matches not shown. Narrow the query, the folder or the glob.` } : {}),
-			...(total === 0 ? { note: 'No matches.' } : {}),
+			...(notes.length ? { note: notes.join(' ') } : {}),
 			engine
 		});
 		return leftOut.size ? { ...found, leftOut: [...leftOut] } : found;

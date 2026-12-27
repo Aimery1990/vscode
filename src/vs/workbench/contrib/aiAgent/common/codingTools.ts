@@ -125,8 +125,8 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 				query: { type: 'string', description: 'The text (or regular expression with is_regex) to find.' },
 				is_regex: { type: 'boolean', description: 'true: query is a regular expression.' },
 				case_sensitive: { type: 'boolean', description: 'true: match upper / lower case exactly. Default false.' },
-				folder: { type: 'string', description: `The folder to search. ${PATH_DESC} Default: the first allowed folder.` },
-				glob: { type: 'string', description: 'Only files whose path (relative to folder) matches this glob, e.g. "**/*.py".' }
+				folder: { type: 'string', description: `The folder to search, or one file. ${PATH_DESC} Default: the first allowed folder.` },
+				glob: { type: 'string', description: 'Only files that match this glob: a name ("*.py", at any depth) or a path relative to folder ("src/**/*.py").' }
 			},
 			required: ['query']
 		}
