@@ -301,11 +301,12 @@ suite('AI-07 jobGraph: files', () => {
 			asInTheRealRun: beside(real, ['src/b.ts', 'DEMO-0136']), sameFile: beside(real, ['src/a.ts']), sameTicket: beside(real, ['DEMO-0133']), wordsOnBothSides: beside(real, ['The description of DEMO-0133']),
 			// allow-any-unicode-next-line
 			inChinese: beside([['src/a.ts'], ['票 DEMO-0133 的工作记录']], ['src/b.ts']), twoTickets: beside([['src/a.ts'], ['DEMO-0133 and DEMO-0134']], ['DEMO-0134']),
-			wordsBeside: beside([['src/a.ts'], ['the old log files']], ['src/b.ts']),
-			// nothing is named: not known
-			aStandard: beside([[], []], ['src/b.ts'], ['the ISO-8601 dates']), noFileAnywhere: beside([[], []], ['src/b.ts'], ['the old log files']), unknown: beside([[], []], ['src/b.ts'], ['unknown'])
+			unknownBeside: beside([['src/a.ts'], ['Unknown.'], ['unknown files in src/']], ['src/b.ts']),
+			// there are more files, and nobody knows which
+			wordsBeside: beside([['src/a.ts'], ['all files that import it']], ['src/b.ts']), filesOfATicket: beside([['src/a.ts'], ['the files of DEMO-0133']], ['src/b.ts']),
+			aStandard: beside([[], []], ['src/b.ts'], ['the ISO-8601 dates']), noFileAnywhere: beside([[], []], ['src/b.ts'], ['the old log files']), unknown: beside([[], []], ['src/b.ts'], ['unknown']), aFileOfThatName: beside([['src/unknown.ts'], ['unknown.ts']], ['unknown.ts'])
 		}, {
-			asInTheRealRun: true, sameFile: false, sameTicket: false, wordsOnBothSides: false, inChinese: true, twoTickets: false, wordsBeside: true, aStandard: false, noFileAnywhere: false, unknown: false
+			asInTheRealRun: true, sameFile: false, sameTicket: false, wordsOnBothSides: false, inChinese: true, twoTickets: false, unknownBeside: true, wordsBeside: false, filesOfATicket: false, aFileOfThatName: false, aStandard: false, noFileAnywhere: false, unknown: false
 		});
 	});
 });

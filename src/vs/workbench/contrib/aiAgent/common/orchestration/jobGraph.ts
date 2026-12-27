@@ -163,23 +163,26 @@ export function samePlace(a: string, b: string): boolean {
 	return low.from === high.from || !high.parts.length ? agree(0) : high.parts.some((_, at) => agree(at));
 }
 
+/** "unknown", "Unknown.", "unknown files in src/", but not a file of that name. */
+const isUnknown = (text: string) => /^\W*unknown\b(?![\\/]|\.\w)/i.test(text);
 /** Not "unknown", and not words about files ("the old log files"). */
-const isPlace = (text: string) => text.toLowerCase() !== UNKNOWN && (/[\\/.]/.test(text) || /^[\w@+$-]+$/.test(text));
+const isPlace = (text: string) => !isUnknown(text) && (/[\\/.]/.test(text) || /^[\w@+$-]+$/.test(text));
 
-/** The tickets in words that are no path: "DEMO-0133 worklog" is that ticket. */
-const ticketsIn = (text: string) => isPlace(text) ? [] : ticketIdsInText(text).filter(id => !STANDARDS.test(id));
+/** The tickets in words that are no path: "DEMO-0133 worklog" is that ticket. (But "the files of DEMO-0133" are files nobody knows.) */
+const ticketsIn = (text: string) => isPlace(text) || /\bfiles?\b|\u6587\u4ef6/i.test(text) ? [] : ticketIdsInText(text).filter(id => !STANDARDS.test(id));
 /** AI-46: what was written as a file. (Seen in a real run: "DEMO-0133 worklog" was taken for files nobody knows, and a task waited 36 minutes for nothing.) */
 const placesIn = (texts: readonly string[]) => [...new Set(texts.flatMap(t => { const tickets = ticketsIn(t); return tickets.length ? tickets : [t]; }))];
 
 /**
- * What a task changes, as far as it is known. AI-46: what is named decides, and "unknown" or words about files only count
- * when nothing is named. (Seen in a real run: ["readerTts.ts", "unknown"] waited for ["readerChatHost.ts", "unknown"].) A
- * file nobody named that two of them change after all is safe: sharedFiles.ts refuses to replace what another one wrote.
+ * What a task changes, as far as it is known. AI-46: "unknown" only counts when nothing else is said. (Seen in a real run:
+ * ["readerTts.ts", "unknown"] waited for ["readerChatHost.ts", "unknown"].) A file nobody named that two of them change after
+ * all is safe with the file tools: sharedFiles.ts refuses to replace what another one wrote. But a command can do it, so
+ * words that say there are more files ("all files that import it") count.
  */
 function placesOf(t: IJobTask): readonly string[] {
 	const all = placesIn([...t.changes, ...planSteps(t).flatMap(s => s.files)]);
-	const named = all.filter(isPlace);
-	return named.length ? named : all;
+	const said = all.filter(p => !isUnknown(p));
+	return said.length ? said : all;
 }
 
 /** AI-43: whether the plan of a task says that it changes this file, or a folder it lies in. */
