@@ -827,7 +827,7 @@ export class Verification {
 			const sight = await this.memory.begins(c.command!, token, as === 'before');
 			began = Date.now();
 			this.tell(c.id, as);
-			const ran = await runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
+			const ran = await runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, toldGone: this.e.toldGone, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
 			if (ran.build) {
 				this.e.facts.builtByTest(c.command!, ran.build === 'done');
 			}

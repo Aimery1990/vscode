@@ -73,6 +73,7 @@ class JobRunner extends Disposable implements IJobEngine {
 	/** The tasks that had their second round. */
 	private readonly takenUp = new Set<string>();
 	readonly toldOfUnsure = new Set<string>();
+	readonly toldGone = new Set<string>();
 	private news = new DeferredPromise<void>();
 
 	constructor(readonly host: IJobHost, readonly store: JobStore, private readonly userToken: CancellationToken) {

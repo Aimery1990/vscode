@@ -45,6 +45,22 @@ suite('AI-43 a file somebody else may have changed', () => {
 		assert.ok(at > 0 && read.indexOf('start(a, b, delay)') > at && read.slice(at).includes('- while this ran: has a.txt red'), read);
 	});
 
+	test('the file is gone: that is what the user reads. So of one that git ignores, which nobody can put back', async () => {
+		const b = bench({ work: { T1: [act(write('a.txt', 'red')), act(command('has a.txt red')), say('a.txt is red.')], T2: [act(write('c.txt', 'red')), act(command('has c.txt red')), act(command('has c.txt red')), say('c.txt is red.')] } });
+		b.meanwhile = (line, n) => {
+			if (line === 'has a.txt red' && n < 4 && b.files.get('a.txt') !== 'blue') {
+				b.files.delete(LIB);
+			} else if (line === 'has c.txt red') {
+				b.ignoredGone.splice(0, 9, `/p/shots/run-${n}.png`);
+			}
+		};
+		await b.run();
+		assert.deepStrictEqual(notes(b), [`${LIB} is gone since a command ran that does not name it (has a.txt red). That command may have deleted it, or somebody else did: AI Agent did not bring it back. Look whether you want that.`], b.story().join('\n'));
+		const gone = b.store.job.notes.map(n => n.text).filter(t => t.includes('/p/shots'));
+		assert.strictEqual(gone.length, 1, 'once, although it has another number each time');
+		assert.match(gone[0], /^Deleted while a command ran \(has c\.txt red\): \/p\/shots\/run-\d+\.png\. Git ignores that, so there is no copy to bring back\.$/);
+	});
+
 	test('the Judge reads the change by itself, and that it is no fault; the worker is not told to commit it', async () => {
 		let open: readonly string[] = [LIB, 'a.txt'];
 		const b = bench({

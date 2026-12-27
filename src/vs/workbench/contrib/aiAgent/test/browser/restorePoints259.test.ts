@@ -473,8 +473,8 @@ suite('CI-259 restore points of the files a run changed', () => {
 	// ----- with the real file and command tools -----
 
 	const TREE = '/proj';
-	/** git, for one repository at /proj: `run` is what a command with "change.js" does (`everyCommand`: any), `state` is what `git status` lists, `head` the texts of HEAD, `attributes` those of every file, `sizes` what the index says. */
-	interface IFakeGit { everyCommand?: true; ignored?: readonly string[]; attributes?: Record<string, string>; sizes?: Record<string, number>; state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
+	/** git, for one repository at /proj: `run` is what a command with "change.js" does (`everyCommand`: any), `state` is what `git status` lists, `head` the texts of HEAD, `attributes` those of every file, `sizes` what the index says, `unlisted` what git ignores (a folder ends with "/"). */
+	interface IFakeGit { everyCommand?: true; ignored?: readonly string[]; unlisted?: readonly string[]; attributes?: Record<string, string>; sizes?: Record<string, number>; /** So many files are ignored that nobody waits for the list. */ slow?: true; state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
 
 	async function setup(d: D) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
@@ -514,6 +514,16 @@ suite('CI-259 restore points of the files a run changed', () => {
 				}
 				if (args.includes('ls-tree')) {
 					return done(args.slice(args.indexOf('--') + 1).filter(f => Object.hasOwn(git.head, f)).map(f => `${f.endsWith('.sh') ? 100755 : f === 'latest' ? 120000 : 100644} blob ${oid}\t${f}\0`).join(''));
+				}
+				if (args.includes('--ignored')) {
+					// (`--directory`: a folder of which it ignores all is one entry; with a path: the files in it)
+					const at = args.indexOf('--');
+					const inside = at < 0 ? undefined : args.slice(at + 1);
+					if (inside && git.slow) {
+						return done('', 143);
+					}
+					const all = (await Promise.all((git.unlisted ?? []).map(async f => await d.files.exists(URI.file(`${TREE}/${f}`)) ? [f] : []))).flat();
+					return done(all.filter(f => inside ? inside.some(p => f !== p && f.startsWith(p)) : !all.some(p => p !== f && p.endsWith('/') && f.startsWith(p))).map(f => `${f}\0`).join(''));
 				}
 				if (args.includes('ls-files')) {
 					return done(Object.entries(git.sizes ?? {}).map(([f, size]) => `${f}\0  ctime: 1:2\n  size: ${size}\tflags: 0\n`).join(''));
@@ -589,14 +599,14 @@ suite('CI-259 restore points of the files a run changed', () => {
 	});
 
 	/** One command of a run, what it (or the user meanwhile) does, and then the engine goes back to before it. */
-	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Partial<Pick<IFakeGit, 'state' | 'head' | 'attributes' | 'sizes' | 'ignored'>> & { readonly cwd?: string; readonly watched?: readonly string[] } = {}) {
+	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Partial<Pick<IFakeGit, 'state' | 'head' | 'attributes' | 'sizes' | 'ignored' | 'unlisted'>> & { readonly cwd?: string; readonly watched?: readonly string[] } = {}) {
 		const d = disk();
 		const { coding, git } = await setup(d);
 		for (const [path, text] of Object.entries(texts)) {
 			await d.write(path, text);
 		}
 		await timeout(2); // (the index is older than the command)
-		Object.assign(git, { head: o.head ?? {}, state: o.state ?? [], attributes: o.attributes, sizes: o.sizes, ignored: o.ignored, run: async () => { await work(d, git); } });
+		Object.assign(git, { head: o.head ?? {}, state: o.state ?? [], attributes: o.attributes, sizes: o.sizes, ignored: o.ignored, unlisted: o.unlisted, run: async () => { await work(d, git); } });
 		const cwd = o.cwd ?? '/proj';
 		const restore = await coding.restorePoints('card', undefined, () => context({ allowedFolders: [cwd] }));
 		const job = restore.forJob(() => { });
@@ -606,7 +616,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		await kept.after(r.commandFiles ?? []);
 		git.scripts.length = 0;
 		const changed = (r.commandFiles ?? []).map(f => f.path);
-		return { d, git, changed, restore, said: await job.putBack(start, changed) };
+		return { d, git, changed, restore, gone: r.gone, text: r.text, said: await job.putBack(start, changed) };
 	}
 
 	test('AI-43: "all files" leaves what only changed while a command ran, and says so; by its path it goes back, and the text of now is kept', async () => {
@@ -671,6 +681,51 @@ suite('CI-259 restore points of the files a run changed', () => {
 			[undefined, undefined, undefined], [undefined, undefined, undefined], [undefined, undefined, undefined],
 			[['a.ts'], undefined, 'a.ts (undo: point 2)'], [['b.ts'], undefined, 'b.ts; 2 not put back (undo: point 2)']
 		]);
+	});
+
+	test('AI-49: files that git ignores: one that is gone is told, and that nobody has a copy; one that a command changed is told once', async () => {
+		const texts = { '/proj/src/a.ts': 'a', '/proj/src/local.db': 'rows', '/proj/notes/mine.txt': 'mine', '/proj/notes/deep/x.txt': 'x', '/proj/node_modules/p/i.js': 'i', '/proj/set.local': 'old' };
+		const unlisted = ['src/local.db', 'notes/', 'notes/mine.txt', 'notes/deep/x.txt', 'node_modules/', 'node_modules/p/i.js', 'set.local'];
+		const del = (d: D, ...paths: string[]) => Promise.all(paths.map(p => d.ofPrograms.del(URI.file(`/proj/${p}`), { recursive: true })));
+		const after = async (command: string, work: (d: D, git: IFakeGit) => Promise<unknown>) => {
+			const t = await backAfter(texts, command, work, { unlisted, head: { 'src/a.ts': 'a' } });
+			return { changed: t.changed.map(p => p.replace('/proj/', '')).sort(), gone: t.gone?.map(p => p.replace('/proj/', '')), said: t.said?.replaceAll('/proj/', ''), told: (JSON.parse(t.text) as { ignored_by_git?: string }).ignored_by_git?.replaceAll('/proj/', '') };
+		};
+		// a folder with a file of the repository and one that git ignores
+		const folder = await after('node change.js', async (d, git) => { await del(d, 'src'); git.state = [{ rel: 'src/a.ts', line: '1 .D N... 100644 100644 000000 OID OID src/a.ts' }]; });
+		assert.deepStrictEqual(folder, { changed: ['src/a.ts'], gone: ['src/local.db'], said: undefined, told: 'Gone since this command began: src/local.db. Git ignores it, so nobody has a copy.' });
+		// a folder of which it ignores all: the folder is told, not each file in it; and one file in it
+		assert.deepStrictEqual((await after('node change.js', d => del(d, 'notes'))).gone, ['notes']);
+		assert.deepStrictEqual((await after('node change.js', d => del(d, 'notes/mine.txt'))).gone, ['notes/mine.txt']);
+		// what is made again: the agent hears that the folder is gone, nobody hears of a file in it
+		const [again, inside] = [await after('node change.js', d => del(d, 'node_modules')), await after('node change.js', d => del(d, 'node_modules/p/i.js'))];
+		assert.deepStrictEqual([again.gone, again.told, inside.gone, inside.told], [undefined, 'Gone since this command began: node_modules/. Git ignores it, so nobody has a copy.', undefined, undefined]);
+		// changed: it stays, and that is said to the agent
+		const wrote = await after('node change.js', d => d.write('/proj/set.local', 'new text', d.ofPrograms));
+		assert.deepStrictEqual([wrote.changed, wrote.gone, wrote.said, wrote.told], [[], undefined, undefined, 'Changed while this ran: set.local, by this command or by somebody else (nobody can tell). Git ignores it, so there is no copy of how it was.']);
+		// nothing happened to them, or git only lists them no more
+		const calm = await after('node change.js', async (_d, git) => { git.unlisted = ['notes/']; });
+		assert.deepStrictEqual([calm.changed, calm.gone, calm.said, calm.told], [[], undefined, undefined, undefined]);
+	});
+
+	test('AI-49: that a file changed is told once in each conversation, and a test does not use that up. A project with very many ignored files is compared all the same', async () => {
+		const d = disk();
+		const { coding, git } = await setup(d);
+		for (const [path, text] of [['/proj/src/a.ts', 'a'], ['/proj/local.db', 'rows'], ['/proj/data/1.csv', '1']]) {
+			await d.write(path, text);
+		}
+		await timeout(2);
+		let n = 0;
+		Object.assign(git, { head: { 'src/a.ts': 'a' }, unlisted: ['local.db', 'data/', 'data/1.csv'], slow: true, run: async () => { await d.write('/proj/local.db', `rows ${'x'.repeat(++n)}`, d.ofPrograms); await d.write('/proj/src/a.ts', `a${n}`, d.ofPrograms); git.state = [{ rel: 'src/a.ts' }]; } });
+		const run = async (o: Partial<ICodingToolContext>) => {
+			// (another moment, or the file looks as it did)
+			await timeout(5);
+			const r = await coding.run('anyagent_run_command', { command: 'node change.js', cwd: '/proj' }, context({ commandRunId: 'r1', watchedFiles: [], ...o }), CancellationToken.None);
+			return [(JSON.parse(r.text) as { ignored_by_git?: string }).ignored_by_git?.includes('/proj/local.db'), r.commandFiles?.map(f => f.path)];
+		};
+		const got = [await run({ byProgram: true, reader: 'T1' }), await run({ reader: 'T1' }), await run({ reader: 'T1' }), await run({ reader: 'T2' }), await run({ commandRunId: 'r2', reader: 'T1' })];
+		assert.deepStrictEqual(got, [undefined, true, undefined, true, true].map(told => [told, ['/proj/src/a.ts']]));
+		assert.strictEqual(git.asked.filter(a => a.includes('--ignored') && a.includes('--')).length, 1, 'the long list is asked for once');
 	});
 
 	test('AI-07: outside a repository a new file is found when the command names it', async () => {

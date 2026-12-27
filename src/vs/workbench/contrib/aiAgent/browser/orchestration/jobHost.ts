@@ -111,6 +111,8 @@ export interface ICheckCommandResult {
 	readonly build?: 'done' | 'half';
 	/** Files that changed meanwhile, while a program of the run worked in the background: nobody can tell which of the two it was. */
 	readonly beside?: readonly string[];
+	/** AI-49: files and folders that are gone and that git ignored: nobody has a copy of them, so trying it out again shows nothing. */
+	readonly gone?: readonly string[];
 	readonly ms: number;
 }
 

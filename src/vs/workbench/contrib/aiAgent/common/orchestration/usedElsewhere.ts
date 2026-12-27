@@ -197,12 +197,12 @@ export function notImported(file: ICodeFile, others: readonly ICodeFile[]): { re
 // ----- what the worker is told -----
 
 /** Undefined: nothing to say. `asides`: files that a command changed which does not name them (JobFacts.asides). */
-export function openPlaces(lacking: readonly { readonly path: string; readonly name: string; readonly from: string }[], uses: readonly IUse[], asides: readonly { readonly path: string; readonly command: string }[] = []): string | undefined {
+export function openPlaces(lacking: readonly { readonly path: string; readonly name: string; readonly from: string }[], uses: readonly IUse[], asides: readonly { readonly path: string; readonly command: string; readonly isGone?: boolean }[] = []): string | undefined {
 	const lines = [
 		...lacking.map(l => `- ${l.path} calls ${l.name}(), which ${l.from} has, but it does not import it: that line fails as soon as it is reached.`),
 		...uses.slice(0, 6).map(u => `- ${u.path} uses ${u.names.map(n => `${n}()`).join(', ')} of ${u.of}, which is different now, and nobody has looked at it yet:\n${u.lines.slice(0, 4).map(l => `    ${l}`).join('\n')}`),
 		...(uses.length > 6 ? [`- also: ${uses.slice(6, 20).map(u => u.path).join(', ')}`] : []),
-		...asides.slice(0, 12).map(a => `- ${a.path} was there before, and you did not write it: it changed while this ran: ${a.command.replace(/\s+/g, ' ').slice(0, 200)}`)
+		...asides.slice(0, 12).map(a => `- ${a.path} was there before, and you did not ${a.isGone ? 'delete it: it is gone since this ran' : 'write it: it changed while this ran'}: ${a.command.replace(/\s+/g, ' ').slice(0, 200)}`)
 	];
 	return lines.length ? `Not taken yet. The program looked at what changed:\n${lines.join('\n')}\n${[
 		lacking.length ? 'Import what is missing.' : '',

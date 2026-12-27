@@ -75,10 +75,11 @@ export function newCommits(log: string, before: string): ICommitMade[] {
 }
 
 /** "changed a.ts, b.ts and 2 more; commit 1a2b3c4 "Fix it"" (empty: nothing). */
-export function effectText(files: readonly string[], commits: readonly ICommitMade[]): string {
+export function effectText(files: readonly string[], commits: readonly ICommitMade[], gone: readonly string[] = []): string {
 	const some = (list: readonly string[]) => `${list.slice(0, 6).join(', ')}${list.length > 6 ? ` and ${list.length - 6} more` : ''}`;
 	return [
 		...(files.length ? [`changed ${some(files)}`] : []),
+		...(gone.length ? [`deleted ${some(gone)} (git ignores that, there is no copy)`] : []),
 		...(commits.length ? [some(commits.map(commitName))] : [])
 	].join('; ');
 }
