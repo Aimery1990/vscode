@@ -47,7 +47,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	not_back: { has: { on: 'T1/S2', n: 3, paths: ['src/a.ts'] }, may: {} },
 	changed: { has: { on: 'T1/S2', n: 3, files: [{ path: 'src/a.ts', change: 'created' }, { path: 'C:\\p\\b.ts', change: 'deleted' }] }, may: {} },
 	checking: { has: { on: 'T1/S2', n: 3 }, may: {} },
-	trying: { has: { on: 'T1/S2', n: 3 }, may: { id: 'T1/S2/C1', as: 'waits', for: ['T2', 'T3.1'] } },
+	trying: { has: { on: 'T1/S2', n: 3 }, may: { id: 'T1/S2/C1', as: 'waits', for: ['T2', 'T3.1'], also: ['T1/S2/C2', 'T1/S2/C4'] } },
 	asks: { has: { role: 'judge', what: 'decide' }, may: { task: 'T1', on: 'T1/S2' } },
 	got: { has: { on: 'T1/S2', n: 3, id: 'T1/S2/C1', got: 'unclear' }, may: { why: 'exit code 1', evidence: 'expected 1\n  got 2', ms: 0, worked: true } },
 	judge: { has: { on: 'T1/S2', n: 3, by: 'judge', progress: 'stagnation', decision: 'replan', why: 'no way' }, may: { causes: ['planning', 'context'], evidence: ['C1: got 2'], next: 'another way', keep: false, corrected: 'no copy' } },

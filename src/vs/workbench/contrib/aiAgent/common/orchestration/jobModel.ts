@@ -258,8 +258,8 @@ export interface IJobStep {
 
 /** before: on the project as it was before the work; again: the same test a second time; waits: until the tasks in `for` are quiet. */
 export type TryingAs = 'before' | 'again' | 'waits';
-/** `id`: of the case; `at`: since when. */
-export interface ITrying { readonly id: string; readonly at: string; readonly as?: TryingAs; readonly for?: readonly string[] }
+/** `id`: of the case; `at`: since when; `also` (AI-51): the other cases of the step that the same start of the program is for. */
+export interface ITrying { readonly id: string; readonly at: string; readonly as?: TryingAs; readonly for?: readonly string[]; readonly also?: readonly string[] }
 /** A model call of a role that goes on now. `what`: as in its `use` event. */
 export interface IAsking { readonly role: JobRole; readonly what: string; readonly task?: string; readonly on?: string; readonly at: string }
 
@@ -420,7 +420,7 @@ interface IJobEvents {
 	/** The cases begin to run. */
 	checking: { on: string; n: number };
 	/** One test begins, or waits. Without `id`: none runs any more, and the last one has no result yet. (`got`, `case_before` and `case_out` say that it is over, too.) */
-	trying: { on: string; n: number; id?: string; as?: TryingAs; for?: readonly string[] };
+	trying: { on: string; n: number; id?: string; as?: TryingAs; for?: readonly string[]; also?: readonly string[] };
 	got: { on: string; n: number; id: string; got: CaseResult; why?: string; evidence?: string; ms?: number; worked?: boolean };
 	judge: { on: string; n: number; by: JudgedBy; progress: ProgressClass; decision: Decision; why: string; causes?: readonly FailureCause[]; evidence?: readonly string[]; next?: string; keep?: boolean; corrected?: string };
 	artifact: { task: string; name: string; from: string; text?: string };
@@ -730,7 +730,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		case 'trying': {
 			const s = stepOf(job, ev.on);
 			if (s) {
-				s.trying = ev.id === undefined ? undefined : { id: ev.id, at: ev.at, ...(ev.as ? { as: ev.as } : {}), ...(ev.for ? { for: ev.for } : {}) };
+				s.trying = ev.id === undefined ? undefined : { id: ev.id, at: ev.at, ...(ev.as ? { as: ev.as } : {}), ...(ev.for ? { for: ev.for } : {}), ...(ev.also ? { also: ev.also } : {}) };
 			}
 			return !!s;
 		}

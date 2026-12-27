@@ -69,6 +69,14 @@ suite('AI-51 the tests of a step share the start of a program', () => {
 		assert.deepStrictEqual([r.seconds[0], r.seconds[1]], [300, 120], 'the program has the time they would have together, up to 300 s');
 	});
 
+	test('whoever looks sees which tests the start is for, and a look at what it left is no second run', async () => {
+		const told = (r: Awaited<ReturnType<typeof run>>) => r.b.store.events.flatMap(e => e.e === 'trying' && e.id ? [[e.id.slice(-2), e.as ?? '', (e.also ?? []).map(id => id.slice(-2)).join()].join(' ')] : []);
+		assert.deepStrictEqual(told(await run()), ['C1 before C2,C3', 'C1 again C2,C3', 'C1  C2,C3']);
+		// (the start gave nothing: each of them runs by itself, and says so)
+		const r = await run({ start: s => ({ ...s, exitCode: 127 }) });
+		assert.deepStrictEqual(told(r).filter(t => !t.includes('again')), ['C1 before C2,C3', 'C1 before ', 'C2 before ', 'C3 before ', 'C1  ', 'C2  ', 'C3  '], r.commands.join('\n---\n'));
+	});
+
 	test('one of them fails: only that one', async () => {
 		const r = await run({ script: { work: { T1: [act(write('/p/b.txt', 'red')), say('a is red.')] }, judge: () => giveUp } });
 		assert.deepStrictEqual([r.got?.map(x => x[1]), r.ran], [['fail', 'pass', 'pass'], 'PLLLPLLL' + 'PLLL'], r.b.story().join('\n'));

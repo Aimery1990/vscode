@@ -452,7 +452,7 @@ export class Verification {
 		}
 		const others = gate.others(task.id);
 		if (others.length) {
-			this.tell(c.id, 'waits', others);
+			this.tell(c.id, 'waits', { others });
 		}
 		return await gate.quiet(task.id, () => this.runCase(c, token, 'again'), token) ?? run;
 	}
@@ -487,13 +487,13 @@ export class Verification {
 		return { ...known.run, r: { ...r, id: c.id, why: why(r.why), ...(inFull ? { inFull: { ...inFull, why: why(inFull.why ?? r.why) } } : {}) } };
 	}
 
-	/** UI-234: which test runs now, or waits, for whoever looks at the job. `id` undefined: none of the step any more. */
-	private tell(id: string, as?: TryingAs | 'over', others?: readonly string[]): void {
+	/** UI-234: which test runs now, or waits (`others`: for these tasks), for whoever looks at the job. `also`: the tests the same start is for. */
+	private tell(id: string, as?: TryingAs | 'over', { others, also }: { readonly others?: readonly string[]; readonly also?: readonly string[] } = {}): void {
 		const { store } = this.e;
 		const step = stepOf(store.job, stepOfId(id));
 		// (a command that is to show a fault is no test of a step)
 		if (step) {
-			store.add({ e: 'trying', on: step.id, n: currentAttempt(step)?.n ?? 0, ...(as === 'over' ? {} : { id, ...(as ? { as } : {}), ...(others?.length ? { for: others } : {}) }) });
+			store.add({ e: 'trying', on: step.id, n: currentAttempt(step)?.n ?? 0, ...(as === 'over' ? {} : { id, ...(as ? { as } : {}), ...(others?.length ? { for: others } : {}), ...(also?.length ? { also } : {}) }) });
 		}
 	}
 
@@ -859,13 +859,6 @@ export class Verification {
 		if (!runIt) {
 			return { r: { id: c.id, got: 'not_run', why: 'This run may not run commands' }, broken: false, began };
 		}
-		let runs = 0;
-		const runCheck: typeof host.runCheck = (...args) => {
-			if (runs++) {
-				this.tell(c.id, 'again');
-			}
-			return runIt(...args);
-		};
 		const run = async (cases: readonly OneCase[]) => {
 			const commands = cases.map(x => x.command!);
 			const sights: (ISight | undefined)[] = [];
@@ -873,9 +866,17 @@ export class Verification {
 				sights.push(await this.memory.begins(command, token, as === 'before'));
 			}
 			began = Date.now();
-			this.tell(c.id, as);
-			const once = cases.length > 1 ? startingOnce(runCheck, commands, this.startName) : undefined;
-			const ran = await runTestAlone(host, once?.run ?? runCheck, { id: c.id, command: commands.join('\n'), timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(cases) }, token);
+			const also = cases.slice(1).map(x => x.id);
+			this.tell(c.id, as, { also });
+			const once = cases.length > 1 ? startingOnce(runIt, commands, this.startName) : undefined;
+			let runs = 0;
+			const runCheck: typeof host.runCheck = (...args) => {
+				if (runs++) {
+					this.tell(c.id, 'again', { also });
+				}
+				return (once?.run ?? runIt)(...args);
+			};
+			const ran = await runTestAlone(host, runCheck, { id: c.id, command: commands.join('\n'), timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(cases) }, token);
 			if (ran.build) {
 				this.e.facts.builtByTest(commands[0], ran.build === 'done');
 			}
@@ -900,7 +901,7 @@ export class Verification {
 		let mixed = this.e.facts.halfBuilt();
 		const inRow = async () => {
 			if (this.inRow.length) {
-				this.tell(c.id, 'waits', [...new Set(this.inRow)].filter(t => t !== taskOfId(c.id)));
+				this.tell(c.id, 'waits', { others: [...new Set(this.inRow)].filter(t => t !== taskOfId(c.id)) });
 			}
 			this.inRow.push(taskOfId(c.id));
 			try {
