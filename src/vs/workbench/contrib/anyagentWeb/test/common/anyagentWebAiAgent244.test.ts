@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { cardAiAgentConfig, effectiveAiAgentConfig, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, summarizePermissions } from '../../../aiAgent/common/aiAgentToolGroups.js';
-import { addAiAgentSettingsForWeb, aiAgentSettingsForWeb, withoutRunDetailsForWeb } from '../../common/anyagentWebAiAgent.js';
+import { addAiAgentSettingsForWeb, aiAgentSettingsForWeb, copyFieldsWithoutRunDetails, withoutRunDetailsForWeb } from '../../common/anyagentWebAiAgent.js';
 
 suite('AnyAgent Web: AI Agent card settings come resolved from the computer (CI-244 / C5)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -67,6 +67,15 @@ suite('AnyAgent Web: AI Agent card settings come resolved from the computer (CI-
 		const other = '{"trace":["not a run"]}';
 		const out = withoutRunDetailsForWeb({ ticket_id: 'A-0001', self_defined_data: { Agent: run, Text: JSON.stringify(run), Other: other, Note: 'n' } });
 		assert.deepStrictEqual(out, { ticket_id: 'A-0001', self_defined_data: { Agent: slim, Text: JSON.stringify(slim), Other: other, Note: 'n' } });
+	});
+
+	test('CI-290: the changes of a run and the copy JSON do not carry the step data either', () => {
+		const run = { stopReason: 'done', output: 'Full answer.', steps: 3, trace: [{ text: 'x' }], intent: { v: 1, items: [] }, changes: [{ id: 'a' }], progress: { text: 'y' } };
+		const short = { stopReason: 'done', output: 'Full answer.', steps: 3 };
+		const page = withoutRunDetailsForWeb({ self_defined_data: { Agent: run } }).self_defined_data as Record<string, Record<string, unknown>>;
+		assert.strictEqual(page.Agent.changes, undefined);
+		const other = '{"changes":["not a run"]}';
+		assert.deepStrictEqual(copyFieldsWithoutRunDetails({ Agent: run, Text: JSON.stringify(run), Other: other, Note: 'n' }), { Agent: short, Text: JSON.stringify(short), Other: other, Note: 'n' });
 	});
 
 	test('AI-07: what a finished run left open stays, so that a large ticket does not show "Done" for it', () => {

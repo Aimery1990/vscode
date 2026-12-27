@@ -43,7 +43,7 @@ export function aiAgentSettingsForWeb(field: unknown, value: unknown, freestyle:
 }
 
 /** What a run saves for the computer only: the website reads the steps with agent.steps (UI-208); of `intent` it gets {@link openOf}. */
-const RUN_DETAILS: readonly string[] = ['trace', 'intent'];
+const RUN_DETAILS: readonly string[] = ['trace', 'intent', 'changes'];
 
 /**
  * UI-208: a ticket for the website without the step data of its AI Agent runs (a run of some hundred steps is several
@@ -73,6 +73,21 @@ function openOf(intent: Record<string, unknown>): Record<string, unknown> {
 		v: intent.v, ended: !!ended, items: (items as unknown[]).filter(isRecord).map(({ n, state, leftOut }) => ({ n, state, ...(leftOut ? { leftOut: true } : {}) })),
 		...(Array.isArray(testsNotRun) && testsNotRun.length ? { testsNotRun: testsNotRun.slice(0, 1) } : {})
 	};
+}
+
+/**
+ * CI-290: the card values of the ticket JSON the copy button gets, without the step data of AI Agent runs (six long runs were
+ * 15 MB, and the page got no ticket at all). A pasted card must not offer to continue a run that is not in it: no progress.
+ */
+export function copyFieldsWithoutRunDetails(fields: Record<string, unknown>): Record<string, unknown> {
+	return Object.fromEntries(Object.entries(fields).map(([name, value]) => {
+		const run = parseAiAgentTicketValue(value);
+		if (!isRecord(run) || typeof run.stopReason !== 'string') {
+			return [name, value];
+		}
+		const short = Object.fromEntries(Object.entries(run).filter(([k]) => k !== 'progress' && !RUN_DETAILS.includes(k)));
+		return [name, typeof value === 'string' ? JSON.stringify(short) : short];
+	}));
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

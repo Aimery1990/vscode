@@ -32,7 +32,7 @@ import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdR
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { RUN_LOG_FOLDER } from '../../aiAgent/common/aiAgentRunLog.js';
-import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
+import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, copyFieldsWithoutRunDetails, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
@@ -40,6 +40,8 @@ const WORKLOG_MAX_ENTRIES = 30;
 const WORKLOG_MAX_BODY = 6000;
 /** UI-208: a ticket longer than this is shown as an overview (the relay takes at most 5 MB per answer). */
 const MAX_TICKET_CHARS = 1_000_000;
+/** CI-290: a longer ticket JSON is left out (no copy button), so that the page itself always arrives. */
+const MAX_COPY_CHARS = 1_000_000;
 
 const NOTHING_HIDDEN = new Set<never>();
 
@@ -48,7 +50,7 @@ export function maskTicketJsonForWeb(json: string): string {
 	try {
 		const payload = JSON.parse(json) as Record<string, unknown>;
 		if (payload && typeof payload === 'object' && payload.fields && typeof payload.fields === 'object' && !Array.isArray(payload.fields)) {
-			payload.fields = maskCardValuesForAi(payload.fields as Record<string, unknown>);
+			payload.fields = maskCardValuesForAi(copyFieldsWithoutRunDetails(payload.fields as Record<string, unknown>));
 		}
 		return maskSecretsInTextForWeb(JSON.stringify(payload, null, 2));
 	} catch {
@@ -306,7 +308,10 @@ export class AnyAgentWebDetails {
 		result.ai_agent_runs = aiAgentCardsWithRuns(result, runFiles);
 		try {
 			const built = await EntityDetailEditor.buildTicketJsonAtUri(folder, String(result.ticket_id || ''), this.fileService, false);
-			result.ticket_json = maskTicketJsonForWeb(built.json);
+			const copy = maskTicketJsonForWeb(built.json);
+			if (copy.length <= MAX_COPY_CHARS) {
+				result.ticket_json = copy;
+			}
 		} catch {
 			// no copy button content: the website hides the button
 		}
