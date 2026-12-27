@@ -170,6 +170,12 @@
 	cursor: pointer;
 }
 
+/* UI-242: the final check is no task: round ends */
+.job-graph .job-node.job-node-check {
+	padding: 6px 14px;
+	border-radius: 20px;
+}
+
 /* nothing happens there now */
 .job-graph .job-node.job-tone-muted {
 	border-color: color-mix(in srgb, var(--job-tone) 45%, transparent);

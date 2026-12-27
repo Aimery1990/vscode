@@ -2,15 +2,21 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { checksThatAdded, endBoxes, endBoxId, endBoxNow, endBoxOf, IEndBox } from './finalCheck.js';
+import { IOneAfterTheOther, oneAfterTheOther } from './jobGraph.js';
 import { IJob, IJobNeed, IJobTask, isEnded, NeedKind, NeedState, taskOf } from './jobModel.js';
+import { isNotNeeded } from './jobText.js';
 
 /*
- * AI-07: where the boxes and lines of the dependency graph are. Everything here follows from the tasks and their needs
- * only, never from a state, so nothing moves while the job runs.
+ * AI-07: where the boxes and lines of the dependency graph are. Everything here follows from the tasks, their needs and
+ * their order, not from a state, so what is there does not move while the job runs.
  *
  * - A box is a task that is worked on itself: one without parts, or a split one whose parts have to be put together.
  * - A line goes from the work that gives something to the work that needs it. A split task without a box is stood for by
  *   its parts: a line to it goes to the parts that begin first, a line from it comes from the parts that end it.
+ * - Tasks that change the same files are worked on one after the other: a line shows it where no other one says it (UI-242).
+ * - Behind the last tasks stand the tests that run again and the final check, and behind the tasks it added the next ones
+ *   (finalCheck.ts).
  * - Boxes stand in rows ("down"; columns for "right"). A box is behind everything it needs; the boxes of a row do not
  *   need each other. More boxes than `across` become several rows.
  * - A line that has to pass a row does it in a lane between the boxes. Lines from the same box, or to the same box, share
@@ -35,8 +41,10 @@ export interface IGraphRect {
 }
 
 export interface IGraphBox extends IGraphRect {
-	/** The id of the task. */
+	/** The id of the task, or a name (endBoxId). */
 	readonly id: string;
+	/** It is no task, but stands at the end of the work. */
+	readonly end?: IEndBox;
 }
 
 /** What a line stands for: the needs of the later task on the earlier one. */
@@ -45,6 +53,8 @@ export interface IGraphLink {
 	readonly to: string;
 	/** As the job has them: of a split task they name the task, not the box. Empty: `from` is a part of `to`, which puts its parts together. */
 	readonly needs: readonly { readonly task: string; readonly on: string }[];
+	/** files: `to` comes after `from` because both change the same files; check: one of them stands at the end (IEndBox). */
+	readonly by?: 'files' | 'check';
 }
 
 export interface IGraphEdge extends IGraphLink {
@@ -118,6 +128,12 @@ class TaskTree {
 		return !this.parts.has(t.id) || !!t.join?.trim();
 	}
 
+	/** The task of the plan, or the added one, that it is or is a part of. */
+	private root(id: string): string {
+		const parent = this.parents.get(id);
+		return parent === undefined ? id : this.root(parent);
+	}
+
 	/** `id` is `outer`, or a part of it, or a part of a part. */
 	private holds(outer: string, id: string): boolean {
 		for (let at: string | undefined = id; at !== undefined; at = this.parents.get(at)) {
@@ -178,6 +194,64 @@ class TaskTree {
 		}
 		return [...links.values()];
 	}
+
+	/**
+	 * UI-242: the final checks between the boxes, and the order of tasks that change the same files. A task made after the
+	 * check number n added its tasks, or one that waits for such a task, stands behind that check and before the next one.
+	 */
+	withChecks(added: readonly (readonly string[])[], ends: readonly (readonly string[])[], order: readonly IOneAfterTheOther[]): { readonly boxes: readonly string[]; readonly links: readonly IGraphLink[] } {
+		const links = this.links();
+		const next = groupBy(links, l => l.from);
+		const link = (from: string, to: string, by: 'files' | 'check') => {
+			const l: IGraphLink = { from, to, needs: [], by };
+			links.push(l);
+			next.set(from, [...next.get(from) ?? [], l]);
+		};
+
+		const stage = new Map<string, number>();
+		let now = 0;
+		for (const t of this.tasks.values()) {
+			if (!this.parents.has(t.id)) {
+				now = Math.max(now, added.findIndex(ids => ids.includes(t.id)) + 1);
+				stage.set(t.id, now);
+			}
+		}
+		const of = new Map(this.boxes.map(id => [id, stage.get(this.root(id))!]));
+		for (let moved = true; moved;) {
+			moved = false;
+			for (const l of links.filter(x => of.get(x.to)! < of.get(x.from)!)) {
+				of.set(l.to, of.get(l.from)!);
+				moved = true;
+			}
+		}
+
+		const leadsTo = (from: string, to: string, seen = new Set<string>()): boolean => from === to || !seen.has(from) && !!seen.add(from) && (next.get(from) ?? []).some(l => leadsTo(l.to, to, seen));
+		// (T3 comes after T2, and so after T1: no line for that)
+		const inOrder = (pairs: readonly IOneAfterTheOther[]) => pairs.filter(p => of.has(p.from) && of.has(p.to)).forEach(p => {
+			if (!leadsTo(p.from, p.to) && !leadsTo(p.to, p.from)) {
+				link(p.from, p.to, 'files');
+			}
+		});
+		inOrder(order.filter(p => of.get(p.from) === of.get(p.to)));
+
+		const boxes: string[] = [];
+		for (const [n, end] of ends.entries()) {
+			const mine = this.boxes.filter(id => of.get(id) === n);
+			const inside = links.filter(l => of.get(l.from) === n && of.get(l.to) === n);
+			const last = orAll(mine.filter(id => !inside.some(l => l.from === id)), mine);
+			boxes.push(...mine, ...end);
+			// (of a damaged record all tasks of a check can be missing)
+			(mine.length || !n ? last : ends[n - 1].slice(-1)).forEach(id => link(id, end[0], 'check'));
+			end.slice(1).forEach((id, i) => link(end[i], id, 'check'));
+			for (const id of added[n] ?? []) {
+				const t = this.tasks.get(id);
+				(t ? this.first(t) : []).forEach(to => link(end[end.length - 1], to, 'check'));
+			}
+		}
+		// (what was made later and not by a check, to correct a result, comes after the task it corrects)
+		inOrder(order.filter(p => of.get(p.from)! < of.get(p.to)! && !links.some(l => l.to === p.to)));
+		return { boxes, links };
+	}
 }
 
 /** The parts of a damaged record can wait for each other in a circle: then every one counts. */
@@ -191,8 +265,19 @@ function needsOf(job: IJob, l: IGraphLink): IJobNeed[] {
 /** What a line says now. `parts`: the later task puts together what the earlier one, its part, made. */
 export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 'parts'; readonly state: NeedState } {
 	const needs = needsOf(job, l);
+	const from = taskOf(job, l.from);
+	if (l.by === 'files') {
+		return { kind: 'logical', state: from && isEnded(from) || taskOf(job, l.to)?.startedAt ? 'met' : 'open' };
+	}
+	if (l.by === 'check') {
+		const end = from ? undefined : endBoxOf(job, l.from);
+		if (!from) {
+			// a check that did not run, or was stopped, let nothing through
+			return { kind: 'completion', state: end && ['waiting', 'checking', 'stopped', 'not_run'].includes(endBoxNow(job, end, true).state) ? 'open' : 'met' };
+		}
+		return { kind: 'completion', state: from.state === 'completed' || isNotNeeded(from) ? 'met' : from.state === 'failed' ? 'not_met' : 'open' };
+	}
 	if (!needs.length) {
-		const from = taskOf(job, l.from);
 		return { kind: 'parts', state: from?.state === 'completed' ? 'met' : from && isEnded(from) ? 'not_met' : 'open' };
 	}
 	// the strongest one counts: a line is dashed only when nothing but the order matters
@@ -202,8 +287,8 @@ export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 
 }
 
 /** Everything the layout reads: the same text gives the same layout. */
-export function graphShape(job: IJob): string {
-	return JSON.stringify(job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]));
+export function graphShape(job: IJob, order = oneAfterTheOther(job)): string {
+	return JSON.stringify([job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]), checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.length), order.map(p => [p.from, p.to])]);
 }
 
 /**
@@ -525,16 +610,17 @@ function conditionsOf(job: IJob, links: readonly IGraphLink[]): Map<string, Set<
 	return out;
 }
 
-export function layoutJobGraph(job: IJob, o: IGraphOptions): IJobGraphLayout {
+/** `order`: of the job itself, when `job` is a copy without protected words. */
+export function layoutJobGraph(job: IJob, o: IGraphOptions, order = oneAfterTheOther(job)): IJobGraphLayout {
 	const tree = new TaskTree(job);
 	if (!tree.boxes.length) {
 		return { width: 0, height: 0, boxes: [], edges: [], conditions: [] };
 	}
 	const size = SIZES[o.direction];
-	const links = tree.links();
-	const { order, back } = sorted(tree.boxes, links);
-	const rowOf = rowsOf(tree.boxes, order, links.filter(l => !back.has(l)), o.across);
-	const { rows, ways } = nodesOf(tree.boxes, rowOf, links.map(l => back.has(l) ? { top: l.to, bottom: l.from } : { top: l.from, bottom: l.to }));
+	const { boxes, links } = tree.withChecks(checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.map(endBoxId)), order);
+	const { order: sequence, back } = sorted(boxes, links);
+	const rowOf = rowsOf(boxes, sequence, links.filter(l => !back.has(l)), o.across);
+	const { rows, ways } = nodesOf(boxes, rowOf, links.map(l => back.has(l) ? { top: l.to, bottom: l.from } : { top: l.from, bottom: l.to }));
 	untangle(rows);
 	const across = spread(rows, size) + 2 * PAD;
 
@@ -570,11 +656,12 @@ export function layoutJobGraph(job: IJob, o: IGraphOptions): IJobGraphLayout {
 				}), point)
 		};
 	});
+	const ends = new Map(endBoxes(job).flat().map(e => [endBoxId(e), e]));
 	const boxOf = new Map(rows.flat().filter(n => n.box).map(n => [n.box!, n]));
 	return {
 		width: o.direction === 'down' ? across : along,
 		height: o.direction === 'down' ? along : across,
-		boxes: order.map(id => ({ id, ...rect(boxOf.get(id)!.x - size.across / 2, starts[rowOf.get(id)!], size.across, size.along) })),
+		boxes: sequence.map(id => ({ id, ...(ends.has(id) ? { end: ends.get(id) } : {}), ...rect(boxOf.get(id)!.x - size.across / 2, starts[rowOf.get(id)!], size.across, size.along) })),
 		edges,
 		conditions: [...conditions].map(([id, texts]) => ({ id, text: [...texts].join('; '), ...rect(boxOf.get(id)!.x - size.across / 2, starts[rowOf.get(id)!] - size.condition, size.across, size.condition) }))
 	};

@@ -12,13 +12,14 @@ import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
 import { beginningNow, isFinalCheck, jobNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
+import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
-import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
+import { endBoxVisual, IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
 import { CALL_NOT_SAVED, callKey, callRow, callStateWords, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, lastCall, linked, linkedPart, listPart, nowParts, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
@@ -46,6 +47,8 @@ export interface IJobViewHost extends IJobStepHost {
 	readonly place: 'card' | 'node' | 'chat' | 'tab' | 'web';
 	/** UI-236: only this is drawn, for the phone (jobForWeb.ts): how far it is, or with `task` the inside of one task. `turned`: what is open there. `safe`: the job is a safe view already, the events are not: what is said of them goes through this. */
 	readonly only?: { readonly task?: string; readonly turned: readonly string[]; safe<T extends object>(of: T): T };
+	/** UI-242: the user wants the problems the final check found to be fixed. Not there: no button for it. */
+	fixProblems?(requirements: readonly string[]): void;
 	/** UI-223: where "All steps" stands instead of under the tasks: the card has it at its bottom, beside its other records. */
 	readonly stepsIn?: HTMLElement;
 	openTab?(): void;
@@ -433,7 +436,8 @@ export class JobView extends Disposable {
 		if (this.host.only) {
 			const task = this.host.only.task;
 			const t = task === undefined ? undefined : taskOf(job, task);
-			return t ? [group(`d ${t.id}`, 'job-detail', [this.detailHead(t), ...this.taskBody(t)])] : task === undefined ? [...this.whole(), ...(several ? [this.progress(leaves)] : [])] : [];
+			const check = endBoxOf(job, task);
+			return t ? [group(`d ${t.id}`, 'job-detail', [this.detailHead(t), ...this.taskBody(t)])] : task !== undefined && check !== undefined ? [this.checkDetail(task, check)] : task === undefined ? [...this.whole(), ...(several ? [this.progress(leaves)] : [])] : [];
 		}
 		if (!several || chosen !== 'graph') {
 			this.graph.clear();
@@ -994,7 +998,9 @@ export class JobView extends Disposable {
 
 	private graphArea(): IKeyedPart {
 		const { job, live } = this.screen;
-		const picked = this.state.selected !== undefined ? taskOf(job, this.state.selected) : undefined;
+		const { selected } = this.state;
+		const picked = selected !== undefined ? taskOf(job, selected) : undefined;
+		const check = endBoxOf(job, selected);
 		return group('graph', 'job-graph-area', [
 			{
 				key: 'graph', sig: '',
@@ -1009,10 +1015,36 @@ export class JobView extends Disposable {
 					});
 					return el;
 				},
-				update: () => this.graph.value?.draw(job, { selected: picked?.id, filter: this.state.filter, running: live })
+				update: () => this.graph.value?.draw(job, { selected: picked?.id ?? (check !== undefined ? selected : undefined), filter: this.state.filter, running: live })
 			},
-			...(picked ? [group(`d ${picked.id}`, 'job-detail', [this.detailHead(picked), ...this.taskBody(picked)], { 'data-row': detailKey(picked.id) })] : [])
+			...(picked ? [group(`d ${picked.id}`, 'job-detail', [this.detailHead(picked), ...this.taskBody(picked)], { 'data-row': detailKey(picked.id) })] : []),
+			...(selected !== undefined && check !== undefined ? [this.checkDetail(selected, check)] : [])
 		]);
+	}
+
+	/** UI-242: which tests ran again; what a final check found: each requirement that is not met, what was asked for and what is there. */
+	private checkDetail(name: string, box: IEndBox): IKeyedPart {
+		const { job, live } = this.screen;
+		const { state, label, detail, unmet = [], tests = [] } = endBoxNow(job, box, live);
+		const { fixProblems } = this.host;
+		const visual = endBoxVisual(box, state);
+		return group(`d ${name}`, 'job-detail', [
+			{ key: 'head', sig: sigOf(visual, label), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(name)], [label])) },
+			linkedPart(this.screen, 'detail', 'job-small', detail),
+			...tests.flatMap(t => fact(`tests ${t.task}`, `${t.task} ${taskOf(job, t.task)?.title ?? ''}`, listPart(this.screen, 'lines', t.lines))),
+			...unmet.map(r => group(`r ${r.id}`, 'job-asked-one', [
+				this.requirementHead(r),
+				...fact('done', 'Asked for', listPart(this.screen, 'lines', r.doneWhen)),
+				...fact('found', 'Found', r.missing || r.why ? [linkedPart(this.screen, 'found', 'job-text', r.missing || r.why!)] : [])
+			], { 'data-req': r.id })),
+			...(fixProblems && unmet.length && !live ? [{
+				key: 'fix', sig: '', create: () => {
+					const b = accButton('Fix these problems', 'primary', { small: true });
+					b.onclick = () => fixProblems.call(this.host, unmet.map(r => r.id));
+					return b;
+				}
+			}] : [])
+		], { 'data-row': detailKey(name) });
 	}
 
 	private detailHead(t: IJobTask): IKeyedPart {

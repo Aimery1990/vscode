@@ -62,7 +62,7 @@ export function testNow(job: IJob, step: IJobStep): ITestAtWork | undefined {
 export const isFinalCheck = (job: IJob) => job.phase === 'accepting' && !leafTasks(job).some(t => t.state === 'running' || t.state === 'analyzing');
 
 /** The place of a test among those of all finished tasks, as the final check runs them (Acceptance.runAgain): one command of several steps runs once. */
-function placeOfAll(job: IJob, id: string): { readonly at: number; readonly all: number } | undefined {
+export function placeOfAll(job: IJob, id: string): { readonly at: number; readonly all: number } | undefined {
 	const nameOf = (c: IJobCase) => c.command ?? c.id;
 	const cases = leafTasks(job).filter(t => t.state === 'completed' && t.output === 'change' && t.files.length).flatMap(t => planSteps(t).flatMap(countedCases)).filter(c => c.how === 'command' || c.how === 'file');
 	const names = [...new Set(cases.map(nameOf))];
@@ -166,9 +166,8 @@ export function jobNow(job: IJob, events: readonly JobEvent[]): IAtWork | undefi
 		const test = a ? undefined : job.tasks.flatMap(t => t.steps).find(s => s.trying)?.trying;
 		const place = test && placeOfAll(job, test.id);
 		// (a second time, mostly after all the others: the number would seem to go back)
-		const tests = test?.as === 'again' ? `: running ${place ? `test ${place.at} of ${place.all}` : 'a test'} once more` : `: running the tests of all tasks again${place ? `, test ${place.at} of ${place.all}` : ''}`;
-		const what = a ? ': comparing the finished work with your request' : test ? tests : '';
-		return { words: `Final check${what}`, since: a ? since(a) : began && Date.parse(began.at) };
+		const tests = test?.as === 'again' ? `Running ${place ? `test ${place.at} of ${place.all}` : 'a test'} once more` : `Running the tests of all tasks again${place ? `, test ${place.at} of ${place.all}` : ''}`;
+		return { words: a ? 'Final check: comparing the finished work with your request' : test ? tests : 'Final check', since: a ? since(a) : began && Date.parse(began.at) };
 	}
 	const words: Partial<Record<JobRole, string>> = { planner: 'Planning the work', verifier: job.phase === 'writing' ? 'Checking the answer' : 'Checking the finished work', judge: 'Deciding what to do next', writer: 'Writing the answer' };
 	return a && { words: words[a.role] ?? 'Working', since: since(a) };

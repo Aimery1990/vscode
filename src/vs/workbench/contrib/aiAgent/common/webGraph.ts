@@ -37,6 +37,7 @@ export type WebPart = string | {
 };
 
 export interface IWebGraphBox {
+	/** Of the tests that run again and the final check (UI-242): the name, and no title. */
 	readonly id: string;
 	readonly x: number;
 	readonly y: number;
@@ -46,6 +47,8 @@ export interface IWebGraphBox {
 	readonly icon: string;
 	readonly tone: string;
 	readonly spin?: true;
+	/** It is no task but one of these two. */
+	readonly check?: true;
 	readonly lines: readonly string[];
 	/** All of it in words, for a screen reader. */
 	readonly label: string;

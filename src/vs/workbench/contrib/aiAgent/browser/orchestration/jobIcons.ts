@@ -6,6 +6,7 @@ import { $ } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { CaseResult, Decision, IJob, IJobAction, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
+import { EndBoxState, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
 
@@ -58,6 +59,22 @@ export const STEP_VISUALS: Readonly<Record<StepState, IJobVisual>> = {
 	failed: { icon: Codicon.error, tone: 'bad' },
 	replaced: { icon: Codicon.circleSlash, tone: 'muted' }
 };
+
+/** UI-242: the two boxes at the end of the graph. Red is only what nobody repairs. */
+const END_BOX_VISUALS: Readonly<Record<EndBoxState, IJobVisual>> = {
+	waiting: { icon: Codicon.checklist, tone: 'muted' },
+	checking: RUNS,
+	added: { icon: Codicon.add, tone: 'accent' },
+	passed: { icon: Codicon.passFilled, tone: 'ok' },
+	repaired: { icon: Codicon.tools, tone: 'warn' },
+	problems: { icon: Codicon.error, tone: 'bad' },
+	unsure: { icon: Codicon.question, tone: 'warn' },
+	not_needed: NEVER_TRIED,
+	stopped: STOOD_STILL,
+	not_run: NEVER_TRIED
+};
+
+export const endBoxVisual = (box: IEndBox, state: EndBoxState): IJobVisual => state === 'waiting' && box.kind === 'tests' ? { icon: Codicon.beaker, tone: 'muted' } : END_BOX_VISUALS[state];
 
 export const REQUIREMENT_VISUALS: Readonly<Record<RequirementState, IJobVisual>> = {
 	open: { icon: Codicon.circleLargeOutline, tone: 'muted' },
