@@ -9,11 +9,12 @@ import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { accIconButton, accInfoButton, AccInfoLine } from '../../../customModules/browser/componentCardStyles.js';
+import { endBoxNow } from '../../common/orchestration/finalCheck.js';
 import { boxesAcross, GRAPH_ARROW, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { childrenOf, currentStep, IJob, IJobTask, NeedState, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
 import { fitTasks, TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
 import { drawKeyed, IKeyedPart } from '../liveDraw.js';
-import { IJobVisual, jobIcon, taskVisual, toneClass } from './jobIcons.js';
+import { endBoxVisual, IJobVisual, jobIcon, taskVisual, toneClass } from './jobIcons.js';
 import './media/jobGraph.css';
 
 /*
@@ -24,7 +25,7 @@ import './media/jobGraph.css';
  */
 
 export interface IJobGraphOptions {
-	/** A box was clicked; undefined: the picked one was clicked again. */
+	/** A box was clicked (a task, or what stands at the end by its name); undefined: the picked one was clicked again. */
 	onSelect(taskId: string | undefined): void;
 	/** In a card or a chat answer: at most 420px high. Else as high as the room there is (media/jobGraph.css). */
 	readonly compact: boolean;
@@ -195,7 +196,7 @@ export class JobGraphView extends Disposable {
 		return true;
 	}
 
-	/** The zoom and the place, as far as the user did not choose them: all of it, or the place where the work is. A picked task stays in sight. */
+	/** The zoom and the place, as far as the user did not choose them: all of it, or the place where the work is (when it is over: the final check). A picked task stays in sight. */
 	private place(keepHeight = false): void {
 		if (this.zoomed) {
 			this.setZoom(this.zoom);
@@ -203,7 +204,8 @@ export class JobGraphView extends Disposable {
 			this.fit(keepHeight);
 		}
 		if (!this.moved && !this.isBox(this.shown.selected)) {
-			const at = this.layout.boxes.find(b => ['running', 'analyzing'].includes(taskOf(this.job!, b.id)?.state ?? ''));
+			const at = this.layout.boxes.find(b => b.end ? endBoxNow(this.job!, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(this.job!, b.id)?.state ?? ''))
+				?? (this.job!.end ? this.layout.boxes.findLast(b => b.end) : undefined);
 			this.scroll.scrollLeft = at ? (at.x + at.width / 2) * this.zoom - this.scroll.clientWidth / 2 : 0;
 			this.scroll.scrollTop = at ? (at.y + at.height / 2) * this.zoom - this.scroll.clientHeight / 2 : 0;
 		}
@@ -290,7 +292,10 @@ export class JobGraphView extends Disposable {
 	private paint(job: IJob): void {
 		const { filter } = this.shown;
 		/** Whether a task steps back. */
-		const back = (id: string) => filter !== undefined && taskNow(job, taskOf(job, id)!).group !== filter;
+		const back = (id: string) => {
+			const t = taskOf(job, id);
+			return filter !== undefined && (!t || taskNow(job, t).group !== filter);
+		};
 		this.paintLines(job, back);
 		this.paintBoxes(job, back);
 	}
@@ -339,11 +344,11 @@ export class JobGraphView extends Disposable {
 			})),
 			...this.layout.boxes.map((b): IKeyedPart => ({
 				key: b.id, sig: '',
-				create: () => this.makeBox(b.id),
+				create: () => this.makeBox(b),
 				update: el => {
 					this.boxes.set(b.id, el);
 					put(el, b);
-					this.drawBox(el, job, taskOf(job, b.id)!, running);
+					this.drawBox(el, job, b, running);
 					el.classList.toggle('job-dim', back(b.id));
 					el.setAttribute('aria-pressed', String(b.id === selected));
 					el.tabIndex = b.id === tabStop ? 0 : -1;
@@ -352,23 +357,24 @@ export class JobGraphView extends Disposable {
 		]);
 	}
 
-	private makeBox(id: string): HTMLElement {
-		const el = $<HTMLButtonElement>('button.job-node', { type: 'button', 'data-task': id });
+	private makeBox({ id, end }: IGraphBox): HTMLElement {
+		const el = $<HTMLButtonElement>('button.job-node', { type: 'button', [end ? 'data-check' : 'data-task']: id });
 		el.onclick = () => this.o.onSelect(this.shown.selected === id ? undefined : id);
 		el.onfocus = () => this.current = id;
 		return el;
 	}
 
-	private drawBox(el: HTMLElement, job: IJob, t: IJobTask, running: boolean): void {
-		const { visual, words, second, more, lines } = boxWords(job, t, running);
-		el.className = `job-node ${toneClass(visual.tone)}`;
-		const needs = this.layout.edges.filter(e => e.to === t.id).map(e => e.from);
-		const waiting = this.layout.edges.filter(e => e.from === t.id).map(e => e.to);
-		el.dataset.state = t.state;
-		el.title = [`${t.id} ${t.title}`, words, second, more].filter(x => x).join('\n');
-		el.setAttribute('aria-label', [`${t.id} ${t.title}`, [words, second, more?.replace(/\n- /g, ' ')].filter(x => x).join('. ').replace(/\.\. /g, '. ').replace(/\.$/, ''), needs.length ? `Needs ${needs.join(', ')}` : '', waiting.length ? `Needed by ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
+	private drawBox(el: HTMLElement, job: IJob, b: IGraphBox, running: boolean): void {
+		const { state, title, visual, words, second, more, lines } = boxWords(job, b, running);
+		const name = title ? `${b.id} ${title}` : b.id;
+		el.className = `job-node${b.end ? ' job-node-check' : ''} ${toneClass(visual.tone)}`;
+		const needs = this.layout.edges.filter(e => e.to === b.id).map(e => e.from);
+		const waiting = this.layout.edges.filter(e => e.from === b.id).map(e => e.to);
+		el.dataset.state = state;
+		el.title = [name, words, second, more].filter(x => x).join('\n');
+		el.setAttribute('aria-label', [name, [words, second, more?.replace(/\n- /g, ' ')].filter(x => x).join('. ').replace(/\.\. /g, '. ').replace(/\.$/, ''), needs.length ? `${!b.end && needs.every(id => taskOf(job, id)) ? 'Needs' : 'After'} ${needs.join(', ')}` : '', waiting.length ? `${b.end ? 'Before' : 'Needed by'} ${waiting.join(', ')}` : ''].filter(Boolean).join('. '));
 		drawKeyed(el, [
-			{ key: 'title', sig: `${t.id} ${t.title} ${visual.icon.id} ${visual.tone}`, create: () => $('span.job-node-title', undefined, jobIcon(visual), $('span.job-node-id', undefined, t.id), ` ${t.title}`) },
+			{ key: 'title', sig: `${name} ${visual.icon.id} ${visual.tone}`, create: () => $('span.job-node-title', undefined, jobIcon(visual), $('span.job-node-id', undefined, b.id), ...(title ? [` ${title}`] : [])) },
 			{ key: 'state', sig: `${words}\n${second ?? ''} ${visual.tone}`, create: () => $('span.job-node-state', undefined, $('span.job-node-label', undefined, lines[0]), ...(lines[1] ? [$('span.job-node-second', undefined, lines[1])] : [])) }
 		]);
 	}
@@ -377,7 +383,8 @@ export class JobGraphView extends Disposable {
 		return [
 			'A line goes from a task to the task that needs it. Click a task to see its details; then only its own lines stay strong.',
 			`Tasks ${this.direction === 'down' ? 'beside' : 'below'} each other without a line between them can be worked on at the same time.`,
-			{ heading: 'Kind of line', lines: ['Solid: the task needs a result of the other one, or needs it finished.', 'Dashed: only the order matters, for example because both change the same file.', 'With "if ...": the task is done only when this is true.'] },
+			{ heading: 'Kind of line', lines: ['Solid: the task needs a result of the other one, or needs it finished.', 'Dashed: only the order matters, because both change the same files, or it is not known yet which ones.', 'With "if ...": the task is done only when this is true.'] },
+			{ heading: 'At the end', lines: ['Run tests again: the tests of all tasks run once more, because a later task may have broken what an earlier one made.', 'Final check: the finished work is compared with your request.', 'Click them to see what came out. When the check added tasks, a line goes to them, and both stand behind them once more.'] },
 			{ heading: 'Colour of a line', lines: ['Green: what is needed is there.', 'Grey: not there yet.', 'Red: it does not come. The other task was not finished, or what stands after "if" is not true.'] },
 			{ heading: 'Thick line', lines: ['The slowest chain: the longest row of open tasks that wait for each other. It decides how long the work takes.'] },
 			{ heading: 'Zoom and move', lines: [`${isMacintosh ? 'Cmd' : 'Ctrl'} + mouse wheel, or the keys + and -, to zoom; 0 shows the whole graph.`, 'Scroll, or drag the background, to move; the arrow keys go from task to task.'] }
@@ -430,14 +437,19 @@ export class JobGraphView extends Disposable {
 /** Lines can lie on each other: what is still open is seen above what is there, the slowest chain above both, and what steps back below all. */
 export const lineHeight = (l: { readonly state: NeedState; readonly slow: boolean; readonly back?: boolean }) => ['met', 'open', 'not_met'].indexOf(l.state) + (l.slow ? 3 : 0) - (l.back ? 6 : 0);
 
-/** What a box says about its task; `lines`: as much of it as the box has room for. */
-export function boxWords(job: IJob, t: IJobTask, running: boolean): { readonly visual: IJobVisual; readonly words: string; readonly second?: string; readonly more?: string; readonly lines: readonly string[] } {
+/** What a box says about its task, or what stands at the end; `lines`: as much of it as the box has room for. */
+export function boxWords(job: IJob, b: Pick<IGraphBox, 'id' | 'end'>, running: boolean): { readonly state: string; readonly title: string; readonly visual: IJobVisual; readonly words: string; readonly second?: string; readonly more?: string; readonly lines: readonly string[] } {
+	if (b.end) {
+		const { state, label, second, detail } = endBoxNow(job, b.end, running);
+		return { state, title: '', visual: endBoxVisual(b.end, state), words: label, second, more: detail, lines: [label, ...(second ? [second] : [])].map(x => fitTasks(x, LINE)) };
+	}
+	const t = taskOf(job, b.id)!;
 	const now = taskNow(job, t, running);
 	const { label, second, open } = now;
 	const at = progressText(job, t);
 	const words = at ? `${label}, ${at}` : label;
 	return {
-		visual: taskVisual(job, t, running), words, second,
+		state: t.state, title: t.title, visual: taskVisual(job, t, running), words, second,
 		more: open ? [now.detail, ...open.map(x => `- ${x}`)].join('\n') : now.detail ?? now.why,
 		lines: [words, ...(second ? [second] : [])].map(x => fitTasks(x, LINE))
 	};

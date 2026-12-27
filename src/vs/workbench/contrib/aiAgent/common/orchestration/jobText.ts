@@ -302,7 +302,7 @@ export function caseBeforeWords(c: IJobCase): string | undefined {
 	}
 }
 
-function caseOf(job: IJob, id: string): IJobCase | undefined {
+export function caseOf(job: IJob, id: string): IJobCase | undefined {
 	return stepOf(job, stepOfId(id))?.cases.find(c => c.id === id);
 }
 

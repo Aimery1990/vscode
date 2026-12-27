@@ -216,7 +216,7 @@ suite('UI-234 what runs now', () => {
 			}
 		});
 		const r = await b.run();
-		assert.deepStrictEqual([r.stopReason, seen], ['done', ['has a.txt red', 'has a.txt re', 'has b.txt whole'].map((c, i) => `${c} | Final check: running the tests of all tasks again, test ${i + 1} of 3`)], b.story().join('\n'));
+		assert.deepStrictEqual([r.stopReason, seen], ['done', ['has a.txt red', 'has a.txt re', 'has b.txt whole'].map((c, i) => `${c} | Running the tests of all tasks again, test ${i + 1} of 3`)], b.story().join('\n'));
 	});
 
 	test('the Writer gets no answer from the server: its beginning has an end all the same', async () => {

@@ -343,6 +343,34 @@ export interface IJobQuestion {
 	answer?: string;
 }
 
+/** What the Verifier is asked for in the final check. */
+export const COMPARES = 'check the finished work against the request';
+
+/** The tests of all finished tasks, run once more at the end. */
+export interface ITestsAgain {
+	readonly count: number;
+	/** The cases that ran by now. */
+	readonly ran: string[];
+	/** How it ended, as the engine says it; undefined: it goes on, or was stopped. */
+	said?: string;
+	failed?: number;
+	/** So many gave no result. */
+	none?: number;
+}
+
+/** UI-242: one look at everything at the end (Acceptance), and the tasks it added. It follows from the other events. */
+export interface IJobLook {
+	/** The round of the job it was in. */
+	readonly round: number;
+	readonly at: string;
+	readonly added: string[];
+	/** The tests of all finished tasks ran once more in it. */
+	again?: ITestsAgain;
+	/** The work was compared with the request (COMPARES), or that began. */
+	compared?: true;
+	over?: true;
+}
+
 export interface IJob {
 	/** The trace id: `<id>/<task>/<step>/a<attempt>` names every attempt of every job. */
 	readonly id: string;
@@ -366,6 +394,7 @@ export interface IJob {
 	readonly notes: { readonly at: string; readonly text: string }[];
 	/** The documents whose numbered points the finished work was read against, one by one. */
 	readonly readings: IJobReading[];
+	readonly looks: IJobLook[];
 	/** The model calls that go on now, but for those of the Executor (UI-234). */
 	readonly asking: IAsking[];
 }
@@ -477,7 +506,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
 		id, at, round: 1, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], tasks: [],
-		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], asking: []
+		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], looks: [], asking: []
 	};
 }
 
@@ -605,6 +634,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.request = ev.request || job.request;
 			job.model = ev.model ?? job.model;
 			job.end = undefined;
+			endLook(job);
 			job.phase = job.tasks.length ? 'working' : 'planning';
 			job.tasks.forEach(t => t.secondRound = undefined);
 			endAttempts(job, ev.at);
@@ -616,6 +646,11 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			return true;
 		case 'phase':
 			job.phase = ev.phase;
+			if (ev.phase === 'accepting') {
+				lookNow(job, ev.at);
+			} else {
+				endLook(job);
+			}
 			return true;
 		case 'goal':
 			job.goal = ev.goal;
@@ -659,12 +694,18 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			} else {
 				// (a part whose parent is not there, a lost line of a log, is a task of its own: nobody would ever show or do it)
 				const parent = ev.parent !== undefined && taskOf(job, ev.parent) ? ev.parent : undefined;
+				if (ev.by === 'acceptance') {
+					lookNow(job, ev.at).added.push(ev.id);
+				}
 				job.tasks.push({ id: ev.id, parent, by: ev.by, repairs: ev.repairs, ...(ev.broke ? { broke: ev.broke } : {}), ...(ev.proofs ? { proofs: ev.proofs } : {}), ...said, needs: [], state: 'draft', at: ev.at, plans: [], steps: [], files: [], artifacts: [], use: NO_USE() });
 			}
 			return true;
 		}
 		case 'asks':
 			job.asking.push({ role: ev.role, what: ev.what, task: ev.task, on: ev.on, at: ev.at });
+			if (job.phase === 'accepting' && ev.role === 'verifier' && ev.what === COMPARES) {
+				lookNow(job, ev.at).compared = true;
+			}
 			return true;
 		case 'use': {
 			const asked = job.asking.findIndex(a => a.role === ev.role && a.what === ev.what && a.task === ev.task && a.on === ev.on);
@@ -688,11 +729,14 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		case 'note':
 			if (!ev.progress) {
 				job.notes.push({ at: ev.at, text: ev.text });
+			} else if (job.phase === 'accepting') {
+				noteOfTests(lookNow(job, ev.at), ev.text);
 			}
 			return true;
 		case 'end':
 			job.end = { state: ev.state, why: ev.why, at: ev.at };
 			job.phase = 'ended';
+			endLook(job);
 			endAttempts(job, ev.at);
 			return true;
 		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'start_now': case 'plan': case 'artifact': case 'result': {
@@ -730,6 +774,12 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		case 'trying': {
 			const s = stepOf(job, ev.on);
 			if (s) {
+				if (job.phase === 'accepting' && ev.id !== undefined && ev.as !== 'waits') {
+					const { again } = lookNow(job, ev.at);
+					if (again && !again.ran.includes(ev.id)) {
+						again.ran.push(ev.id);
+					}
+				}
 				s.trying = ev.id === undefined ? undefined : { id: ev.id, at: ev.at, ...(ev.as ? { as: ev.as } : {}), ...(ev.for ? { for: ev.for } : {}) };
 			}
 			return !!s;
@@ -760,6 +810,37 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		default:
 			// a kind of a newer version, read from a log
 			return false;
+	}
+}
+
+/** The look that goes on. (Its two parts say `accepting` one after the other: that is one look.) */
+function lookNow(job: IJob, at: string): IJobLook {
+	const last = job.looks.at(-1);
+	if (last && !last.over) {
+		return last;
+	}
+	const look: IJobLook = { round: job.round, at, added: [] };
+	job.looks.push(look);
+	return look;
+}
+
+/** What Acceptance.runAgain() writes before and after the tests: the only place where the records have it (since 2026-12-26). */
+function noteOfTests(look: IJobLook, text: string): void {
+	const begins = /^The tests of all finished tasks run once more: (\d+)\.$/.exec(text);
+	if (begins) {
+		look.again = { count: Number(begins[1]), ran: [] };
+		return;
+	}
+	const ends = /^(?:Of these \d+ tests, (\d+) failed|None of these \d+ tests failed)\.(?: (\d+) gave no result\.)?/.exec(text);
+	if (ends && look.again) {
+		Object.assign(look.again, { said: text, failed: Number(ends[1] ?? 0), none: Number(ends[2] ?? 0) } satisfies Partial<ITestsAgain>);
+	}
+}
+
+function endLook(job: IJob): void {
+	const last = job.looks.at(-1);
+	if (last) {
+		last.over = true;
 	}
 }
 

@@ -91,6 +91,9 @@ function goingBack(l: IJobGraphLayout): string[] {
 	return linksOf({ edges: l.edges.filter(e => order.indexOf(e.from) > order.indexOf(e.to)) });
 }
 
+/** Without what stands at the end (finalCheck242.test.ts looks at them). */
+const tasksOnly = (l: IJobGraphLayout): IJobGraphLayout => ({ ...l, boxes: l.boxes.filter(b => !b.end), edges: l.edges.filter(e => e.by !== 'check') });
+
 /** The layout, after every rule of a drawing was checked. */
 function drawn(job: IJob, o: IGraphOptions): IJobGraphLayout {
 	const l = layoutJobGraph(job, o);
@@ -143,7 +146,7 @@ function drawn(job: IJob, o: IGraphOptions): IJobGraphLayout {
 			}
 		}
 	}
-	return l;
+	return tasksOnly(l);
 }
 
 /** Both directions, few and many boxes in a row. */
@@ -476,7 +479,7 @@ suite('AI-07 jobGraphLayout', () => {
 				const job = anyJob(seed, 20);
 				const r = random(seed + 1000);
 				job.tasks.filter(() => r() < 0.3).forEach(t => add(job, { e: 'task_state', task: t.id, state: 'completed' }));
-				const l = layoutJobGraph(job, DOWN);
+				const l = tasksOnly(layoutJobGraph(job, DOWN));
 				const open = (id: string) => taskOf(job, id)!.state !== 'completed';
 				const waits = l.edges.filter(e => open(e.from) && open(e.to) && linkLook(job, e).state === 'open');
 				const longest = (from: string): IGraphEdge[] => waits.filter(e => e.from === from).map(e => [e, ...longest(e.to)]).reduce((a, b) => b.length > a.length ? b : a, []);

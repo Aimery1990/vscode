@@ -96,15 +96,15 @@ suite('UI-234: what is being done now, and since when', () => {
 		const began = last(j);
 		assert.deepStrictEqual(own(), ['Final check', began]);
 		j.add({ e: 'trying', on, n: 1, id: `${on}/C2` });
-		assert.deepStrictEqual([own(), stepNow(j.job, step(j))], [['Final check: running the tests of all tasks again, test 2 of 3', began], { words: 'finished; test 2 of 3 is running again', since: last(j) }]);
+		assert.deepStrictEqual([own(), stepNow(j.job, step(j))], [['Running the tests of all tasks again, test 2 of 3', began], { words: 'finished; test 2 of 3 is running again', since: last(j) }]);
 		j.add({ e: 'trying', on, n: 1 }, { e: 'trying', on: two, n: 1, id: `${two}/C2` });
-		assert.deepStrictEqual([own(), stepNow(j.job, stepOf(j.job, two)!).words], [['Final check: running the tests of all tasks again, test 3 of 3', began], 'finished; test 2 of 2 is running again']);
+		assert.deepStrictEqual([own(), stepNow(j.job, stepOf(j.job, two)!).words], [['Running the tests of all tasks again, test 3 of 3', began], 'finished; test 2 of 2 is running again']);
 		// one that was stopped runs once more at the end
 		j.add({ e: 'trying', on: two, n: 1 }, { e: 'trying', on, n: 1, id: `${on}/C1`, as: 'again' });
-		assert.deepStrictEqual([own(), stepNow(j.job, step(j)).words], [['Final check: running test 1 of 3 once more', began], 'finished; test 1 of 3 is running once more']);
+		assert.deepStrictEqual([own(), stepNow(j.job, step(j)).words], [['Running test 1 of 3 once more', began], 'finished; test 1 of 3 is running once more']);
 		j.add({ e: 'trying', on, n: 1 }, { e: 'trying', on: two, n: 1, id: `${two}/C2` });
 		const w: IWebJob = { job: j.job, events: j.events, running: true, protectedCalls: new Set(), callText: async () => '' };
-		assert.deepStrictEqual((await webStepsOfJob(w, { now: true }, t => t)).now!.map(n => [n.text, n.what]), [['Final check: running the tests of all tasks again, test 3 of 3', undefined], ['T2: finished; test 2 of 2 is running again', 'Test t9']]);
+		assert.deepStrictEqual((await webStepsOfJob(w, { now: true }, t => t)).now!.map(n => [n.text, n.what]), [['Running the tests of all tasks again, test 3 of 3', undefined], ['T2: finished; test 2 of 2 is running again', 'Test t9']]);
 		j.add({ e: 'trying', on: two, n: 1 }, { e: 'asks', role: 'verifier', what: 'check the finished work against the request' });
 		assert.deepStrictEqual(own(), ['Final check: comparing the finished work with your request', last(j)]);
 		j.add({ e: 'use', role: 'verifier', what: 'check the finished work against the request', calls: 1, input: 1, output: 1, ms: 1 }, { e: 'task', id: 'T3', title: 'Repair', why: '', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'acceptance' }, { e: 'task_state', task: 'T3', state: 'running' });

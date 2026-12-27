@@ -8,7 +8,7 @@ import { tookOut } from '../../common/orchestration/checkText.js';
 import { diffsText } from '../../common/orchestration/jobFacts.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
-import { countedCases, currentAttempt, ICaseOutcome, IJobCase, IJobRequirement, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
+import { COMPARES, countedCases, currentAttempt, ICaseOutcome, IJobCase, IJobRequirement, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
 import { acceptRequest, IAcceptReply, quotable, readAccept } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, onlyTold } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
@@ -341,7 +341,7 @@ export class Acceptance {
 		let asked = 0;
 		const now = diff ? [] : await this.e.checks.asTheyAre(own, DIFF_CHARS, token);
 		const reply = await roles.look<IAcceptReply>({
-			role: 'verifier', what: 'check the finished work against the request', system: ACCEPT_PROMPT,
+			role: 'verifier', what: COMPARES, system: ACCEPT_PROMPT,
 			user: acceptRequest(job, { diff, files: now, unsure, meanwhile: diffsText(all.filter(f => isUnsure(f.path)), DIFF_CHARS), known, tests, differ: this.e.checks.filesThatDiffer() }),
 			read: json => readAccept(json, job, asked++ > 0), maxTurns: ACCEPT_TURNS
 		}, token);

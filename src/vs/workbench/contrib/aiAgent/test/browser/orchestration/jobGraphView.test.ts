@@ -98,9 +98,10 @@ suite('AI-07 JobGraphView', () => {
 	}
 
 	const all = <T extends Element = HTMLElement>(selector: string, at = host) => [...at.querySelectorAll<T>(selector)];
-	const boxes = () => all('.job-node');
+	/** The tasks; what stands at the end has a test of their own (finalCheck242.test.ts). */
+	const boxes = () => all('.job-node[data-task]');
 	const box = (id: string) => boxes().find(b => b.dataset.task === id)!;
-	const lines = () => all<SVGElement>('.job-edge');
+	const lines = () => all<SVGElement>('.job-edge').filter(l => !/^(Run tests again|Final check)/.test(l.dataset.to!));
 	const line = (name: string) => lines().find(l => `${l.dataset.from}>${l.dataset.to}` === name)!;
 	const scroll = () => all('.job-graph-scroll')[0];
 	const press = (title: string) => all(`[title="${title}"]`)[0].click();
@@ -116,7 +117,7 @@ suite('AI-07 JobGraphView', () => {
 		(host.contains(mainWindow.document.activeElement) ? mainWindow.document.activeElement! : boxes()[0]).dispatchEvent(e);
 		return e;
 	};
-	const focused = () => (mainWindow.document.activeElement as HTMLElement).dataset.task;
+	const focused = () => ((d: DOMStringMap) => d.task ?? d.check)((mainWindow.document.activeElement as HTMLElement).dataset);
 
 	suiteSetup(async () => {
 		// (the test page loads the styles by itself, a moment later)
@@ -153,7 +154,7 @@ suite('AI-07 JobGraphView', () => {
 			const job = small();
 			add(job, { e: 'task_state', task: 'T3', state: 'blocked', why: 'Waits for T2' });
 			show(job);
-			assert.strictEqual(box('T3').getAttribute('aria-label'), 'T3 Reset e-mail. Waiting for T2. Needs T2, T1');
+			assert.strictEqual(box('T3').getAttribute('aria-label'), 'T3 Reset e-mail. Waiting for T2. Needs T2, T1. Needed by Run tests again');
 			assert.strictEqual(box('T3').title, 'T3 Reset e-mail\nWaiting for T2');
 			assert.strictEqual(box('T1').getAttribute('aria-label'), 'T1 Table of the users. Done. Needed by T2, T3, T4');
 			assert.ok(all('.job-icon').every(i => i.getAttribute('aria-hidden') === 'true'));
@@ -307,7 +308,7 @@ suite('AI-07 JobGraphView', () => {
 		test('a filter: the tasks in other states step back, with the lines between them and their conditions', () => {
 			show(small(), 1102, { filter: 'running' });
 			const back = (selector: string) => all(selector).filter(e => e.classList.contains('job-dim')).length;
-			assert.deepStrictEqual([boxes().filter(b => b.classList.contains('job-dim')).map(b => b.dataset.task), back('.job-edge'), back('.job-condition')], [['T1', 'T3', 'T4'], 2, 1]);
+			assert.deepStrictEqual([boxes().filter(b => b.classList.contains('job-dim')).map(b => b.dataset.task), back('.job-edge'), back('.job-condition')], [['T1', 'T3', 'T4'], 5, 1]);
 		});
 
 		test('a task that is picked somewhere else is brought into sight, one that is seen already moves nothing', () => {
@@ -337,7 +338,7 @@ suite('AI-07 JobGraphView', () => {
 
 		test('the details of a picked task take room beside it: it does not turn, and the task stays in sight', async () => {
 			const job = chain(6, 1);
-			const view = show(job, 1322);
+			const view = show(job, 1762);
 			assert.ok(seen('T6'));
 			box('T6').click();
 			host.style.width = '520px';
@@ -355,7 +356,7 @@ suite('AI-07 JobGraphView', () => {
 			near(zoom(), 1);
 			assert.ok(['T1', 'T2', 'T3', 'T4'].every(seen));
 			const s = scroll().getBoundingClientRect();
-			const left = Math.min(...boxes().map(b => b.getBoundingClientRect().left)), right = Math.max(...boxes().map(b => b.getBoundingClientRect().right));
+			const left = Math.min(...all('.job-node').map(b => b.getBoundingClientRect().left)), right = Math.max(...all('.job-node').map(b => b.getBoundingClientRect().right));
 			near(left - s.left, s.right - right, 'as much room left as right');
 		});
 
@@ -385,7 +386,7 @@ suite('AI-07 JobGraphView', () => {
 		});
 
 		test('the buttons zoom in steps, between 10% and 200%; the frame does not get lower', () => {
-			show(small());
+			show(small(), 1322);
 			const height = scroll().offsetHeight;
 			press('Zoom in');
 			near(zoom() * 100, 120);
@@ -468,7 +469,7 @@ suite('AI-07 JobGraphView', () => {
 		});
 
 		test('a scroll bar of the page that comes and goes does not change its height, real room does', async () => {
-			show(jobOf({ id: 'T1' }, { id: 'T2' }, { id: 'T3', needs: ['T1'] }, { id: 'T4', needs: ['T1', 'T2'] }), 382);
+			show(jobOf({ id: 'T1' }, { id: 'T2' }), 382);
 			const height = scroll().offsetHeight, before = zoom();
 			host.style.width = '367px';
 			await until(() => zoom() < before - 0.02);
@@ -487,12 +488,12 @@ suite('AI-07 JobGraphView', () => {
 				assert.strictEqual(key(k).defaultPrevented, true);
 				return focused();
 			});
-			assert.deepStrictEqual(way, ['T4', 'T4', 'T2', 'T4', 'T1', 'T1']);
+			assert.deepStrictEqual(way, ['T2', 'T4', 'T2', 'Final check', 'T1', 'T1']);
 			assert.deepStrictEqual(boxes().map(b => b.tabIndex), [0, -1, -1, -1]);
 		});
 
 		test('+, - and 0 zoom; keys with Ctrl, Cmd or Alt and all others belong to the page', () => {
-			show(small());
+			show(small(), 1322);
 			key('+');
 			key('=');
 			near(zoom() * 100, 144);

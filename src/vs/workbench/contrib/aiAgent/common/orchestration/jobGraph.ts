@@ -192,8 +192,10 @@ export const isPlannedIn = (t: IJobTask | undefined, path: string): boolean => !
 interface IClash { readonly file?: string; readonly unknown?: 'this' | 'that' }
 
 function clashOf(t: IJobTask, other: IJobTask): IClash | undefined {
-	const mine = placesOf(t);
-	const its = placesOf(other);
+	return clashOfPlaces(placesOf(t), placesOf(other));
+}
+
+function clashOfPlaces(mine: readonly string[], its: readonly string[]): IClash | undefined {
 	if (!mine.length || !its.length) {
 		return undefined;
 	}
@@ -214,6 +216,43 @@ function clash(t: IJobTask, other: IJobTask): string | undefined {
 export function changeTheSame(a: IJobTask, b: IJobTask): boolean {
 	const its = placesOf(b);
 	return placesOf(a).some(p => isPlace(p) && its.some(q => isPlace(q) && samePlace(p, q)));
+}
+
+/** UI-242: two tasks that are not worked on at the same time, only because both change the same files, or nobody knows yet which ones. */
+export interface IOneAfterTheOther { readonly from: string; readonly to: string }
+
+const orders = new WeakMap<IJob, { readonly of: string; readonly pairs: readonly IOneAfterTheOther[] }>();
+
+/**
+ * Who comes after whom because of the files: as it was for tasks that began, as it will be for the others. Of tasks that
+ * change the same there is a pair for each two of them, for each task from the nearest one before it back.
+ */
+export function oneAfterTheOther(job: IJob): readonly IOneAfterTheOther[] {
+	const leaves = leafTasks(job).filter(t => t.startedAt || !isEnded(t));
+	// (asked for at every drawing, and comparing paths takes time)
+	const of = JSON.stringify([leaves.map(t => [t.id, t.changes, planSteps(t).map(s => s.files), t.startedAt, t.endedAt, t.startNow]), job.tasks.map(t => t.needs.map(n => [n.on, n.state]))]);
+	let known = orders.get(job);
+	if (known?.of !== of) {
+		known = { of, pairs: findOrder(job, leaves) };
+		orders.set(job, known);
+	}
+	return known.pairs;
+}
+
+function findOrder(job: IJob, leaves: readonly IJobTask[]): IOneAfterTheOther[] {
+	const byTurn = new JobNow(job).byTurn(leaves.filter(t => !t.startedAt));
+	const began = leaves.filter(t => t.startedAt).sort((a, b) => a.startedAt! < b.startedAt! ? -1 : a.startedAt! > b.startedAt! ? 1 : 0);
+	const all = [...began, ...byTurn].map(t => {
+		// (what a task was to change when it was made says why another one waited: its plan may know better since)
+		const [now, first] = [placesOf(t), placesIn(t.changes)];
+		return { t, now, first: now.join('\n') === first.join('\n') ? now : first };
+	});
+	return all.flatMap((b, i) => all.slice(0, i).filter(a => {
+		if (!b.t.startedAt) {
+			return !!clashOfPlaces(a.now, b.now);
+		}
+		return !!a.t.endedAt && b.t.startedAt >= a.t.endedAt && !!(clashOfPlaces(a.now, b.now) ?? clashOfPlaces(a.first, b.first));
+	}).map(a => ({ from: a.t.id, to: b.t.id })).reverse());
 }
 
 /** The tasks that come to an end by themselves, now or later: a task that was set aside is tried again when they have. */
@@ -733,7 +772,7 @@ class JobNow {
 			const free = this.workers + this.extra - this.running.size;
 			const starting: IJobTask[] = [];
 			const waiting = this.job.tasks.filter(t => !this.running.has(t.id) && !this.end(t) && !this.hold(t) && !this.openParts(t).length);
-			for (const t of waiting.sort((a, b) => Number(!!b.startNow) - Number(!!a.startNow) || this.chain(b) - this.chain(a) || a.id.localeCompare(b.id, 'en', { numeric: true }))) {
+			for (const t of this.byTurn(waiting)) {
 				if ((t.startNow || starting.length < free) && [...busy, ...starting].every(o => mayRunTogether(t, o))) {
 					starting.push(t);
 				}
@@ -741,6 +780,11 @@ class JobNow {
 			this.starting = starting;
 		}
 		return this.starting;
+	}
+
+	/** The most important first: in this order they begin. */
+	byTurn(tasks: readonly IJobTask[]): IJobTask[] {
+		return [...tasks].sort((a, b) => Number(!!b.startNow) - Number(!!a.startNow) || this.chain(b) - this.chain(a) || a.id.localeCompare(b.id, 'en', { numeric: true }));
 	}
 
 	/** How many tasks wait for this one, one behind the other. */
