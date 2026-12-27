@@ -865,7 +865,7 @@ export class JobView extends Disposable {
 			...fact('done', 'Done when', listPart(s, 'lines', t.doneWhen)),
 			...textFact(s, 'join', 'At the end', t.join && `The parts are put together: ${t.join}`),
 			// (what it really changed, as soon as that is known)
-			...fact('files', 'Files', t.files.length ? filesPart(s, t.files) : listPart(s, 'lines', t.changes.map(c => c === 'unknown' ? 'Not known yet' : c))),
+			...fact('files', 'Files', t.files.length ? filesPart(s, `p:${t.id}:files`, t.files) : listPart(s, 'lines', t.changes.map(c => c === 'unknown' ? 'Not known yet' : c))),
 			...(['retry', 'failed'].includes(taskNow(s.job, t).group) && t.steps.some(x => x.attempts.length) ? fact('failed', 'Did not pass', listPart(s, 'lines', notPassed(s.job, t))) : []),
 			...fact('needs', 'Needs', listPart(s, 'lines', t.needs.map(n => `${needWords(n)} (${needStateWords(n)})`))),
 			...fact('gives', 'Gives', listPart(s, 'lines', t.gives.map(g => `${g}: ${given(g)}`))),

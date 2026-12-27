@@ -7,6 +7,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { drawKeyed } from '../../../browser/liveDraw.js';
 import { toneClass } from '../../../browser/orchestration/jobIcons.js';
 import { filesPart, IJobScreen } from '../../../browser/orchestration/jobStepView.js';
 import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
@@ -354,9 +355,17 @@ suite('Agent engine: the view of a job', () => {
 	});
 
 	test('AI-43: a file nobody knows the author of stands by itself, after those the AI changed', () => {
-		const files = (...list: IJobFile[]) => filesPart({ host: {} } as IJobScreen, list).map(p => Array.from(p.create().children).map(textOf));
+		const files = (...list: IJobFile[]) => filesPart({ host: {} } as IJobScreen, 'k', list).map(p => Array.from(p.create().children).map(textOf));
 		const mine: IJobFile = { path: 'a.txt', change: 'changed' }, other: IJobFile = { path: 'b.txt', change: 'created', unsure: true };
 		assert.deepStrictEqual([files(other, mine), files(mine), files()], [[['changeda.txt', 'Changed while a command ran, nobody knows by whom:', 'createdb.txt']], [['changeda.txt']], []]);
+		// (many of them: the first five, the others in a row that is closed)
+		const many = (n: number) => Array.from({ length: n }, (_, i): IJobFile => ({ path: `f${i}`, change: 'created', unsure: true }));
+		const open = new Set<string>();
+		const screen = { host: {}, isOpen: (k: string) => open.has(k), setOpen: (k: string) => open.add(k) } as unknown as IJobScreen;
+		const drawn = (n: number) => { const el = mainWindow.document.createElement('div'); drawKeyed(el, filesPart(screen, 'k', [mine, ...many(n)])); return [el.querySelectorAll('.job-file').length, textOf(el.querySelector('.job-same > summary'))]; };
+		const closed = [drawn(6), drawn(7), drawn(40)];
+		open.add('k:unsure');
+		assert.deepStrictEqual([closed, drawn(40)], [[[7, ''], [6, '2 more files'], [6, '35 more files']], [41, '35 more files']]);
 		const s = smallJob();
 		const act = () => { const step = s.job.tasks[0].steps[0]; return stepFields(s.job, step).find(f => f.label === 'Action')?.text; };
 		const before = act();

@@ -302,18 +302,27 @@ function boxPart(s: IJobScreen, b: IBox): IKeyedPart {
 	};
 }
 
-/** Files with what happened to them; a click opens one. Those nobody knows the author of (AI-43) stand by themselves: they need not be the work of the AI. */
-export function filesPart(s: IJobScreen, files: readonly IJobFile[]): IKeyedPart[] {
+const FIRST_UNSURE = 5;
+
+/** Files with what happened to them; a click opens one. Those nobody knows the author of (AI-43) stand by themselves: they need not be the work of the AI,
+ * and a command that makes many files must not fill the page with them. */
+export function filesPart(s: IJobScreen, key: string, files: readonly IJobFile[]): IKeyedPart[] {
 	const shownOf = (f: IJobFile) => s.host.shownPath?.(f.path) ?? f.path;
 	const row = (f: IJobFile) => $('div.job-file', { 'data-change': f.change },
 		$('span.job-file-change', undefined, f.change),
 		s.host.openFile && f.change !== 'deleted' ? accLink(shownOf(f), () => s.host.openFile?.(f.path), `Open ${f.path}`) : $('span.job-file-path', { title: f.path }, shownOf(f)));
+	const listed = (name: string, list: readonly IJobFile[], line?: string): IKeyedPart => ({
+		key: name, sig: sigOf(list, list.map(shownOf), line), create: () => $('div.job-files', undefined, ...list.filter(f => !f.unsure).map(row),
+			...(line ? [$('div.job-small', undefined, line)] : []), ...list.filter(f => f.unsure).map(row))
+	});
 	const unsure = files.filter(f => f.unsure);
-	return files.length ? [{
-		key: 'files', sig: sigOf(files, files.map(shownOf)),
-		create: () => $('div.job-files', undefined, ...files.filter(f => !f.unsure).map(row),
-			...(unsure.length ? [$('div.job-small', undefined, 'Changed while a command ran, nobody knows by whom:'), ...unsure.map(row)] : []))
-	}] : [];
+	// (a row for one more would be as long as that one)
+	const more = unsure.length > FIRST_UNSURE + 1 ? unsure.slice(FIRST_UNSURE) : [];
+	const words = plural(more.length, 'more file');
+	return files.length ? [
+		listed('files', files.filter(f => !more.includes(f)), unsure.length ? 'Changed while a command ran, nobody knows by whom:' : undefined),
+		...(more.length ? [fold(s, { key: `${key}:unsure`, cls: 'job-same', sig: words, row: () => [rowWords([words])], body: () => [listed('more', more)] })] : [])
+	] : [];
 }
 
 // ----- the Executor: tool calls -----
@@ -368,7 +377,7 @@ function actionParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, 
 		fold(s, {
 			key, cls: 'job-actions', sig: f.text, row: () => [rowWords([f.text!])],
 			body: () => [
-				...filesPart(s, a.files),
+				...filesPart(s, key, a.files),
 				...(a.before !== undefined ? [textPart('before', 'job-small', 'A copy of the files was kept before the first change.')] : []),
 				...a.actions.map(x => callRow(s, x))
 			]
