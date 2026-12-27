@@ -11,6 +11,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { isThinkingKnown, thinkingApiOf } from '../common/agentEffort.js';
+import { strengthOf } from '../common/thinkingLevels.js';
 import { AGENT_TOOLS, writesText } from '../common/agentToolRegistry.js';
 import { cardToolGroups, slimAgentTool, TOOL_HELP_TOOL } from '../common/toolSlim.js';
 import { ANYAGENT_AUTOTEST_BUILD_MODE_ENV, effectiveBuildMode, WORKFLOW_CODE_TOOL_ID } from '../../centeredChat/common/agentCentralBuildMode.js';
@@ -1981,7 +1982,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				userMessage,
 				tools,
 				toolGroups,
-				effort: c.agentEffort,
+				effort: strengthOf(c.agentEffort),
 				// CI-191: a limit set to No limit is not passed (the run goes on until done, Stop or an error)
 				// UI-212: a model that restarts does not fail the run: it waits and tries again
 				reach: CARD_REACH,

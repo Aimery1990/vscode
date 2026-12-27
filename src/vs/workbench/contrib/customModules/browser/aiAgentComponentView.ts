@@ -529,6 +529,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			return choice && model ? { providerId: choice.providerId, model, ...(choice.baseUrl ? { baseUrl: choice.baseUrl } : {}) } : undefined;
 		},
 		withTools: true,
+		thorough: true,
 		readOnly: ro,
 		set: value => { config.agentEffort = value; emit('agentEffort'); }
 	}).refresh;

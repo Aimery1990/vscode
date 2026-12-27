@@ -28,6 +28,28 @@ export function parseThinkingStrength(value: unknown): ThinkingStrength | 'defau
 	return typeof value === 'string' ? STRENGTH_ALIASES.get(value.trim().toLowerCase()) : undefined;
 }
 
+/**
+ * CI-292: the mode of an AI Agent card that is a way of working, not only a strength: the work is split into tasks, each
+ * one is checked, and the whole is checked at the end. It thinks as long as Deep. AI Prompt cards do not have it.
+ */
+export const THOROUGH = 'thorough';
+export const THOROUGH_LABEL = 'Thorough';
+export type CardEffort = ThinkingStrength | 'default' | typeof THOROUGH;
+
+/** The stored value of an AI Agent card for a written one: `thorough`, or as {@link parseThinkingStrength}. */
+export function parseCardEffort(value: unknown): CardEffort | undefined {
+	return typeof value === 'string' && value.trim().toLowerCase() === THOROUGH ? THOROUGH : parseThinkingStrength(value);
+}
+
+/** How long the model thinks in a mode. */
+export function strengthOf(effort: CardEffort): ThinkingStrength | 'default' {
+	return effort === THOROUGH ? 'high' : effort;
+}
+
+export function cardEffortLabel(effort: CardEffort): string {
+	return effort === THOROUGH ? THOROUGH_LABEL : THINKING_STRENGTH_LABELS[effort];
+}
+
 /** A model's own levels from low to high. */
 export interface IModelLevels {
 	readonly levels: readonly string[];

@@ -6,6 +6,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentUsage, SUBMIT_FINAL_ANSWER_TOOL } from '../../common/agentLoop.js';
+import { strengthOf } from '../../common/thinkingLevels.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT } from '../../common/aiAgentConfig.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
@@ -202,7 +203,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		gather: knowledge.gather, readFile: work?.readFile ?? knowledge.readFile, testsOf: work?.testsOf ?? knowledge.testsOf, usersOf: work?.usersOf ?? knowledge.usersOf,
 		transport: deps.transport, provider: model.provider,
 		loop: {
-			systemPrompt: run.systemPrompt, tools, toolGroups: run.toolGroups, effort: c.agentEffort, reach: CARD_REACH, toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
+			systemPrompt: run.systemPrompt, tools, toolGroups: run.toolGroups, effort: strengthOf(c.agentEffort), reach: CARD_REACH, toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
 			...(languageRule ? { languageRule } : {}),
 			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, ...(o.contextTokens ? { contextTokens: o.contextTokens } : {}), wrapUp: AGENT_WRAP_UP },
 			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})

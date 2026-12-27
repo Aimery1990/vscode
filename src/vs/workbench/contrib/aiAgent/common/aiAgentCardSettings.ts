@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { parseThinkingStrength } from './thinkingLevels.js';
+import { parseCardEffort, THOROUGH } from './thinkingLevels.js';
 import { AGENT_EFFORTS } from './agentLoop.js';
 import { AI_AGENT_ANSWER_FORMATS, AI_AGENT_NO_LIMIT, AI_AGENT_SCOPES, concurrentTasksOf } from './aiAgentConfig.js';
 import { AI_AGENT_PERMISSIONS } from './aiAgentToolGroups.js';
@@ -118,9 +118,9 @@ export function aiAgentSettingsFromAi(raw: Readonly<Record<string, unknown>>): {
 			continue;
 		}
 		if (k === 'agentEffort') {
-			const e = parseThinkingStrength(v);
+			const e = parseCardEffort(v);
 			if (!e) {
-				problems.push(`thinking must be one of quick, standard, deep (or ${AGENT_EFFORTS.join(', ')}), not ${JSON.stringify(v)}`);
+				problems.push(`thinking must be one of quick, standard, deep, ${THOROUGH} (or ${AGENT_EFFORTS.join(', ')}), not ${JSON.stringify(v)}`);
 			} else {
 				out[k] = e;
 			}

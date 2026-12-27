@@ -188,7 +188,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic, aliyun, custom-openai' },
 			targetModel: { kind: 'text' },
 			targetCredentialId: { kind: 'text', note: 'wins over targetProvider' },
-			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], thinking: true, note: 'thinking strength: quick / standard / deep, stored as low / medium / high; default = the model\'s own' },
+			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high', 'thorough'], thinking: true, note: 'thinking strength: quick / standard / deep, stored as low / medium / high; thorough = like deep, in tasks with checks, slow; default = the model\'s own' },
 			agentTools: { kind: 'textList', note: `permission IDs: ${AI_AGENT_PERMISSION_IDS.join(', ')}` },
 			agentScope: { kind: 'enum', values: ['ticket', 'children', 'workspace'], note: 'where changes are allowed' },
 			agentMaxSteps: { kind: 'number', note: '0 = no limit (default), else at least 1' },

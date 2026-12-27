@@ -5,7 +5,7 @@
 import { getGlobalDefaultModel } from '../../agentsManager/common/agentsManager.js';
 import { IPromptThinkingKey, promptThinkingTarget } from '../../customModules/common/promptCardSettings.js';
 import { resolveThinking, thinkingApiOf } from './agentEffort.js';
-import { parseThinkingStrength, THINKING_STRENGTH_LABELS } from './thinkingLevels.js';
+import { cardEffortLabel, parseCardEffort, parseThinkingStrength, strengthOf, THINKING_STRENGTH_LABELS } from './thinkingLevels.js';
 
 /*
  * CI-273: what the thinking strength saved on an AI Agent / AI Prompt card really does, for the results of AnyAgent's
@@ -21,7 +21,7 @@ export function setCardThinkingKeys(get: () => readonly IPromptThinkingKey[]): v
 
 export interface ICardThinkingState {
 	readonly card: string;
-	/** The stored value: low / medium / high. */
+	/** The stored value: low / medium / high, or thorough (AI Agent). */
 	readonly saved: string;
 	/** What a run uses: `Deep: "xhigh"`, or `Model default`. */
 	readonly used: string;
@@ -32,16 +32,17 @@ export function cardThinkingStates(cards: readonly object[]): ICardThinkingState
 	const out: ICardThinkingState[] = [];
 	for (const c of cards as readonly Readonly<Record<string, unknown>>[]) {
 		const agent = c.type === 'ai_agent';
-		const saved = agent || c.type === 'prompt' ? parseThinkingStrength(agent ? c.agentEffort : c.promptThinking) : undefined;
-		if (!saved || saved === 'default') {
+		const saved = agent || c.type === 'prompt' ? (agent ? parseCardEffort(c.agentEffort) : parseThinkingStrength(c.promptThinking)) : undefined;
+		const strength = saved && strengthOf(saved);
+		if (!saved || !strength || strength === 'default') {
 			continue;
 		}
 		const text = (v: unknown) => typeof v === 'string' ? v : '';
 		const d = getGlobalDefaultModel();
 		const own = { provider: text(c.targetProvider), model: text(c.targetModel), credentialId: text(c.targetCredentialId) };
 		const target = promptThinkingTarget(keys(), own.model || !d ? own : { provider: d.providerId, model: d.modelId, credentialId: d.credentialId });
-		const plan = target && resolveThinking(target, saved, thinkingApiOf(target.providerId, agent));
-		out.push({ card: String(c.label ?? c.id ?? ''), saved, used: plan ? `${THINKING_STRENGTH_LABELS[saved]}: ${plan.level ? `"${plan.level}"` : `up to ${plan.tokens} thinking tokens`}` : THINKING_STRENGTH_LABELS.default });
+		const plan = target && resolveThinking(target, strength, thinkingApiOf(target.providerId, agent));
+		out.push({ card: String(c.label ?? c.id ?? ''), saved, used: plan ? `${cardEffortLabel(saved)}: ${plan.level ? `"${plan.level}"` : `up to ${plan.tokens} thinking tokens`}` : THINKING_STRENGTH_LABELS.default });
 	}
 	return out;
 }

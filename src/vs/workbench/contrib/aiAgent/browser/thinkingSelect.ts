@@ -5,7 +5,7 @@
 import { $, reset } from '../../../../base/browser/dom.js';
 import { markAsSingleton } from '../../../../base/common/lifecycle.js';
 import { isThinkingKnown, thinkingApiOf, thinkingHint, thinkingHints } from '../common/agentEffort.js';
-import { parseThinkingStrength, THINKING_STRENGTH_LABELS, THINKING_STRENGTHS, ThinkingStrength } from '../common/thinkingLevels.js';
+import { CardEffort, cardEffortLabel, parseCardEffort, strengthOf, THINKING_STRENGTHS, ThinkingStrength, THOROUGH } from '../common/thinkingLevels.js';
 import { IThinkingTarget, thinkingMemory } from '../common/thinkingMemory.js';
 
 /*
@@ -22,7 +22,9 @@ export interface IThinkingSelectHost {
 	/** The card sends tools with the request (AI Agent). */
 	readonly withTools: boolean;
 	readonly readOnly?: boolean;
-	set(value: ThinkingStrength): void;
+	/** CI-292: the card also has the mode Thorough (AI Agent), for every model: it is a way of working. */
+	readonly thorough?: boolean;
+	set(value: ThinkingStrength | typeof THOROUGH): void;
 }
 
 export interface IThinkingSelect {
@@ -53,28 +55,34 @@ function refreshWhenLevelsChange(select: HTMLSelectElement, refresh: () => void)
 	shown.add(new WeakRef(select));
 }
 
+const THOROUGH_HINT = 'Splits the work into tasks, checks each one and the whole at the end. Slow, can take hours.';
+
 export function bindThinkingSelect(select: HTMLSelectElement, hint: HTMLElement, host: IThinkingSelectHost): IThinkingSelect {
 	const refresh = () => {
 		const target = host.target();
 		const api = thinkingApiOf(target?.providerId, host.withTools);
-		const saved = parseThinkingStrength(host.value()) ?? 'default';
+		const read = parseCardEffort(host.value()) ?? 'default';
+		const saved: CardEffort = host.thorough ? read : strengthOf(read);
 		const known = isThinkingKnown(target, api);
-		const strength = known ? saved : 'default';
+		const shownNow: CardEffort = known || saved === THOROUGH ? saved : 'default';
 		// "Model default" is only there while it is the value of an older card, or for a model that is not known
 		reset(select,
-			...(strength === 'default' ? [$('option', { value: 'default' }, THINKING_STRENGTH_LABELS.default)] : []),
-			...(known ? THINKING_STRENGTHS.map(s => $('option', { value: s, title: thinkingHint(target, s, api) ?? '' }, THINKING_STRENGTH_LABELS[s])) : []));
-		select.value = strength;
-		select.disabled = !known || !!host.readOnly;
+			...(shownNow === 'default' || !known ? [$('option', { value: 'default' }, cardEffortLabel('default'))] : []),
+			...(known ? THINKING_STRENGTHS.map(s => $('option', { value: s, title: thinkingHint(target, s, api) ?? '' }, cardEffortLabel(s))) : []),
+			...(host.thorough ? [$('option', { value: THOROUGH, title: THOROUGH_HINT }, cardEffortLabel(THOROUGH))] : []));
+		const usable = known || !!host.thorough;
+		select.value = shownNow;
+		select.disabled = !usable || !!host.readOnly;
 		select.setAttribute('data-thinking-known', String(known));
 		select.style.cursor = select.disabled ? 'default' : 'pointer';
-		select.style.opacity = known ? '' : '0.5';
+		select.style.opacity = usable ? '' : '0.5';
 		select.title = known ? thinkingHints(target, api) ?? '' : '';
-		hint.textContent = !known ? '' : strength === 'default' ? 'The model decides how long it thinks.' : thinkingHint(target, strength, api) ?? '';
-		hint.style.display = known ? '' : 'none';
+		hint.textContent = shownNow === THOROUGH ? THOROUGH_HINT : !known ? '' : shownNow === 'default' ? 'The model decides how long it thinks.' : thinkingHint(target, shownNow, api) ?? '';
+		hint.style.display = hint.textContent ? '' : 'none';
 	};
 	select.onchange = () => {
-		const value = parseThinkingStrength(select.value);
+		// (a model whose levels are not known has only "Model default" beside Thorough: the usual mode is stored for it)
+		const value = select.value === 'default' && parseCardEffort(host.value()) === THOROUGH ? 'medium' : parseCardEffort(select.value);
 		if (value && value !== 'default' && !host.readOnly) {
 			host.set(value);
 			refresh();

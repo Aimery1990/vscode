@@ -2,9 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { parseThinkingStrength, THINKING_STRENGTH_LABELS } from './thinkingLevels.js';
+import { CardEffort, cardEffortLabel, parseCardEffort } from './thinkingLevels.js';
 import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
-import { AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { INotRun } from './notRun.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, IJobRecord, pickAiAgentProgress, pickJobRecord, pickTotals, progressOfRecord } from './aiAgentProgress.js';
@@ -25,7 +25,7 @@ export const AI_AGENT_SCOPE_LABELS: Readonly<Record<AiAgentScope, string>> = { t
 export const AI_AGENT_ANSWER_FORMATS: readonly AiAgentAnswerFormat[] = ['text', 'json'];
 
 export const AI_AGENT_DEFAULTS = {
-	agentEffort: 'medium' as AgentEffort,
+	agentEffort: 'medium' as CardEffort,
 	agentTools: DEFAULT_AI_AGENT_PERMISSIONS,
 	agentScope: 'children' as AiAgentScope,
 	// CI-170 (ANYAG-0752): 20 / 600 s / 400000 -> 40 / 1200 s / 800000 (cards that store their own values keep them).
@@ -136,7 +136,7 @@ export interface IAiAgentConfig {
 	targetProvider?: string;
 	targetModel?: string;
 	targetCredentialId?: string;
-	agentEffort?: AgentEffort;
+	agentEffort?: CardEffort;
 	agentTools?: AiAgentPermissionId[];
 	agentScope?: AiAgentScope;
 	agentMaxSteps?: number;
@@ -417,7 +417,7 @@ export interface IResolvedAiAgentConfig {
 	readonly targetProvider?: string;
 	readonly targetModel?: string;
 	readonly targetCredentialId?: string;
-	readonly agentEffort: AgentEffort;
+	readonly agentEffort: CardEffort;
 	readonly agentTools: readonly AiAgentPermissionId[];
 	readonly agentScope: AiAgentScope;
 	/** CI-191: undefined = No limit (the same for the time and the token limit). */
@@ -571,7 +571,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (str(source.targetProvider)) { out.targetProvider = str(source.targetProvider); }
 	if (str(source.targetModel)) { out.targetModel = str(source.targetModel); }
 	if (str(source.targetCredentialId)) { out.targetCredentialId = str(source.targetCredentialId); }
-	const effort = parseThinkingStrength(source.agentEffort);
+	const effort = parseCardEffort(source.agentEffort);
 	if (effort) { out.agentEffort = effort; }
 	if (source.agentTools !== undefined && source.agentTools !== null) { out.agentTools = normalizePermissions(source.agentTools); }
 	const scope = enumOf(source.agentScope, AI_AGENT_SCOPES);
@@ -991,10 +991,10 @@ function limitsWords(s: Pick<IAiAgentRunSettings, 'maxSteps' | 'timeLimitSec' | 
 	return [one('agentMaxSteps', s.maxSteps), one('agentTimeLimitSec', s.timeLimitSec), one('agentMaxTokens', s.maxTokens)].join(', ');
 }
 
-/** CI-273: a stored strength as the card shows it ("Quick", "Standard", "Deep", "Model default"). */
+/** CI-273: a stored strength as the card shows it ("Quick", "Standard", "Deep", "Thorough", "Model default"). */
 function thinkingWord(effort: string): string {
-	const strength = parseThinkingStrength(effort);
-	return strength ? THINKING_STRENGTH_LABELS[strength] : effort;
+	const known = parseCardEffort(effort);
+	return known ? cardEffortLabel(known) : effort;
 }
 
 /** CI-236: the settings of a run in plain words: "custom-openai / gpu-llm, thinking Deep, no step limit, ...". */
