@@ -39,7 +39,7 @@ suite('CI-216 command kinds', () => {
 		check([
 			'git add .', 'git commit -m "x"', 'git checkout main', 'git switch dev', 'git merge feature', 'git stash', 'git stash pop', 'git pull', 'git fetch', 'git rebase main',
 			'git branch new-branch', 'git branch -d old', 'git tag v1', 'git config user.name x', 'git restore a', 'npm install', 'pnpm i', 'yarn', 'npm test', 'npm run build', 'make',
-			'python -m pytest', 'cargo build', 'touch a', 'mkdir b', 'cp a b', 'mv a b', 'rm a.txt', 'chmod 644 a.txt', 'sed -i s/a/b/ f', 'curl https://example.com', 'wget https://x/y',
+			'python -m pytest', 'cargo build', 'touch a', 'mkdir b', 'cp a b', 'mv a b', 'rm a.txt', 'chmod 644 a.txt', 'sed -i s/a/b/ f', 'sed -i.bak s/a/b/ f', 'sed -i~ s/a/b/ f', 'sed -Ei.orig s/a/b/ f', 'sed --in-place=.b s/a/b/ f', 'curl https://example.com', 'wget https://x/y',
 			'./build.sh', 'unknowncmd --flag', 'awk "{print}" a'
 		], 'change');
 		check([

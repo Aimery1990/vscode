@@ -81,7 +81,7 @@ export function withItsOwnFiles(r: ICodingToolRun, own: Pick<IOwnFiles, 'sure'>,
 	if (!r.beside || !files.length) {
 		return { ...r, commandFiles: files.filter(f => own.sure([f.path]).length) };
 	}
-	const named = r.command && filesOfCommand(r.command.command, undefined, r.command.cwd);
+	const named = r.command && filesOfCommand(r.command.command);
 	const isOwn = (path: string) => !!named?.(path) && isTemporary(path, folders);
 	return { ...r, commandFiles: files.filter(f => isOwn(f.path)), besideFiles: files.map(f => f.path).filter(p => !isOwn(p)) };
 }
@@ -93,7 +93,7 @@ export function withItsOwnFiles(r: ICodingToolRun, own: Pick<IOwnFiles, 'sure'>,
  * `ask`: which of these files git ignores, or knows, in the folder; undefined: that is no repository; 'unknown': git did not say.
  */
 async function sortedChanges(changed: readonly string[], command: string, cwd: string, folders: readonly string[], ask: (what: 'ignores' | 'knows', paths: readonly string[], cwd: string) => Promise<readonly string[] | undefined | 'unknown'>): Promise<Pick<ICheckCommandResult, 'changed' | 'own' | 'built'>> {
-	const named = filesOfCommand(command, undefined, cwd);
+	const named = filesOfCommand(command);
 	let own = changed.filter(p => isTemporary(p, folders) || isOwnLog(p, named(p), folders));
 	// (what git knows is part of the project, also in a folder that is called "tmp")
 	for (const [i, [folder, paths]] of [...groupByMap(own.filter(p => askWhere(p, folders) !== undefined), p => askWhere(p, folders)!)].entries()) {

@@ -128,8 +128,9 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		const own = (done.own ?? []).filter(p => !isWork(p, 'own'));
 		const r = { ...done, changed: [...done.changed, ...(done.own ?? []).filter(p => !own.includes(p)), ...(done.built ?? []).filter(p => isWork(p, 'built'))] };
 		if (before !== undefined && own.length) {
-			// (one that it does not name may be somebody else's)
-			await points?.putBack(before, own.filter(p => filesOfCommand(command)(p)), true);
+			// (one that it does not name may be somebody else's. One that is gone holds nobody's work)
+			const gone = (await points!.since(before, own)).filter(f => f.after === undefined).map(f => f.path);
+			await points!.putBack(before, own.filter(p => gone.includes(p) || filesOfCommand(command)(p)), true);
 		}
 		const beside = (r.beside ?? []).filter(p => !toldBeside.has(p));
 		if (beside.length) {

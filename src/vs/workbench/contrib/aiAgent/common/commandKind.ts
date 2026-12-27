@@ -714,7 +714,8 @@ function sedScriptWrites(s: string): boolean {
 
 /** sed changes files with -i, or writes with its w / W commands, or runs commands with e. */
 function sedWrites(flags: readonly string[], scripts: readonly string[]): boolean {
-	if (flags.some(f => f === '-i' || f === '-I' || f.startsWith('--in-place') || (/^-[A-Za-z]+$/.test(f) && /[iI]/.test(f.slice(1))))) {
+	// (also with the ending of the copy it keeps: -i.bak)
+	if (flags.some(f => /^(?:--in-place|-[nErsuz]*[iI])/.test(f))) {
 		return true;
 	}
 	return scripts.some(sedScriptWrites);

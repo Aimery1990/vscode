@@ -130,6 +130,11 @@ suite('AI-07 a test must not touch the work', () => {
 		assert.deepStrictEqual([(await t.run()).exitCode, t.runs()], [0, 2]);
 	});
 
+	test('AI-43: a file in a temporary folder that the test took away comes back, also when the command does not name it', async () => {
+		const t = await lone({ 'tmp/keep.json': 'of the user' }, disk => { disk['tmp/keep.json'] = undefined; }, { command: 'rm -f tmp/*.json && node gen.js', own: ['tmp/keep.json'] });
+		assert.deepStrictEqual([t.changed(await t.run()), t.runs(), await t.disk()], [[], 1, { 'tmp/keep.json': 'of the user' }]);
+	});
+
 	test('AI-34: what the build in it made stays, and it counts; what it does to the code goes back as before, and then it does not count', async () => {
 		const build = (disk: Disk) => { disk['out.js'] = `built from ${disk['a.ts']}`; };
 		const t = await lone({ 'a.ts': 'new', 'out.js': 'built from old' }, build, { built: ['out.js'] });

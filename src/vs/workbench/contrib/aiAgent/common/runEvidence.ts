@@ -41,7 +41,8 @@ export function parseGitState(out: string): IGitState | undefined {
 		if (p.startsWith('# branch.oid ')) {
 			head = p.slice('# branch.oid '.length);
 		} else if (p.startsWith('? ')) {
-			files.set(p.slice(2), { isNew: true });
+			// (AI-36: of a repository of its own git names the folder, "lib/": without the end nobody finds it in a record by its path)
+			files.set(p.slice(2).replace(/\/$/, ''), { isNew: true });
 		} else if (/^[12u] /.test(p)) {
 			// the path is the last field and may have spaces
 			const fields = p[0] === '1' ? 8 : p[0] === '2' ? 9 : 10;

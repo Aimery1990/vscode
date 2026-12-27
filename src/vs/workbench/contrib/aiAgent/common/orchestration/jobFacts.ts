@@ -7,7 +7,7 @@ import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
 import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
 import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
-import { changesByKind, filesOfCommand, IsNamed } from '../commandFiles.js';
+import { filesOfCommand, IsNamed } from '../commandFiles.js';
 import { callWorked, changesText, isProgramFile } from '../deliveryCheck.js';
 import { IFileBeforeAfter, isSameFile } from '../fileProgress.js';
 import { isPictureName, isThatPicture } from '../pictures.js';
@@ -284,7 +284,7 @@ export class JobFacts {
 	private readonly back: (IMoment & { readonly task: string; readonly files: readonly string[] })[] = [];
 	private readonly gone = new Set<number>();
 	/** The commands in the background, and what they work on by name (background_id). */
-	private readonly background = new Map<string, { readonly words: string; readonly named: IsNamed; readonly kind: IsNamed }>();
+	private readonly background = new Map<string, { readonly words: string; readonly named: IsNamed }>();
 	/** The builds in the commands of tests, and whether each surely ran to its end. */
 	private readonly testBuilds: (IMoment & { readonly command: string; readonly done: boolean })[] = [];
 
@@ -341,21 +341,13 @@ export class JobFacts {
 		files.forEach(p => this.undone.delete(lastPart(p)));
 		const words = callWords(call);
 		const read = call.args?.path;
-		const cwd = call.args?.cwd;
 		const id = backgroundIdOf(call.args, outcome.text);
-		const line = () => {
-			// (without a folder, and seen from it: the first one of the run)
-			const top = this.folders()[0];
-			const from = typeof cwd !== 'string' || !cwd ? top : /^(?:[\\/]|[A-Za-z]:[\\/])/.test(cwd) || top === undefined ? cwd : `${top}/${cwd}`;
-			const named = [filesOfCommand(words, undefined, from), ...(from === cwd ? [] : [filesOfCommand(words, undefined, typeof cwd === 'string' && cwd ? cwd : undefined)])];
-			return { words, named: (path: string, isNew?: boolean) => named.some(is => is(path, isNew)), kind: changesByKind(words, from) };
-		};
+		const line = () => ({ words, named: filesOfCommand(words) });
 		if (id) {
 			this.background.set(id, line());
 		}
 		const ran = call.name === RUN_COMMAND_TOOL && files.length ? this.background.get(id ?? String(call.args?.background_id)) ?? line() : undefined;
-		const were = new Set([...outcome.overwritten ?? [], ...outcome.overwrittenBeside ?? []]);
-		const unnamed = (paths: readonly string[] = []) => ran ? paths.filter(p => !ran.named(p, !were.has(p)) && !ran.kind(p)) : [];
+		const unnamed = (paths: readonly string[] = []) => ran ? paths.filter(p => !ran.named(p)) : [];
 		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });
 		this.facts.push({
 			task, no, tool: call.name, call: words, ...(ran && ran.words !== words ? { ran: ran.words } : {}), text, readOnly, at: Date.now(),
@@ -484,10 +476,9 @@ export class JobFacts {
 		return [...out.values()];
 	}
 
-	/** Whether the work changed anything after this call. (What nobody knows the author of is no work.) */
+	/** Whether anything changed after this call, whoever did it. */
 	changedAfter(no: number): boolean {
-		const unsure = this.unsurePaths(undefined);
-		return this.list(undefined).some(f => f.no > no && changedBy(f, unsure).own.length > 0);
+		return this.facts.some(f => f.no > no && f.changed.length > 0);
 	}
 
 	private unsurePaths(task: string | undefined): ReadonlySet<string> {
@@ -566,9 +557,14 @@ export class JobFacts {
 
 	/** Whether a file was written by a tool that is given its content, not by a command. */
 	writtenByTool(path: string): boolean {
+		return this.toolWriter(path) !== undefined;
+	}
+
+	/** The task whose tool wrote a file last (what a command wrote does not count). */
+	toolWriter(path: string): string | undefined {
 		// (the whole path: src/a.js is not what out/a.js is built from)
 		const plain = (p: string) => p.replaceAll('\\', '/').replace(/^\/private(?=\/(?:tmp|var)\/)/, '');
-		return this.facts.some(f => f.tool !== RUN_COMMAND_TOOL && f.files.some(p => plain(p) === plain(path)));
+		return this.facts.findLast(f => f.tool !== RUN_COMMAND_TOOL && f.files.some(p => plain(p) === plain(path)))?.task;
 	}
 
 	/** The paths of the files its calls changed (also by a command). */

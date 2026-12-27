@@ -28,7 +28,7 @@ import { ISearchService, QueryType, resultIsMatch } from '../../../services/sear
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
-import { changesByKind, filesOfCommand } from '../common/commandFiles.js';
+import { filesOfCommand } from '../common/commandFiles.js';
 import { classifyCommand, CommandKind, ICommandClass, ICommandPath, RiskKind } from '../common/commandKind.js';
 import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
@@ -433,8 +433,9 @@ class WrittenMeanwhile {
 		this.listener = undefined;
 	}
 
-	has(p: IPath, path: string): boolean {
-		return this.files.has(path) || [...this.folders].some(f => isInsideFolder(p, path, f));
+	/** (one that was written and is gone: somebody else took it away) */
+	has(p: IPath, path: string, isGone: boolean): boolean {
+		return (!isGone && this.files.has(path)) || [...this.folders].some(f => isInsideFolder(p, path, f));
 	}
 }
 const MAX_BACKGROUND_COMMANDS = 5;
@@ -2057,13 +2058,13 @@ export class CodingToolsService implements ICodingToolsService {
 
 	// ----- write / edit / delete -----
 
-	/** The text content of a file for the diff (undefined: does not exist; a binary / huge file: a placeholder). */
-	private async contentForDiff(path: string, ctx?: ICodingToolContext): Promise<string | undefined> {
+	/** The text content of a file for the diff (undefined: does not exist; a binary / huge file: a placeholder; a folder: `ofFolder`). */
+	private async contentForDiff(path: string, ctx?: ICodingToolContext, ofFolder?: string): Promise<string | undefined> {
 		const uri = URI.file(path);
 		try {
 			const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
 			if (stat.isDirectory) {
-				return undefined;
+				return ofFolder;
 			}
 			if (stat.isSymbolicLink) {
 				// (what it leads to is another file)
@@ -2082,13 +2083,14 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
-	/** CI-247: the contents of files the tools may change here (others are left out), by real path. */
+	/** CI-247: the contents of files the tools may change here (others are left out), by real path. A folder: NO_FILE_TEXT. */
 	private async contentsOf(paths: readonly string[], ctx: ICodingToolContext): Promise<Map<string, string | undefined>> {
 		const out = new Map<string, string | undefined>();
 		for (const path of new Set(paths)) {
-			const g = await this.guard(ctx, path, 'path', 'change', true);
+			// (rm -rf lib/)
+			const g = await this.guard(ctx, path.replace(/(?<=[^\\/:])[\\/]+$/, ''), 'path', 'change', true);
 			if (!isRun(g) && !out.has(g.real)) {
-				out.set(g.real, await this.contentForDiff(g.real, ctx));
+				out.set(g.real, await this.contentForDiff(g.real, ctx, NO_FILE_TEXT));
 			}
 		}
 		return out;
@@ -2747,11 +2749,11 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
-	/** CI-251: the files a command changed in a repository (without `known`, compared by their contents) and its commits. */
-	private async changedInRepo(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>, ctx: ICodingToolContext): Promise<{ files: IFileBeforeAfter[]; commits: readonly ICommitMade[] }> {
+	/** CI-251: the files a command changed in a repository (without `known`, compared by their contents) and its commits. `listed`: the files git had to say something of. */
+	private async changedInRepo(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>, ctx: ICodingToolContext): Promise<{ files: IFileBeforeAfter[]; commits: readonly ICommitMade[]; listed: readonly string[] }> {
 		const now = await this.gitState(svc, before.root, ctx);
 		if (!now) {
-			return { files: [], commits: [] };
+			return { files: [], commits: [], listed: [] };
 		}
 		const git: GitRead = async args => {
 			try {
@@ -2807,7 +2809,7 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			const entry = had.get(rel);
 			const twin = stamp === undefined && !entry ? spelled.get(rel.toLowerCase()) : undefined;
-			if (entry === 'repository' || (twin !== undefined && s.stamp && (await this.fileStamp(this.path.join(before.root, twin))).stamp === s.stamp)) {
+			if ((entry === 'repository' && s.stamp) || (twin !== undefined && s.stamp && (await this.fileStamp(this.path.join(before.root, twin))).stamp === s.stamp)) {
 				// (a repository of its own. Or only the spelling of a name changed, and the disk does not tell the two apart: it is one
 				// file, and git still lists the old name)
 				continue;
@@ -2831,7 +2833,7 @@ export class CodingToolsService implements ICodingToolsService {
 				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text, ...(!s.stamp && (entry ?? now.files.get(rel)?.was) === 'program' ? { program: true } : {}) });
 			}
 		}
-		return { files, commits };
+		return { files, commits, listed: [...all].filter(rel => !rel.endsWith('/')).map(rel => this.path.join(before.root, rel)) };
 	}
 
 	/** AI-36: the command changed what git does with files between a commit and the folder: how a file lay there before it nobody can say then. */
@@ -3079,13 +3081,9 @@ export class CodingToolsService implements ICodingToolsService {
 		};
 		const own = this.ownWritesOf(ctx);
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
-		// AI-07: its own changes are the files it works on by name, what is in a folder it makes, and what it copies or moves
-		// into one that was there. Somebody else may save any other file while it runs.
-		const named = filesOfCommand(command, cls, g.real), ofKind = changesByKind(command, g.real, cls);
-		const sources = cls.paths.filter(x => x.role !== 'cd').map(x => this.path.basename(x.path)).filter(x => x && !/^\.+$/.test(x));
-		ctx.restore?.names((path, isNew) => named(path, isNew) || ofKind(path, isNew) || !!watch?.targets.some(t => t.writes && (t.path === path
-			|| (!t.existed && isNew && isInsideFolder(this.path, path, t.made))
-			|| (t.existed && sources.some(n => n !== this.path.basename(t.path) && isInsideFolder(this.path, path, this.path.join(t.path, n)))))));
+		// AI-07 / AI-43: its own changes are the files it names. Somebody else may save any other file while it runs.
+		const named = filesOfCommand(command, cls);
+		ctx.restore?.names(path => named(path) || !!watch?.targets.some(t => t.writes && t.path === path));
 		const runIt = async (): Promise<void> => {
 			let r: IGitExecResult;
 			const beside = [...run.jobs.values()].filter(j => !j.result);
@@ -3249,9 +3247,12 @@ export class CodingToolsService implements ICodingToolsService {
 	private async changedByCommand(job: ICommandJob): Promise<{ readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[] }> {
 		const files: IFileBeforeAfter[] = [];
 		const commits: ICommitMade[] = [];
+		const listed: string[] = [];
 		try {
 			for (const [path, before] of job.compared ?? []) {
-				const after = await this.contentForDiff(path);
+				const now = await this.contentForDiff(path, undefined, NO_FILE_TEXT);
+				// (a folder that was there and is gone is told, also one git says nothing of. One that is new is told by its files)
+				const after = now === NO_FILE_TEXT && before !== now ? undefined : now;
 				if (after !== before) {
 					files.push({ path, before, after });
 				}
@@ -3261,13 +3262,16 @@ export class CodingToolsService implements ICodingToolsService {
 				const found = await this.changedInRepo(job.svc, repo, this.outputTest(look!, job.checked.cwd, repo.root), new Set(job.compared?.keys()), job.ctx);
 				files.push(...found.files);
 				commits.push(...found.commits);
+				listed.push(...found.listed);
 			}
 		} catch (err) {
 			if (!job.id) {
 				throw err;
 			}
 		}
-		return { files: files.filter(f => job.ownFiles.has(f.path) ? job.ownFiles.get(f.path) !== f.after : !job.written?.has(this.path, f.path)), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
+		// (a folder of which git told the files: only what is in its place now is left to tell)
+		const told = files.flatMap(f => f.before !== NO_FILE_TEXT || !listed.some(p => p !== f.path && isInsideFolder(this.path, p, f.path)) ? [f] : f.after === undefined ? [] : [{ path: f.path, before: undefined, after: f.after }]);
+		return { files: told.filter(f => job.ownFiles.has(f.path) ? job.ownFiles.get(f.path) !== f.after : !job.written?.has(this.path, f.path, f.after === undefined)), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
 	}
 
 	/** The output of a command without what comes from protected locations (CI-217, asked anew for every look) and with secrets masked. */

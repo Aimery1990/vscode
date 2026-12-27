@@ -287,7 +287,7 @@ export interface IRestoreWatch {
 	/** Right before a file tool writes: the first content of the file is saved first. Never throws. */
 	aboutToChange(path: string): Promise<void>;
 	/** AI-07: before a command runs: which files it works on (`isNew`: it was not there before). What else changes while it runs may be somebody else's work. */
-	names(isNamed: (path: string, isNew: boolean) => boolean): void;
+	names(isNamed: (path: string) => boolean): void;
 	/** Runs the tool. `check`: the path check of an edit (for compare: of a read); a refusal stops the call. */
 	runTool<R>(args: Readonly<Record<string, unknown>>, check: (path: string) => Promise<IRestorePathCheck<R>>): Promise<IRestoreToolRun | IRestoreRefused<R>>;
 }
