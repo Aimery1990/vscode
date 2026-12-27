@@ -481,7 +481,7 @@ function claimOf(r: IJobReport | undefined): string {
 		return `(no report: the work was stopped because the last calls only repeated what was already there)\n${r.text}`;
 	}
 	if (r.by === 'checkpoint') {
-		return '(no report yet: the work goes on for a long time, so it is looked at now)';
+		return `(no report yet. It is looked at now, because ${r.text})`;
 	}
 	return [
 		r.by === 'blocked' ? `It says that it cannot go on (${r.kind ?? 'environment'}).` : '', cutMiddle(allOf(r)!, LIMITS.claim),

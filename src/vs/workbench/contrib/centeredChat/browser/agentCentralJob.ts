@@ -19,6 +19,7 @@ import { mapRecordTexts } from '../../aiAgent/common/protectedRecord.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { changesOf } from '../../aiAgent/browser/orchestration/callChanges.js';
+import { folderContents } from '../../aiAgent/browser/orchestration/folderContents.js';
 import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS, withItsOwnFiles } from '../../aiAgent/browser/orchestration/checkCommand.js';
 import { FolderSign, JobFolders, workInFolders } from '../../aiAgent/browser/orchestration/jobFolders.js';
 import { IJobHost, IJobPlace, IJobResult } from '../../aiAgent/browser/orchestration/jobHost.js';
@@ -280,6 +281,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			const allowed = () => ctx.allowedFolders.length ? ctx.allowedFolders.some(f => d.mayRunCommands({ ...ctx, allowedFolders: [f, ...ctx.allowedFolders.filter(x => x !== f)] })) : d.mayRunCommands(ctx);
 			return check && allowed() ? async (command: string, timeoutSec: number, token: CancellationToken) => { await now(token); return check(command, timeoutSec, token); } : undefined;
 		},
+		contents: files && folderContents({ ...files, run: async (tool, args, c, t) => { await now(t); return files.run(tool, args, { ...c, allowedFolders: here().allowedFolders }, t); } }),
 		folders: () => ctx.allowedFolders,
 		shell: SHELL_OF_TESTS,
 		// (what runs a component is among the tools that only read because of the components that do: it can run a command too)

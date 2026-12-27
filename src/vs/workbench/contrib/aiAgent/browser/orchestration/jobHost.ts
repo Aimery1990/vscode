@@ -84,6 +84,14 @@ export interface IJobPoints {
 	contentOf(point: string, path: string): Promise<VSBuffer | undefined>;
 }
 
+/** AI-45: what is in the files right now, whoever changed them. Undefined: that could not be said in full. */
+export interface IJobContents {
+	/** The files of the repository a folder lies in that are not as in `commit` (undefined: the newest one, `head`), with a sum of what is in them ('': it is gone). */
+	repository(folder: string, commit: string | undefined, token: CancellationToken): Promise<{ readonly root: string; readonly head: string; readonly commit: string; readonly files: ReadonlyMap<string, string> } | undefined>;
+	/** The same of these paths ("*" can be in them); 'folder': it is no file, or by its name none in a place where the run may not look. */
+	of(paths: readonly string[], token: CancellationToken): Promise<ReadonlyMap<string, string> | undefined>;
+}
+
 export interface ICheckCommandResult {
 	readonly exitCode: number;
 	/** What it printed (the end of a long output). */
@@ -178,6 +186,8 @@ export interface IJobHost {
 	readonly programs?: string;
 	/** Runs the command of a test case with the limits of the run; never asks the user. Undefined: this run may not run commands. */
 	readonly runCheck?: (command: string, timeoutSec: number, token: CancellationToken) => Promise<ICheckCommandResult>;
+	/** Undefined: it cannot be asked here, so every test runs each time. */
+	readonly contents?: IJobContents;
 	/** The tools that only read, for the Verifier; calls of them never ask the user. */
 	readonly readTools: readonly IAgentLoopTool[];
 	/** `given`: what the file the call names was when a test had just run (testFiles.ts); the tool shows that instead of what is in it now. */
@@ -190,6 +200,8 @@ export interface IJobHost {
 	mask(text: string): string;
 	/** Only the keys and passwords in it masked: what the models of this run may read, also when it comes from a protected location the run may read. */
 	maskSecrets(text: string): string;
+	/** For checks: a look at the work after so many model turns without a report (else CONTROL.checkpointTurns). */
+	readonly lookAfterTurns?: number;
 	/** The state of the work so that it can be saved while it runs (after every model turn of a worker). */
 	onProgress?(task: string, left: () => string): void;
 }

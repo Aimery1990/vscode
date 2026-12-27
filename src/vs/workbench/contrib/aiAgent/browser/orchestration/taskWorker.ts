@@ -14,6 +14,7 @@ import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram, isTemporary } from '../../common/orchestration/builtProgram.js';
 import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
+import { FailuresAgain } from '../../common/orchestration/failuresAgain.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
@@ -25,7 +26,8 @@ import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
-import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IOpenCommits, IPlannedStep, isOpenCommit, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { RunWatch } from '../../common/sameFailure.js';
+import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IOpenCommits, IPlannedStep, isOpenCommit, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, reportWhenDone, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -168,6 +170,10 @@ export class TaskWorker {
 	/** How many of them the job knows already, and when it was told. */
 	private noted = { files: 0, at: 0 };
 	private changedSinceCheck = false;
+	/** AI-44: what fails again and again in the runs of this step. */
+	private again: { readonly step: IJobStep; readonly failures: FailuresAgain } | undefined;
+	/** Files were changed since the worker was reminded that nobody looks before it reports. */
+	private newSinceReminder = false;
 
 	constructor(private readonly e: IJobEngine, private readonly task: IJobTask, private start: WorkStart) {
 		this.host = e.host;
@@ -399,8 +405,13 @@ export class TaskWorker {
 			return { stop: true };
 		}
 		const step = this.step;
-		const many = this.turns >= CONTROL.checkpointTurns;
-		if (token.isCancellationRequested || this.closing || (!repeated && !many)) {
+		const many = this.turns >= (!step ? CONTROL.planTurns : allPassed(step, lookBefore(step, currentAttempt(step)!)) ? CONTROL.checkpointTurnsWhenPassed : this.host.lookAfterTurns ?? CONTROL.checkpointTurns);
+		const failures = !this.closing && step && this.again?.step === step ? this.again.failures.take() : undefined;
+		if (token.isCancellationRequested || this.closing || (!repeated && !many && !failures)) {
+			if (step && !this.closing && this.newSinceReminder && this.turns % CONTROL.reminderTurns === 0) {
+				this.newSinceReminder = false;
+				return { say: this.inLanguage(reportWhenDone(this.task)) };
+			}
 			return undefined;
 		}
 		if (!step) {
@@ -415,7 +426,7 @@ export class TaskWorker {
 		}
 		const say = await this.settle(repeated
 			? { by: 'stall', text: `The last calls brought nothing new:\n${repeated.map(r => `- ${r}`).join('\n')}` }
-			: { by: 'checkpoint', text: `${this.turns} model turns without a report.` }, token);
+			: { by: 'checkpoint', text: failures ?? `there was no report for ${this.turns} model turns` }, token);
 		return say === undefined ? { stop: true } : { say: this.inLanguage(say) };
 	}
 
@@ -542,6 +553,10 @@ export class TaskWorker {
 		this.store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}), ...(outcome.notRun ? { notRun: notRunHead(outcome.notRun) } : {}) });
 		files.forEach(f => this.changedNow.add(f));
 		this.changedSinceCheck ||= changed.length > 0 || !!outcome.commits?.length;
+		this.newSinceReminder ||= changed.length > 0;
+		if (step) {
+			this.watchFailures(step, call, outcome, no);
+		}
 		this.e.facts.add(this.task.id, call, outcome, no, !changes);
 		if (back) {
 			this.e.facts.putBack(back.files, this.task.id, back.left.length ? undefined : no);
@@ -552,6 +567,20 @@ export class TaskWorker {
 			return harm ? { ...outcome, text: `${outcome.text}\n\n${harm}` } : outcome;
 		}
 		return outcome;
+	}
+
+	/** AI-44: a change of the work or of a check, and what fails after it. */
+	private watchFailures(step: IJobStep, call: IAgentToolCall, outcome: IAgentToolOutcome, no: number): void {
+		if (this.again?.step !== step) {
+			this.again = { step, failures: new FailuresAgain() };
+		}
+		const { failures } = this.again;
+		const files = outcome.changedFiles ?? [];
+		// (a run that only writes its log changes nothing; a command that edits does it before it runs something)
+		if (call.name === RUN_COMMAND_TOOL ? RunWatch.changesMore(String(call.args.command ?? ''), files, f => isTemporary(f, this.host.folders?.() ?? [])) : files.length || outcome.made?.length) {
+			failures.changed();
+		}
+		failures.result(no, call.name, call.args, outcome.text);
 	}
 
 	/**
@@ -764,7 +793,9 @@ export class TaskWorker {
 	private beginAttempt(step: IJobStep, start: AttemptStart): void {
 		const before = currentAttempt(step)?.before;
 		this.turns = 0;
-		this.changedSinceCheck = false;
+		this.changedSinceCheck = this.newSinceReminder = false;
+		// (what came back up to now was looked at with this decision)
+		this.again?.failures.take();
 		this.store.add({ e: 'step_state', id: step.id, state: 'running' });
 		const n = Math.max(0, ...step.attempts.map(a => a.n)) + 1;
 		this.store.add({ e: 'attempt', on: step.id, n, start });

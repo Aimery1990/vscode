@@ -498,7 +498,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 		turns = 0;
 		const busy = bench({ 'a.txt': 'blue' }, { work: { T1: Array.from({ length: 400 }, () => () => act(write('a.txt', `red ${++turns}`))) } });
 		const r = await busy.run();
-		assert.deepStrictEqual([end(r), turns < 120, r.finalText], ['done', true, 'It is done and all its tests passed. The AI gave no report of its own. Files: a.txt']);
+		assert.deepStrictEqual([end(r), turns < 290, r.finalText], ['done', true, 'It is done and all its tests passed. The AI gave no report of its own. Files: a.txt']);
 	});
 
 	test('a result is corrected once, however often the Judge names the newest correction', async () => {

@@ -163,14 +163,26 @@ export function samePlace(a: string, b: string): boolean {
 	return low.from === high.from || !high.parts.length ? agree(0) : high.parts.some((_, at) => agree(at));
 }
 
+/** "unknown", "Unknown.", "unknown files in src/", but not a file of that name. */
+const isUnknown = (text: string) => /^\W*unknown\b(?![\\/]|\.\w)/i.test(text);
 /** Not "unknown", and not words about files ("the old log files"). */
-const isPlace = (text: string) => text.toLowerCase() !== UNKNOWN && (/[\\/.]/.test(text) || /^[\w@+$-]+$/.test(text));
+const isPlace = (text: string) => !isUnknown(text) && (/[\\/.]/.test(text) || /^[\w@+$-]+$/.test(text));
 
-/** What a task changes, as far as it is known: its plan says it better than the first guess. */
+/** The tickets in words that are no path: "DEMO-0133 worklog" is that ticket. (But "the files of DEMO-0133" are files nobody knows.) */
+const ticketsIn = (text: string) => isPlace(text) || /\bfiles?\b|\u6587\u4ef6/i.test(text) ? [] : ticketIdsInText(text).filter(id => !STANDARDS.test(id));
+/** AI-46: what was written as a file. (Seen in a real run: "DEMO-0133 worklog" was taken for files nobody knows, and a task waited 36 minutes for nothing.) */
+const placesIn = (texts: readonly string[]) => [...new Set(texts.flatMap(t => { const tickets = ticketsIn(t); return tickets.length ? tickets : [t]; }))];
+
+/**
+ * What a task changes, as far as it is known. AI-46: "unknown" only counts when nothing else is said. (Seen in a real run:
+ * ["readerTts.ts", "unknown"] waited for ["readerChatHost.ts", "unknown"].) A file nobody named that two of them change after
+ * all is safe with the file tools: sharedFiles.ts refuses to replace what another one wrote. But a command can do it, so
+ * words that say there are more files ("all files that import it") count.
+ */
 function placesOf(t: IJobTask): readonly string[] {
-	const steps = planSteps(t);
-	const all = [...new Set([...t.changes, ...steps.flatMap(s => s.files)])];
-	return steps.length && steps.every(s => s.files.some(isPlace)) ? all.filter(isPlace) : all;
+	const all = placesIn([...t.changes, ...planSteps(t).flatMap(s => s.files)]);
+	const said = all.filter(p => !isUnknown(p));
+	return said.length ? said : all;
 }
 
 /** AI-43: whether the plan of a task says that it changes this file, or a folder it lies in. */
@@ -330,7 +342,8 @@ function checkTasks(raw: readonly IIntakeTask[], newId: (n: number) => string): 
 	tasks.forEach((t, j) => {
 		// (from the nearest one back: T3 waits for T2 and so for T1)
 		for (const before of tasks.slice(0, j).reverse()) {
-			const both = t.changes.find(p => isPlace(p) && before.changes.some(q => isPlace(q) && samePlace(p, q)));
+			const its = placesIn(before.changes);
+			const both = placesIn(t.changes).find(p => isPlace(p) && its.some(q => isPlace(q) && samePlace(p, q)));
 			if (both !== undefined && !way(t.id, before.id, nextOf(tasks)) && !way(before.id, t.id, nextOf(tasks))) {
 				t.needs.push({ on: before.id, kind: 'logical' });
 				notes.push(`${t.id} waits for ${before.id}, because both change ${both}`);

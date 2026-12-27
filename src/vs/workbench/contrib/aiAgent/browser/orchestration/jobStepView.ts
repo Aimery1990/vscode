@@ -9,7 +9,7 @@ import { copyIconButton, showCopied } from '../../../../browser/copyIconButton.j
 import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../customModules/browser/componentCardStyles.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, isOfText, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
+import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
 import { changeOf } from '../../common/orchestration/attemptChange.js';
 import { RepliesNow } from '../../common/orchestration/repliesNow.js';
@@ -453,7 +453,7 @@ function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt |
 	const got = outcomeOf(a, c.id);
 	const now = testAt(s, step, a, c, !!got);
 	const from = stepOfId(c.id) === step.id ? 0 : planSteps(task).findIndex(x => x.id === stepOfId(c.id)) + 1;
-	const words = said(from ? `from step ${from}` : '', c.out && a !== currentAttempt(step) ? 'taken out later' : '', HOW_WORDS[c.how]);
+	const words = said(from ? `from step ${from}` : '', c.out && a !== currentAttempt(step) ? 'taken out later' : '', isStillCounting(got) ? 'not run again' : '', HOW_WORDS[c.how]);
 	const old = c.replaces ? caseIn(task, c.replaces) : undefined;
 	// (a reason may name another test)
 	const reason = (text: string) => wholeIds(task, step.id, text);

@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { classifyCommand } from './commandKind.js';
+import { isSameFile } from './fileProgress.js';
 
 /*
  * CI-269: the same failure in the results of a goal, counted by code.
@@ -127,14 +128,15 @@ const SIGNAL_EXIT: Readonly<Record<number, FailureKind>> = { 132: 'crash', 133: 
 const PASS_LINE = /^\s*(?:[\u2713\u2714\u221A]|ok\b|\[?pass(?:ed)?\b|#\s)/i;
 const ERROR_WORD = /(?:error|exception|fatal|panic|uncaught|unhandled)\b/i;
 /** An error line whatever the exit code says. */
-const STRICT = /^\W*(?:FAILED|FAIL|FATAL|fatal)\b|^\s*(?:Uncaught\s+)?[A-Za-z_.]*(?:Error|Exception)\b[^:]*:|\berror(?: \w+\d+)?:|^error(?:\[\w+\])?:/;
+const STRICT = /^\W*(?:FAILED|FAIL|FATAL|fatal)\b|^\s*(?:[\u2717\u2718\u2715\u2716\u274C]|not ok\b)|(?::|\.\.\.)\s*FAILED\s*$|^\s*(?:Uncaught\s+)?[A-Za-z_.]*(?:Error|Exception)\b[^:]*:|\berror(?: \w+\d+)?:|^error(?:\[\w+\])?:/;
 const LOOSE = /\b\w*(?:error|exception)s?\b|\b(?:failed|failing|failures?|fatal|panic|cannot|can't|not found|denied|refused|unexpected|expected)\b/i;
 /** The title of a failed test: which one failed makes the difference. */
-const TEST_TITLE = /^\s*(?:\d+\)|[\u2717\u2718\u00D7\u2715]|not ok\b|--- FAIL\b)/;
+export const TEST_TITLE = /^\s*(?:\d+\)|[\u2717\u2718\u00D7\u2715\u2716\u274C\u25CF]|not ok\b|--- FAIL\b)/;
 const NOTHING_FAILED = /\b(?:0|no) (?:errors?|failures?|failed|failing|problems?)\b/i;
 const PASS_SUMMARY = /\b[1-9]\d* (?:passing|passed)\b|\ball (?:\w+ )?pass(?:ed)?\b/i;
 const FAIL_SUMMARY = /\b[1-9]\d* (?:failing|failed|errors?|failures?)\b/i;
-const PRINTED_EXIT = /\b(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code)\s*[=:]\s*(\d{1,3})\b/i;
+/** ("code: 404" is the answer of a server.) */
+const PRINTED_EXIT = /\b(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code(?=\s*[=:]\s*1?\d{1,2}\b))\s*[=:]\s*(\d{1,3})\b/i;
 
 /** A line without what changes from run to run: times, places, ids, long numbers, folders, temporary names, the script's name. */
 export function plainErrorLine(line: string, scripts: readonly string[] = []): string {
@@ -169,11 +171,13 @@ export interface IRunOutput {
 	readonly use?: string;
 }
 
+/** "exit=1" in the output of "node check.mjs > out.txt; echo exit=$?"; 0: none that says so. */
+const printedExit = (lines: readonly string[]) => lines.map(l => Number(PRINTED_EXIT.exec(l)?.[1] ?? 0)).find(x => x > 0) ?? 0;
+
 /** The failure a run's output shows; undefined: none. `noise`: lines that also came with a run that passed. */
 export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise: ReadonlySet<string> = new Set()): IFailure | undefined {
 	const lines = o.text.split(/\r?\n/).filter(l => l.trim() && !PASS_LINE.test(l));
-	const printed = lines.map(l => PRINTED_EXIT.exec(l)?.[1]).filter(x => x !== undefined).map(Number).find(x => x > 0);
-	const exit = o.exit || printed || 0;
+	const exit = o.exit || printedExit(lines);
 	const passed = !exit && !o.timedOut && PASS_SUMMARY.test(o.text) && !FAIL_SUMMARY.test(o.text);
 	if (passed) {
 		return undefined;
@@ -197,7 +201,8 @@ export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise:
 	if (!exit && !o.masked) {
 		return undefined;
 	}
-	const isError = (l: string) => (exit ? LOOSE : STRICT).test(l) && !NOTHING_FAILED.test(l) && !/^\s*Traceback/.test(l);
+	// (AI-44: "FAIL the menu opens" is one in both cases. Only the line that counts them was found, and with an exit code of 1 not even that)
+	const isError = (l: string) => (STRICT.test(l) || (!!exit && LOOSE.test(l))) && !NOTHING_FAILED.test(l) && !/^\s*Traceback/.test(l);
 	// an assertion says little on its own: the line before it (often the test) belongs to it
 	const errors = lines.filter((l, i) => isError(l) || TEST_TITLE.test(l) || (/assert|expected/i.test(lines[i + 1] ?? '') && isError(lines[i + 1]))).slice(0, MAX_LINES)
 		.map(l => ({ l, plain: plainErrorLine(l, scripts) })).filter(x => x.plain && !noise.has(x.plain));
@@ -244,8 +249,9 @@ export interface ISeenFailure {
 	readonly use?: string;
 }
 
-/** What the result of a step says: a failure of a run, or a run that ended without one. */
+/** What the result of a step says: a failure of a run, or a run that ended without one. `unsaid` (AI-44): it ended with a fault, and no line says what it is. */
 export interface IStepNews {
+	readonly unsaid?: { readonly checks: readonly string[]; readonly exit: number };
 	readonly failed?: ISeenFailure;
 	readonly passed?: { readonly no: number; readonly checks: readonly string[]; readonly plain: readonly string[] };
 }
@@ -286,6 +292,12 @@ export class RunWatch {
 	/** Whether a command edits files (sed -i, patch, git). */
 	static edits(command: string): boolean {
 		return readRunCommand(command).edits;
+	}
+
+	/** Whether these files, which the command changed, are more than what it printed or left in a temporary folder. */
+	static changesMore(command: string, files: readonly string[], isTemporary: (path: string) => boolean): boolean {
+		const { edits, outputs } = readRunCommand(command);
+		return edits || files.some(f => isScript(f) || (!isTemporary(f) && !outputs.some(o => isSameFile(f, o))));
 	}
 
 	/** The checks a command would run. */
@@ -375,7 +387,8 @@ export class RunWatch {
 			return { failed: { no, failure, checks: run.checks, ...(use ? { use } : {}) } };
 		}
 		// a run in the background that only started says nothing yet
-		return run.ended && !run.exit && o.text.trim() ? { passed: { no, checks: run.checks, plain: o.text.split(/\r?\n/).filter(l => LOOSE.test(l)).slice(0, MAX_LINES).map(l => plainErrorLine(l, run.checks)) } } : undefined;
+		const unsaid = run.ended ? run.exit || printedExit(o.text.split(/\r?\n/)) : 0;
+		return unsaid ? { unsaid: { checks: run.checks, exit: unsaid } } : run.ended && !run.exit && o.text.trim() ? { passed: { no, checks: run.checks, plain: o.text.split(/\r?\n/).filter(l => LOOSE.test(l)).slice(0, MAX_LINES).map(l => plainErrorLine(l, run.checks)) } } : undefined;
 	}
 }
 
