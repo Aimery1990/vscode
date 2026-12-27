@@ -95,14 +95,22 @@ class FakeFileService {
 
 interface ICredentialOptions {
 	readonly defaultModel?: { providerId: string; modelId: string; credentialId?: string } | undefined;
+	/** DEMOW-0140: the speech model the user picked for Read aloud; pickSpeechModel reads this (getSpeechModel). */
+	readonly speechModel?: { providerId: string; modelId: string; credentialId?: string } | undefined;
 	readonly synthesis?: { success: boolean; audioBuffer?: Uint8Array; error?: string };
-	/** The configured keys, so `pickSpeechModel` can choose a speech-capable one (DEMOW-0137). */
-	readonly credentials?: Array<{ id: string; name: string; providerId: string; cachedModels?: string[]; isEnabled?: boolean }>;
+	/** The configured keys; a key may carry its own `speechModel` (the user's pick) that getSpeechModel reports. */
+	readonly credentials?: Array<{ id: string; name: string; providerId: string; cachedModels?: string[]; isEnabled?: boolean; speechModel?: string }>;
 }
 
 interface ISynthesisCall { readonly text: string; readonly modelId?: string; readonly providerId?: string; readonly credentialId?: string; readonly voice?: string; readonly format?: string }
 
 function makeCredentialService(options: ICredentialOptions, calls?: ISynthesisCall[]): IAgentCredentialService {
+	// DEMOW-0140: getSpeechModel reports the user's speech model. It is the explicit `speechModel` option when given,
+	// else the first enabled key that carries one in its own `speechModel` field (as the real service publishes it).
+	const speechModel = options.speechModel ?? (() => {
+		const cred = (options.credentials ?? []).find(c => c.isEnabled !== false && typeof c.speechModel === 'string' && c.speechModel.length > 0);
+		return cred ? { providerId: cred.providerId, modelId: cred.speechModel!, credentialId: cred.id } : undefined;
+	})();
 	return {
 		_serviceBrand: undefined,
 		onDidChangeCredentials: undefined as never,
@@ -110,6 +118,8 @@ function makeCredentialService(options: ICredentialOptions, calls?: ISynthesisCa
 		getCredentials: async () => (options.credentials ?? []).map(c => ({ ...c, createdAt: 0 })) as never,
 		getDefaultModel: () => options.defaultModel,
 		setDefaultModel: () => { /* not needed here */ },
+		getSpeechModel: () => speechModel,
+		setDefaultSpeechModel: () => { /* not needed here */ },
 		addCredential: async () => ({ id: 'x', name: 'x', providerId: 'x', createdAt: 0 }),
 		updateCredential: async () => { /* not needed here */ },
 		removeCredential: async () => { /* not needed here */ },
@@ -222,7 +232,7 @@ suite('UI-178 Reader read aloud', () => {
 			const calls: ISynthesisCall[] = [];
 			const tts = new ReaderTts({
 				ticketFolder: URI.file('/tickets/T-1'),
-				credentialService: makeCredentialService({ defaultModel: { providerId: 'openai', modelId: 'tts-1' }, synthesis: { success: false, error: 'qwen endpoint said: quota exceeded' } }, calls),
+				credentialService: makeCredentialService({ speechModel: { providerId: 'openai', modelId: 'tts-1', credentialId: 'c1' }, credentials: [{ id: 'c1', name: 'Speech key', providerId: 'openai', cachedModels: ['tts-1'] }], synthesis: { success: false, error: 'qwen endpoint said: quota exceeded' } }, calls),
 				fileService: files as unknown as IFileService,
 				notificationService: makeNotificationService(notices),
 				conversionService: makeConversionService(notes),
@@ -249,15 +259,23 @@ suite('UI-178 Reader read aloud', () => {
 		});
 	});
 
-	test('Read aloud without a speech model speaks with the browser voice and says where to set one', async () => {
+	test('two keys with no speech model set send no request and the browser voice reads the text', async () => {
 		await withFakeSpeechSynthesis(async spoken => {
 			const notices: INotice[] = [];
 			const files = new FakeFileService();
 			const notes: IConversionRecord[] = [];
 			const clips: IReaderAudioClip[] = [];
+			const calls: ISynthesisCall[] = [];
 			const tts = new ReaderTts({
 				ticketFolder: URI.file('/tickets/T-1'),
-				credentialService: makeCredentialService({ defaultModel: undefined, credentials: [] }),
+				// DEMOW-0140 item 5: two keys, neither carries a speech model, so no AI service is asked at all
+				credentialService: makeCredentialService({
+					defaultModel: { providerId: 'openai', modelId: 'gpt-4o' },
+					credentials: [
+						{ id: 'c1', name: 'Chat key one', providerId: 'openai', cachedModels: ['gpt-4o'] },
+						{ id: 'c2', name: 'Chat key two', providerId: 'gemini', cachedModels: ['gemini-2.5-pro'] }
+					]
+				}, calls),
 				fileService: files as unknown as IFileService,
 				notificationService: makeNotificationService(notices),
 				conversionService: makeConversionService(notes),
@@ -267,6 +285,7 @@ suite('UI-178 Reader read aloud', () => {
 			assert.ok(clip, 'a browser-voice clip is returned');
 			assert.strictEqual(clip!.browserVoice, true, 'the clip is marked as a browser voice reading');
 			assert.strictEqual(clip!.fileName, '', 'no audio file name: nothing is generated');
+			assert.strictEqual(calls.length, 0, `no AI service is asked when no speech model is set, calls: ${calls.length}`);
 			assert.deepStrictEqual(spoken, ['The quick brown fox jumps over the lazy dog.'], 'the browser voice speaks the selected text');
 			assert.strictEqual(files.writes.length, 0, 'no audio file is written (no fake tone)');
 			assert.strictEqual(notes.length, 0, 'no note ticket is made without a speech model');
@@ -279,7 +298,7 @@ suite('UI-178 Reader read aloud', () => {
 		});
 	});
 
-	test('a chat-only Default Model is never tried for speech; a speech-capable key is used instead', async () => {
+	test('the speech model the user set is used for speech, whatever the chat Default Model is', async () => {
 		const notices: INotice[] = [];
 		const files = new FakeFileService();
 		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
@@ -288,8 +307,9 @@ suite('UI-178 Reader read aloud', () => {
 		const tts = new ReaderTts({
 			ticketFolder: URI.file('/tickets/T-1'),
 			credentialService: makeCredentialService({
-				// a chat model as the Default Model: it cannot make speech, so it must not be used
+				// a chat model as the Default Model: reading aloud ignores it and uses the speech model the user set
 				defaultModel: { providerId: 'openai', modelId: 'gpt-4o' },
+				speechModel: { providerId: 'gemini', modelId: 'gemini-2.5-flash-preview-tts', credentialId: 'c1' },
 				credentials: [{ id: 'c1', name: 'My Gemini key', providerId: 'gemini', cachedModels: ['gemini-2.5-pro', 'gemini-2.5-flash-preview-tts'] }],
 				synthesis: { success: true, audioBuffer: files.audioBytes }
 			}, calls),
@@ -298,15 +318,15 @@ suite('UI-178 Reader read aloud', () => {
 			conversionService: makeConversionService(notes),
 			onClipSaved: () => { /* not needed here */ },
 		});
-		const clip = await tts.readAloud('A passage read with a speech-capable key.', 'doc.md');
+		const clip = await tts.readAloud('A passage read with the speech model the user set.', 'doc.md');
 		assert.ok(clip, 'a clip is returned');
 		assert.notStrictEqual(clip!.browserVoice, true, 'a real synthesis is not a browser voice clip');
 		assert.strictEqual(calls.length, 1, 'the speech model was tried exactly once');
-		// the chat model (gpt-4o) must NOT be the model used; a speech model from the key is
-		assert.ok(calls[0].modelId !== 'gpt-4o', `the chat model is not used for speech, got: ${calls[0].modelId}`);
-		assert.ok(/tts|gemini/i.test(calls[0].modelId ?? ''), `a speech model is used, got: ${calls[0].modelId}`);
-		assert.strictEqual(calls[0].providerId, 'gemini', 'the speech-capable key provider is used');
-		assert.strictEqual(calls[0].credentialId, 'c1', 'the speech-capable key is pinned');
+		// the chat Default Model (gpt-4o) must NOT be the model used; the speech model the user set is
+		assert.strictEqual(calls[0].modelId, 'gemini-2.5-flash-preview-tts', `the speech model the user set is used, got: ${calls[0].modelId}`);
+		assert.notStrictEqual(calls[0].modelId, 'gpt-4o', `the chat model is not used for speech, got: ${calls[0].modelId}`);
+		assert.strictEqual(calls[0].providerId, 'gemini', 'the speech model provider is used');
+		assert.strictEqual(calls[0].credentialId, 'c1', 'the speech model credential is pinned');
 		tts.dispose();
 	});
 
@@ -316,9 +336,10 @@ suite('UI-178 Reader read aloud', () => {
 		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]); // "RIFF..." like a wav header
 		const notes: IConversionRecord[] = [];
 		const clips: IReaderAudioClip[] = [];
+		const calls: ISynthesisCall[] = [];
 		const tts = new ReaderTts({
 			ticketFolder: URI.file('/tickets/T-1'),
-			credentialService: makeCredentialService({ defaultModel: { providerId: 'openai', modelId: 'tts-1' }, synthesis: { success: true, audioBuffer: files.audioBytes } }),
+			credentialService: makeCredentialService({ speechModel: { providerId: 'openai', modelId: 'tts-1', credentialId: 'c1' }, credentials: [{ id: 'c1', name: 'Speech key', providerId: 'openai', cachedModels: ['tts-1'] }], synthesis: { success: true, audioBuffer: files.audioBytes } }, calls),
 			fileService: files as unknown as IFileService,
 			notificationService: makeNotificationService(notices),
 			conversionService: makeConversionService(notes),
@@ -328,6 +349,8 @@ suite('UI-178 Reader read aloud', () => {
 		assert.ok(clip, 'a clip is returned');
 		assert.ok(clip!.fileName.endsWith('.wav'), 'the clip is a wav file');
 		assert.notStrictEqual(clip!.browserVoice, true, 'a real synthesis is not a browser voice clip');
+		assert.strictEqual(calls.length, 1, 'the speech model the user set was tried exactly once (DEMOW-0140)');
+		assert.strictEqual(calls[0].modelId, 'tts-1', `the speech model the user set is used, got: ${calls[0].modelId}`);
 		assert.strictEqual(clips.length, 1, 'the clip is stored on the card');
 		// the wav is written under the ticket attachments/reader-audio/
 		const audioWrites = files.writes.filter(w => w.path.includes('/attachments/reader-audio/'));
