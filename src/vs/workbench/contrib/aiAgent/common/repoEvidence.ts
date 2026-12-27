@@ -59,39 +59,68 @@ export interface IFormsInFolder {
 	 * results out of a notebook before the commit, Git LFS keeps only a pointer there), or it has another encoding there.
 	 */
 	readonly other: ReadonlySet<string>;
-	/** Its line ends in the folder can be others than in the commit. */
-	readonly lines: ReadonlySet<string>;
+	/** Its line ends in the folder can be others than in the commit: git changes those of every such file, or only of what it takes for a text. */
+	readonly lines: ReadonlyMap<string, 'all' | 'texts'>;
 }
 
 export async function formsInFolder(git: GitRead, files: readonly string[]): Promise<IFormsInFolder> {
-	const [other, lines] = [new Set<string>(), new Set<string>()];
+	const other = new Set<string>();
+	const lines = new Map<string, 'all' | 'texts'>();
 	const isSet = (value: string) => !/^(?:unspecified|unset)$/.test(value);
 	const plain: string[] = [];
 	for (const some of inParts(files)) {
-		const r = await git(['check-attr', '-z', 'filter', 'working-tree-encoding', 'ident', 'text', 'eol', '--', ...some]);
+		const r = await git(['check-attr', '-z', 'filter', 'working-tree-encoding', 'ident', 'text', 'eol', 'crlf', '--', ...some]);
 		const words = r?.exitCode === 0 && !r.stdoutTruncated ? r.stdout.split('\0') : [];
 		const said = new Map<string, Record<string, string>>();
 		for (let w = 0; w + 2 < words.length; w += 3) {
 			said.set(words[w], { ...said.get(words[w]), [words[w + 1]]: words[w + 2] });
 		}
 		for (const f of some) {
-			const { filter, ident, text, eol, 'working-tree-encoding': encoding } = said.get(f) ?? {};
-			if (!text || [filter, ident, encoding].some(v => isSet(v ?? ''))) {
+			const { filter, ident, text, eol, crlf, 'working-tree-encoding': encoding } = said.get(f) ?? {};
+			// ("crlf" is the older name of "text": git asks for it when that says nothing)
+			const isText = text === 'unspecified' ? crlf : text;
+			if (!isText || [filter, ident, encoding].some(v => isSet(v ?? ''))) {
 				other.add(f);
-			} else if (text === 'unset') {
+			} else if (isText === 'unset') {
 				continue;
-			} else if (text !== 'unspecified' || isSet(eol ?? '')) {
-				lines.add(f);
+			} else if (isText !== 'unspecified' || isSet(eol ?? '')) {
+				lines.set(f, isText === 'auto' ? 'texts' : 'all');
 			} else {
 				plain.push(f);
 			}
 		}
 	}
-	// (not set: git answers with the exit code 1 and nothing)
-	if (plain.length && !/^(?:false|no|off|0)?$/i.test((await git(['config', '--get', 'core.autocrlf']))?.stdout.trim() ?? 'no answer')) {
-		plain.forEach(f => lines.add(f));
+	const auto = plain.length ? await git(['config', '--type=bool', '--get', 'core.autocrlf']) : undefined;
+	// (not set: git answers with the exit code 1. "input" is no yes or no: another code)
+	if (plain.length && auto?.exitCode !== 1 && !(auto?.exitCode === 0 && auto.stdout.trim() === 'false')) {
+		plain.forEach(f => lines.set(f, 'texts'));
 	}
 	return { other, lines };
+}
+
+/**
+ * Which of these files git would not list if nobody had added them: such a file can have been there before a command,
+ * though git said nothing of it. (Seen in a replay: "git add -f" brought the user's own settings into the list, they counted
+ * as made by the command, and going back deleted them.) Without a clear answer: all.
+ */
+export async function ignoredByRules(git: GitRead, files: readonly string[]): Promise<ReadonlySet<string>> {
+	const out = new Set<string>();
+	for (const some of inParts(files)) {
+		// ("./": a name may begin with ":")
+		const r = await git(['-c', 'core.quotePath=false', 'check-ignore', '--no-index', '--', ...some.map(f => `./${f}`)]);
+		const said = r?.exitCode === 0 && !r.stdoutTruncated ? new Set(r.stdout.split('\n')) : r?.exitCode === 1 ? new Set<string>() : undefined;
+		// (a name git prints in quotes is not looked for)
+		some.filter(f => !said || said.has(`./${f}`) || (said.size > 0 && /["\\\x00-\x1f]/.test(f))).forEach(f => out.add(f));
+	}
+	return out;
+}
+
+/** What is known of a file as it lay in the folder before a command. */
+export interface IAsInFolder {
+	/** So many bytes git found there when it looked at it last. Undefined or 0: nobody knows. */
+	readonly size?: number;
+	/** IFormsInFolder.lines */
+	readonly lines?: 'all' | 'texts';
 }
 
 /** How many bytes these files had in the folder when git looked at them last. (Of one git lists as not changed that is still so.) */
@@ -107,23 +136,29 @@ export async function sizesInIndex(git: GitRead, files: readonly string[]): Prom
 }
 
 /**
- * The text of a file in a commit as it lay in the folder; undefined: it is not there. `size`: git may change its line ends,
- * and so many bytes it had in the folder (0: nobody knows). Only the line ends that give this size are certain.
+ * The text of a file in a commit as it lay in the folder; undefined: it is not there. Git lists a file as not changed although
+ * its settings are others than when it put the file there. So what the commit has only counts when it has as many bytes as the
+ * file had; its line ends are tried in both ways. (Without a size, what git does with such a file today has to be enough.)
  */
-export async function textInCommit(git: GitRead, commit: string, rel: string, size?: number): Promise<string | undefined> {
+export async function textInCommit(git: GitRead, commit: string, rel: string, { size, lines }: IAsInFolder = {}): Promise<string | undefined> {
 	const r = await git(['cat-file', 'blob', `${commit}:${rel}`]);
 	if (r?.exitCode !== 0) {
 		// (no answer does not mean that it was not there)
 		return (await entriesInCommit(git, commit, [rel])).size ? NOT_KNOWN_BEFORE : undefined;
 	}
+	const text = r.stdout;
 	if (r.stdoutTruncated) {
 		return `${LARGE_FILE_TEXT}]`;
 	}
-	if (size === undefined || !r.stdout.includes('\n') || r.stdout.includes('\0')) {
-		return r.stdout;
+	if (text.includes('\uFFFD')) {
+		// (this is not all it has, and nobody writes it back: see bytesInCommit)
+		return text;
 	}
-	const lf = r.stdout.replace(/\r\n/g, '\n');
-	return [r.stdout, lf, lf.replace(/\n/g, '\r\n')].find(t => VSBuffer.fromString(t).byteLength === size) ?? NOT_KNOWN_BEFORE;
+	if (size) {
+		const lf = text.replace(/\r\n/g, '\n');
+		return [text, lf, lf.replace(/\n/g, '\r\n')].find(t => VSBuffer.fromString(t).byteLength === size) ?? NOT_KNOWN_BEFORE;
+	}
+	return !lines || !text.includes('\n') || (lines === 'texts' && text.includes('\0')) ? text : NOT_KNOWN_BEFORE;
 }
 
 /** Runs a line of a shell in the repository; undefined: it could not run. */
@@ -134,11 +169,10 @@ const WHOLE = ':whole';
 /**
  * AI-36: a file as a commit puts it into the folder, byte by byte: what a program prints arrives here as text, and a picture
  * is none. (Seen in the real program: a test drew a committed picture anew, and it could not go back, because its content
- * before was not known.) `lines`: git may change its line ends. Undefined: it is no file there (a link), not all of it could
- * be read, or it is a text with perhaps other line ends in the folder: then nobody knows for certain what lay there. (See
- * also formsInFolder.)
+ * before was not known.) Undefined: it is no file there (a link), not all of it could be read, or it had another size or
+ * perhaps other line ends in the folder: then nobody knows for certain what lay there. (See also formsInFolder.)
  */
-export async function bytesInCommit(git: GitRead, shell: ShellRead, commit: string, rel: string, lines: boolean): Promise<VSBuffer | undefined> {
+export async function bytesInCommit(git: GitRead, shell: ShellRead, commit: string, rel: string, { size, lines }: IAsInFolder = {}): Promise<VSBuffer | undefined> {
 	const entry = /^[0-9a-f]{40,64}$/i.test(commit) ? (await entriesInCommit(git, commit, [rel])).get(rel) : undefined;
 	if (entry !== 'file' && entry !== 'program') {
 		return undefined;
@@ -151,8 +185,8 @@ export async function bytesInCommit(git: GitRead, shell: ShellRead, commit: stri
 		const all = decodeBase64(r.stdout.replace(/\s+/g, ''));
 		const [bytes, end] = [all.slice(0, Math.max(0, all.byteLength - WHOLE.length)), all.slice(Math.max(0, all.byteLength - WHOLE.length))];
 		return end.toString() === WHOLE && !bytes.slice(0, LFS_POINTER.length).equals(VSBuffer.fromString(LFS_POINTER))
-			// (git looks at the file itself: one with a zero in it is no text)
-			&& !(lines && bytes.buffer.includes(10) && !bytes.buffer.includes(0)) ? bytes : undefined;
+			// (one with a zero in it is no text for git, unless a rule says that it is one)
+			&& (size ? bytes.byteLength === size : !lines || !bytes.buffer.includes(10) || (lines === 'texts' && bytes.buffer.includes(0))) ? bytes : undefined;
 	} catch {
 		return undefined;
 	}

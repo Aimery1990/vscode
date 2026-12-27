@@ -471,7 +471,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 
 	const TREE = '/proj';
 	/** git, for one repository at /proj: `state` is what `git status` lists, `head` the texts of HEAD, `attributes` those of every file, `sizes` what the index says. */
-	interface IFakeGit { attributes?: Record<string, string>; sizes?: Record<string, number>; state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
+	interface IFakeGit { ignored?: readonly string[]; attributes?: Record<string, string>; sizes?: Record<string, number>; state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
 
 	async function setup(d: D) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
@@ -495,11 +495,15 @@ suite('CI-259 restore points of the files a run changed', () => {
 				git.asked.push(args);
 				const line = args.join(' ');
 				if (line.includes('rev-parse')) {
-					return done(args.includes('--git-path') ? '.git/index\n' : `${TREE}\n`);
+					return done(args.includes('--git-path') ? '.git/index\n.git/info/exclude\n' : `${TREE}\n`);
 				}
 				if (line.includes('status')) {
 					const z = '0'.repeat(40);
 					return done([`# branch.oid ${oid}`, '# branch.head main', ...git.state.map(f => f.line ? `${f.line.replaceAll('OID', z)}` : f.isNew ? `? ${f.rel}` : `1 .M N... 100644 100644 100644 ${z} ${z} ${f.rel}`)].join('\0') + '\0');
+				}
+				if (args.includes('check-ignore')) {
+					const names = args.filter(a => git.ignored?.some(f => a === `./${f}`));
+					return done(names.map(f => `${f}\n`).join(''), names.length ? 0 : 1);
 				}
 				if (args[0] === 'check-attr') {
 					const at = args.indexOf('--');
@@ -575,14 +579,14 @@ suite('CI-259 restore points of the files a run changed', () => {
 	});
 
 	/** One command of a run, what it (or the user meanwhile) does, and then the engine goes back to before it. */
-	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Partial<Pick<IFakeGit, 'state' | 'head' | 'attributes' | 'sizes'>> & { readonly cwd?: string } = {}) {
+	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: Partial<Pick<IFakeGit, 'state' | 'head' | 'attributes' | 'sizes' | 'ignored'>> & { readonly cwd?: string } = {}) {
 		const d = disk();
 		const { coding, git } = await setup(d);
 		for (const [path, text] of Object.entries(texts)) {
 			await d.write(path, text);
 		}
 		await timeout(2); // (the index is older than the command)
-		Object.assign(git, { head: o.head ?? {}, state: o.state ?? [], attributes: o.attributes, sizes: o.sizes, run: async () => { await work(d, git); } });
+		Object.assign(git, { head: o.head ?? {}, state: o.state ?? [], attributes: o.attributes, sizes: o.sizes, ignored: o.ignored, run: async () => { await work(d, git); } });
 		const cwd = o.cwd ?? '/proj';
 		const restore = await coding.restorePoints('card', undefined, () => context({ allowedFolders: [cwd] }));
 		const job = restore.forJob(() => { });
@@ -592,7 +596,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		await kept.after(r.commandFiles ?? []);
 		git.scripts.length = 0;
 		const changed = (r.commandFiles ?? []).map(f => f.path);
-		return { d, git, changed, said: await job.putBack(start, changed) };
+		return { d, git, changed, restore, said: await job.putBack(start, changed) };
 	}
 
 	test('AI-07: outside a repository a new file is found when the command names it', async () => {
@@ -655,6 +659,36 @@ suite('CI-259 restore points of the files a run changed', () => {
 			}, { head: { 'a.json': 'mine' } });
 			assert.deepStrictEqual([t.changed, t.said, await t.d.read('/proj/a.json')], [['/proj/a.json'], undefined, 'mine'], line);
 		}
+	});
+
+	test('AI-36: git lists a file only now that it may have ignored before: nobody knows whether it was there, so it is never deleted', async () => {
+		const mine = '/proj/my.local', files = { [mine]: 'mine\n', '/proj/.gitignore': '# own\n*.local\n' }, head = { '.gitignore': '# own\n*.local\n' };
+		// (as "sed -i" does it: the file is a new one with the same text)
+		const anew = async (d: D) => { await d.ofPrograms.del(URI.file(mine)); await d.write(mine, 'mine\n', d.ofPrograms); };
+		const cases: [string, string[] | undefined, (d: D) => Promise<unknown>, boolean][] = [
+			['added by force', ['my.local'], async () => { }, true],
+			['a line is out of .gitignore', undefined, d => d.write('/proj/.gitignore', '# own\n', d.ofPrograms), true],
+			['the rules of this copy were changed', undefined, d => d.write('/proj/.git/info/exclude', '', d.ofPrograms), true],
+			['only a line more in .gitignore: the command made the file', undefined, d => d.write('/proj/.gitignore', '*.local\ndist/\n', d.ofPrograms), false]
+		];
+		for (const [what, ignored, more, stays] of cases) {
+			const t = await backAfter(files, 'node change.js', async (d, git) => {
+				await anew(d);
+				await more(d);
+				git.state = [{ rel: 'my.local' }, { rel: '.gitignore' }];
+			}, { head, ignored });
+			const tool = await use(t.restore, { action: 'restore', point: 1 });
+			assert.deepStrictEqual([await t.d.read(mine), JSON.stringify(tool).includes('my.local (removed')], stays ? ['mine\n', false] : [undefined, true], `${what}: ${JSON.stringify(tool)}`);
+		}
+	});
+
+	test('AI-36: a repository of its own in the folder: only the date of its folder changed, so the command changed nothing', async () => {
+		const state = [{ rel: 'lib/', isNew: true }];
+		const t = await backAfter({ '/proj/lib/a.js': 'a' }, 'node change.js', async d => {
+			await d.write('/proj/lib/tmp', 'x', d.ofPrograms);
+			await d.ofPrograms.del(URI.file('/proj/lib/tmp'));
+		}, { state });
+		assert.deepStrictEqual([t.changed, t.said], [[], undefined]);
 	});
 
 	test('AI-36: a text of which git may change the line ends goes back with those it had, and only when that is certain', async () => {

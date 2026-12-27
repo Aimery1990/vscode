@@ -9,7 +9,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from '../../../../../base/common/path.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { bytesInCommit, entriesInCommit, formsInFolder, GitRead, NOT_KNOWN_BEFORE, ShellRead, sizesInIndex, textInCommit } from '../../common/repoEvidence.js';
+import { bytesInCommit, entriesInCommit, formsInFolder, GitRead, IAsInFolder, ignoredByRules, NOT_KNOWN_BEFORE, ShellRead, sizesInIndex, textInCommit } from '../../common/repoEvidence.js';
 
 /*
  * AI-36: what a file was before a command changed it is read from the commit, asked of the real git. Only what surely lay in
@@ -35,12 +35,22 @@ import { bytesInCommit, entriesInCommit, formsInFolder, GitRead, NOT_KNOWN_BEFOR
 		return run('rev-parse', 'HEAD').trim();
 	};
 	const there = (name: string) => fs.readFileSync(join(repo, name));
-	/** What the engine takes for the text before a command, for files git lists as not changed. */
-	const before = async (head: string, name: string) => {
-		const { other, lines } = await formsInFolder(git, [name]);
-		return other.has(name) ? NOT_KNOWN_BEFORE : textInCommit(git, head, name, lines.has(name) ? (await sizesInIndex(git, [name])).get(name) ?? 0 : undefined);
+	/** As if the files lay there for a while: git trusts the size and the time it knows of them. */
+	const settle = () => {
+		run('ls-files', '-z').split('\0').filter(Boolean).forEach(f => fs.utimesSync(join(repo, f), 1e9, 1e9));
+		run('update-index', '--refresh');
 	};
-	const bytes = async (head: string, name: string) => bytesInCommit(git, shell, head, name, (await formsInFolder(git, [name])).lines.has(name));
+	/** What the engine takes for the text before a command, for files git lists as not changed. */
+	const known = async (name: string, isIndexNew = false): Promise<IAsInFolder & { readonly other: boolean }> => {
+		const { other, lines } = await formsInFolder(git, [name]);
+		return { other: other.has(name), lines: lines.get(name), ...(isIndexNew ? {} : { size: (await sizesInIndex(git, [name])).get(name) }) };
+	};
+	/** `isIndexNew`: the command wrote the list of git itself, so nobody knows the sizes. */
+	const before = async (head: string, name: string, isIndexNew = false) => {
+		const as = await known(name, isIndexNew);
+		return as.other ? NOT_KNOWN_BEFORE : textInCommit(git, head, name, as);
+	};
+	const bytes = async (head: string, name: string, isIndexNew = false) => bytesInCommit(git, shell, head, name, await known(name, isIndexNew));
 
 	setup(() => {
 		repo = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'ai36-')));
@@ -79,7 +89,7 @@ import { bytesInCommit, entriesInCommit, formsInFolder, GitRead, NOT_KNOWN_BEFOR
 			run('checkout', '-q', '--', '.');
 			assert.deepStrictEqual([await Promise.all(names.map(n => before(head, n))), inFolder()], [byGit, byGit]);
 			// (nobody knows the size: only what cannot have other line ends is certain)
-			assert.deepStrictEqual([await textInCommit(git, head, 'a.bat', 0), await textInCommit(git, head, 'a.bat', 9)], [NOT_KNOWN_BEFORE, NOT_KNOWN_BEFORE]);
+			assert.deepStrictEqual([await before(head, 'a.bat', true), await textInCommit(git, head, 'a.bat', { size: 9 }), await textInCommit(git, head, 'a.bat', { size: 0, lines: 'texts' })], [NOT_KNOWN_BEFORE, NOT_KNOWN_BEFORE, NOT_KNOWN_BEFORE]);
 			names.forEach(n => put(n, 'other'));
 		}
 	});
@@ -106,7 +116,7 @@ import { bytesInCommit, entriesInCommit, formsInFolder, GitRead, NOT_KNOWN_BEFOR
 		put('a.txt', 'a');
 		const head = commit();
 		assert.deepStrictEqual([await textInCommit(git, head, 'a.txt'), await textInCommit(git, head, 'new.txt'), await textInCommit(async () => undefined, head, 'a.txt'), await textInCommit(git, 'f'.repeat(40), 'a.txt')], ['a', undefined, NOT_KNOWN_BEFORE, NOT_KNOWN_BEFORE]);
-		assert.deepStrictEqual([await bytesInCommit(git, shell, head, 'new.png', false), await bytesInCommit(git, async () => undefined, head, 'a.txt', false), await bytesInCommit(git, shell, 'HEAD; touch x', 'a.txt', false)], [undefined, undefined, undefined]);
+		assert.deepStrictEqual([await bytesInCommit(git, shell, head, 'new.png'), await bytesInCommit(git, async () => undefined, head, 'a.txt'), await bytesInCommit(git, shell, 'HEAD; touch x', 'a.txt')], [undefined, undefined, undefined]);
 	});
 
 	test('a filter, another encoding, words git fills in: what lies in the folder is not what the commit has, so nobody says what it was', async () => {
@@ -138,9 +148,66 @@ import { bytesInCommit, entriesInCommit, formsInFolder, GitRead, NOT_KNOWN_BEFOR
 		['plain.txt', 'said.csv', 'never.dat'].forEach(n => put(n, latin));
 		put('.gitattributes', '*.csv text eol=lf\n*.dat -text\n');
 		const head = commit();
-		const known = async () => (await Promise.all(['plain.txt', 'said.csv', 'never.dat'].map(async n => (await bytes(head, n))?.byteLength === latin.length)));
-		assert.deepStrictEqual(await known(), [true, false, true]);
+		const there = async (isIndexNew: boolean) => (await Promise.all(['plain.txt', 'said.csv', 'never.dat'].map(async n => (await bytes(head, n, isIndexNew))?.byteLength === latin.length)));
+		assert.deepStrictEqual([await there(true), await there(false)], [[true, false, true], [true, true, true]]);
 		run('config', 'core.autocrlf', 'input');
-		assert.deepStrictEqual(await known(), [false, false, true]);
+		assert.deepStrictEqual([await there(true), await there(false)], [[false, false, true], [true, true, true]]);
+	});
+
+	test('git has other settings now than when it put the file there: the size it had decides, never the settings alone', async () => {
+		const crlf = 'one\r\ntwo\r\n';
+		const names = ['a.txt', 'b.old'];
+		names.forEach(n => put(n, 'one\ntwo\n'));
+		run('config', 'core.autocrlf', 'true');
+		commit();
+		settle();
+		run('config', '--unset', 'core.autocrlf');
+		put('c.txt', 'c');
+		run('add', 'c.txt');
+		run('commit', '-q', '-m', 'y');
+		const head = run('rev-parse', 'HEAD').trim();
+		assert.deepStrictEqual([run('status', '--porcelain'), there('a.txt').toString(), await before(head, 'a.txt')], ['', crlf, crlf]);
+		// the same setting by the older name of "text", without a value, or when git gives no answer
+		put('.gitattributes', '*.old crlf\n');
+		assert.deepStrictEqual([(await known('b.old')).lines, (await known('a.txt')).lines], ['all', undefined]);
+		fs.appendFileSync(join(repo, '.git/config'), '[core]\n\tautocrlf\n');
+		assert.strictEqual((await known('a.txt')).lines, 'texts');
+		assert.strictEqual((await formsInFolder(async args => args[0] === 'config' ? { exitCode: 124, stdout: '' } : git(args), ['a.txt'])).lines.get('a.txt'), 'texts');
+	});
+
+	test('a program took something out before the commit, and it is not asked any more: what lay in the folder is not known', async () => {
+		run('config', 'filter.strip.clean', 'grep -v result');
+		run('config', 'filter.strip.smudge', 'cat');
+		put('.gitattributes', '*.ipynb filter=strip\n');
+		put('n.ipynb', 'cell\nresult 1\n');
+		run('add', '-A');
+		run('commit', '-q', '-m', 'x');
+		settle();
+		run('rm', '-q', '.gitattributes');
+		run('commit', '-q', '-m', 'y');
+		const head = run('rev-parse', 'HEAD').trim();
+		assert.deepStrictEqual([run('status', '--porcelain'), (await known('n.ipynb')).other, await before(head, 'n.ipynb')], ['', false, NOT_KNOWN_BEFORE]);
+	});
+
+	test('a rule that calls every file a text spoils a picture in the commit: it is not taken for the one in the folder', async () => {
+		const photo = Buffer.from([0xFF, 0xD8, 0xFF, 0, 13, 10, 7, 13, 10]);
+		put('.gitattributes', '* eol=lf\n*.auto text=auto\n');
+		put('logo.jpg', photo);
+		put('logo.auto', photo);
+		run('add', '-A');
+		run('commit', '-q', '-m', 'x');
+		const head = run('rev-parse', 'HEAD').trim();
+		for (const isIndexNew of [true, false]) {
+			assert.deepStrictEqual([await bytes(head, 'logo.jpg', isIndexNew), (await bytes(head, 'logo.auto', isIndexNew))?.byteLength], [undefined, photo.length]);
+		}
+	});
+
+	test('which files git would say nothing of if nobody had added them', async () => {
+		put('.gitignore', '*.local\ndist/\n');
+		const names = ['my.local', 'dist/a.js', 'a.txt', 'not there.txt', 'gr\u00fcn.local', 'a"b.local', 'a"b.txt', ':x.local'];
+		names.filter(n => n !== 'not there.txt').forEach(n => put(n, 'x'));
+		run('add', '-f', '-A');
+		assert.deepStrictEqual([...await ignoredByRules(git, names)], ['my.local', 'dist/a.js', 'gr\u00fcn.local', 'a"b.local', 'a"b.txt', ':x.local']);
+		assert.deepStrictEqual([[...await ignoredByRules(git, ['a.txt'])], [...await ignoredByRules(async () => undefined, ['a.txt'])]], [[], ['a.txt']]);
 	});
 });
