@@ -171,12 +171,15 @@ const ticketsIn = (text: string) => isPlace(text) ? [] : ticketIdsInText(text).f
 /** AI-46: what was written as a file. (Seen in a real run: "DEMO-0133 worklog" was taken for files nobody knows, and a task waited 36 minutes for nothing.) */
 const placesIn = (texts: readonly string[]) => [...new Set(texts.flatMap(t => { const tickets = ticketsIn(t); return tickets.length ? tickets : [t]; }))];
 
-/** What a task changes, as far as it is known: its plan says it better than the first guess. */
+/**
+ * What a task changes, as far as it is known. AI-46: what is named decides, and "unknown" or words about files only count
+ * when nothing is named. (Seen in a real run: ["readerTts.ts", "unknown"] waited for ["readerChatHost.ts", "unknown"].) A
+ * file nobody named that two of them change after all is safe: sharedFiles.ts refuses to replace what another one wrote.
+ */
 function placesOf(t: IJobTask): readonly string[] {
-	const steps = planSteps(t).map(s => placesIn(s.files));
-	const all = placesIn([...t.changes, ...steps.flat()]);
-	// (AI-46: a step that names no file only runs or looks at something. Seen in the same run: a step that built the program)
-	return steps.some(files => files.some(isPlace)) && steps.every(files => !files.length || files.some(isPlace)) ? all.filter(isPlace) : all;
+	const all = placesIn([...t.changes, ...planSteps(t).flatMap(s => s.files)]);
+	const named = all.filter(isPlace);
+	return named.length ? named : all;
 }
 
 /** AI-43: whether the plan of a task says that it changes this file, or a folder it lies in. */

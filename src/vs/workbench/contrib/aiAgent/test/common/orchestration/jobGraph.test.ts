@@ -204,6 +204,15 @@ suite('AI-07 jobGraph: the plan a model wrote', () => {
 		});
 	});
 
+	test('AI-46: the plan of a real run: "unknown" beside named files keeps nobody waiting', () => {
+		// (T2 needs what T1 finds out; T3 and T4 name other files. T4 had waited for T3 all the time)
+		const of = (more: readonly string[]) => new Play([
+			{ output: 'answer', gives: ['the cause'] }, { changes: ['browser/readerDocumentView.ts', 'browser/media/pdfjsLoader.ts', ...more], needs: [{ task: 'T1', what: 'the cause' }], size: 'large' },
+			{ changes: ['browser/readerChatHost.ts', 'browser/media/reader.css', ...more], size: 'large' }, { changes: ['browser/readerTts.ts', ...more], size: 'large' }
+		], 5).start();
+		assert.deepStrictEqual([of(['unknown']), of([]), of(['Unknown'])], [['T1', 'T3', 'T4'], ['T1', 'T3', 'T4'], ['T1', 'T3', 'T4']]);
+	});
+
 	test('AI-46: two tasks that write into the same ticket wait for each other, whatever words stand beside it', () => {
 		assert.deepStrictEqual(checked([{ changes: ['src/a.ts', 'DEMO-0133 worklog'] }, { changes: ['src/b.ts', 'Ticket DEMO-0133'] }]).notes, ['T2 waits for T1, because both change DEMO-0133']);
 	});
@@ -279,7 +288,7 @@ suite('AI-07 jobGraph: files', () => {
 		assert.deepStrictEqual(beside(), ['T3 T4 T5 T6', 'T3 T4 T5 T6', 'T1 T2 T5 T6', 'T1 T2 T5 T6', 'T1 T2 T3 T4 T6', 'T1 T2 T3 T4 T5']);
 	});
 
-	test('AI-46: words with a ticket in them are that ticket, and a step without a file says nothing against the others', () => {
+	test('AI-46: what is named decides which tasks wait; words with a ticket in them are that ticket', () => {
 		const beside = (one: readonly string[][], two: readonly string[], changes: readonly string[] = ['src/a.ts', 'DEMO-0133']) => {
 			const { job } = new Play([{ changes: [...changes] }, { changes: [...two] }]);
 			for (const ev of [{ e: 'plan', task: 'T1', v: 1, by: 'planner' }, ...one.map((files, i) => ({ e: 'step' as const, id: `T1/S${i + 1}`, title: 's', expected: [], files }))] satisfies JobEventInput[]) {
@@ -292,10 +301,11 @@ suite('AI-07 jobGraph: files', () => {
 			asInTheRealRun: beside(real, ['src/b.ts', 'DEMO-0136']), sameFile: beside(real, ['src/a.ts']), sameTicket: beside(real, ['DEMO-0133']), wordsOnBothSides: beside(real, ['The description of DEMO-0133']),
 			// allow-any-unicode-next-line
 			inChinese: beside([['src/a.ts'], ['票 DEMO-0133 的工作记录']], ['src/b.ts']), twoTickets: beside([['src/a.ts'], ['DEMO-0133 and DEMO-0134']], ['DEMO-0134']),
-			// still not known
-			onlyWords: beside([['src/a.ts'], ['the old log files']], ['src/b.ts']), aStandard: beside([['src/a.ts'], ['the ISO-8601 dates']], ['src/b.ts']), noFileAnywhere: beside([[], []], ['src/b.ts'], ['the old log files']), unknown: beside([[], []], ['src/b.ts'], ['unknown'])
+			wordsBeside: beside([['src/a.ts'], ['the old log files']], ['src/b.ts']),
+			// nothing is named: not known
+			aStandard: beside([[], []], ['src/b.ts'], ['the ISO-8601 dates']), noFileAnywhere: beside([[], []], ['src/b.ts'], ['the old log files']), unknown: beside([[], []], ['src/b.ts'], ['unknown'])
 		}, {
-			asInTheRealRun: true, sameFile: false, sameTicket: false, wordsOnBothSides: false, inChinese: true, twoTickets: false, onlyWords: false, aStandard: false, noFileAnywhere: false, unknown: false
+			asInTheRealRun: true, sameFile: false, sameTicket: false, wordsOnBothSides: false, inChinese: true, twoTickets: false, wordsBeside: true, aStandard: false, noFileAnywhere: false, unknown: false
 		});
 	});
 });
@@ -797,7 +807,9 @@ suite('AI-07 jobGraph: jobs by chance', () => {
 	const FILES = ['src/a.ts', 'src/b.ts', 'src', 'docs/x.md', 'docs', 'unknown'];
 
 	const over = (a: string, b: string) => a === b || a === 'unknown' || b === 'unknown' || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-	const sameFile = (a: IJobTask, b: IJobTask) => a.changes.some(x => b.changes.some(y => over(x, y)));
+	/** ("unknown" beside a name says nothing) */
+	const named = (t: IJobTask) => t.changes.some(c => c !== 'unknown') ? t.changes.filter(c => c !== 'unknown') : t.changes;
+	const sameFile = (a: IJobTask, b: IJobTask) => named(a).some(x => named(b).some(y => over(x, y)));
 	const notNeeded = (t: IJobTask) => t.state === 'cancelled' && !!t.stateWhy?.startsWith('Not needed');
 
 	/** `id` waits for `other`, through any number of tasks. */

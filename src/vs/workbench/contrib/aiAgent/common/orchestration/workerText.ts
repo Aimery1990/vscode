@@ -8,7 +8,7 @@ import { commitReminder, IPerhapsOwn, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
 import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
-import { plain } from './jobGraph.js';
+import { plain, UNKNOWN } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
 import { howChanged, isUpToTheRequest } from './jobText.js';
 import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
@@ -199,7 +199,7 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	const of = leafTasks(job).length;
 	const body = [
 		t.title, t.why && `Why: ${t.why}`, `It is done when:\n${own ? t.doneWhen.map((l, i) => `${i + 1}. ${l}`).join('\n') : bullets(t.doneWhen)}`,
-		t.changes.length && !t.changes.includes('unknown') ? `Files: ${t.changes.join(', ')}` : '',
+		filesOf(t) && `Files: ${filesOf(t)}`,
 		t.gives.length ? `Other tasks wait for: ${t.gives.join(', ')}` : ''
 	].filter(x => x).join('\n');
 	return paragraphs(
@@ -209,10 +209,13 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	);
 }
 
+/** What the plan names as the files a task changes ("unknown" beside them says nothing). */
+const filesOf = (t: IJobTask) => t.changes.filter(c => c.toLowerCase() !== UNKNOWN).join(', ');
+
 /** What is still to be done by others. A worker sees the whole request: without this it does their work too. */
 function othersWork(job: IJob, t: IJobTask): string[] {
 	return leafTasks(job).filter(x => x !== t && !isEnded(x) && !x.id.startsWith(`${t.id}.`)).slice(0, LIMITS.others)
-		.map(x => `${x.id} ${x.title}${x.changes.length && !x.changes.includes('unknown') ? ` (${x.changes.join(', ')})` : ''}`);
+		.map(x => `${x.id} ${x.title}${filesOf(x) && ` (${filesOf(x)})`}`);
 }
 
 /** What the tasks before this one gave, or the parts it has to put together. */
