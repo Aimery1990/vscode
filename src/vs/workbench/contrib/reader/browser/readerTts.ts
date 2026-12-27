@@ -11,26 +11,27 @@ import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IAgentCredential, IAgentCredentialService, isNonChatModelId } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsModelFor, defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
+import { IAgentCredential, IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
 import { ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { IQuickNotesConversionService, ITextTicketResult } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { makeNoteTitle, quoteSelection, readerSourceLabel, readerAudioFileName, readerAudioRelativePath, READER_AUDIO_FOLDER, IReaderAudioClip } from '../common/reader.js';
 
 /**
- * UI-178 Reader: "Read aloud". Pick a speech model, fall back to the browser voice (DEMOW-0137).
+ * UI-178 Reader: "Read aloud". Read with the speech model the user set, fall back to the browser voice (DEMOW-0137 / 0140).
  *
- * Speech model first: the Default Model when it is itself a speech model, else the first configured key that can do
- * TTS (a chat-only key is skipped), using that provider's default TTS model and voice. `synthesizeSpeech` makes the
- * audio, the wav is written into the ticket's `attachments/reader-audio/` (inside `withTicketAttachmentChange`, so it
- * is logged like any other attachment), the card gets a playable clip row (codicon play / pause + the text it speaks)
- * and a Note child ticket is made that carries the audio as a real attachment (B4, DEMOW-0123 / 0129).
+ * Speech model first: the model the user picked for Read aloud (Settings > AI LLM Providers, stored on a key as
+ * `speechModel`), when that key still exists and is enabled. The reader never picks a model the user did not set and
+ * never tries a chat model or another key for speech. `synthesizeSpeech` makes the audio, the wav is written into the
+ * ticket's `attachments/reader-audio/` (inside `withTicketAttachmentChange`, so it is logged like any other attachment),
+ * the card gets a playable clip row (codicon play / pause + the text it speaks) and a Note child ticket is made that
+ * carries the audio as a real attachment (B4, DEMOW-0123 / 0129).
  *
- * Fallback: when there is no speech model, or the generation fails, the browser's own voice (Web Speech API) reads the
+ * Fallback: when no speech model is set, or the generation fails, the browser's own voice (Web Speech API) reads the
  * selected text and the card shows a text clip row with the browser-voice flag (and, on a generation failure, the
  * original error in its status line). Nothing is faked: no generated tone file, no Note ticket. The user is told
- * plainly why the browser voice is used and where to set a speech model (DEMOW-0131 / 0137).
+ * plainly why the browser voice is used and where to set a speech model (DEMOW-0131 / 0137 / 0140).
  *
  * Every failure path tells the user first in plain words, then carries the original error.
  */
@@ -72,8 +73,8 @@ export class ReaderTts extends Disposable {
 			this.options.notificationService.info('Select some text first to read it aloud.');
 			return undefined;
 		}
-		// DEMOW-0137: pick a speech model the user actually configured. The Default Model is only used when
-		// it is itself a speech model; a chat model (or no Default Model at all) is NOT tried for speech.
+		// DEMOW-0140: read with the speech model the user set (credential.speechModel); a chat model or another key is
+		// never tried for speech, and when none is set the browser voice reads the text.
 		const speech = await this.pickSpeechModel();
 		if (speech) {
 			try {
@@ -125,31 +126,29 @@ export class ReaderTts extends Disposable {
 	}
 
 	/**
-	 * The speech model to read with: the user's Default Model when it is a speech model, else the first configured
-	 * key that can do TTS (a chat-only key is skipped), using that provider's default TTS model and voice.
-	 * Undefined when no key can speak (DEMOW-0137 item 1: never try a chat model to make speech).
+	 * The speech model to read with: the one the user picked for Read aloud (Settings > AI LLM Providers, stored on a
+	 * key as `speechModel`), returned only when that key still exists and is enabled. Undefined otherwise, so the browser
+	 * voice reads the text. DEMOW-0140: the reader never picks a model the user did not set and never tries a chat model,
+	 * another key or a provider default for speech; setting a speech model leaves the app-wide Default Model (chat) alone.
 	 */
 	private async pickSpeechModel(): Promise<{ providerId: string; modelId: string; voice: string; credentialId?: string } | undefined> {
+		const speech = this.options.credentialService.getSpeechModel();
+		if (!speech) {
+			return undefined; // the user has not set a speech model: the browser voice reads the text
+		}
+		// the chosen key must still exist and be enabled, or the browser voice reads instead (no other key is tried)
 		let creds: IAgentCredential[] = [];
 		try {
 			creds = await this.options.credentialService.getCredentials();
 		} catch {
-			creds = []; // no keys could be read: the browser voice path still works
+			creds = [];
 		}
-		const enabled = creds.filter(c => c.isEnabled !== false);
-		// 1. the Default Model, only when it is itself a speech model (a chat model cannot make speech)
-		const def = this.options.credentialService.getDefaultModel();
-		if (def && isNonChatModelId(def.modelId)) {
-			return { providerId: def.providerId, modelId: def.modelId, voice: defaultTtsVoiceFor(def.providerId), credentialId: def.credentialId };
+		const cred = creds.find(c => c.isEnabled !== false && (speech.credentialId ? c.id === speech.credentialId : c.providerId === speech.providerId));
+		if (!cred) {
+			return undefined;
 		}
-		// 2. the first key that can speak: a speech model among its cached models, else the provider's default TTS model
-		for (const cred of enabled) {
-			const cached = (cred.cachedModels || []).map(m => m.replace(/^models\//, '').trim()).filter(Boolean);
-			const model = cached.find(isNonChatModelId) ?? defaultTtsModelFor(cred.providerId);
-			const voices = ttsVoicesFor(cred.providerId);
-			return { providerId: cred.providerId, modelId: model, voice: voices[0] ?? defaultTtsVoiceFor(cred.providerId), credentialId: cred.id };
-		}
-		return undefined; // no key at all: the browser voice reads the text
+		const voices = ttsVoicesFor(cred.providerId);
+		return { providerId: cred.providerId, modelId: speech.modelId, voice: voices[0] ?? defaultTtsVoiceFor(cred.providerId), credentialId: cred.id };
 	}
 
 	/** A clip for a browser-voice reading (no audio file); `reason` explains why the speech model was not used. */
