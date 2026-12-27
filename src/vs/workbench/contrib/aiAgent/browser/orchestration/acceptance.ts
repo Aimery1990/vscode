@@ -226,7 +226,7 @@ export class Acceptance {
 		const tests = count([...of.keys()]);
 		// (in a long job this takes half an hour in which nothing else is said)
 		this.e.store.add({ e: 'note', progress: true, text: `The tests of all finished tasks run once more: ${tests}.` });
-		const { failed, none } = await this.e.checks.again([...of.keys()], this.e.token);
+		const { failed, none } = await this.e.checks.again([...of.keys()], this.e.token, true);
 		if (!this.e.token.isCancellationRequested) {
 			const wrong = count(failed.map(f => f.c));
 			const without = none.length ? ` ${count(none)} gave no result.` : '';

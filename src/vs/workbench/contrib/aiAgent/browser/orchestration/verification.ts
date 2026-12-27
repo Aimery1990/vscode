@@ -41,6 +41,8 @@ import type { IJobEngine } from './taskWorker.js';
 
 /** One test may take this long. */
 const CASE_TIMEOUT_SEC = 120;
+/** AI-43: a test that ended before and was stopped at the last check (the computer was busy, or tests of other tasks ran too): so long it may take when it runs once more, and so many do. */
+const AGAIN_TIMEOUT_SEC = 300, AGAIN_MAX = 3;
 /** The end of its output that is kept as evidence. */
 const EVIDENCE_CHARS = 1_500;
 /** AI-34: said with the result of a test that may have tried a mix. */
@@ -78,6 +80,8 @@ type Run = {
 	readonly broken: boolean;
 	/** The shell could not even read its command. */
 	readonly unreadable?: boolean;
+	/** It was stopped because it took too long. */
+	readonly stopped?: true;
 	/** When it began (it may have waited for the test of another task). */
 	readonly began: number;
 	/** AI-36: what it wrote in files of results. */
@@ -608,37 +612,59 @@ export class Verification {
 		return wrong && answerWrongMessage(wrong);
 	}
 
-	/** Runs cases of finished tasks once more (the acceptance): what fails, and what gave no result. */
-	async again(cases: readonly IJobCase[], token: CancellationToken): Promise<{ readonly failed: readonly IFailed[]; readonly none: readonly IJobCase[] }> {
+	/**
+	 * Runs cases of finished tasks once more (the acceptance): what fails, and what gave no result. `patient`: a test that was
+	 * stopped although it is known to end runs once more after all others, with more time. (Seen in a real run: two tests that
+	 * had failed at the check before were stopped after 120 seconds, and the run went on as if nothing was wrong.)
+	 */
+	async again(cases: readonly IJobCase[], token: CancellationToken, patient = false): Promise<{ readonly failed: readonly IFailed[]; readonly none: readonly IJobCase[] }> {
 		const failed: IFailed[] = [];
 		const none: IJobCase[] = [];
-		const ran = new Map<string, Run>();
-		for (const c of cases) {
-			const run = c.command && ran.get(c.command) || await this.runCase(c, token);
-			ran.set(c.command ?? c.id, run);
-			const r: Got = { ...run.r, id: c.id };
-			if (token.isCancellationRequested) {
-				break;
+		const slow = new Map<string, IJobCase[]>();
+		const runAll = async (list: readonly IJobCase[], isSecond = false) => {
+			const ran = new Map<string, Run>();
+			for (const c of list) {
+				const run = c.command && ran.get(c.command) || await (isSecond ? this.runCase(c, token, 'again', AGAIN_TIMEOUT_SEC) : this.runCase(c, token));
+				ran.set(c.command ?? c.id, run);
+				const r: Got = { ...run.r, id: c.id };
+				if (token.isCancellationRequested) {
+					break;
+				}
+				if (patient && !isSecond && run.stopped && c.command && (slow.has(c.command) || slow.size < AGAIN_MAX && this.endedBefore(c))) {
+					getOrSet(slow, c.command, []).push(c);
+				} else {
+					if (r.got === 'fail') {
+						failed.push({ c, r });
+					} else if (run.lacks?.missing && this.passedOnce(c)) {
+						// (AI-36: the work had brought the file, and a later task took it away)
+						const gone = (why = '') => `It passed before, and now a file is gone. ${withoutQuestion(why)}`;
+						failed.push({ c, r: { ...r, got: 'fail', why: gone(r.why), ...(r.inFull ? { inFull: { ...r.inFull, why: gone(r.inFull.why ?? r.why) } } : {}) } });
+					} else if (r.got !== 'pass') {
+						none.push(c);
+					}
+					this.noteLate(c, r);
+				}
+				if (stepOf(this.e.store.job, stepOfId(c.id))?.trying) {
+					this.tell(c.id, 'over');
+				}
 			}
-			if (r.got === 'fail') {
-				failed.push({ c, r });
-			} else if (run.lacks?.missing && this.passedOnce(c)) {
-				// (AI-36: the work had brought the file, and a later task took it away)
-				const gone = (why = '') => `It passed before, and now a file is gone. ${withoutQuestion(why)}`;
-				failed.push({ c, r: { ...r, got: 'fail', why: gone(r.why), ...(r.inFull ? { inFull: { ...r.inFull, why: gone(r.inFull.why ?? r.why) } } : {}) } });
-			} else if (r.got !== 'pass') {
-				none.push(c);
-			}
-			this.noteLate(c, r);
-			if (stepOf(this.e.store.job, stepOfId(c.id))?.trying) {
-				this.tell(c.id, 'over');
-			}
+		};
+		await runAll(cases);
+		if (slow.size && !token.isCancellationRequested) {
+			const one = slow.size === 1;
+			this.e.store.add({ e: 'note', progress: true, text: `${one ? 'One test was' : `${slow.size} tests were`} stopped after ${CASE_TIMEOUT_SEC} seconds, but ended by ${one ? 'itself' : 'themselves'} before: ${one ? 'it runs' : 'they run'} once more, for up to ${AGAIN_TIMEOUT_SEC} seconds${one ? '' : ' each'}.` });
+			await runAll([...slow.values()].flat(), true);
 		}
 		return { failed, none };
 	}
 
 	private passedOnce(c: IJobCase): boolean {
 		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass');
+	}
+
+	/** Whether the test passed or failed at any time: it is known to end by itself. */
+	private endedBefore(c: IJobCase): boolean {
+		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => ['pass', 'fail'].includes(outcomeOf(a, c.id)?.got ?? ''));
 	}
 
 	/** (what was written after the last attempt of its step has no result yet, or one from before a repair) */
@@ -743,7 +769,7 @@ export class Verification {
 
 	// ----- one case -----
 
-	private async runCase(c: Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'>, token: CancellationToken, as?: TryingAs): Promise<Run> {
+	private async runCase(c: Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'>, token: CancellationToken, as?: TryingAs, timeoutSec = CASE_TIMEOUT_SEC): Promise<Run> {
 		const { host } = this.e;
 		// (asked for once: Agent Central gives none any more when the right is taken back while the test waits, and then the command itself says so)
 		const { runCheck: runIt } = host;
@@ -764,7 +790,7 @@ export class Verification {
 		const alone = () => {
 			began = Date.now();
 			this.tell(c.id, as);
-			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
+			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as), results: this.resultsOf(c) }, token);
 		};
 		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
 		// (one that only reads does not wait for the others: what the last build left is known when it begins)
@@ -804,7 +830,7 @@ export class Verification {
 		this.differ.set(c.command!, (lacks?.differ ?? []).map(host.mask));
 		/** A command that ends with a fault although it made the files anew: the work is wrong, whatever is in them. */
 		const isFault = !!r.exitCode && !!lacks?.alone;
-		const ended = r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
+		const ended = r.notRun ?? (r.timedOut ? `It was stopped after ${timeoutSec} seconds` : undefined);
 		if (lacks?.alone && !isFault && !ended) {
 			return { r: result('not_run', lacks.asks ? upToTheRequest(lacks.why) : lacks.why), broken: false, lacks: { missing: lacks.asks === 'missing' }, began, left: r.left };
 		}
@@ -813,7 +839,7 @@ export class Verification {
 		const notRun = r.changed.length && !isFault && !(lacks?.alone && ended)
 			? [`The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count`, ...(lacks ? [how, withoutQuestion(lacks.why)] : [])].filter(x => x).join('. ') : ended;
 		if (notRun) {
-			return { r: result('not_run', notRun), broken: false, began, left: r.left };
+			return { r: result('not_run', notRun), broken: false, ...(r.timedOut ? { stopped: true as const } : {}), began, left: r.left };
 		}
 		const unreadable = r.exitCode ? unreadableCommand(r.output) : undefined;
 		if (unreadable) {
