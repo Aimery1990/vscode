@@ -35,7 +35,7 @@ import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../acco
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
-import { globAtAnyDepth, patternsMeantBy } from '../../common/searchedText.js';
+import { globMeantBy, patternsMeantBy } from '../../common/searchedText.js';
 
 /** The search the extension host runs for the window, with the real ripgrep. */
 async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promise<ISearchComplete> {
@@ -67,7 +67,11 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 			'node_modules/m/door.ts': 'openDoor();\n',
 			'.env': 'KEY=openDoor\n',
 			'.gitignore': 'made/\n*.log\n',
-			'Vault/plan.ts': 'openDoor();\n'
+			'Vault/plan.ts': 'openDoor();\n',
+			'src/out': 'openDoor, seen\n',
+			'src/Cafe\u0301.txt': 'openDoor, seen\n',
+			'src/app.php': 'use App\\Models\\User;\r\nclass A {\r\n}\r\n',
+			'made/big.js': 'needle\n'.repeat(20)
 		};
 		for (const [f, text] of [...Object.entries(files).map(([f, t]) => [join(root, f), t]), [join(top, 'elsewhere/x.ts'), 'openDoor();\n']]) {
 			fs.mkdirSync(dirname(f), { recursive: true });
@@ -75,6 +79,9 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 		}
 		// (git ignores something only in a repository)
 		fs.mkdirSync(join(root, '.git'));
+		fs.symlinkSync(join(top, 'elsewhere'), join(root, 'src/link'));
+		fs.symlinkSync(join(root, 'Vault'), join(root, 'src/linkvault'));
+		fs.symlinkSync(join(root, '.env'), join(root, 'src/linkenv.txt'));
 	});
 	teardown(() => {
 		store.clear();
@@ -107,7 +114,7 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 		const find = async (args: Record<string, unknown>) => {
 			asked.length = 0;
 			const r = await run('search_files', args);
-			const data = JSON.parse(r.text) as { success: boolean; error?: string; folder: string; file?: string; matches: string[]; total_matches: number; note?: string };
+			const data = JSON.parse(r.text) as { success: boolean; error?: string; folder: string; file?: string; engine: string; matches: string[]; total_matches: number; note?: string };
 			return { ...data, matches: [...data.matches ?? []].sort(), leftOut: r.leftOut };
 		};
 		return { find, run, permissions, asked };
@@ -124,6 +131,9 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 			assert.deepStrictEqual((await find({ folder: join(root, 'src/door.ts'), query: 'close(1)', glob: '*.css' })).matches, ['door.ts:2: \treturn close(1);']);
 			assert.deepStrictEqual((await find({ folder: 'src/deep/a [1]{x}.ts', query: 'openDoor' })).matches, ['a [1]{x}.ts:1: openDoor();']);
 			assert.deepStrictEqual((await find({ folder: 'src/run.log', query: '^open.*failed$', is_regex: true })).matches, ['run.log:1: openDoor failed']);
+			// (a file with the name of a folder that is skipped, and a letter that is stored in two parts)
+			assert.deepStrictEqual((await find({ folder: 'src/out', query: 'openDoor' })).matches, ['out:1: openDoor, seen']);
+			assert.strictEqual((await find({ folder: 'src/Caf\u00e9.txt', query: 'openDoor' })).total_matches, 1);
 			const none = await find({ folder: 'src/door.ts', query: 'window' });
 			assert.deepStrictEqual([none.success, none.total_matches, none.note], [true, 0, 'No matches. Searched for this text in this one file.']);
 		});
@@ -135,12 +145,12 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 			assert.deepStrictEqual((await find({ query: 'openDoor', glob: '{door,plan}.ts', folder: 'src/deep' })).matches, ['er/door.ts:1: openDoor();']);
 			assert.deepStrictEqual((await find({ query: 'openDoor', glob: './src/*.ts' })).matches, ['src/door.ts:1: export function openDoor() {']);
 			const none = await find({ query: 'openDoor', glob: '*.css' });
-			assert.deepStrictEqual(none.note, `No matches. Searched for this text in the files that fit "**/*.css" in this folder and below${ignores ? ', but not in those that git ignores' : ''}.`);
+			assert.deepStrictEqual(none.note, `No matches. Searched for this text in the files that fit "**/*.css" in this folder and below. ${ignores ? 'What git ignores (unless the glob fits its name) and links' : 'Links'} are left out.`);
 		});
 
 		test(`${title}: a text that is nowhere as it is written is looked for as a pattern, and the answer says so`, async () => {
 			const { find } = await tool(search);
-			const said = 'This text is nowhere as it is written. These are the matches for it as a regular expression (is_regex: true).';
+			const said = 'This text was not found as it is written. These are the matches for it as a regular expression (is_regex: true).';
 			const choice = await find({ query: 'close|nothing|openDoor\\(', folder: 'src/door.ts' });
 			assert.deepStrictEqual([choice.matches, choice.note], [['door.ts:1: export function openDoor() {', 'door.ts:2: \treturn close(1);'], said]);
 			assert.deepStrictEqual((await find({ query: 'nothing\\|close', folder: 'src' })).matches, ['door.ts:2: \treturn close(1);']);
@@ -169,6 +179,25 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 			assert.deepStrictEqual([all.matches, all.leftOut?.length], [['src/deep/er/door.ts:1: openDoor();'], 2]);
 		});
 
+		test(`${title}: a link in the project shows nothing that may not be read`, async () => {
+			const { find, permissions } = await tool(search);
+			await permissions.addEntry(join(root, 'Vault'));
+			for (const args of [{ query: 'openDoor' }, { query: 'openDoor', glob: '*.{ts,txt}' }, { query: 'nothing|openDoor' }]) {
+				const { matches } = await find({ ...args, folder: 'src' });
+				assert.deepStrictEqual([matches.length > 2, matches.filter(m => /link|Vault|KEY/.test(m))], [true, []], JSON.stringify(args));
+			}
+		});
+
+		test(`${title}: every file is no glob, several lines are one text`, async () => {
+			const { find } = await tool(search);
+			assert.strictEqual((await find({ query: 'needle', glob: '*' })).total_matches, ignores ? 0 : 20);
+			for (const query of ['class A {\n}', 'openDoor() {\n\treturn close(1);\n}']) {
+				assert.match((await find({ query, folder: 'src' })).matches.join(), /:[12]: (?:class A|export function openDoor)?/, query);
+				assert.strictEqual((await find({ query, folder: 'src' })).total_matches, 1, query);
+			}
+			assert.strictEqual((await find({ query: 'class A \\{\\n\\}', is_regex: true, folder: 'src/app.php' })).total_matches, 1);
+		});
+
 		test(`${title}: a folder that is not there is said`, async () => {
 			const { find } = await tool(search);
 			const gone = await find({ query: 'x', folder: 'src/none' });
@@ -184,6 +213,18 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 		assert.deepStrictEqual(asked, ['nothing']);
 		await find({ query: 'close|window' });
 		assert.deepStrictEqual(asked, ['close|window', 'close|window']);
+		// what ripgrep does not read as a pattern was a text: no file is read one by one for that
+		const php = await find({ query: 'App\\Models\\Zork' });
+		assert.deepStrictEqual([php.engine, asked, php.note], ['ripgrep', ['App\\Models\\Zork', 'App\\Models\\Zork'], 'No matches. Searched for this text in the files in this folder and below. What git ignores and links are left out.']);
+	});
+
+	test('more lines than are looked for: the number is not said as if it were the whole', async () => {
+		const { find } = await tool(ripgrep);
+		fs.writeFileSync(join(root, 'many.txt'), 'needle\n'.repeat(3000));
+		fs.writeFileSync(join(root, 'wide.csv'), `${'yes,'.repeat(50)}\n`.repeat(100));
+		const many = await find({ query: 'needle', folder: 'many.txt' });
+		assert.deepStrictEqual([many.total_matches, many.note], [600, 'The search stopped at its limit: at least 600 lines match, maybe more. Narrow the query, the folder or the glob.']);
+		assert.match((await find({ query: 'yes', folder: 'wide.csv' })).note ?? '', /^The search stopped at its limit: at least \d+ lines match, maybe more\./);
 	});
 
 	test('what a text may have been meant as', () => {
@@ -198,6 +239,6 @@ async function ripgrep(query: ITextQuery, token = CancellationToken.None): Promi
 		for (const text of ['a || b', 'string | undefined', 'openDoor()', 'a.b', 'price: 5$', '[x]', '|', '||', '.*']) {
 			assert.deepStrictEqual(patternsMeantBy(text), [], text);
 		}
-		assert.deepStrictEqual(['*.ts', './*.ts', 'src/*.ts', '**/*.ts', '**'].map(globAtAnyDepth), ['**/*.ts', '*.ts', 'src/*.ts', '**/*.ts', '**/**']);
+		assert.deepStrictEqual(['*.ts', './*.ts', 'src/*.ts', '**/*.ts', '*', '**', '**/*', '*.*', './', 'b*', '.env*'].map(globMeantBy), ['**/*.ts', '*.ts', 'src/*.ts', '**/*.ts', ...Array(5).fill(undefined), '**/b*', '**/.env*']);
 	});
 });

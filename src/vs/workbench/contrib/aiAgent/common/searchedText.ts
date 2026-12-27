@@ -10,11 +10,20 @@ import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
  * the folder, for `open|close` without is_regex and for the glob "*.ts" with the files further down, although the text was there.)
  */
 
-/** A file by its name is looked for at any depth: "*.ts" means every folder below. */
-export const globAtAnyDepth = (glob: string) => glob.includes('/') ? glob.replace(/^\.\//, '') : `**/${glob}`;
+/**
+ * The glob as it is meant: a name is looked for at any depth ("*.ts" is every folder below), and "*" is every file. That is
+ * no glob at all: with one, ripgrep also goes into the folders that git ignores.
+ */
+export function globMeantBy(glob: string): string | undefined {
+	const path = glob.replace(/^\.\//, '');
+	return /^(?:\*\*\/)?\*{1,2}(?:\.\*)?$/.test(path) || !path ? undefined : glob.includes('/') ? path : `**/${path}`;
+}
 
-/** A glob that a file with this name fits, in its folder. (Others may fit it too: ripgrep and the editor do not agree on how a sign of a glob is written as a sign.) */
-export const globOfName = (name: string) => name.replace(/[[\]{}*\\!]/g, '?');
+/**
+ * Globs that a file with this name fits, in its folder. (Others may fit them too: ripgrep and the editor do not agree on how
+ * a sign of a glob is written as a sign.) A letter with an accent is stored in one of two ways.
+ */
+export const globsOfName = (name: string) => distinct([name.normalize('NFC'), name.normalize('NFD')]).map(n => n.replace(/[[\]{}*\\!]/g, '?'));
 
 /** What only a regular expression writes this way: \. \b \( .* and a ^ in front. */
 const LIKE_A_PATTERN = /\\[a-zA-Z.()[\]{}*+?^$|/]|\.[*+]|^\^/;
