@@ -165,7 +165,9 @@ export function jobNow(job: IJob, events: readonly JobEvent[]): IAtWork | undefi
 		const began = events.findLast(e => e.e === 'phase');
 		const test = a ? undefined : job.tasks.flatMap(t => t.steps).find(s => s.trying)?.trying;
 		const place = test && placeOfAll(job, test.id);
-		const what = a ? ': comparing the finished work with your request' : test ? `: running the tests of all tasks again${place ? `, test ${place.at} of ${place.all}` : ''}` : '';
+		// (a second time, mostly after all the others: the number would seem to go back)
+		const tests = test?.as === 'again' ? `: running ${place ? `test ${place.at} of ${place.all}` : 'a test'} once more` : `: running the tests of all tasks again${place ? `, test ${place.at} of ${place.all}` : ''}`;
+		const what = a ? ': comparing the finished work with your request' : test ? tests : '';
 		return { words: `Final check${what}`, since: a ? since(a) : began && Date.parse(began.at) };
 	}
 	const words: Partial<Record<JobRole, string>> = { planner: 'Planning the work', verifier: job.phase === 'writing' ? 'Checking the answer' : 'Checking the finished work', judge: 'Deciding what to do next', writer: 'Writing the answer' };
