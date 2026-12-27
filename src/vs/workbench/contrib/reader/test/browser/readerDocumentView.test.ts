@@ -14,7 +14,6 @@
 // It also runs under the project runner (`node --test --import ./test/unit/node/index.js <file>`), whose
 // window stand-in is a superset; the overrides below are kept when a stand-in is already present.
 import assert from 'assert';
-import { mainWindow } from '../../../../../base/browser/window.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -264,7 +263,7 @@ suite('UI-178 Reader document view: a scroll draws the pages it shows (DEMOW-013
 		const state = view as unknown as Record<string, unknown>;
 		state['pdfDragUnderWay'] = true;
 		// a release over the notes pane or the chat: the window-level listener of the view ends the drag
-		(mainWindow as unknown as { dispatchEvent: (e: { type: string }) => boolean }).dispatchEvent({ type: 'mouseup' });
+		(g['dispatchEvent'] as (e: { type: string }) => boolean)({ type: 'mouseup' });
 		assert.strictEqual(state['pdfDragUnderWay'], false, 'the drag flag is cleared by a release outside the document');
 	});
 

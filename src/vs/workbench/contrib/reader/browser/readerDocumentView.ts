@@ -113,6 +113,9 @@ export class ReaderDocumentView extends Disposable {
 		this.element.style.minHeight = '0';
 		parent.appendChild(this.element);
 		this._register(this.disposables);
+		// the document listeners live in their own store too; register it so view.dispose() releases them as well
+		// (otherwise the disposable tracker reports this store as leaked in the unit tests)
+		this._register(this.docDisposables);
 
 		this.toolbar = document.createElement('div');
 		this.toolbar.className = 'reader-doc-toolbar';
