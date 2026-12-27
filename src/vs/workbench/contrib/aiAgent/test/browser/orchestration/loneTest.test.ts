@@ -27,7 +27,7 @@ suite('AI-07 a test must not touch the work', () => {
 
 	type Disk = Record<string, string | undefined>;
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
-	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[] } | void;
+	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[]; timedOut?: boolean } | void;
 
 	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
@@ -67,7 +67,7 @@ suite('AI-07 a test must not touch the work', () => {
 			const before = await all();
 			Object.entries(before).forEach(([name, text]) => call.hold(`/p/${name}`, VSBuffer.fromString(text!).buffer));
 			const disk = { ...before };
-			const { exitCode = 0, beside = [] } = play(disk, ++runs) ?? {};
+			const { exitCode = 0, beside = [], timedOut } = play(disk, ++runs) ?? {};
 			const changed: IFileBeforeAfter[] = [];
 			for (const name of new Set([...Object.keys(before), ...Object.keys(disk)])) {
 				if (before[name] !== disk[name]) {
@@ -80,7 +80,7 @@ suite('AI-07 a test must not touch the work', () => {
 			await call.after(changed);
 			await o.onRun?.(runs);
 			const [own, built] = [o.own, o.built].map(names => changed.map(f => f.path).filter(p => names?.includes(p.replace('/p/', ''))));
-			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ms: 1 };
+			return { exitCode, output: '', changed: changed.map(f => f.path).filter(p => !own.includes(p) && !built.includes(p)), own, built, ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ...(timedOut ? { timedOut } : {}), ms: 1 };
 		};
 		const toldBeside = new Set<string>();
 		const [asked, named, old] = [o.results?.asked, o.results?.named ?? o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
@@ -603,6 +603,17 @@ suite('AI-07 a test must not touch the work', () => {
 		});
 		const r = await t.run();
 		assert.deepStrictEqual([r.notRun, r.changed, await t.disk()], ['It ended with exit code 0 and then with 1, and files changed while it ran', [], { 'a.txt': 'a of the user' }]);
+	});
+
+	test('AI-43: one of the two runs was stopped, the other one ended: with more time it may give a result', async () => {
+		const t = await lone({ 'a.txt': 'a' }, (disk, n) => {
+			if (n === 1) {
+				disk['lock.js'] = 'mine';
+			}
+			return n === 1 ? { exitCode: 124, timedOut: true } : { exitCode: 1 };
+		});
+		const r = await t.run();
+		assert.deepStrictEqual([r.notRun, r.timedOut, r.stoppedOnce], ['It ended with exit code 124 and then with 1, and files changed while it ran', undefined, true]);
 	});
 
 	test('a file no copy can be kept of: it stays and is said; made anew by the second run, it is the test\'s', async () => {

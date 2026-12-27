@@ -28,7 +28,7 @@ import { ISearchService, QueryType, resultIsMatch } from '../../../services/sear
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
-import { filesOfCommand } from '../common/commandFiles.js';
+import { changesByKind, filesOfCommand } from '../common/commandFiles.js';
 import { classifyCommand, CommandKind, ICommandClass, ICommandPath, RiskKind } from '../common/commandKind.js';
 import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
@@ -3081,9 +3081,9 @@ export class CodingToolsService implements ICodingToolsService {
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
 		// AI-07: its own changes are the files it works on by name, what is in a folder it makes, and what it copies or moves
 		// into one that was there. Somebody else may save any other file while it runs.
-		const named = filesOfCommand(command, cls, g.real);
+		const named = filesOfCommand(command, cls, g.real), ofKind = changesByKind(command, g.real, cls);
 		const sources = cls.paths.filter(x => x.role !== 'cd').map(x => this.path.basename(x.path)).filter(x => x && !/^\.+$/.test(x));
-		ctx.restore?.names((path, isNew) => named(path, isNew) || !!watch?.targets.some(t => t.writes && (t.path === path
+		ctx.restore?.names((path, isNew) => named(path, isNew) || ofKind(path, isNew) || !!watch?.targets.some(t => t.writes && (t.path === path
 			|| (!t.existed && isNew && isInsideFolder(this.path, path, t.made))
 			|| (t.existed && sources.some(n => n !== this.path.basename(t.path) && isInsideFolder(this.path, path, this.path.join(t.path, n)))))));
 		const runIt = async (): Promise<void> => {

@@ -14,7 +14,7 @@ import { isPictureName, isThatPicture } from '../pictures.js';
 import { someNames } from '../restorePoints.js';
 import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
-import { buildsProgram, isTemporary } from './builtProgram.js';
+import { buildsProgram, inFolder, isTemporary } from './builtProgram.js';
 import { IJob, IJobAction } from './jobModel.js';
 import { changedNames as names } from './jobText.js';
 import { isAmongResults } from './testResults.js';
@@ -248,8 +248,10 @@ export interface IUnsure {
 }
 /** What a tool changes by the way because that is its work: the lists of package managers, what test runners and builds keep. */
 const KEPT_BY_TOOLS = /(?:^|\/)(?:package\.json|[\w.-]*lock(?:file)?(?:\.\w+)?|npm-shrinkwrap\.json|pyproject\.toml|Cargo\.toml|go\.(?:mod|sum)|Gemfile|composer\.json|requirements[\w.-]*\.txt|[\w.-]+\.(?:snap|tsbuildinfo|log|map|pyc)|\.coverage)$|(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|__snapshots__|\.[\w-]+)\//i;
-/** Of these, what nobody writes by hand. */
-const MADE_BY_TOOLS = /\.(?:snap|tsbuildinfo|map|pyc)$|(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|__snapshots__)\//i;
+/** Of these, what nobody writes by hand. (A folder "build" often holds code of its own: there only what changes while something is built is made by the build.) */
+const MADE_BY_TOOLS = /\.(?:snap|tsbuildinfo|pyc)$|(?:^|\/)(?:node_modules|coverage|__pycache__|__snapshots__)\//i;
+
+const MADE_BY_BUILDS = /\.map$|(?:^|\/)(?:dist|build|out|target)\//i;
 
 /** Why the built program is not the work as it is now (JobFacts.oldBuild). */
 export interface IOldBuild {
@@ -296,8 +298,8 @@ export class JobFacts {
 		for (const task of job.tasks) {
 			const attempts = task.steps.flatMap(s => s.attempts);
 			const paths = [...new Set(attempts.flatMap(a => a.files.map(f => f.path)))];
-			const unsure = new Set(attempts.flatMap(a => a.files.filter(f => f.unsure).map(f => f.path)));
-			for (const a of attempts.flatMap(x => x.actions)) {
+			// (each attempt says it for its own calls: a later one may have worked on the file)
+			for (const [a, unsure] of attempts.flatMap(x => { const not = new Set(x.files.filter(f => f.unsure).map(f => f.path)); return x.actions.map(c => [c, not] as const); })) {
 				const changed = a.changed ?? [];
 				// (a job that was read again has the names of the changed files only: the lists of the attempts have the paths)
 				const files = [...new Set(changed.flatMap(name => {
@@ -342,8 +344,11 @@ export class JobFacts {
 		const cwd = call.args?.cwd;
 		const id = backgroundIdOf(call.args, outcome.text);
 		const line = () => {
-			const from = typeof cwd === 'string' ? cwd : undefined;
-			return { words, named: filesOfCommand(words, undefined, from), kind: changesByKind(words, from) };
+			// (without a folder, and seen from it: the first one of the run)
+			const top = this.folders()[0];
+			const from = typeof cwd !== 'string' || !cwd ? top : /^(?:[\\/]|[A-Za-z]:[\\/])/.test(cwd) || top === undefined ? cwd : `${top}/${cwd}`;
+			const named = [filesOfCommand(words, undefined, from), ...(from === cwd ? [] : [filesOfCommand(words, undefined, typeof cwd === 'string' && cwd ? cwd : undefined)])];
+			return { words, named: (path: string, isNew?: boolean) => named.some(is => is(path, isNew)), kind: changesByKind(words, from) };
 		};
 		if (id) {
 			this.background.set(id, line());
@@ -469,13 +474,20 @@ export class JobFacts {
 	 */
 	unsure(task?: string): IUnsure[] {
 		const all = this.facts.filter(f => f.files.length);
-		const isOwn = (f: IFact, p: string) => !f.unnamed.includes(p) || this.isPlanned(f.task, p) || MADE_BY_TOOLS.test(p.replaceAll('\\', '/'));
+		const isMade = (p: string, command: string) => { const file = inFolder(p, this.folders())?.rest ?? p.replaceAll('\\', '/'); return MADE_BY_TOOLS.test(file) || (MADE_BY_BUILDS.test(file) && buildsProgram(command)); };
+		const isOwn = (f: IFact, p: string) => !f.unnamed.includes(p) || this.isPlanned(f.task, p) || isMade(p, f.ran ?? f.call);
 		const own = new Set(all.filter(f => task === undefined || f.task === task).flatMap(f => f.files.filter(p => isOwn(f, p))));
 		const out = new Map<string, IUnsure>();
 		for (const f of this.list(task)) {
 			f.unnamed.filter(p => !own.has(p) && !out.has(p)).forEach(path => out.set(path, { path, command: f.ran ?? f.call, ...(f.aside.includes(path) || f.shared.includes(path) || f.earlier ? {} : { isNew: true as const }) }));
 		}
 		return [...out.values()];
+	}
+
+	/** Whether the work changed anything after this call. (What nobody knows the author of is no work.) */
+	changedAfter(no: number): boolean {
+		const unsure = this.unsurePaths(undefined);
+		return this.list(undefined).some(f => f.no > no && changedBy(f, unsure).own.length > 0);
 	}
 
 	private unsurePaths(task: string | undefined): ReadonlySet<string> {

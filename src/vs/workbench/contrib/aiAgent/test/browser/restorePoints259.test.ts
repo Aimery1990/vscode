@@ -629,10 +629,41 @@ suite('CI-259 restore points of the files a run changed', () => {
 			['mine.ts'], ['user.ts: changed while a command ran that does not name it. Perhaps somebody else wrote that, so it is left as it is. When you know that your command wrote it, restore it by its path'], 'old\n', 'saved by the user\n'
 		]);
 		const one = await use(restore, { action: 'restore', point: 1, path: 'user.ts' });
-		const back = Number(/^user\.ts changed while a command ran that does not name it: perhaps somebody else wrote that\. If so, bring it back from point (\d+)\.$/.exec(String(one.data.note))?.[1]);
+		const back = Number(/^user\.ts changed while a command ran that does not name it: perhaps somebody else wrote that\. What it was right before you went back is in point (\d+)\.$/.exec(String(one.data.note))?.[1]);
 		assert.deepStrictEqual([one.data.put_back, await d.read('/proj/user.ts')], [['user.ts'], 'old\n'], JSON.stringify(one.data));
 		await use(restore, { action: 'restore', point: back, path: 'user.ts' });
 		assert.strictEqual(await d.read('/proj/user.ts'), 'saved by the user\n');
+	});
+
+	test('AI-43: what a formatter, git or a package manager changed is the run\'s own; a file a command deleted holds nobody\'s work; the line for the user counts files', async () => {
+		const files = ['a.ts', 'b.ts', 'package.json'];
+		const play = async (command: string, now: Record<string, string | undefined>) => {
+			const d = disk();
+			const { coding, git } = await setup(d);
+			for (const f of files) {
+				await d.write(`/proj/${f}`, 'old\n');
+			}
+			git.head = Object.fromEntries(files.map(f => [f, 'old\n']));
+			const restore = await coding.restorePoints('card', undefined, () => context());
+			git.run = async () => {
+				for (const [f, text] of Object.entries(now)) {
+					await (text === undefined ? d.ofPrograms.del(URI.file(`/proj/${f}`)) : d.write(`/proj/${f}`, text, d.ofPrograms));
+				}
+				git.state = Object.keys(now).map(rel => ({ rel }));
+			};
+			const kept = restore.begin();
+			const r = await coding.run('anyagent_run_command', { command, cwd: '/proj' }, context({ restore: kept, watchedFiles: [] }), CancellationToken.None);
+			await kept.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			const all = await use(restore, { action: 'restore', point: 1 });
+			return [all.data.put_back, all.data.note, all.wentBack?.replace(/^.*?: /, '')];
+		};
+		assert.deepStrictEqual([
+			await play('npx prettier --write .', { 'a.ts': 'tidy\n', 'b.ts': 'tidy\n' }), await play('git checkout other', { 'a.ts': 'theirs\n' }), await play('npm install x', { 'package.json': 'x\n' }),
+			await play('node change.js', { 'a.ts': undefined }), await play('node change.js b.ts', { 'a.ts': 'x\n', 'b.ts': 'x\n', 'package.json': 'x\n' })
+		], [
+			[['a.ts', 'b.ts'], undefined, 'a.ts, b.ts (undo: point 2)'], [['a.ts'], undefined, 'a.ts (undo: point 2)'], [['package.json'], undefined, 'package.json (undo: point 2)'],
+			[['a.ts'], undefined, 'a.ts (undo: point 2)'], [['b.ts'], undefined, 'b.ts; 2 not put back (undo: point 2)']
+		]);
 	});
 
 	test('AI-07: outside a repository a new file is found when the command names it', async () => {

@@ -25,6 +25,7 @@ import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobS
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { isAskedFor, isNamedFor, maybeResult, upToTheRequest, withoutQuestion } from '../../common/orchestration/testResults.js';
+import { inOneLine } from '../../common/orchestration/textParts.js';
 import { commandIn } from './checkCommand.js';
 import { IJobHost, IJobWorkerHost } from './jobHost.js';
 import { ILeftFile, ILoneResult, ITestResults, runTestAlone } from './loneTest.js';
@@ -114,6 +115,8 @@ export class Verification {
 	private readonly cannotRun = new Set<string>();
 	/** ILoneTest.toldBeside. */
 	private readonly toldBeside = new Set<string>();
+	/** AI-43: the commands that were stopped also with more time: they do not get it again. */
+	private readonly tooSlow = new Set<string>();
 	/** AI-36: what each command wrote another way than the work left it (ILacks.differ). */
 	private readonly differ = new Map<string, readonly string[]>();
 	/** AI-36: ITestResults.written, for each command. */
@@ -630,9 +633,12 @@ export class Verification {
 				if (token.isCancellationRequested) {
 					break;
 				}
-				if (patient && !isSecond && run.stopped && c.command && (slow.has(c.command) || slow.size < AGAIN_MAX && this.endedBefore(c))) {
+				if (patient && !isSecond && run.stopped && c.command && !this.tooSlow.has(c.command) && (slow.has(c.command) || slow.size < AGAIN_MAX && list.some(o => o.command === c.command && this.endedBefore(o)))) {
 					getOrSet(slow, c.command, []).push(c);
 				} else {
+					if (isSecond && run.stopped) {
+						this.tooSlow.add(c.command!);
+					}
 					if (r.got === 'fail') {
 						failed.push({ c, r });
 					} else if (run.lacks?.missing && this.passedOnce(c)) {
@@ -652,7 +658,7 @@ export class Verification {
 		await runAll(cases);
 		if (slow.size && !token.isCancellationRequested) {
 			const one = slow.size === 1;
-			this.e.store.add({ e: 'note', progress: true, text: `${one ? 'One test was' : `${slow.size} tests were`} stopped after ${CASE_TIMEOUT_SEC} seconds, but ended by ${one ? 'itself' : 'themselves'} before: ${one ? 'it runs' : 'they run'} once more, for up to ${AGAIN_TIMEOUT_SEC} seconds${one ? '' : ' each'}.` });
+			this.e.store.add({ e: 'note', progress: true, text: `${one ? 'One test was' : `${slow.size} tests were`} stopped because ${one ? 'it' : 'they'} took too long, but ended by ${one ? 'itself' : 'themselves'} before: ${one ? 'it runs' : 'they run'} once more with more time, up to ${AGAIN_TIMEOUT_SEC} seconds${one ? '' : ' each'}.` });
 			await runAll([...slow.values()].flat(), true);
 		}
 		return { failed, none };
@@ -662,9 +668,11 @@ export class Verification {
 		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass');
 	}
 
-	/** Whether the test passed or failed at any time: it is known to end by itself. */
+	/** Whether the test, or the one it takes the place of, passed or failed at any time: it is known to end by itself. (One that failed before the work may have ended at once, for there was nothing yet.) */
 	private endedBefore(c: IJobCase): boolean {
-		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => ['pass', 'fail'].includes(outcomeOf(a, c.id)?.got ?? ''));
+		const step = stepOf(this.e.store.job, stepOfId(c.id));
+		const old = c.replaces === undefined ? undefined : step?.cases.find(x => x.id === c.replaces);
+		return c.before?.got === 'pass' || !!step?.attempts.some(a => ['pass', 'fail'].includes(outcomeOf(a, c.id)?.got ?? '')) || (!!old && this.endedBefore(old));
 	}
 
 	/** (what was written after the last attempt of its step has no result yet, or one from before a repair) */
@@ -710,7 +718,12 @@ export class Verification {
 			store.add({ e: 'case_out', id: c.id, why: `It does not fit any more what was asked for: ${w.why}` });
 			return this.addDrafts(step, [{ covers: c.covers, what: w.what, how: 'command', kind: c.kind, command: w.command, replaces: c.id }], material, true);
 		});
-		return [...failed.filter(f => !wrong.some(x => x.c === f.c)), ...(await this.again(corrected, token)).failed];
+		const now = await this.again(corrected, token, true);
+		if (now.none.length && !token.isCancellationRequested) {
+			const one = now.none.length === 1;
+			store.add({ e: 'note', text: `${one ? 'A corrected test' : `${now.none.length} corrected tests`} gave no result, so ${one ? 'this is' : 'these are'} not checked: ${inOneLine(now.none.map(c => c.what))}` });
+		}
+		return [...failed.filter(f => !wrong.some(x => x.c === f.c)), ...now.failed];
 	}
 
 	/** A command that is to show a fault of the finished work: whether it does, and what came out. */
@@ -830,7 +843,7 @@ export class Verification {
 		this.differ.set(c.command!, (lacks?.differ ?? []).map(host.mask));
 		/** A command that ends with a fault although it made the files anew: the work is wrong, whatever is in them. */
 		const isFault = !!r.exitCode && !!lacks?.alone;
-		const ended = r.notRun ?? (r.timedOut ? `It was stopped after ${timeoutSec} seconds` : undefined);
+		const ended = r.notRun ?? (r.timedOut ? `It was stopped after ${r.stoppedAfter ?? timeoutSec} seconds` : undefined);
 		if (lacks?.alone && !isFault && !ended) {
 			return { r: result('not_run', lacks.asks ? upToTheRequest(lacks.why) : lacks.why), broken: false, lacks: { missing: lacks.asks === 'missing' }, began, left: r.left };
 		}
@@ -839,7 +852,7 @@ export class Verification {
 		const notRun = r.changed.length && !isFault && !(lacks?.alone && ended)
 			? [`The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count`, ...(lacks ? [how, withoutQuestion(lacks.why)] : [])].filter(x => x).join('. ') : ended;
 		if (notRun) {
-			return { r: result('not_run', notRun), broken: false, ...(r.timedOut ? { stopped: true as const } : {}), began, left: r.left };
+			return { r: result('not_run', notRun), broken: false, ...(r.timedOut || r.stoppedOnce ? { stopped: true as const } : {}), began, left: r.left };
 		}
 		const unreadable = r.exitCode ? unreadableCommand(r.output) : undefined;
 		if (unreadable) {

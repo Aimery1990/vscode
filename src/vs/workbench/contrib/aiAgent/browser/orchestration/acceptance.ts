@@ -73,6 +73,8 @@ const isRepairOf = (t: IJobTask, b: IBroken) => !!t.broke?.includes(b.c.id);
 /** The same test of several tasks (the tests of the project are one of every step) is one matter. */
 const sameTest = (b: IBroken) => b.c.command ?? b.c.id;
 
+const NOTHING_BROKEN: { readonly broken: readonly IBroken[]; readonly none: readonly IJobCase[] } = { broken: [], none: [] };
+
 export class Acceptance {
 	/** Tasks finished when it was asked the last time: a round that finished nothing new is the last one. */
 	private finished = -1;
@@ -212,15 +214,15 @@ export class Acceptance {
 	}
 
 	/** Every test of the finished work, when several tasks (`least`) changed files. */
-	private async runAgain(done: readonly IJobTask[], least = 2): Promise<IBroken[]> {
+	private async runAgain(done: readonly IJobTask[], least = 2): Promise<typeof NOTHING_BROKEN> {
 		const changed = done.filter(t => t.output === 'change' && t.files.length);
 		if (changed.length < least) {
-			return [];
+			return NOTHING_BROKEN;
 		}
 		const of = new Map<IJobCase, IJobTask>();
 		changed.forEach(t => planSteps(t).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file').forEach(c => of.set(c, t)));
 		if (!of.size) {
-			return [];
+			return NOTHING_BROKEN;
 		}
 		const count = (cases: readonly IJobCase[]) => new Set(cases.map(c => c.command ?? c.id)).size;
 		const tests = count([...of.keys()]);
@@ -232,17 +234,17 @@ export class Acceptance {
 			const without = none.length ? ` ${count(none)} gave no result.` : '';
 			this.e.store.add({ e: 'note', progress: true, text: `${wrong ? `Of these ${tests} tests, ${wrong} failed.` : `None of these ${tests} tests failed.`}${without}` });
 		}
-		return failed.map(({ c, r }) => brokenOf(of.get(c)!, c, r));
+		return { broken: failed.map(({ c, r }) => brokenOf(of.get(c)!, c, r)), none };
 	}
 
 	/**
 	 * What does not work any more. A change that was put back, and a test of what the user asked for fails since then: the
 	 * change was needed, so it stays, and what the task did is taken back (nothing else touched its files since).
 	 */
-	private async withoutHarm(done: readonly IJobTask[]): Promise<IBroken[]> {
+	private async withoutHarm(done: readonly IJobTask[]): Promise<readonly IBroken[]> {
 		const { store, host, token } = this.e;
 		let left = done;
-		let broken = await this.runAgain(left);
+		let { broken } = await this.runAgain(left);
 		for (const id of [...this.undos].reverse()) {
 			this.undos.delete(id);
 			const t = left.find(x => x.id === id);
@@ -257,12 +259,13 @@ export class Acceptance {
 			// (when AnyAgent ends meanwhile, the work is there again after its next start)
 			const over = now === undefined ? undefined : await host.points.tryOut(from.before!, now, paths, host.mask(`the work of "${t.title}"`));
 			let problem: string | undefined;
-			let after: IBroken[];
+			let after: typeof NOTHING_BROKEN;
 			let harm: IBroken | undefined;
 			try {
 				problem = await host.points.putBack(from.before!, paths);
 				after = await this.runAgain(left.filter(x => x !== t), 1);
-				harm = fails.find(b => !after.some(a => a.c === b.c));
+				// (a test without a result does not show that it passes)
+				harm = fails.find(b => !after.broken.some(a => a.c === b.c) && !after.none.includes(b.c));
 				if (token.isCancellationRequested || !harm) {
 					// it fails for another reason: the change stays put back
 					const lost = now === undefined ? 'no copy of it could be kept.' : await host.points.putBack(now, paths);
@@ -284,7 +287,7 @@ export class Acceptance {
 			planSteps(t).flatMap(countedCases).forEach(c => store.add({ e: 'case_out', id: c.id, why }));
 			store.add({ e: 'result', task: id, text: why, files: [] });
 			left = left.filter(x => x !== t);
-			broken = after;
+			broken = [...after.broken, ...fails.filter(b => after.none.includes(b.c))];
 		}
 		return broken;
 	}
@@ -368,8 +371,7 @@ export class Acceptance {
 		if (!ran) {
 			return 'not run';
 		}
-		const late = calls.some(f => f.no > ran.no && f.changed.length);
-		return `ran ${late ? 'before' : 'after'} the last change, ${ran.ok ? 'passed' : 'failed'}`;
+		return `ran ${this.e.facts.changedAfter(ran.no) ? 'before' : 'after'} the last change, ${ran.ok ? 'passed' : 'failed'}`;
 	}
 
 	/**
@@ -382,7 +384,7 @@ export class Acceptance {
 		const all = tests.flat();
 		return this.addTask({
 			title: `Repair: ${titleOf(tests.map(([b]) => b.c.what))}`, why: each.join('\n\n'), serves: [...new Set(all.flatMap(b => b.t.serves))],
-			doneWhen: [...new Set(tests.map(([b]) => b.c.covers || b.c.what))], changes: [...new Set(all.flatMap(b => b.t.files.filter(f => !f.unsure).map(f => f.path)))], repairs: all[0].t.id, broke: all.map(b => b.c.id)
+			doneWhen: [...new Set(tests.map(([b]) => b.c.covers || b.c.what))], changes: [...new Set(all.flatMap(({ t }) => { const own = t.files.filter(f => !f.unsure).map(f => f.path); return own.length ? own : t.changes; }))], repairs: all[0].t.id, broke: all.map(b => b.c.id)
 		});
 	}
 

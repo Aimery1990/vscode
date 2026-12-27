@@ -85,6 +85,8 @@ export interface ILoneResult extends ICheckCommandResult {
 	readonly left?: readonly ILeftFile[];
 	/** Why files of results are among `changed`. */
 	readonly lacks?: ILacks;
+	/** One of its two runs was stopped because it took too long, the other one ended: with more time it may give a result. */
+	readonly stoppedOnce?: boolean;
 }
 
 export interface ILoneTest {
@@ -414,7 +416,7 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	const counting = results && last !== undefined ? await withoutResults(points, results, { before, after: last, there: new Map([...first, ...again]), files: ofTest, vary }) : { changed: ofTest };
 	const changed = [...counting.changed, ...mixed, ...unclear];
 	if ((!changed.length || (counting.lacks?.alone && changed.length === counting.changed.length)) && one.exitCode !== two.exitCode) {
-		return { ...two, ...counting, changed, notRun: two.notRun ?? `It ended with exit code ${one.exitCode} and then with ${two.exitCode}, and files changed while it ran` };
+		return { ...two, ...counting, changed, notRun: two.notRun ?? `It ended with exit code ${one.exitCode} and then with ${two.exitCode}, and files changed while it ran`, ...(one.timedOut || two.timedOut ? { stoppedOnce: true } : {}) };
 	}
 	return { ...two, ...counting, changed, ...(counting.lacks ? { lacks: { ...counting.lacks, alone: counting.lacks.alone && !mixed.length && !unclear.length } } : {}) };
 }

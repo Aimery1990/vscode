@@ -4,7 +4,7 @@
 
 import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
-import { commitReminder, someNames } from '../restorePoints.js';
+import { commitReminder, IPerhapsOwn, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
 import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
@@ -272,9 +272,13 @@ export function planAcceptedMessage(t: IJobTask, first: IJobStep): string {
 	return paragraphs('The plan is taken.', stepMessage(t, first));
 }
 
-export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, notCommitted: readonly string[]): string {
+/** What is not committed when the job commits: files of the work, and those a command of the task has perhaps written. */
+export interface IOpenCommits { readonly own: readonly string[]; readonly perhaps: readonly IPerhapsOwn[] }
+export const isOpenCommit = (c: IOpenCommits) => c.own.length + c.perhaps.length > 0;
+
+export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, notCommitted: IOpenCommits): string {
 	const n = planSteps(t).indexOf(step) + 1;
-	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, notCommitted.length ? commitReminder(notCommitted) : '', stepMessage(t, next));
+	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, isOpenCommit(notCommitted) ? commitReminder(notCommitted.own, notCommitted.perhaps) : '', stepMessage(t, next));
 }
 
 /** What the tests gave that still count: the Judge can have taken a wrong one out. */
@@ -303,11 +307,13 @@ function openLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[] 
 const reportAgain = (t: IJobTask) => currentPlan(t)?.by === 'planner' ? `call ${SUBMIT_STEP_TOOL} again` : 'reply with the result';
 
 function takenBack(attempt: IJobAttempt): string {
-	const left = attempt.notBack ?? [];
-	const back = attempt.files.map(f => f.path).filter(p => !left.includes(p));
+	const unsure = attempt.files.filter(f => f.unsure).map(f => f.path);
+	const left = (attempt.notBack ?? []).filter(p => !unsure.includes(p));
+	const back = attempt.files.map(f => f.path).filter(p => !left.includes(p) && !unsure.includes(p));
 	return attempt.judgment?.keep !== false ? '' : [
 		back.length ? `Your last changes were taken back: ${back.join(', ')} ${back.length > 1 ? 'are' : 'is'} as before this attempt.` : '',
-		left.length ? `Your last changes in ${left.join(', ')} are still there: they could not be taken back, for somebody else changed ${left.length > 1 ? 'these files' : 'this file'} too, or may have. Read ${left.length > 1 ? 'them' : 'it'} before you go on.` : ''
+		left.length ? `Your last changes in ${left.join(', ')} are still there: they could not be taken back, for somebody else changed ${left.length > 1 ? 'these files' : 'this file'} too, or may have. Read ${left.length > 1 ? 'them' : 'it'} before you go on.` : '',
+		unsure.length ? `${unsure.join(', ')} changed while a command ran that does not name ${unsure.length > 1 ? 'them' : 'it'}. Nobody knows whether that command wrote ${unsure.length > 1 ? 'them' : 'it'}, so ${unsure.length > 1 ? 'they were' : 'it was'} left as ${unsure.length > 1 ? 'they are' : 'it is'}.` : ''
 	].filter(x => x).join(' ');
 }
 
@@ -345,12 +351,12 @@ export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt, b
 }
 
 /** Everything is accepted; what is left is a commit, or the text the user reads. */
-export function closingMessage(t: IJobTask, o: { readonly commit: readonly string[]; readonly final: boolean; readonly answerTool?: string }): string {
+export function closingMessage(t: IJobTask, o: { readonly commit: IOpenCommits; readonly final: boolean; readonly answerTool?: string }): string {
 	return paragraphs(
 		'EVERYTHING IS ACCEPTED. Change nothing any more.',
-		o.commit.length ? commitReminder(o.commit) : '',
+		isOpenCommit(o.commit) ? commitReminder(o.commit.own, o.commit.perhaps) : '',
 		!o.final ? 'Then reply with one sentence.'
-			: `${o.commit.length ? 'Then give' : 'Give'} the final answer for the user${o.answerTool ? ` with ${o.answerTool}` : ''}: the result of the whole task, not only of the last step. What was done:\n${withReadAgain(cut(resultText(t), LIMITS.answerSteps))}`
+			: `${isOpenCommit(o.commit) ? 'Then give' : 'Give'} the final answer for the user${o.answerTool ? ` with ${o.answerTool}` : ''}: the result of the whole task, not only of the last step. What was done:\n${withReadAgain(cut(resultText(t), LIMITS.answerSteps))}`
 	);
 }
 

@@ -146,6 +146,17 @@ suite('AI-07 the command of a test case', () => {
 		assert.strictEqual(ran.at(-1)!.timeoutMs, 1_800_000);
 	});
 
+	test('AI-43: a test that hangs gets more time by itself, but not more each time; what is told is the time it really had', async () => {
+		const { coding, card, ran, played } = await setup();
+		played.shell = req => ({ durationMs: req.timeoutMs, timedOut: true, exitCode: 124 });
+		const check = checkRunner({ run: coding.run.bind(coding), context: () => card() });
+		const got: (number | undefined)[] = [];
+		for (const sec of [120, 300, 120, 120]) {
+			got.push((await check('npm test', sec, CancellationToken.None)).stoppedAfter);
+		}
+		assert.deepStrictEqual([got, ran.map(r => r.timeoutMs! / 1000)], [[120, 300, 300, 120], [120, 300, 300, 120]]);
+	});
+
 	test('a test runs in bash, and news for the agent waits for a call of the agent', async () => {
 		const built = new DeferredPromise<Partial<IGitExecResult>>();
 		const { check, coding, card, ran, files } = await setup(req => req.script.includes('npm run build') ? built.p : { stdout: 'ok' });

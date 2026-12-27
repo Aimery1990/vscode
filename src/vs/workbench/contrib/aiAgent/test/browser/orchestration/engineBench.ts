@@ -258,6 +258,10 @@ export class EngineBench {
 				// (it never ends when the word is there: its time runs out)
 				return text?.includes(word) ? { exitCode: 124, output: 'waiting for the window', timedOut: true } : { exitCode: 1, output: `${file} says: ${text}` };
 			}
+			if (['sed', 'pnpm', 'git'].includes(verb)) {
+				// (what they change is said by `meanwhile`)
+				continue;
+			}
 			if (!['has', 'lacks', 'none'].includes(verb)) {
 				return { exitCode: 127, output: `bash: ${verb}: command not found` };
 			}

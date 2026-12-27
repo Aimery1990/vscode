@@ -458,7 +458,7 @@ suite('AI-07 the closed loop', () => {
 			}
 		});
 		await b.run();
-		assert.deepStrictEqual(b.story('note').filter(n => /tests?\b/.test(n)), ['note: The tests of all finished tasks run once more: 2.', 'note: One test was stopped after 120 seconds, but ended by itself before: it runs once more, for up to 300 seconds.', 'note: None of these 2 tests failed. 1 gave no result.']);
+		assert.deepStrictEqual(b.story('note').filter(n => /tests?\b/.test(n)), ['note: The tests of all finished tasks run once more: 2.', 'note: One test was stopped because it took too long, but ended by itself before: it runs once more with more time, up to 300 seconds.', 'note: None of these 2 tests failed. 1 gave no result.']);
 	});
 
 	test('the acceptance: what nobody asked to change is put back, once; what stood nowhere is no such change', async () => {

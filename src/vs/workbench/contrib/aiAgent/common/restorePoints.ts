@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { groupByMap } from '../../../../base/common/collections.js';
 import { IFileBeforeAfter } from './fileProgress.js';
 import { PROTECTED_NOT_RECORDED } from './protectedRecord.js';
 
@@ -314,6 +315,15 @@ export interface IRestoreToolRun {
 }
 
 /** The reminder after a finished item, when the task asks for commits. */
-export function commitReminder(names: readonly string[]): string {
-	return `The task asks for commits, and this is not committed yet: ${someNames(names, 8)}. Commit now, the way the task says (only files that belong to your work).`;
+export function commitReminder(names: readonly string[], perhaps: readonly IPerhapsOwn[] = []): string {
+	const own = names.length ? `The task asks for commits, and this is not committed yet: ${someNames(names, 8)}. Commit now, the way the task says (only files that belong to your work).` : '';
+	const [them, was] = perhaps.length > 1 ? ['them', 'These files'] : ['it', 'This file'];
+	const lines = [...groupByMap([...perhaps], p => p.command.replace(/\s+/g, ' ').trim())].map(([command, files]) => `- ${someNames(files.map(f => f.path), 8)}, while this ran: ${command.length > 200 ? `${command.slice(0, 200)}...` : command}`);
+	return [own, perhaps.length ? `${own ? '' : 'The task asks for commits. '}${was} changed while a command of yours ran that does not name ${them}, and ${perhaps.length > 1 ? 'they are' : 'it is'} not committed either:\n${lines.join('\n')}\nWhen your command wrote ${them}, ${perhaps.length > 1 ? 'they belong' : 'it belongs'} to your work: commit ${them} too. When somebody else did, leave ${them}.` : ''].filter(x => x).join('\n');
+}
+
+/** AI-43: a file that is perhaps the work of a command that ran when it changed (`command`). */
+export interface IPerhapsOwn {
+	readonly path: string;
+	readonly command: string;
 }

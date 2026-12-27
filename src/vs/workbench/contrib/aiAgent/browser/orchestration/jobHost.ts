@@ -89,6 +89,8 @@ export interface ICheckCommandResult {
 	/** What it printed (the end of a long output). */
 	readonly output: string;
 	readonly timedOut?: boolean;
+	/** ... after so many seconds: a command that took longer before gets more than it was asked with. */
+	readonly stoppedAfter?: number;
 	/** It could not be run at all: not allowed, too risky, the program is missing. */
 	readonly notRun?: string;
 	/** The files it changed (a check must not change the work). */

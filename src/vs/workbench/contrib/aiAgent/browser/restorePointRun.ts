@@ -73,6 +73,8 @@ const ALL_FILES = '*';
 interface IWentBack {
 	readonly done: readonly IFileBeforeAfter[];
 	readonly left: readonly string[];
+	/** So many more files are left than `left` has lines. */
+	readonly more?: number;
 	readonly mixed: readonly string[];
 	/** AI-43: the ones that changed while a command ran that does not name them, put back all the same. */
 	readonly guessed: readonly string[];
@@ -892,7 +894,7 @@ export class RestorePointRun {
 
 	private async restore(point: IRestorePoint, paths: readonly string[], task: string | undefined, named: boolean): Promise<IRestoreToolRun> {
 		const n = point.n;
-		const { done, left, mixed, guessed, undo, failed } = await this.goBack(point, paths, { tool: true, task, named });
+		const { done, left, more = 0, mixed, guessed, undo, failed } = await this.goBack(point, paths, { tool: true, task, named });
 		if (!done.length) {
 			return failed ? fail(failed) : left.length ? fail(`Nothing was put back. ${left.join('; ')}.`) : { data: { success: true, note: `The files are already as at point ${n}.` } };
 		}
@@ -904,7 +906,7 @@ export class RestorePointRun {
 				undo: `restore point ${undo}`
 			},
 			files: done,
-			wentBack: `${n}, ${pointTitle(point)}: ${this.shortNames(done.map(f => f.path))}${left.length ? `; ${left.length} not put back` : ''} (undo: point ${undo})`
+			wentBack: `${n}, ${pointTitle(point)}: ${this.shortNames(done.map(f => f.path))}${left.length ? `; ${left.length + more} not put back` : ''} (undo: point ${undo})`
 		};
 	}
 
@@ -913,7 +915,7 @@ export class RestorePointRun {
 	}
 
 	private guessedNote(names: readonly string[], undo: number | undefined): string {
-		return `${someNames(names)} changed while a command ran that does not name ${names.length > 1 ? 'them' : 'it'}: perhaps somebody else wrote that. If so, bring it back from point ${undo}.`;
+		return `${someNames(names)} changed while a command ran that does not name ${names.length > 1 ? 'them' : 'it'}: perhaps somebody else wrote that. What ${names.length > 1 ? 'they were' : 'it was'} right before you went back is in point ${undo}.`;
 	}
 
 	/**
@@ -999,7 +1001,7 @@ export class RestorePointRun {
 				entry.last = to;
 				if (entry.others !== undefined && entry.others >= n) {
 					mixed.push(name);
-				} else if ((entry.unsure ?? 0) >= n && !proven) {
+				} else if ((entry.unsure ?? 0) >= n && now.hash !== null && !proven) {
 					guessed.push(name);
 				}
 				// (what anybody changed after the point is gone from it)
@@ -1017,7 +1019,8 @@ export class RestorePointRun {
 		}
 		await this.save().catch(() => undefined);
 		await this.host.wentBack?.(todo.filter(f => done.some(d => d.path === f.path)));
-		return { done, left, mixed, guessed, undo };
+		// (they are one line of `left`)
+		return { done, left, more: Math.max(0, notMine.length - 1), mixed, guessed, undo };
 	}
 }
 

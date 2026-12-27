@@ -15,7 +15,7 @@ import { buildsProgram, isTemporary } from '../../common/orchestration/builtProg
 import { allowedDecisions, allPassed, allPassedTwice, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, lookBefore, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
-import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
+import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
@@ -25,7 +25,7 @@ import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
-import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IOpenCommits, IPlannedStep, isOpenCommit, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -83,6 +83,9 @@ export type WorkStart = 'first' | 'resume' | 'again' | 'join';
 
 /** Parts of parts: deeper than this a plan with steps says the same with less overhead. */
 const MOST_DEPTH = 2;
+const NOTHING_OPEN: IOpenCommits = { own: [], perhaps: [] };
+/** AI-43: the words of the note about a file that changed while a command ran. */
+const NOT_NAMED = 'changed while a command ran that does not name';
 /** What the Judge gets of the changes. */
 const DIFF_CHARS = 24_000;
 /** So many conversations in a row may end without a plan, a report or a decision. */
@@ -147,7 +150,9 @@ export class TaskWorker {
 	/** AI-31: commands in the background that were started to find out why, by background_id: the point from before each of them. */
 	private readonly lookedFrom = new Map<string, string>();
 	/** The whole work is accepted; the Executor only commits or writes the final answer (`final`). */
-	private closing: { readonly final: boolean; readonly commit: readonly string[]; asked: boolean; turns: number } | undefined;
+	private closing: { readonly final: boolean; readonly commit: IOpenCommits; asked: boolean; turns: number } | undefined;
+	/** The files it was asked about whether they belong into its commit. */
+	private readonly askedToCommit = new Set<string>();
 	private planRefused = 0;
 	/** Texts that were no answer in the form the card asks for. */
 	private unformed = 0;
@@ -207,6 +212,7 @@ export class TaskWorker {
 		} finally {
 			await this.endLooks();
 			await this.noteOpenWork();
+			await this.tellOfUnsure().catch(() => undefined);
 			this.worker.dispose();
 		}
 	}
@@ -496,7 +502,7 @@ export class TaskWorker {
 		if (!step && !this.closing && changes && !(looks && changes === 'files')) {
 			return { text: NOT_BEFORE_PLAN, isError: true, notRun: { by: 'rule' } };
 		}
-		if (this.closing && changes && !(this.closing.commit.length && call.name === RUN_COMMAND_TOOL)) {
+		if (this.closing && changes && !(isOpenCommit(this.closing.commit) && call.name === RUN_COMMAND_TOOL)) {
 			return { text: NOT_AFTER_THE_END, isError: true, notRun: { by: 'rule' } };
 		}
 		const attempt = currentAttempt(step);
@@ -628,7 +634,7 @@ export class TaskWorker {
 				return this.split(call.args, token);
 			case SUBMIT_STEP_TOOL: {
 				if (!this.step) {
-					return { text: this.closing ? this.closingText({ ...this.closing, commit: [] }) : PLAN_FIRST, isError: true };
+					return { text: this.closing ? this.closingText({ ...this.closing, commit: NOTHING_OPEN }) : PLAN_FIRST, isError: true };
 				}
 				const r = stepArgs(call.args);
 				if (typeof r === 'string') {
@@ -921,7 +927,6 @@ export class TaskWorker {
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
 		}
-		await this.tellOfUnsure(step);
 		await this.host.points?.keep(`${step.id} (${step.title})`);
 		const next = this.step;
 		if (next) {
@@ -939,7 +944,7 @@ export class TaskWorker {
 	private async close(reported: boolean): Promise<string | undefined> {
 		const commit = await this.openCommits();
 		const final = this.e.single() && (planSteps(this.task).length > 1 || !reported);
-		if (!final && !commit.length) {
+		if (!final && !isOpenCommit(commit)) {
 			await this.finish();
 			return undefined;
 		}
@@ -947,7 +952,7 @@ export class TaskWorker {
 		return this.closingText(this.closing);
 	}
 
-	private closingText(o: { readonly final: boolean; readonly commit: readonly string[] }): string {
+	private closingText(o: { readonly final: boolean; readonly commit: IOpenCommits }): string {
 		return closingMessage(this.task, { answerTool: this.host.options.answerTool, commit: o.commit, final: o.final });
 	}
 
@@ -988,15 +993,23 @@ export class TaskWorker {
 		const files = new Map<string, IJobFile>();
 		t.steps.forEach(s => s.attempts.forEach(a => a.files.forEach(f => {
 			const had = files.get(f.path);
-			files.set(f.path, had?.change === 'created' && f.change === 'changed' ? had : f);
+			files.set(f.path, { path: f.path, change: had?.change === 'created' && f.change === 'changed' ? had.change : f.change });
 		})));
+		// (what only a command had made may have been worked on since)
+		const unsure = this.unsurePaths();
+		unsure.forEach(path => files.has(path) && files.set(path, { ...files.get(path)!, unsure: true }));
 		// (what an attempt changed may have been put back)
-		const from = t.steps.flatMap(s => s.attempts).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
+		const from = this.pointBefore();
 		const real = from !== undefined && files.size && this.host.points ? new Set((await this.host.points.since(from, [...files.keys()])).map(f => f.path)) : undefined;
 		this.store.add({ e: 'result', task: t.id, ...this.said(answer ?? resultText(t)), files: [...files.values()].filter(f => !real || real.has(f.path)) });
 		const unproven = planSteps(t).filter(s => s.state === 'unproven');
 		this.setState('completed', unproven.length ? inOneLine(unproven.map(s => s.stateWhy ?? '').filter(x => x)) : undefined);
 		this.over = true;
+	}
+
+	/** The point before anything of this task was done. */
+	private pointBefore(): string | undefined {
+		return this.task.steps.flatMap(s => s.attempts).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
 	}
 
 	/** The work on this task cannot go on now: the user, another task or something outside is needed. */
@@ -1039,9 +1052,10 @@ export class TaskWorker {
 			return open;
 		}
 		const id = nextTaskId(job);
+		const own = lacking.files.filter(f => !f.unsure).map(f => f.path);
 		store.add({
 			e: 'task', id, title: `Correct the result of ${lacking.id}: ${lacking.title}`, why: `${t.id} (${t.title}) needs it and cannot use it as it is: ${what}`, serves: lacking.serves, output: lacking.output,
-			doneWhen: [what], changes: lacking.files.length ? lacking.files.map(f => f.path) : lacking.changes, size: 'small', by: 'repair', repairs: lacking.id
+			doneWhen: [what], changes: own.length ? own : lacking.changes, size: 'small', by: 'repair', repairs: lacking.id
 		});
 		return taskOf(job, id);
 	}
@@ -1122,15 +1136,24 @@ export class TaskWorker {
 		}
 	}
 
-	/** AI-43: the user hears once of each file that was there before and that nobody knows who changed it: it stays as it is. */
-	private async tellOfUnsure(step: IJobStep): Promise<void> {
-		const from = step.attempts.find(a => a.before)?.before;
-		const all = this.e.facts.unsure(this.task.id).filter(u => !u.isNew && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.e.toldOfUnsure.has(u.path));
+	/**
+	 * AI-43: when the work on the task is over, however it ended, the user hears once of each file that nobody knows who
+	 * changed it: it stays as it is. Not of one another task works on. A file that was not there before only when the job commits and this one is still open.
+	 */
+	private async tellOfUnsure(): Promise<void> {
+		const { facts, toldOfUnsure } = this.e;
+		const { job } = this.store;
+		const nobodys = new Set(facts.unsure().map(u => u.path));
+		const open = job.commits ? await this.host.notCommitted?.() : undefined;
+		const isTold = (path: string) => toldOfUnsure.has(path) || job.notes.some(n => n.text.includes(NOT_NAMED) && n.text.includes(this.host.mask(path)));
+		const all = facts.unsure(this.task.id).filter(u => nobodys.has(u.path) && !job.tasks.some(t => isPlannedIn(t, u.path)) && !isTemporary(u.path, this.host.folders?.() ?? [])
+			&& (open ? open.some(f => isSameFile(f, u.path)) : !u.isNew) && !isTold(u.path));
+		const from = this.pointBefore();
 		const differ = all.length && from !== undefined && this.host.points ? await this.host.points.since(from, all.map(u => u.path)) : undefined;
 		for (const [command, files] of groupByMap(all.filter(u => !differ || differ.some(d => d.path === u.path)), u => u.command)) {
-			files.forEach(u => this.e.toldOfUnsure.add(u.path));
-			const them = files.length > 1 ? 'them' : 'it';
-			this.store.add({ e: 'note', text: this.host.mask(`${someNames(files.map(u => u.path), 6)} changed while a command ran that does not name ${them} (${inOneLine([command])}). Nobody can tell who wrote that, so AI Agent left ${them} as ${files.length > 1 ? 'they are' : 'it is'}. Look whether you want that.`) });
+			files.forEach(u => toldOfUnsure.add(u.path));
+			const [them, are] = files.length > 1 ? ['them', 'they are'] : ['it', 'it is'];
+			this.store.add({ e: 'note', text: this.host.mask(`${someNames(files.map(u => u.path), 6)} ${NOT_NAMED} ${them} (${inOneLine([command])}). That command may have written ${them}, or somebody else did: AI Agent left ${them} as ${are}${open ? ` and did not commit ${them}` : ''}. Look whether you want that.`) });
 		}
 	}
 
@@ -1156,7 +1179,8 @@ export class TaskWorker {
 
 	/** `keep` false: the files of this attempt go back to what they were before it. */
 	private async putBack(step: IJobStep, attempt: IJobAttempt, keep: boolean | undefined): Promise<void> {
-		const paths = attempt.files.map(f => f.path);
+		// (AI-43: what nobody knows the author of stays, and nobody is asked for it)
+		const paths = attempt.files.filter(f => !f.unsure).map(f => f.path);
 		if (keep !== false || !attempt.before || !paths.length || !this.host.points) {
 			return;
 		}
@@ -1170,12 +1194,18 @@ export class TaskWorker {
 		this.e.facts.putBack(back, this.task.id);
 	}
 
-	/** The files of this task that are not committed, when the job commits. */
-	private async openCommits(): Promise<readonly string[]> {
+	/** The files of this task that are not committed, when the job commits. What a command of it has perhaps written is asked about once. */
+	private async openCommits(): Promise<IOpenCommits> {
 		const all = this.store.job.commits ? await this.host.notCommitted?.() ?? [] : [];
-		const unsure = this.unsurePaths();
-		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.has(p));
-		return all.filter(f => mine.some(m => m === f || m.endsWith(`/${f}`)));
+		if (!all.length) {
+			return NOTHING_OPEN;
+		}
+		const isIt = (path: string) => all.some(f => path === f || path.endsWith(`/${f}`));
+		const unsure = this.e.facts.unsure(this.task.id);
+		const perhaps = unsure.filter(u => isIt(u.path) && !isTemporary(u.path, this.host.folders?.() ?? []) && !this.askedToCommit.has(u.path)).map(({ path, command }) => ({ path, command }));
+		perhaps.forEach(p => this.askedToCommit.add(p.path));
+		const mine = this.e.facts.changedPaths(this.task.id).filter(p => !unsure.some(u => u.path === p));
+		return { own: all.filter(f => mine.some(m => m === f || m.endsWith(`/${f}`))), perhaps };
 	}
 
 	private setState(state: TaskState, why?: string): void {

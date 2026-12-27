@@ -4,6 +4,7 @@
 
 import { applyDelivery } from '../deliveryState.js';
 import { buildFinalEval, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, IntentItemState, isChangeTool, IStepDecision, ProgressLevel, StepVerdict } from '../intentPlan.js';
+import { isSameFile } from '../fileProgress.js';
 import { someNames } from '../restorePoints.js';
 import { IJob, IJobAttempt, IJobStep, IJobTask, IJudgment, planSteps, ProgressClass, taskOf } from './jobModel.js';
 import { actionWords, changedNames, decisionWords, expectedLines, isNotNeeded, notChecked, planWords, taskStateWords, wholeIds, withNames } from './jobText.js';
@@ -54,8 +55,10 @@ function stateOf(job: IJob, t: IJobTask): IntentItemState {
 
 function itemOf(job: IJob, t: IJobTask, n: number): IIntentItem {
 	const attempts = t.steps.flatMap(s => s.attempts);
-	const changed = changedNames(attempts.flatMap(a => a.actions.flatMap(c => c.changed ?? [])));
-	const changes = changed.length ? changed : t.files.map(f => f.path);
+	// (AI-43: what only changed while a command ran is not what the task did)
+	const [own, unsure] = [false, true].map(u => t.files.filter(f => !!f.unsure === u).map(f => f.path));
+	const changed = changedNames(attempts.flatMap(a => a.actions.flatMap(c => c.changed ?? []))).filter(n => !unsure.some(p => isSameFile(p, n)) || own.some(p => isSameFile(p, n)));
+	const changes = changed.length ? changed : own;
 	const passed = t.steps.flatMap(s => s.cases.filter(c => c.command && s.attempts.at(-1)?.check.some(r => r.id === c.id && r.got === 'pass')).map(c => short(c.command!, 160)));
 	const why = named(job, t, undefined, taskStateWords(t).why ?? '');
 	const report = attempts.at(-1)?.report?.text;
