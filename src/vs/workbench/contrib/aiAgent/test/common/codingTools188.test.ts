@@ -82,6 +82,28 @@ suite('CI-188 coding tools', () => {
 		assert.deepStrictEqual(applyExactEdit('a', 'a', '$&$1', false), { content: '$&$1', replaced: 1 });
 	});
 
+	test('CI-295: a text that is not in the file: the answer says where it was meant to be and which lines are not the same', () => {
+		const said = (content: string, old: string) => (applyExactEdit(content, old, 'x', false) as { error: string }).error;
+		const all = Array.from({ length: 36 }, (_, i) => i % 5 ? `\t\tawait step(${i}, 'name ${i}');` : '\t});');
+		const file = ['// one', '// two', ...all, '// end'].join('\n');
+		const wrong = all.map((l, i) => i === 32 ? l.replace('step(32', 'stepAfterRestart(32') : l);
+		assert.strictEqual(said(file, wrong.join('\n')), `old_text was not found in the file (0 matches). The nearest place is line 3 to 38. 1 of 36 lines are not the same there:
+Line 35 of the file: "\\t\\tawait step(32, 'name 32');"
+You wrote:           "\\t\\tawait stepAfterRestart(32, 'name 32');"
+If that is the place, take these lines as the file has them, or give only the few lines you change.`);
+		// (one tab too many: seen, because the lines stand in quotes)
+		assert.match(said('\tawait rec(1, () => {\n\t\tstop();\n', '\t\tawait rec(1, () => {\n\t\tstop();'), /line 1 to 2\. 1 of 2 lines are.*\nLine 1 of the file: "\\tawait rec\(1, \(\) => \{"\nYou wrote: {10}"\\t\\tawait/);
+		// one long line with a name left out: found by its words, shown where it begins to differ
+		const names = (n: number) => Array.from({ length: 40 }, (_, i) => `aLongName${i}`).filter((_, i) => i !== n).join(', ');
+		const one = said(`import x from 'x';\nimport { ${names(-1)} } from './y.js';\n`, `import { ${names(30)} } from './y.js';`);
+		assert.match(one, /nearest place is line 2\. 1 of 1 line is not the same there:\nLine 2 of the file: \.\.\. ".*aLongName30, aLongName31/);
+		assert.ok(one.length < 800, one);
+		// at most three lines are named
+		assert.strictEqual(said(file, all.map((l, i) => i > 28 ? `${l} // mine` : l).join('\n')).match(/You wrote/g)?.length, 3);
+		// nothing like it in the file: as before
+		assert.match(said(file, 'class Other extends Thing {'), /\(0 matches\)\. Read the file again and copy the text exactly\.$/);
+	});
+
 	test('read: numbered lines, ranges and the note for the rest', () => {
 		const r = numberedLines('one\ntwo\nthree\n', 2, 3);
 		assert.strictEqual(r.text, '2: two\n3: three');

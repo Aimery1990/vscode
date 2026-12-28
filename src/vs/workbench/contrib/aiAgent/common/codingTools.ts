@@ -608,6 +608,88 @@ export function numberedLines(content: string, startLine?: number, endLine?: num
 	return { text: out.join('\n'), from, to, total, ...(note ? { note } : {}), ...(cut ? { cut } : {}) };
 }
 
+/** How many differing lines an answer names, and how much of each. */
+const NEAREST = { lines: 3, chars: 200, least: 0.6 } as const;
+const wordsOf = (line: string) => new Set(line.match(/[\p{L}\p{N}_$]+/gu) ?? []);
+
+/** How alike two lines are, by their words: 0 to 1. */
+function alike(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+	const both = [...a].filter(w => b.has(w)).length;
+	return both ? both / (a.size + b.size - both) : 0;
+}
+
+/**
+ * CI-295: where a text that is not in the file was probably meant to be, and which of its lines are not as in the file.
+ * Without that a model copies the whole text once more, with the same mistake. Nothing is changed by a guess.
+ * Undefined: no place is near enough.
+ */
+export function nearestPlace(content: string, oldText: string): string | undefined {
+	const file = content.split(/\r?\n/);
+	const old = oldText.split(/\r?\n/);
+	while (old.length > 1 && !old[0].trim()) {
+		old.shift();
+	}
+	while (old.length > 1 && !old[old.length - 1].trim()) {
+		old.pop();
+	}
+	// every line that is in the file speaks for the place where all of the text would then begin; a rare line says more than "});"
+	const places = new Map<string, number[]>();
+	file.forEach((line, i) => {
+		const key = line.trim();
+		if (key) {
+			places.set(key, [...places.get(key) ?? [], i]);
+		}
+	});
+	const votes = new Map<number, number>();
+	old.forEach((line, i) => {
+		const at = places.get(line.trim()) ?? [];
+		for (const n of at.length <= 50 ? at : []) {
+			votes.set(n - i, (votes.get(n - i) ?? 0) + 1 / at.length);
+		}
+	});
+	let start = [...votes].reduce<readonly [number, number] | undefined>((a, b) => !a || b[1] > a[1] ? b : a, undefined)?.[0];
+	if (start === undefined) {
+		// no line is in the file as it is: the line that is most like the longest one
+		const longest = old.reduce((a, b, i) => b.trim().length > old[a].trim().length ? i : a, 0);
+		const words = wordsOf(old[longest]);
+		let best: number = NEAREST.least;
+		file.forEach((line, i) => {
+			const now = words.size > 2 ? alike(words, wordsOf(line)) : 0;
+			if (now > best) {
+				best = now;
+				start = i - longest;
+			}
+		});
+	}
+	if (start === undefined) {
+		return undefined;
+	}
+	const from = start;
+	const wrong = old.map((line, i) => ({ line, n: from + i })).filter(({ line, n }) => file[n] !== line);
+	if (!wrong.length) {
+		return undefined;
+	}
+	const said = wrong.slice(0, NEAREST.lines).map(({ line, n }) => {
+		const has = file[n];
+		if (has === undefined) {
+			return `The file has no line there. You wrote: ${JSON.stringify(line.slice(0, NEAREST.chars))}`;
+		}
+		// (a long line: the part where they begin to differ)
+		const cut = Math.max(has.length, line.length) > NEAREST.chars ? Math.max(0, commonStart(has, line) - 40) : 0;
+		const part = (text: string) => `${cut ? '... ' : ''}${JSON.stringify(text.slice(cut, cut + NEAREST.chars))}`;
+		return `Line ${n + 1} of the file: ${part(has)}\nYou wrote:${' '.repeat(String(n + 1).length + 9)}${part(line)}`;
+	});
+	return `The nearest place is line ${Math.max(0, from) + 1}${old.length > 1 ? ` to ${from + old.length}` : ''}. ${wrong.length} of ${old.length} line${old.length === 1 ? ' is' : 's are'} not the same there${wrong.length > said.length ? `, the first ${said.length}` : ''}:\n${said.join('\n')}\nIf that is the place, take these lines as the file has them, or give only the few lines you change.`;
+}
+
+function commonStart(a: string, b: string): number {
+	let i = 0;
+	while (i < a.length && a[i] === b[i]) {
+		i++;
+	}
+	return i;
+}
+
 /** Exact, unique replace (or every match with replaceAll). */
 export function applyExactEdit(content: string, oldText: string, newText: string, replaceAll: boolean): { content: string; replaced: number } | { error: string; matches: number } {
 	if (oldText === '') {
@@ -619,7 +701,7 @@ export function applyExactEdit(content: string, oldText: string, newText: string
 	}
 	if (matches === 0) {
 		const hint = content.includes(oldText.trim()) ? ' (it matches when the spaces / line breaks at its start or end are left out: copy the text exactly)' : (content.replace(/\r\n/g, '\n').includes(oldText.replace(/\r\n/g, '\n')) ? ' (the file uses other line breaks: \\r\\n vs \\n)' : '');
-		return { error: `old_text was not found in the file (0 matches)${hint}. Read the file again and copy the text exactly.`, matches: 0 };
+		return { error: `old_text was not found in the file (0 matches)${hint}. ${nearestPlace(content, oldText) ?? 'Read the file again and copy the text exactly.'}`, matches: 0 };
 	}
 	if (matches > 1 && !replaceAll) {
 		return { error: `old_text occurs ${matches} times in the file. Add more lines around it so it is unique, or set replace_all to true to replace all ${matches}.`, matches };
