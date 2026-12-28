@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as os from 'os';
-import { IClosedProcess, ICommandRunEnd, ICommandUse, IComputerStop, IProgramNews, IRunningProgram, IStartedProcess } from '../common/localGitService.js';
+import { IClosedProcess, ICommandRunEnd, ICommandUse, IComputerStop, IProgramNews, IProgramUse, IRunningProgram, IStartedProcess } from '../common/localGitService.js';
 import { envValue, IProcessInfo, IProcessReader } from './processSnapshot.js';
 import { CommandUsage, computerReader, diskDanger, IComputerReader, IDiskState, IUsedProcess, IWatchLimits, memoryLow, WATCH_LIMITS } from './resourceWatch.js';
 
@@ -90,6 +90,8 @@ export interface IFollowedCommand {
 	beforeKill(): Promise<void>;
 	/** The command was killed: closes what it started outside its process group. */
 	killed(): void;
+	/** AI-60: see ICommandOutputSoFar.idle. */
+	idle(): readonly IProgramUse[] | undefined;
 	/** The command ended: what it left running, or (after a kill) what was closed; CI-263: what it used and why it was stopped. */
 	ended(): Promise<{ readonly stillRunning: IStartedProcess[]; readonly closed: IClosedProcess[]; readonly use?: ICommandUse; readonly stoppedFor?: IComputerStop }>;
 }
@@ -163,6 +165,7 @@ export class StartedProcesses {
 			exited: () => { state.exitedAt ??= Date.now(); },
 			beforeKill: () => Promise.race([this.refresh(r, true).then(() => undefined), wait(500)]),
 			killed: () => { close().catch(() => undefined); },
+			idle: () => state.running && state.exitedAt === undefined ? state.usage.idle(this.computerBytes, this.limits.idleMs) : undefined,
 			ended: async () => {
 				const mine = () => [...r.known.values()].filter(k => k.commandId === commandId);
 				let closed: IClosedProcess[] = [];

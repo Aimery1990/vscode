@@ -3,8 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import * as os from 'os';
+import { timeout } from '../../../../base/common/async.js';
 import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -71,6 +72,28 @@ suite('CI-263 what endangers the computer', () => {
 		assert.strictEqual(u.news(24 * GB).length, 1);
 	});
 
+	test('AI-60: idle: all programs of the command together use almost no CPU for a minute', () => {
+		const looks = (cpu: (sec: number) => number, o: { readonly to?: number; readonly gapAt?: number; readonly also?: (sec: number) => IUsedProcess[] } = {}) => {
+			const u = new CommandUsage();
+			for (let s = 0; s <= (o.to ?? 63); s += 3) { u.look((s + (o.gapAt !== undefined && s >= o.gapAt ? 3600 : 0)) * 1000, [program(10, 1, 100, cpu(s)), ...o.also?.(s) ?? []], true); }
+			return u.idle(24 * GB, 60_000)?.map(p => p.pid);
+		};
+		assert.deepStrictEqual({
+			waits: looks(() => 2),
+			aLittle: looks(s => 2 + s * 0.01),
+			works: looks(s => s * 0.05),
+			workedJustBefore: looks(s => s < 30 ? s : 30),
+			tooShort: looks(() => 2, { to: 57 }),
+			afterWork: looks(s => s < 30 ? s : 30, { to: 93 }),
+			// the computer slept: nobody knows
+			gap: looks(() => 2, { gapAt: 30 }),
+			// many short programs, one after the other
+			short: looks(() => 2, { also: s => [program(100 + s, 10, 5, 0.2)] }),
+			sleeps: looks(() => 2, { also: () => [{ ...program(11, 10, 1, 0), command: 'sleep 230' }] }),
+			sleepsShort: looks(() => 2, { also: () => [{ ...program(11, 10, 1, 0), command: '/bin/sleep 1' }] })
+		}, { waits: [10], aLittle: [10], works: undefined, workedJustBefore: undefined, tooShort: undefined, afterWork: [10], gap: undefined, short: undefined, sleeps: undefined, sleepsShort: [10, 11] });
+	});
+
 	test('this computer can be read', async function () {
 		if (process.platform !== 'darwin' && process.platform !== 'linux') { this.skip(); }
 		this.timeout(10000);
@@ -102,9 +125,9 @@ suite('CI-263 watching real programs', () => {
 
 	const node = () => `ELECTRON_RUN_AS_NODE=1 '${process.execPath}'`;
 	const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-	function make(computer: IComputerReader) {
+	function make(computer: IComputerReader, idleMs = 60000) {
 		const service = new LocalGitService(new NullLogService());
-		(service as unknown as { _started: StartedProcesses })._started = new StartedProcesses(processReader()!, { computer, limits: { everyMs: 300, closeMs: 200, leftoverMs: 300 } });
+		(service as unknown as { _started: StartedProcesses })._started = new StartedProcesses(processReader()!, { computer, limits: { everyMs: 300, closeMs: 200, leftoverMs: 300, idleMs } });
 		let n = 0;
 		const run = (script: string, timeoutMs = 20000): Promise<IGitExecResult> => service.execShell(`op${n++}`, { shell: 'sh', platformShell: true, script, cwd: dir, timeoutMs, follow: { runId: 'r' } });
 		return { service, run };
@@ -121,6 +144,26 @@ suite('CI-263 watching real programs', () => {
 		const s = await small;
 		assert.deepStrictEqual([s.stdout, s.stoppedFor], ['fine\n', undefined]);
 		await t.service.endCommandRun('r');
+	});
+
+	test('AI-60: a program that waits is idle, one that works is not; the end of the run closes both and what they started', async function () {
+		this.timeout(30000);
+		writeFileSync(join(dir, 'wait.js'), `const c=require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore',detached:true});require('fs').writeFileSync('child.txt',String(c.pid));setTimeout(()=>{},60000)`);
+		writeFileSync(join(dir, 'work.js'), `const end=Date.now()+60000;(function go(){const t=Date.now()+40;while(Date.now()<t){}if(Date.now()<end){setTimeout(go,60);}})()`);
+		const t = make({ memory: async () => ({ total: 600 * MB, available: 300 * MB }), disk }, 3000);
+		const waits = t.run(`${node()} wait.js > out.txt 2>&1`);
+		const works = t.run(`${node()} work.js > out2.txt 2>&1`);
+		const idle = async (id: string) => (await t.service.commandOutput(id))?.idle?.map(p => p.command);
+		await timeout(1500);
+		assert.deepStrictEqual([await idle('op0'), await idle('op1')], [undefined, undefined], 'not yet a while');
+		await timeout(5500);
+		const now = [await idle('op0'), await idle('op1')];
+		assert.ok(now[0]?.some(c => /wait\.js/.test(c)), JSON.stringify(now));
+		assert.strictEqual(now[1], undefined);
+		const child = Number(readFileSync(join(dir, 'child.txt'), 'utf8'));
+		assert.ok(alive(child));
+		await t.service.endCommandRun('r');
+		assert.deepStrictEqual([(await waits).cancelled, (await works).cancelled, alive(child), await t.service.commandOutput('op0')], [true, true, false, undefined]);
 	});
 
 	test('the same program with enough memory: not stopped, its use is measured', async function () {

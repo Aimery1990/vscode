@@ -17,7 +17,8 @@ import { IEnvironmentService } from '../../../../../platform/environment/common/
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
-import { ICommandOutputSoFar, IGitExecResult, ILocalGitService, IRunningProgram, IShellExecRequest } from '../../../../../platform/git/common/localGitService.js';
+import { ICommandOutputSoFar, IGitExecResult, ILocalGitService, IProgramUse, IRunningProgram, IShellExecRequest } from '../../../../../platform/git/common/localGitService.js';
+import { IWriteLimit } from '../../../../../platform/git/common/writeLimit.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
@@ -27,7 +28,8 @@ import { IWorkspaceContextService } from '../../../../../platform/workspace/comm
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
-import { ICodingToolContext } from '../../common/codingTools.js';
+import { IAiRunLimit, ILimitedRun } from '../../common/aiRunLimit.js';
+import { backgroundIdOf, ICodingToolContext } from '../../common/codingTools.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
 import { classifyCommand } from '../../common/commandKind.js';
@@ -309,5 +311,111 @@ suite('CI-260 slow commands', () => {
 		const once = t.call({ command: 'node big.js' }, { ...t.ctx, approvedProtected: ['x'] });
 		(await t.until(3)).end({ stdout: 'y'.repeat(5000) });
 		assert.strictEqual((await once).data.output_file, 'Protected content, not recorded.', 'CI-264: it is in no file, and the result says so');
+	}));
+
+	// AI-60: a command that may hang
+
+	const program = (pid: number, command: string): IProgramUse => ({ pid, name: 'node', command, peakBytes: 1, bytes: 1, cpuPercent: 0, seconds: 60 });
+	/** A command that prints at these seconds, writes nothing else, and is idle (or not) all the time. */
+	const goesOn = (p: IRunning, from: number, idle: boolean, printsAt: readonly number[] = []) => {
+		Object.defineProperties(p.so, {
+			durationMs: { get: () => Date.now() - from, enumerable: true },
+			lastOutputMs: { get: () => { const last = printsAt.filter(s => s * 1000 <= Date.now() - from).at(-1); return last === undefined ? undefined : last * 1000; }, enumerable: true },
+			stdout: { get: () => printsAt.filter(s => s * 1000 <= Date.now() - from).map(s => `line ${s}\n`).join(''), enumerable: true },
+			idle: { get: () => idle ? [program(50, 'node check.mjs --token=sk-verysecretvalue260abcdef')] : undefined, enumerable: true }
+		});
+	};
+	const seconds = (from: number) => Math.round((Date.now() - from) / 1000);
+
+	test('AI-60: silent for a minute and idle: the call returns, the command goes on in the background; said again after 2 and 4 minutes, or when it was silent anew', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
+		const t = await setup();
+		const from = Date.now();
+		const going = t.call({ command: 'node check.mjs > /p/out.txt; echo over', timeout_sec: 1500 });
+		const p = await t.until(1);
+		goesOn(p, from, true, [10, 400]);
+		const a = await going;
+		assert.deepStrictEqual([seconds(from), a.isError, a.command, a.data.background_id, a.data.status, a.data.stdout, a.data.time_limit_sec], [70, false, undefined, 'bg1', 'running in the background', 'line 10\n', 1500]);
+		assert.strictEqual(a.data.may_hang, 'Nothing new for 60 s, neither printed nor in a file its output goes to, and its programs use almost no CPU: pid 50 (node check.mjs --token=\u2026). It may wait for something that never comes.');
+		assert.match(a.data.next, /^It is not stopped: it goes on in the background.*background_id "bg1" with stop: true.*wait_sec \(you are told again after 2 min of silence\)\.$/);
+		assert.strictEqual(backgroundIdOf({ command: 'x' }, a.text), 'bg1');
+		// a wait ends by the same rule
+		const b = await t.call({ background_id: 'bg1', wait_sec: 900 });
+		assert.deepStrictEqual([seconds(from), b.data.may_hang.slice(0, 21)], [130, 'Nothing new for 2 min']);
+		assert.match(b.data.next, /^See what it waits for.*after 4 min/);
+		await t.call({ background_id: 'bg1', wait_sec: 900 });
+		assert.strictEqual(seconds(from), 250);
+		// a file its output goes to counts, and so does what it prints: then the minute begins anew
+		const file = setTimeout(() => t.files.writeFile(URI.file('/p/out.txt'), VSBuffer.fromString('a\ntoken=sk-verysecretvalue260abcdef\n')), 100_000);
+		const c = await t.call({ background_id: 'bg1', wait_sec: 900 });
+		clearTimeout(file);
+		assert.ok(seconds(from) >= 460 && seconds(from) <= 466, String(seconds(from)));
+		assert.deepStrictEqual([c.data.stdout, c.data.output_in_files], ['line 400\n', { '/p/out.txt': 'a\ntoken=\u2022\u2022\u2022\u2022\n' }]);
+		// its end is told like that of any command in the background
+		setTimeout(() => p.end({ stdout: 'line 10\nline 400\nover\n' }), 5000);
+		const d = await t.call({ background_id: 'bg1', wait_sec: 900 });
+		assert.deepStrictEqual([d.command, d.data.stdout, d.data.may_hang], [{ command: 'node check.mjs > /p/out.txt; echo over', cwd: '/p', exitCode: 0, status: 'succeeded' }, 'over\n', undefined]);
+	}));
+
+	test('AI-60: a silent command that works, or of which nothing is known, is waited for; output in a file counts; a short look is only a look', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
+		const t = await setup();
+		const works = t.call({ command: 'node build.mjs', timeout_sec: 900 });
+		const p = await t.until(1);
+		goesOn(p, Date.now(), false);
+		setTimeout(() => p.end({ stdout: 'built\n' }), 600_000);
+		assert.deepStrictEqual([(await works).data.stdout, (await works).data.background_id], ['built\n', undefined]);
+		// it writes into its file every 50 s
+		const from = Date.now();
+		const writes = t.call({ command: 'node log.mjs > /p/log.txt', timeout_sec: 900 });
+		const q = await t.until(2);
+		goesOn(q, from, true);
+		for (let at = 50_000; at < 400_000; at += 50_000) {
+			setTimeout(() => t.files.writeFile(URI.file('/p/log.txt'), VSBuffer.fromString(`at ${seconds(from)}\n`)), at);
+		}
+		setTimeout(() => q.end(), 400_000);
+		assert.deepStrictEqual([(await writes).data.exit_code, seconds(from)], [0, 400]);
+		// one that was started in the background is looked at, not blamed
+		const began = Date.now();
+		const starting = t.call({ command: 'node serve.mjs', background: true });
+		goesOn(await t.until(3), began, true);
+		assert.strictEqual((await starting).data.may_hang, undefined);
+		const look = await t.call({ background_id: 'bg1' });
+		assert.deepStrictEqual([look.data.may_hang, /^Go on with other work/.test(look.data.next)], [undefined, true]);
+		assert.strictEqual((await t.call({ background_id: 'bg1', stop: true })).data.status, 'stopped as you asked');
+	}));
+
+	test('AI-60: a test of the engine is stopped, the second time after twice as long; it is no failure', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
+		const t = await setup();
+		for (const [n, after] of [[1, 60], [2, 120]]) {
+			const from = Date.now();
+			const going = t.call({ command: 'node check.mjs', timeout_sec: 300 }, { ...t.ctx, byProgram: true, watchedFiles: [] });
+			goesOn(await t.until(n), from, true);
+			const r = await going;
+			assert.deepStrictEqual([seconds(from), r.data.status, r.data.background_id], [after, `stopped after ${after === 60 ? '60 s' : '2 min'} without anything new and almost without CPU: it may have waited for something that never comes`, undefined]);
+			assert.ok(r.command!.status.startsWith('stopped after'));
+		}
+	}));
+
+	test('AI-60: a command like one that may hang is not started beside it (said once); the end of the card stops it; one the agent stops asks nobody', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
+		const t = await setup();
+		const asked: boolean[] = [];
+		const limit = { plus: () => limit, mayChange: async () => true, run: async (r: ILimitedRun, start: (l?: IWriteLimit) => Promise<IGitExecResult>) => { const result = await start(); asked.push(!r.stopped!()); return { result }; }, settle: async () => { throw new Error('it was asked for already'); } } as unknown as IAiRunLimit;
+		const ctx = { ...t.ctx, limit };
+		const hang = async (command: string) => { const n = t.list.length + 1; const going = t.call({ command }, ctx); goesOn(await t.until(n), Date.now(), true); return (await going).data; };
+		assert.strictEqual((await hang('cd /p && node check.mjs dark > /p/a.txt')).background_id, 'bg1');
+		const again = await t.call({ command: 'node check.mjs light > /p/b.txt' }, ctx);
+		assert.deepStrictEqual([again.isError, t.list.length], [true, 1]);
+		assert.match(again.data.error, /^Not started: bg1 still runs and may hang.*node check\.mjs dark/);
+		// another program is, and so is the same call again
+		assert.strictEqual((await hang('node other.mjs')).background_id, 'bg2');
+		assert.strictEqual((await hang('node check.mjs light > /p/b.txt')).background_id, 'bg3');
+		const stopped = await t.call({ background_id: 'bg1', stop: true }, ctx);
+		assert.deepStrictEqual([stopped.data.status, asked], ['stopped as you asked', [false]]);
+		assert.match((await t.coding.endCommandRun('run-1'))!, /^Stopped 2 commands still running in the background: node other\.mjs; node check\.mjs light/);
+		// Stop of the card while it waits
+		const cts = s.add(new CancellationTokenSource());
+		const going = t.call({ command: 'node late.mjs' }, ctx, 'anyagent_run_command', cts.token);
+		goesOn(await t.until(4), Date.now(), true);
+		setTimeout(() => cts.cancel(), 30_000);
+		assert.strictEqual((await going).data.status, 'stopped by the user (Stop)');
 	}));
 });

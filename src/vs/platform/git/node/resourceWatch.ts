@@ -21,6 +21,8 @@ import { IProcessInfo } from './processSnapshot.js';
  * command ran: a command on a disk that was full before is not stopped.
  * CPU never stops anything. A program is only named (`heavy`) when it holds more than a quarter of the memory or kept two or
  * more cores busy for over a minute.
+ * AI-60: the other way round, a command whose programs together use almost no CPU for a minute is `idle`: it may wait for
+ * something that never comes. Who runs it decides what that means.
  */
 
 export interface IWatchLimits {
@@ -34,9 +36,11 @@ export interface IWatchLimits {
 	readonly everyMs: number;
 	readonly closeMs: number;
 	readonly leftoverMs: number;
+	/** AI-60: for so long the programs of a command use almost no CPU before it counts as idle. */
+	readonly idleMs: number;
 }
 
-export const WATCH_LIMITS: IWatchLimits = { low: 0.06, part: 0.2, maxReserve: 0.1, aheadSec: 20, everyMs: 3000, closeMs: 1000, leftoverMs: 10000 };
+export const WATCH_LIMITS: IWatchLimits = { low: 0.06, part: 0.2, maxReserve: 0.1, aheadSec: 20, everyMs: 3000, closeMs: 1000, leftoverMs: 10000, idleMs: 60000 };
 
 export interface IMemoryState {
 	readonly total: number;
@@ -155,6 +159,12 @@ const MAX_PROGRAMS = 3;
 const BUSY_PERCENT = 200;
 const HEAVY_BUSY_MS = 60000;
 const HEAVY_PART = 1 / 4;
+/** AI-60: 100 is one core. */
+const IDLE_PERCENT = 3;
+/** Between two looks at the most: after a longer gap (the computer slept) nobody knows what was in it. */
+const IDLE_GAP_MS = 20000;
+const MAX_LOOKS = 200;
+const LONG_SLEEP_SEC = 30;
 
 const since = <T extends { readonly at: number }>(list: readonly T[], at: number): T | undefined => list.find(s => s.at >= at);
 
@@ -164,10 +174,19 @@ function growth(samples: readonly { readonly at: number; readonly rss: number }[
 	return first && last.at - first.at >= GROWTH_MIN_MS ? (last.rss - first.rss) * 1000 / (last.at - first.at) : undefined;
 }
 
+/** The seconds of a "sleep 230" (0: it is another program). */
+function sleepSec(command: string): number {
+	const m = /^(?:\S*\/)?sleep\s+(\d+(?:\.\d+)?)([smhd]?)\s*$/.exec(command);
+	return m ? Number(m[1]) * ({ m: 60, h: 3600, d: 86400 }[m[2]] ?? 1) : 0;
+}
+
 /** What the programs of one command use. */
 export class CommandUsage {
 	private readonly tracked = new Map<string, ITracked>();
 	private total: { readonly at: number; readonly rss: number }[] = [];
+	/** AI-60: the CPU time of all programs that were seen, added up. */
+	private cpu: { readonly at: number; readonly ms: number }[] = [];
+	private cpuMs = 0;
 	private readonly named = new Map<number, number>();
 
 	/** `running`: the command still runs (a program that is missing now ended before it). */
@@ -193,6 +212,8 @@ export class CommandUsage {
 			t.peak = Math.max(t.peak, rss);
 			const sample: ISample = { at, rss, cpuMs: p.info.cpuMs ?? 0 };
 			const previous = t.samples.at(-1);
+			// (one that is new did all of it since the last look, or it was not known before: then it does not look idle)
+			this.cpuMs += Math.max(0, sample.cpuMs - (previous?.cpuMs ?? 0));
 			if (previous && (sample.cpuMs - previous.cpuMs) * 100 >= BUSY_PERCENT * (at - previous.at)) {
 				t.busyFrom ??= previous;
 				const ms = at - t.busyFrom.at;
@@ -210,6 +231,7 @@ export class CommandUsage {
 		if (!tooSoon) {
 			const rss = processes.reduce((n, p) => n + (p.info.rss ?? 0), 0);
 			this.total = [...this.total.filter(s => s.at >= at - 2 * GROWTH_MS), { at, rss }];
+			this.cpu = [...at - (this.cpu.at(-1)?.at ?? at) > IDLE_GAP_MS ? [] : this.cpu.slice(-MAX_LOOKS), { at, ms: this.cpuMs }];
 		}
 		const ended = [...this.tracked].filter(([key]) => !now.has(key)).sort((a, b) => b[1].peak - a[1].peak);
 		ended.slice(MAX_ENDED).forEach(([key]) => this.tracked.delete(key));
@@ -225,6 +247,20 @@ export class CommandUsage {
 
 	get growthPerSec(): number | undefined {
 		return growth(this.total);
+	}
+
+	/** AI-60: the programs that run now, when all of them together used almost no CPU for `idleMs` (and none only sleeps on purpose). */
+	idle(computerBytes: number, idleMs: number): readonly IProgramUse[] | undefined {
+		const last = this.cpu.at(-1);
+		const first = this.cpu.findLastIndex(s => s.at <= (last?.at ?? 0) - idleMs);
+		if (!last || first < 0) {
+			return undefined;
+		}
+		this.cpu.splice(0, first);
+		const from = this.cpu[0];
+		const now = new Set(this.pids);
+		const sleeps = [...this.tracked.values()].some(t => now.has(t.process.info.pid) && sleepSec(t.process.command) >= LONG_SLEEP_SEC);
+		return sleeps || (last.ms - from.ms) * 100 >= IDLE_PERCENT * (last.at - from.at) ? undefined : this.programs(computerBytes, true);
 	}
 
 	/** The programs with the most memory or CPU. `now`: only those that run at the last look. */
