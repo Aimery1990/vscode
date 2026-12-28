@@ -200,6 +200,8 @@ export interface ILookStage { readonly title: string; readonly points: readonly 
 
 /** Letters and digits only, for comparing words that were copied. */
 const key = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** The words of the case say `what` already. */
+export const saysToo = (text: string, what: string) => !!key(what) && key(text).includes(key(what));
 /** "2.3 a second booking ..." */
 const OWN_NUMBER = /^\(?\d+\.\d+[.:)]*\s+(?=\S)/;
 /** The list shows it so, and some models copy it. */
@@ -224,7 +226,6 @@ const STAGES = { points: 6, most: 8 };
 
 export class LookList {
 	readonly points: ILookPoint[] = [];
-	private readonly besides = new Map<string, string>();
 	/** As they were said. */
 	private readonly saidStages: { readonly title: string; readonly needs: readonly string[] }[] = [];
 
@@ -309,16 +310,17 @@ export class LookList {
 
 	/** Something is wrong that no case is about: it gets one, and its number is given back. */
 	also(what: string): string {
+		const text = `This does not happen: ${oneLine(what, 400)}`;
+		const had = this.sameWords(text);
+		if (had) {
+			return had.id;
+		}
 		let to = this.points.find(p => p.point === BESIDE);
 		if (!to) {
 			this.points.push(to = { n: this.points.length + 1, from: OWN, point: BESIDE, cases: [] });
 		}
-		const had = this.besides.get(key(what));
-		const id = had ?? `${to.n}.${to.cases.length + 1}`;
-		if (!had) {
-			this.besides.set(key(what), id);
-			to.cases.push({ id, text: `Beside the cases above${to.cases.length ? ` (${to.cases.length + 1})` : ''}` });
-		}
+		const id = `${to.n}.${to.cases.length + 1}`;
+		to.cases.push({ id, text });
 		return id;
 	}
 
@@ -612,7 +614,7 @@ export function readSuspects(reply: string): readonly ISuspect[] | undefined {
 export function suspectsText(suspects: readonly ISuspect[]): string {
 	return `Somebody who read the changes, and tried nothing, thinks that this goes wrong:
 ${suspects.map(s => `- ${s.must}\n  He says: ${s.what}\n  What leads there: ${s.from}`).join('\n')}
-He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives. What does go wrong is in "wrong" of your reply, with the number of the case it belongs to, and with "case":"none" when it belongs to none. Of what is fine, or of what you have found already, say nothing.`;
+He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives. What does go wrong is in "wrong" of your reply, each with "case":"none". Of what is fine, or of what you have found already, say nothing.`;
 }
 
 /** What the look is asked for once more: verdicts that are missing, proofs that prove nothing, and what it calls right although that was not seen, or something else was. */
@@ -646,7 +648,7 @@ export function findingsMessage(findings: readonly IFinding[], list: LookList): 
 	const texts = [...points].map(([p, fs], i) => [
 		`${i + 1}. ${oneLine(p.point)}${p.from === 'request' ? '' : ` (${p.from})`}`,
 		...fs.flatMap(f => [
-			`   Wrong: ${list.caseOf(f.id)!.case.text}. ${f.what}${f.seen ? `\n   Seen: ${f.seen}` : ''}${f.isDoubt ? '\n   (The one who tried it calls it right all the same: judge by the words of the request.)' : ''}`,
+			`   Wrong: ${saysToo(list.caseOf(f.id)!.case.text, f.what) ? '' : `${list.caseOf(f.id)!.case.text}. `}${f.what}${f.seen ? `\n   Seen: ${f.seen}` : ''}${f.isDoubt ? '\n   (The one who tried it calls it right all the same: judge by the words of the request.)' : ''}`,
 			...(f.proof ? [`   This command shows it, it has to end with 0:\n${f.proof.split('\n').map(l => `      ${l}`).join('\n')}${f.output ? `\n   Now it prints: ${cutMiddle(f.output, 600)}` : ''}`] : [])
 		]),
 		...(p.cases.length > 1 ? [`   All cases of this point: ${p.cases.map(c => c.text).join('; ')}`] : [])
@@ -691,7 +693,7 @@ export const NOBODY_LOOKED = 'Nobody else looked at the finished work';
 export const NO_COMMANDS = 'Run commands is off for this card, and a command that changes something was not allowed. So this run cannot build, test or commit anything. Switch Run commands on in the card to have that done.';
 /** ... and what the AI reads each time. */
 export const GO_ON_WITHOUT = 'Run commands is off for this card: a build, a test or a commit does not run here. Do not ask for another one. Write everything that can be written without it, read your changes through once, then give your final answer and say what was not built, tested or committed.';
-export const ONLY_READ = 'The finished work was only read and not tried: Run commands was off when this run began';
+export const ONLY_READ = 'The finished work was only read and not tried: Run commands is off for this card';
 /** So many cases are named that were not checked. */
 const NAMED = 8;
 

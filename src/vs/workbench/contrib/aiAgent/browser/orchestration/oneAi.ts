@@ -3,6 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { isEqualOrParent } from '../../../../../base/common/extpath.js';
+import { relative } from '../../../../../base/common/path.js';
+import { isLinux } from '../../../../../base/common/platform.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
@@ -20,7 +23,7 @@ import { openPoints } from '../../common/orchestration/jobText.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import {
 	bothOutputs, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IOutput, IRan, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NO_COMMANDS, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ONLY_READ,
-	pointsOfChanges, printedOf, READ_PROMPT, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
+	pointsOfChanges, printedOf, READ_PROMPT, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -61,6 +64,9 @@ const SLOW_MS = 10_000;
 const NO_OLD = 'Nobody saw what came out before the work, so nobody knows whether it is the same';
 const NOT_SEEN = 'It was only read, and nothing that came out shows it';
 const DISAGREE = 'One AI calls it right, another one does not';
+const STOPPED = 'Stopped before anybody could tell';
+/** What was compared of a case: when it is the same again, nobody compares it again. */
+const seenOf = (...seen: readonly unknown[]) => JSON.stringify(seen);
 /** Python would keep what it made of an old file, and take it for the new one that comes back in the same second with the same length. */
 const NO_PYC = 'export PYTHONDONTWRITEBYTECODE=1\n';
 const NO_COPY = 'There is no copy of the files as they were before the work.';
@@ -491,7 +497,7 @@ class OneAi {
 			return undefined;
 		}
 		this.look = look;
-		this.noteLook(look);
+		this.noteLook(look, token.isCancellationRequested);
 		if (token.isCancellationRequested) {
 			return undefined;
 		}
@@ -568,12 +574,13 @@ class OneAi {
 			const isOld = changes.some(c => c.before !== undefined);
 			let hasOld = commands && isOld;
 			const diff = diffsText(changes, DIFF_CHARS);
-			const more = pointsOfChanges(changes);
+			const inProject = changes.map(c => ({ ...c, path: this.inProject(c.path) }));
+			const more = pointsOfChanges(inProject);
 			if (more) {
 				list.add(more, []);
 			}
 			// (there is no last line of a decision in a text, and nobody calls it)
-			if (changes.some(c => isCode(c.path))) {
+			if (inProject.some(c => isCode(c.path))) {
 				reading = this.readChanges(diff, readStop.token).then(found => { suspects = found; });
 			}
 			const time = budget.timeLeftMs();
@@ -661,7 +668,7 @@ class OneAi {
 					noProof.forEach(f => askedProof.add(f.id));
 					const missing = withoutVerdict(read, list);
 					const printed = printedOf(outputs, list);
-					const of = (id: string) => JSON.stringify([read.right.get(id), printed.get(id)]);
+					const of = (id: string) => seenOf(read.right.get(id), printed.get(id));
 					const fresh = new Map([...read.right].filter(([id]) => compared.get(id)?.of !== of(id)));
 					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld }, t), reading]);
 					const say = tellSuspects();
@@ -691,6 +698,12 @@ class OneAi {
 		}
 		if (!verdict) {
 			return undefined;
+		}
+		if (token.isCancellationRequested) {
+			// (in the middle: what a command showed counts, and what was compared without a doubt)
+			const printed = printedOf(outputs, list);
+			const unsure = [...verdict.right].filter(([id, seen]) => compared.get(id)?.of !== seenOf(seen, printed.get(id)) || compared.get(id)!.doubt).map(([id]) => id);
+			return { list, verdict: notSeen(verdict, new Map(unsure.map(id => [id, STOPPED]))), findings: findings.filter(f => f.proof), text };
 		}
 		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
 		const other = doubts.flatMap((d): IFinding[] => d.other === undefined ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true }]);
@@ -864,6 +877,12 @@ class OneAi {
 	}
 
 	/** Every file the job changed, as it was before and as it is now. */
+	/** The path without the folder of the project: what stands above it says nothing about the file. */
+	private inProject(path: string): string {
+		const folder = this.host.folders?.().find(f => isEqualOrParent(path, f, !isLinux));
+		return folder ? relative(folder, path) : path;
+	}
+
 	private async allChanges(): Promise<readonly IFileBeforeAfter[]> {
 		const { from, paths } = this.changedSoFar();
 		return from && this.host.points && paths.length ? this.host.points.since(from, paths) : [];
@@ -972,7 +991,7 @@ class OneAi {
 	}
 
 	/** What the look saw goes into the job. */
-	private noteLook({ list, verdict, findings }: ILook): void {
+	private noteLook({ list, verdict, findings }: ILook, isStopped: boolean): void {
 		this.noteList(findings);
 		for (const id of list.ids()) {
 			const wrong = findings.filter(x => x.id === id);
@@ -981,10 +1000,10 @@ class OneAi {
 			} else if (verdict.right.has(id)) {
 				this.got(id, 'pass', undefined, verdict.right.get(id));
 			} else {
-				this.got(id, 'not_run', verdict.notTried.find(x => x.id === id)?.why || SAYS_NOTHING);
+				this.got(id, 'not_run', verdict.notTried.find(x => x.id === id)?.why || (isStopped ? STOPPED : SAYS_NOTHING));
 			}
 		}
-		this.noteRequirements(list);
+		this.noteRequirements(list, isStopped);
 	}
 
 	/** The test case of the job ("T1/S1/C7") for a number of the list ("2.3"). In a run that goes on it has one already. */
@@ -1009,13 +1028,17 @@ class OneAi {
 		this.store.add({ e: 'got', on: STEP, n: this.attempt.n, id: this.caseId(id), got, ...(why ? { why: mask(why) } : {}), ...(evidence ? { evidence: mask(evidence) } : {}) });
 	}
 
-	private noteRequirements(list: LookList): void {
+	private noteRequirements(list: LookList, isStopped: boolean): void {
 		const { check } = this.attempt;
-		this.corrected.clear();
 		for (const p of list.points) {
-			const of = (is: (got: CaseResult) => boolean) => p.cases.flatMap(c => check.filter(r => r.id === this.caseId(c.id) && is(r.got)).map(r => this.host.mask(r.why ? `${c.text}: ${r.why}` : c.text)));
+			const of = (is: (got: CaseResult) => boolean) => p.cases.flatMap(c => check.filter(r => r.id === this.caseId(c.id) && is(r.got)).map(r => this.host.mask(!r.why || saysToo(c.text, r.why) ? c.text : `${c.text}: ${r.why}`)));
 			const [failed, unseen] = [of(got => got === 'fail'), of(got => got !== 'fail' && got !== 'pass')];
 			const state = failed.length ? failed.length < p.cases.length ? 'partly' : 'not_met' : unseen.length ? 'open' : 'met';
+			if (isStopped && state === 'open') {
+				// (nobody came to an end with it: what was known of it before stays)
+				continue;
+			}
+			this.corrected.delete(`R${p.n}`);
 			this.store.add({ e: 'req_state', id: `R${p.n}`, state, ...(failed.length ? { missing: inOneLine(failed) } : unseen.length ? { now: 'not_checked' as const, why: inOneLine(unseen) } : {}) });
 		}
 	}
@@ -1086,7 +1109,7 @@ class OneAi {
 				this.got(id, 'not_run', verdict.notTried.find(x => x.id === id)?.why || SAYS_NOTHING);
 			}
 		}
-		this.noteRequirements(list);
+		this.noteRequirements(list, token.isCancellationRequested);
 		if (token.isCancellationRequested) {
 			return;
 		}
@@ -1096,6 +1119,11 @@ class OneAi {
 	}
 
 	// ----- the end -----
+
+	/** Why the finished work counts as not checked. */
+	private get notThrough(): string {
+		return this.look ? 'The check of the finished work was stopped before its end' : `${NOBODY_LOOKED}: ${this.notLooked ?? 'the check came to nothing'}`;
+	}
 
 	private end(result: IAgentLoopResult): IJobResult {
 		const { store, budget, host, step, task } = this;
@@ -1108,7 +1136,7 @@ class OneAi {
 		const reason: AgentStopReason | undefined = cancelled ? 'cancelled' : result.stopReason === 'done' || result.stopReason === 'no_progress' && (this.text || this.notReached) || accepted ? undefined : result.stopReason;
 		const silent = !reason && !this.text && this.notReached === undefined;
 		if (!reason && !accepted && !silent && this.notReached === undefined) {
-			store.add({ e: 'judge', on: STEP, n: this.attempt.n, by: 'program', progress: 'progress', decision: 'continue', why: `${NOBODY_LOOKED}: ${this.notLooked ?? 'the check came to nothing'}` });
+			store.add({ e: 'judge', on: STEP, n: this.attempt.n, by: 'program', progress: 'progress', decision: 'continue', why: this.notThrough });
 		}
 		if (reason || silent || this.notReached !== undefined) {
 			const why = this.notReached ?? (silent ? SILENT : describeStopReason(reason!, result.error && host.mask(result.error)));
@@ -1121,7 +1149,7 @@ class OneAi {
 			}
 		} else {
 			const open = check.filter(r => r.got !== 'pass').length;
-			const why = !accepted ? `${NOBODY_LOOKED}: ${this.notLooked ?? 'the check came to nothing'}` : this.onlyRead ? ONLY_READ : undefined;
+			const why = !accepted ? this.notThrough : this.onlyRead ? ONLY_READ : undefined;
 			store.add({ e: 'step_state', id: STEP, state: accepted && !open && !why ? 'accepted' : 'unproven', ...(why ? { why } : {}) });
 			const files = [...new Map(step.attempts.flatMap(a => a.files).map(f => [f.path, f])).values()];
 			store.add({ e: 'result', task: TASK, text: host.mask(this.text), files });
