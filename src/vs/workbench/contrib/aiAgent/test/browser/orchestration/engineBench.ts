@@ -34,7 +34,7 @@ export interface IWorkTurn { readonly text?: string; readonly tools?: readonly {
 /** `read` is the newest message of the conversation, `first` its beginning. */
 export type WorkTurn = IWorkTurn | ((read: string, first: string) => IWorkTurn);
 /** What a role answers: JSON, a text as it is, tool calls (act), or an error of the server. `n`: the how many-th call of this role. */
-type RoleReply = (user: string, n: number) => object | string;
+type RoleReply = (user: string, n: number) => object | string | Promise<object | string>;
 
 export interface IScript {
 	readonly planner?: RoleReply;
@@ -177,7 +177,7 @@ export class EngineBench {
 
 	// ----- the model -----
 
-	private reply(system: string, messages: readonly { readonly role: string; readonly content: string }[]): ScriptedReply {
+	private async reply(system: string, messages: readonly { readonly role: string; readonly content: string }[]): Promise<ScriptedReply> {
 		const first = messages.find(m => m.role === 'user')!.content;
 		const last = messages[messages.length - 1].content;
 		const role = nameOf(system);
@@ -194,7 +194,7 @@ export class EngineBench {
 			}
 			return { text: now.text, tools: now.tools?.map((t, i) => ({ ...t, id: `c${n}_${i}` })), usage };
 		}
-		const said = this.script[role]?.(last, n) ?? this.usual(role, last);
+		const said = await this.script[role]?.(last, n) ?? this.usual(role, last);
 		const calls = (said as IWorkTurn).tools;
 		return calls ? { tools: calls.map((t, i) => ({ ...t, id: `r${n}_${i}` })), usage } : { text: typeof said === 'string' ? said : JSON.stringify(said), usage };
 	}
@@ -232,7 +232,7 @@ export class EngineBench {
 			this.sent.push(options.data as string);
 			const textOf = (content: string | IPart[] | null) => Array.isArray(content) ? content.map(p => p.text ?? `[picture ${p.image_url?.url}]`).join('\n') : content ?? '';
 			const by = nameOf(textOf(system.content));
-			const said = this.reply(by ? textOf(system.content) : '', messages.map(m => ({ role: m.role, content: textOf(m.content) })));
+			const said = await this.reply(by ? textOf(system.content) : '', messages.map(m => ({ role: m.role, content: textOf(m.content) })));
 			if (typeof (said as { status?: number }).status === 'number') {
 				const { status, error } = said as { status: number; error: string };
 				return { res: { statusCode: status, headers: {} }, stream: bufferToStream(VSBuffer.fromString(error)) };

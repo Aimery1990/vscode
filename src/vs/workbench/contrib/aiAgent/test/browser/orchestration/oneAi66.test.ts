@@ -14,6 +14,8 @@ import { act, EngineBench, IScript, read, say, tool, write } from './engineBench
 const attempt = (command: string, before?: boolean) => ({ name: TRY_COMMAND_TOOL, args: { command, ...(before ? { before } : {}) } });
 const wrong = (proof?: string, more = {}) => ({ wrong: [{ case: '1.1', what: 'It says green', seen: 'a.txt says: green', ...(proof ? { proof } : {}) }], ...more });
 const RIGHT = { right: [{ case: '1.1', seen: 'a.txt says: red' }] };
+/** ... of a changed program: what the request does not speak of is a case of its own. */
+const BOTH_RIGHT = { right: [...RIGHT.right, { case: '2.1', seen: 'the same as before' }] };
 const command = (command: string) => ({ name: RUN_COMMAND_TOOL, args: { command } });
 
 /** Every command takes a minute. */
@@ -554,43 +556,64 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		b.refuse = 'Not run: nobody answered.';
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([b.story('note').length, b.count('T1'), read.map(t => /Not run: nobody answered\.\n\nRun commands is off for this card/.test(t))], [1, 4, [true, true]]);
-		assert.match(b.story('note')[0], /Switch Run commands on in the card and press Continue/);
+		assert.match(b.story('note')[0], /Switch Run commands on in the card to have that done/);
 		assert.match(r.finalText, /Not checked:\n- The finished work was only read/);
 	});
 
-	test('somebody reads the changes meanwhile: what he thinks is wrong is one more case, and the look finds out', async () => {
-		const seen: string[] = [];
-		const suspect = { must: 'b.txt is not there: nothing is written', what: 'a.txt:1 writes it all the same' };
-		const script = (is: 'right' | 'wrong'): IScript => ({
-			faults: () => ({ faults: [suspect, { must: '', what: 'a guess' }] }),
-			look: (user, n) => { seen.push(user); return n ? { [is]: [{ case: '2.1', seen: 'tried', what: 'It is written', proof: 'has b.txt here' }] } : RIGHT; },
-			work: { T1: [act(write('a.txt', 'red')), say('It is red now.'), ...(is === 'wrong' ? [act(write('b.txt', 'here')), say('It is red.')] : [])] }
-		});
-		const fine = bench({ 'a.txt': 'blue' }, script('right'));
-		const r = await fine.run(runOneAi);
-		assert.match(fine.readBy('faults'), /=== THE REQUEST[^]*-blue[^]*\+red/);
-		assert.match(seen[1], /tried nothing, thinks that these cases go wrong[^]*- 2\.1: b\.txt is not there: nothing is written\n  He says: a\.txt:1 writes it all the same\n/);
-		assert.doesNotMatch(seen[1], /a guess|says nothing about these cases/);
-		assert.deepStrictEqual([r.finalText, r.stopReason, fine.count('look'), fine.count('faults')], ['It is red now.', 'done', 2, 1]);
-		const bad = bench({ 'a.txt': 'blue' }, script('wrong'));
-		await bad.run(runOneAi);
-		assert.match(bad.readBy('T1', 2), /1\. No fault in what was changed \(AnyAgent\)\n   Wrong: b\.txt is not there: nothing is written\. It is written/);
+	/** `on: 'none'`: it belongs to no case of the list. */
+	const suspects = (is: 'right' | 'wrong', on = 'none'): IScript => ({
+		faults: () => ({ faults: [{ must: 'b.txt is not there: nothing is written', from: 'a new folder has no b.txt', what: 'a.js:1 writes it all the same' }, { must: '', from: 'a.js', what: 'a guess' }, { must: 'a.js gets 7', what: 'a guess: nothing here gives a number' }] }),
+		look: (_user, n) => n < 2 ? act(attempt('has a.js red')) : { ...BOTH_RIGHT, ...(is === 'wrong' ? { right: BOTH_RIGHT.right.filter(x => x.case !== on), wrong: [{ case: on, seen: 'tried', what: 'It is written', proof: 'has b.txt here' }] } : {}) },
+		work: { T1: [act(write('a.js', 'red')), say('It is red now.'), ...(is === 'wrong' ? [act(write('b.txt', 'here')), say('It is red.')] : [])] }
 	});
 
-	test('who reads the changes is through early: the look is told with the result of its next command', async () => {
-		const b = bench({ 'a.txt': 'blue' }, {
-			faults: () => ({ faults: [{ must: 'b.txt stays away', what: 'it is written' }] }), look: (_user, n) => n < 2 ? act(attempt('has a.txt red')) : { right: [{ case: '1.1', seen: 'red' }, { case: '2.1', seen: 'there is no b.txt' }] },
-			work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] }
+	test('somebody reads the changes meanwhile: the look finds out whether he is right; when he is not, nothing is left of it', async () => {
+		const fine = bench({ 'a.js': 'blue' }, suspects('right'));
+		const r = await fine.run(runOneAi);
+		assert.match(fine.readBy('faults'), /=== THE REQUEST[^]*-blue[^]*\+red/);
+		const told = [0, 1, 2, 3].map(n => fine.readBy('look', n)).filter(t => /tried nothing, thinks that this goes wrong/.test(t));
+		assert.match(told[0], /- b\.txt is not there: nothing is written\n  He says: a\.js:1 writes it all the same\n  What leads there: a new folder has no b\.txt\n/);
+		assert.doesNotMatch(told[0], /a guess/);
+		assert.deepStrictEqual([r.finalText, r.stopReason, fine.count('faults'), fine.count('compare'), fine.count('T1'), fine.store.job.requirements.map(x => x.title)], ['It is red now.', 'done', 1, 1, 2, ['Make it red', 'Everything else is as before']]);
+	});
+
+	test('... and when he is right it goes back, with the case it belongs to or as something beside the list', async () => {
+		const beside = bench({ 'a.js': 'blue' }, suspects('wrong'));
+		await beside.run(runOneAi);
+		assert.match(beside.readBy('T1', 2), /1\. Nothing else is wrong \(AnyAgent\)\n   Wrong: Beside the cases above\. It is written\n   Seen: tried\n   This command shows it/);
+		const mine = bench({ 'a.js': 'blue' }, suspects('wrong', '1.1'));
+		const r = await mine.run(runOneAi);
+		assert.match(mine.readBy('T1', 2), /1\. Make it red\n   Wrong: a\.txt says red\. It is written/);
+		assert.deepStrictEqual([r.finalText, r.stopReason], ['It is red.', 'done']);
+	});
+
+	test('the look is through before the one who reads the changes: it is told after its reply, and what it said is compared meanwhile', async () => {
+		let compared = false;
+		const b = bench({ 'a.js': 'blue' }, {
+			...suspects('right'), look: () => BOTH_RIGHT, compare: () => { compared = true; return { other: [] }; },
+			faults: async () => { for (let i = 0; i < 200 && !compared; i++) { await new Promise(done => setTimeout(done, 1)); } return { faults: compared ? [{ must: 'x', from: 'y', what: 'z' }] : [] }; }
 		});
 		const r = await b.run(runOneAi);
-		assert.match(b.readBy('look', 1) + b.readBy('look', 2), /- 2\.1: b\.txt stays away/);
-		assert.deepStrictEqual([r.stopReason, b.count('look')], ['done', 3]);
+		assert.match(b.readBy('look', 1), /- x\n  He says: z/);
+		assert.deepStrictEqual([r.stopReason, r.finalText, b.count('look'), b.count('compare')], ['done', 'It is red now.', 2, 1]);
+	});
+
+	test('Stop while it waits for the one who reads the changes: what the look proved is kept', async () => {
+		const b: EngineBench = bench({ 'a.js': 'blue' }, { look: () => wrong('has a.js red'), faults: async () => { await new Promise(done => setTimeout(done, 30)); b.stop.cancel(); return { faults: [] }; }, work: { T1: [act(write('a.js', 'green')), say('It is red now.')] } });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([r.stopReason, b.story('got'), b.store.job.requirements[0].state], ['cancelled', ['got T1/S1/C1 fail', 'got T1/S1/C2 not_run'], 'not_met']);
+	});
+
+	test('nobody wrote the list: the look is asked for it, also when AnyAgent has points of its own', async () => {
+		const b = bench({ 'a.js': 'blue' }, { list: () => ({}), look: (_user, n) => n === 1 ? act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.js says red'] }] } }) : n ? { right: [{ case: '2.1', seen: 'red' }] } : { right: [{ case: '1.1', seen: 'as before' }] }, work: { T1: [act(write('a.js', 'red')), say('It is red now.')] } });
+		await b.run(runOneAi);
+		assert.match(b.readBy('look', 1), /First write your list with list_points/);
 	});
 
 	test('nobody reads the changes when there are none, and a reply nobody can read stops nothing', async () => {
 		const question = bench({ 'a.txt': 'blue' }, { work: { T1: [act(read('a.txt')), say('It is blue.')] } });
 		await question.run(runOneAi);
-		const b = bench({ 'a.txt': 'blue' }, { faults: () => 'It looks fine.', work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
+		const b = bench({ 'a.js': 'blue' }, { faults: () => 'It looks fine.', look: () => BOTH_RIGHT, work: { T1: [act(write('a.js', 'red')), say('It is red now.')] } });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([question.count('faults'), b.count('faults'), r.finalText, r.stopReason], [0, 2, 'It is red now.', 'done']);
 	});
@@ -599,7 +622,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? RIGHT : act(read('a.txt')), compare: () => ({ other: [], nothing_seen: ['1.1'] }), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { runCheck: undefined });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([r.stopReason, b.commands, b.count('look'), b.story('step_state').at(-1)], ['done', [], 2, 'T1/S1 unproven']);
-		assert.strictEqual(r.finalText, 'It is red now.\n\nNot checked:\n- The finished work was only read, nothing was run: Run commands is off for this card');
+		assert.strictEqual(r.finalText, 'It is red now.\n\nNot checked:\n- The finished work was only read and not tried: Run commands was off when this run began');
 		assert.match(b.sent.find(t => /HOW YOU LOOK/.test(t))!, /Everything that only shows when it is run, or that only a command can do/);
 		assert.match(b.readBy('look', 1), /red/);
 		assert.match(b.readBy('look', 0), /It is red now/);

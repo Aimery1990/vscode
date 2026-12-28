@@ -896,13 +896,13 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			files: { 'a.txt': 'green' }, config: ONE, roles: { ...listRed, look: () => isWrong('has a.txt red') },
 			work: { T1: [act(write('a.txt', 'blue')), say('It is red now.'), act(write('a.txt', 'red')), say('It is red.')] }
 		});
-		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list faults look', 'red']);
+		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look', 'red']);
 		assert.match(readBy(b, 'T1', 2), /Somebody else tried your work[^]*It is blue[^]*has a\.txt red/);
 		assert.deepStrictEqual(b.commands.slice(1).filter(c => !c.startsWith('git rev-parse ')), ['has a.txt red', 'has a.txt red'], 'the proof, before and after the repair');
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
 		assert.deepStrictEqual(r.intent!.items.map(x => [x.state, x.made?.changes]), [['done', ['a.txt']]]);
 		// (each of the three roles reports 110 tokens, as every turn of the AI)
-		assert.strictEqual(r.usage.total, 770);
+		assert.strictEqual(r.usage.total, 660);
 		const events = await b.eventsOf(r);
 		assert.deepStrictEqual(events.saved, events.live);
 		const tools = b.transport.roleRequests.flatMap(x => ((x.req.body.tools ?? []) as { function: { name: string } }[]).map(t => t.function.name));
@@ -919,7 +919,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([first.stopReason, !!first.progress?.job], ['no_progress', true]);
 		assert.match(String(first.output), /^It is red\.\n\nNot finished:\n- "Make it red" is not met/);
 		const again = await b.run({ resume: first.progress, config: { agentEffort: 'thorough' }, roles: listRed, work: { T1: [act(write('a.txt', 'red')), say('Now it is red.')] } });
-		assert.deepStrictEqual([again.output, endOf(again), again.job!.id === first.job!.id, rolesOf(b)], ['Now it is red.', { stopReason: 'done', done: '1 of 1', continues: false }, true, 'faults look compare']);
+		assert.deepStrictEqual([again.output, endOf(again), again.job!.id === first.job!.id, rolesOf(b)], ['Now it is red.', { stopReason: 'done', done: '1 of 1', continues: false }, true, 'look compare']);
 		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /You began this work in an earlier run[^]*is not met/);
 	});
 

@@ -69,7 +69,7 @@ export const LIST_PROMPT = `You write down what has to be true when a request is
 - A case is a small example: what is there, what is done, and exactly what must come out ("three bookings of 1.5 h in March, one of them taken out: the sum for March is 3 h").
 - What the request itself says has to stay as it is ("the old report stays exactly as it is", "change nothing else there") goes into "as_before" and not into "cases". Later the same is run on the old files and on the new ones, and the very same has to come out, also when the new things are used. What is wrong today, what is new, that something goes on working and that all tests pass are ordinary cases.
 - No case without words for it. Where the request leaves open what happens, there is no case. Two cases that would find the same fault are one.
-- Tests or a description that are asked for are one case each: they are there for the new things, and all tests pass. What exactly they cover is not your matter.
+- Tests or a description that are asked for are one case each: they are there for the new things, and all tests pass. There is no case for what else they could cover or say.
 - With six points or more, also give "stages": 2 to 6 parts of the work a reader would see it in, each with a short title and the ones it builds on, and with each point the title of its stage. They are only for the reader, and nothing in them is a requirement.`;
 
 const SAME_AS_BEFORE = `Something else than before is wrong, also something longer or in better words, unless the words of the request ask for it, or it comes along with what they ask for (the new option in the help, the new entry in a list).`;
@@ -217,6 +217,8 @@ function listIn(text: string): unknown {
 }
 
 const BESIDE = 'Nothing else is wrong';
+/** Where a point is from that no one asked for: every work is looked at for it. */
+const OWN = 'AnyAgent';
 /** From so many points on a list has stages, and at most so many. */
 const STAGES = { points: 6, most: 8 };
 
@@ -309,7 +311,7 @@ export class LookList {
 	also(what: string): string {
 		let to = this.points.find(p => p.point === BESIDE);
 		if (!to) {
-			this.points.push(to = { n: this.points.length + 1, from: 'AnyAgent', point: BESIDE, cases: [] });
+			this.points.push(to = { n: this.points.length + 1, from: OWN, point: BESIDE, cases: [] });
 		}
 		const had = this.besides.get(key(what));
 		const id = had ?? `${to.n}.${to.cases.length + 1}`;
@@ -331,6 +333,11 @@ export class LookList {
 			const open = all.filter(p => !isIn(p));
 			return open.length ? [`of ${d.name}: ${open.map(p => numberOf(p) ?? oneLine(p, 60)).join(', ')}`] : [];
 		});
+	}
+
+	/** Somebody wrote down what was asked for. */
+	get isWritten(): boolean {
+		return this.points.some(p => p.from !== OWN);
 	}
 
 	get size(): number {
@@ -361,6 +368,9 @@ const NO_DATA = /(?:^|[/\\])(?:package|tsconfig|composer|manifest)[^/\\]*\.json$
 /** Tests, texts and settings: nobody calls them. */
 const NO_CODE = /(?:^|[/\\])(?:tests?|__tests__|specs?|docs?)[/\\]|(?:^|[/\\])test_[^/\\]*$|[._-](?:test|spec)s?\.\w+$|\.(?:md|txt|rst|adoc|lock|jsonl?|ya?ml|toml|ini|cfg)$/i;
 
+/** Somebody calls it, or it runs. */
+export const isCode = (path: string) => !(DATA_FILE.test(path) && !NO_DATA.test(path)) && !NO_CODE.test(path);
+
 /** Up to `most` files each for itself, the others together. */
 const upTo = (most: number, files: readonly string[]) => files.length > most ? [...files.slice(0, most - 1), files.slice(most - 1).join(', ')] : files;
 
@@ -371,10 +381,10 @@ const upTo = (most: number, files: readonly string[]) => files.length > most ? [
 export function pointsOfChanges(changed: readonly { readonly path: string; readonly before?: string; readonly after?: string }[]): Record<string, unknown> | undefined {
 	const files = changed.filter(f => f.before !== undefined && f.after !== undefined).map(f => f.path);
 	const data = files.filter(f => DATA_FILE.test(f) && !NO_DATA.test(f));
-	const code = files.filter(f => !data.includes(f) && !NO_CODE.test(f));
+	const code = files.filter(isCode);
 	const points = [
-		{ from: 'AnyAgent', point: 'Everything else is as before', cases: upTo(10, code).map(f => `${f}: what the request does not speak of gives the very same as before the work`) },
-		{ from: 'AnyAgent', point: 'The data of the user is still his', cases: upTo(6, data).map(f => `${f}: everything that was in it before is still in it, and what is new in it the request asks for by its words; nothing was added as an example`) }
+		{ from: OWN, point: 'Everything else is as before', cases: upTo(10, code).map(f => `${f}: what the request does not speak of gives the very same as before the work`) },
+		{ from: OWN, point: 'The data of the user is still his', cases: upTo(6, data).map(f => `${f}: everything that was in it before is still in it, and what is new in it the request asks for by its words; nothing was added as an example`) }
 	].filter(p => p.cases.length);
 	return points.length ? { points } : undefined;
 }
@@ -524,11 +534,11 @@ function printedText({ now, before, but }: IPrinted): string {
 const COMPARE_AT_ONCE = 12;
 
 /** In groups that are asked at the same time: a long list takes minutes, and more is overlooked in it. */
-export function compareRequests(right: IVerdict['right'], list: LookList, printed: ReadonlyMap<string, readonly IPrinted[]>, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly changed: readonly string[]; readonly language?: string }): { readonly ids: readonly string[]; readonly text: string }[] {
+export function compareRequests(right: IVerdict['right'], list: LookList, printed: ReadonlyMap<string, readonly IPrinted[]>, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly changed: readonly string[]; /** A file that was there is another one now. */ readonly hasOld: boolean; readonly language?: string }): { readonly ids: readonly string[]; readonly text: string }[] {
 	const all = [...right].map(([id, seen]) => {
 		const { point, case: c } = list.caseOf(id)!;
 		const all = printed.get(id) ?? [];
-		const tries = [...all.map(printedText), ...(c.asBefore && all.every(t => t.before === undefined) ? ['Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
+		const tries = [...all.map(printedText), ...(o.hasOld && c.asBefore && all.every(t => t.before === undefined) ? ['Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
 		return { id, text: `${id}\n   Asked for: ${oneLine(point.point, 300)}\n   Must come out${c.asBefore ? ', the same as before' : ''}: ${c.text}${tries ? `\n   ${tries}` : ''}\n   He says he saw: ${seen || '(nothing was said)'}` };
 	});
 	const groups = Math.ceil(all.length / COMPARE_AT_ONCE);
@@ -579,10 +589,10 @@ Go through the changes place by place, and look up in the project what you need:
 1. Does it do what the words of the request ask for, for everything that can come here and not only for the examples in it? Look at the last line of a decision: what happens to everything nobody thought of.
 2. Whom does it reach beside those it is meant for: other callers, other parts of the program, other moments? Does something change for them that nobody asked for?
 3. What becomes of data and settings that were saved before this change, and do not have what is new?
-A fault is something that comes out wrong for somebody. You can name the situation, and the lines that make it go wrong, and you have followed them to their end. The situation can happen in this project as it is: its own code, whoever uses it, or its saved data lead there. A value that nothing here ever gives is none. No guesses, no style, no wishes, no missing tests, nothing that was the same before the change. Most works have none or one.
-Reply with JSON only: {"faults":[{"must":"<the situation, and what has to come out in it, as one short example>","what":"<what comes out instead, and why: the file, the line, and what the code does there>"}]}, the worst first, at most 5. When there is none: {"faults":[]}. In a text write ' for a quotation mark.`;
+A fault is something that comes out wrong for somebody. You can name the situation, and the lines that make it go wrong, and you have followed them to their end. The situation can happen in this project as it is: its own code, whoever uses it, or its saved data lead there, and you say which. A value that nothing here ever gives is no fault. No guesses, no style, no wishes, no missing tests, nothing that was the same before the change. Most works have none or one.
+Reply with JSON only: {"faults":[{"must":"<the situation, and what has to come out in it, as one short example>","from":"<what leads there in this project: the file and line that gives such a value, what its user does, or the saved file it is in>","what":"<what comes out instead, and why: the file, the line, and what the code does there>"}]}, the worst first, at most 5. When there is none: {"faults":[]}. In a text write ' for a quotation mark.`;
 
-export interface ISuspect { readonly must: string; readonly what: string }
+export interface ISuspect { readonly must: string; /** What leads there in this project. */ readonly from: string; readonly what: string }
 
 export function readRequest(o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly diff: string; readonly language?: string }): string {
 	return [
@@ -592,23 +602,17 @@ export function readRequest(o: { readonly message: string; readonly rules?: stri
 	].filter(x => x).join('\n\n');
 }
 
-/** Undefined: the reply cannot be read. */
+/** Undefined: the reply cannot be read. Whoever cannot say what leads there has made it up. */
 export function readSuspects(reply: string): readonly ISuspect[] | undefined {
 	const json = roleJsonIn(reply);
-	return json?.faults !== undefined ? saidObjects(json.faults, 'what').map(f => ({ must: said(f.must), what: said(f.what) })).filter(f => f.must && f.what).slice(0, 5) : undefined;
+	return json?.faults !== undefined ? saidObjects(json.faults, 'what').map(f => ({ must: said(f.must).trim(), from: said(f.from).trim(), what: said(f.what).trim() })).filter(f => f.must && f.from && f.what).slice(0, 5) : undefined;
 }
 
-const NO_FAULT = 'No fault in what was changed';
-
-/** They are cases like the others now. What the look reads of them. */
-export function suspectsText(suspects: readonly ISuspect[], list: LookList): string {
-	const before = new Set(list.ids());
-	list.add({ points: [{ from: 'AnyAgent', point: NO_FAULT, cases: suspects.map(s => s.must) }] }, []);
-	const told = list.ids().filter(id => !before.has(id)).map(id => {
-		const { text } = list.caseOf(id)!.case;
-		return `- ${id}: ${text}\n  He says: ${suspects.find(s => key(s.must) === key(text))?.what ?? ''}`;
-	});
-	return told.length ? `Somebody who read the changes, and tried nothing, thinks that these cases go wrong. They are in your list now:\n${told.join('\n')}\nHe can be mistaken: find out for each what really happens. Try it. Only where it cannot be run here, follow it in the code to its end; then the lines are what you saw.` : '';
+/** What the look reads of them. They are no cases of the list: one that turns out to be nothing leaves nothing behind. */
+export function suspectsText(suspects: readonly ISuspect[]): string {
+	return `Somebody who read the changes, and tried nothing, thinks that this goes wrong:
+${suspects.map(s => `- ${s.must}\n  He says: ${s.what}\n  What leads there: ${s.from}`).join('\n')}
+He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives. What does go wrong is in "wrong" of your reply, with the number of the case it belongs to, and with "case":"none" when it belongs to none. Of what is fine, or of what you have found already, say nothing.`;
 }
 
 /** What the look is asked for once more: verdicts that are missing, proofs that prove nothing, and what it calls right although that was not seen, or something else was. */
@@ -684,10 +688,10 @@ export function readStillWrong(reply: string): ReadonlyMap<number, { readonly is
 
 export const NOBODY_LOOKED = 'Nobody else looked at the finished work';
 /** Said once, when the first command is refused that changes something. */
-export const NO_COMMANDS = 'Run commands is off for this card, and a command that changes something was not allowed. So this run cannot build, test or commit anything. Switch Run commands on in the card and press Continue to have that done.';
+export const NO_COMMANDS = 'Run commands is off for this card, and a command that changes something was not allowed. So this run cannot build, test or commit anything. Switch Run commands on in the card to have that done.';
 /** ... and what the AI reads each time. */
 export const GO_ON_WITHOUT = 'Run commands is off for this card: a build, a test or a commit does not run here. Do not ask for another one. Write everything that can be written without it, read your changes through once, then give your final answer and say what was not built, tested or committed.';
-export const ONLY_READ = 'The finished work was only read, nothing was run: Run commands is off for this card';
+export const ONLY_READ = 'The finished work was only read and not tried: Run commands was off when this run began';
 /** So many cases are named that were not checked. */
 const NAMED = 8;
 

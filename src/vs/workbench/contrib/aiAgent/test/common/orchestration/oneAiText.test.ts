@@ -99,9 +99,9 @@ suite('AI-66 the list and the verdict of the look', () => {
 		const list = listOf({ point: 'Red', cases: Array.from({ length: 30 }, (_, i) => `case number ${i}`) });
 		const v = readVerdict(JSON.stringify({ right: list.ids().map(id => ({ case: id, seen: 'red' })) }), list);
 		assert.ok(typeof v !== 'string');
-		const groups = compareRequests(v.right, list, new Map(), { message: 'Make it red', known: [], changed: [] });
+		const groups = compareRequests(v.right, list, new Map(), { message: 'Make it red', known: [], changed: [], hasOld: false });
 		assert.deepStrictEqual([groups.length, groups.flatMap(g => [...g.text.matchAll(/^(1\.\d+)$/gm)].map(m => m[1])), groups.flatMap(g => g.ids)], [3, list.ids(), list.ids()]);
-		assert.deepStrictEqual(compareRequests(new Map(), list, new Map(), { message: 'Make it red', known: [], changed: [] }), []);
+		assert.deepStrictEqual(compareRequests(new Map(), list, new Map(), { message: 'Make it red', known: [], changed: [], hasOld: false }), []);
 	});
 
 	test('what has to be as before is marked in the list, and counts only when both outputs were seen', () => {
@@ -110,8 +110,9 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.strictEqual(list.text(), '1. (request) The report stays as it is\n   1.1 it has a new column\n   1.2 [as before] the old columns\n2. (request) The rest\n   2.1 [as before] one\n   2.2 [as before] two');
 		const v = { right: new Map([['1.1', ''], ['1.2', ''], ['2.1', '']]), wrong: [{ id: '2.2', what: 'x', seen: 'x' }], notTried: [] };
 		const printed = printedOf([{ text: '1.1: a\n2.1: c' }, { text: '1.2: b', old: '1.2: b' }], list);
-		const [{ text }] = compareRequests(v.right, list, printed, { message: 'Do what wish.md says', known: [{ kind: 'file', name: 'wish.md', text: 'The sums get two decimals.' }], changed: [], language: 'French' });
+		const [{ text }] = compareRequests(v.right, list, printed, { message: 'Do what wish.md says', known: [{ kind: 'file', name: 'wish.md', text: 'The sums get two decimals.' }], changed: [], hasOld: true, language: 'French' });
 		assert.match(text, /=== THE REQUEST[^]*wish\.md[^]*The sums get two decimals\.[^]*=== THE CHANGED FILES[^\n]*\nNone\.\n[^]*1\.1\n[^]*Must come out: it has a new column\n   Printed: 1\.1: a\n[^]*1\.2\n[^]*Must come out, the same as before: the old columns\n   Printed, the very same before the work and now: 1\.2: b\n[^]*2\.1\n[^]*   Printed: 2\.1: c\n   Then again\. Nobody ran it on the files as they were before the work\.\n[^]*in French/);
+		assert.doesNotMatch(compareRequests(v.right, list, printed, { message: 'Write new.txt', known: [], changed: ['new.txt'], hasOld: false })[0].text, /Nobody ran it/);
 		const out = (plain: string, note = '') => ({ plain, text: `${plain}${note}` });
 		assert.match(bothOutputs(out('1.1: a\n1.2: b'), out('1.1: c\n1.2: b'), list), /^ON THE OLD FILES:\n1\.1: a\n1\.2: b\n\nON THE FINISHED WORK:\n1\.1: c\n1\.2: b\n\nThe very same in both: 1\.2\n\nNot the same: 1\.1$/);
 		assert.match(bothOutputs(out('well'), out('well'), list), /^THE SAME CAME OUT [^]*\nwell\n\nNo line begins with "case"/);
@@ -134,7 +135,7 @@ suite('AI-66 the list and the verdict of the look', () => {
 		list.add({ points: [{ point: 'The report', as_before: ['all rows'] }] }, []);
 		const rows = (total: string) => `case 1.1: rows\n${Array.from({ length: 80 }, (_, i) => `row ${i} of the report: ${i === 40 ? total : i}`).join('\n')}`;
 		const printed = printedOf([{ text: rows('75 h'), old: rows('70 h') }], list);
-		const { text } = compareRequests(new Map([['1.1', '']]), list, printed, { message: 'Leave the report as it is', known: [], changed: ['report.py'] })[0];
+		const { text } = compareRequests(new Map([['1.1', '']]), list, printed, { message: 'Leave the report as it is', known: [], changed: ['report.py'], hasOld: true })[0];
 		assert.match(text, /Printed before the work: \.\.\. [^]*row 40 of the report: 70 h\nrow 41[^]* \.\.\.\n   Printed now: \.\.\. [^]*row 40 of the report: 75 h\nrow 41/);
 		assert.ok(text.length < 1500, String(text.length));
 	});
