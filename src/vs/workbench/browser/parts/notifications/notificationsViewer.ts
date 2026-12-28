@@ -157,6 +157,7 @@ class NotificationMessageRenderer {
 
 	static render(message: INotificationMessage, actionHandler?: IMessageActionHandler): HTMLElement {
 		const messageContainer = $('span');
+		messageContainer.classList.toggle('plain-lines', !!message.lines);
 
 		for (const node of message.linkedText.nodes) {
 			if (typeof node === 'string') {

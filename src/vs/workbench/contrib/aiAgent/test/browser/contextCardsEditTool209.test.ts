@@ -74,4 +74,20 @@ suite('CI-209 anyagent_edit_components: context_cards become {card title} in the
 		assert.deepStrictEqual(value.agentContextCards, []);
 		assert.strictEqual(value.agentEffort, 'low');
 	});
+
+	test('CI-273: both cards take quick / standard / deep as well as low / medium / high; low / medium / high is stored', async () => {
+		const s = store.add(new DisposableStore());
+		const { files, tool } = setup(s, 'freestyle', {});
+		await writeFreestyleSchema(files, folder, { id: 'freestyle', name: 'Freestyle', fields: [{ id: 'title', label: 'Title', type: 'text' }, { id: 'agent', label: 'Agent', type: 'ai_agent', agentGoal: 'G' }, { id: 'ask', label: 'Ask', type: 'prompt' }] } as ICustomModule);
+		for (const [sent, stored] of [['quick', 'low'], ['Standard', 'medium'], ['deep', 'high'], ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['default', 'default']]) {
+			for (const name of ['thinking', 'thinking_strength']) {
+				const out = json(await call(tool, [{ action: 'update', card: 'Agent', settings: { [name]: sent } }, { action: 'update', card: 'Ask', settings: { [name]: sent } }]));
+				assert.strictEqual(out.success, true, `${name} ${sent}: ${JSON.stringify(out)}`);
+				const fields = (await readFreestyleSchema(files, folder))!.fields!;
+				assert.deepStrictEqual([fields.find(f => f.id === 'agent')!.agentEffort, fields.find(f => f.id === 'ask')!.promptThinking], [stored, stored], `${name} ${sent}`);
+			}
+		}
+		const bad = json(await call(tool, [{ action: 'update', card: 'Ask', settings: { thinking: 'ultra' } }]));
+		assert.notStrictEqual(bad.success, true);
+	});
 });

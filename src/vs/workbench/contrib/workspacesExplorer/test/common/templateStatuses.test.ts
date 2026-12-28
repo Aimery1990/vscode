@@ -6,7 +6,8 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { isSealedTicketStatus } from '../../../customModules/common/templateVersions.js';
 import { decideStatusAfterRun, defaultBlockedStatus, defaultDoneStatus, defaultInProgressStatus } from '../../../workflowsManager/common/runCompletionStatus.js';
-import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, NO_STATUS_CHIP_TEXT, resolveTicketStatusChip } from '../../common/templateStatuses.js';
+import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, NO_STATUS_CHIP_TEXT, resolveTicketStatusChip, withAddedGlobalStatuses } from '../../common/templateStatuses.js';
+import { ITemplateStatusLike } from '../../common/ticketStatusPicker.js';
 import { buildTicketBoard } from '../../common/ticketBoardModel.js';
 import { applyStatusFilterWithPaths } from '../../common/ticketFilterPath.js';
 import { countSubtree } from '../../common/ticketSubtreeCount.js';
@@ -39,6 +40,26 @@ suite('Template statuses (CI-95)', () => {
 		assert.strictEqual(info.hasStatus('Completed'), false);
 		assert.strictEqual(info.getCategory('Completed'), 'Done');
 		assert.strictEqual(info.getColor('Completed'), '#34d399');
+	});
+
+	test('CI-293: a status added to the global template is offered by a workspace\'s older version too', () => {
+		const archived = { id: 'archived', label: 'Archived', color: '#38bdf8', category: 'Archived' as const };
+		const todo = { id: 'todo', label: 'Todo', category: 'Todo' as const };
+		const own: ITemplateStatusLike[] = [todo, { id: 'removed', label: 'Removed', category: 'Removed' as const }];
+		const info = buildTicketStatusInfo(withAddedGlobalStatuses(own, [...own, archived]));
+		assert.deepStrictEqual([...info.statuses], ['Todo', 'Removed', 'Archived']);
+		assert.strictEqual(info.getCategory('Archived'), 'Archived');
+		assert.strictEqual(info.initialStatus, 'Todo');
+		assert.strictEqual(own.length, 2);
+		// what the workspace's version knows stays as it is: renamed (same id), same name, hidden; nothing is removed
+		assert.strictEqual(withAddedGlobalStatuses(own, [{ ...todo, label: 'Backlog' }]), own);
+		assert.strictEqual(withAddedGlobalStatuses(own, [{ id: 'x1', label: 'todo' }]), own);
+		const hiddenOwn = [todo, { ...archived, hidden: true }];
+		assert.strictEqual(withAddedGlobalStatuses(hiddenOwn, [todo, archived]), hiddenOwn);
+		// a hidden global status is not added; without own statuses the system default stays
+		assert.strictEqual(withAddedGlobalStatuses(own, [todo, { ...archived, hidden: true }]), own);
+		assert.strictEqual(withAddedGlobalStatuses(undefined, [archived]), undefined);
+		assert.strictEqual(withAddedGlobalStatuses(own, undefined), own);
 	});
 
 	test('a template without statuses borrows exactly the system default (7 statuses, CI-104)', () => {

@@ -4,6 +4,12 @@
 
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
+import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
+import { runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { CodeWindow, mainWindow } from '../../../../base/browser/window.js';
+import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
+import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { componentTypeTag } from '../common/componentRegistry.js';
 import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText } from '../common/tableDbWrite.js';
 import { BUILT_IN_TEMPLATE_CATEGORY, getBuiltInTemplateDeleteMessage, isBuiltInTemplate } from '../common/builtInTemplates.js';
@@ -39,6 +45,10 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
+import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
+import { promptThinkingTarget } from '../common/promptCardSettings.js';
 import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accShortenedHint, accToggle, accToggleRow, setShortenedHint, setShortenedText } from './componentCardStyles.js';
 import { FULL_COPY_HINT, pickFullText, shortenForDisplay } from '../common/fullCopyText.js';
 import { accAdoptMarkSettingsCard, accAdoptSettingsCard } from './componentCardAdopt.js';
@@ -55,9 +65,10 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
 import { renderVariableTable } from './variableTableView.js';
-import { IAgentCredentialService, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
-import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
+import { IAgentCredentialService, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, getGlobalSpeechModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsVoiceFor, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
+import { reconcileTtsSelection, ttsAccountOf, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsModelsOfAccounts, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
+import { MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsMissingAccountLabel, ttsModelLabel, ttsTargetOf } from '../common/ttsCardSettings.js';
 import { openComponentDetail } from './componentDetailEditorInput.js';
 import { ISqliteSqlLogOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../common/tableSqlLog.js';
@@ -67,7 +78,6 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
 import { IMediaSubtitleSettingsWidget, renderMediaSubtitleSettings } from './mediaSubtitleSettings.js';
 import { IMediaFileFacts } from '../../voiceModels/common/subtitleConfig.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
-import { CodeWindow } from '../../../../base/browser/window.js';
 import { clashesWithBuiltInTicketType } from '../common/templateNameClash.js';
 import { buildTicketTypeChoice, canonicalTicketType, findTicketTypeTemplate, isVariableTicketType } from '../common/ticketTypeChoice.js';
 import { checkTemplateCallCycle, renderSubWorkflowPickerRow, resolveSubWorkflowContract } from './subWorkflowTemplateCard.js';
@@ -95,14 +105,15 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
+import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
+import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from './outputFormatView.js';
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
 import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, inputCandidateNames, usedByMap } from '../common/selfContainedInputs.js';
-import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, migrateAiAgentContextCards, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, migrateAiAgentContextCards, pickAiAgentConfig, shownAiAgentMaxSteps } from '../../aiAgent/common/aiAgentConfig.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
@@ -123,6 +134,7 @@ import { describeSchedule, IScheduleCardState, parseScheduleStateFile, pickSched
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 
 /**
@@ -235,6 +247,8 @@ const SECRET_HTTP_NAME = /authorization|token|api[-_]?key|apikey|secret|password
 
 /** CI-153: the full text of each AI Prompt test output box (the box may show it shortened). */
 const promptOutputFullText = new WeakMap<HTMLElement, string>();
+/** UI-217: the "Format" / "Plain text" button of an output box. */
+const promptOutputFormat = new WeakMap<HTMLElement, OutputFormatView>();
 
 export class CustomModuleSchemaEditor extends EditorPane {
 	/** CI-220: the Quiz views of the designer, by card (the previous one is disposed when the card is drawn again). */
@@ -4579,16 +4593,37 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						workspaceRoot: schemaInput?.workspaceUri?.toString()
 					}));
 					const nodeAgentRun = isFlowchartNodeMode ? aiAgentRunOfNode(field as IRuntimeCustomField) : undefined;
-					renderAiAgentRunView(agentOutPanel, {
-						running: false, maxSteps: Number(field.agentMaxSteps) || 20, trace: [], notices: [],
-						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
-						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id,
-						// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
-						...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {})
-					}, text => {
-						this._clipboardService.writeText(text);
-						this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
-					});
+					// CI-254: an element of its own: drawing it again must not remove the permission request above it
+					const nodeRunMount = append(agentOutPanel, $('div.ai-agent-node-run', { style: 'min-width: 0;' }));
+					/** UI-218: the newest run of this node's card in this window. */
+					let nodeLive: IAiAgentLiveRun | undefined;
+					let nodeRunList: AiAgentRunHistory | undefined;
+					// AI-07: the job of a run is in its log
+					const nodeWorkflowUri = isFlowchartNodeMode ? schemaInput?.workflowUriProvider?.() : undefined;
+					const logFolder = nodeWorkflowUri && runLogFolderOfWorkflow(nodeWorkflowUri);
+					const nodeRunState = (): IAiAgentRunViewState => {
+						const maxSteps = shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template);
+						const place = { title: field.label || field.id, current: nodeRunState, logFolder, format: { host: this._outputFormat, card: this._outputFormatCard(field) }, ...(nodeRunList ? { openLog: () => { void nodeRunList?.open(); }, runList: nodeRunList } : {}) };
+						if (nodeLive && !nodeLive.result) {
+							return { ...liveRunViewState(nodeLive), ...place };
+						}
+						if (nodeLive?.result && nodeLive.result.lastExecuted > (nodeAgentRun?.record.lastExecuted ?? '')) {
+							return { running: false, maxSteps, trace: [], notices: [], record: nodeLive.result, notAllowed: notAllowedOf(nodeLive), ...place };
+						}
+						return {
+							running: false, maxSteps, trace: [], notices: [], record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed, emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'],
+							// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
+							...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {}), ...place
+						};
+					};
+					const drawNodeRun = (runList = nodeRunList) => {
+						nodeRunList = runList;
+						renderAiAgentRunView(nodeRunMount, nodeRunState(), text => {
+							this._clipboardService.writeText(text);
+							this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
+						});
+					};
+					drawNodeRun();
 					// CI-202: a run of this node that waits for the user's permission shows its request here too
 					const nodeId = this.input instanceof CustomModuleSchemaEditorInput && isFlowchartNodeMode ? this.input.nodeId : undefined;
 					if (nodeId) {
@@ -4603,6 +4638,54 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						};
 						drawRequest();
 						const listener = permissionRequests.onDidChange(() => requestMount.isConnected ? drawRequest() : listener.dispose());
+						// CI-254: the log of the card's newest run (also of one that runs now)
+						const workflowUri = schemaInput?.workflowUriProvider?.();
+						if (workflowUri) {
+							// UI-218: while the node runs: the run, never the result of the one before
+							const newest = () => aiAgentLiveRuns.newestOfNode(runLogFolderOfWorkflow(workflowUri).toString(), suffix);
+							const liveDraw = new ThrottledDraw(nodeRunMount, () => { nodeLive = newest(); drawNodeRun(); });
+							const changes = aiAgentLiveRuns.onDidChange(key => {
+								if (key.endsWith(suffix) && nodeRunMount.isConnected) {
+									liveDraw.request();
+								}
+							});
+							const ticker = mainWindow.setInterval(() => {
+								if (!nodeRunMount.isConnected) {
+									mainWindow.clearInterval(ticker);
+									changes.dispose();
+									liveDraw.dispose();
+								} else if (nodeLive && !nodeLive.result) {
+									liveDraw.request();
+								} else {
+									liveDraw.retry();
+								}
+							}, 1000);
+							nodeLive = newest();
+							if (nodeLive) {
+								drawNodeRun();
+							}
+							// UI-211: and of its other runs
+							const runList = this._instantiationService.createInstance(AiAgentRunHistory, {
+								folder: runLogFolderOfWorkflow(workflowUri), base: runLogBase(field.id || field.label, nodeId), card: field.label || field.id, saved: () => ({ record: nodeAgentRun?.record })
+							});
+							const offerLog = async () => {
+								if (await runList.any()) {
+									drawNodeRun(runList);
+									return true;
+								}
+								return false;
+							};
+							void offerLog().then(has => {
+								if (!has) {
+									// a run that starts while the panel is open
+									const starts = aiAgentLiveRuns.onDidChange(async key => {
+										if (!agentOutPanel.isConnected || (key.startsWith('workflow:') && key.endsWith(suffix) && await offerLog())) {
+											starts.dispose();
+										}
+									});
+								}
+							});
+						}
 					}
 					const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
 					const loadModelChoices = async () => {
@@ -5105,6 +5188,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// Target Selector Container (UI-79: the "Provider / Model / Credential" section)
 					const targetSelectContainer = append(promptSchemaBox, accPanel('prompt-settings-model'));
 
+					// CI-273: which level each strength is depends on the model picked here
+					let refreshPromptThinking = () => { };
+					let promptThinkingCreds: readonly IAgentCredential[] = [];
+					const promptModelPicked = () => {
+						refreshPromptThinking();
+						thinkingMemory.modelPicked(promptThinkingTarget(promptThinkingCreds, { provider: field.targetProvider, model: field.targetModel, credentialId: field.targetCredentialId })?.credentialId);
+					};
+
 					const renderTargetSelector = async () => {
 						clearNode(targetSelectContainer);
 						{
@@ -5268,6 +5359,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										field.targetModel = m.id;
 										modelBtnLabel.textContent = m.id;
 										modelDropdown.style.display = 'none';
+										promptModelPicked();
 										this._syncDraft();
 										this._persistCurrentModule().catch(() => { });
 									};
@@ -5326,6 +5418,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								modelBtnLabel.textContent = field.targetModel;
 								providerBadgeEl.textContent = field.targetProvider.toUpperCase();
 								renderModelDropdownItems('');
+								promptThinkingCreds = configuredCreds;
+								refreshPromptThinking();
 							};
 
 							populateProviders();
@@ -5343,9 +5437,25 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								modelBtnLabel.textContent = field.targetModel;
 								providerBadgeEl.textContent = field.targetProvider.toUpperCase();
 								renderModelDropdownItems(modelSearchInput.value);
+								promptModelPicked();
 								this._syncDraft();
 								this._persistCurrentModule().catch(() => { });
 							};
+
+							// CI-273: Thinking strength, the same control as on the AI Agent card
+							const thinkingSelect = $<HTMLSelectElement>('select.prompt-settings-thinking.acc-select', { 'aria-label': 'Thinking strength', style: 'width: 100%;' });
+							const thinkingHintEl = $('div.prompt-settings-thinking-hint.acc-note.acc-text-muted');
+							append(targetSelectContainer, accField('Thinking strength', accSelectWrap(thinkingSelect), thinkingHintEl));
+							refreshPromptThinking = bindThinkingSelect(thinkingSelect, thinkingHintEl, {
+								value: () => field.promptThinking,
+								target: () => promptThinkingTarget(promptThinkingCreds, { provider: field.targetProvider, model: field.targetModel, credentialId: field.targetCredentialId }),
+								withTools: false,
+								set: value => {
+									field.promptThinking = value;
+									this._syncDraft();
+									this._persistCurrentModule().catch(() => { });
+								}
+							}).refresh;
 
 							modelPickerBtn.onclick = (e) => {
 								e.preventDefault();
@@ -5373,6 +5483,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									field.targetModel = firstMatch ? firstMatch.id : modelSearchInput.value.trim();
 									modelBtnLabel.textContent = field.targetModel;
 									modelDropdown.style.display = 'none';
+									promptModelPicked();
 									this._syncDraft();
 									this._persistCurrentModule().catch(() => { });
 								} else if (e.key === 'Escape') {
@@ -6404,18 +6515,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					promptStatusBadge.classList.add('prompt-test-status');
 					const copyPromptOutBtn = accIconButton(Codicon.copy, 'Copy output', undefined, 'prompt-settings-copy-output');
 					const clearPromptOutBtn = accIconButton(Codicon.eraser, 'Clear output', undefined, 'prompt-settings-clear-output');
+					const promptFormat = new OutputFormatView(this._outputFormat, this._outputFormatCard(field));
 					const outputHeaderRow = append(promptDebugArea, $('div.acc-section-header'));
 					append(outputHeaderRow, $('span.acc-section-title', { style: 'font-weight: 500; font-size: 12.5px;' }, $('span.acc-section-title-text', undefined, 'Output'), promptStatusBadge));
-					append(outputHeaderRow, $('span.acc-section-aside', undefined, copyPromptOutBtn, clearPromptOutBtn));
+					append(outputHeaderRow, $('span.acc-section-aside', undefined, promptFormat.button, copyPromptOutBtn, clearPromptOutBtn));
 
 					const promptOutputDisplay = append(promptDebugArea, $('.prompt-output-display.acc-output', {
 						style: 'min-height: 96px; user-select: text; -webkit-user-select: text; cursor: text;'
 					}));
+					promptOutputFormat.set(promptOutputDisplay, promptFormat);
 					// CI-153: "Shown shortened. Copy gets the full text." under a long output
 					const promptOutputHint = append(promptDebugArea, accShortenedHint());
 					promptOutputHint.classList.add('prompt-output-shortened-hint');
 
 					const resetPromptOutputPlaceholder = () => {
+						promptFormat.release(promptOutputDisplay);
 						clearNode(promptOutputDisplay);
 						append(promptOutputDisplay, accOutputPlaceholder(PROMPT_TEST_OUTPUT_PLACEHOLDER));
 						setShortenedHint(promptOutputHint, false);
@@ -6481,10 +6595,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (!field.targetProvider) {
 						field.targetProvider = 'gemini';
 					}
-					if (!field.targetModel) {
-						field.targetModel = defaultTtsModelFor(field.targetProvider);
-					}
-					if (!field.ttsVoice) {
+					// CI-298: a card without a model of its own speaks with the Speech Model; nothing is written into it
+					if (!field.ttsVoice && field.targetModel) {
 						field.ttsVoice = defaultTtsVoiceFor(field.targetProvider);
 					}
 
@@ -6595,7 +6707,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					const modelBtnLeft = append(modelPickerBtn, $('span', { style: 'display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }));
 					append(modelBtnLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkle), { style: 'color: #f472b6; font-size: 12px;' }));
-					const modelBtnLabel = append(modelBtnLeft, $('span', { style: 'font-weight: 600;' }, field.targetModel || 'gemini-2.5-flash-preview-tts'));
+					const modelBtnLabel = append(modelBtnLeft, $('span', { style: 'font-weight: 600;' }, ttsModelLabel(field.targetModel)));
 					append(modelPickerBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronDown), { style: 'font-size: 11px; opacity: 0.7;' }));
 
 					const modelDropdown = append(modelPickerWrapper, $('div.tts-model-dropdown', {
@@ -6693,12 +6805,16 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						languageGroup.style.display = providerId === 'aliyun' ? 'flex' : 'none';
 						clearNode(voiceSelect);
 						const voices = ttsVoicesFor(providerId);
-						if (!field.ttsVoice || !voices.includes(field.ttsVoice)) {
-							field.ttsVoice = voices[0];
+						// without a model of its own the voice that will speak is shown, not written into the card
+						let shownVoice = field.targetModel ? field.ttsVoice : ttsTargetOf(field, getGlobalSpeechModel())?.ttsVoice;
+						if (field.targetModel && !field.ttsVoice) {
+							shownVoice = field.ttsVoice = voices[0];
 						}
-						voices.forEach(v => {
-							const opt = append(voiceSelect, $('option', { value: v }, v)) as HTMLOptionElement;
-							if (v === field.ttsVoice) {
+						// a stored voice this provider does not have stays the card's voice until the user picks another one
+						const unknownVoice = shownVoice && !voices.includes(shownVoice) ? shownVoice : undefined;
+						(unknownVoice ? [unknownVoice, ...voices] : voices).forEach(v => {
+							const opt = append(voiceSelect, $('option', { value: v }, v === unknownVoice ? `${v} (not available)` : v)) as HTMLOptionElement;
+							if (v === shownVoice) {
 								opt.selected = true;
 							}
 						});
@@ -6714,7 +6830,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (selectedCred) {
 							return selectedCred.providerId;
 						}
-						return credSelect.value || field.targetProvider || 'gemini';
+						return (credSelect.value !== MISSING_TTS_ACCOUNT && credSelect.value) || field.targetProvider || 'gemini';
 					};
 
 					const renderModelDropdownItems = (filterText: string = '') => {
@@ -6724,16 +6840,17 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 						// Only the TTS models of the selected credential's provider (documented + TTS models in its cached list)
 						const selectedCred = loadedCredentials.find(c => c.id === credSelect.value);
-						const combined: Array<{ id: string; badge?: string }> = ttsModelsFor(provId, selectedCred);
+						const onSpeechModel = loadedCredentials.length > 0 && !credSelect.value;
+						const combined: Array<{ id: string; badge?: string; account?: IAgentCredential }> = onSpeechModel ? ttsModelsOfAccounts(loadedCredentials) : ttsModelsFor(provId, selectedCred);
 
 						const q = filterText.trim().toLowerCase();
 						const filtered = q ? combined.filter(m => m.id.toLowerCase().includes(q)) : combined;
 
-						if (q && ttsAllowsCustomModelId(provId) && !filtered.some(m => m.id.toLowerCase() === q)) {
+						if (q && !onSpeechModel && ttsAllowsCustomModelId(provId) && !filtered.some(m => m.id.toLowerCase() === q)) {
 							filtered.unshift({ id: filterText.trim(), badge: 'Custom ID' });
 						}
 						if (filtered.length === 0) {
-							append(modelListContainer, $('div.tts-model-empty', { style: 'padding: 6px 8px; font-size: 11px; opacity: 0.75;' }, combined.length === 0 ? 'This credential has no text-to-speech models.' : 'No matching model.'));
+							append(modelListContainer, $('div.tts-model-empty', { style: 'padding: 6px 8px; font-size: 11px; opacity: 0.75;' }, combined.length ? 'No matching model.' : onSpeechModel ? 'Your accounts have no text-to-speech models.' : 'This credential has no text-to-speech models.'));
 						}
 
 						filtered.forEach(m => {
@@ -6758,6 +6875,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								field.targetModel = m.id;
 								modelBtnLabel.textContent = m.id;
 								modelDropdown.style.display = 'none';
+								if (m.account) {
+									// picked from the models of all accounts: the model brings its account
+									field.targetCredentialId = m.account.id;
+									field.targetProvider = m.account.providerId;
+									credSelect.value = m.account.id;
+									applyProviderOptions('switch');
+								}
 								this._syncDraft();
 							};
 						});
@@ -6768,20 +6892,33 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					 * provider's first valid option and saved. On load a one-line notice says what was corrected.
 					 */
 					const applyProviderOptions = (reason: 'load' | 'switch') => {
+						if (!field.targetModel && (reason === 'load' || !credSelect.value)) {
+							// no model of its own: show the Speech Model and change nothing on the card
+							const speechProvider = getGlobalSpeechModel()?.providerId || getActiveProviderId();
+							modelBtnLabel.textContent = ttsModelLabel('');
+							populateVoiceOptions(speechProvider);
+							populateFormatOptions(speechProvider);
+							renderModelDropdownItems(modelSearchInput.value);
+							regionWarning.style.display = 'none';
+							fixNotice.style.display = 'none';
+							return;
+						}
 						const provId = getActiveProviderId();
 						const selCred = loadedCredentials.find(c => c.id === credSelect.value);
-						const r = reconcileTtsSelection(provId, selCred, { model: field.targetModel, voice: field.ttsVoice, format: field.ttsFormat });
+						const r = reconcileTtsSelection(provId, selCred, { model: field.targetModel, voice: field.ttsVoice, format: field.ttsFormat }, reason === 'switch');
 						const before = { model: field.targetModel, voice: field.ttsVoice, format: field.ttsFormat };
-						field.targetModel = r.model;
+						if (r.changed.includes('model')) {
+							field.targetModel = r.model;
+						}
 						field.ttsVoice = r.voice;
 						field.ttsFormat = r.format;
-						modelBtnLabel.textContent = r.model;
+						modelBtnLabel.textContent = ttsModelLabel(field.targetModel);
 						populateVoiceOptions(provId);
 						populateFormatOptions(provId);
 						renderModelDropdownItems(modelSearchInput.value);
 						regionWarning.textContent = r.unavailable || '';
 						regionWarning.style.display = r.unavailable ? 'block' : 'none';
-						const fixes = r.changed.map(k => k === 'model' ? `model ${before.model || '(none)'} -> ${r.model}` : k === 'voice' ? `voice ${before.voice || '(none)'} -> ${r.voice}` : `format ${(before.format || '(none)').toUpperCase()} -> ${r.format.toUpperCase()}`);
+						const fixes = r.changed.map(k => k === 'model' ? `model ${before.model || '(none)'} -> ${r.model || '(none)'}` : k === 'voice' ? `voice ${before.voice || '(none)'} -> ${r.voice}` : `format ${(before.format || '(none)').toUpperCase()} -> ${r.format.toUpperCase()}`);
 						fixNotice.textContent = reason === 'load' && fixes.length ? `Adjusted to fit ${selCred?.name || provId}: ${fixes.join(', ')}.` : '';
 						fixNotice.style.display = fixNotice.textContent ? 'block' : 'none';
 						if (r.changed.length) {
@@ -6791,27 +6928,41 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					const loadTtsCredentials = async () => {
 						clearNode(credSelect);
+						let allCredentials: IAgentCredential[] = [];
 						try {
 							const credService = this._instantiationService.invokeFunction(accessor => {
 								try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
 							});
 							if (credService) {
-								const allCreds = await credService.getCredentials();
-								loadedCredentials = allCreds.filter(c => c.isEnabled !== false);
+								allCredentials = await credService.getCredentials();
+								loadedCredentials = allCredentials.filter(c => c.isEnabled !== false);
 							}
 						} catch { }
 
 						if (loadedCredentials.length > 0) {
-							// No credential picked yet for Alibaba Cloud: the one whose region has TTS (e.g. Singapore)
-							const preferredId = field.targetCredentialId || (field.targetProvider === 'aliyun' ? pickQwenTtsCredential(loadedCredentials)?.id : undefined);
+							const speechOpt = append(credSelect, $('option', { value: '' }, 'Speech Model (Settings)')) as HTMLOptionElement;
+							// CI-298: no account on the card: the one a run takes (none when several fit: the user picks)
+							const preferredId = field.targetCredentialId || ttsAccountOf(loadedCredentials, field.targetProvider || 'gemini', getGlobalDefaultModel()).account?.id;
 							let matched = false;
 							loadedCredentials.forEach(c => {
 								const opt = append(credSelect, $('option', { value: c.id }, `${c.name} (${c.providerId === 'aliyun' ? QWEN_TTS_PROVIDER_LABEL : c.providerId.toUpperCase()})`)) as HTMLOptionElement;
-								if (!matched && (preferredId === c.id || (!preferredId && field.targetProvider === c.providerId))) {
+								if (field.targetModel && !matched && preferredId === c.id) {
 									opt.selected = true;
 									matched = true;
 								}
 							});
+							if (!field.targetModel) {
+								speechOpt.selected = true;
+								applyProviderOptions('load');
+								return;
+							}
+							if (!matched) {
+								// CI-298: the card's own account is switched off, gone or still to be picked: it stays the card's account, no other one is taken
+								const off = append(credSelect, $('option', { value: MISSING_TTS_ACCOUNT }, ttsMissingAccountLabel(allCredentials, field.targetCredentialId, field.targetProvider))) as HTMLOptionElement;
+								off.selected = true;
+								applyProviderOptions('load');
+								return;
+							}
 						} else {
 							[
 								{ id: 'gemini', label: 'Google Gemini (GEMINI)' },
@@ -6835,10 +6986,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 
 					credSelect.onchange = () => {
+						if (credSelect.value === MISSING_TTS_ACCOUNT) {
+							return;
+						}
 						const selCred = loadedCredentials.find(c => c.id === credSelect.value);
 						if (selCred) {
 							field.targetCredentialId = selCred.id;
 							field.targetProvider = selCred.providerId;
+						} else if (loadedCredentials.length > 0) {
+							// back to the Speech Model: no account, model and voice of its own
+							field.targetCredentialId = undefined;
+							field.targetModel = '';
+							field.ttsVoice = '';
 						} else {
 							field.targetCredentialId = undefined;
 							field.targetProvider = credSelect.value;
@@ -7456,9 +7615,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this.notificationService.warn('Please enter or paste text in Speech Synthesis Text to convert to speech.');
 							return;
 						}
+						const target = field.targetModel ? undefined : ttsTargetOf(field, getGlobalSpeechModel());
+						if (!field.targetModel && !target) {
+							statusTextEl.textContent = noTtsModelMessage(field.label);
+							this.notificationService.warn(noTtsModelMessage(field.label));
+							return;
+						}
 						sendTtsBtn.disabled = true;
 						sendTtsBtnLabel.textContent = 'Synthesizing...';
-						statusTextEl.textContent = `Sending to ${field.targetModel || 'TTS model'}...`;
+						statusTextEl.textContent = `Sending to ${ttsModelLabel(field.targetModel)}...`;
 						try {
 							const credService = this._instantiationService.invokeFunction(accessor => {
 								try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
@@ -7468,11 +7633,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							}
 							const res = await credService.synthesizeSpeech({
 								text: rawText,
-								modelId: field.targetModel,
-								credentialId: field.targetCredentialId,
-								providerId: field.targetProvider,
+								modelId: target?.targetModel ?? field.targetModel,
+								credentialId: target ? target.targetCredentialId || undefined : field.targetCredentialId,
+								providerId: target?.targetProvider ?? field.targetProvider,
 								format: field.ttsFormat || 'mp3',
-								voice: field.ttsVoice,
+								voice: target?.ttsVoice ?? field.ttsVoice,
 								language: field.ttsLanguage
 							});
 							if (!res.success || !res.audioBuffer) {
@@ -14698,7 +14863,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 							const popupWindow = getWindow(targetInp);
 							if (!popupEl) {
-								popupEl = append(popupWindow.document.body, $('div.anyagent-var-autocomplete-popup', {
+								popupEl = append(overlayHostOf(popupWindow), $('div.anyagent-var-autocomplete-popup', {
 									style: 'position: fixed; z-index: 25000; min-width: 240px; max-width: 420px; max-height: 230px; overflow-y: auto; background: #141925; border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 6px; padding: 4px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65); display: flex; flex-direction: column; gap: 2px;'
 								}));
 							}
@@ -14929,7 +15094,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 							const popupWindow = getWindow(targetInp);
 							if (!handlePopupEl) {
-								handlePopupEl = append(popupWindow.document.body, $('div.anyagent-handle-autocomplete-popup', {
+								handlePopupEl = append(overlayHostOf(popupWindow), $('div.anyagent-handle-autocomplete-popup', {
 									style: 'position: fixed; z-index: 25000; min-width: 240px; max-width: 420px; max-height: 220px; overflow-y: auto; background: #171424; border: 1px solid rgba(192, 132, 252, 0.55); border-radius: 6px; padding: 4px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65); display: flex; flex-direction: column; gap: 2px;'
 								}));
 							}
@@ -17590,7 +17755,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			existing.remove();
 		}
 
-		const overlay = append(getWindow(promptTextarea).document.body, $('div.schema-sent-prompt-modal-overlay', {
+		const overlay = append(overlayHostOf(getWindow(promptTextarea)), $('div.schema-sent-prompt-modal-overlay', {
 			style: 'position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(3px); padding: 24px; box-sizing: border-box;'
 		}));
 		activeSentPromptModalOverlay = overlay;
@@ -17890,9 +18055,30 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		return fullText;
 	}
 
+	private _outputFormatHost: IOutputFormatHost | undefined;
+
+	/** UI-217: the "Format" / "Plain text" choices kept on this computer. */
+	private get _outputFormat(): IOutputFormatHost {
+		return this._outputFormatHost ??= this._instantiationService.createInstance(OutputFormatHost);
+	}
+
+	/** UI-217: this card of this workflow node or template, for the choice above. */
+	private _outputFormatCard(field: ICustomField): string {
+		const input = this.input instanceof CustomModuleSchemaEditorInput ? this.input : undefined;
+		const place = input?.nodeId ? `${input.workflowUriProvider?.()?.toString() ?? ''}#${input.nodeId}` : `${input?.workspaceUri?.toString() ?? ''}#template:${input?.draftModule?.id ?? ''}`;
+		return `${place}#${field.id || field.label}`;
+	}
+
 	/** CI-153: shows a prompt reply (shortened when long, with the hint); Copy copies `fullText`. */
 	private _showPromptOutput(outputEl: HTMLElement, hintEl: HTMLElement | undefined, fullText: string): void {
 		const preview = this._formatPromptDisplayPreview(fullText);
+		const format = promptOutputFormat.get(outputEl);
+		if (format) {
+			// UI-217: with Markdown it has the button "Format"
+			format.show(outputEl, { text: fullText, plainText: shortenForDisplay(preview).text, hint: hintEl });
+			promptOutputFullText.set(outputEl, fullText);
+			return;
+		}
 		const shortened = setShortenedText(outputEl, preview, hintEl);
 		setShortenedHint(hintEl, shortened || preview !== fullText);
 		promptOutputFullText.set(outputEl, fullText);
@@ -17900,6 +18086,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 
 	/** CI-153: an error / progress text replaces the reply in the output box (Copy then copies that text). */
 	private _showPromptStatusText(outputEl: HTMLElement, hintEl: HTMLElement | undefined, text: string): void {
+		promptOutputFormat.get(outputEl)?.release(outputEl);
 		outputEl.textContent = text;
 		setShortenedHint(hintEl, false);
 		promptOutputFullText.delete(outputEl);
@@ -17979,7 +18166,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			const targetModel = field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash');
 
 			const promptDefaultModel = getGlobalDefaultModel();
-			const res = await credService.executePrompt(targetModel, interpolatedPrompt, undefined, field.targetProvider || (promptDefaultModel && targetModel === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined));
+			const res = await credService.executePrompt(targetModel, interpolatedPrompt, undefined, field.targetProvider || (promptDefaultModel && targetModel === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined), field.targetCredentialId || undefined, undefined, parseThinkingStrength(field.promptThinking));
 			const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 
 			if (res.success && res.text) {
@@ -18217,7 +18404,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				}
 			} else if (f.type === 'tts') {
 				lines.push(`- **TTS Provider**: \`${f.targetProvider || 'openai'}\``);
-				lines.push(`- **TTS Model**: \`${f.targetModel || 'tts-1'}\``);
+				lines.push(`- **TTS Model**: \`${ttsModelLabel(f.targetModel)}\``);
 				lines.push(`- **Voice**: \`${f.ttsVoice || 'alloy'}\``);
 				lines.push(`- **Audio Format**: \`${f.ttsFormat || 'mp3'}\``);
 				lines.push(`- **Auto-Play**: \`${!!f.ttsAutoPlay}\``);
@@ -18378,7 +18565,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			}
 
 			const targetWindow = getWindow(targetEl);
-			targetWindow.document.body.appendChild(tipEl);
+			overlayHostOf(targetWindow).appendChild(tipEl);
 			const rect = targetEl.getBoundingClientRect();
 			const tipRect = tipEl.getBoundingClientRect();
 			let left = rect.left + (rect.width / 2) - (tipRect.width / 2);

@@ -139,6 +139,7 @@ suite('CI-191 long agent runs', () => {
 		assert.strictEqual(count, 1, 'only once');
 		assert.ok(result.notices.some(n => /close to its step limit/.test(n)));
 		assert.ok(result.progress, 'a long run that stopped leaves its progress');
+		assert.ok(result.progress.recent.includes('Result of anyagent_read_file') && !result.progress.recent.includes('You are close to your'), 'a later run has a limit of its own');
 	});
 
 	test('engine: close to the token limit the wrap-up message is sent before the limit is reached', async () => {
@@ -234,6 +235,7 @@ suite('CI-191 long agent runs', () => {
 	async function runCard(config: IAiAgentConfig, replies: ScriptedReply[] | ((r: unknown, i: number) => ScriptedReply), over: Partial<IAiAgentCardRunInput> = {}) {
 		const transport = new FakeLlmTransport(replies as ScriptedReply[]);
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials,
 			transport,
 			tools: {
@@ -294,8 +296,8 @@ suite('CI-191 long agent runs', () => {
 		assert.ok(firstMsg.includes(back.progress!.text));
 		assert.strictEqual(second.record.round, 2);
 		assert.strictEqual(second.record.allRounds!.steps, rec.steps + 1);
-		// UI-188: + 100 of the second round's plan call (the fake's default plan reply)
-		assert.strictEqual(second.record.allRounds!.input, rec.usage.input + 3000 + 100);
+		// CI-247: Continue goes on with the saved plan (no second plan call)
+		assert.strictEqual(second.record.allRounds!.input, rec.usage.input + 3000);
 		assert.strictEqual(second.record.progress, undefined, 'a finished run has nothing to continue');
 		assert.strictEqual(second.record.output, 'Final notes written.');
 	});
@@ -369,9 +371,9 @@ suite('CI-191 long agent runs', () => {
 	// limits are the user's choice (No limit)
 	// ---------------------------------------------------------------------------------------------------------
 
-	test('limits: unset steps / tokens = no limit, time 1200 s by default; explicit numbers kept; 0 = no limit; time up to 24 h', () => {
+	test('limits: unset steps / tokens = no limit, time 2 hours by default; explicit numbers kept; 0 = no limit; time up to 24 h', () => {
 		const d = effectiveAiAgentConfig({}, {});
-		assert.deepStrictEqual([d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens], [undefined, 1200, undefined]);
+		assert.deepStrictEqual([d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens], [undefined, 7200, undefined]);
 		const own = effectiveAiAgentConfig({}, pickAiAgentConfig({ agentMaxSteps: 30, agentTimeLimitSec: 600, agentMaxTokens: 500000 }));
 		assert.deepStrictEqual([own.agentMaxSteps, own.agentTimeLimitSec, own.agentMaxTokens], [30, 600, 500000]);
 		const none = effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 50, agentTimeLimitSec: 600 }), pickAiAgentConfig({ agentMaxSteps: 0, agentTimeLimitSec: 0, agentMaxTokens: 0 }));

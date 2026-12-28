@@ -129,7 +129,7 @@ export async function moveRunHistoryIntoTickets(fileService: IFileService, base:
 				continue;
 			}
 			const fileUri = URI.joinPath(folder, '.agents', TICKET_RUN_HISTORY_FILE_NAME);
-			const file = parseTicketRunFile(await readText(fileService, fileUri));
+			const file = parseTicketRunFile(await readText(fileService, fileUri), ticketPath);
 			const have = new Set(file.runs.map(r => r.id));
 			const added: ITicketRunEntry[] = [];
 			for (const r of runs) {

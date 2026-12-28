@@ -80,6 +80,7 @@ suite('CI-193 model routing', () => {
 			'agent.notes': 'qwen3.7-flash',
 			'agent.check': 'qwen3.7-flash',
 			'agent.permissionHint': 'qwen3.7-flash',
+			'agent.requestWords': 'qwen3.7-flash',
 			'prompt.tableCopy': 'qwen3.7-flash',
 			'chat.compaction': 'qwen3.7-flash',
 			'memory.cleanup': 'qwen3.7-flash',
@@ -225,7 +226,9 @@ suite('CI-193 model routing', () => {
 		]);
 		let running = 0;
 		let most = 0;
+		const requests: Record<string, number> = {};
 		const result = await runAgentLoop(transport, { provider: main, systemPrompt: 'S', userMessage: 'G', tools: [exploreTool], effort: 'default', maxSteps: 30, parallelTools: [EXPLORE_TOOL], maxParallel: 3 }, {
+			onEvent: e => { if (e.kind === 'usage') { requests[e.model!] = (requests[e.model!] ?? 0) + (e.calls ?? 1); } },
 			invokeTool: async call => {
 				running++;
 				most = Math.max(most, running);
@@ -239,6 +242,7 @@ suite('CI-193 model routing', () => {
 		assert.deepStrictEqual(result.usageByModel, { [STRONG]: { input: 2200, output: 50 }, [FAST]: { input: 400, output: 20 } });
 		assert.deepStrictEqual([result.usage.input, result.usage.output], [2600, 70], 'the total has both models');
 		assert.strictEqual(result.subSteps, 8);
+		assert.deepStrictEqual(requests, { [STRONG]: 2, [FAST]: 8 }, 'every request of the helper counts');
 		// the step limit covers the helper's model calls too
 		const limited = await runAgentLoop(new FakeLlmTransport(() => ({ tools: [{ name: EXPLORE_TOOL, args: { question: 'x' } }], usage: { input: 10, output: 1 } })), { provider: main, systemPrompt: 'S', userMessage: 'G', tools: [exploreTool], effort: 'default', maxSteps: 6 }, {
 			invokeTool: async (_c, _t, budget) => ({ text: `left ${budget?.stepsLeft}`, subSteps: 2 })
@@ -287,6 +291,7 @@ suite('CI-193 model routing', () => {
 		const transport = new FakeLlmTransport(replies);
 		const ran: { tool: string; args: Record<string, unknown> }[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: credentialsOf(list),
 			transport,
 			tools: {

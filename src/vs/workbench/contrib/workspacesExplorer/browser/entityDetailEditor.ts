@@ -26,6 +26,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
+import { IPagePlace, PagePlaceHolder, placeFromText, placeOf, placeToText } from './pagePlace.js';
 import { TicketBoardController } from './ticketBoardView.js';
 import { TicketCardSelectionTracker } from './ticketCardSelection.js';
 import { isWorkflowTicketType, TICKET_ACTION_ICON_BTN_STYLE, TICKET_ACTION_PLAIN_BTN_STYLE, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
@@ -58,16 +59,16 @@ import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, O
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { formatWorklogHeadingForDisplay, worklogHeading } from '../common/worklogTime.js';
 import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
-import { IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
-import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
+import { getGlobalDefaultModel, getGlobalSpeechModel, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsVoiceFor, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
+import { reconcileTtsSelection, ttsAccountOf, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsModelsOfAccounts, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
-import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
+import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo, withAddedGlobalStatuses } from '../common/templateStatuses.js';
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_MENU_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries } from '../common/ticketDependencies.js';
-import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
+import { formatRelationEntry, ITicketRelationEntry, parseTicketRelationEntries } from '../common/ticketRelations.js';
 import { IWorkspaceTicket, RelationRefResolution, relationEditorError, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
 import { buildTicketRelationChips, markTicketRelationChipOtherWorkspace, TICKET_RELATION_CHIP_CSS } from './ticketRelationChips.js';
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
@@ -98,19 +99,27 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
-import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
+import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
+import { aiAgentRunStatus, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
+import { DONE_CONDITIONALLY } from '../../aiAgent/common/deliveryState.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
-import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, shownAiAgentConfig, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, aiAgentRunSettingsOf, aiAgentValueWithoutSettings, buildAiAgentTicketValue, cardAiAgentConfig, effectiveAiAgentConfig, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, setAiAgentSettingsOnField, shownAiAgentMaxSteps, shownAiAgentRecord, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
 import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
 import { ITicketSummarySection, renderTicketSummarySection } from './ticketSummarySection.js';
+import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
+import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
+import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
+import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
+import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { PROTECTED_NOT_RECORDED } from '../../aiAgent/common/protectedRecord.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -152,9 +161,17 @@ import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../custo
 import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accShowMenu, setShortenedHint, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
+import { bindThinkingSelect, IThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
+import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
+import { PROMPT_FALLBACK_MODEL, promptCardSettings, promptThinkingTarget, promptValueObject } from '../../customModules/common/promptCardSettings.js';
+import { ITtsCardSettings, MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsCardSettings, ttsMissingAccountLabel, ttsModelLabel, ttsOwnSettings, ttsTargetOf, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
+import { pythonCodeOfValue } from '../../customModules/common/pythonCardValue.js';
+import { applyFieldPatch, cardValueObject, freestyleCardSettings, freestyleSettingKeys, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, valueFirstContentKeys, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { IPromptChatSettings, IPromptTurn, IPromptCheckResult, promptCheckFromSaved, promptCheckOf, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptRunTimeText, promptTurnsFromSaved, runPromptCheck } from '../../customModules/common/promptChat.js';
-import { createPromptChatElements, IPromptChatElements, renderPromptChat } from '../../customModules/browser/promptChatView.js';
+import { createPromptChatElements, IPromptChatElements, promptRoundPlace, renderPromptChat } from '../../customModules/browser/promptChatView.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
@@ -169,8 +186,11 @@ import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, list
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
 import { OwnFileWrites } from './ownFileWrites.js';
 import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
-import { parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
+import { ITicketLastRunCard, lastRunTicketOutcome, mergeCardRunIntoLastRun, parseTicketLastRunRecord, readTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME, writeTicketLastRunRecord } from '../common/ticketFailure.js';
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
+import { applyCardValueKeyMoves } from '../common/ticketCardValueKeys.js';
+import { editTicketTypePrompt, resolveTicketTypePrompt, syncTicketTypePromptCopy, TicketTypePromptSource } from '../common/ticketTypePrompt.js';
+import { repairTicketCardValueKeys } from './ticketCardValueKeys.js';
 import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
 import { dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
@@ -205,6 +225,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { ATTACHMENT_DOWNLOAD_LABEL, ATTACHMENT_DOWNLOAD_TOOLTIP, ATTACHMENT_OPEN_TOOLTIP, attachmentOpenKind, isPlainAttachmentName } from '../common/ticketAttachmentOpen.js';
 import { IMediaSubtitleStore, readMediaSubtitleDocument, writeMediaSubtitleDocument } from '../../voiceModels/browser/mediaSubtitleJob.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 const ttPolicy = createTrustedTypesPolicy('entityDetailEditor', { createHTML: (value: string) => value })
 	|| createTrustedTypesPolicy('htmlToMarkdown', { createHTML: (value: string) => value });
@@ -642,6 +663,9 @@ type IJsonObject = { [key: string]: unknown };
 /** An option of a select component as stored in the template / ticket (a plain value or `{ value, label }`). */
 type ISelectOption = string | { value?: string; label?: string };
 
+/** UI-217: components without a card of their own whose text value can be written by an AI (another ticket's output). */
+const AI_TEXT_OUTPUT_TYPES: ReadonlySet<string> = new Set(['sub_workflow', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets']);
+
 /** Runtime state attached to a rendered primitive card (cards are re-created from templates on every render). */
 interface ICardRuntimeState {
 	lastPythonResult?: unknown;
@@ -659,6 +683,13 @@ interface ICardRuntimeState {
 	/** CI-221: an AI Prompt card's settings (follow-up prompts, answer check) and its conversation parts. */
 	promptField?: IPromptChatSettings;
 	promptChatEls?: IPromptChatElements;
+	/** UI-217: the output box of an AI Prompt card, formatted or as plain text. */
+	promptFormat?: OutputFormatView;
+	/** UI-217: this card of this ticket, for the choices of its conversation's answers. */
+	promptFormatCard?: string;
+	/** CI-273: an AI Prompt card's "Thinking strength" select and the keys its model is looked up with. */
+	promptThinking?: IThinkingSelect;
+	promptCreds?: readonly IAgentCredential[];
 }
 
 
@@ -1327,6 +1358,8 @@ export class EntityDetailEditor extends EditorPane {
 	/** The open Status / Priority dropdown (UI-18) and how to close it. */
 	private _attributePicker: { readonly anchor: HTMLElement; readonly close: (restoreFocus: boolean) => void } | undefined;
 	private _lastCustomModule: ITicketTemplateModule | null | undefined;
+	/** CI-242: whether the shown Ticket Type Prompt is the template's or this ticket's own (see `ticketTypePrompt.ts`). */
+	private _typePromptSource: TicketTypePromptSource | undefined;
 	/** CI-83: the ticket's template snapshot vs. the live template (undefined: no snapshot, old live behaviour). */
 	private _templateChange: { state: ITemplateChangeState; liveIsGlobal?: boolean } | undefined;
 	/** CI-84: the ticket's status is terminal (Done, Removed, ...): sealed, no template hint. */
@@ -1378,7 +1411,10 @@ export class EntityDetailEditor extends EditorPane {
 	/** CI-163: whether the user opened the Summary section, for the ticket shown (kept across re-renders). */
 	private _ticketSummaryExpanded: { key: string; expanded: boolean } | undefined;
 	private _currentScrollKey: string = '';
-	private _isRestoringScroll: boolean = false;
+	/** UI-224: brings the page back to the card it showed, while its cards are being filled. */
+	private readonly _placeHolder = this._register(new MutableDisposable<PagePlaceHolder>());
+	/** The page is being drawn: where it stands now is not where the user left it. */
+	private _isDrawingPage: boolean = false;
 	private _userHasScrolledSinceRender: boolean = false;
 	private _isAttributesCollapsed: boolean = (() => {
 		try {
@@ -1387,7 +1423,7 @@ export class EntityDetailEditor extends EditorPane {
 			return false;
 		}
 	})();
-	private static readonly _savedScrollByKey = new Map<string, number>();
+	private static readonly _savedScrollByKey = new Map<string, IPagePlace>();
 	private static _copiedTicketJsonCache: string = '';
 	/** The open "Paste Ticket JSON" dialog / "View Sent Prompt" inspector (at most one of each at a time). */
 	private static _pasteTicketJsonModalOverlay: HTMLElement | undefined;
@@ -1553,8 +1589,21 @@ export class EntityDetailEditor extends EditorPane {
 		}
 		const lastRun = await this._readLastRunRecord();
 		const runAt = lastRun ? Date.parse(lastRun.at) : NaN;
-		let steps: IPrimitiveExecutionStepResult[] | undefined;
-		if (this._lastExecutionStepResults && (!lastRun || this._lastExecutionRunAt === lastRun.at)) {
+		let steps: (IPrimitiveExecutionStepResult & { at?: number })[] | undefined;
+		if (lastRun?.cards?.length) {
+			// CI-243: the record keeps each card's latest result (the one source the tree dot and Records read too)
+			steps = lastRun.cards.map(c => ({
+				fieldId: c.id || '',
+				fieldLabel: c.label,
+				fieldType: c.type || '',
+				status: c.status === 'failed' ? 'failed' : c.status === 'skipped' ? 'skipped' : 'success',
+				...(c.status === 'ignored' ? { failureIgnored: true } : {}),
+				...(c.status === 'skipped' ? { skipReason: SKIP_REASON_DISABLED } : {}),
+				durationMs: c.durationMs ?? 0,
+				...(c.error ? { error: c.error } : {}),
+				...(Number.isFinite(Date.parse(c.at)) ? { at: Date.parse(c.at) } : {})
+			}));
+		} else if (this._lastExecutionStepResults && (!lastRun || this._lastExecutionRunAt === lastRun.at)) {
 			steps = this._lastExecutionStepResults;
 		} else if (lastRun && Number.isFinite(runAt)) {
 			steps = await this._historyStepsOfRun(lastRun.at, runAt, lastRun.status, lastRun.runBy);
@@ -1619,9 +1668,11 @@ export class EntityDetailEditor extends EditorPane {
 
 	/**
 	 * CI-66: a card was run on its own (Run Script / Run): its run mark shows that run at once (and is what a reopen
-	 * restores from the card's saved result).
+	 * restores from the card's saved result). CI-243: `record` (a card panel's own run, not through the ticket runtime,
+	 * which records its runs itself): the run is also the ticket's last result (last_run.json: the tree dot) and a
+	 * one-card run in the Records view.
 	 */
-	private _markCardOwnRun(card: HTMLElement, ok: boolean, durationMs: number | undefined, error?: string): void {
+	private _markCardOwnRun(card: HTMLElement, ok: boolean, durationMs: number | undefined, error?: string, record = true): void {
 		const fieldId = card.getAttribute('data-field-id') || '';
 		const fieldLabel = card.getAttribute('data-field-label') || card.getAttribute('data-field-key') || '';
 		const fieldType = card.getAttribute('data-field-type') || '';
@@ -1633,6 +1684,49 @@ export class EntityDetailEditor extends EditorPane {
 		const d = durationMs !== undefined && durationMs > 0 ? ` (${durationMs}ms)` : '';
 		this._updateCardStatusBadge(card, ok ? 'success' : 'failed', ok ? `Done${d}` : `Failed${d}`, error);
 		partsOf(card).ignoredFailureNote?.remove();
+		if (record && fieldLabel) {
+			void this._recordCardOwnRun({ id: fieldId, label: fieldLabel, type: fieldType }, ok, durationMs, error).catch(err => console.warn('[CardRun] Could not record the card run:', err));
+		}
+	}
+
+	/** CI-243: a card panel's own run as the ticket's last result (merged into last_run.json) and a one-card Records entry. */
+	private async _recordCardOwnRun(c: { readonly id: string; readonly label: string; readonly type: string }, ok: boolean, durationMs: number | undefined, error: string | undefined): Promise<void> {
+		const folder = this._entityUri;
+		if (!folder || this._isPreviewMode) {
+			return;
+		}
+		const now = Date.now();
+		const card: ITicketLastRunCard = {
+			...(c.id ? { id: c.id } : {}), label: c.label, ...(c.type ? { type: c.type } : {}),
+			status: ok ? 'success' : 'failed', at: new Date(now).toISOString(),
+			...(durationMs !== undefined && Number.isFinite(durationMs) ? { durationMs } : {}),
+			...(!ok && error ? { error: error.slice(0, 500) } : {})
+		};
+		const merged = mergeCardRunIntoLastRun(await readTicketLastRunRecord(this._fileService, folder), card, { by: 'User' });
+		if (merged) {
+			await writeTicketLastRunRecord(this._ownFileService, folder, merged);
+		}
+		const activity = this._runActivityService;
+		if (!activity) {
+			return;
+		}
+		let workspace: string | undefined;
+		try {
+			workspace = (await this._workspacesExplorerService?.findWorkspaceRootUri(folder))?.toString();
+		} catch {
+			workspace = undefined;
+		}
+		const d = this._lastParsedData;
+		const runId = activity.beginRun({
+			kind: 'card', onlyCard: c.label, ticketUri: folder, ...(workspace ? { workspace } : {}), ticketId: d?.ticketId || basename(folder),
+			...(d?.title ? { title: d.title } : {}), ...(d?.ticketType ? { type: d.ticketType } : {}), runBy: 'User', startedAt: now - (durationMs ?? 0)
+		});
+		activity.endRun(runId, {
+			outcome: ok ? 'succeeded' : 'failed', endedAt: now,
+			...(ok ? {} : { failedStep: c.label, ...(error ? { error } : {}) }),
+			steps: [{ label: c.label, type: c.type, status: ok ? 'success' : 'failed', ...(durationMs !== undefined ? { durationMs } : {}), ...(!ok && error ? { error: error.slice(0, 4096) } : {}) }],
+			...lastRunTicketOutcome(merged)
+		});
 	}
 
 	/** CI-109: the file service of the page's own writes (recorded, so the file watcher can tell them from others'). */
@@ -1963,55 +2057,46 @@ export class EntityDetailEditor extends EditorPane {
 		return '';
 	}
 
+	/** The cards of the page by a name that is the same after it was drawn anew. */
+	private _cardsByName(): ReadonlyMap<string, HTMLElement> {
+		const cards = new Map<string, HTMLElement>();
+		for (const card of [...(this._pageParts.sectionCards ?? []), ...(this._pageParts.customFieldCards ?? [])]) {
+			const name = card.getAttribute('data-field-id') || card.getAttribute('data-field-key') || card.getAttribute('data-field-label');
+			if (name && !cards.has(name)) {
+				cards.set(name, card);
+			}
+		}
+		return cards;
+	}
+
 	private _saveCurrentScrollPosition(): void {
-		if (!this._container || this._isRestoringScroll || !this._currentScrollKey || this._container.clientHeight <= 0) {
+		if (!this._container || this._isDrawingPage || this._placeHolder.value?.holding || !this._currentScrollKey || this._container.clientHeight <= 0 || !this._container.childElementCount) {
 			return;
 		}
-		const top = this._container.scrollTop;
-		EntityDetailEditor._savedScrollByKey.set(this._currentScrollKey, top);
+		const place = placeOf(this._container, this._cardsByName());
+		EntityDetailEditor._savedScrollByKey.set(this._currentScrollKey, place);
 		try {
-			this._storageService.store(`entityDetailEditor.scroll.${this._currentScrollKey}`, String(top), StorageScope.PROFILE, StorageTarget.MACHINE);
+			this._storageService.store(`entityDetailEditor.scroll.${this._currentScrollKey}`, placeToText(place), StorageScope.PROFILE, StorageTarget.MACHINE);
 		} catch { }
 	}
 
-	private _getSavedScrollTop(key: string): number {
-		if (!key) {
-			return 0;
-		}
-		const cached = EntityDetailEditor._savedScrollByKey.get(key);
-		if (typeof cached === 'number') {
-			return cached;
-		}
-		try {
-			const raw = this._storageService.get(`entityDetailEditor.scroll.${key}`, StorageScope.PROFILE);
-			if (raw !== undefined) {
-				const parsed = Number(raw);
-				if (!isNaN(parsed) && parsed >= 0) {
-					EntityDetailEditor._savedScrollByKey.set(key, parsed);
-					return parsed;
-				}
-			}
-		} catch { }
-		return 0;
+	private _getSavedPlace(key: string): IPagePlace {
+		return EntityDetailEditor._savedScrollByKey.get(key) ?? placeFromText(this._storageService.get(`entityDetailEditor.scroll.${key}`, StorageScope.PROFILE)) ?? { top: 0 };
 	}
 
 	private _applySavedScrollPosition(key: string): void {
+		this._isDrawingPage = false;
 		if (!this._container || this._userHasScrolledSinceRender || this._currentScrollKey !== key) {
-			this._isRestoringScroll = false;
 			return;
 		}
-		const targetTop = this._getSavedScrollTop(key);
-		if (targetTop > 0) {
-			this._isRestoringScroll = true;
-			this._container.scrollTop = targetTop;
-			mainWindow.requestAnimationFrame(() => {
-				if (this._container && !this._userHasScrolledSinceRender && this._currentScrollKey === key) {
-					this._container.scrollTop = targetTop;
-				}
-				this._isRestoringScroll = false;
-			});
-		} else {
-			this._isRestoringScroll = false;
+		if (this._placeHolder.value?.holding) {
+			this._placeHolder.value.put();
+			return;
+		}
+		const place = this._getSavedPlace(key);
+		if (place.top > 0) {
+			this._placeHolder.value ??= new PagePlaceHolder(this._container, () => this._cardsByName());
+			this._placeHolder.value.restore(place);
 		}
 	}
 
@@ -2053,6 +2138,9 @@ export class EntityDetailEditor extends EditorPane {
 
 	override clearInput(): void {
 		this._saveCurrentScrollPosition();
+		this._placeHolder.value?.release();
+		// (an empty page has no place)
+		this._currentScrollKey = '';
 		this._disposeMediaCleanupFns();
 		if (this._container) {
 			clearNode(this._container);
@@ -2278,6 +2366,107 @@ export class EntityDetailEditor extends EditorPane {
 		return this._structureEditChain;
 	}
 
+	/** CI-236: the last save of a Freestyle AI Agent card's settings into the structure (a run waits for it). */
+	private _freestyleSettingsChain: Promise<void> = Promise.resolve();
+
+	/** CI-238 (F8): when the page last read the ticket's values from the file (ms). */
+	private _valuesReadAt = 0;
+
+	/**
+	 * CI-236 (ANYAG-0995): saves the settings of a Freestyle ticket's AI Agent card (edited in its panel on the ticket) into
+	 * the ticket's structure, where its Component settings dialog and a run read them, without drawing the page again.
+	 * Queued after the other structure edits; the structure is read from disk, so a change saved meanwhile (e.g. Always
+	 * allow during a run) is kept.
+	 */
+	private _saveFreestyleAiAgentSettings(ticketFolder: URI, fieldId: string, config: IAiAgentConfig): Promise<void> {
+		const run = async () => {
+			try {
+				const schema = await readFreestyleSchema(this._ownFileService, ticketFolder);
+				const field = schema?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+				if (!schema || !field) {
+					return;
+				}
+				setAiAgentSettingsOnField(field, config);
+				const shown = this._entityUri && (this._entityUri.path.endsWith('.md') ? ticketFolderOfFile(this._entityUri) : this._entityUri).toString() === ticketFolder.toString();
+				if (shown) {
+					this._suppressAutoReloadUntil = Date.now() + 1500;
+					const own = this._freestyleSchema?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+					if (own) {
+						setAiAgentSettingsOnField(own, config);
+					}
+				}
+				await writeFreestyleSchema(this._ownFileService, ticketFolder, schema);
+			} catch (err) {
+				this._notificationService.error(`Failed to save the AI Agent settings: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		};
+		this._structureEditChain = this._structureEditChain.then(run, run);
+		this._freestyleSettingsChain = this._structureEditChain;
+		return this._structureEditChain;
+	}
+
+	/**
+	 * CI-238: saves settings of one card of this Freestyle ticket into its structure (`.agents/freestyle_schema.json`, the
+	 * card's one set of settings: where its Component settings dialog and a run read them); an undefined value removes
+	 * the setting. The structure is read from disk (changes saved meanwhile stay), the page is not drawn again.
+	 */
+	private _saveFreestyleCardSettings(fieldId: string, patch: Readonly<Record<string, unknown>>): Promise<void> {
+		const entityUri = this._entityUri;
+		if (!entityUri || this._isPreviewMode) {
+			return Promise.resolve();
+		}
+		const ticketFolder = entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri;
+		const apply = (field: object) => {
+			for (const [k, v] of Object.entries(patch)) {
+				if (v === undefined) {
+					Reflect.deleteProperty(field, k);
+				} else {
+					Reflect.set(field, k, v);
+				}
+			}
+		};
+		const run = async () => {
+			try {
+				const schema = await readFreestyleSchema(this._ownFileService, ticketFolder);
+				const field = schema?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+				if (!schema || !field) {
+					return;
+				}
+				apply(field);
+				this._suppressAutoReloadUntil = Date.now() + 1500;
+				// the page's copies (the stored structure and the one it draws from) follow
+				for (const held of [this._freestyleSchema, this._lastCustomModule]) {
+					const own = held?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+					if (own) {
+						apply(own);
+					}
+				}
+				await writeFreestyleSchema(this._ownFileService, ticketFolder, schema);
+			} catch (err) {
+				this._notificationService.error(`Failed to save the card's settings: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		};
+		this._structureEditChain = this._structureEditChain.then(run, run);
+		this._freestyleSettingsChain = this._structureEditChain;
+		return this._structureEditChain;
+	}
+
+	/**
+	 * CI-238 (ANYAG-0998): a Freestyle card's panel saves `value` (its settings and its state): the settings go into the
+	 * card's structure (its one set of settings, where its dialog and a run read them), the rest into the ticket value.
+	 * Returns the value text kept (for the card's data attribute).
+	 */
+	private _persistFreestyleCardValue(type: string, schemaField: ICustomField, fieldKey: string, value: Readonly<Record<string, unknown>>): string {
+		const split = splitFreestyleCardValue(type, value);
+		const str = JSON.stringify(split.value);
+		if (!this._isPreviewMode) {
+			applyFieldPatch(schemaField, split.structure);
+			void this._saveFreestyleCardSettings(schemaField.id, split.structure);
+			void this._persistCustomFieldQuietly(fieldKey, str);
+		}
+		return str;
+	}
+
 	/**
 	 * Saves a new structure to `.agents/freestyle_schema.json` and re-renders the page in place (scroll position and
 	 * entered values are kept; a renamed component's value moves to its new label).
@@ -2288,7 +2477,12 @@ export class EntityDetailEditor extends EditorPane {
 			await this._saveChain;
 		} catch { }
 		if (edit.rename && this._lastParsedData) {
-			const values = renameComponentValueKey(this._lastParsedData.customMetadata || {}, edit.rename.oldLabel, edit.rename.newLabel);
+			// CI-238 (F22): the values as the file has them now (a run or an AI may have changed them since the page read
+			// them), renamed; never the page's older copy written back over them
+			const fileUri = this._ticketFileUri;
+			const fileValues = fileUri && !this._isPreviewMode ? parseTicketMdValues(await this._safeReadFile(fileUri)).custom : undefined;
+			const held = this._lastParsedData.customMetadata ?? {};
+			const values = renameComponentValueKey(fileValues && Object.keys(fileValues).length ? fileValues : held, edit.rename.oldLabel, edit.rename.newLabel);
 			this._lastParsedData.customMetadata = values;
 			await this._writeCustomValues(values);
 		}
@@ -2563,6 +2757,50 @@ export class EntityDetailEditor extends EditorPane {
 			// CI-92: the dialog plays and edits the recordings: load the files into its copy (Save writes them back as files)
 			await hydrateVoiceClipList(this._fileService, ticketUri, draftVoiceField.voiceClips);
 		}
+		// CI-238 (F6): what the dialog started from: Save applies only what was changed in it to the structure as it is
+		// then (an AI tool, the card on the page or a run may have changed other cards or settings meanwhile)
+		const draftAtOpen = normalizeFreestyleSchema(JSON.parse(JSON.stringify(input.draftModule)));
+		const cardValueKey = this._aiAgentValueKey(label);
+		const storedCardValue = cardValueObject(this._lastParsedData?.customMetadata?.[cardValueKey]);
+		// CI-238: a Freestyle card's settings are its structure's: one the value still has (an older copy) is shown where
+		// the structure has none, and Save keeps it in the structure and takes the copies out of the value
+		const settingKeys = freestyleSettingKeys(field.type);
+		const draftSettingsField = settingKeys ? findDraftField(input.draftModule) : undefined;
+		if (settingKeys && draftSettingsField && storedCardValue) {
+			for (const k of settingKeys) {
+				const own = Reflect.get(draftSettingsField, k.structure);
+				if ((own === undefined || own === null || own === '') && storedCardValue[k.value] !== undefined) {
+					Reflect.set(draftSettingsField, k.structure, storedCardValue[k.value]);
+				}
+			}
+		}
+		// CI-238: content this ticket keeps in its value (a Voice Note's recordings, a Browser card's URL) is shown as the
+		// card has it here; a change of it in the dialog is saved into the value (the structure keeps its default)
+		const contentKeys = valueFirstContentKeys(field.type) ?? [];
+		const shownContent = new Map<string, unknown>();
+		const draftContentField = contentKeys.length ? findDraftField(input.draftModule) : undefined;
+		if (draftContentField && storedCardValue) {
+			for (const k of contentKeys) {
+				if (storedCardValue[k.value] !== undefined) {
+					const copy: unknown = JSON.parse(JSON.stringify(storedCardValue[k.value]));
+					if (k.structure === 'voiceClips' && Array.isArray(copy)) {
+						await hydrateVoiceClipList(this._fileService, ticketUri, copy);
+					}
+					Reflect.set(draftContentField, k.structure, copy);
+					shownContent.set(k.structure, JSON.parse(JSON.stringify(copy)));
+				}
+			}
+		}
+
+		// CI-236 (ANYAG-0995): an AI Agent card's dialog shows its one set of settings, exactly what a run uses: the structure's,
+		// with a setting only the ticket value still has (saved there by an older version); Save keeps them all in the
+		// structure and takes the settings out of the value (its output, steps and progress stay)
+		const agentValueKey = field.type === 'ai_agent' ? this._aiAgentValueKey(label) : undefined;
+		const draftAgentField = agentValueKey !== undefined ? findDraftField(input.draftModule) : undefined;
+		if (agentValueKey !== undefined && draftAgentField) {
+			const value = pickAiAgentConfig(parseAiAgentTicketValue(this._lastParsedData?.customMetadata?.[agentValueKey]));
+			setAiAgentSettingsOnField(draftAgentField, cardAiAgentConfig(pickAiAgentConfig(draftAgentField), value, true));
+		}
 
 		// The player in the dialog shows the media loaded in this ticket (its value), not the structure's default file
 		const mediaCard = field.type === 'media_player' ? this._findMediaPlayerCard(label) : undefined;
@@ -2622,6 +2860,25 @@ export class EntityDetailEditor extends EditorPane {
 					}
 				}
 			}
+			// CI-238: content the ticket keeps in its value: a change goes into the value, the structure keeps its default
+			let changedContent: Record<string, unknown> | undefined;
+			if (draftField) {
+				for (const k of contentKeys) {
+					if (!shownContent.has(k.structure)) {
+						continue;
+					}
+					const now: unknown = Reflect.get(draftField, k.structure);
+					if (JSON.stringify(now) !== JSON.stringify(shownContent.get(k.structure))) {
+						changedContent = { ...changedContent, [k.value]: now };
+					}
+					const own = Reflect.get(field, k.structure);
+					if (own === undefined) {
+						Reflect.deleteProperty(draftField, k.structure);
+					} else {
+						Reflect.set(draftField, k.structure, JSON.parse(JSON.stringify(own)));
+					}
+				}
+			}
 			if (applyFrameToggles) {
 				const toggled = findDraftField(input.draftModule);
 				if (toggled) {
@@ -2652,6 +2909,20 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			close();
 			this._queueFreestyleStructureEdit(async () => {
+				const sameTicket = this._entityUri?.toString() === ticketUri.toString();
+				if (agentValueKey !== undefined && sameTicket) {
+					await this._dropAiAgentValueSettings(agentValueKey);
+				}
+				// CI-238: the value keeps no copy of the settings (saved in the structure now) and gets the changed content
+				if (sameTicket && (settingKeys || changedContent)) {
+					const valueNow = cardValueObject(this._lastParsedData?.customMetadata?.[cardValueKey]);
+					if (valueNow || changedContent) {
+						const nextValue = { ...(settingKeys && valueNow ? splitFreestyleCardValue(field.type || '', valueNow).value : valueNow ?? {}), ...changedContent };
+						if (JSON.stringify(nextValue) !== JSON.stringify(valueNow ?? {})) {
+							await this._persistCustomFieldQuietly(cardValueKey, JSON.stringify(nextValue));
+						}
+					}
+				}
 				if (changedTicketMedia && mediaCard && this._entityUri?.toString() === ticketUri.toString()) {
 					// Stored under the current name; a rename of this edit then moves the value
 					mediaCard.setAttribute('data-media-path', changedTicketMedia.mediaFilePath);
@@ -2660,7 +2931,11 @@ export class EntityDetailEditor extends EditorPane {
 					mediaCard.setAttribute('data-media-mime', changedTicketMedia.mediaMimeType);
 					await this._saveMediaPlayerDataFromCard(mediaCard, mediaCard.getAttribute('data-field-key') || label);
 				}
-				return { next: edited, rename, revealFieldId: fieldId };
+				// CI-238 (F6): only the dialog's changes, applied to the structure as it is now on disk
+				const folder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+				const current = await readFreestyleSchema(this._ownFileService, folder).catch(() => undefined);
+				const next = current && draftAtOpen ? mergeStructureEdit(draftAtOpen, edited, current) : edited;
+				return { next, rename, revealFieldId: fieldId };
 			});
 		};
 
@@ -2672,6 +2947,28 @@ export class EntityDetailEditor extends EditorPane {
 			close();
 			this._notificationService.error(`Failed to open the component configuration: ${err}`);
 		}
+	}
+
+	/** CI-236: the key of an AI Agent card's value in this ticket's values (its label; undefined: none stored). */
+	private _aiAgentValueKey(label: string): string {
+		const values = this._lastParsedData?.customMetadata ?? {};
+		return Object.keys(values).find(k => k === label) ?? Object.keys(values).find(k => k.toLowerCase() === label.toLowerCase()) ?? label;
+	}
+
+	/**
+	 * CI-236: takes the settings out of a Freestyle AI Agent card's value (saved now in the structure); its output, steps
+	 * and progress stay. Nothing is written when the value holds no settings.
+	 */
+	private async _dropAiAgentValueSettings(key: string): Promise<void> {
+		const stored = parseAiAgentTicketValue(this._lastParsedData?.customMetadata?.[key]);
+		if (!stored) {
+			return;
+		}
+		const kept = aiAgentValueWithoutSettings(stored);
+		if (Object.keys(kept).length === Object.keys(stored).length) {
+			return;
+		}
+		await this._persistCustomFieldQuietly(key, JSON.stringify(kept));
 	}
 
 	/**
@@ -2907,7 +3204,8 @@ export class EntityDetailEditor extends EditorPane {
 			const badge = (partsOf(card).promptTargetBadge as HTMLElement | null)?.textContent || '';
 			const badgeModel = /^Model:\s*(.*)$/.exec(badge)?.[1];
 			const model = badgeModel || card.getAttribute('data-target-model') || '';
-			const provider = card.getAttribute('data-target-provider') || (partsOf(card).promptProviderSelect as HTMLSelectElement | null)?.value || '';
+			// CI-238: the run's provider (empty: found by the model), not the picker's starting point
+			const provider = card.getAttribute('data-target-provider') || '';
 			const text = formatPromptTargetLine(provider, model);
 			if (line.textContent !== text) {
 				line.textContent = text;
@@ -3242,7 +3540,7 @@ export class EntityDetailEditor extends EditorPane {
 		if (!fields.length || this._isEmbeddedInWorkflow) {
 			return;
 		}
-		const cards = findUndefinedCardVariables(fields, { storedValues });
+		const cards = findUndefinedCardVariables(fields, { storedValues, freestyle: isFreestyleTicketType(this._entityType) });
 		if (!cards.length) {
 			return;
 		}
@@ -3870,10 +4168,10 @@ export class EntityDetailEditor extends EditorPane {
 					displayText: f.ttsDisplayText || '',
 					ttsShowSpeechTextInTicket: !!f.ttsShowSpeechTextInTicket,
 					targetProvider: f.targetProvider || 'gemini',
-					targetModel: f.targetModel || 'gemini-2.5-flash-preview-tts',
+					targetModel: f.targetModel || '',
 					targetCredentialId: f.targetCredentialId || '',
 					ttsFormat: f.ttsFormat || 'mp3',
-					ttsVoice: f.ttsVoice || 'Kore',
+					ttsVoice: f.ttsVoice || (f.targetModel ? 'Kore' : ''),
 					ttsLanguage: f.ttsLanguage || '',
 					ttsAutoPlay: !!f.ttsAutoPlay
 				});
@@ -3999,12 +4297,13 @@ export class EntityDetailEditor extends EditorPane {
 		const workLogContent = this._previewWorkLog || `## ${worklogHeading(new Date(), 'Template Preview Initialized')}\n\n- **Template**: \`${mod.name || mod.id}\`\n- **Fields Configured**: ${Array.isArray(mod.fields) ? mod.fields.length : 0}\n- **Status Stages**: ${Array.isArray(mod.statuses) ? mod.statuses.map(s => s.label || s.id).join(' -> ') : 'Default'}\n`;
 
 		const scrollKey = this._getScrollStateKey();
-		if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0 && !this._isRestoringScroll) {
+		if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0) {
 			this._saveCurrentScrollPosition();
 		}
 		this._currentScrollKey = scrollKey;
 		this._userHasScrolledSinceRender = false;
-		this._isRestoringScroll = true;
+		this._placeHolder.value?.release();
+		this._isDrawingPage = true;
 
 		this._freestyleSchema = undefined;
 		const { result: content, parts } = collectParts(() => this._buildContent(this._lastParsedData!, workLogContent, [], mod, allTickets));
@@ -4156,6 +4455,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			this._lastParsedData = parsed;
+			this._valuesReadAt = Date.now();
 			// CI-109: the values the page's edits start from (a save writes only what changed since)
 			this._customBase = { ...(parsed.customMetadata || {}) };
 			this._entityType = parsed.ticketType || 'task';
@@ -4193,7 +4493,7 @@ export class EntityDetailEditor extends EditorPane {
 					// CI-84: sealed tickets (terminal status) get no hint
 					try {
 						const md = (await this._fileService.readFile(ticketMdUriOf(this._entityUri), { length: 16384 })).value.toString();
-						this._ticketSealed = isSealedTicketStatus(ticketStatusOf(md), live?.statuses);
+						this._ticketSealed = isSealedTicketStatus(ticketStatusOf(md), this._pageStatuses(live?.statuses));
 					} catch { /* no ticket.md: not sealed */ }
 					this._removedComponentValues = await readRemovedValues(this._fileService, this._entityUri);
 					// Legacy cards are shown (read-only, see templateCompare.ts); runs never see them
@@ -4201,6 +4501,35 @@ export class EntityDetailEditor extends EditorPane {
 				}
 			}
 			this._lastCustomModule = customModule;
+			// CI-242: a value written under a card's old title (or its id) is that card's: moved to its current title in
+			// the file (e.g. the card was renamed by the AI or in its template), so a rename never leaves it behind
+			if (customModule && Array.isArray(customModule.fields) && this._ticketFileUri && parsed.customMetadata) {
+				try {
+					const moves = await repairTicketCardValueKeys(this._ownFileService, this._ticketFileUri, customModule.fields, 'System');
+					if (moves.length > 0) {
+						parsed.customMetadata = applyCardValueKeyMoves(parsed.customMetadata, moves);
+						this._customBase = { ...parsed.customMetadata };
+					}
+				} catch (err) {
+					console.warn('[EntityDetailEditor] Failed to move values of renamed cards:', err);
+				}
+			}
+			// CI-242: the Ticket Type Prompt is the template's unless this ticket changed it; the copy in instruction.md
+			// (for people and agents reading the file) follows the template and says which
+			{
+				const templatePrompt = freestyleSchema ? undefined : customModule?.prompt;
+				const typePrompt = resolveTicketTypePrompt(instructionContent, templatePrompt);
+				parsed.typePrompt = typePrompt.text || 'None';
+				this._typePromptSource = typePrompt.templatePrompt ? typePrompt.source : undefined;
+				const synced = this._instructionUri ? syncTicketTypePromptCopy(instructionContent, templatePrompt) : undefined;
+				if (synced !== undefined && this._instructionUri) {
+					try {
+						await writeTicketFile(this._ownFileService, this._instructionUri, synced, 'System');
+					} catch (err) {
+						console.warn('[EntityDetailEditor] Failed to refresh the Ticket Type Prompt copy:', err);
+					}
+				}
+			}
 			this._inheritedRunStatus = freestyleSchema ? undefined : await loadInheritedRunStatusSettings(this._fileService, this._entityUri, this._entityType, customModule ?? undefined).catch(() => undefined);
 			// Kept apart from `customModule` (which rendering may adjust): structure edits start from what is stored
 			this._freestyleSchema = freestyleSchema ? JSON.parse(JSON.stringify(freestyleSchema)) : undefined;
@@ -4246,6 +4575,11 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			const allTickets = await this._loadAllAvailableTickets();
+			// CI-242: the two sides of this ticket's links are repaired when it is read (a fix rewrites the file; the page
+			// reloads with it)
+			if (this._entityUri && (parsed.linkTo !== 'None' || parsed.linkedBy !== 'None')) {
+				void this._relationOps.repairLinkPairs(this._entityUri, 'System').catch(err => console.warn('[EntityDetailEditor] Link repair failed:', err));
+			}
 
 			// 2.5 Resolve hierarchical breadcrumb segments from root workspace down to current entity
 			const breadcrumbSegments: Array<{ label: string; uri?: string }> = [];
@@ -4284,12 +4618,13 @@ export class EntityDetailEditor extends EditorPane {
 
 			// 3. Render directly into this._container as native high-performance DOM
 			const scrollKey = this._getScrollStateKey();
-			if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0 && !this._isRestoringScroll) {
+			if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0) {
 				this._saveCurrentScrollPosition();
 			}
 			this._currentScrollKey = scrollKey;
 			this._userHasScrolledSinceRender = false;
-			this._isRestoringScroll = true;
+			this._placeHolder.value?.release();
+			this._isDrawingPage = true;
 
 			const { result: content, parts } = collectParts(() => this._buildContent(parsed, workLogContent, attachments, customModule, allTickets));
 			this._disposeMediaCleanupFns();
@@ -4485,22 +4820,14 @@ export class EntityDetailEditor extends EditorPane {
 
 		const markUserManualScroll = () => {
 			this._userHasScrolledSinceRender = true;
-			this._isRestoringScroll = false;
+			this._placeHolder.value?.release();
 		};
 		for (const evtName of ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const) {
 			this._container.addEventListener(evtName, markUserManualScroll, { passive: true });
 		}
 		this._container.addEventListener('scroll', () => {
-			if (this._isRestoringScroll || !this._container || this._container.clientHeight <= 0) {
-				return;
-			}
-			const key = this._currentScrollKey || this._getScrollStateKey();
-			if (key) {
-				const top = this._container.scrollTop;
-				EntityDetailEditor._savedScrollByKey.set(key, top);
-				try {
-					this._storageService.store(`entityDetailEditor.scroll.${key}`, String(top), StorageScope.PROFILE, StorageTarget.MACHINE);
-				} catch { }
+			if (this._placeHolder.value?.scrolled() ?? true) {
+				this._saveCurrentScrollPosition();
 			}
 		}, { passive: true });
 
@@ -5105,8 +5432,7 @@ export class EntityDetailEditor extends EditorPane {
 				e.stopPropagation();
 				const card = copyPromptOutBtn.closest('.prompt-primitive-card') as HTMLElement | null;
 				const rawTa = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
-				const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
-				const fullOut = rawTa?.value || display?.textContent || '';
+				const fullOut = rawTa?.value || '';
 				if (fullOut) {
 					this._clipboardService.writeText(fullOut);
 					this._notificationService.status('Copied AI execution output to clipboard.', { hideAfter: 3000 });
@@ -5126,6 +5452,7 @@ export class EntityDetailEditor extends EditorPane {
 					if (rawTa) { rawTa.value = ''; }
 					const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
 					if (display) {
+						cardRuntimeState(card).promptFormat?.release(display);
 						reset(display, accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER));
 					}
 					setShortenedHint(partsOf(card).promptOutputHint, false);
@@ -5874,10 +6201,9 @@ export class EntityDetailEditor extends EditorPane {
 				if (card) {
 					const fieldKey = syncPromptBtn.getAttribute('data-field-key') || '';
 					const promptCard = this._pageParts.promptPrimitiveCard;
-					const promptOutputEl = partsOf(promptCard).promptOutputDisplay;
-					// CI-153: the full reply (the box may show it shortened)
-					const text = (partsOf(promptCard).promptRawOutput as HTMLTextAreaElement | undefined)?.value || promptOutputEl?.textContent || '';
-					if (!text || text.includes('No execution output yet.')) {
+					// CI-153: the full reply (the box may show it shortened or formatted)
+					const text = (partsOf(promptCard).promptRawOutput as HTMLTextAreaElement | undefined)?.value || '';
+					if (!text) {
 						this._notificationService.warn('No AI Prompt output available to sync. Run an AI Prompt first.');
 						return;
 					}
@@ -7233,6 +7559,18 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
+	private _outputFormatHost: IOutputFormatHost | undefined;
+
+	/** UI-217: the "Format" / "Plain text" choices kept on this computer. */
+	private get _outputFormat(): IOutputFormatHost {
+		return this._outputFormatHost ??= this._instantiationService.createInstance(OutputFormatHost);
+	}
+
+	/** UI-217: this card of this ticket, for the choice above. */
+	private _outputFormatCard(field: string): string {
+		return `${this._entityUri?.toString() ?? 'preview'}#${field}`;
+	}
+
 	/**
 	 * UI-177: right-click on text selected in `el` (an AI card output): Copy and "Make ticket...". The new ticket is a
 	 * child of this ticket; on a template preview (no ticket) it goes to the current workspace.
@@ -7368,6 +7706,14 @@ export class EntityDetailEditor extends EditorPane {
 	 * Ticket page sidebar: the Status badge, clickable to pick a status of the ticket's effective lifecycle (template
 	 * statuses, else the ticket's lifecycle), grouped by category (UI-18). Agents / workspaces / preview: plain badge.
 	 */
+	/** CI-293: the statuses of the page's template, with the ones added to the global template since the workspace saved its version. */
+	private _pageStatuses(statuses: readonly ITemplateStatusLike[] | undefined): readonly ITemplateStatusLike[] | undefined {
+		if (this._statusInfo.source !== 'template' || isFreestyleTicketType(this._entityType)) {
+			return statuses;
+		}
+		return withAddedGlobalStatuses(statuses, this._statusInfo.templateStatuses);
+	}
+
 	private _buildStatusBadge(status: string, colors: { text: string; bg: string; border: string }, templateStatuses: readonly ITemplateStatusLike[] | undefined, editable: boolean): HTMLElement {
 		// UI-50: while this ticket runs, the slot shows the Running chip instead of the status badge (live state only)
 		const badge = this._buildStatusBadgeInner(status, colors, templateStatuses, editable);
@@ -7596,20 +7942,12 @@ export class EntityDetailEditor extends EditorPane {
 		// 2. Parse README.md
 		let readmeTitle = '';
 		let readmeDesc = '';
-		let readmeWorkspaceId = '';
-		let readmeTicketId = '';
 		const readmeNotesLines: string[] = [];
 		let isPastReadmeMeta = false;
 		const readmeLines = readmeContent.split(/\r?\n/);
 		for (const line of readmeLines) {
-			const wsMatch = line.match(/^\s*-\s*\*\*Workspace ID\*\*:\s*(.*)$/i);
-			if (wsMatch) {
-				readmeWorkspaceId = wsMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-				continue;
-			}
-			const tidMatch = line.match(/^\s*-\s*\*\*Ticket ID\*\*:\s*(.*)$/i);
-			if (tidMatch) {
-				readmeTicketId = tidMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
+			// CI-242: the Workspace ID / Ticket ID lines repeat ticket.md's for people (not read back)
+			if (/^\s*-\s*\*\*(?:Workspace|Ticket) ID\*\*:/i.test(line)) {
 				continue;
 			}
 			const titleMatch = line.match(/^\s*-\s*\*\*Title\*\*:\s*(.*)$/i);
@@ -7633,8 +7971,6 @@ export class EntityDetailEditor extends EditorPane {
 		// 3. Parse instruction.md
 		let typePrompt = '';
 		let ticketPrompt = '';
-		let instWorkspaceId = '';
-		let instTicketId = '';
 		let instGitRemote = '';
 		let instGitBranch = '';
 		let instLocalPath = '';
@@ -7642,14 +7978,8 @@ export class EntityDetailEditor extends EditorPane {
 		let isPastInstMeta = false;
 		const instLines = instructionContent.split(/\r?\n/);
 		for (const line of instLines) {
-			const wsMatch = line.match(/^\s*-\s*\*\*Workspace ID\*\*:\s*(.*)$/i);
-			if (wsMatch) {
-				instWorkspaceId = wsMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-				continue;
-			}
-			const tidMatch = line.match(/^\s*-\s*\*\*Ticket ID\*\*:\s*(.*)$/i);
-			if (tidMatch) {
-				instTicketId = tidMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
+			// CI-242: the Workspace ID / Ticket ID lines repeat ticket.md's for people (not read back)
+			if (/^\s*-\s*\*\*(?:Workspace|Ticket) ID\*\*:/i.test(line)) {
 				continue;
 			}
 			// UI-94: a prompt keeps its continuation lines (one item per line), read below with readTicketBlockValue
@@ -7683,11 +8013,13 @@ export class EntityDetailEditor extends EditorPane {
 		ticketPrompt = (readTicketBlockValue(instructionContent, 'Ticket Prompt') ?? '').replace(/^[`'"]+|[`'"]+$/g, '');
 
 		const rawFolderId = this._entityUri ? basename(this._entityUri) : '';
-		const ticketId = metadata['Ticket ID'] || instTicketId || readmeTicketId || (rawFolderId && !rawFolderId.includes(' ') ? rawFolderId : '') || this._entityName || '';
-		const workspaceId = metadata['Workspace ID'] || instWorkspaceId || readmeWorkspaceId || '';
+		// CI-242: one source each: ID / Workspace ID / Type from ticket.md (README / instruction.md repeat them for
+		// people and are not read back), Title / Description from README.md (no ticket.md line or card value fallback)
+		const ticketId = metadata['Ticket ID'] || (rawFolderId && !rawFolderId.includes(' ') ? rawFolderId : '') || this._entityName || '';
+		const workspaceId = metadata['Workspace ID'] || '';
 		const ticketType = metadata['Ticket Type'] || this._entityType || 'job';
-		const title = readmeTitle || metadata['Title'] || customMetadata['Title'] || customMetadata['title'] || this._entityName || ticketId;
-		const description = (readmeDesc && readmeDesc !== 'None') ? readmeDesc : decodeTicketDescription(metadata['Description'] || customMetadata['Description'] || customMetadata['description'] || '');
+		const title = (readmeTitle && readmeTitle !== 'None' ? readmeTitle : '') || ticketId;
+		const description = (readmeDesc && readmeDesc !== 'None') ? readmeDesc : '';
 
 		const resolvedGitRemote = metadata['Git Remote URL'] ||
 			metadata['Git Repository'] ||
@@ -8099,7 +8431,7 @@ export class EntityDetailEditor extends EditorPane {
 		refreshParts(card);
 	}
 
-	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'failed' | 'ignored' | 'skipped', text: string, tooltip?: string): void {
+	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'conditional' | 'open' | 'failed' | 'ignored' | 'skipped', text: string, tooltip?: string): void {
 		const titleEl = partsOf(cardEl).sectionTitle;
 		if (!titleEl) { return; }
 
@@ -8126,6 +8458,10 @@ export class EntityDetailEditor extends EditorPane {
 			icon = $('span', { class: `${ThemeIcon.asClassName(Codicon.loading)} codicon-modifier-spin`, style: 'font-size: 11px;' });
 		} else if (status === 'success') {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.check), style: 'font-size: 11px;' });
+		} else if (status === 'conditional') {
+			icon = $('span', { class: ThemeIcon.asClassName(Codicon.pass), style: 'font-size: 11px;' });
+		} else if (status === 'open') {
+			icon = $('span', { class: ThemeIcon.asClassName(Codicon.warning), style: 'font-size: 11px;' });
 		} else if (status === 'ignored') {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.debugContinue), style: 'font-size: 11px;' });
 		} else if (status === 'skipped') {
@@ -8134,13 +8470,24 @@ export class EntityDetailEditor extends EditorPane {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.error), style: 'font-size: 11px;' });
 		}
 
-		reset(badgeContainer, $('span', { class: `ticket-step-badge ${status}`, title: tooltip ? textOf(tooltip) : undefined },
+		reset(badgeContainer, $('span', { class: `ticket-step-badge ${status === 'open' ? 'ignored' : status === 'conditional' ? 'success' : status}`, title: tooltip ? textOf(tooltip) : undefined },
 			' ',
 			icon,
 			' ',
 			$('span', undefined, textOf(text)),
 			' '
 		));
+	}
+
+	/** CI-252: an AI Agent run that ended with work not done or not checked: its card says so, not a green "Done". */
+	private _showOpenWork(cardEl: HTMLElement, openWork: string, durationMs: number | undefined): void {
+		if (openWork === DONE_CONDITIONALLY) {
+			// UI-243: it is done; the few things to look at stand beside its answer
+			this._updateCardStatusBadge(cardEl, 'conditional', durationMs ? `${openWork} (${durationMs}ms)` : openWork, 'Everything is done. A few things could not be checked: see beside the answer');
+			return;
+		}
+		cardEl.classList.remove('ticket-step-success');
+		this._updateCardStatusBadge(cardEl, 'open', durationMs ? `${openWork} (${durationMs}ms)` : openWork, 'The card ran, but not all of the work is done or checked: see its answer');
 	}
 
 	/** CI-71: the ignored-failure / not-ignored note under the title of a card during a run. */
@@ -8217,6 +8564,18 @@ export class EntityDetailEditor extends EditorPane {
 						refreshParts(cardEl);
 					}
 				}
+			}
+		}
+
+		// UI-217: an AI Prompt card's new output, in its box like any other
+		else if (fieldType === 'prompt' && partsOf(cardEl).promptOutputDisplay) {
+			if (stepRes.output && stepRes.status === 'success') {
+				const text = typeof stepRes.output === 'string' ? stepRes.output : JSON.stringify(stepRes.output, null, 2);
+				const raw = partsOf(cardEl).promptRawOutput;
+				if (raw) {
+					raw.value = text;
+				}
+				this._setPromptCardOutput(cardEl, text, true);
 			}
 		}
 
@@ -8369,6 +8728,8 @@ export class EntityDetailEditor extends EditorPane {
 							// CI-78: a disabled card did not run: neutral "Skipped (disabled)", never "Done"
 							cardEl.classList.add('ticket-step-skipped');
 							this._updateCardStatusBadge(cardEl, 'skipped', skippedBadgeText(stepSkipReason(stepRes)), 'This card did not run');
+						} else if (stepRes.status === 'success' && typeof stepRes.details?.openWork === 'string') {
+							this._showOpenWork(cardEl, stepRes.details.openWork, stepRes.durationMs);
 						} else if (stepRes.status === 'success') {
 							cardEl.classList.add('ticket-step-success');
 							this._updateCardStatusBadge(cardEl, 'success', `Done (${stepRes.durationMs}ms)`);
@@ -8405,7 +8766,12 @@ export class EntityDetailEditor extends EditorPane {
 					setRunBtnState(liveBtn, result.success ? Codicon.check : Codicon.warning, result.success ? 'font-size: 14px;' : 'font-size: 14px; color: var(--vscode-editorWarning-foreground, #f87171);', result.success ? 'Workflow run done' : result.status === 'waiting' ? 'Workflow waiting for a person' : 'Workflow run did not succeed');
 				}
 			} else if (result.success && failedStepsCount === 0) {
-				this._notificationService.status(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`, { hideAfter: 3000 });
+				if (result.statusNote) {
+					// CI-252: the run left work open: its status setting was not applied
+					this._notificationService.info(`Ticket '${ticketId}' finished. ${result.statusNote}`);
+				} else {
+					this._notificationService.status(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`, { hideAfter: 3000 });
+				}
 				if (liveBtn) {
 					setRunBtnState(liveBtn, Codicon.check, 'font-size: 14px;', 'Ticket run done');
 				}
@@ -8617,7 +8983,7 @@ export class EntityDetailEditor extends EditorPane {
 			await this._applyTicketJsonPayload(parsed, btnEl);
 		};
 
-		mainWindow.document.body.appendChild(overlay);
+		overlayHostOf(mainWindow).appendChild(overlay);
 		setTimeout(() => {
 			textarea.focus();
 			textarea.select();
@@ -9855,10 +10221,12 @@ export class EntityDetailEditor extends EditorPane {
 
 	private _updateInstructionContent(content: string, updates: { [key: string]: string }): string {
 		// UI-94: a prompt is written with one line per line of its value, replacing its old continuation lines
-		for (const key of ['Ticket Prompt', 'Ticket Type Prompt']) {
-			if (updates[key] !== undefined) {
-				content = replaceTicketBlockValue(content, key, updates[key]).content;
-			}
+		if (updates['Ticket Prompt'] !== undefined) {
+			content = replaceTicketBlockValue(content, 'Ticket Prompt', updates['Ticket Prompt']).content;
+		}
+		if (updates['Ticket Type Prompt'] !== undefined) {
+			// CI-242: this ticket's own prompt, or the template's again when set to the template text / empty
+			content = editTicketTypePrompt(content, updates['Ticket Type Prompt'], this._lastCustomModule && !isFreestyleTicketType(this._entityType) ? this._lastCustomModule.prompt : undefined);
 		}
 		const newLines = content.split(/\r?\n/);
 
@@ -10115,84 +10483,29 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * CI-118: the Link To targets added by an edit that are missing or Removed. When there are any, the caller shows the
-	 * error and does not save the new Link To.
+	 * CI-118 / CI-242: a Link To edit of a JSON paste or AI edit save goes through the relation logic (both sides written
+	 * together, like the Link To editor); it is taken out of `metadata`, so the page save never writes Link To itself
+	 * (the shared ticket write path keeps Link To / Linked By as they are for every other writer).
 	 */
-	private async _invalidLinkToTargets(oldLinkToRaw: string, newLinkToRaw: string): Promise<string[]> {
-		const oldList = parseTicketIdList(oldLinkToRaw);
-		const added = parseTicketIdList(newLinkToRaw).filter(id => !oldList.some(o => o.toLowerCase() === id.toLowerCase()));
-		const bad: string[] = [];
-		const resolve = this._relationTargetResolver(added);
-		for (const id of added) {
-			const target = await resolve(id);
-			if (!target.ticket) {
-				bad.push(`${id} (not found)`);
-			} else if (target.ticket.removed) {
-				bad.push(`${id} (Removed)`);
-			}
-		}
-		return bad;
-	}
-
-	/**
-	 * Keeps the targets' Linked By in step with this ticket's Link To edit. CI-118: returns the failures (target missing,
-	 * write failed) instead of only logging them; the caller shows them.
-	 */
-	private async _syncBidirectionalLinks(sourceTicketId: string, oldLinkToRaw: string, newLinkToRaw: string): Promise<string[]> {
-		if (!sourceTicketId) { return []; }
-
-		const oldList = parseTicketIdList(oldLinkToRaw);
-		const newList = parseTicketIdList(newLinkToRaw);
-		const has = (list: string[], id: string) => list.some(x => x.toLowerCase() === id.toLowerCase());
-		const added = newList.filter(id => !has(oldList, id));
-		const removed = oldList.filter(id => !has(newList, id));
-		const failures: string[] = [];
-
-		const resolve = this._relationTargetResolver([...added, ...removed]);
-		const update = async (targetId: string, op: 'add' | 'remove') => {
-			const target = (await resolve(targetId)).ticket;
-			if (!target) {
-				if (op === 'add') {
-					failures.push(`${targetId}: ticket not found, its Linked By was not updated`);
-				}
-				return;
-			}
-			try {
-				const content = await this._safeReadFile(target.ticketMdUri);
-				const r = editRelationIds(content, 'Linked By', op === 'add' ? { add: [sourceTicketId] } : { remove: [sourceTicketId] });
-				if (r.changed) {
-					await writeTicketFile(this._fileService, target.ticketMdUri, r.text, 'User');
-				}
-			} catch (err) {
-				failures.push(`${targetId}: could not write its Linked By (${err instanceof Error ? err.message : String(err)})`);
-			}
-		};
-		for (const targetId of added) {
-			await update(targetId, 'add');
-		}
-		for (const targetId of removed) {
-			await update(targetId, 'remove');
-		}
-		return failures;
-	}
-
-	/** CI-118: validates and syncs a Link To edit of a save; drops it from `metadata` when a target is missing or Removed. */
 	private async _applyLinkToEdit(metadata: { [key: string]: string } | undefined): Promise<void> {
 		if (!metadata || metadata['Link To'] === undefined) {
 			return;
 		}
-		const oldLinkTo = this._lastParsedData?.linkTo || 'None';
 		const newLinkTo = metadata['Link To'];
-		const bad = await this._invalidLinkToTargets(oldLinkTo, newLinkTo);
-		if (bad.length > 0) {
-			delete metadata['Link To'];
-			this._notificationService.error(`Link To was not saved: ${bad.join(', ')}. Pick existing, active tickets.`);
+		delete metadata['Link To'];
+		const folder = this._entityUri;
+		const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
+		if (!folder || !root) {
+			this._notificationService.error('Link To was not saved: this ticket is in no workspace.');
 			return;
 		}
-		const currentTicketId = this._lastParsedData?.ticketId || this._entityName || '';
-		const failures = await this._syncBidirectionalLinks(currentTicketId, oldLinkTo, newLinkTo);
-		if (failures.length > 0) {
-			this._notificationService.error(`Link To saved, but the linked tickets were not all updated: ${failures.join('; ')}`);
+		try {
+			const r = await this._relationOps.editTicketLinkTo(root, folder, newLinkTo === 'None' ? '' : newLinkTo, 'User');
+			if (r.failed.length > 0) {
+				this._notificationService.error(`Link To saved, but the linked tickets were not all updated: ${r.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`);
+			}
+		} catch (err) {
+			this._notificationService.error(err instanceof TicketRelationValidationError ? relationEditorError('Link To', err) : `Link To was not saved: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 
@@ -11598,10 +11911,9 @@ ${rawErr}
 							const ta = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
 							if (ta) { prompt = ta.value; }
 						}
-						// CI-153: the full reply (the box may show it shortened)
+						// CI-153: the full reply (the box may show it shortened or formatted)
 						const rawOut = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
-						const out = partsOf(card).promptOutputDisplay as HTMLElement | null;
-						output = rawOut?.value || out?.textContent || '';
+						output = rawOut?.value || '';
 					}
 					if (!prompt && savedObj && typeof savedObj === 'object') {
 						prompt = savedObj.prompt || '';
@@ -11612,7 +11924,8 @@ ${rawErr}
 					if (!prompt) { prompt = f.defaultUserPrompt || f.defaultContent || ''; }
 					if (!output) { output = f.debugPromptOutput || ''; }
 
-					if (output.includes('No execution output yet.') || output.startsWith('Processing prompt with ')) {
+					// written into the value by an older version, never by the box
+					if (output.startsWith('No execution output yet.') || output.startsWith('Processing prompt with ')) {
 						output = (savedObj && typeof savedObj === 'object' && savedObj.output && !String(savedObj.output).includes('No execution output yet.'))
 							? String(savedObj.output)
 							: '';
@@ -12958,16 +13271,9 @@ ${rawErr}
 		fullInterpolatedPrompt: string;
 		isFromSavedRun: boolean;
 	} {
-		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-
-		const targetProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || 'openai';
-		let targetModel = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(targetProvider, 'gemini-2.5-flash');
-		if (targetModel === 'custom' && customModelInput) {
-			targetModel = customModelInput.value.trim() || resolveDefaultModelId(targetProvider, 'gpt-4o');
-		}
+		// CI-238: the provider / model the card runs with
+		const { modelId: targetModel, providerId: cardProvider } = this._promptCardModel(card);
+		const targetProvider = cardProvider || 'auto';
 
 		const { preInjectedPrompt, userPrompts, combinedRawPrompt, interpolatedPrompt } = this._resolveCombinedPromptFromCard(card);
 		const paramMap = this._buildInterpolationParamMap();
@@ -13508,23 +13814,14 @@ ${rawErr}
 			}
 		};
 		mainWindow.document.addEventListener('keydown', onKeyDown);
-		mainWindow.document.body.appendChild(overlay);
+		overlayHostOf(mainWindow).appendChild(overlay);
 	}
 
 	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string, note?: string): Promise<Record<string, unknown>> {
 		const textarea = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
-		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
 		const rawOutputTa = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
-		const outputDisplay = partsOf(card).promptOutputDisplay as HTMLElement | null;
 
-		const targetProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || 'openai';
-		let targetModel = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(targetProvider, 'gemini-2.5-flash');
-		if (targetModel === 'custom' && customModelInput) {
-			targetModel = customModelInput.value.trim() || resolveDefaultModelId(targetProvider, 'gpt-4o');
-		}
+		const { modelId: targetModel, providerId: targetProvider, credentialId: targetCredentialId } = this._promptCardModel(card);
 		const userCustomizedTarget = card.getAttribute('data-user-customized-target') === 'true';
 		const userTextareas = Array.from((partsOf(card).promptUserTextareas ?? [])) as HTMLTextAreaElement[];
 		const userPrompts = userTextareas.length > 0
@@ -13544,8 +13841,8 @@ ${rawErr}
 		if (outputOverride !== undefined && rawOutputTa) {
 			rawOutputTa.value = outputOverride;
 		}
-		let output = outputOverride !== undefined ? outputOverride : (rawOutputTa?.value || outputDisplay?.textContent || '');
-		if (output.includes('No execution output yet.')) {
+		let output = outputOverride !== undefined ? outputOverride : (rawOutputTa?.value || '');
+		if (output.startsWith('No execution output yet.')) {
 			output = '';
 		}
 		const lastExecuted = outputOverride !== undefined && outputOverride === '' ? '' : `${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`;
@@ -13554,14 +13851,49 @@ ${rawErr}
 			userPrompt,
 			userPrompts,
 			userPromptsLocked,
-			preInjectedPrompt,
 			prompt: combinedPrompt,
-			targetProvider,
-			targetModel,
-			userCustomizedTarget,
 			output,
 			lastExecuted
 		};
+		// CI-238 (ANYAG-0998): the card's settings are saved where a run reads them (promptCardSettings). A Freestyle
+		// ticket: in its structure (its one set of settings). A template ticket: in the value only when this ticket chose
+		// them itself (its own provider / model / key with userCustomizedTarget, its own Pre-injected prompt with
+		// preInjectedCustomized); otherwise the template's apply and nothing is copied into the value
+		const cardPreInjected = (card.getAttribute('data-card-pre-injected-prompt') ?? '').trim();
+		const preInjectedCustomized = preInjectedPrompt.trim() !== cardPreInjected;
+		const fieldId = card.getAttribute('data-field-id') || '';
+		// CI-273: the strength chosen on this ticket
+		const ownThinking = card.getAttribute('data-thinking-customized') === 'true' ? parseThinkingStrength(card.getAttribute('data-thinking')) : undefined;
+		if (isFreestyleTicketType(this._entityType) && fieldId) {
+			const patch: Record<string, unknown> = {};
+			if (userCustomizedTarget) {
+				Object.assign(patch, { targetProvider: targetProvider || undefined, targetModel, targetCredentialId: targetCredentialId || undefined });
+			}
+			if (preInjectedCustomized) {
+				patch.defaultContent = preInjectedPrompt;
+				card.setAttribute('data-card-pre-injected-prompt', preInjectedPrompt.trim());
+			}
+			if (ownThinking) {
+				patch.promptThinking = ownThinking;
+				card.setAttribute('data-thinking-customized', 'false');
+			}
+			if (Object.keys(patch).length) {
+				void this._saveFreestyleCardSettings(fieldId, patch);
+				// saved in the structure: the card's own settings now (later saves do not write them again)
+				card.setAttribute('data-user-customized-target', 'false');
+			}
+		} else {
+			if (userCustomizedTarget) {
+				Object.assign(promptData, { ...(targetProvider ? { targetProvider } : {}), targetModel, ...(targetCredentialId ? { targetCredentialId } : {}), userCustomizedTarget: true });
+			}
+			if (preInjectedCustomized) {
+				Object.assign(promptData, { preInjectedPrompt, preInjectedCustomized: true });
+			}
+			if (ownThinking) {
+				promptData.promptThinking = ownThinking;
+			}
+		}
+		card.setAttribute('data-pre-injected-customized', preInjectedCustomized && !isFreestyleTicketType(this._entityType) ? 'true' : 'false');
 		// CI-196: the note of an answer made by copying table rows (kept until the next run)
 		const keptNote = note ?? (outputOverride === undefined ? card.getAttribute('data-prompt-note') || undefined : undefined);
 		if (keptNote) {
@@ -13787,11 +14119,18 @@ ${rawErr}
 	 */
 	private _setPromptCardOutput(card: HTMLElement | null | undefined, text: string, isReply: boolean): void {
 		const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
-		const shownText = isReply ? this._formatPromptOutputPreviewText(text) : text;
-		if (display) {
-			display.textContent = shownText;
+		const hint = partsOf(card).promptOutputHint;
+		const format = card && cardRuntimeState(card).promptFormat;
+		if (display && format && isReply) {
+			// UI-217: with Markdown it has the button "Format"
+			format.show(display, { text, plainText: this._formatPromptOutputPreviewText(text), hint });
+			return;
 		}
-		setShortenedHint(partsOf(card).promptOutputHint, isReply && shownText !== text);
+		if (display) {
+			format?.release(display);
+			display.textContent = text;
+		}
+		setShortenedHint(hint, false);
 	}
 
 	private async _executePromptWithModel(card: HTMLElement, fieldKey: string): Promise<void> {
@@ -13811,14 +14150,8 @@ ${rawErr}
 		card.removeAttribute('data-prompt-check');
 		this._renderPromptChatInCard(card);
 
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-		const modelCardProvider = card.getAttribute('data-target-provider') || (partsOf(card).promptProviderSelect as HTMLSelectElement | null)?.value.trim() || undefined;
-		let modelId = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(modelCardProvider, 'gemini-2.5-flash');
-		if (modelId === 'custom' && customModelInput) {
-			modelId = customModelInput.value.trim() || resolveDefaultModelId(modelCardProvider, 'gpt-4o');
-		}
+		// CI-238: exactly the provider / model / key the card shows (the same rule as a ticket run)
+		const { modelId, providerId: modelCardProvider, credentialId: modelCardCredentialId, thinking: modelCardThinking } = this._promptCardModel(card);
 
 		// CI-196: the rows are copied exactly (no model call) when the prompt only asks for them as JSON: judged by
 		// meaning (cached by the prompt text), shown as a note on the card
@@ -13896,14 +14229,12 @@ ${rawErr}
 				throw new Error('AI Credential service not available.');
 			}
 
-			const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-			const promptDefaultModel = getGlobalDefaultModel();
-			const targetProviderId = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
+			const targetProviderId = modelCardProvider;
 			// CI-163 / CI-197: "Use memory" on (card setting): the full text of the saved memories before the prompt
 			const memory = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
 				? await this._promptCardMemory(this._entityUri)
 				: undefined;
-			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId);
+			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId, modelCardCredentialId, undefined, modelCardThinking);
 
 			this._inFlightPromptRuns.delete(fieldKey);
 			mainWindow.clearInterval(elapsedTimer);
@@ -14007,19 +14338,16 @@ ${rawErr}
 	}
 
 	/** CI-221: the model of a card (the same choice as "Run with model"). */
-	private _promptCardModel(card: HTMLElement): { modelId: string; providerId?: string } {
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-		const cardProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || undefined;
-		let modelId = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(cardProvider, 'gemini-2.5-flash');
-		if (modelId === 'custom' && customModelInput) {
-			modelId = customModelInput.value.trim() || resolveDefaultModelId(cardProvider, 'gpt-4o');
-		}
-		const promptDefaultModel = getGlobalDefaultModel();
-		const providerId = cardProvider || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
-		return { modelId, providerId };
+	/**
+	 * CI-238: the provider, model and key an AI Prompt card runs with: exactly what the card shows (its target attributes,
+	 * set by promptCardSettings when drawn and by the user's own choice in "Change model"). The card's Run, its chat and a
+	 * ticket run all use the same.
+	 */
+	private _promptCardModel(card: HTMLElement): { modelId: string; providerId?: string; credentialId?: string; thinking: AgentEffort } {
+		const modelId = card.getAttribute('data-target-model') || PROMPT_FALLBACK_MODEL;
+		const providerId = card.getAttribute('data-target-provider') || undefined;
+		const credentialId = card.getAttribute('data-target-cred-id') || undefined;
+		return { modelId, providerId, credentialId, thinking: parseThinkingStrength(card.getAttribute('data-thinking')) ?? 'default' };
 	}
 
 	/** CI-221: draws a card's conversation, check result and reply box (`pending`: a message being sent). */
@@ -14049,7 +14377,7 @@ ${rawErr}
 				this._clipboardService.writeText(text);
 				this._notificationService.status(`Copied the ${what}.`, { hideAfter: 3000 });
 			}
-		});
+		}, { host: this._outputFormat, card: cardRuntimeState(card).promptFormatCard ?? this._outputFormatCard(fieldKey) });
 	}
 
 	/**
@@ -14069,7 +14397,7 @@ ${rawErr}
 			this._notificationService.warn('Run the prompt first: a reply needs an answer to reply to.');
 			return false;
 		}
-		const { modelId, providerId } = this._promptCardModel(card);
+		const { modelId, providerId, credentialId, thinking } = this._promptCardModel(card);
 		this._inFlightPromptRuns.set(fieldKey, { modelId, startedAt: Date.now() });
 		this._renderPromptChatInCard(card, message);
 		const status = partsOf(card).promptStatusText as HTMLElement | null;
@@ -14092,7 +14420,7 @@ ${rawErr}
 			if (memory?.block && history.length) {
 				history[0] = { role: 'user', content: withCardMemory(history[0].content, memory.block) };
 			}
-			const res = await credService.executePrompt(modelId, message, undefined, providerId, undefined, history);
+			const res = await credService.executePrompt(modelId, message, undefined, providerId, credentialId, history, thinking);
 			if (!res.success || !res.text) {
 				throw new Error(res.error || 'The model sent no answer.');
 			}
@@ -14211,6 +14539,7 @@ ${rawErr}
 		}
 		const display = partsOf(live).promptOutputDisplay as HTMLElement | null;
 		if (display) {
+			cardRuntimeState(live).promptFormat?.release(display);
 			reset(display, accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER));
 		}
 		setShortenedHint(partsOf(live).promptOutputHint, false);
@@ -14282,6 +14611,7 @@ ${rawErr}
 				}
 			}
 			card.setAttribute('data-prompt-hydrated', 'true');
+			cardRuntimeState(card).promptCreds = loadedCredentials;
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
 			const modelHiddenInput = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
@@ -14293,11 +14623,10 @@ ${rawErr}
 			const modelListEl = partsOf(card).promptModelList as HTMLElement | null;
 			const targetBadge = partsOf(card).promptTargetBadge as HTMLElement | null;
 
-			let activeProvider = card.getAttribute('data-target-provider') || 'openai';
-			let activeModel = card.getAttribute('data-target-model') || modelHiddenInput?.value || selectedModelText?.textContent?.trim() || resolveDefaultModelId(activeProvider, 'gpt-4o');
-			if (activeModel === 'o1-mini' || activeModel === 'o1-preview') {
-				activeModel = 'gpt-4o';
-			}
+			// CI-238: the picker starts at the run's provider / model (data-target-*, set by promptCardSettings); only a
+			// choice the user makes here changes them
+			let activeProvider = card.getAttribute('data-target-provider') || card.getAttribute('data-picker-provider') || 'openai';
+			let activeModel = card.getAttribute('data-target-model') || modelHiddenInput?.value || selectedModelText?.textContent?.trim() || PROMPT_FALLBACK_MODEL;
 
 			const getModelsForProvider = (provId: string): Array<{ id: string; badge?: string }> => {
 				const matchingCreds = loadedCredentials.filter(c => c.providerId === provId || c.id === provId);
@@ -14328,11 +14657,18 @@ ${rawErr}
 				return combined;
 			};
 
-			const syncCardModelUi = (newModel: string, newProvider: string) => {
+			const syncCardModelUi = (newModel: string, newProvider: string, chosen = true) => {
 				activeModel = newModel;
 				activeProvider = newProvider;
-				card.setAttribute('data-target-model', activeModel);
-				card.setAttribute('data-target-provider', activeProvider);
+				if (chosen) {
+					// CI-238: the user chose this provider / model for the ticket: provider, model and key all come from
+					// this choice (the key: the provider's, never the template's key of another choice)
+					card.setAttribute('data-target-model', activeModel);
+					card.setAttribute('data-target-provider', activeProvider);
+					card.removeAttribute('data-target-cred-id');
+					thinkingMemory.modelPicked(promptThinkingTarget(loadedCredentials, { provider: activeProvider, model: activeModel })?.credentialId);
+				}
+				cardRuntimeState(card).promptThinking?.refresh();
 				if (modelHiddenInput) {
 					modelHiddenInput.value = activeModel;
 				}
@@ -14457,7 +14793,7 @@ ${rawErr}
 				});
 			};
 
-			syncCardModelUi(activeModel, activeProvider);
+			syncCardModelUi(activeModel, activeProvider, false);
 			renderModelOptions('');
 
 			if (modelPickerBtn && modelDropdown) {
@@ -14508,14 +14844,15 @@ ${rawErr}
 		const cards = Array.from((this._pageParts.ttsPrimitiveCards ?? [])) as HTMLElement[];
 		if (cards.length === 0) { return; }
 
+		let allCredentials: IAgentCredential[] = [];
 		let loadedCredentials: IAgentCredential[] = [];
 		try {
 			const credService = this._instantiationService.invokeFunction(accessor => {
 				try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
 			});
 			if (credService) {
-				const allCreds = await credService.getCredentials();
-				loadedCredentials = allCreds.filter(c => c.isEnabled !== false);
+				allCredentials = await credService.getCredentials();
+				loadedCredentials = allCredentials.filter(c => c.isEnabled !== false);
 			}
 		} catch { }
 
@@ -14551,9 +14888,9 @@ ${rawErr}
 
 			let activeCredId = card.getAttribute('data-cred-id') || '';
 			let activeProvider = card.getAttribute('data-provider') || 'gemini';
-			let activeModel = card.getAttribute('data-model') || defaultTtsModelFor(activeProvider);
+			let activeModel = card.getAttribute('data-model') || ''; // CI-298: '' = the Speech Model speaks
 			let activeFormat = card.getAttribute('data-format') || 'mp3';
-			let activeVoice = card.getAttribute('data-voice') || defaultTtsVoiceFor(activeProvider);
+			let activeVoice = card.getAttribute('data-voice') || (activeModel ? defaultTtsVoiceFor(activeProvider) : '');
 
 			// Language (Alibaba Cloud Qwen TTS only): language_type, Auto by default
 			const populateLanguages = (provId: string) => {
@@ -14574,7 +14911,7 @@ ${rawErr}
 
 			const updateHeaderBadge = () => {
 				if (headerModelBadge) {
-					headerModelBadge.textContent = `Model: ${activeModel} (${(activeFormat || 'mp3').toUpperCase()})`;
+					headerModelBadge.textContent = `Model: ${ttsModelLabel(activeModel)} (${(activeFormat || 'mp3').toUpperCase()})`;
 				}
 			};
 
@@ -14582,15 +14919,19 @@ ${rawErr}
 				if (!voiceSelect) { return; }
 				clearNode(voiceSelect);
 				const voices = ttsVoicesFor(provId);
-				if (!activeVoice || !voices.includes(activeVoice)) {
-					activeVoice = voices[0];
+				// without a model of its own the voice that will speak is shown, not written into the card
+				let shownVoice: string | undefined = activeModel ? activeVoice : ttsTargetOf({ ttsVoice: activeVoice }, getGlobalSpeechModel())?.ttsVoice;
+				if (activeModel && !activeVoice) {
+					shownVoice = activeVoice = voices[0];
 					card.setAttribute('data-voice', activeVoice);
 				}
-				voices.forEach(v => {
+				// a stored voice this provider does not have stays the card's voice until the user picks another one
+				const unknownVoice = shownVoice && !voices.includes(shownVoice) ? shownVoice : undefined;
+				(unknownVoice ? [unknownVoice, ...voices] : voices).forEach(v => {
 					const opt = document.createElement('option');
 					opt.value = v;
-					opt.textContent = v;
-					if (v === activeVoice) { opt.selected = true; }
+					opt.textContent = v === unknownVoice ? `${v} (not available)` : v;
+					if (v === shownVoice) { opt.selected = true; }
 					voiceSelect.appendChild(opt);
 				});
 			};
@@ -14605,18 +14946,19 @@ ${rawErr}
 				}
 
 				// Only the TTS models of the selected credential's provider (documented + TTS models in its cached list)
-				const combined: Array<{ id: string; badge?: string }> = ttsModelsFor(provId, selCred);
+				const onSpeechModel = loadedCredentials.length > 0 && credSelect?.value === '';
+				const combined: Array<{ id: string; badge?: string; account?: IAgentCredential }> = onSpeechModel ? ttsModelsOfAccounts(loadedCredentials) : ttsModelsFor(provId, selCred);
 
 				const q = filterQuery.trim().toLowerCase();
 				const filtered = q ? combined.filter(m => m.id.toLowerCase().includes(q)) : combined;
-				if (q && ttsAllowsCustomModelId(provId) && !filtered.some(m => m.id.toLowerCase() === q)) {
+				if (q && !onSpeechModel && ttsAllowsCustomModelId(provId) && !filtered.some(m => m.id.toLowerCase() === q)) {
 					filtered.unshift({ id: filterQuery.trim(), badge: 'Custom ID' });
 				}
 				if (filtered.length === 0) {
 					const empty = document.createElement('div');
 					empty.className = 'tts-model-empty';
 					empty.style.cssText = 'padding: 6px 8px; font-size: 11px; opacity: 0.75;';
-					empty.textContent = combined.length === 0 ? 'This credential has no text-to-speech models.' : 'No matching model.';
+					empty.textContent = combined.length ? 'No matching model.' : onSpeechModel ? 'Your accounts have no text-to-speech models.' : 'This credential has no text-to-speech models.';
 					modelListEl.appendChild(empty);
 				}
 
@@ -14645,6 +14987,15 @@ ${rawErr}
 						card.setAttribute('data-model', activeModel);
 						if (selectedModelText) { selectedModelText.textContent = activeModel; }
 						if (modelDropdown) { modelDropdown.style.display = 'none'; }
+						if (m.account) {
+							// picked from the models of all accounts: the model brings its account
+							activeCredId = m.account.id;
+							activeProvider = m.account.providerId;
+							card.setAttribute('data-cred-id', activeCredId);
+							card.setAttribute('data-provider', activeProvider);
+							if (credSelect) { credSelect.value = activeCredId; }
+							applyProviderOptions('switch');
+						}
 						updateHeaderBadge();
 						this._saveTtsDataFromCard(card, fieldKey).catch(() => { });
 					};
@@ -14671,8 +15022,21 @@ ${rawErr}
 			 * provider's first valid option and saved. On load a one-line notice says what was corrected.
 			 */
 			const applyProviderOptions = (reason: 'load' | 'switch') => {
+				if (!activeModel && (reason === 'load' || !activeCredId)) {
+					// no model of its own: show the Speech Model and change nothing on the card
+					const speechProvider = getGlobalSpeechModel()?.providerId || activeProvider;
+					if (selectedModelText) { selectedModelText.textContent = ttsModelLabel(''); }
+					populateVoices(speechProvider);
+					populateFormats(speechProvider);
+					populateLanguages(speechProvider);
+					renderModelOptions(modelSearchInput?.value || '');
+					updateHeaderBadge();
+					if (regionWarning) { regionWarning.style.display = 'none'; }
+					if (fixNotice) { fixNotice.style.display = 'none'; }
+					return false;
+				}
 				const selCred = loadedCredentials.find(c => c.id === activeCredId);
-				const r = reconcileTtsSelection(activeProvider, selCred, { model: activeModel, voice: activeVoice, format: activeFormat });
+				const r = reconcileTtsSelection(activeProvider, selCred, { model: activeModel, voice: activeVoice, format: activeFormat }, reason === 'switch');
 				const before = { model: activeModel, voice: activeVoice, format: activeFormat };
 				activeModel = r.model;
 				activeVoice = r.voice;
@@ -14680,7 +15044,7 @@ ${rawErr}
 				card.setAttribute('data-model', activeModel);
 				card.setAttribute('data-voice', activeVoice);
 				card.setAttribute('data-format', activeFormat);
-				if (selectedModelText) { selectedModelText.textContent = activeModel; }
+				if (selectedModelText) { selectedModelText.textContent = ttsModelLabel(activeModel); }
 				populateVoices(activeProvider);
 				populateFormats(activeProvider);
 				populateLanguages(activeProvider);
@@ -14691,7 +15055,7 @@ ${rawErr}
 					regionWarning.style.display = r.unavailable ? 'block' : 'none';
 				}
 				if (fixNotice) {
-					const fixes = r.changed.map(k => k === 'model' ? `model ${before.model || '(none)'} -> ${r.model}` : k === 'voice' ? `voice ${before.voice || '(none)'} -> ${r.voice}` : `format ${(before.format || '(none)').toUpperCase()} -> ${r.format.toUpperCase()}`);
+					const fixes = r.changed.map(k => k === 'model' ? `model ${before.model || '(none)'} -> ${r.model || '(none)'}` : k === 'voice' ? `voice ${before.voice || '(none)'} -> ${r.voice}` : `format ${(before.format || '(none)').toUpperCase()} -> ${r.format.toUpperCase()}`);
 					fixNotice.textContent = reason === 'load' && fixes.length ? `Adjusted to fit ${selCred?.name || activeProvider}: ${fixes.join(', ')}.` : '';
 					fixNotice.style.display = fixNotice.textContent ? 'block' : 'none';
 				}
@@ -14702,22 +15066,36 @@ ${rawErr}
 			if (credSelect) {
 				clearNode(credSelect);
 				if (loadedCredentials.length > 0) {
-					if (!activeCredId && activeProvider === 'aliyun') {
-						// No credential picked yet for Alibaba Cloud: the one whose region has TTS (e.g. Singapore)
-						activeCredId = pickQwenTtsCredential(loadedCredentials)?.id || '';
+					const speechOpt = document.createElement('option');
+					speechOpt.value = '';
+					speechOpt.textContent = 'Speech Model (Settings)';
+					credSelect.appendChild(speechOpt);
+					if (activeModel && !activeCredId) {
+						// CI-298: no account on the card: the one a run takes (none when several fit: the user picks)
+						activeCredId = ttsAccountOf(loadedCredentials, activeProvider, getGlobalDefaultModel()).account?.id || '';
 					}
 					loadedCredentials.forEach(c => {
 						const opt = document.createElement('option');
 						opt.value = c.id;
 						opt.textContent = `${c.name} (${providerLabel(c.providerId)})`;
-						if (c.id === activeCredId || (!activeCredId && c.providerId === activeProvider)) {
+						if (activeModel && c.id === activeCredId) {
 							opt.selected = true;
 							activeCredId = c.id;
 							activeProvider = c.providerId;
 						}
 						credSelect.appendChild(opt);
 					});
-					const sel = loadedCredentials.find(c => c.id === credSelect.value) || loadedCredentials[0];
+					const sel = activeModel ? loadedCredentials.find(c => c.id === activeCredId) : undefined;
+					if (activeModel && !sel) {
+						// CI-298: the card's own account is switched off, gone or still to be picked: it stays the card's account, no other one is taken
+						const off = document.createElement('option');
+						off.value = MISSING_TTS_ACCOUNT;
+						off.textContent = ttsMissingAccountLabel(allCredentials, activeCredId, activeProvider);
+						off.selected = true;
+						credSelect.appendChild(off);
+					} else if (!activeModel) {
+						speechOpt.selected = true;
+					}
 					if (sel) {
 						activeCredId = sel.id;
 						activeProvider = sel.providerId;
@@ -14740,10 +15118,20 @@ ${rawErr}
 				}
 
 				credSelect.onchange = () => {
+					if (credSelect.value === MISSING_TTS_ACCOUNT) {
+						return;
+					}
 					const sel = loadedCredentials.find(c => c.id === credSelect.value);
 					if (sel) {
 						activeCredId = sel.id;
 						activeProvider = sel.providerId;
+					} else if (loadedCredentials.length > 0) {
+						// back to the Speech Model: no account, model and voice of its own
+						activeCredId = '';
+						activeModel = '';
+						activeVoice = '';
+						card.setAttribute('data-model', '');
+						card.setAttribute('data-voice', '');
 					} else {
 						activeCredId = '';
 						activeProvider = credSelect.value || 'gemini';
@@ -15333,23 +15721,42 @@ ${rawErr}
 
 		card.setAttribute('data-llm-text', storedLlmText);
 
-		const ttsData = {
-			text: storedLlmText,
-			displayText: textInput ? textInput.value : '',
+		const ownModel = card.getAttribute('data-model') || '';
+		// the settings the card shows (what its Generate and a run use)
+		const shown: ITtsCardSettings = {
 			ttsShowSpeechTextInTicket: card.getAttribute('data-show-speech-text') === 'true',
 			targetCredentialId: card.getAttribute('data-cred-id') || '',
 			targetProvider: card.getAttribute('data-provider') || 'gemini',
-			targetModel: card.getAttribute('data-model') || 'gemini-2.5-flash-preview-tts',
-			ttsFormat: formatSelect?.value || card.getAttribute('data-format') || 'mp3',
-			ttsVoice: voiceSelect?.value || card.getAttribute('data-voice') || 'Kore',
+			targetModel: ownModel,
+			// without a model of its own the lists show what the Speech Model uses: that is not a setting of this card
+			ttsFormat: (ownModel && formatSelect?.value) || card.getAttribute('data-format') || 'mp3',
+			ttsVoice: ownModel ? voiceSelect?.value || card.getAttribute('data-voice') || 'Kore' : card.getAttribute('data-voice') || '',
 			ttsLanguage: card.getAttribute('data-language') || '',
 			ttsAutoPlay: autoPlayCheckbox ? autoPlayCheckbox.checked : (card.getAttribute('data-autoplay') === 'true'),
-			ttsPlaybackRate: parseFloat(card.getAttribute('data-playback-rate') || '1') || 1.0,
+			ttsPlaybackRate: parseFloat(card.getAttribute('data-playback-rate') || '1') || 1.0
+		};
+		const ttsData: Record<string, unknown> = {
+			text: storedLlmText,
+			displayText: textInput ? textInput.value : '',
 			audioFileName: overrides?.audioFileName !== undefined ? overrides.audioFileName : (card.getAttribute('data-audio-file') || ''),
 			audioRelativePath: overrides?.audioRelativePath !== undefined ? overrides.audioRelativePath : (card.getAttribute('data-audio-path') || ''),
 			lastGenerated: overrides?.lastGenerated !== undefined ? overrides.lastGenerated : (card.getAttribute('data-last-generated') || ''),
 			lastSynthesizedText: overrides?.lastSynthesizedText !== undefined ? overrides.lastSynthesizedText : (card.getAttribute('data-last-synthesized') || '')
 		};
+		// CI-238 (ANYAG-0998): the settings go where a run reads them (ttsCardSettings). A Freestyle ticket: its structure
+		// (the card's one set of settings). A template ticket: the value keeps only what differs from the template's card
+		const fieldId = card.getAttribute('data-field-id') || '';
+		const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
+		if (isFreestyleTicketType(this._entityType) && schemaField && fieldId) {
+			const base = ttsCardSettings(schemaField, undefined, true);
+			const patch = Object.fromEntries(Object.entries(shown).filter(([k, v]) => Reflect.get(base, k) !== v));
+			if (Object.keys(patch).length) {
+				void this._saveFreestyleCardSettings(fieldId, patch);
+			}
+		} else {
+			const own = ttsOwnSettings(schemaField ?? {}, shown);
+			Object.assign(ttsData, own ?? {}, { ttsCustomized: !!own });
+		}
 
 		// CI-109: the shared quiet save (merged with the file, recorded as the page's own write)
 		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(ttsData));
@@ -16490,13 +16897,21 @@ ${rawErr}
 		}
 
 		const interpolatedText = this._interpolateParameters(rawText);
-		const credId = card.getAttribute('data-cred-id') || '';
-		const providerId = card.getAttribute('data-provider') || 'gemini';
-		const modelId = card.getAttribute('data-model') || defaultTtsModelFor(providerId);
 		const formatSelect = partsOf(card).ttsFormatSelect as HTMLSelectElement | null;
 		const voiceSelect = partsOf(card).ttsVoiceSelect as HTMLSelectElement | null;
+		// CI-298: the card's own model, else the user's Speech Model, else stop
+		const target = ttsTargetOf({
+			targetCredentialId: card.getAttribute('data-cred-id') || '',
+			targetProvider: card.getAttribute('data-provider') || 'gemini',
+			targetModel: card.getAttribute('data-model') || '',
+			ttsVoice: (card.getAttribute('data-model') && voiceSelect?.value) || card.getAttribute('data-voice') || ''
+		}, getGlobalSpeechModel());
+		if (!target) {
+			this._notificationService.warn(noTtsModelMessage(fieldKey));
+			return;
+		}
+		const { targetCredentialId: credId, targetProvider: providerId, targetModel: modelId, ttsVoice: voice } = target;
 		const format = (formatSelect?.value || card.getAttribute('data-format') || 'mp3').toLowerCase();
-		const voice = voiceSelect?.value || card.getAttribute('data-voice') || '';
 
 		const sendBtn = partsOf(card).ttsSendBtn as HTMLButtonElement | null;
 		const playBtn = partsOf(card).ttsPlayBtn as HTMLButtonElement | null;
@@ -16786,7 +17201,10 @@ ${rawErr}
 			// AI changes that wait for Write to Database / Don't Write
 			const tableFieldId = card.getAttribute('data-field-id') || '';
 			const tableSchemaField = this._lastCustomModule?.fields?.find(f => f.type === 'table' && ((tableFieldId && f.id === tableFieldId) || f.label === fieldKey));
-			let ticketAutoWriteDb: boolean | undefined = typeof parsed.autoWriteDb === 'boolean' ? parsed.autoWriteDb : undefined;
+			// CI-238: on a Freestyle ticket the box is a setting of the card's structure (a copy in the value never wins)
+			const tableFreestyle = isFreestyleTicketType(this._entityType) && !!tableSchemaField;
+			const ownAutoWriteDb = tableFreestyle ? freestyleValueForRun('table', tableSchemaField, parsed as Record<string, unknown>).autoWriteDb : parsed.autoWriteDb;
+			let ticketAutoWriteDb: boolean | undefined = typeof ownAutoWriteDb === 'boolean' ? ownAutoWriteDb : undefined;
 			let pendingDbWrites: IPendingTableDbWrite[] = parsePendingTableDbWrites(parsed.pendingDbWrites);
 			let lastDbWrite: ITableDbWriteChoice | undefined = parsed.lastDbWrite;
 			const resolvedPendingIds = new Set<string>();
@@ -16896,7 +17314,7 @@ ${rawErr}
 					} else {
 						tipEl.textContent = text;
 					}
-					mainWindow.document.body.appendChild(tipEl);
+					overlayHostOf(mainWindow).appendChild(tipEl);
 					const rect = targetEl.getBoundingClientRect();
 					const tipRect = tipEl.getBoundingClientRect();
 					let left = rect.left + (rect.width / 2) - (tipRect.width / 2);
@@ -17828,7 +18246,14 @@ ${rawErr}
 			};
 			paintAutoWriteState();
 			autoWriteInput.onchange = () => {
-				ticketAutoWriteDb = autoWriteInput.checked;
+				if (tableFreestyle && tableSchemaField) {
+					// CI-238: saved in the structure (where the dialog and a run read it); the value keeps no copy
+					ticketAutoWriteDb = undefined;
+					tableSchemaField.tableAutoWriteDb = autoWriteInput.checked;
+					void this._saveFreestyleCardSettings(tableSchemaField.id, { tableAutoWriteDb: autoWriteInput.checked });
+				} else {
+					ticketAutoWriteDb = autoWriteInput.checked;
+				}
 				paintAutoWriteState();
 				persistNow();
 			};
@@ -20274,6 +20699,10 @@ ${rawErr}
 					return;
 				case 'file':
 					// CI-188: a file the agent created or changed
+					if (!change.target) {
+						this._notificationService.info(change.title || PROTECTED_NOT_RECORDED);
+						return;
+					}
 					await this._editorService.openEditor({ resource: URI.file(change.target), options: { pinned: true } });
 					return;
 				case 'command':
@@ -20320,10 +20749,14 @@ ${rawErr}
 			// CI-209: an old "Cards the agent can read" list is shown as {card title} references in the goal (as a run uses it)
 			const migrated = migrateAiAgentContextCards(rawTemplateConfig, pickAiAgentConfig(stored));
 			const templateConfig = migrated.template;
-			// CI-206: a Freestyle ticket's card has no template: its own settings (structure) and the ticket value's together are
-			// what a run uses, so the panel shows them as the card's values (not as grey template hints)
-			let ticketConfig: IAiAgentConfig = isFreestyleTicketType(this._entityType) ? shownAiAgentConfig(rawTemplateConfig, pickAiAgentConfig(stored)) : migrated.ticket;
+			// CI-206: a Freestyle ticket's card has no template: its settings are shown as the card's values (not as grey
+			// template hints). CI-236: they are its one set of settings, the structure's (a copy left in the value never wins),
+			// exactly what a run uses; edits are saved into the structure (see persist)
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			let ticketConfig: IAiAgentConfig = freestyleCard ? cardAiAgentConfig(rawTemplateConfig, pickAiAgentConfig(stored), true) : migrated.ticket;
 			let record = pickAiAgentRunRecord(stored);
+			const storedRecord = record;
+			const valuesReadAt = this._valuesReadAt;
 			const entityUri = this._entityUri;
 			const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
 			const key = ticketFolder ? aiAgentLiveRuns.cardKey(ticketFolder.fsPath, fieldId || fieldLabel) : '';
@@ -20331,6 +20764,18 @@ ${rawErr}
 			const cardChoices = (index >= 0 ? fields.slice(0, index) : fields).filter(f => f.id !== 'title' && !isBuiltInDescriptionField(f) && f !== schemaField).map(f => f.label || f.id).filter(Boolean);
 
 			const persist = () => {
+				if (freestyleCard) {
+					// CI-236: a Freestyle card's settings go into its structure (where the run reads them); the value keeps
+					// only the run's output, steps and progress
+					const str = JSON.stringify(aiAgentValueWithoutSettings(buildAiAgentTicketValue({}, record)));
+					card.setAttribute('data-ai-agent-json', str);
+					if (!this._isPreviewMode && schemaField && ticketFolder) {
+						setAiAgentSettingsOnField(schemaField, ticketConfig);
+						void this._saveFreestyleAiAgentSettings(ticketFolder, schemaField.id, ticketConfig);
+						void this._persistCustomFieldQuietly(fieldKey, str);
+					}
+					return;
+				}
 				const value = buildAiAgentTicketValue(ticketConfig, record);
 				// CI-209: the old list is dropped; while the template still has one, [] keeps it out of this ticket's own goal
 				const marker = ticketContextCardsMarker(rawTemplateConfig, ticketConfig.agentGoal);
@@ -20414,39 +20859,120 @@ ${rawErr}
 				this._clipboardService.writeText(text);
 				this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 			};
+			/** CI-248: the last run was interrupted (AnyAgent closed or stopped working) and saved its progress. */
+			let interrupted: IAiAgentRunInProgress | undefined;
+			let cardGone = false;
+			// CI-254: the log of the card's newest run, open to read while it runs and afterwards; UI-211: and of its other runs
+			let hasRuns = false;
+			const runList = ticketFolder && !this._isPreviewMode ? this._instantiationService.createInstance(AiAgentRunHistory, {
+				folder: ticketFolder, base: runLogBase(fieldId || fieldLabel), card: fieldLabel, ticket: basename(ticketFolder), saved: () => ({ record, interrupted })
+			}) : undefined;
 			/** The run view state now (UI-175: the copy buttons of a running card read it when clicked). */
 			const runViewState = (): IAiAgentRunViewState => {
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
-				const running = !!live && !live.result;
-				if (live?.result) {
-					record = live.result;
+				const start = key ? aiAgentLiveRuns.startOf(key) : undefined;
+				if (start && start.error === undefined) {
+					// UI-218: Run / Continue was pressed: nothing of the last run is shown any more
+					return { running: true, starting: true, maxSteps: 0, trace: [], notices: [], startedAt: start.at, title: fieldLabel };
 				}
-				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
-				return running && live ? {
-					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
-					trace: [...live.trace], notices: [...live.notices], streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest, leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent
-				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
+				const running = !!live && !live.result;
+				if (live) {
+					interrupted = undefined; // a newer run
+				}
+				if (live?.result) {
+					// CI-238 (F8): the ticket value wins over the result kept in memory unless that one is newer and not saved yet
+					record = shownAiAgentRecord(storedRecord, live.result, valuesReadAt);
+				}
+				// CI-245: the limit the run uses (the same rule as a run), not the raw setting
+				const maxSteps = live?.maxSteps ?? shownAiAgentMaxSteps(templateConfig, ticketConfig);
+				return running && live ? { ...liveRunViewState(live, maxSteps), title: fieldLabel } : { running: false, startError: start?.error, maxSteps, trace: [], notices: [], record, interrupted, notAllowed: notAllowedOf(live), emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
+			};
+			/** UI-218: the corner of the card while the run it shows is this card's own (a run of the whole ticket writes its progress there itself). */
+			let corner: 'Starting...' | 'Running...' | undefined;
+			/** The result the corner shows since that run ended. */
+			let cornerOk: boolean | undefined;
+			const showCorner = (state: IAiAgentRunViewState) => {
+				if (state.running) {
+					const now = state.starting ? 'Starting...' : 'Running...';
+					if (corner !== now && (corner || !card.classList.contains('ticket-step-running'))) {
+						corner = now;
+						cornerOk = undefined;
+						card.classList.remove('ticket-step-success', 'ticket-step-failed', 'ticket-step-ignored', 'ticket-step-skipped');
+						card.classList.add('ticket-step-running');
+						partsOf(card).ignoredFailureNote?.remove();
+						this._updateCardStatusBadge(card, 'running', now);
+					}
+				} else if (corner) {
+					corner = undefined;
+					const ended = aiAgentLiveRuns.get(key)?.result;
+					if (state.startError !== undefined) {
+						markResult(false, undefined, state.startError);
+					} else if (ended) {
+						markResult(ended.stopReason === 'done', ended.durationMs, ended.error || ended.stopReason);
+					}
+				}
+			};
+			const markResult = (ok: boolean, durationMs: number | undefined, error: string | undefined) => {
+				cornerOk = ok;
+				// (the ticket runtime recorded this run: last_run.json and the run history)
+				this._markCardOwnRun(card, ok, durationMs, ok ? undefined : error, false);
 			};
 			const showRun = () => {
+				if (cardGone) {
+					return;
+				}
 				const state = runViewState();
+				hasRuns ||= state.running && !state.starting;
 				runBtn.disabled = state.running || this._isPreviewMode;
-				continueBtn.style.display = !state.running && record?.progress && !this._isPreviewMode ? '' : 'none';
-				stopBtn.style.display = state.running ? '' : 'none';
-				renderAiAgentRunView(runMount, { ...state, current: runViewState }, copy, change => { void this._openAiAgentChange(change); });
+				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
+				stopBtn.style.display = state.running && !state.starting ? '' : 'none';
+				showCorner(state);
+				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
+				const status = !state.running && record ? aiAgentRunStatus(record) : undefined;
+				if (status?.partial && card.classList.contains('ticket-step-success')) {
+					this._showOpenWork(card, status.label, record?.durationMs);
+				}
 			};
 			showRun();
-			if (key) {
-				const listener = aiAgentLiveRuns.onDidChange(k => {
-					if (k === key && card.isConnected) {
+			if (key && ticketFolder && runList) {
+				const offerRuns = async () => {
+					if (!hasRuns && await runList.any() && !hasRuns && card.isConnected) {
+						hasRuns = true;
 						showRun();
+					}
+				};
+				void offerRuns();
+				void readInterruptedRun(this._fileService, key, ticketFolder, fieldId || fieldLabel, storedRecord?.lastExecuted).then(run => {
+					if (run && card.isConnected && !aiAgentLiveRuns.get(key)) {
+						interrupted = run;
+						showRun();
+						void offerRuns();
+					}
+				});
+			}
+			if (key) {
+				// CI-248: the many events of a run are joined; nothing is drawn while the card is not visible
+				const liveDraw = new ThrottledDraw(runMount, showRun);
+				const listener = aiAgentLiveRuns.onDidChange(k => {
+					if (k === key) {
+						liveDraw.request();
 					}
 				});
 				const ticker = mainWindow.setInterval(() => {
-					if (card.isConnected && aiAgentLiveRuns.isRunning(key)) {
-						showRun();
+					if (aiAgentLiveRuns.isRunning(key) || aiAgentLiveRuns.isStarting(key)) {
+						liveDraw.request();
+					} else {
+						liveDraw.retry();
 					}
 				}, 1000);
-				this._mediaCleanupFns.push(() => { listener.dispose(); mainWindow.clearInterval(ticker); });
+				this._mediaCleanupFns.push(() => {
+					listener.dispose();
+					mainWindow.clearInterval(ticker);
+					liveDraw.dispose();
+					// a run started here holds this card until it ends: not its drawn steps too
+					cardGone = true;
+					releaseAiAgentRunView(runMount);
+				});
 			}
 			stopBtn.onclick = e => {
 				e.preventDefault();
@@ -20465,20 +20991,38 @@ ${rawErr}
 					this._notificationService.error('Ticket workflow runtime service is not available.');
 					return;
 				}
-				flushSave();
-				runBtn.disabled = true;
-				continueBtn.style.display = 'none';
+				if (!aiAgentLiveRuns.beginStart(key)) {
+					return; // (a second click)
+				}
+				// UI-218: the card says at once that it starts
+				showRun();
+				let failure: string | undefined;
+				let durationMs: number | undefined;
 				try {
-					// the value just typed must be on disk before the run reads the ticket
+					flushSave();
+					// the value just typed must be on disk before the run reads the ticket (CI-236: a Freestyle card's settings too)
+					await this._freestyleSettingsChain.catch(() => undefined);
 					await this._persistCustomFieldQuietly(fieldKey, card.getAttribute('data-ai-agent-json') || '{}');
 					const wsRootUri = await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri);
-					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User', ...(continueRun ? { aiAgentContinue: true } : {}) });
+					// CI-236: what this panel shows: the run does not start with anything else
+					const aiAgentShown = aiAgentRunSettingsOf(freestyleCard ? effectiveAiAgentConfig(ticketConfig, {}) : effectiveAiAgentConfig(templateConfig, ticketConfig));
+					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User', aiAgentShown, ...(continueRun ? { aiAgentContinue: true } : {}) });
 					const step = result.stepResults.find(r => r.fieldType === 'ai_agent');
-					this._markCardOwnRun(card, result.success, step?.durationMs ?? result.durationMs, result.success ? undefined : (step?.error || result.error));
-					if (!result.success) {
-						this._notificationService.warn(`AI Agent '${fieldLabel}' failed: ${step?.error || result.error || 'unknown error'}`);
-					}
-				} finally {
+					durationMs = step?.durationMs ?? result.durationMs;
+					failure = result.success ? undefined : (step?.error || result.error || 'unknown error');
+				} catch (err) {
+					failure = err instanceof Error ? err.message : String(err);
+				}
+				const notStarted = aiAgentLiveRuns.endStart(key, failure);
+				if (failure !== undefined) {
+					this._notificationService.warn(`AI Agent '${fieldLabel}' ${notStarted ? 'could not be started' : 'failed'}: ${failure}`);
+				}
+				if (cardGone) {
+					return; // the card was drawn anew (it shows the result itself), or the page shows another ticket
+				}
+				showRun();
+				if (cornerOk !== (failure === undefined) && !aiAgentLiveRuns.isRunning(key)) {
+					markResult(failure === undefined, durationMs, failure);
 					showRun();
 				}
 			};
@@ -20498,10 +21042,13 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickShellConfig(schemaField);
+			// CI-238 (ANYAG-0998): a Freestyle card's settings are its structure's, shown as the card's own values and saved
+			// there (the value keeps the Confirm mark and the last result); a template ticket's own settings win over the template
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickShellConfig(schemaField);
 			const templateMarker = schemaField?.shellConfirmedHash;
 			const stored = normalizeShellTicketValue(card.getAttribute('data-shell-json') || '');
-			let ticketConfig: IShellComponentConfig = pickShellConfig(stored);
+			let ticketConfig: IShellComponentConfig = freestyleCard ? pickShellConfig(freestyleCardSettings('shell', schemaField, stored)) : pickShellConfig(stored);
 			let ticketMarker: string | undefined = stored?.shellConfirmedHash;
 			let lastResult: IShellRunResult | undefined = stored?.shellLastResult ?? schemaField?.shellLastResult;
 			const effective = () => effectiveShellConfig(templateConfig, ticketConfig);
@@ -20509,9 +21056,9 @@ ${rawErr}
 
 			const persist = () => {
 				const value: IShellTicketValue = buildShellTicketValue({ ...ticketConfig, shellConfirmedHash: ticketMarker }, lastResult);
-				const str = JSON.stringify(value);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('shell', schemaField, fieldKey, value as Record<string, unknown>) : JSON.stringify(value);
 				card.setAttribute('data-shell-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					this._persistCustomFieldQuietly(fieldKey, str);
 				}
 			};
@@ -20666,16 +21213,19 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickCheckConfig(schemaField);
+			// CI-238: a Freestyle card's settings are its structure's (shown and saved there); the value keeps the last result
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickCheckConfig(schemaField);
 			const stored = normalizeCheckTicketValue(card.getAttribute('data-check-json') || '');
-			let ticketConfig: ICheckComponentConfig = pickCheckConfig(stored);
+			let ticketConfig: ICheckComponentConfig = freestyleCard ? pickCheckConfig(freestyleCardSettings('check', schemaField, stored)) : pickCheckConfig(stored);
 			let lastResult: ICheckRunResult | undefined = stored?.checkLastResult;
 			const effective = () => effectiveCheckConfig(templateConfig, ticketConfig);
 
 			const persist = () => {
-				const str = JSON.stringify(buildCheckTicketValue(ticketConfig, lastResult));
+				const value = buildCheckTicketValue(ticketConfig, lastResult);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('check', schemaField, fieldKey, value as unknown as Record<string, unknown>) : JSON.stringify(value);
 				card.setAttribute('data-check-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					this._persistCustomFieldQuietly(fieldKey, str);
 				}
 			};
@@ -20738,8 +21288,11 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickScheduleConfig(schemaField);
-			let ticketConfig: IScheduleComponentConfig = normalizeScheduleTicketValue(card.getAttribute('data-schedule-json') || '') ?? {};
+			// CI-238: a Freestyle card's settings are its structure's (shown and saved there)
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickScheduleConfig(schemaField);
+			const storedSchedule = normalizeScheduleTicketValue(card.getAttribute('data-schedule-json') || '') ?? {};
+			let ticketConfig: IScheduleComponentConfig = freestyleCard ? pickScheduleConfig(freestyleCardSettings('schedule', schemaField, storedSchedule)) : storedSchedule;
 			const effective = () => effectiveScheduleConfig(templateConfig, ticketConfig);
 			const stateKey = scheduleStateKey(schemaField?.id || fieldId || fieldKey);
 
@@ -20756,9 +21309,9 @@ ${rawErr}
 			};
 			renderScheduleConfigForm(settings, effective(), next => {
 				ticketConfig = scheduleOwnSettings(templateConfig, next);
-				const str = JSON.stringify(ticketConfig);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('schedule', schemaField, fieldKey, ticketConfig as Record<string, unknown>) : JSON.stringify(ticketConfig);
 				card.setAttribute('data-schedule-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					void this._persistCustomFieldQuietly(fieldKey, str);
 				}
 				void showStatus();
@@ -20826,8 +21379,12 @@ ${rawErr}
 				otherCards,
 				fileDialogService: this._fileDialogService
 			};
-			const templateConfig = pickQuizConfig(schemaField);
-			const ticketValue = normalizeQuizTicketValue(card.getAttribute('data-quiz-json') || '');
+			// CI-238: a Freestyle card's settings (questions, material, model ...) are its structure's: shown as the card's own
+			// and saved there; the value keeps the learner's state (attempts, last result)
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickQuizConfig(schemaField);
+			const storedQuiz = normalizeQuizTicketValue(card.getAttribute('data-quiz-json') || '');
+			const ticketValue = freestyleCard ? { ...(storedQuiz ? splitFreestyleCardValue('quiz', storedQuiz as Record<string, unknown>).value : {}), ...pickQuizConfig(freestyleCardSettings('quiz', schemaField, storedQuiz)) } : storedQuiz;
 			if (ticketFolder) {
 				void copyMissingTemplateMedia(env, effectiveQuizConfig(templateConfig, ticketValue).quizQuestions).catch(err => console.warn('[Quiz] Could not copy the template media:', err));
 			}
@@ -20840,13 +21397,24 @@ ${rawErr}
 				title: [this._lastParsedData?.title?.trim(), fieldKey].filter(Boolean).join(' - '),
 				sessionKey: `${ticketFolder?.toString() ?? 'preview'}|${fieldId || fieldKey}`,
 				onSave: value => {
-					const str = JSON.stringify(value);
+					const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('quiz', schemaField, fieldKey, value as Record<string, unknown>) : JSON.stringify(value);
 					card.setAttribute('data-quiz-json', str);
-					if (!this._isPreviewMode) {
+					if (!this._isPreviewMode && !freestyleCard) {
 						void this._persistCustomFieldQuietly(fieldKey, str);
 					}
 				},
-				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs),
+				// UI-214: saved from the phone while this page waits to reload (someone types here): the page's next save of the
+				// card is a change of that value, not a conflict with it (which would drop what is submitted here)
+				onSavedElsewhere: stored => {
+					card.setAttribute('data-quiz-json', stored);
+					for (const held of [this._customBase, this._lastParsedData?.customMetadata]) {
+						if (held) {
+							held[held[fieldKey] === undefined && fieldId && held[fieldId] !== undefined ? fieldId : fieldKey] = stored;
+						}
+					}
+				},
+				// (a submitted quiz is an answer, not a run of the ticket)
+				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs, undefined, false),
 				copyText: text => { void this._clipboardService.writeText(text); }
 			});
 			this._mediaCleanupFns.push(() => view.dispose());
@@ -20864,25 +21432,29 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickGitConfig(schemaField);
+			// CI-238: a Freestyle card's settings are its structure's (shown as the card's own and saved there); the value keeps
+			// the last result
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const cardConfig = pickGitConfig(schemaField);
+			const templateConfig = freestyleCard ? {} : cardConfig;
 			const stored = normalizeGitTicketValue(card.getAttribute('data-git-json') || '');
-			let ticketConfig: IGitComponentConfig = pickGitConfig(stored);
+			let ticketConfig: IGitComponentConfig = freestyleCard ? pickGitConfig(freestyleCardSettings('git', schemaField, stored)) : pickGitConfig(stored);
 			let lastResult: IGitRunResult | undefined = stored?.gitLastResult ?? schemaField?.gitLastResult;
 			const isNodeView = this._isPreviewMode && !this._isCardPreview; // UI-165: not in a Market preview
 
 			const persist = () => {
 				const value = buildGitTicketValue(ticketConfig, lastResult);
-				const str = JSON.stringify(value);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('git', schemaField, fieldKey, value as unknown as Record<string, unknown>) : JSON.stringify(value);
 				card.setAttribute('data-git-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					this._persistCustomFieldQuietly(fieldKey, str);
 				}
 			};
 
 			// UI-80: "Command" section (the form), the Run button, the "Output" section
 			const gitSection = append(mount, accSection('git-card-section', ...accSectionHeader('Command')));
-			if (isGitReferenceOnly(effectiveGitConfig(templateConfig, ticketConfig)) && templateConfig.gitRemoteUrl) {
-				gitSection.appendChild($('div.acc-section-subtitle', undefined, `Repository: ${templateConfig.gitRemoteUrl}${schemaField?.gitBranch ? ` (${schemaField.gitBranch})` : ''} — pick a command below to run git.`));
+			if (isGitReferenceOnly(effectiveGitConfig(templateConfig, ticketConfig)) && (templateConfig.gitRemoteUrl || (freestyleCard && cardConfig.gitRemoteUrl))) {
+				gitSection.appendChild($('div.acc-section-subtitle', undefined, `Repository: ${templateConfig.gitRemoteUrl || cardConfig.gitRemoteUrl}${schemaField?.gitBranch ? ` (${schemaField.gitBranch})` : ''} — pick a command below to run git.`));
 			}
 			const formBox = append(gitSection, $('div.git-card-form.acc-form'));
 			let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -23419,9 +23991,8 @@ ${rawErr}
 		if (items.length === 0) {
 			const promptCard = this._pageParts.promptPrimitiveCard;
 			const rawPromptTa = partsOf(promptCard).promptRawOutput as HTMLTextAreaElement | null;
-			const promptOut = partsOf(promptCard).promptOutputDisplay;
-			const text = rawPromptTa?.value || promptOut?.textContent || '';
-			if (text && !text.includes('No execution output yet.')) {
+			const text = rawPromptTa?.value || '';
+			if (text) {
 				await this._setResultCardContent(card, fieldKey, text);
 				this._notificationService.status(`Output synced from AI Prompt into '${fieldKey}'.`, { hideAfter: 3000 });
 			} else {
@@ -23470,15 +24041,12 @@ ${rawErr}
 				if (matchedCard) {
 					const browserContent = partsOf(matchedCard).browserContentDisplay as HTMLElement | null;
 					const promptRawTa = partsOf(matchedCard).promptRawOutput as HTMLTextAreaElement | null;
-					const promptContent = partsOf(matchedCard).promptOutputDisplay as HTMLElement | null;
 					const tableJsonAttr = matchedCard.getAttribute('data-table-json');
 					const sqlContent = cardRuntimeState(matchedCard).sqlOutputBox;
 					if (browserContent && !browserContent.textContent?.startsWith('No webpage content')) {
 						resolvedText = browserContent.textContent || '';
 					} else if (promptRawTa && promptRawTa.value.trim() !== '') {
 						resolvedText = promptRawTa.value;
-					} else if (promptContent && !promptContent.textContent?.includes('No execution output yet.')) {
-						resolvedText = promptContent.textContent || '';
 					} else if (tableJsonAttr) {
 						try {
 							const tObj = JSON.parse(tableJsonAttr);
@@ -24693,8 +25261,9 @@ ${rawErr}
 			statusBorder = 'rgba(148, 163, 184, 0.35)';
 		}
 
-		if (customModule && Array.isArray(customModule.statuses)) {
-			const customDef = customModule.statuses.find(s =>
+		const pageStatuses = this._pageStatuses(customModule?.statuses);
+		if (pageStatuses) {
+			const customDef = pageStatuses.find(s =>
 				(s.label && s.label.toLowerCase() === status.toLowerCase()) ||
 				(s.id && s.id.toLowerCase() === status.toLowerCase())
 			);
@@ -24750,6 +25319,8 @@ ${rawErr}
 			defaultFormat?: string;
 			defaultContent?: string;
 			promptPreInjectedVisible?: boolean;
+			/** CI-273: the thinking strength of an AI Prompt card. */
+			promptThinking?: string;
 			/** CI-163 / CI-197: "Use memory" of an AI Prompt card. */
 			useWorkspaceMemory?: boolean;
 			/** CI-221: an AI Prompt card's follow-up prompts and answer check. */
@@ -24933,6 +25504,7 @@ ${rawErr}
 					defaultFormat: f.defaultFormat,
 					defaultContent: f.defaultContent,
 					promptPreInjectedVisible: f.promptPreInjectedVisible,
+					promptThinking: f.promptThinking,
 					useWorkspaceMemory: f.useWorkspaceMemory,
 					promptFollowUps: f.promptFollowUps,
 					promptCheckJson: f.promptCheckJson,
@@ -25514,8 +26086,8 @@ ${rawErr}
 											pythonPath = s === '[object Object]' ? '' : s;
 										}
 									}
-									if (pObj.code !== undefined) { pythonCode = pObj.code; }
-									if (pObj.pythonCode !== undefined && !pythonCode) { pythonCode = pObj.pythonCode; }
+									// CI-238: one code key, the rule a run uses (`code`, else the older `pythonCode`)
+									if (pythonCodeOfValue(pObj) !== undefined) { pythonCode = pythonCodeOfValue(pObj)!; }
 									if (pObj.locked !== undefined) { pythonLocked = Boolean(pObj.locked); }
 									if (pObj.result !== undefined) { pythonResult = pObj.result; }
 									if (pObj.output !== undefined) { pythonOutput = pObj.output; }
@@ -25541,8 +26113,7 @@ ${rawErr}
 									pythonPath = s === '[object Object]' ? '' : s;
 								}
 							}
-							if (obj.code !== undefined) { pythonCode = String(obj.code); }
-							if (obj.pythonCode !== undefined && !pythonCode) { pythonCode = String(obj.pythonCode); }
+							if (pythonCodeOfValue(obj) !== undefined) { pythonCode = pythonCodeOfValue(obj)!; }
 							if (obj.locked !== undefined) { pythonLocked = Boolean(obj.locked); }
 							if (obj.result !== undefined) { pythonResult = obj.result; }
 							if (obj.output !== undefined) { pythonOutput = String(obj.output); }
@@ -25958,7 +26529,10 @@ ${rawErr}
 						)
 					))));
 				} else if (fType === 'prompt') {
-					const preInjectedPrompt = fieldItem.defaultContent || '';
+					// CI-238 (ANYAG-0998): provider, model, key and Pre-injected prompt by the one rule a run uses
+					// (promptCardSettings): the card shows exactly what runs
+					const promptSettings = promptCardSettings(fieldItem, v, isFreestyleTicketType(this._entityType));
+					const preInjectedPrompt = promptSettings.preInjectedPrompt;
 					const isPreInjectedVisible = Boolean(fieldItem.promptPreInjectedVisible);
 					const isUserInputVisible = fieldItem.promptUserInputVisible !== false;
 					let userPromptText = fieldItem.defaultUserPrompt || '';
@@ -25968,9 +26542,9 @@ ${rawErr}
 					let userPromptsLockedList: (boolean | undefined)[] = [];
 					let preInjectedLockedState: boolean | undefined = undefined;
 					let hasSavedUserPromptsArray = false;
-					let promptProvider = fieldItem.targetProvider || '';
-					let promptModel = fieldItem.targetModel || resolveDefaultModelId(fieldItem.targetProvider, 'gemini-2.5-flash');
-					let userCustomizedTarget = false;
+					const promptProvider = promptSettings.provider || '';
+					const promptModel = promptSettings.model;
+					const userCustomizedTarget = promptSettings.ticketTarget;
 					let promptOutput = '';
 					let lastExecutedText = '';
 					let promptNote = ''; // CI-196: e.g. rows copied from a table with no model call
@@ -25996,14 +26570,6 @@ ${rawErr}
 										userPromptText = String(pObj.userPrompt);
 									} else if (pObj.prompt !== undefined && !preInjectedPrompt) {
 										userPromptText = String(pObj.prompt);
-									}
-									if (pObj.userCustomizedTarget) {
-										userCustomizedTarget = true;
-										if (pObj.targetProvider) { promptProvider = String(pObj.targetProvider); }
-										if (pObj.targetModel) { promptModel = String(pObj.targetModel); }
-									} else {
-										if (!fieldItem.targetProvider && pObj.targetProvider) { promptProvider = String(pObj.targetProvider); }
-										if (!fieldItem.targetModel && pObj.targetModel) { promptModel = String(pObj.targetModel); }
 									}
 									if (pObj.output) { promptOutput = typeof pObj.output === 'string' ? pObj.output : JSON.stringify(pObj.output); }
 									if (pObj.lastExecuted) { lastExecutedText = String(pObj.lastExecuted); }
@@ -26036,14 +26602,6 @@ ${rawErr}
 							} else if (obj.prompt !== undefined && !preInjectedPrompt) {
 								userPromptText = String(obj.prompt);
 							}
-							if (obj.userCustomizedTarget) {
-								userCustomizedTarget = true;
-								if (obj.targetProvider) { promptProvider = String(obj.targetProvider); }
-								if (obj.targetModel) { promptModel = String(obj.targetModel); }
-							} else {
-								if (!fieldItem.targetProvider && obj.targetProvider) { promptProvider = String(obj.targetProvider); }
-								if (!fieldItem.targetModel && obj.targetModel) { promptModel = String(obj.targetModel); }
-							}
 							if (obj.output) { promptOutput = typeof obj.output === 'string' ? obj.output : JSON.stringify(obj.output); }
 							if (obj.lastExecuted) { lastExecutedText = String(obj.lastExecuted); }
 							if (typeof obj.note === 'string') { promptNote = obj.note; }
@@ -26057,6 +26615,8 @@ ${rawErr}
 					const promptTurns = promptTurnsFromSaved(v);
 					const promptCheck = promptCheckFromSaved(v);
 					const promptChatEls = createPromptChatElements();
+					const promptFormatCard = this._outputFormatCard(fieldItem.id || rawKey);
+					const promptFormat = new OutputFormatView(this._outputFormat, promptRoundPlace(promptFormatCard, 0));
 
 					if (preInjectedPrompt.trim() && userPromptText.trim() === preInjectedPrompt.trim()) {
 						userPromptText = '';
@@ -26067,24 +26627,11 @@ ${rawErr}
 						userPromptsList = [userPromptText];
 					}
 
-					const promptDefaultModel = getGlobalDefaultModel();
-					if (!promptProvider && promptDefaultModel && promptModel === promptDefaultModel.modelId) {
-						promptProvider = promptDefaultModel.providerId;
-					}
-					if (!promptProvider) {
-						if (promptModel.startsWith('gemini')) { promptProvider = 'gemini'; }
-						else if (promptModel.startsWith('claude')) { promptProvider = 'anthropic'; }
-						else if (promptModel.startsWith('llama') || promptModel.startsWith('qwen') || promptModel.startsWith('mistral') || promptModel.startsWith('deepseek-r1')) { promptProvider = 'ollama'; }
-						else { promptProvider = 'openai'; }
-					}
+					// the provider list of "Change model" starts at the run's provider; with none chosen (the key is found by the
+					// model) at the provider the model's name suggests. The run's settings themselves are not changed here.
+					const pickerProvider = promptProvider || (promptModel.startsWith('gemini') ? 'gemini' : promptModel.startsWith('claude') ? 'anthropic' : 'openai');
 
-					const providerModelsMap = this._getPromptProviderModelsMap();
-					const activeProviderModels = providerModelsMap[promptProvider] || providerModelsMap['openai'];
-					if (this._isModelFromAnotherProvider(promptModel, promptProvider)) {
-						promptModel = activeProviderModels[0]?.id || 'gpt-4o';
-					}
-
-					const targetBadgeText = `Model: ${promptModel || resolveDefaultModelId(promptProvider, 'gemini-2.5-flash')}`;
+					const targetBadgeText = `Model: ${promptModel}`;
 
 					const standardProviders = [
 						{ id: 'openai', label: 'OpenAI' },
@@ -26094,7 +26641,7 @@ ${rawErr}
 						{ id: 'ollama', label: 'Ollama Local' },
 						{ id: 'custom-openai', label: 'Custom Endpoint' }
 					];
-					const providerOptionsNodes = standardProviders.map(sp => $<HTMLOptionElement>('option', { value: textOf(sp.id), selected: sp.id === promptProvider ? true : undefined }, textOf(sp.label)));
+					const providerOptionsNodes = standardProviders.map(sp => $<HTMLOptionElement>('option', { value: textOf(sp.id), selected: sp.id === pickerProvider ? true : undefined }, textOf(sp.label)));
 
 					const promptRefFields: Array<{ label: string }> = [
 						{ label: 'Title' },
@@ -26234,12 +26781,16 @@ ${rawErr}
 						)
 					) : undefined;
 
+					// CI-273: the same control as on the AI Agent card (bound below, when the card exists)
+					const thinkingSelect = $<HTMLSelectElement>('select.prompt-thinking-select.acc-select', { 'aria-label': 'Thinking strength', 'data-field-key': textOf(rawKey) });
+					const thinkingHintEl = $('div.prompt-thinking-hint.acc-note.acc-text-muted');
+
 					// UI-81: the "..." button only when the card has a settings target
 					const promptCardMenuBtn = this._componentSettingsMenuItem(fieldItem.id || '') ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'acc-card-menu-btn prompt-card-menu-btn') : undefined;
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}), ...(promptTurns.length > 1 ? { 'data-prompt-turns': JSON.stringify(promptTurns) } : {}), ...(promptCheck ? { 'data-prompt-check': JSON.stringify(promptCheck) } : {}) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-picker-provider': textOf(pickerProvider), 'data-target-model': textOf(promptModel), 'data-target-cred-id': textOf(promptSettings.credentialId || ''), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-card-pre-injected-prompt': textOf((fieldItem.defaultContent || '').trim()), 'data-pre-injected-customized': promptSettings.ticketPreInjected ? 'true' : 'false', 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-thinking': promptSettings.thinking, 'data-thinking-customized': !isFreestyleTicketType(this._entityType) && parseThinkingStrength(promptValueObject(v)?.promptThinking) ? 'true' : 'false', 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}), ...(promptTurns.length > 1 ? { 'data-prompt-turns': JSON.stringify(promptTurns) } : {}), ...(promptCheck ? { 'data-prompt-check': JSON.stringify(promptCheck) } : {}) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -26265,6 +26816,7 @@ ${rawErr}
 							part('promptTargetSelectorRow', $(`div.prompt-target-selector-row.${ACC_HIDDEN_CLASS}`, undefined, targetSelectorRow)),
 							...(preInjectedBlock ? [preInjectedBlock] : []),
 							...(userPromptSection ? [userPromptSection] : []),
+							accField('Thinking strength', accSelectWrap(thinkingSelect), thinkingHintEl),
 							accDivider(),
 							$('div.acc-row.prompt-card-actions', undefined,
 								accButton('Run with model', 'primary', { className: 'prompt-run-model-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Execute prompt with selected model' } }),
@@ -26282,6 +26834,7 @@ ${rawErr}
 										...(lastExecutedText ? ['Executed: ', textOf(promptRunTimeText(lastExecutedText))] : ['Ready'])
 									))],
 									aside: [
+										promptFormat.button,
 										accIconButton(Codicon.copy, 'Copy output', { 'data-field-key': textOf(rawKey) }, 'prompt-copy-output-btn'),
 										accIconButton(Codicon.eraser, 'Clear output', { 'data-field-key': textOf(rawKey) }, 'prompt-clear-output-btn')
 									]
@@ -26292,9 +26845,9 @@ ${rawErr}
 								// CI-221: the conversation (more than one turn; it then takes the place of the output box)
 								promptChatEls.list,
 								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box.acc-output', undefined,
-									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)
+									...(promptOutput ? [] : [accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)])
 								)),
-								part('promptOutputHint', accShortenedHint(!!promptOutput && this._formatPromptOutputPreviewText(promptOutput) !== promptOutput)),
+								part('promptOutputHint', accShortenedHint()),
 								// CI-221: "Check passed" / "Check failed: <reason>", then the reply box
 								promptChatEls.check,
 								promptChatEls.reply
@@ -26303,6 +26856,19 @@ ${rawErr}
 						))
 					)));
 					this._observePromptTargetLine(promptCard);
+					cardRuntimeState(promptCard).promptThinking = bindThinkingSelect(thinkingSelect, thinkingHintEl, {
+						value: () => promptCard.getAttribute('data-thinking') ?? undefined,
+						target: () => {
+							const m = this._promptCardModel(promptCard);
+							return promptThinkingTarget(cardRuntimeState(promptCard).promptCreds ?? [], { provider: m.providerId, model: m.modelId, credentialId: m.credentialId });
+						},
+						withTools: false,
+						set: value => {
+							promptCard.setAttribute('data-thinking', value);
+							promptCard.setAttribute('data-thinking-customized', 'true');
+							void this._savePromptDataFromCard(promptCard, rawKey);
+						}
+					});
 					// UI-177: right-click on selected output text: Copy, Make ticket... (a child of this ticket)
 					const promptOutputEl = partsOf(promptCard).promptOutputDisplay;
 					if (promptOutputEl) {
@@ -26311,93 +26877,50 @@ ${rawErr}
 					cardRuntimeState(promptCard).promptChips = promptChips;
 					cardRuntimeState(promptCard).promptField = fieldItem;
 					cardRuntimeState(promptCard).promptChatEls = promptChatEls;
+					cardRuntimeState(promptCard).promptFormat = promptFormat;
+					cardRuntimeState(promptCard).promptFormatCard = promptFormatCard;
+					if (promptOutput) {
+						this._setPromptCardOutput(promptCard, promptOutput, true);
+					}
 					this._renderPromptChatInCard(promptCard);
 					customFieldsContent.push(promptCard);
 				} else if (fType === 'tts') {
+					// CI-238 (ANYAG-0998): the settings by the one rule a run uses (ttsCardSettings): the card shows what runs
+					const ttsSettings = ttsCardSettings(fieldItem, v, isFreestyleTicketType(this._entityType));
 					let ttsText = fieldItem.defaultContent || '';
 					let ttsDisplayText = fieldItem.ttsDisplayText || '';
 					let hasExplicitDisplayText = Boolean(fieldItem.ttsDisplayText !== undefined && fieldItem.ttsDisplayText !== '');
-					let ttsShowSpeechTextInTicket = Boolean(fieldItem.ttsShowSpeechTextInTicket);
-					let ttsCredentialId = fieldItem.targetCredentialId || '';
-					let ttsProvider = fieldItem.targetProvider || 'gemini';
-					let ttsModel = fieldItem.targetModel || defaultTtsModelFor(ttsProvider);
-					let ttsFormat = fieldItem.ttsFormat || 'mp3';
-					let ttsVoice = fieldItem.ttsVoice || defaultTtsVoiceFor(ttsProvider);
-					let ttsLanguage = fieldItem.ttsLanguage || '';
-					let ttsAutoPlay = Boolean(fieldItem.ttsAutoPlay);
-					let ttsPlaybackRate = (typeof fieldItem.ttsPlaybackRate === 'number' && fieldItem.ttsPlaybackRate >= 0.25 && fieldItem.ttsPlaybackRate <= 2.5) ? fieldItem.ttsPlaybackRate : 1.0;
+					const ttsShowSpeechTextInTicket = ttsSettings.ttsShowSpeechTextInTicket;
+					const ttsCredentialId = ttsSettings.targetCredentialId;
+					const ttsProvider = ttsSettings.targetProvider;
+					const ttsModel = ttsSettings.targetModel;
+					const ttsFormat = ttsSettings.ttsFormat;
+					const ttsVoice = ttsSettings.ttsVoice;
+					const ttsLanguage = ttsSettings.ttsLanguage;
+					const ttsAutoPlay = ttsSettings.ttsAutoPlay;
+					const ttsPlaybackRate = ttsSettings.ttsPlaybackRate;
 					let audioFileName = '';
 					let audioRelativePath = '';
 					let lastGenerated = '';
 					let lastSynthesizedText = '';
 
-					if (v) {
-						if (typeof v === 'string') {
-							const trimmed = v.trim();
-							if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-								try {
-									const tObj = JSON.parse(trimmed);
-									if (tObj.text !== undefined) { ttsText = String(tObj.text); }
-									if (tObj.displayText !== undefined) {
-										ttsDisplayText = String(tObj.displayText);
-										hasExplicitDisplayText = true;
-									} else if (tObj.ttsDisplayText !== undefined) {
-										ttsDisplayText = String(tObj.ttsDisplayText);
-										hasExplicitDisplayText = true;
-									}
-									if (tObj.ttsShowSpeechTextInTicket !== undefined) {
-										ttsShowSpeechTextInTicket = Boolean(tObj.ttsShowSpeechTextInTicket);
-									}
-									if (tObj.targetCredentialId !== undefined) { ttsCredentialId = String(tObj.targetCredentialId || ''); }
-									if (tObj.targetProvider) { ttsProvider = String(tObj.targetProvider); }
-									if (tObj.targetModel) { ttsModel = String(tObj.targetModel); }
-									if (tObj.ttsFormat) { ttsFormat = String(tObj.ttsFormat); }
-									if (tObj.ttsVoice) { ttsVoice = String(tObj.ttsVoice); }
-									if (tObj.ttsLanguage) { ttsLanguage = String(tObj.ttsLanguage); }
-									if (tObj.ttsAutoPlay !== undefined) { ttsAutoPlay = Boolean(tObj.ttsAutoPlay); }
-									if (tObj.ttsPlaybackRate !== undefined && Number.isFinite(Number(tObj.ttsPlaybackRate))) {
-										ttsPlaybackRate = Math.min(2.5, Math.max(0.25, Number(tObj.ttsPlaybackRate)));
-									}
-									if (tObj.audioFileName) { audioFileName = String(tObj.audioFileName); }
-									if (tObj.audioRelativePath) { audioRelativePath = String(tObj.audioRelativePath); }
-									if (tObj.lastGenerated) { lastGenerated = String(tObj.lastGenerated); }
-									if (tObj.lastSynthesizedText !== undefined) { lastSynthesizedText = String(tObj.lastSynthesizedText); }
-								} catch {
-									ttsDisplayText = trimmed;
-									hasExplicitDisplayText = true;
-								}
-							} else {
-								ttsDisplayText = trimmed;
-								hasExplicitDisplayText = true;
-							}
-						} else if (typeof v === 'object' && v !== null) {
-							const tObj = v as Record<string, unknown>;
-							if (tObj.text !== undefined) { ttsText = String(tObj.text); }
-							if (tObj.displayText !== undefined) {
-								ttsDisplayText = String(tObj.displayText);
-								hasExplicitDisplayText = true;
-							} else if (tObj.ttsDisplayText !== undefined) {
-								ttsDisplayText = String(tObj.ttsDisplayText);
-								hasExplicitDisplayText = true;
-							}
-							if (tObj.ttsShowSpeechTextInTicket !== undefined) {
-								ttsShowSpeechTextInTicket = Boolean(tObj.ttsShowSpeechTextInTicket);
-							}
-							if (tObj.targetCredentialId !== undefined) { ttsCredentialId = String(tObj.targetCredentialId || ''); }
-							if (tObj.targetProvider) { ttsProvider = String(tObj.targetProvider); }
-							if (tObj.targetModel) { ttsModel = String(tObj.targetModel); }
-							if (tObj.ttsFormat) { ttsFormat = String(tObj.ttsFormat); }
-							if (tObj.ttsVoice) { ttsVoice = String(tObj.ttsVoice); }
-							if (tObj.ttsLanguage) { ttsLanguage = String(tObj.ttsLanguage); }
-							if (tObj.ttsAutoPlay !== undefined) { ttsAutoPlay = Boolean(tObj.ttsAutoPlay); }
-							if (tObj.ttsPlaybackRate !== undefined && Number.isFinite(Number(tObj.ttsPlaybackRate))) {
-								ttsPlaybackRate = Math.min(2.5, Math.max(0.25, Number(tObj.ttsPlaybackRate)));
-							}
-							if (tObj.audioFileName) { audioFileName = String(tObj.audioFileName); }
-							if (tObj.audioRelativePath) { audioRelativePath = String(tObj.audioRelativePath); }
-							if (tObj.lastGenerated) { lastGenerated = String(tObj.lastGenerated); }
-							if (tObj.lastSynthesizedText !== undefined) { lastSynthesizedText = String(tObj.lastSynthesizedText); }
+					const tObj = ttsValueObject(v);
+					if (tObj) {
+						if (tObj.text !== undefined) { ttsText = String(tObj.text); }
+						if (tObj.displayText !== undefined) {
+							ttsDisplayText = String(tObj.displayText);
+							hasExplicitDisplayText = true;
+						} else if (tObj.ttsDisplayText !== undefined) {
+							ttsDisplayText = String(tObj.ttsDisplayText);
+							hasExplicitDisplayText = true;
 						}
+						if (tObj.audioFileName) { audioFileName = String(tObj.audioFileName); }
+						if (tObj.audioRelativePath) { audioRelativePath = String(tObj.audioRelativePath); }
+						if (tObj.lastGenerated) { lastGenerated = String(tObj.lastGenerated); }
+						if (tObj.lastSynthesizedText !== undefined) { lastSynthesizedText = String(tObj.lastSynthesizedText); }
+					} else if (typeof v === 'string' && v.trim()) {
+						ttsDisplayText = v.trim();
+						hasExplicitDisplayText = true;
 					}
 
 					if (!hasExplicitDisplayText && !ttsDisplayText && ttsText) {
@@ -26416,7 +26939,7 @@ ${rawErr}
 								),
 								part('ttsHeaderModelBadge', $(`span.tts-header-model-badge${ttsShowSpeechTextInTicket ? `.${ACC_HIDDEN_CLASS}` : ''}`, { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(236,72,153,0.12); color: #f9a8d4; font-weight: 600;' },
 									'Model: ',
-									textOf(ttsModel),
+									textOf(ttsModelLabel(ttsModel)),
 									' (',
 									textOf(ttsFormat.toUpperCase()),
 									')'
@@ -26434,6 +26957,8 @@ ${rawErr}
 								)
 							))
 						))),
+						// CI-298: the whole error of the last run, also while the AI section is folded
+						...(lastStepRes?.status === 'failed' && lastStepRes.error ? [$('div.tts-run-error', { role: 'alert', style: 'padding: 6px 0; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--vscode-errorForeground, #f87171);' }, textOf(lastStepRes.error))] : []),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' },
 							$('div', { style: 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 6px; background: rgba(236, 72, 153, 0.05); border: 1px solid rgba(236, 72, 153, 0.22);' },
 								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' },
@@ -26460,7 +26985,7 @@ ${rawErr}
 														$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: '#f472b6' },
 															$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
 														),
-														part('ttsSelectedModelText', $('span.tts-selected-model-text', { style: 'font-weight: 600;' }, textOf(ttsModel)))
+														part('ttsSelectedModelText', $('span.tts-selected-model-text', { style: 'font-weight: 600;' }, textOf(ttsModelLabel(ttsModel))))
 													),
 													$.SVG('svg', { width: '10', height: '10', viewBox: '0 0 16 16', fill: 'currentColor', style: 'opacity: 0.7;' },
 														$.SVG('path', { d: 'M4 6l4 4 4-4H4z' })
@@ -26648,24 +27173,10 @@ ${rawErr}
 						part(['customFieldView', 'customFieldViews', 'readerCardMountHost'], $('div.reader-card-mount', { style: 'flex: 1; min-height: 480px; display: flex; flex-direction: column;' }))
 					))));
 				} else if (fType === 'voice_note') {
-					let voiceClips: IVoiceNoteClip[] = Array.isArray(fieldItem.voiceClips) ? fieldItem.voiceClips : [];
-					let voiceTranscript: string = fieldItem.voiceTranscript || '';
-					if (v) {
-						if (typeof v === 'string') {
-							const trimmed = v.trim();
-							if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-								try {
-									const vObj = JSON.parse(trimmed);
-									if (Array.isArray(vObj.voiceClips)) { voiceClips = vObj.voiceClips; }
-									if (typeof vObj.voiceTranscript === 'string') { voiceTranscript = vObj.voiceTranscript; }
-								} catch { }
-							}
-						} else if (typeof v === 'object' && v !== null) {
-							const stored = v as IStoredPrimitiveValue;
-							if (Array.isArray(stored.voiceClips)) { voiceClips = stored.voiceClips; }
-							if (typeof stored.voiceTranscript === 'string') { voiceTranscript = stored.voiceTranscript; }
-						}
-					}
+					// CI-238: the one rule a run uses: the ticket's recordings (its value) when it has them, else the card's
+					const voiceContent = voiceNoteContent<IVoiceNoteClip>(fieldItem, v);
+					const voiceClips: IVoiceNoteClip[] = voiceContent.clips;
+					const voiceTranscript: string = voiceContent.transcript;
 					const canEditVoice = !this._isPreviewMode && !!this._entityUri;
 					const clipNodes = voiceClips.length === 0
 						? [$('div', { style: 'font-size: 11.5px; color: rgba(255,255,255,0.5); padding: 8px 10px; border: 1px dashed rgba(148,163,184,0.3); border-radius: 6px;' },
@@ -27366,6 +27877,8 @@ ${rawErr}
 					}
 					// CI-168: the shared Output area (status, value, error, Copy) instead of a cut "Last output" text
 					const outputMount = $('div.component-config-output-mount');
+					// UI-217: a value that comes from another ticket can be an AI's text
+					const format = AI_TEXT_OUTPUT_TYPES.has(fType) ? { host: this._outputFormat, card: this._outputFormatCard(fieldItem.id || rawKey) } : undefined;
 					renderComponentOutputView(outputMount, buildComponentOutputModel({
 						lastExecutionStatus: lastStepRes ? (lastStepRes.failureIgnored ? 'success' : lastStepRes.status) : undefined,
 						lastExecutionDurationMs: lastStepRes?.durationMs,
@@ -27373,6 +27886,7 @@ ${rawErr}
 						error: lastStepRes?.error,
 						ticketValue: v
 					}, 'ticket'), {
+						format,
 						onCopy: text => {
 							this._clipboardService.writeText(text);
 							this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
@@ -27486,7 +28000,7 @@ ${rawErr}
 			: card;
 		return [
 			$('style', undefined,
-				`\n\t\t\t\t.entity-detail-editor,\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tbox-sizing: border-box;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .codicon,\n\t\t\t\t.entity-detail-editor .python-code-display,\n\t\t\t\t.entity-detail-editor .python-code-display *,\n\t\t\t\t.entity-detail-editor .python-line-numbers-gutter {\n\t\t\t\t\tuser-select: none !important;\n\t\t\t\t\t-webkit-user-select: none !important;\n\t\t\t\t\tpointer-events: none !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor input,\n\t\t\t\t.entity-detail-editor textarea,\n\t\t\t\t.entity-detail-editor .python-code-textarea,\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .desc-content-box *,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display *,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display *,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .browser-content-display *,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-output-display *,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .python-result-display *,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor .sql-output-box *,\n\t\t\t\t.entity-detail-editor .output-item-display,\n\t\t\t\t.entity-detail-editor .output-item-display *,\n\t\t\t\t.entity-detail-editor .result-display-box,\n\t\t\t\t.entity-detail-editor .result-display-box *,\n\t\t\t\t.entity-detail-editor .instruction-item,\n\t\t\t\t.entity-detail-editor .instruction-item *,\n\t\t\t\t.entity-detail-editor #work-logs-container,\n\t\t\t\t.entity-detail-editor #work-logs-container *,\n\t\t\t\t.entity-detail-editor .ticket-title,\n\t\t\t\t.entity-detail-editor .sidebar-value,\n\t\t\t\t.entity-detail-editor pre,\n\t\t\t\t.entity-detail-editor pre *,\n\t\t\t\t.entity-detail-editor code,\n\t\t\t\t.entity-detail-editor code * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor pre {\n\t\t\t\t\tcursor: text;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container {\n\t\t\t\t\tdisplay: grid;\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr) 320px;\n\t\t\t\t\tgap: 28px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed {\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr);\n\t\t\t\t\tgap: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed .sidebar {\n\t\t\t\t\tdisplay: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\twidth: 22px;\n\t\t\t\t\theight: 22px;\n\t\t\t\t\tpadding: 0;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.04);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.1);\n\t\t\t\t\tcolor: var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.65));\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: all 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn:hover {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.15);\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.45);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .main-content {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 20px;\n\t\t\t\t\tmin-width: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar {\n\t\t\t\t\tbackground: rgba(255,255,255,0.02);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.06);\n\t\t\t\t\tborder-radius: 10px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\theight: fit-content;\n\t\t\t\t\tposition: sticky;\n\t\t\t\t\ttop: 0px;\n\t\t\t\t\tbackdrop-filter: blur(8px);\n\t\t\t\t\tbox-shadow: 0 4px 16px rgba(0,0,0,0.15);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 6px;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\tmargin-bottom: 6px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tflex-wrap: wrap;\n\t\t\t\t}\n\t\t\t\t/* UI-69: dim the breadcrumb text, not the template version controls at its end */\n\t\t\t\t.entity-detail-editor .header-breadcrumb > :not(.ticket-template-version-controls) {\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb .breadcrumb-item[data-uri]:hover {\n\t\t\t\t\topacity: 1;\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-title-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 12px;\n\t\t\t\t\tmargin-bottom: 8px;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-title {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tfont-size: 1.65em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #fff);\n\t\t\t\t\tline-height: 1.25;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .badge {\n\t\t\t\t\tdisplay: inline-block;\n\t\t\t\t\tpadding: 2px 8px;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tfont-size: 0.72em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary {\n\t\t\t\t\tbackground: var(--vscode-button-background);\n\t\t\t\t\tcolor: var(--vscode-button-foreground);\n\t\t\t\t\tborder: none;\n\t\t\t\t\tpadding: 6px 14px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary:hover {\n\t\t\t\t\tbackground: var(--vscode-button-hoverBackground);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary {\n\t\t\t\t\tbackground: rgba(255,255,255,0.06);\n\t\t\t\t\tcolor: var(--vscode-foreground);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.1);\n\t\t\t\t\tpadding: 5px 12px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tfont-size: 0.82em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary:hover {\n\t\t\t\t\tbackground: rgba(255,255,255,0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field {\n\t\t\t\t\tbackground: var(--vscode-input-background, #1e1e1e);\n\t\t\t\t\tcolor: var(--vscode-input-foreground, #eee);\n\t\t\t\t\tborder: 1px solid var(--vscode-input-border, rgba(255,255,255,0.12));\n\t\t\t\t\tpadding: 10px 14px;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tfont-family: inherit;\n\t\t\t\t\tfont-size: 0.95em;\n\t\t\t\t\tline-height: 1.6;\n\t\t\t\t\tresize: vertical;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field:focus {\n\t\t\t\t\toutline: 1px solid var(--vscode-focusBorder, #007acc);\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #007acc);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .python-code-textarea::selection {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.28) !important;\n\t\t\t\t\tcolor: transparent !important;\n\t\t\t\t\t-webkit-text-fill-color: transparent !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card {\n\t\t\t\t\tbackground: rgba(255,255,255,0.015);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.05);\n\t\t\t\t\tborder-radius: 8px;\n\t\t\t\t\tpadding: 18px 22px;\n\t\t\t\t\ttransition: border-color 0.25s ease, box-shadow 0.25s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running {\n\t\t\t\t\tborder-color: #38bdf8 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #38bdf8, 0 0 24px rgba(56, 189, 248, 0.45) !important;\n\t\t\t\t\tanimation: ticket-card-pulse 1.4s infinite ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t\tz-index: 5;\n\t\t\t\t}\n\t\t\t\t/* CI-123: a card waiting for a person's choice holds still, so its buttons are easy to click */\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running.human-decision-waiting {\n\t\t\t\t\tanimation: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-success {\n\t\t\t\t\tborder-color: rgba(34, 197, 94, 0.65) !important;\n\t\t\t\t\tbox-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4), 0 0 14px rgba(34, 197, 94, 0.2) !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-failed {\n\t\t\t\t\tborder-color: #ef4444 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5) !important;\n\t\t\t\t\tanimation: ticket-card-shake 0.4s ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-pulse {\n\t\t\t\t\t0% { transform: scale(1); }\n\t\t\t\t\t50% { transform: scale(1.006); }\n\t\t\t\t\t100% { transform: scale(1); }\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-shake {\n\t\t\t\t\t0%, 100% { transform: translateX(0); }\n\t\t\t\t\t20%, 60% { transform: translateX(-4px); }\n\t\t\t\t\t40%, 80% { transform: translateX(4px); }\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 5px;\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tpadding: 2.5px 9px;\n\t\t\t\t\tborder-radius: 12px;\n\t\t\t\t\tletter-spacing: 0.02em;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\ttransition: all 0.2s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.running {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.18);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\tborder: 1px solid rgba(56, 189, 248, 0.45);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.success {\n\t\t\t\t\tbackground: rgba(34, 197, 94, 0.16);\n\t\t\t\t\tcolor: #4ade80;\n\t\t\t\t\tborder: 1px solid rgba(34, 197, 94, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.failed {\n\t\t\t\t\tbackground: rgba(239, 68, 68, 0.18);\n\t\t\t\t\tcolor: #f87171;\n\t\t\t\t\tborder: 1px solid rgba(239, 68, 68, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.ignored {\n\t\t\t\t\tbackground: rgba(245, 158, 11, 0.14);\n\t\t\t\t\tcolor: #fbbf24;\n\t\t\t\t\tborder: 1px solid rgba(245, 158, 11, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.skipped {\n\t\t\t\t\tbackground: rgba(148, 163, 184, 0.12);\n\t\t\t\t\tcolor: #94a3b8;\n\t\t\t\t\tborder: 1px solid rgba(148, 163, 184, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-ignored {\n\t\t\t\t\tborder-color: rgba(245, 158, 11, 0.55) !important;\n\t\t\t\t\tborder-style: dashed !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-title {\n\t\t\t\t\tfont-size: 1.05em;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tmargin: 0 0 14px 0;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #eee);\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\talign-items: center;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box {\n\t\t\t\t\tpadding: 14px 16px;\n\t\t\t\t\tbackground: rgba(0,0,0,0.18);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tfont-size: 0.93em;\n\t\t\t\t\tline-height: 1.65;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tmax-height: 240px;\n\t\t\t\t\toverflow-y: auto;\n\t\t\t\t\toverflow-x: hidden;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.ticket-type-badge-trigger:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t\tfilter: brightness(1.2);\n\t\t\t\t\ttransform: scale(1.02);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone {\n\t\t\t\t\tborder: 2px dashed rgba(255,255,255,0.12);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\ttext-align: center;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: border 0.2s, background 0.2s;\n\t\t\t\t\tbackground: rgba(255,255,255,0.005);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone:hover, .entity-detail-editor .dropzone.dragover {\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #38bdf8);\n\t\t\t\t\tbackground: rgba(56,189,248,0.04);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tmargin-bottom: 14px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tpadding-bottom: 8px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-label {\n\t\t\t\t\tfont-size: 0.75em;\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-value {\n\t\t\t\t\tfont-size: 0.9em;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground);\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\tbackground: transparent;\n\t\t\t\t\tcolor: var(--vscode-icon-foreground, rgba(255, 255, 255, 0.45));\n\t\t\t\t\tborder: 1px solid transparent;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tpadding: 3px 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: opacity 0.3s ease 0.35s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\tline-height: 1;\n\t\t\t\t\topacity: 0;\n\t\t\t\t\tpointer-events: none;\n\t\t\t\t}\n\t\t\t\t/* Container-level hover reveals all editable sparkle buttons within */\n\t\t\t\t.entity-detail-editor .header-title-row:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .section-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .sidebar:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .dynamic-sub-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .custom-property-card:hover .ai-edit-btn {\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tpointer-events: auto;\n\t\t\t\t\ttransition: opacity 0.15s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn:hover {\n\t\t\t\t\topacity: 1 !important;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #ffffff) !important;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.08) !important;\n\t\t\t\t\tborder-color: rgba(255, 255, 255, 0.18) !important;\n\t\t\t\t\tbox-shadow: none !important;\n\t\t\t\t\ttransform: none !important;\n\t\t\t\t\ttransition: opacity 0.1s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading {\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading:hover {\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline dotted rgba(56, 189, 248, 0.5);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view),\n\t\t\t\t.entity-detail-editor .instruction-prompt-content,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val {\n\t\t\t\t\ttransition: border-color 0.15s ease, background 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode:hover,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view):hover,\n\t\t\t\t.entity-detail-editor .instruction-prompt-content:hover,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val:hover {\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.4) !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-switch-view:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-select-view:hover {\n\t\t\t\t\tbackground: rgba(59, 130, 246, 0.08);\n\t\t\t\t}\n\t\t\t\t/* Keep button labels on one line; rows wrap instead when the editor is narrow (e.g. a side split) */\n\t\t\t\t.entity-detail-editor button.btn-primary,\n\t\t\t\t.entity-detail-editor button.btn-secondary {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-code {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tpadding: 10px 12px;\n\t\t\t\t\tmax-height: 320px;\n\t\t\t\t\toverflow: auto;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tbackground: rgba(0, 0, 0, 0.25);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.08);\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\tline-height: 1.5;\n\t\t\t\t\twhite-space: pre;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table {\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tborder-collapse: collapse;\n\t\t\t\t\tfont-size: 12px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td {\n\t\t\t\t\tpadding: 5px 8px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t\tvertical-align: top;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td:first-child {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #cbd5e1;\n\t\t\t\t\twidth: 1%;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item {\n\t\t\t\t\tpadding: 10px 0;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item:last-child {\n\t\t\t\t\tborder-bottom: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-title {\n\t\t\t\t\tfont-size: 12.5px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub {\n\t\t\t\t\tmargin-top: 2px;\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-box {\n\t\t\t\t\tmargin-top: 6px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-head {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\tmargin-bottom: 4px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t\tcolor: #a78bfa;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tpadding: 1px 8px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-transform: none;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.06);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.16);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn:hover {\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn .codicon {\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor pre.wf-value-pre {\n\t\t\t\t\twhite-space: pre-wrap;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t\tmax-height: 280px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-empty {\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.45;\n\t\t\t\t\tfont-style: italic;\n\t\t\t\t}\n\t\t\t\t/* Briefly highlights the component revealed from the Workflow Outline */\n\t\t\t\t.entity-detail-editor .wf-outline-reveal-flash {\n\t\t\t\t\toutline: 2px solid #38bdf8 !important;\n\t\t\t\t\toutline-offset: 2px;\n\t\t\t\t\ttransition: outline-color 0.6s ease;\n\t\t\t\t}\n\t\t\t` + '\n' + TICKET_PAGE_LIGHT_THEME_CSS + '\n' + TEMPLATE_VERSION_HINT_CSS
+				`\n\t\t\t\t.entity-detail-editor,\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor * {\n\t\t\t\t\tbox-sizing: border-box;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .codicon,\n\t\t\t\t.entity-detail-editor .python-code-display,\n\t\t\t\t.entity-detail-editor .python-code-display *,\n\t\t\t\t.entity-detail-editor .python-line-numbers-gutter {\n\t\t\t\t\tuser-select: none !important;\n\t\t\t\t\t-webkit-user-select: none !important;\n\t\t\t\t\tpointer-events: none !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor input,\n\t\t\t\t.entity-detail-editor textarea,\n\t\t\t\t.entity-detail-editor .python-code-textarea,\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .desc-content-box *,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display *,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display *,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .browser-content-display *,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-output-display *,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .python-result-display *,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor .sql-output-box *,\n\t\t\t\t.entity-detail-editor .output-item-display,\n\t\t\t\t.entity-detail-editor .output-item-display *,\n\t\t\t\t.entity-detail-editor .result-display-box,\n\t\t\t\t.entity-detail-editor .result-display-box *,\n\t\t\t\t.entity-detail-editor .instruction-item,\n\t\t\t\t.entity-detail-editor .instruction-item *,\n\t\t\t\t.entity-detail-editor #work-logs-container,\n\t\t\t\t.entity-detail-editor #work-logs-container *,\n\t\t\t\t.entity-detail-editor .ticket-title,\n\t\t\t\t.entity-detail-editor .sidebar-value,\n\t\t\t\t.entity-detail-editor pre,\n\t\t\t\t.entity-detail-editor pre *,\n\t\t\t\t.entity-detail-editor code,\n\t\t\t\t.entity-detail-editor code * {\n\t\t\t\t\tuser-select: text !important;\n\t\t\t\t\t-webkit-user-select: text !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box,\n\t\t\t\t.entity-detail-editor .prompt-tokenized-display,\n\t\t\t\t.entity-detail-editor .prompt-output-display,\n\t\t\t\t.entity-detail-editor .browser-content-display,\n\t\t\t\t.entity-detail-editor .python-output-display,\n\t\t\t\t.entity-detail-editor .python-result-display,\n\t\t\t\t.entity-detail-editor .sql-output-box,\n\t\t\t\t.entity-detail-editor pre {\n\t\t\t\t\tcursor: text;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container {\n\t\t\t\t\tdisplay: grid;\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr) 320px;\n\t\t\t\t\tgap: 28px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed {\n\t\t\t\t\tgrid-template-columns: minmax(0, 1fr);\n\t\t\t\t\tgap: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .layout-container.attributes-collapsed .sidebar {\n\t\t\t\t\tdisplay: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\twidth: 22px;\n\t\t\t\t\theight: 22px;\n\t\t\t\t\tpadding: 0;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.04);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.1);\n\t\t\t\t\tcolor: var(--vscode-descriptionForeground, rgba(255, 255, 255, 0.65));\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: all 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-collapse-icon-btn:hover {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.15);\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.45);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .main-content {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 20px;\n\t\t\t\t\tmin-width: 0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar {\n\t\t\t\t\tbackground: rgba(255,255,255,0.02);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.06);\n\t\t\t\t\tborder-radius: 10px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\theight: fit-content;\n\t\t\t\t\tposition: sticky;\n\t\t\t\t\ttop: 0px;\n\t\t\t\t\tbackdrop-filter: blur(8px);\n\t\t\t\t\tbox-shadow: 0 4px 16px rgba(0,0,0,0.15);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 6px;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\tmargin-bottom: 6px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tflex-wrap: wrap;\n\t\t\t\t}\n\t\t\t\t/* UI-69: dim the breadcrumb text, not the template version controls at its end */\n\t\t\t\t.entity-detail-editor .header-breadcrumb > :not(.ticket-template-version-controls) {\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-breadcrumb .breadcrumb-item[data-uri]:hover {\n\t\t\t\t\topacity: 1;\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .header-title-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: flex-start;\n\t\t\t\t\tgap: 12px;\n\t\t\t\t\tmargin-bottom: 8px;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-title {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tfont-size: 1.65em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #fff);\n\t\t\t\t\tline-height: 1.25;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .badge {\n\t\t\t\t\tdisplay: inline-block;\n\t\t\t\t\tpadding: 2px 8px;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tfont-size: 0.72em;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary {\n\t\t\t\t\tbackground: var(--vscode-button-background);\n\t\t\t\t\tcolor: var(--vscode-button-foreground);\n\t\t\t\t\tborder: none;\n\t\t\t\t\tpadding: 6px 14px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tfont-size: 0.85em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-primary:hover {\n\t\t\t\t\tbackground: var(--vscode-button-hoverBackground);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary {\n\t\t\t\t\tbackground: rgba(255,255,255,0.06);\n\t\t\t\t\tcolor: var(--vscode-foreground);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.1);\n\t\t\t\t\tpadding: 5px 12px;\n\t\t\t\t\tborder-radius: 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tfont-size: 0.82em;\n\t\t\t\t\ttransition: background 0.2s;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .btn-secondary:hover {\n\t\t\t\t\tbackground: rgba(255,255,255,0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field {\n\t\t\t\t\tbackground: var(--vscode-input-background, #1e1e1e);\n\t\t\t\t\tcolor: var(--vscode-input-foreground, #eee);\n\t\t\t\t\tborder: 1px solid var(--vscode-input-border, rgba(255,255,255,0.12));\n\t\t\t\t\tpadding: 10px 14px;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tfont-family: inherit;\n\t\t\t\t\tfont-size: 0.95em;\n\t\t\t\t\tline-height: 1.6;\n\t\t\t\t\tresize: vertical;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .input-field:focus {\n\t\t\t\t\toutline: 1px solid var(--vscode-focusBorder, #007acc);\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #007acc);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .python-code-textarea::selection {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.28) !important;\n\t\t\t\t\tcolor: transparent !important;\n\t\t\t\t\t-webkit-text-fill-color: transparent !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card {\n\t\t\t\t\tbackground: rgba(255,255,255,0.015);\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.05);\n\t\t\t\t\tborder-radius: 8px;\n\t\t\t\t\tpadding: 18px 22px;\n\t\t\t\t\ttransition: border-color 0.25s ease, box-shadow 0.25s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running {\n\t\t\t\t\tborder-color: #38bdf8 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #38bdf8, 0 0 24px rgba(56, 189, 248, 0.45) !important;\n\t\t\t\t\tanimation: ticket-card-pulse 1.4s infinite ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t\tz-index: 5;\n\t\t\t\t}\n\t\t\t\t/* CI-123: a card waiting for a person's choice holds still, so its buttons are easy to click; UI-218: an AI Agent card (Stop, Allow access) too */\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running.human-decision-waiting,\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-running.ai-agent-primitive-card {\n\t\t\t\t\tanimation: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-success {\n\t\t\t\t\tborder-color: rgba(34, 197, 94, 0.65) !important;\n\t\t\t\t\tbox-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4), 0 0 14px rgba(34, 197, 94, 0.2) !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-failed {\n\t\t\t\t\tborder-color: #ef4444 !important;\n\t\t\t\t\tbox-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5) !important;\n\t\t\t\t\tanimation: ticket-card-shake 0.4s ease-in-out;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-pulse {\n\t\t\t\t\t0% { transform: scale(1); }\n\t\t\t\t\t50% { transform: scale(1.006); }\n\t\t\t\t\t100% { transform: scale(1); }\n\t\t\t\t}\n\t\t\t\t@keyframes ticket-card-shake {\n\t\t\t\t\t0%, 100% { transform: translateX(0); }\n\t\t\t\t\t20%, 60% { transform: translateX(-4px); }\n\t\t\t\t\t40%, 80% { transform: translateX(4px); }\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 5px;\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tpadding: 2.5px 9px;\n\t\t\t\t\tborder-radius: 12px;\n\t\t\t\t\tletter-spacing: 0.02em;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\ttransition: all 0.2s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.running {\n\t\t\t\t\tbackground: rgba(56, 189, 248, 0.18);\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\tborder: 1px solid rgba(56, 189, 248, 0.45);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.success {\n\t\t\t\t\tbackground: rgba(34, 197, 94, 0.16);\n\t\t\t\t\tcolor: #4ade80;\n\t\t\t\t\tborder: 1px solid rgba(34, 197, 94, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.failed {\n\t\t\t\t\tbackground: rgba(239, 68, 68, 0.18);\n\t\t\t\t\tcolor: #f87171;\n\t\t\t\t\tborder: 1px solid rgba(239, 68, 68, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.ignored {\n\t\t\t\t\tbackground: rgba(245, 158, 11, 0.14);\n\t\t\t\t\tcolor: #fbbf24;\n\t\t\t\t\tborder: 1px solid rgba(245, 158, 11, 0.4);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ticket-step-badge.skipped {\n\t\t\t\t\tbackground: rgba(148, 163, 184, 0.12);\n\t\t\t\t\tcolor: #94a3b8;\n\t\t\t\t\tborder: 1px solid rgba(148, 163, 184, 0.35);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-card.ticket-step-ignored {\n\t\t\t\t\tborder-color: rgba(245, 158, 11, 0.55) !important;\n\t\t\t\t\tborder-style: dashed !important;\n\t\t\t\t\tposition: relative;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .section-title {\n\t\t\t\t\tfont-size: 1.05em;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tmargin: 0 0 14px 0;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #eee);\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\talign-items: center;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .desc-content-box {\n\t\t\t\t\tpadding: 14px 16px;\n\t\t\t\t\tbackground: rgba(0,0,0,0.18);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tborder: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tfont-size: 0.93em;\n\t\t\t\t\tline-height: 1.65;\n\t\t\t\t\ttext-align: left;\n\t\t\t\t\tmax-height: 240px;\n\t\t\t\t\toverflow-y: auto;\n\t\t\t\t\toverflow-x: hidden;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.ticket-type-badge-trigger:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t\tfilter: brightness(1.2);\n\t\t\t\t\ttransform: scale(1.02);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone {\n\t\t\t\t\tborder: 2px dashed rgba(255,255,255,0.12);\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tpadding: 20px;\n\t\t\t\t\ttext-align: center;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: border 0.2s, background 0.2s;\n\t\t\t\t\tbackground: rgba(255,255,255,0.005);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .dropzone:hover, .entity-detail-editor .dropzone.dragover {\n\t\t\t\t\tborder-color: var(--vscode-focusBorder, #38bdf8);\n\t\t\t\t\tbackground: rgba(56,189,248,0.04);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-row {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\tflex-direction: column;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tmargin-bottom: 14px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255,255,255,0.04);\n\t\t\t\t\tpadding-bottom: 8px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-label {\n\t\t\t\t\tfont-size: 0.75em;\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tletter-spacing: 0.05em;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .sidebar-value {\n\t\t\t\t\tfont-size: 0.9em;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground);\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: center;\n\t\t\t\t\tbackground: transparent;\n\t\t\t\t\tcolor: var(--vscode-icon-foreground, rgba(255, 255, 255, 0.45));\n\t\t\t\t\tborder: 1px solid transparent;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tpadding: 3px 5px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: opacity 0.3s ease 0.35s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t\tuser-select: none;\n\t\t\t\t\tline-height: 1;\n\t\t\t\t\topacity: 0;\n\t\t\t\t\tpointer-events: none;\n\t\t\t\t}\n\t\t\t\t/* Container-level hover reveals all editable sparkle buttons within */\n\t\t\t\t.entity-detail-editor .header-title-row:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .section-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .sidebar:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .dynamic-sub-card:hover .ai-edit-btn,\n\t\t\t\t.entity-detail-editor .custom-property-card:hover .ai-edit-btn {\n\t\t\t\t\topacity: 0.55;\n\t\t\t\t\tpointer-events: auto;\n\t\t\t\t\ttransition: opacity 0.15s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .ai-edit-btn:hover {\n\t\t\t\t\topacity: 1 !important;\n\t\t\t\t\tcolor: var(--vscode-editor-foreground, #ffffff) !important;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.08) !important;\n\t\t\t\t\tborder-color: rgba(255, 255, 255, 0.18) !important;\n\t\t\t\t\tbox-shadow: none !important;\n\t\t\t\t\ttransform: none !important;\n\t\t\t\t\ttransition: opacity 0.1s ease 0s, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading {\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\ttransition: color 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #title-heading:hover {\n\t\t\t\t\tcolor: #38bdf8;\n\t\t\t\t\ttext-decoration: underline dotted rgba(56, 189, 248, 0.5);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view),\n\t\t\t\t.entity-detail-editor .instruction-prompt-content,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val {\n\t\t\t\t\ttransition: border-color 0.15s ease, background 0.15s ease;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor #desc-view-mode:hover,\n\t\t\t\t.entity-detail-editor .custom-field-view:not(.custom-switch-view):hover,\n\t\t\t\t.entity-detail-editor .instruction-prompt-content:hover,\n\t\t\t\t.entity-detail-editor .dynamic-subfield-val:hover {\n\t\t\t\t\tborder-color: rgba(56, 189, 248, 0.4) !important;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-switch-view:hover {\n\t\t\t\t\topacity: 0.85;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .custom-select-view:hover {\n\t\t\t\t\tbackground: rgba(59, 130, 246, 0.08);\n\t\t\t\t}\n\t\t\t\t/* Keep button labels on one line; rows wrap instead when the editor is narrow (e.g. a side split) */\n\t\t\t\t.entity-detail-editor button.btn-primary,\n\t\t\t\t.entity-detail-editor button.btn-secondary {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-code {\n\t\t\t\t\tmargin: 0;\n\t\t\t\t\tpadding: 10px 12px;\n\t\t\t\t\tmax-height: 320px;\n\t\t\t\t\toverflow: auto;\n\t\t\t\t\tborder-radius: 6px;\n\t\t\t\t\tbackground: rgba(0, 0, 0, 0.25);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.08);\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\tline-height: 1.5;\n\t\t\t\t\twhite-space: pre;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table {\n\t\t\t\t\twidth: 100%;\n\t\t\t\t\tborder-collapse: collapse;\n\t\t\t\t\tfont-size: 12px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td {\n\t\t\t\t\tpadding: 5px 8px;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t\tvertical-align: top;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table td:first-child {\n\t\t\t\t\twhite-space: nowrap;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #cbd5e1;\n\t\t\t\t\twidth: 1%;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-step-io-table code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item {\n\t\t\t\t\tpadding: 10px 0;\n\t\t\t\t\tborder-bottom: 1px solid rgba(255, 255, 255, 0.06);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-item:last-child {\n\t\t\t\t\tborder-bottom: none;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-title {\n\t\t\t\t\tfont-size: 12.5px;\n\t\t\t\t\tfont-weight: 600;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub {\n\t\t\t\t\tmargin-top: 2px;\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.75;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-io-sub code {\n\t\t\t\t\tfont-family: var(--vscode-editor-font-family, monospace);\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t\tcolor: #a5f3fc;\n\t\t\t\t\tword-break: break-all;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-box {\n\t\t\t\t\tmargin-top: 6px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-head {\n\t\t\t\t\tdisplay: flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tjustify-content: space-between;\n\t\t\t\t\tmargin-bottom: 4px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 700;\n\t\t\t\t\ttext-transform: uppercase;\n\t\t\t\t\tcolor: #a78bfa;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn {\n\t\t\t\t\tdisplay: inline-flex;\n\t\t\t\t\talign-items: center;\n\t\t\t\t\tgap: 4px;\n\t\t\t\t\tpadding: 1px 8px;\n\t\t\t\t\tfont-size: 10.5px;\n\t\t\t\t\tfont-weight: 500;\n\t\t\t\t\ttext-transform: none;\n\t\t\t\t\tborder-radius: 4px;\n\t\t\t\t\tcursor: pointer;\n\t\t\t\t\tcolor: #e2e8f0;\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.06);\n\t\t\t\t\tborder: 1px solid rgba(255, 255, 255, 0.16);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn:hover {\n\t\t\t\t\tbackground: rgba(255, 255, 255, 0.12);\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-copy-btn .codicon {\n\t\t\t\t\tfont-size: 11px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor pre.wf-value-pre {\n\t\t\t\t\twhite-space: pre-wrap;\n\t\t\t\t\tword-break: break-word;\n\t\t\t\t\tmax-height: 280px;\n\t\t\t\t}\n\t\t\t\t.entity-detail-editor .wf-value-empty {\n\t\t\t\t\tfont-size: 11.5px;\n\t\t\t\t\topacity: 0.45;\n\t\t\t\t\tfont-style: italic;\n\t\t\t\t}\n\t\t\t\t/* Briefly highlights the component revealed from the Workflow Outline */\n\t\t\t\t.entity-detail-editor .wf-outline-reveal-flash {\n\t\t\t\t\toutline: 2px solid #38bdf8 !important;\n\t\t\t\t\toutline-offset: 2px;\n\t\t\t\t\ttransition: outline-color 0.6s ease;\n\t\t\t\t}\n\t\t\t` + '\n' + TICKET_PAGE_LIGHT_THEME_CSS + '\n' + TEMPLATE_VERSION_HINT_CSS
 			),
 			...(wfNode ? [
 				$('div', { style: 'display: flex; align-items: center; gap: 10px; padding: 10px 16px; margin-bottom: 18px; border-radius: 8px; background: linear-gradient(90deg, rgba(45, 212, 191, 0.14) 0%, rgba(56, 189, 248, 0.08) 100%); border: 1px solid rgba(45, 212, 191, 0.35);' },
@@ -27659,7 +28173,9 @@ ${rawErr}
 								$('div.instruction-item', { style: 'border-left: 3px solid #a78bfa; background: rgba(167, 139, 250, 0.04); padding: 12px 16px; border-radius: 0 6px 6px 0; border: 1px solid rgba(167, 139, 250, 0.15); border-left-width: 3px;' },
 									$('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;' },
 										$('div', { style: 'font-size: 0.78em; font-weight: 700; color: #a78bfa; letter-spacing: 0.04em; text-transform: uppercase;' },
-											'Ticket Type Prompt'
+											'Ticket Type Prompt',
+											// CI-242: whose prompt this is (a ticket with a template prompt to follow)
+											...(this._typePromptSource ? [$('span', { class: 'ticket-type-prompt-source', style: 'margin-left: 8px; font-weight: 500; text-transform: none; letter-spacing: 0; opacity: 0.75;' }, this._typePromptSource === 'template' ? 'From the template' : 'Changed on this ticket')] : [])
 										),
 										part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Instructions/Ticket Type Prompt', 'data-ai-field-type': 'textarea', 'data-ai-field-label': 'Ticket Type Prompt', 'data-ai-current-value': textOf(typePromptDisplay || ''), title: 'Edit Ticket Type Prompt with AI' },
 											$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
@@ -27738,7 +28254,7 @@ ${rawErr}
 							))])
 						),
 						$('div', { style: 'padding: 2px 0;' },
-							this._buildStatusBadge(status, { text: statusColor, bg: statusBg, border: statusBorder }, customModule?.statuses, canEditStatusPriority)
+							this._buildStatusBadge(status, { text: statusColor, bg: statusBg, border: statusBorder }, pageStatuses, canEditStatusPriority)
 						),
 						part('statusLifecyclePopover', $('div#status-lifecycle-popover.status-lifecycle-popover', { style: 'display: none; position: absolute; top: calc(100% + 6px); right: 0; width: 330px; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.06); z-index: 1000; padding: 14px; box-sizing: border-box; flex-direction: column; gap: 10px;' },
 							$('div', { style: 'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 8px;' },
@@ -27765,7 +28281,7 @@ ${rawErr}
 							$('div', { style: 'display: flex; flex-direction: column; gap: 6px;' },
 								...((): HTMLElement[] => {
 									// CI-95: the lifecycle of the ticket's template (none: the system default it borrows)
-									const lifecycleOfPage = customModule?.statuses && customModule.statuses.length > 0 ? buildTicketStatusInfo(customModule.statuses) : this._statusInfo;
+									const lifecycleOfPage = pageStatuses && pageStatuses.length > 0 ? buildTicketStatusInfo(pageStatuses) : this._statusInfo;
 									const mappingObj: { [key: string]: string } = {};
 									for (const option of lifecycleOfPage.options) {
 										mappingObj[option.status] = option.category;

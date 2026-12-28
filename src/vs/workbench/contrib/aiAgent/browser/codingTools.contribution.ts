@@ -3,10 +3,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
+import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -17,10 +22,17 @@ import { PROJECT_MAP_TOOL_DEFS, projectMapEnabled } from '../common/projectMapTo
 import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { whenAnyAgentAccountFolderReady } from '../../customModules/common/anyagentAccountData.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { AgentPermissionsService, IAgentPermissionsService } from './agentPermissionsService.js';
 import { PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../common/agentProtection.js';
-import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
+import { SHOW_REQUEST_COMMAND, showWaitingRequest } from './permissionRequests.js';
+import { setRequestCopy } from './plainRequestView.js';
+import { CodingToolsService, ICodingToolsService } from './codingToolsService.js';
+import { IOldRunProtection } from './oldRunProtection.js';
+import { setTicketChangeGuard } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
+import { CENTRAL_ALSO_ALLOWED_IDS, CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING } from '../common/agentCentralSettings.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools are registered once as AnyAgent tools (Agent Central gives every
@@ -55,7 +67,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		// CI-202 (C1): single actions allowed one by one from a permission request ("Always allow changing files" ...)
 		[CENTRAL_ALSO_ALLOWED_SETTING]: {
 			type: 'array',
-			items: { type: 'string', enum: ['files.create', 'files.change', 'files.delete', 'commands.run'], enumDescriptions: ['Create files', 'Change files', 'Delete files', 'Run commands'] },
+			items: { type: 'string', enum: [...CENTRAL_ALSO_ALLOWED_IDS], enumDescriptions: ['Create files', 'Change files', 'Delete files', 'Run commands'] },
 			uniqueItems: true,
 			default: [],
 			scope: ConfigurationScope.APPLICATION,
@@ -68,7 +80,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			minimum: 0,
 			maximum: 120,
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('anyagentAgentCentralCoding.protectedWait', "Seconds to wait before a command or tool runs with protected items left out (a small card offers Run now and Allow access…). 0: no wait. Also in Settings > Workspace Permissions > Protected locations.")
+			description: localize('anyagentAgentCentralCoding.protectedWait', "Seconds a permission request waits for your answer. Then AnyAgent decides for this one call. Allowed once: reading outside the project where nothing is protected, and a plain git push of the card's own repository to its own branch. Not allowed: everything else (protected locations, changes elsewhere, deleting, sending data, anything unclear); the AI goes on without it. A command that would leave protected items out of its result runs with them left out. A click on the request or its Pause button stops the countdown. 0: other requests wait until you answer, and for protected items there is no request (left out, or not run). Also in Settings > Workspace Permissions.")
 		},
 		[CENTRAL_CODING_FOLDERS_SETTING]: {
 			type: 'array',
@@ -76,6 +88,13 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: [],
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.folders', "More folders (full paths) Agent Central may use with files and commands.")
+		},
+		[CENTRAL_READ_ONLY_FOLDERS_SETTING]: {
+			type: 'array',
+			items: { type: 'string' },
+			default: [],
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralCoding.readOnlyFolders', "Folders (full paths) Agent Central may use, but only read. The other folders it may use can be changed.")
 		},
 		[CENTRAL_SSH_SETTING]: {
 			type: 'boolean',
@@ -113,9 +132,21 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 
 	constructor(
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
-		@ICodingToolsService service: ICodingToolsService
+		@ICodingToolsService service: ICodingToolsService,
+		@ILifecycleService lifecycleService: ILifecycleService,
+		@IOldRunProtection oldRuns: IOldRunProtection
 	) {
 		super();
+		// CI-272: old AI Agent results go into the change log without what came from protected locations
+		setTicketChangeGuard(oldRuns);
+		this._register(toDisposable(() => setTicketChangeGuard(undefined)));
+		// CI-257: a run that is still going ends with its window: what its commands started is closed first
+		this._register(lifecycleService.onWillShutdown(e => {
+			const closing = service.endAllCommandRuns();
+			if (closing) {
+				e.join(closing, { id: 'join.anyagentCommandRuns', label: localize('anyagent.commandRuns.closing', "Closing what the AI Agent's commands started") });
+			}
+		}));
 		// CI-192: the project map tools run through the same service (and the same folder guard)
 		for (const def of [...CODING_TOOL_DEFS, ...COMPONENT_TOOL_DEFS, ...(projectMapEnabled() ? PROJECT_MAP_TOOL_DEFS : [])]) {
 			if (toolsService.getTool(def.id)) {
@@ -157,11 +188,50 @@ export class WorkspaceCodeKnowledgeMoveContribution extends Disposable implement
 
 registerWorkbenchContribution2(WorkspaceCodeKnowledgeMoveContribution.ID, WorkspaceCodeKnowledgeMoveContribution, WorkbenchPhase.Eventually);
 
+/** AI-07: AnyAgent ended while a test was tried out, and files somebody may have saved were as before it for that time: they come back when the next window starts. */
+export class InterruptedTriesContribution implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.anyagentInterruptedTries';
+
+	constructor(@ICodingToolsService service: ICodingToolsService, @INotificationService notifications: INotificationService, @IEditorService editors: IEditorService, @ILogService logService: ILogService) {
+		void (async () => {
+			await whenAnyAgentAccountFolderReady();
+			await service.endInterruptedTries(({ key, text, files }) => {
+				const card = key.startsWith('workflow:') ? localize('anyagent.tries.workflow', "AI Agent in a workflow") : localize('anyagent.tries.card', "AI Agent in {0}", key.replace(/#[^#]*$/, '').split(/[\\/]/).pop());
+				notifications.notify({
+					severity: Severity.Info, sticky: true, message: `${card}: ${text}`,
+					actions: { primary: files.slice(0, 3).map(path => toAction({ id: 'anyagent.tries.open', label: localize('anyagent.tries.open', "Open {0}", path.split(/[\\/]/).pop()), run: () => editors.openEditor({ resource: URI.file(path) }) })) }
+				});
+			});
+		})().catch(err => logService.warn('[RestorePoints] bringing back files after AnyAgent had ended failed', err));
+	}
+}
+registerWorkbenchContribution2(InterruptedTriesContribution.ID, InterruptedTriesContribution, WorkbenchPhase.Eventually);
+
 /** CI-216 (ANYAG-0927): the access rules service starts with the window, so removing a project cleans its data at once. */
 export class AgentPermissionsStartContribution implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.anyagentPermissionsStart';
-	constructor(@IAgentPermissionsService permissions: IAgentPermissionsService) {
+	constructor(@IAgentPermissionsService permissions: IAgentPermissionsService, @IClipboardService clipboard: IClipboardService) {
 		void permissions;
+		setRequestCopy(text => clipboard.writeText(text));
 	}
 }
+CommandsRegistry.registerCommand(SHOW_REQUEST_COMMAND, (_accessor, id: unknown) => showWaitingRequest(id));
 registerWorkbenchContribution2(AgentPermissionsStartContribution.ID, AgentPermissionsStartContribution, WorkbenchPhase.Eventually);
+
+/**
+ * CI-250 (ANYAG-1019): the project maps name nothing protected: the maps of the folders AnyAgent knows are checked once
+ * after the window started (maps made earlier) and as soon as the protection list changes. Maps elsewhere are checked
+ * before a tool may read them (CodingToolsService).
+ */
+export class ProjectMapProtectionContribution extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.anyagentProjectMapProtection';
+
+	constructor(@IProjectMapService projectMap: IProjectMapService, @IAgentPermissionsService permissions: IAgentPermissionsService, @ILogService logService: ILogService) {
+		super();
+		// no path in the log (CI-217)
+		const check = () => projectMap.checkKnownMaps().catch(() => logService.warn('[ProjectMap] Checking the project maps against the protection list failed.'));
+		this._register(permissions.onDidChange(() => void check()));
+		void whenAnyAgentAccountFolderReady().then(check, check);
+	}
+}
+registerWorkbenchContribution2(ProjectMapProtectionContribution.ID, ProjectMapProtectionContribution, WorkbenchPhase.Eventually);

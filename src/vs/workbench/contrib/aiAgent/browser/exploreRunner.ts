@@ -8,6 +8,7 @@ import { AGENT_WRAP_UP } from '../common/agentLongRun.js';
 import { AGENT_CODING_COMPACTION } from '../common/codingTools.js';
 import { EXPLORE_TOOL, ExploreRepeatGuard, exploreResultText, exploreSystemPrompt, exploreUserMessage, IExploreStep, parseExploreArgs, readExploreReply } from '../common/exploreTool.js';
 import { runAgentLoop } from './agentLoopEngine.js';
+import { CHAT_REACH } from '../common/modelReach.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 
 /*
@@ -69,6 +70,7 @@ export async function runExplore(host: IExploreHost, rawArgs: Record<string, unk
 		systemPrompt: exploreSystemPrompt(host.allowedFolders, [...allowed]),
 		userMessage: exploreUserMessage(args),
 		tools: host.tools,
+		reach: CHAT_REACH,
 		effort: 'default',
 		maxSteps,
 		...(budget?.tokensLeft !== undefined ? { maxTotalTokens: Math.max(1, budget.tokensLeft) } : {}),
@@ -88,12 +90,14 @@ export async function runExplore(host: IExploreHost, rawArgs: Record<string, unk
 				said += e.text;
 			} else if (e.kind === 'step_start') {
 				said = '';
+			} else if (e.kind === 'reply_dropped') {
+				said = e.kept ?? '';
 			} else if (e.kind === 'tool_result') {
 				if (said.trim()) {
 					push({ step: e.step, kind: 'text', text: said.trim(), model });
 					said = '';
 				}
-				push({ step: e.step, kind: 'tool', tool: e.call.name, args: JSON.stringify(e.call.argsProblem ? e.call.argsProblem.raw : e.call.args), text: e.outcome.blocked ?? e.outcome.text, ...(e.outcome.isError ? { isError: true } : {}), durationMs: e.durationMs, model });
+				push({ step: e.step, kind: 'tool', tool: e.call.name, args: JSON.stringify(e.call.argsProblem ? e.call.argsProblem.raw : e.call.args), text: e.outcome.blocked ?? e.outcome.text, ...(e.outcome.isError ? { isError: true } : {}), ...(e.outcome.protected ? { protected: true } : {}), durationMs: e.durationMs, model });
 			}
 		}
 	}, token);

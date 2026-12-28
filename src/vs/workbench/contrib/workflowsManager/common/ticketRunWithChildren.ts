@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IRunWait } from './runWaits.js';
 import { describeSkippedSteps, describeStepCounts, IStepCounts } from './stepOutcome.js';
 
 /**
@@ -453,6 +454,8 @@ export interface IRunWithChildrenItem {
 	readonly error?: string;
 	/** The card that waits for a person, for a waiting run. */
 	readonly waitingAt?: string;
+	/** CI-278: who has to press what (only for a run an AI started). */
+	readonly waitingFor?: readonly IRunWait[];
 	/** The ticket's Status after its run (and after its rule re-evaluated it). */
 	readonly statusAfter?: string;
 	/** A cancelled entry that was running when Stop was clicked (else it never started). */

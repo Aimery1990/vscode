@@ -21,6 +21,7 @@ import { removeTicketLinkSectionLine, setTicketLinkSectionLine } from '../../wor
  * - A finished run never moves a ticket back to a Todo-category status.
  * - A status set explicitly during the run (a Button Group decision with a target status, a set-status step, a person)
  *   wins over the setting.
+ * - CI-252: a run that finished with work that is not done or not checked is neither: the status is left alone.
  * - The name is resolved against the template's statuses first, then the ticket's lifecycle; not found: skipped.
  *
  * Status (the stage of the work) and the run result (pass / fail) are different things: this is only about status.
@@ -59,6 +60,24 @@ export type RunStatusSetting =
 	| { readonly kind: 'status'; readonly status: string };
 
 export type RunOutcome = 'success' | 'failed' | 'stopped';
+
+/**
+ * CI-252: the cards of a run whose work is not all done or checked ('"Builder": Finished, not all done'), from the steps'
+ * details: an AI Agent card, or a card that ran a ticket or Sub-Workflow with one. Undefined: none.
+ */
+export function openWorkOfSteps(steps: readonly { readonly fieldLabel: string; readonly details?: { readonly [key: string]: unknown } }[]): string | undefined {
+	const open = steps.flatMap(s => {
+		const own = s.details?.openWork;
+		const inner = (s.details?.result as { openWork?: unknown } | undefined)?.openWork;
+		return typeof own === 'string' && own ? [`"${s.fieldLabel}": ${own}`] : typeof inner === 'string' && inner ? [inner] : [];
+	});
+	return open.length ? [...new Set(open)].join(', ') : undefined;
+}
+
+/** CI-252: the line a person sees when a run that succeeded leaves the status alone because of {@link openWorkOfSteps}. */
+export function openWorkStatusNote(openWork: string): string {
+	return `Status not changed: not all of the work is done or checked (${openWork}).`;
+}
 
 function sameText(a: string, b: string): boolean {
 	return a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -145,6 +164,23 @@ export function targetStatusOfSetting(setting: RunStatusSetting, lifecycle: ISta
 	}
 }
 
+/** CI-252: keeps what a step of a workflow node left open on the run; a later round of the same step replaces it. */
+export function noteOpenWork(run: { openWork?: Record<string, string> }, nodeId: string, step: string, openWork: string | undefined): void {
+	const { [`${nodeId}#${step}`]: _old, ...rest } = run.openWork ?? {};
+	run.openWork = openWork ? { ...rest, [`${nodeId}#${step}`]: openWork } : Object.keys(rest).length ? rest : undefined;
+}
+
+/** The open work of the nodes a partial run ("Run from here") does not run again. */
+export function carriedOpenWork(prior: { readonly openWork?: Readonly<Record<string, string>> } | undefined, cleared: ReadonlySet<string>): { openWork?: Record<string, string> } {
+	const kept = Object.entries(prior?.openWork ?? {}).filter(([key]) => !cleared.has(key.slice(0, key.lastIndexOf('#'))));
+	return kept.length ? { openWork: Object.fromEntries(kept) } : {};
+}
+
+export function openWorkOfRun(run: { readonly openWork?: Readonly<Record<string, string>> }): string | undefined {
+	const open = [...new Set(Object.values(run.openWork ?? {}))];
+	return open.length ? open.join(', ') : undefined;
+}
+
 export interface IRunStatusDecisionInput {
 	readonly outcome: RunOutcome;
 	/** Raw stored successful-run setting (see {@link parseRunStatusSetting}). */
@@ -155,6 +191,8 @@ export interface IRunStatusDecisionInput {
 	readonly explicitStatus?: string;
 	/** True when the ticket's status was changed by anything else during this run (it wins as well). */
 	readonly statusChangedDuringRun?: boolean;
+	/** CI-252: the work a finished run left open ({@link openWorkOfSteps}): the setting for a successful run is not applied, nor the other one. */
+	readonly openWork?: string;
 	/** The ticket's status right now. */
 	readonly currentStatus?: string;
 	readonly templateStatuses?: readonly ITemplateStatusLike[];
@@ -163,7 +201,7 @@ export interface IRunStatusDecisionInput {
 
 export type RunStatusDecision =
 	| { readonly action: 'set'; readonly status: string; readonly reason: string }
-	| { readonly action: 'keep'; readonly reason: string };
+	| { readonly action: 'keep'; readonly reason: string; readonly openWork?: string };
 
 /** What to do with a ticket's status when its run ended (pure). */
 export function decideStatusAfterRun(input: IRunStatusDecisionInput): RunStatusDecision {
@@ -175,6 +213,9 @@ export function decideStatusAfterRun(input: IRunStatusDecisionInput): RunStatusD
 	}
 	if (input.statusChangedDuringRun) {
 		return { action: 'keep', reason: 'the status was set during the run' };
+	}
+	if (input.outcome === 'success' && input.openWork) {
+		return { action: 'keep', reason: `not all of the work is done or checked: ${input.openWork}`, openWork: input.openWork };
 	}
 	const kind: RunStatusSettingKind = input.outcome === 'success' ? 'success' : 'failure';
 	const runText = kind === 'success' ? 'a successful run' : 'an unsuccessful run';

@@ -28,7 +28,7 @@ suite('AnyAgent Web connection: addresses, retries and messages (ANYAG-0573)', (
 	test('the socket and connect-request addresses come from the server address', () => {
 		const aimery = {
 			ok: true, serverUrl: 'https://aimery.link/anyagent', requestUrl: 'https://aimery.link/anyagent/api/device-requests', pollUrl: 'https://aimery.link/anyagent/api/device-requests/poll',
-			socketUrl: 'wss://aimery.link/anyagent/ws/device', host: 'aimery.link'
+			socketUrl: 'wss://aimery.link/anyagent/ws/device', unpairUrl: 'https://aimery.link/anyagent/api/device/unpair', host: 'aimery.link'
 		};
 		assert.deepStrictEqual(parseAnyAgentWebServerUrl('https://aimery.link/anyagent'), aimery);
 		// trailing slash, query and hash are dropped
@@ -36,7 +36,7 @@ suite('AnyAgent Web connection: addresses, retries and messages (ANYAG-0573)', (
 		// a local dev server: http -> ws, with the port
 		assert.deepStrictEqual(parseAnyAgentWebServerUrl('http://127.0.0.1:3050/anyagent'), {
 			ok: true, serverUrl: 'http://127.0.0.1:3050/anyagent', requestUrl: 'http://127.0.0.1:3050/anyagent/api/device-requests', pollUrl: 'http://127.0.0.1:3050/anyagent/api/device-requests/poll',
-			socketUrl: 'ws://127.0.0.1:3050/anyagent/ws/device', host: '127.0.0.1:3050'
+			socketUrl: 'ws://127.0.0.1:3050/anyagent/ws/device', unpairUrl: 'http://127.0.0.1:3050/anyagent/api/device/unpair', host: '127.0.0.1:3050'
 		});
 		assert.strictEqual((parseAnyAgentWebServerUrl('http://localhost:3050') as { socketUrl: string }).socketUrl, 'ws://localhost:3050/ws/device');
 	});

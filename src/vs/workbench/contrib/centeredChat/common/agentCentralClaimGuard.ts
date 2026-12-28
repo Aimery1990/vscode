@@ -2,7 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { falseClaimSentence } from '../../aiAgent/common/completionCheck.js';
+import { isWindows } from '../../../../base/common/platform.js';
+import { DID_MAX_CHARS, falseClaimSentence, unsureClaimSentence } from '../../aiAgent/common/completionCheck.js';
+import { effectText, IChangeCalls, ICommitMade, RunEvidence } from '../../aiAgent/common/runEvidence.js';
 import { isAgentCentralReadTool } from './agentCentralRepeatReads.js';
 
 /*
@@ -100,15 +102,52 @@ export function toolResultFailed(text: string): boolean {
 
 export type ClaimGuardState = 'clean' | 'nudged' | 'fixed' | 'failed';
 
-/** The fake-claim guard of one Agent Central answer (see the header). */
-export class AgentCentralClaimGuard {
-	private readonly ok = new Map<string, number>();
-	private calls = 0;
+/** AI-07: the tool calls of one conversation, or of the whole answer: what they really did. */
+export class AgentCentralCallRecord {
+	protected readonly ok = new Map<string, number>();
+	protected calls = 0;
 	private readonly log: string[] = [];
+	/** CI-251: what the calls really changed, and the failures that were not done again */
+	private readonly evidence = new RunEvidence(isWindows);
+
+	/** After every tool call of the answer (blocked: not run). CI-251: `ran`: its arguments and what it changed. */
+	recordCall(toolId: string, resultText: string, blocked = false, ran: { readonly args?: Readonly<Record<string, unknown>>; readonly files?: readonly string[]; readonly commits?: readonly ICommitMade[] } = {}): void {
+		this.calls++;
+		const ok = !blocked && !toolResultFailed(resultText);
+		if (ok) {
+			this.ok.set(toolId, (this.ok.get(toolId) ?? 0) + 1);
+		}
+		const read = isAgentCentralReadTool(toolId);
+		this.evidence.record({ tool: toolId, args: ran.args ?? {}, text: resultText, failed: !ok, readOnly: read, files: ran.files, commits: ran.commits });
+		// UI-186: a failed change says so with its error (the completion check sees a claimed change that failed)
+		const why = ok ? '' : failureReason(resultText);
+		const effect = ok ? effectText((ran.files ?? []).map(f => f.split(/[\\/]/).pop() ?? f), ran.commits ?? []) : '';
+		this.log.push(`${read ? 'Read with' : 'Called'} ${toolId}: ${ok ? 'succeeded' : blocked ? 'not run' : 'failed'}${!ok && !read ? ' (nothing changed)' : ''}${effect ? ` (${effect})` : ''}${why ? `: ${why}` : ''}`);
+	}
+
+	/** CI-251: the calls of this answer that changed something, and the failed ones that were not done again. */
+	changeCalls(): IChangeCalls {
+		return this.evidence.calls();
+	}
+
+	/** CI-196: the tool calls of this answer, numbered (what the completion check is told the answer did). */
+	didList(): string {
+		if (!this.log.length) {
+			return 'Nothing: no tool was called in this answer.';
+		}
+		const number = (lines: readonly string[]) => lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
+		if (number(this.log).length <= DID_MAX_CHARS) {
+			return number(this.log);
+		}
+		// CI-251: a long answer: the newest first and without its reads, so the last changes are never cut off
+		return `${number(this.log.filter(l => !l.startsWith('Read with')).reverse())}`;
+	}
+}
+
+/** The fake-claim guard of one Agent Central answer (see the header), with the calls of all its conversations. */
+export class AgentCentralClaimGuard extends AgentCentralCallRecord {
 	private _state: ClaimGuardState = 'clean';
 	private readonly corrections: string[] = [];
-	/** UI-187: change calls of this answer that failed (not blocked reads) */
-	private failedChangeCalls = 0;
 	/** UI-187: the answer rewritten into the user's language (the original text and its rewrite) */
 	private rewrite: { readonly from: string; readonly to: string; readonly line: string } | undefined;
 	/** CI-214: answers sent back by the reference check, as shown (with their "sent back" line) */
@@ -123,42 +162,12 @@ export class AgentCentralClaimGuard {
 		return this._state === 'failed';
 	}
 
-	/** After every tool call of the answer (blocked: not run). */
-	recordCall(toolId: string, resultText: string, blocked = false): void {
-		this.calls++;
-		const ok = !blocked && !toolResultFailed(resultText);
-		if (ok) {
-			this.ok.set(toolId, (this.ok.get(toolId) ?? 0) + 1);
-		} else if (!isAgentCentralReadTool(toolId)) {
-			this.failedChangeCalls++;
-		}
-		// UI-186: a failed change says so with its error (the completion check sees a claimed change that failed)
-		const why = ok ? '' : failureReason(resultText);
-		this.log.push(`${isAgentCentralReadTool(toolId) ? 'Read with' : 'Called'} ${toolId}: ${ok ? 'succeeded' : blocked ? 'not run' : 'failed'}${!ok && !isAgentCentralReadTool(toolId) ? ' (nothing changed)' : ''}${why ? `: ${why}` : ''}`);
-	}
-
 	/** UI-186: the completion check found an untrue claim in the answer: a correction line goes under it. */
-	addCorrection(claim: string): void {
-		const line = falseClaimSentence(claim);
+	addCorrection(claim: string, unsure = false): void {
+		const line = unsure ? unsureClaimSentence(claim) : falseClaimSentence(claim);
 		if (!this.corrections.includes(line)) {
 			this.corrections.push(line);
 		}
-	}
-
-	/** Successful change-type calls of this answer. */
-	get successfulChanges(): number {
-		let n = 0;
-		for (const [id, count] of this.ok) {
-			if (!isAgentCentralReadTool(id)) {
-				n += count;
-			}
-		}
-		return n;
-	}
-
-	/** UI-187: change calls of this answer that failed or were not run. */
-	get failedChanges(): number {
-		return this.failedChangeCalls;
 	}
 
 	/**
@@ -190,11 +199,6 @@ export class AgentCentralClaimGuard {
 		return fakeRecords.length ? { fakeRecords } : undefined;
 	}
 
-	/** CI-196: the tool calls of this answer, numbered (what the completion check is told the answer did). */
-	didList(): string {
-		return this.log.length ? this.log.map((l, i) => `${i + 1}. ${l}`).join('\n') : 'Nothing: no tool was called in this answer.';
-	}
-
 	/**
 	 * A final reply of the model (the loop's onAnswer): FAKE_CLAIM_NUDGE when it is flagged for the first time (the run
 	 * goes on), else undefined (accepted; a second flagged reply marks the answer failed).
@@ -202,7 +206,8 @@ export class AgentCentralClaimGuard {
 	onAnswer(text: string): string | undefined {
 		const flagged = this.check(text);
 		if (!flagged) {
-			if (this._state === 'nudged') {
+			// (an answer that is written once more can be right after two that were not)
+			if (this._state !== 'clean') {
 				this._state = 'fixed';
 			}
 			return undefined;

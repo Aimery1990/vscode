@@ -6,7 +6,7 @@ import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, isOpenAICompatibleProvider } fro
 
 /*
  * CI-212 (ANYAG-0904): a key whose model runs on the user's own server (a rented GPU, a computer at home) costs nothing
- * per token, so AI Agent cards and Agent Central need no step or token limit with it (a time limit stays).
+ * per token, so AI Agent cards and Agent Central have no limit of their own with it (AI-18: no time limit either).
  *
  * Each key has the switch "Runs on my own server (no per-token cost)" (IAgentCredential.ownServer). A key the user never
  * set gets a default from its endpoint address only: this computer or the local network (localhost, 127.x, ::1, 10.x,
@@ -15,13 +15,13 @@ import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, isOpenAICompatibleProvider } fro
  */
 
 export const OWN_SERVER_LABEL = 'Runs on my own server (no per-token cost)';
-export const OWN_SERVER_HELP = 'Tick this when the model runs on a server you pay for by the hour, not per token. Then AI Agent cards and Agent Central have no step or token limit with it; the time limit stays.';
+export const OWN_SERVER_HELP = 'Tick this when the model runs on a server you pay for by the hour, not per token. Then AI Agent cards and Agent Central have no limit with it, unless you set one on a card.';
 /** Why the box is ticked or not when the user never set it. */
 export const OWN_SERVER_DEFAULT_ON = 'Ticked because the address is this computer or your local network. You can change it.';
 export const OWN_SERVER_DEFAULT_OFF = 'Not ticked because the address is not this computer or your local network. Tick it if the model runs on your own server.';
 /** Shown instead of a $ figure for a model of such a key (the token counts stay). */
 export const OWN_SERVER_COST_TEXT = 'own server, no token cost';
-/** The Limits area of an AI Agent card: a step or token limit that is not set, with such a key. */
+/** The Limits area of an AI Agent card: a limit that is not set, with such a key. */
 export const OWN_SERVER_NO_LIMIT_TEXT = 'No limit (own server)';
 
 /** Providers that are always someone else's cloud (pay per token): the default is off. */

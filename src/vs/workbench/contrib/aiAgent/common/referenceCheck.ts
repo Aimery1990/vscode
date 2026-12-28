@@ -75,6 +75,8 @@ const FILE_EXT_NAME = /\.(?:md|markdown|mdx|txt|rst|adoc|yml|yaml|toml|ini|cfg|c
 export class SeenInToolResults {
 	private readonly words = new Set<string>();
 	private readonly paths = new Set<string>();
+	/** AI-39: the files the run changed: a name in the code it wrote is there, also where no map is made (IReferenceQuery.changed). */
+	readonly changed = new Set<string>();
 
 	/**
 	 * After every tool call of the run (`failed`: an error result, not taken). What the call's own arguments asked for
@@ -319,7 +321,7 @@ export function codeWordsOf(text: string): Set<string> {
 }
 
 /** The look-ups of the references (each path + line once, each name part once). */
-export function referenceQuery(refs: readonly IExtractedRef[]): IReferenceQuery {
+export function referenceQuery(refs: readonly IExtractedRef[], changed: Iterable<string> = []): IReferenceQuery {
 	const paths = new Map<string, IPathRefQuery>();
 	const names = new Set<string>();
 	for (const r of refs) {
@@ -329,7 +331,8 @@ export function referenceQuery(refs: readonly IExtractedRef[]): IReferenceQuery 
 			r.parts?.forEach(p => names.add(p));
 		}
 	}
-	return { paths: [...paths.values()], names: [...names] };
+	const files = names.size ? [...changed] : [];
+	return { paths: [...paths.values()], names: [...names], ...(files.length ? { changed: files } : {}) };
 }
 
 /** The answer of several folders as one: found in any folder wins, then missing (with the first suggestion), then not checked. */
@@ -445,8 +448,8 @@ export function referenceCheckMessage(result: IReferenceCheckResult): string {
 
 /** The first line of the step ("37 checked, 2 not found (sent back)"). */
 export function referenceStepSummary(result: IReferenceCheckResult, sentBack: boolean): string {
-	const head = `${result.checked} checked, ${result.missing.length ? `${result.missing.length} not found ${sentBack ? '(sent back)' : '(not fixed, see the note)'}` : 'all found'}`;
-	return result.unchecked ? `${head}; ${result.unchecked} not in the folders (not checked)` : head;
+	const head = !result.checked ? 'nothing could be checked' : `${result.checked} checked, ${result.missing.length ? `${result.missing.length} not found ${sentBack ? '(sent back)' : '(not fixed, see the note)'}` : 'all found'}`;
+	return result.unchecked ? `${head}; ${result.unchecked} not checked` : head;
 }
 
 /** The whole text of the step: the summary, then each reference by what it came to. */
@@ -461,7 +464,7 @@ export function referenceStepText(result: IReferenceCheckResult, sentBack: boole
 	}
 	const unchecked = result.findings.filter(f => f.state === 'unchecked');
 	if (unchecked.length) {
-		lines.push('', 'Not checked (they do not point into the folders the agent may use):', ...unchecked.map((f, i) => `${i + 1}. \`${f.ref.text}\` (${f.places.join(', ')})`));
+		lines.push('', 'Not checked (not in the folders the agent may use, or the map of a folder was not ready):', ...unchecked.map((f, i) => `${i + 1}. \`${f.ref.text}\` (${f.places.join(', ')})`));
 	}
 	return lines.join('\n');
 }

@@ -84,7 +84,7 @@ export function createCentralReferenceCheck(deps: ICentralReferenceCheckDeps): (
 		const started = now();
 		let answers: IReferenceAnswer[] | undefined;
 		try {
-			answers = await deps.lookUp(referenceQuery(refs));
+			answers = await deps.lookUp(referenceQuery(refs, deps.seen?.changed));
 		} catch {
 			answers = undefined;
 		}

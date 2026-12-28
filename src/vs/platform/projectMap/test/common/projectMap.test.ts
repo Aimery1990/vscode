@@ -320,9 +320,10 @@ suite('CI-192 project map', () => {
 		const fs = project();
 		const first = await build(fs);
 		const index = first.index;
-		assert.deepStrictEqual(index.files.map(f => f.p), ['.env', '.gitignore', 'CLAUDE.md', 'README.md', 'blob.dat2', 'docs/guide.md', 'logo.png', 'package.json', 'src/cart.ts', 'src/orders/order.test.ts', 'src/orders/order.ts', 'tools/gen.py']);
+		// CI-234: protected files are not in the map at all
+		assert.deepStrictEqual(index.files.map(f => f.p), ['.gitignore', 'CLAUDE.md', 'README.md', 'blob.dat2', 'docs/guide.md', 'logo.png', 'package.json', 'src/cart.ts', 'src/orders/order.test.ts', 'src/orders/order.ts', 'tools/gen.py']);
 		assert.deepStrictEqual(index.skipped, ['coverage/', 'dist/', 'node_modules/']);
-		assert.strictEqual(index.files.find(f => f.p === '.env')?.f, 's');
+		assert.strictEqual(index.files.find(f => f.p === '.env'), undefined);
 		assert.ok(!fs.reads.includes('/p/.env'), 'a likely-secret file is never read');
 		assert.ok(!JSON.stringify(index).includes('supersecretvalue123'));
 		assert.strictEqual(index.files.find(f => f.p === 'logo.png')?.f, 'b');
@@ -331,7 +332,7 @@ suite('CI-192 project map', () => {
 		assert.deepStrictEqual(index.guides.map(g => g.path), ['CLAUDE.md', 'README.md']);
 		assert.strictEqual(index.intro, 'Shop A small web shop with a cart and orders.');
 		assert.deepStrictEqual(index.commands.map(c => c.run), ['npm run build', 'npm run test', 'npm run lint', 'npm run zeta']);
-		assert.deepStrictEqual({ files: statsOf(index).files, outlined: statsOf(index).outlined }, { files: 12, outlined: 7 });
+		assert.deepStrictEqual({ files: statsOf(index).files, outlined: statsOf(index).outlined }, { files: 11, outlined: 7 });
 		assert.strictEqual(first.reused, 0);
 
 		// nothing changed: no source file is read again
@@ -357,7 +358,7 @@ suite('CI-192 project map', () => {
 	test('overview: what the project is, guides with text, commands, folders; within the budget; stable', async () => {
 		const { index } = await build(project());
 		const text = buildOverview(index, 6000);
-		assert.match(text, /^PROJECT OVERVIEW: \/p\nSize: 12 files, /);
+		assert.match(text, /^PROJECT OVERVIEW: \/p\nSize: 11 files, /);
 		assert.match(text, /About: Shop A small web shop/);
 		assert.match(text, /Guide files \(read the ones your task touches\): CLAUDE\.md \(3 lines\); README\.md \(9 lines\); docs\/ \(1 file: guide\.md\)/);
 		assert.match(text, /- npm run build {2}\(tsc -p \.\)/);
@@ -393,6 +394,18 @@ suite('CI-192 project map', () => {
 		assert.match(text, /\(cut here: read AGENTS\.md for the rest\)/);
 	});
 
+	test('CI-234: the protected locations the user added and secret folders are left out of the map (the index names nothing protected)', async () => {
+		const fs = project();
+		fs.set('/p/Vault/plan.ts', 'export const MARK_PRIV_234 = 1;\n');
+		fs.set('/p/.ssh/id_x', 'k\n');
+		fs.set('/p/src/.npmrc', '//registry/:_authToken=abc\n');
+		const { index } = await buildProjectIndex(fs, '/p', { isSecret: rel => isSecret(rel) || /(^|\/)\.ssh(\/|$)/.test(rel) || /(^|\/)\.npmrc$/.test(rel), isLeftOut: rel => rel === 'Vault' || rel.startsWith('Vault/'), now: 5000 });
+		const text = JSON.stringify(index);
+		assert.ok(!/Vault|MARK_PRIV_234|\.ssh|\.npmrc|\.env/.test(text), text.slice(0, 400));
+		assert.ok(!fs.reads.some(r => r.includes('Vault') || r.includes('.npmrc')), 'never read');
+		assert.ok(index.files.some(f => f.p === 'src/cart.ts'));
+	});
+
 	test('the folder tree of the map tool: depth, outlines, pages, a file, a path that is not there', async () => {
 		const { index } = await build(project());
 		const all = subtreeText(index, { path: '', depth: 2, page: 1 });
@@ -408,7 +421,7 @@ suite('CI-192 project map', () => {
 			'      method add  2-3',
 			'    function total  5-7'
 		]);
-		assert.match(all.text, /\.env \[likely holds secrets: not readable\]/);
+		assert.doesNotMatch(all.text, /\.env/, 'CI-234: a protected file is not in the map');
 		assert.match(all.text, /logo\.png \(binary, 4 bytes\)/);
 		const noSymbols = subtreeText(index, { path: 'src', depth: 3, withSymbols: false, page: 1 });
 		assert.deepStrictEqual(noSymbols.text.split('\n'), ['src/orders/ (2 files: TypeScript)', '  src/orders/order.test.ts (TypeScript, 1 lines)', '  src/orders/order.ts (TypeScript, 6 lines)', 'src/cart.ts (TypeScript, 7 lines)']);

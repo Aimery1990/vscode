@@ -4,10 +4,11 @@
 
 import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
-import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
+import { ThinkingSession } from '../../common/agentEffort.js';
+import { isToolConflictText } from '../../common/thinkingLevels.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolResultCompaction } from './llmHttp.js';
+import { errorInReply, errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -98,22 +99,28 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	private disableTools = false;
 	/** UI-185: the model may only write text now (setToolsOff) */
 	private toolsOff = false;
-	private effort: IEffortParams;
-	private noticeSent = false;
+	private readonly thinking: ThinkingSession;
 
 	/** UI-145: the images of the current user message (emptied when the model refuses them). */
 	private images: readonly IAgentImage[];
 	private readonly current: Record<string, unknown>;
 	private readonly currentText: string;
+	/** AI-35: the pictures tools gave, and the turn that holds the newest of them. */
+	private readonly pictures = new ToolPictures(text => ({ type: 'input_text', text }), i => ({ type: 'input_image', image_url: imageDataUrl(i) }));
+	private pictureTurn: { role: 'user'; content: object[] } | undefined;
 
-	constructor(private options: ILlmAdapterOptions, effort?: IEffortParams, images?: readonly IAgentImage[]) {
+	constructor(private options: ILlmAdapterOptions, images?: readonly IAgentImage[]) {
 		this.input = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
 		this.historyCount = this.input.length - 1;
 		this.images = images ?? options.userImages ?? [];
 		this.current = this.input[this.input.length - 1];
 		this.currentText = String(this.current.content ?? '');
 		this.current.content = responsesContent(this.currentText, this.images);
-		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
+		this.thinking = new ThinkingSession(options.provider, options.effort, 'responses');
+	}
+
+	holds(text: string): boolean {
+		return this.input.some(i => [i.output, i.content].some(t => typeof t === 'string' && t.includes(text)));
 	}
 
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
@@ -128,7 +135,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 				parts.push({ kind: 'tool_result', latest: i > lastCall, label: labels.get(String(item.call_id)), get: () => String(item.output ?? ''), set: t => { item.output = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
@@ -138,7 +145,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			...(this.options.systemPrompt ? { instructions: this.options.systemPrompt } : {}),
 			input: this.input,
 			tools: (!this.disableTools && !this.toolsOff && tools.length > 0) ? tools : undefined,
-			...(this.effort.responses ? { reasoning: this.effort.responses } : {})
+			...(this.thinking.params.responses ? { reasoning: this.thinking.params.responses } : {})
 		};
 	}
 
@@ -151,25 +158,29 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
+	}
+
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
 		const url = `${cleanOpenAiBase(this.options.provider.baseUrl)}/responses`;
 		const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.options.provider.apiKey}` };
 		const name = providerLabel(this.options.provider.providerId);
 		const send = (callSite: string) => this.options.transport.request({ type: 'POST', url, headers, data: JSON.stringify(this.body()), callSite }, ctx.token);
 		let resp = await send('aiAgent.openai.responses');
-		for (let attempt = 0; attempt < 3 && !isHttpOk(resp); attempt++) {
+		for (let attempt = 0; attempt < 6 && !isHttpOk(resp); attempt++) {
 			const err = errorMessageFromBody(resp.res.statusCode, await readBody(resp, ctx.token), name);
 			const lower = err.toLowerCase();
-			if (this.images.length && isImageRejection(resp.res.statusCode, err)) {
+			if (isImageRejection(resp.res.statusCode, err) && this.pictures.refuse(err, this.images.length, t => ctx.onNotice(t))) {
+				resp = await send('aiAgent.openai.responses.fewerPictures');
+			} else if (this.images.length && isImageRejection(resp.res.statusCode, err)) {
 				// UI-145: the model takes no images: the message once more without them, with a visible notice
 				this.images = [];
 				this.current.content = this.currentText;
 				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
 				resp = await send('aiAgent.openai.responses.noImages');
-			} else if (this.effort.responses && isEffortRejection(resp.res.statusCode, err)) {
-				this.effort = { support: 'no' };
-				this.noticeSent = true;
-				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
-				resp = await send('aiAgent.openai.responses.noEffort');
+			} else if (this.thinking.refused(resp.res.statusCode, err)) {
+				// CI-273: another level of this model, or without the setting; bounded by the session
+				resp = await send('aiAgent.openai.responses.otherThinking');
 			} else if (!this.disableTools && (lower.includes('tool') || lower.includes('function'))) {
 				this.disableTools = true;
 				resp = await send('aiAgent.openai.responsesRetry');
@@ -180,10 +191,8 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		if (!isHttpOk(resp)) {
 			throw new LlmHttpError(resp.res.statusCode, errorMessageFromBody(resp.res.statusCode, await readBody(resp, ctx.token), name));
 		}
-		if (this.effort.support === 'no' && this.options.effort !== 'default' && !this.noticeSent) {
-			this.noticeSent = true;
-			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
-		}
+		this.thinking.accepted();
+		this.pictures.accepted();
 		const raw = await readBody(resp, ctx.token);
 		let parsed: { output?: Record<string, unknown>[]; output_text?: string; status?: string; incomplete_details?: { reason?: string }; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } } } | undefined;
 		try {
@@ -198,6 +207,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		const calls: IAgentToolCall[] = [];
 		// CI-175: the reply was cut off at the output limit (tool arguments may end early)
 		const cutOff = parsed?.status === 'incomplete' && parsed.incomplete_details?.reason === 'max_output_tokens';
+		const before = this.input.length;
 		for (const item of Array.isArray(parsed?.output) ? parsed!.output! : []) {
 			if (item.type === 'message' && Array.isArray(item.content)) {
 				for (const c of item.content as { text?: string }[]) {
@@ -226,15 +236,24 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			text = parsed.output_text;
 			ctx.onText(parsed.output_text);
 		}
+		if (cutOff && !text.trim() && !calls.length) {
+			// CI-273: only thinking came: it cannot be sent back without the answer that belongs to it
+			this.input.length = before;
+		}
 		const usage = parsed?.usage;
 		// CI-191: OpenAI caches the start of a request by itself; the cached part is reported
 		const cached = usage?.input_tokens_details?.cached_tokens;
-		return { text, toolCalls: calls, usage: usage ? { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0, ...(cached ? { cached } : {}) } : undefined };
+		return { text, toolCalls: calls, ...(cutOff ? { cutOff } : {}), usage: usage ? { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0, ...(cached ? { cached } : {}) } : undefined };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
 		for (const r of results) {
 			this.input.push({ type: 'function_call_output', call_id: r.call.id, output: r.outcome.text });
+		}
+		const content = this.pictures.partsFor(results);
+		if (content.length) {
+			this.pictureTurn = { role: 'user', content };
+			this.input.push(this.pictureTurn);
 		}
 	}
 
@@ -244,16 +263,22 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	}
 
 	addUserMessage(text: string): void {
+		if (this.pictureTurn && this.input[this.input.length - 1] === this.pictureTurn) {
+			this.pictureTurn.content.push({ type: 'input_text', text });
+			return;
+		}
 		this.input.push({ role: 'user', content: text });
 	}
 }
+
+/** What servers call the part of a reply the model thinks in. */
+const THINKING_NAMES = ['reasoning_content', 'reasoning'] as const;
 
 export class OpenAiChatAdapter implements ILlmAdapter {
 	private messages: IChatMessage[];
 	/** CI-148: the earlier turns after the system message (the current user message follows them). */
 	private readonly historyCount: number;
-	private effort: IEffortParams;
-	private noticeSent = false;
+	private readonly thinking: ThinkingSession;
 	private useReasoningEffortNone = false;
 	private disableTools = false;
 	/** UI-185: the model may only write text now (setToolsOff) */
@@ -269,16 +294,23 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	private images: readonly IAgentImage[];
 	private current: IChatMessage;
 	private readonly currentText: string;
+	/** AI-35: the pictures tools gave, and the turn that holds the newest of them. */
+	private readonly pictures = new ToolPictures(text => ({ type: 'text', text }), i => ({ type: 'image_url', image_url: { url: imageDataUrl(i) } }));
+	private pictureTurn: { role: 'user'; content: object[] } | undefined;
 
 	constructor(private options: ILlmAdapterOptions) {
-		this.messages = [{ role: 'system', content: options.systemPrompt }, ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
-		this.historyCount = this.messages.length - 2;
+		this.messages = [...(options.systemPrompt ? [{ role: 'system' as const, content: options.systemPrompt }] : []), ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
+		this.historyCount = this.messages.length - (options.systemPrompt ? 2 : 1);
 		this.images = options.userImages ?? [];
 		this.current = this.messages[this.messages.length - 1];
 		this.currentText = String(this.current.content);
 		this.current.content = chatContent(this.currentText, this.images);
-		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
+		this.thinking = new ThinkingSession(options.provider, options.effort, 'chat');
 		this.cacheMarkers = options.provider.providerId === 'aliyun' && aliyunExplicitCacheModel(options.provider.model);
+	}
+
+	holds(text: string): boolean {
+		return this.responses ? this.responses.holds(text) : this.messages.some(m => typeof m.content === 'string' && m.content.includes(text));
 	}
 
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
@@ -298,7 +330,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				parts.push({ kind: 'tool_result', latest: i > lastAssistant, label: m.tool_call_id ? labels.get(m.tool_call_id) : undefined, get: () => String(m.content), set: t => { m.content = t; } });
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
@@ -310,7 +342,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			...(this.streamUsage ? { stream_options: { include_usage: true } } : {}),
 			messages: this.cacheMarkers ? withCacheMarkers(this.messages, this.previousEnd) : this.messages,
 			tools: (!this.disableTools && !this.toolsOff && tools.length > 0) ? tools : undefined,
-			...(this.effort.chat && !this.useReasoningEffortNone ? this.effort.chat : {}),
+			...(this.thinking.params.chat && !this.useReasoningEffortNone ? this.thinking.params.chat : {}),
 			...(this.useReasoningEffortNone ? { reasoning_effort: 'none' } : {})
 		};
 	}
@@ -329,9 +361,19 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		if (this.responses) {
 			return this.responses.runTurn(ctx);
 		}
-		if (this.effort.support === 'no' && this.options.effort !== 'default' && !this.noticeSent) {
-			this.noticeSent = true;
-			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
+	}
+
+	/** Goes on with the Responses API for the rest of the conversation. */
+	private useResponses(): OpenAiResponsesAdapter {
+		const responses = new OpenAiResponsesAdapter(this.options, this.images);
+		responses.setToolsOff(this.toolsOff);
+		return responses;
+	}
+
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
+		if (this.responses) {
+			return this.responses.runTurn(ctx);
 		}
 		const url = `${cleanOpenAiBase(this.options.provider.baseUrl)}/chat/completions`;
 		const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.options.provider.apiKey}` };
@@ -356,6 +398,10 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				this.cacheMarkers = false;
 				await retry('aiAgent.openai.chat.noCacheMarkers');
 			}
+			// AI-35: twice: fewer pictures of the tools, then none
+			for (let i = 0; i < 2 && !isHttpOk(response) && isImageRejection(response.res.statusCode, errMsg) && this.pictures.refuse(errMsg, this.images.length, t => ctx.onNotice(t)); i++) {
+				await retry('aiAgent.openai.chat.fewerPictures');
+			}
 			// UI-145: the model takes no images: the message once more without them, with a visible notice
 			if (!isHttpOk(response) && this.images.length && isImageRejection(response.res.statusCode, errMsg)) {
 				this.images = [];
@@ -363,12 +409,24 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
 				await retry('aiAgent.openai.chat.noImages');
 			}
-			// The reasoning strength of this run is not accepted: once more without it, with a visible notice
-			if (!isHttpOk(response) && this.effort.chat && isEffortRejection(response.res.statusCode, errMsg)) {
-				this.effort = { support: 'no' };
-				this.noticeSent = true;
-				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
-				await retry('aiAgent.openai.chat.noEffort');
+			// CI-273: this level is not accepted: another level of this model, or without the setting (bounded by the session)
+			const withTools = this.options.tools.length > 0 && !this.disableTools && !this.toolsOff;
+			while (!isHttpOk(response) && this.thinking.refused(response.res.statusCode, errMsg, withTools)) {
+				await retry('aiAgent.openai.chat.otherThinking');
+			}
+			// CI-273: the level is fine but not together with tools here (newer OpenAI models): the Responses API takes both
+			if (!isHttpOk(response) && this.options.effort !== 'default' && this.thinking.active && withTools && !this.messages.some(m => m.role === 'tool') && isToolConflictText(errMsg)) {
+				const responses = this.useResponses();
+				try {
+					const turn = await responses.runTurn(ctx);
+					this.responses = responses;
+					return turn;
+				} catch (err) {
+					if (!(err instanceof LlmHttpError) || (err.status !== 404 && err.status !== 400 && err.status !== 405)) {
+						throw err;
+					}
+					// this endpoint has no Responses API: the fallbacks below
+				}
 			}
 			// Fallback A: newer OpenAI reasoning models disallow function tools with the default reasoning_effort in /v1/chat/completions
 			if (!isHttpOk(response) && errMsg.toLowerCase().includes('reasoning_effort') && !this.useReasoningEffortNone) {
@@ -395,8 +453,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			if (!isHttpOk(response)) {
 				const lower = errMsg.toLowerCase();
 				if (lower.includes('/v1/responses') || lower.includes('v1/responses') || lower.includes('responses endpoint')) {
-					this.responses = new OpenAiResponsesAdapter(this.options, this.effort, this.images);
-					this.responses.setToolsOff(this.toolsOff);
+					this.responses = this.useResponses();
 					return this.responses.runTurn(ctx);
 				}
 			}
@@ -412,6 +469,8 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				throw new LlmHttpError(response.res.statusCode, errMsg);
 			}
 		}
+		this.thinking.accepted();
+		this.pictures.accepted();
 
 		const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
 		let text = '';
@@ -419,14 +478,24 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		this.previousEnd = this.messages.length - 1;
 		// CI-175: "length": the reply was cut off at the output limit (tool arguments may end early)
 		let cutOff = false;
+		let thinkingName: typeof THINKING_NAMES[number] | undefined;
+		/** The server broke off while it wrote, and says so in the reply. */
+		let brokeOff: Error | undefined;
+		/** The server said that the reply is whole (what goes wrong after it, its count for example, takes nothing away). */
+		let isWhole = false;
 		const parser = new SseParser(json => {
-			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
+			brokeOff ??= isWhole ? undefined : errorInReply(json.error, name);
+			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
 			const delta = choice?.delta;
+			isWhole ||= !!choice?.finish_reason && choice.finish_reason !== 'error' && !brokeOff;
 			if (choice?.finish_reason === 'length') {
 				cutOff = true;
 			}
-			if (delta?.reasoning_content) {
-				ctx.onThinking(delta.reasoning_content);
+			// (AI-37: newer servers call it "reasoning"; one that sends both names says the same twice)
+			thinkingName ??= THINKING_NAMES.find(n => delta?.[n] && typeof delta[n] === 'string');
+			const thought = thinkingName && delta?.[thinkingName];
+			if (thought) {
+				ctx.onThinking(thought);
 			}
 			if (delta?.content) {
 				text += delta.content;
@@ -437,7 +506,10 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				const entry = toolCallsMap.get(idx) || { id: '', name: '', arguments: '' };
 				if (tc.id) { entry.id = tc.id; }
 				if (tc.function?.name) { entry.name += tc.function.name; }
-				if (tc.function?.arguments) { entry.arguments += tc.function.arguments; }
+				if (tc.function?.arguments) {
+					entry.arguments += tc.function.arguments;
+					ctx.watch('arguments', tc.function.arguments);
+				}
 				toolCallsMap.set(idx, entry);
 			}
 			// CI-191: the cached part of the input (OpenAI and Alibaba Cloud: prompt_tokens_details.cached_tokens; some
@@ -449,7 +521,11 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			}
 		});
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		ctx.whole();
 		parser.end();
+		if (brokeOff && !ctx.token.isCancellationRequested) {
+			throw brokeOff;
+		}
 
 		// CI-175: arguments that are not valid JSON are kept in the call (not run) and replayed as {} (never resent)
 		const parsedCalls = Array.from(toolCallsMap.values()).map(tc => toolCallFromText(tc.id || newCallId(), tc.name, tc.arguments, cutOff));
@@ -466,6 +542,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		return {
 			text,
 			toolCalls: parsedCalls.map(p => p.call),
+			...(cutOff ? { cutOff } : {}),
 			usage
 		};
 	}
@@ -478,11 +555,20 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		for (const r of results) {
 			this.messages.push({ role: 'tool', tool_call_id: r.call.id, content: r.outcome.text });
 		}
+		const content = this.pictures.partsFor(results);
+		if (content.length) {
+			this.pictureTurn = { role: 'user', content };
+			this.messages.push(this.pictureTurn);
+		}
 	}
 
 	addUserMessage(text: string): void {
 		if (this.responses) {
 			this.responses.addUserMessage(text);
+			return;
+		}
+		if (this.pictureTurn && this.messages[this.messages.length - 1] === this.pictureTurn) {
+			this.pictureTurn.content.push({ type: 'text', text });
 			return;
 		}
 		this.messages.push({ role: 'user', content: text });

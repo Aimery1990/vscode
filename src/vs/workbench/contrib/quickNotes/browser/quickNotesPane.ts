@@ -35,6 +35,7 @@ import { defaultNoteConversion, FILE_FORMAT_LABELS, pickDefaultTicketStatus, QUI
 import { applyQuickNoteClick, deleteNotesLabel, deleteNotesQuestion, EMPTY_QUICK_NOTE_SELECTION, IQuickNoteSelection, notesToDelete, pruneQuickNoteSelection, selectAllQuickNotes } from '../common/quickNotesSelection.js';
 import { IQuickNoteTicketType } from './quickNotesDialogs.js';
 import { IQuickNotesConversionService } from './quickNotesConversionService.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 /** UI-88: the value of the card's type select for a file conversion. */
 const FILE_CONVERSION_VALUE = '__file__';
@@ -364,6 +365,11 @@ export class QuickNotesPane extends ViewPane {
 		}
 	}
 
+	/** UI-219: whether spoken text for this note is still on its way (recording or transcribing). */
+	isVoiceBusy(id: string): boolean {
+		return this.activeRecording?.noteId === id || this.transcribingNoteIds.has(id);
+	}
+
 	focusNote(id: string): void {
 		this.pendingFocusNoteId = id;
 		const textarea = this.textareaById.get(id);
@@ -665,7 +671,20 @@ export class QuickNotesPane extends ViewPane {
 		}
 	}
 
+	/** UI-219: draws the list again; the cursor stays in the text it was in (e.g. the stored notes or the ticket types arrive after start). */
 	private renderNotes(): void {
+		const focused = [...this.textareaById].find(([, el]) => el === el.ownerDocument.activeElement);
+		const selection = focused && { start: focused[1].selectionStart, end: focused[1].selectionEnd };
+		const movesToOther = !!this.pendingFocusNoteId;
+		this.drawNotes();
+		const textarea = focused && !movesToOther ? this.textareaById.get(focused[0]) : undefined;
+		if (textarea && selection) {
+			textarea.focus({ preventScroll: true });
+			textarea.setSelectionRange(selection.start, selection.end);
+		}
+	}
+
+	private drawNotes(): void {
 		if (!this.listContainerEl) {
 			return;
 		}
@@ -851,7 +870,7 @@ export class QuickNotesPane extends ViewPane {
 		};
 		overlay.addEventListener('click', close);
 		mainWindow.addEventListener('keydown', onKeyDown, true);
-		mainWindow.document.body.appendChild(overlay);
+		overlayHostOf(mainWindow).appendChild(overlay);
 	}
 
 	/** UI-90: whether the type / status row of a note is open (the convert icon in the header toggles it). */

@@ -4,8 +4,9 @@
 
 import * as cp from 'child_process';
 import { promises as fs } from 'fs';
-import { IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
+import { ICommandOutputSoFar, IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
 import { secretEnvNamesToRemove } from '../common/secretEnv.js';
+import { ILimitedProgram } from './limitedPrograms.js';
 
 /*
  * Runs one local process for the AnyAgent `git` (CI-24) and `shell` (CI-55) components. The process never waits for a
@@ -26,6 +27,8 @@ export interface IRunningProcessCommand {
 	readonly result: Promise<IGitExecResult>;
 	/** Stops the command (and its child processes). */
 	kill(): void;
+	/** CI-260: what it printed so far. */
+	output?(): ICommandOutputSoFar;
 }
 
 export interface IProcessCommandSpec {
@@ -41,7 +44,26 @@ export interface IProcessCommandSpec {
 	readonly removeEnv?: readonly string[];
 	/** Message when the executable does not exist. */
 	readonly notFoundMessage?: string;
+	/** CI-257: told what happens to the process (startedProcesses.ts). */
+	readonly observer?: IProcessObserver;
+	/** CI-276: puts the program inside a limit; with an error it does not run. */
+	readonly limited?: ILimitedProgram;
 }
+
+/** CI-257 */
+export interface IProcessObserver {
+	started(pid: number): void;
+	/** The process itself ended (its output may still be held open by others). */
+	exited(): void;
+	/** Awaited before a stopped command is killed (never rejects, never takes long). */
+	beforeKill(): Promise<void>;
+	killed(): void;
+}
+
+/** CI-257: a stopped command answers after this long, also when something outside its group still holds its output. */
+const STOPPED_OUTPUT_MAX_WAIT_MS = 9000;
+/** CI-288: the same without an observer: nobody looks for such programs, so there is only the SIGKILL after 2 s to wait for. */
+const UNWATCHED_OUTPUT_MAX_WAIT_MS = 3000;
 
 class StreamBuffer {
 	private readonly _chunks: Buffer[] = [];
@@ -121,6 +143,11 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 	const start = Date.now();
 	let proc: cp.ChildProcess | undefined;
 	let killRequested: 'timeout' | 'cancel' | undefined;
+	let settled = false;
+	const stdout = new StreamBuffer(maxBytes, !!options.keepTail);
+	const stderr = new StreamBuffer(maxBytes, !!options.keepTail);
+	let lastOutputMs: number | undefined;
+	const output = (): ICommandOutputSoFar => ({ stdout: stdout.text(), stderr: stderr.text(), stdoutBytes: stdout.total, stderrBytes: stderr.total, durationMs: Date.now() - start, lastOutputMs });
 
 	const killTree = (signal: NodeJS.Signals) => {
 		if (!proc?.pid) {
@@ -157,8 +184,23 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 			return;
 		}
 		killRequested = reason;
+		if (spec.observer && proc?.pid) {
+			spec.observer.beforeKill().then(killNow, killNow);
+		} else if (proc) {
+			killNow();
+		}
+	};
+	const killNow = () => {
 		killTree('SIGTERM');
 		setTimeout(() => killTree('SIGKILL'), 2000);
+		spec.observer?.killed();
+		// CI-288: also without an observer: a program that left the process group can hold the output open for ever
+		setTimeout(() => {
+			if (!settled) {
+				proc?.stdout?.destroy();
+				proc?.stderr?.destroy();
+			}
+		}, spec.observer ? STOPPED_OUTPUT_MAX_WAIT_MS : UNWATCHED_OUTPUT_MAX_WAIT_MS);
 	};
 
 	const result = (async (): Promise<IGitExecResult> => {
@@ -173,6 +215,14 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				return fail(`Directory does not exist: ${options.cwd}`);
 			}
 		}
+		let command: { readonly executable: string; readonly args: readonly string[] } = spec;
+		if (spec.limited) {
+			const wrapped = await spec.limited.wrap(spec.executable, spec.args);
+			if (wrapped.error !== undefined) {
+				return { ...fail(wrapped.error), limitFailed: wrapped.error };
+			}
+			command = wrapped;
+		}
 		if (killRequested) {
 			return { ...fail('Cancelled'), cancelled: true };
 		}
@@ -186,14 +236,11 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				delete env[key];
 			}
 		}
-		Object.assign(env, spec.baseEnv ?? {}, options.env ?? {});
+		Object.assign(env, spec.baseEnv ?? {}, options.env ?? {}, spec.limited?.env ?? {});
 		return new Promise<IGitExecResult>(resolve => {
-			const stdout = new StreamBuffer(maxBytes, !!options.keepTail);
-			const stderr = new StreamBuffer(maxBytes, !!options.keepTail);
 			let spawnError: string | undefined;
-			let settled = false;
 			try {
-				proc = cp.spawn(spec.executable, [...spec.args], {
+				proc = cp.spawn(command.executable, [...command.args], {
 					cwd: options.cwd,
 					env,
 					stdio: ['ignore', 'pipe', 'pipe'],
@@ -208,14 +255,16 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 					: `Could not start ${spec.label}: ${(err as Error)?.message ?? String(err)}`));
 				return;
 			}
+			if (proc.pid) {
+				spec.observer?.started(proc.pid);
+			}
 			// CI-189: stopped while it was being started: kill it as soon as it exists
 			if (killRequested) {
-				killTree('SIGTERM');
-				setTimeout(() => killTree('SIGKILL'), 2000);
+				killNow();
 			}
 			const timer = setTimeout(() => stop('timeout'), timeoutMs);
-			proc.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
-			proc.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+			proc.stdout?.on('data', (chunk: Buffer) => { lastOutputMs = Date.now() - start; stdout.push(chunk); });
+			proc.stderr?.on('data', (chunk: Buffer) => { lastOutputMs = Date.now() - start; stderr.push(chunk); });
 			proc.on('error', (err: NodeJS.ErrnoException) => {
 				spawnError = err.code === 'ENOENT'
 					? (spec.notFoundMessage ?? `${spec.label} executable not found ('${spec.executable}').`)
@@ -230,6 +279,7 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				}, 200);
 			});
 			proc.on('exit', () => {
+				spec.observer?.exited();
 				// CI-189: a stopped command whose own process has ended: a child that ignored SIGTERM still holds stdout /
 				// stderr open, so 'close' (and the result) would wait for the SIGKILL 2 s later. What is left of the group
 				// gets a short grace for its own clean-up, then is killed: Stop answers quickly and leaves nothing behind.
@@ -261,21 +311,18 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 					error = 'Cancelled';
 				}
 				resolve({
+					...output(),
 					exitCode,
-					stdout: stdout.text(),
-					stderr: stderr.text(),
-					durationMs: Date.now() - start,
 					timedOut,
 					cancelled: cancelled || undefined,
+					signal: !killRequested && signal ? signal : undefined, // CI-263
 					stdoutTruncated: stdout.truncated || undefined,
 					stderrTruncated: stderr.truncated || undefined,
-					stdoutBytes: stdout.total,
-					stderrBytes: stderr.total,
 					error
 				});
 			});
 		});
 	})();
 
-	return { result, kill: () => stop('cancel') };
+	return { result, kill: () => stop('cancel'), output };
 }

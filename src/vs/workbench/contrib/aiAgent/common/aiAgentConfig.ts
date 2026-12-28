@@ -2,10 +2,12 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { CardEffort, cardEffortLabel, parseCardEffort } from './thinkingLevels.js';
 import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
-import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
-import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals } from './aiAgentProgress.js';
+import { INotRun } from './notRun.js';
+import { IAiAgentProgress, IAiAgentRoundTotals, IJobRecord, pickAiAgentProgress, pickJobRecord, pickTotals, progressOfRecord } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
 
 /*
@@ -18,20 +20,31 @@ export type AiAgentScope = 'ticket' | 'children' | 'workspace';
 export type AiAgentAnswerFormat = 'text' | 'json';
 
 export const AI_AGENT_SCOPES: readonly AiAgentScope[] = ['ticket', 'children', 'workspace'];
+/** The words of each "Tickets the agent may change" choice (the card panel, the problem texts and AnyAgent Web). */
+export const AI_AGENT_SCOPE_LABELS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
 export const AI_AGENT_ANSWER_FORMATS: readonly AiAgentAnswerFormat[] = ['text', 'json'];
 
 export const AI_AGENT_DEFAULTS = {
-	agentEffort: 'medium' as AgentEffort,
+	agentEffort: 'medium' as CardEffort,
 	agentTools: DEFAULT_AI_AGENT_PERMISSIONS,
 	agentScope: 'children' as AiAgentScope,
 	// CI-170 (ANYAG-0752): 20 / 600 s / 400000 -> 40 / 1200 s / 800000 (cards that store their own values keep them).
 	// CI-191 (ANYAG-0842): every limit is the user's choice; 0 = No limit. Steps and tokens: No limit by default (a card
-	// that never set them now has none); the time limit keeps 1200 s by default and may be cleared to No limit.
+	// that never set them now has none).
+	// AI-18 (ANYAG-1125): the time limit of a card that sets none is 2 hours on a paid model (it was 1200 s: a run ended
+	// before it had a result), and none on the user's own server (withOwnServerLimits). A new card stores no number.
 	agentMaxSteps: 0,
-	agentTimeLimitSec: 1200,
+	agentTimeLimitSec: 7200,
 	agentMaxTokens: 0,
-	agentAnswerFormat: 'text' as AiAgentAnswerFormat
+	agentAnswerFormat: 'text' as AiAgentAnswerFormat,
+	agentConcurrentTasks: 2 as number
 } as const;
+
+/** AI-07: "Concurrent tasks": how many tasks of a run may be worked on at the same time. A whole number from 1, as large as the user likes; undefined: it is none. */
+export function concurrentTasksOf(value: unknown): number | undefined {
+	const n = num(value);
+	return n !== undefined && n >= 1 ? Math.round(n) : undefined;
+}
 
 /** CI-191: the value of a limit that is set to "No limit". */
 export const AI_AGENT_NO_LIMIT = 0;
@@ -93,14 +106,24 @@ export const AI_AGENT_CONFIG_KEYS = [
 	'limitsSetBy',
 	// CI-188: "Folders the agent may use" (the workspace folder unless turned off, plus these) and the environment
 	// variables passed to its commands although their names look like secrets
-	'agentFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv',
+	// CI-276: those of the folders that may only be read (the others can be changed)
+	'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv',
 	// CI-193: "Choose the model automatically by task" (default on)
-	'agentAutoModel'
+	'agentAutoModel',
+	// AI-07: "Concurrent tasks"
+	'agentConcurrentTasks'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
 /** The keys a run writes into the ticket value. */
 export const AI_AGENT_RUN_KEYS = ['output', 'trace', 'usage', 'stopReason', 'notices', 'lastExecuted', 'error', 'steps', 'toolCalls', 'durationMs', 'model', 'provider', 'changes'] as const;
+/**
+ * AI-07: the other keys of its record. An AI that writes a value back as it read it has them too; they are not described
+ * to it. (A key of the record that is in neither list is a compile error.)
+ */
+export const AI_AGENT_OTHER_RUN_KEYS: readonly string[] = Object.keys({
+	usedSettings: true, goalNotReached: true, fullRun: true, trimmed: true, progress: true, round: true, allRounds: true, whatWasDone: true, wrappedUp: true, intent: true, job: true, protectedLeftOut: true
+} satisfies Record<Exclude<keyof IAiAgentRunRecord, typeof AI_AGENT_RUN_KEYS[number]>, true>);
 
 export interface IAiAgentConfig {
 	agentGoal?: string;
@@ -113,7 +136,7 @@ export interface IAiAgentConfig {
 	targetProvider?: string;
 	targetModel?: string;
 	targetCredentialId?: string;
-	agentEffort?: AgentEffort;
+	agentEffort?: CardEffort;
 	agentTools?: AiAgentPermissionId[];
 	agentScope?: AiAgentScope;
 	agentMaxSteps?: number;
@@ -134,12 +157,16 @@ export interface IAiAgentConfig {
 	limitsSetBy?: ILimitsRecord;
 	/** CI-188: folders (file system paths) the file and command tools may use besides the workspace folder. */
 	agentFolders?: string[];
-	/** CI-188: the workspace folder of the ticket is a folder the agent may use (default true). */
+	/** CI-276: the folders of agentFolders set to "Read only" (one that is not here can be changed, also in cards saved before). */
+	agentReadOnlyFolders?: string[];
+	/** CI-188: the workspace folder of the ticket is a folder the agent may use (default true). CI-253: false: it may still read it. */
 	agentUseWorkspaceFolder?: boolean;
 	/** CI-188: environment variables passed on to its commands although their names look like secrets. */
 	agentKeepEnv?: string[];
 	/** CI-193: "Choose the model automatically by task" (default true): look-ups and summaries use the key's Fast model. */
 	agentAutoModel?: boolean;
+	/** AI-07: "Concurrent tasks" (default 2). */
+	agentConcurrentTasks?: number;
 }
 
 /**
@@ -176,14 +203,14 @@ export function normalizeLimitsRecord(value: unknown): ILimitsRecord | undefined
 	};
 }
 
-/** CI-176 (ANYAG-0781): the AI Agent limits; an AI may not set them below AI_AGENT_DEFAULTS unless the user asked. */
+/** CI-176 (ANYAG-0781): the AI Agent limits; an AI may set them only when the user asked (floorAiSetAgentLimits). */
 export const AI_AGENT_LIMIT_KEYS = ['agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens'] as const;
 export type AiAgentLimitKey = typeof AI_AGENT_LIMIT_KEYS[number];
 
 /** CI-176: the reason recorded when the AI set limits without saying why. */
 export const NO_LIMITS_REASON = 'no reason given';
 
-/** CI-176: one limit an AI asked for below the default; the default was kept. */
+/** CI-176: one limit an AI asked for and the user did not: it is not used. `now`: what counts instead. */
 export interface IAiLimitAdjustment {
 	readonly field: string;
 	readonly asked: number;
@@ -223,14 +250,17 @@ export function userAskedForLimit(userSaid: string | undefined, key: string, val
 }
 
 /**
- * CI-176 (ANYAG-0781): the floor for AI Agent limits an AI writes. Each of `keys` that is an AI Agent limit, holds a
- * number below its default (AI_AGENT_DEFAULTS), and is not the value it had before (`before`; re-sending a person's
- * own value is not lowering it), is raised to the default unless `userSaid` quotes the user asking for it. Changes
- * `target` in place; returns what was raised and which lower values the user asked for.
+ * CI-176 (ANYAG-0781): the AI Agent limits an AI writes. A limit is the user's choice (CI-191; AI-18: the time too): each
+ * of `keys` that is an AI Agent limit and not the value it had before (`before`; re-sending a person's own value sets
+ * nothing) is only kept when `userSaid` quotes the user asking for it. Else steps and tokens have no limit, and the time
+ * is what it was before; a card that had none stores none, so that the built-in rule counts (AI_AGENT_DEFAULTS, and no
+ * limit on the user's own server). Changes `target` in place; returns what was not used, which values the user asked
+ * for, and the keys that hold nothing the AI set (`leftOut`).
  */
-export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: readonly string[], options: { userSaid?: string; before?: Record<string, unknown>; howToKeep?: string } = {}): { adjusted: IAiLimitAdjustment[]; userAsked: string[] } {
+export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: readonly string[], options: { userSaid?: string; before?: Record<string, unknown>; howToKeep?: string } = {}): { adjusted: IAiLimitAdjustment[]; userAsked: string[]; leftOut: string[] } {
 	const adjusted: IAiLimitAdjustment[] = [];
 	const userAsked: string[] = [];
+	const leftOut: string[] = [];
 	for (const key of keys) {
 		if (!(AI_AGENT_LIMIT_KEYS as readonly string[]).includes(key)) {
 			continue;
@@ -241,33 +271,31 @@ export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: rea
 			continue;
 		}
 		const keep = options.howToKeep ?? 'give user_said quoting the user';
-		if (key === 'agentTimeLimitSec') {
-			// CI-191: the AI sets a time limit that fits the task (at least the default); No limit only with the user's words
-			const floor = AI_AGENT_DEFAULTS.agentTimeLimitSec;
-			if (asked !== AI_AGENT_NO_LIMIT && asked >= floor) {
-				continue;
-			}
-			if (userAskedForLimit(options.userSaid, key, asked)) {
-				userAsked.push(key);
-				continue;
-			}
-			const now = options.before && limitNumber(options.before[key]) !== undefined && limitNumber(options.before[key])! >= floor ? limitNumber(options.before[key])! : floor;
-			target[key] = now;
-			adjusted.push({ field: key, asked, now, why: asked === AI_AGENT_NO_LIMIT ? `no time limit, and the user did not ask for that (to keep it, ${keep})` : `below the default ${floor} and the user did not ask for less (to keep ${asked}, ${keep})` });
-			continue;
-		}
-		// CI-191: steps and tokens have No limit unless the user asks for a number (a limit stops the run before it is done)
-		if (asked === AI_AGENT_NO_LIMIT) {
+		if (key !== 'agentTimeLimitSec' && asked === AI_AGENT_NO_LIMIT) {
 			continue;
 		}
 		if (userAskedForLimit(options.userSaid, key, asked)) {
 			userAsked.push(key);
 			continue;
 		}
+		if (key === 'agentTimeLimitSec') {
+			const before = limitNumber(options.before?.[key]);
+			if (before === undefined) {
+				delete target[key];
+			} else {
+				target[key] = before;
+			}
+			leftOut.push(key);
+			adjusted.push({
+				field: key, asked, now: before ?? AI_AGENT_DEFAULTS.agentTimeLimitSec,
+				why: `the time limit is the user's choice, and the user did not ask for ${asked === AI_AGENT_NO_LIMIT ? 'no limit' : 'one'}: ${before === undefined ? 'none is stored, so a run has none on the user\'s own server and 2 hours on a paid model' : 'the card keeps the one it had'} (to set it, ${keep})`
+			});
+			continue;
+		}
 		target[key] = AI_AGENT_NO_LIMIT;
 		adjusted.push({ field: key, asked, now: AI_AGENT_NO_LIMIT, why: `steps and tokens have no limit unless the user asks for one (to keep ${asked}, ${keep})` });
 	}
-	return { adjusted, userAsked };
+	return { adjusted, userAsked, leftOut };
 }
 
 /**
@@ -304,12 +332,13 @@ export function floorAiAgentCardValue(value: unknown, stored: unknown): { value:
 	const before = parse(stored) ?? {};
 	const given = AI_AGENT_LIMIT_KEYS.filter(k => limitNumber(obj[k]) !== undefined && limitNumber(obj[k]) !== limitNumber(before[k]));
 	const floor = floorAiSetAgentLimits(obj, given, { userSaid, before, howToKeep: 'add "user_said" with the user\'s words to the card value' });
-	if (given.length > 0) {
+	const set = given.filter(k => !floor.leftOut.includes(k));
+	if (set.length > 0) {
 		const values: Record<string, number> = {};
-		for (const k of given) {
+		for (const k of set) {
 			values[k] = limitNumber(obj[k])!;
 		}
-		const adjusted = floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }));
+		const adjusted = floor.adjusted.filter(a => set.some(k => k === a.field)).map(a => ({ field: a.field, asked: a.asked, now: a.now }));
 		obj.limitsSetBy = { by: 'AI', because: reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON), at: new Date().toISOString(), values, ...(adjusted.length ? { adjusted } : {}) };
 	}
 	if (given.length === 0 && !hadExtra) {
@@ -388,7 +417,7 @@ export interface IResolvedAiAgentConfig {
 	readonly targetProvider?: string;
 	readonly targetModel?: string;
 	readonly targetCredentialId?: string;
-	readonly agentEffort: AgentEffort;
+	readonly agentEffort: CardEffort;
 	readonly agentTools: readonly AiAgentPermissionId[];
 	readonly agentScope: AiAgentScope;
 	/** CI-191: undefined = No limit (the same for the time and the token limit). */
@@ -398,10 +427,12 @@ export interface IResolvedAiAgentConfig {
 	readonly agentAnswerFormat: AiAgentAnswerFormat;
 	readonly agentAnswerSchema: string;
 	readonly agentFolders: readonly string[];
+	readonly agentReadOnlyFolders: readonly string[];
 	readonly agentUseWorkspaceFolder: boolean;
 	readonly agentKeepEnv: readonly string[];
 	/** CI-193 */
 	readonly agentAutoModel: boolean;
+	readonly agentConcurrentTasks: number;
 }
 
 /** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
@@ -416,6 +447,15 @@ export function aiAgentAllowedFolders(config: Pick<IResolvedAiAgentConfig, 'agen
 	return out;
 }
 
+/**
+ * CI-253: the folders a run may read beyond those: the workspace of its ticket (or of its workflow node), always. Empty
+ * when it is one of the allowed folders already, or no workspace is known.
+ */
+export function aiAgentReadFolders(config: Pick<IResolvedAiAgentConfig, 'agentFolders' | 'agentUseWorkspaceFolder'>, workspaceFolder: string | undefined): string[] {
+	const ws = workspaceFolder?.trim().replace(/[/\\]+$/, '');
+	return !ws || aiAgentAllowedFolders(config, workspaceFolder).includes(ws) ? [] : [ws];
+}
+
 /** One line of a run's step list. */
 export interface IAiAgentTraceEntry {
 	readonly step: number;
@@ -428,6 +468,8 @@ export interface IAiAgentTraceEntry {
 	readonly text?: string;
 	readonly isError?: boolean;
 	readonly durationMs?: number;
+	/** CI-246 blocked: who or what stopped the call (steps saved before CI-246 have none: see notRunOf). */
+	readonly notRun?: INotRun;
 	/**
 	 * CI-193: a step of a sub-task (anyagent_explore) of the step `step`: the tool that ran the sub-task, the model that
 	 * made this step and the sub-task's own step number. The entries of one call follow that call's own entry.
@@ -456,6 +498,8 @@ export interface IAiAgentRunRecord {
 	readonly durationMs: number;
 	readonly model?: string;
 	readonly provider?: string;
+	/** CI-236: the line the card shows: the provider / model, key, thinking and limits the run really used. */
+	readonly usedSettings?: string;
 	readonly error?: string;
 	/** CI-141: what the run really changed (from successful tool results only, see aiAgentChanges.ts). */
 	readonly changes?: readonly IAiAgentChange[];
@@ -486,6 +530,10 @@ export interface IAiAgentRunRecord {
 	readonly wrappedUp?: string;
 	/** UI-188: how the agent worked on its Goal: the items it understood, their order and the steps per item. */
 	readonly intent?: IIntentTimeline;
+	/** AI-07: the job of the run; all of it is in the run log (browser/orchestration/savedJob.ts). Undefined: a run from before the agent engine. */
+	readonly job?: IJobRecord;
+	/** CI-272: what came from protected locations was left out when this was saved (results from before CI-264 have no such mark). */
+	readonly protectedLeftOut?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -523,7 +571,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (str(source.targetProvider)) { out.targetProvider = str(source.targetProvider); }
 	if (str(source.targetModel)) { out.targetModel = str(source.targetModel); }
 	if (str(source.targetCredentialId)) { out.targetCredentialId = str(source.targetCredentialId); }
-	const effort = enumOf(source.agentEffort, AGENT_EFFORTS);
+	const effort = parseCardEffort(source.agentEffort);
 	if (effort) { out.agentEffort = effort; }
 	if (source.agentTools !== undefined && source.agentTools !== null) { out.agentTools = normalizePermissions(source.agentTools); }
 	const scope = enumOf(source.agentScope, AI_AGENT_SCOPES);
@@ -546,9 +594,12 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (limits) { out.limitsSetBy = limits; }
 	const list = (v: unknown) => (Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? v.split(/\n|,/) : []).map(x => String(x ?? '').trim()).filter(Boolean);
 	if (source.agentFolders !== undefined && source.agentFolders !== null) { out.agentFolders = list(source.agentFolders); }
+	if (source.agentReadOnlyFolders !== undefined && source.agentReadOnlyFolders !== null) { out.agentReadOnlyFolders = list(source.agentReadOnlyFolders); }
 	if (typeof source.agentUseWorkspaceFolder === 'boolean' || source.agentUseWorkspaceFolder === 'true' || source.agentUseWorkspaceFolder === 'false') { out.agentUseWorkspaceFolder = source.agentUseWorkspaceFolder === true || source.agentUseWorkspaceFolder === 'true'; }
 	if (source.agentKeepEnv !== undefined && source.agentKeepEnv !== null) { out.agentKeepEnv = list(source.agentKeepEnv); }
 	if (typeof source.agentAutoModel === 'boolean' || source.agentAutoModel === 'true' || source.agentAutoModel === 'false') { out.agentAutoModel = source.agentAutoModel === true || source.agentAutoModel === 'true'; }
+	const tasks = concurrentTasksOf(source.agentConcurrentTasks);
+	if (tasks !== undefined) { out.agentConcurrentTasks = tasks; }
 	return out;
 }
 
@@ -797,6 +848,184 @@ export function shownAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentC
 	return out;
 }
 
+/**
+ * CI-236: settings that belong together: when the card's own settings set any of `decide`, all of `members` come from
+ * the card (a model with its provider and key; the ticks with their version, old memory switch and who ticked them).
+ */
+const FREESTYLE_SETTING_GROUPS: readonly { readonly decide: readonly (keyof IAiAgentConfig)[]; readonly members: readonly (keyof IAiAgentConfig)[] }[] = [
+	{ decide: ['targetProvider', 'targetModel', 'targetCredentialId'], members: ['targetProvider', 'targetModel', 'targetCredentialId'] },
+	{ decide: ['agentTools', 'useWorkspaceMemory'], members: ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'] }
+];
+
+/** CI-236: every key of an AI Agent card's settings (with the old card list, read only). */
+const ALL_AI_AGENT_SETTING_KEYS: readonly (keyof IAiAgentConfig)[] = [...AI_AGENT_CONFIG_KEYS, 'agentContextCards'];
+
+function isSetValue(v: unknown): boolean {
+	return v !== undefined && v !== null && !(typeof v === 'string' && v.trim() === '');
+}
+
+/**
+ * CI-236 (ANYAG-0995): a Freestyle ticket's AI Agent card has one set of settings: its own (the structure,
+ * freestyle_schema.json, set in its Component settings dialog and its panel). Settings an older version (or an AI tool
+ * before CI-206) copied into the card's ticket value never win over them: a value setting is used only where the
+ * structure has none (nothing it set is lost). `fromValue` is that part: what the value still adds.
+ */
+export function freestyleAiAgentSettings(structure: IAiAgentConfig, value: IAiAgentConfig): { config: IAiAgentConfig; fromValue: IAiAgentConfig } {
+	const config: IAiAgentConfig = { ...structure };
+	const fromValue: IAiAgentConfig = {};
+	const take = (k: keyof IAiAgentConfig) => {
+		if (isSetValue(value[k])) {
+			Reflect.set(config, k, value[k]);
+			Reflect.set(fromValue, k, value[k]);
+		}
+	};
+	const grouped = new Set<keyof IAiAgentConfig>();
+	for (const g of FREESTYLE_SETTING_GROUPS) {
+		g.members.forEach(k => grouped.add(k));
+		if (!g.decide.some(k => isSetValue(structure[k]))) {
+			g.members.forEach(take);
+		}
+	}
+	for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+		if (!grouped.has(k) && k !== 'limitsSetBy' && !isSetValue(structure[k])) {
+			take(k);
+		}
+	}
+	// who set the limits: the structure's record; else the value's, only for the limits the value still sets
+	if (!structure.limitsSetBy && value.limitsSetBy) {
+		const values = Object.fromEntries(Object.entries(value.limitsSetBy.values).filter(([k]) => !isSetValue(Reflect.get(structure, k))));
+		if (Object.keys(values).length) {
+			config.limitsSetBy = { ...value.limitsSetBy, values };
+			fromValue.limitsSetBy = config.limitsSetBy;
+		}
+	}
+	return { config, fromValue };
+}
+
+/**
+ * CI-236: the settings a card's panel shows and a run uses: a Freestyle ticket's card (`freestyle`) with its one set of
+ * settings ({@link freestyleAiAgentSettings}), a template ticket's card with the ticket value over the template.
+ */
+export function cardAiAgentConfig(field: IAiAgentConfig, value: IAiAgentConfig, freestyle: boolean): IAiAgentConfig {
+	return freestyle ? shownAiAgentConfig(freestyleAiAgentSettings(field, value).config, {}) : shownAiAgentConfig(field, value);
+}
+
+/**
+ * CI-236: a card's ticket value without its settings (only the run's output, steps, progress ... stay), for a Freestyle
+ * card whose settings are saved in the structure. `keep`: settings that stay in the value.
+ */
+export function aiAgentValueWithoutSettings(value: Readonly<Record<string, unknown>>, keep: IAiAgentConfig = {}): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	const keys = new Set<string>(ALL_AI_AGENT_SETTING_KEYS);
+	for (const [k, v] of Object.entries(value)) {
+		if (!keys.has(k)) {
+			out[k] = v;
+		}
+	}
+	for (const [k, v] of Object.entries(keep)) {
+		if (isSetValue(v)) {
+			out[k] = v;
+		}
+	}
+	return out;
+}
+
+/**
+ * CI-236: writes `config` as the card's own settings into a structure field (`field`, changed in place): every setting
+ * key is replaced, an unset one removed; the other keys of the field (id, label, type, Enabled ...) stay.
+ */
+export function setAiAgentSettingsOnField(field: object, config: IAiAgentConfig): void {
+	for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+		const v = config[k];
+		if (isSetValue(v)) {
+			Reflect.set(field, k, v);
+		} else {
+			Reflect.deleteProperty(field, k);
+		}
+	}
+}
+
+/**
+ * CI-236: a Freestyle card's settings after an AI wrote a new ticket value for it (anyagent_update_ticket): the card's
+ * current settings (structure, with what the old value still adds) with the settings the new value gives on top (a
+ * model, provider or key given replaces all three; ticks given replace the ticks with their version and record).
+ * The caller saves them in the structure and keeps only the run's keys in the value.
+ */
+export function freestyleSettingsAfterValueWrite(structure: IAiAgentConfig, oldValue: IAiAgentConfig, written: IAiAgentConfig): IAiAgentConfig {
+	const out: IAiAgentConfig = { ...freestyleAiAgentSettings(structure, oldValue).config };
+	for (const g of FREESTYLE_SETTING_GROUPS) {
+		if (g.decide.some(k => isSetValue(written[k]))) {
+			g.members.forEach(k => Reflect.deleteProperty(out, k));
+		}
+	}
+	for (const [k, v] of Object.entries(written)) {
+		if (isSetValue(v)) {
+			Reflect.set(out, k, v);
+		}
+	}
+	return out;
+}
+
+/** CI-236: the settings of a card run that decide what it costs and how long it may go (model, thinking, limits). */
+export interface IAiAgentRunSettings {
+	readonly provider?: string;
+	readonly model?: string;
+	readonly credentialId?: string;
+	readonly effort: string;
+	/** undefined: No limit. */
+	readonly maxSteps?: number;
+	readonly timeLimitSec?: number;
+	readonly maxTokens?: number;
+}
+
+export function aiAgentRunSettingsOf(c: Pick<IResolvedAiAgentConfig, 'targetProvider' | 'targetModel' | 'targetCredentialId' | 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): IAiAgentRunSettings {
+	return {
+		provider: c.targetProvider || undefined, model: c.targetModel || undefined, credentialId: c.targetCredentialId || undefined, effort: c.agentEffort,
+		maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens
+	};
+}
+
+/** CI-236: the limits in plain words ("no step limit, 600 s, no token limit"). */
+function limitsWords(s: Pick<IAiAgentRunSettings, 'maxSteps' | 'timeLimitSec' | 'maxTokens'>): string {
+	const one = (key: AiAgentLimitKey, v: number | undefined) => describeAgentLimit(key, v ?? AI_AGENT_NO_LIMIT);
+	return [one('agentMaxSteps', s.maxSteps), one('agentTimeLimitSec', s.timeLimitSec), one('agentMaxTokens', s.maxTokens)].join(', ');
+}
+
+/** CI-273: a stored strength as the card shows it ("Quick", "Standard", "Deep", "Thorough", "One AI (Beta)", "Model default"). */
+function thinkingWord(effort: string): string {
+	const known = parseCardEffort(effort);
+	return known ? cardEffortLabel(known) : effort;
+}
+
+/** CI-236: the settings of a run in plain words: "custom-openai / gpu-llm, thinking Deep, no step limit, ...". */
+export function describeAiAgentRunSettings(s: IAiAgentRunSettings): string {
+	const model = s.model || s.provider ? `${s.provider || 'the key\'s provider'} / ${s.model || 'the key\'s first model'}` : 'the default model';
+	return `${model}, thinking ${thinkingWord(s.effort)}, ${limitsWords(s)}`;
+}
+
+/**
+ * CI-236 (ANYAG-0995): the safety net of a card run: what the run would use against what the card's settings panel
+ * shows. Different: the run must not start (never a silent switch to another model); the error names both. Undefined:
+ * the same.
+ */
+export function aiAgentRunSettingsMismatch(cardTitle: string, shown: IAiAgentRunSettings, run: IAiAgentRunSettings): string | undefined {
+	const keys: (keyof IAiAgentRunSettings)[] = ['provider', 'model', 'credentialId', 'effort', 'maxSteps', 'timeLimitSec', 'maxTokens'];
+	const differs = keys.filter(k => (shown[k] ?? undefined) !== (run[k] ?? undefined));
+	if (!differs.length) {
+		return undefined;
+	}
+	return `AI Agent '${cardTitle}' was not started: it would run with ${describeAiAgentRunSettings(run)}, but its settings show ${describeAiAgentRunSettings(shown)}. Open the card's settings, check them and save, then run it again.`;
+}
+
+/**
+ * CI-236: the line a card shows when its run starts: the provider and model it really uses (after the key and the
+ * automatic choice are resolved), the key, the thinking strength (CI-273: "Model default" for a model whose levels are not
+ * known: nothing is sent) and the limits.
+ */
+export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string; readonly thinkingKnown?: boolean }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
+	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${thinkingWord(used.thinkingKnown === false ? 'default' : c.agentEffort)}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.`;
+}
+
 export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentConfig): IResolvedAiAgentConfig {
 	// CI-209: an old "Cards the agent can read" list is a {card title} reference in the goal (the panel shows the same)
 	const { template, ticket } = migrateAiAgentContextCards(template0, ticket0);
@@ -827,37 +1056,48 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		agentAnswerSchema: pick('agentAnswerSchema') ?? '',
 		// CI-188: a ticket that lists its own folders uses them (not added to the template's)
 		agentFolders: pick('agentFolders') ?? [],
+		agentReadOnlyFolders: pick('agentReadOnlyFolders') ?? [],
 		agentUseWorkspaceFolder: pick('agentUseWorkspaceFolder') ?? true,
 		agentKeepEnv: pick('agentKeepEnv') ?? [],
 		// CI-193: on unless the card (or its template) turned it off
-		agentAutoModel: pick('agentAutoModel') ?? true
+		agentAutoModel: pick('agentAutoModel') ?? true,
+		agentConcurrentTasks: pick('agentConcurrentTasks') ?? AI_AGENT_DEFAULTS.agentConcurrentTasks
 	};
 }
 
 /**
- * CI-212: the step and token limits a card (or its template) holds as numbers (undefined: none set; 0: "No limit").
- * The ticket's own value wins over the template's, as in {@link effectiveAiAgentConfig}.
+ * CI-245 (ANYAG-1005): the step limit a card's run view shows ("Step x of N"): the limit its run uses, from the card's
+ * own setting, its template's and then AI_AGENT_DEFAULTS, with the same range rule. 0: No limit (no "of N").
  */
-export function aiAgentLimitsSetByCard(template: IAiAgentConfig, ticket: IAiAgentConfig): { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number } {
-	const pick = (key: 'agentMaxSteps' | 'agentMaxTokens') => {
+export function shownAiAgentMaxSteps(template: IAiAgentConfig, ticket: IAiAgentConfig = {}): number {
+	return effectiveAiAgentConfig(template, ticket).agentMaxSteps ?? AI_AGENT_NO_LIMIT;
+}
+
+/** CI-212: the limits a card (or its template) holds as numbers (undefined: none set; 0: "No limit"). */
+export type IAiAgentLimitsSetByCard = Pick<IResolvedAiAgentConfig, AiAgentLimitKey>;
+
+/** CI-212: see {@link IAiAgentLimitsSetByCard}. The ticket's own value wins over the template's, as in {@link effectiveAiAgentConfig}. */
+export function aiAgentLimitsSetByCard(template: IAiAgentConfig, ticket: IAiAgentConfig): IAiAgentLimitsSetByCard {
+	const pick = (key: AiAgentLimitKey) => {
 		const v = ticket[key] ?? template[key];
 		return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 	};
-	return { agentMaxSteps: pick('agentMaxSteps'), agentMaxTokens: pick('agentMaxTokens') };
+	return { agentMaxSteps: pick('agentMaxSteps'), agentTimeLimitSec: pick('agentTimeLimitSec'), agentMaxTokens: pick('agentMaxTokens') };
 }
 
 /**
- * CI-212 (ANYAG-0904): the limits of a card run whose model runs on the user's own server (no per-token cost): a step
- * or token limit the card did not set is No limit (undefined), whatever the default; a number the user typed stays.
- * The time limit, the wrap-up near it and the loop reminders are unchanged.
+ * CI-212 (ANYAG-0904): the limits of a card run whose model runs on the user's own server (no per-token cost): a limit
+ * the card did not set is No limit (undefined), whatever the default; a number the user typed stays. AI-18: the time
+ * limit too.
  */
-export function withOwnServerLimits<T extends Pick<IResolvedAiAgentConfig, 'agentMaxSteps' | 'agentMaxTokens'>>(config: T, setByCard: { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number } | undefined, ownServer: boolean): T {
+export function withOwnServerLimits<T extends IAiAgentLimitsSetByCard>(config: T, setByCard: IAiAgentLimitsSetByCard | undefined, ownServer: boolean): T {
 	if (!ownServer) {
 		return config;
 	}
 	return {
 		...config,
 		agentMaxSteps: setByCard?.agentMaxSteps === undefined ? undefined : config.agentMaxSteps,
+		agentTimeLimitSec: setByCard?.agentTimeLimitSec === undefined ? undefined : config.agentTimeLimitSec,
 		agentMaxTokens: setByCard?.agentMaxTokens === undefined ? undefined : config.agentMaxTokens
 	};
 }
@@ -882,6 +1122,10 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 	range('agentMaxSteps');
 	range('agentTimeLimitSec');
 	range('agentMaxTokens');
+	const tasks = value.agentConcurrentTasks;
+	if (tasks !== undefined && tasks !== null && tasks !== '' && concurrentTasksOf(tasks) === undefined) {
+		problems.push(`'agentConcurrentTasks' must be a whole number, 1 or more (got ${JSON.stringify(tasks)})`);
+	}
 	if (value.agentTools !== undefined && value.agentTools !== null) {
 		// CI-143: the permission IDs of the grid (tickets.read ...); anything else is an error that lists them
 		const known = AI_AGENT_PERMISSION_IDS.join(', ');
@@ -922,6 +1166,66 @@ export function buildAiAgentTicketValue(config: IAiAgentConfig, run: IAiAgentRun
 	return out;
 }
 
+/**
+ * CI-238 (ANYAG-0998, F7): the value a run of an AI Agent card writes back. It is the card's value as the run found it
+ * (`start`), not rebuilt from the settings read at the start: only the settings the run itself changed (`configAtStart`
+ * to `configNow`, e.g. Always allow) are applied, the last run's record is replaced by `run`. So a setting the value
+ * holds stays exactly as it was, and the write-back (merged with the file, CI-110) keeps an edit saved during the run.
+ * `freestyle`: a Freestyle card: the value keeps only the settings the run reads from it (`configNow`, the settings the
+ * structure lacks; CI-236), its other setting copies are dropped.
+ */
+export function aiAgentValueAfterRun(start: unknown, configAtStart: IAiAgentConfig, configNow: IAiAgentConfig, run: IAiAgentRunRecord | undefined, freestyle = false): Record<string, unknown> {
+	const before = parseAiAgentTicketValue(start) ?? {};
+	const out: Record<string, unknown> = {};
+	for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+		if (before[k] !== undefined) {
+			out[k] = before[k];
+		}
+	}
+	for (const k of AI_AGENT_CONFIG_KEYS) {
+		if (JSON.stringify(configAtStart[k]) !== JSON.stringify(configNow[k])) {
+			if (isSetValue(configNow[k])) {
+				out[k] = configNow[k];
+			} else {
+				delete out[k];
+			}
+		}
+	}
+	if (freestyle) {
+		for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+			if (!isSetValue(configNow[k])) {
+				delete out[k];
+			}
+		}
+	}
+	if (run) {
+		Object.assign(out, run);
+	}
+	return out;
+}
+
+/**
+ * CI-238 (F8): the run record a card on the page shows when a run of it ended in this window (`live`, kept in memory
+ * until the next run) and the ticket value holds `stored`. The value (the file) wins unless the live result is newer and
+ * the page read the file before that run ended or just after (the run's write-back is still on its way). So a value
+ * changed elsewhere afterwards (another window ran the card, an AI cleared it, a git revert) is what the card shows, and
+ * the old live result is never saved back over it. `readAt`: when the page read the values (ms).
+ */
+export function shownAiAgentRecord(stored: IAiAgentRunRecord | undefined, live: IAiAgentRunRecord | undefined, readAt: number, settleMs = 5000): IAiAgentRunRecord | undefined {
+	if (!live) {
+		return stored;
+	}
+	const liveAt = Date.parse(live.lastExecuted || '');
+	const storedAt = Date.parse(stored?.lastExecuted || '');
+	if (stored && Number.isFinite(storedAt) && (!Number.isFinite(liveAt) || storedAt >= liveAt)) {
+		return stored;
+	}
+	if (Number.isFinite(liveAt) && readAt > liveAt + settleMs) {
+		return stored; // the page read the file well after that run ended: the file is what is true now
+	}
+	return live;
+}
+
 /** The ticket value as an object (stored as JSON text or an object), or undefined. */
 export function parseAiAgentTicketValue(value: unknown): Record<string, unknown> | undefined {
 	if (isRecord(value)) {
@@ -944,7 +1248,7 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 	if (!obj || typeof obj.stopReason !== 'string') {
 		return undefined;
 	}
-	return {
+	const record: IAiAgentRunRecord = {
 		output: obj.output,
 		trace: Array.isArray(obj.trace) ? obj.trace as IAiAgentTraceEntry[] : [],
 		usage: isRecord(obj.usage) ? obj.usage as unknown as IAiAgentUsageRecord : { input: 0, output: 0, total: 0 },
@@ -967,10 +1271,16 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		...(num(obj.round) && num(obj.round)! > 1 ? { round: Math.floor(num(obj.round)!) } : {}),
 		...(pickTotals(obj.allRounds) ? { allRounds: pickTotals(obj.allRounds) } : {}),
 		...(typeof obj.whatWasDone === 'string' && obj.whatWasDone ? { whatWasDone: obj.whatWasDone } : {}),
+		...(typeof obj.usedSettings === 'string' && obj.usedSettings ? { usedSettings: obj.usedSettings } : {}),
 		...(typeof obj.wrappedUp === 'string' && obj.wrappedUp ? { wrappedUp: obj.wrappedUp } : {}),
 		// UI-188: how the agent worked on its Goal (the timeline of the run view)
-		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {})
+		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {}),
+		...(pickJobRecord(obj.job) ? { job: pickJobRecord(obj.job) } : {}),
+		...(obj.protectedLeftOut === true ? { protectedLeftOut: true } : {})
 	};
+	// CI-247: also a run from before that gave up an item can be continued
+	const progress = progressOfRecord(record);
+	return progress ? { ...record, progress } : record;
 }
 
 /** "12.3k" style token count. */
@@ -978,9 +1288,25 @@ export function formatTokens(n: number): string {
 	return n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n);
 }
 
+/** UI-211: after the steps of a continued run: " this round, 690 in earlier rounds, 724 in total" (nothing when there were none). */
+export function allRoundsSteps(steps: number, earlier: number | undefined): string {
+	return earlier ? ` this round, ${earlier.toLocaleString('en-US')} in earlier rounds, ${(steps + earlier).toLocaleString('en-US')} in total` : '';
+}
+
+/** UI-223: after the tool calls of a continued run: they are those of this round only, "All steps" has them all. */
+export const thisRoundCalls = (earlier: number | undefined): string => earlier ? ' this round' : '';
+
+/** UI-218: the status line between Run / Continue and the first sign of the run; the seconds show that it goes on. */
+export function formatStartingLine(durationMs: number): string {
+	const s = Math.floor(durationMs / 1000);
+	return s >= 3 ? `Starting... ${s} s` : 'Starting...';
+}
+
 /** The card's status line, e.g. "Step 3 of 10 · 4 tool calls · 41 s · 12.3k tokens" (CI-191: "Step 3" with no step limit). */
-export function formatRunStatusLine(info: { step: number; maxSteps?: number; toolCalls: number; durationMs: number; tokens: number }): string {
-	return `Step ${info.step}${info.maxSteps ? ` of ${info.maxSteps}` : ''} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'} · ${Math.round(info.durationMs / 1000)} s · ${formatTokens(info.tokens)} tokens`;
+export function formatRunStatusLine(info: { step: number; maxSteps?: number; toolCalls: number; durationMs: number; tokens: number; earlierSteps?: number }): string {
+	// (UI-235: "Step 0 · 0 tool calls" says nothing to anybody)
+	const steps = info.step || info.toolCalls || info.earlierSteps ? `Step ${info.step}${info.maxSteps ? ` of ${info.maxSteps}` : ''}${allRoundsSteps(info.step, info.earlierSteps)} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'}${thisRoundCalls(info.earlierSteps)} · ` : '';
+	return `${steps}${Math.round(info.durationMs / 1000)} s${steps || info.tokens ? ` · ${formatTokens(info.tokens)} tokens` : ''}`;
 }
 
 /** Text cut to `limit` characters with a note of how much was left out. */
@@ -1038,7 +1364,8 @@ const STOP_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done' | 'error'>
 	max_steps: 'The agent used all its steps before it finished. Raise "Max steps" or make the goal smaller.',
 	timeout: 'The run took longer than the time limit. Raise "Time limit" or make the goal smaller.',
 	token_budget: 'The run used up its token limit. Raise "Token limit" or make the goal smaller.',
-	cancelled: 'The run was stopped before it finished.'
+	cancelled: 'The run was stopped before it finished.',
+	no_progress: 'The agent tried every change of approach and could not get further.'
 };
 
 /**
@@ -1080,4 +1407,22 @@ export function explainAiAgentError(stopReason: AgentStopReason, error: string |
 	// errors the app wrote itself are already plain sentences (e.g. "The AI Agent has no goal. ...")
 	const plain = raw.length <= 400 && !/[\n{}<>]/.test(raw) && !/\b(Error|Exception)\b:/.test(raw);
 	return plain ? { sentence: raw } : { sentence: 'The run failed. The original error below says why.', original: raw };
+}
+
+/**
+ * CI-276: the folder settings of a card after "Always allow" for `added`: they can be changed from now on. CI-281: `looks`:
+ * the user allowed only looking at files there, so new folders are "Read only"; folders on the list stay as they are.
+ */
+export function foldersAfterAlways(before: Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'>, added: readonly string[], looks = false): Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'> {
+	const key = (f: string) => f.trim().replace(/[\\/]+$/, '') || f;
+	const had = before.agentFolders ?? [];
+	const closed = before.agentReadOnlyFolders ?? [];
+	const fresh = [...new Set(added.filter(f => !had.some(h => key(h) === key(f))))];
+	if (looks) {
+		return { agentFolders: [...had, ...fresh], ...(closed.length || fresh.length ? { agentReadOnlyFolders: [...closed, ...fresh.filter(f => !closed.some(c => key(c) === key(f)))] } : {}) };
+	}
+	return {
+		agentFolders: [...had, ...fresh],
+		...(closed.length ? { agentReadOnlyFolders: closed.filter(f => !added.some(x => key(x) === key(f))) } : {})
+	};
 }

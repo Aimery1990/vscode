@@ -8,12 +8,20 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { streamToBuffer, decodeBase64 } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
-import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
-import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
-import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, setGlobalDefaultModel } from '../common/agentsManager.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
+import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, ISpeechModelReference, setGlobalDefaultModel, setGlobalSpeechModelReader } from '../common/agentsManager.js';
 import { IRequestService, asJson, asText } from '../../../../platform/request/common/request.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { aliyunCredentialBaseUrl, pickQwenTtsCredential, QwenTtsHttp, qwenTtsCredentialError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { disposableTimeout } from '../../../../base/common/async.js';
+import { createLlmAdapter } from '../../aiAgent/browser/llmProviders/createLlmAdapter.js';
+import { LlmHttpError } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { setCardThinkingKeys } from '../../aiAgent/common/cardThinking.js';
+import { isThinkingKnown } from '../../aiAgent/common/agentEffort.js';
+import type { AgentEffort, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
+import { levelsFromModelList } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingEndpointKey, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
+import { aliyunCredentialBaseUrl, QwenTtsHttp, qwenTtsCredentialError, speechServiceError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
+import { standardSpeechModel, ttsAccountOf, ttsVoicesFor, unknownTtsVoiceMessage } from '../common/ttsProviderOptions.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { accountSecretKey, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
@@ -65,6 +73,13 @@ interface IChatCompletionPayload {
 	reasoning_effort?: string;
 }
 
+/** CI-273: the longest one prompt with a thinking strength may take. */
+const THINKING_PROMPT_LIMIT_MS = 30 * 60_000;
+
+function redactKey(text: string, key: string): string {
+	return key ? text.split(key).join('[key]') : text;
+}
+
 export class AgentCredentialService extends Disposable implements IAgentCredentialService {
 	declare readonly _serviceBrand: undefined;
 
@@ -76,8 +91,6 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 
 	private _credentials: IAgentCredential[] = [];
 	private _defaultModel: IAgentModelReference | undefined;
-	/** DEMOW-0140: the speech model the user picked for "Read aloud", kept apart from the Default Model. */
-	private _speechModel: IAgentModelReference | undefined;
 	private activeUserEmail: string = '';
 	private _userResolved = false;
 	private readonly initializationPromise: Promise<void>;
@@ -86,7 +99,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
 		@ISecretStorageService private readonly secretStorageService: ISecretStorageService,
-		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
 		@IMainProcessService private readonly mainProcessService: IMainProcessService
 	) {
 		super();
@@ -103,76 +116,25 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			}
 		}));
 
-		this._register(this.authenticationService.onDidChangeSessions(async () => {
-			await this.updateActiveUser();
-		}));
-
-		this._register(this.authenticationService.onDidRegisterAuthenticationProvider(async () => {
-			await this.updateActiveUser();
-		}));
-
-		// CI-116: a provider declared later (its extension enabled when the folder is trusted) is asked too
-		this._register(this.authenticationService.onDidChangeDeclaredProviders(async () => {
-			await this.updateActiveUser();
-		}));
-
-		this.initializationPromise = this.updateActiveUser();
+		// CI-244 (ANYAG-1004, audit C15): who is signed in comes from the one identity service (no own scan of the
+		// sign-in providers); the stored data itself is keyed by the window's account (accountStorageKey)
+		this._register(this.identityService.onDidChangeIdentity(() => this.updateActiveUser()));
+		this.updateActiveUser();
+		this.initializationPromise = Promise.resolve();
+		setGlobalSpeechModelReader(() => this.getSpeechModel());
+		setCardThinkingKeys(() => this._credentials);
+		this._register(thinkingMemory.onDidPickModel(credentialId => { void this.readThinkingLevels(credentialId); }));
 	}
 
-	/** CI-116: overlapping passes; only the latest applies its answer (a slow, older one is stale). */
-	private readonly activeUserPasses = new LatestPassRunner();
-
-	private updateActiveUser(): Promise<void> {
-		return this.activeUserPasses.run(isLatest => this.doUpdateActiveUser(isLatest));
-	}
-
-	private async doUpdateActiveUser(isLatest: () => boolean): Promise<void> {
-		try {
-			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
-			const uniqueProviders = Array.from(new Set(providers));
-
-			const sessionPromises = uniqueProviders.map(async providerId => {
-				let timeoutId: ReturnType<typeof setTimeout> | undefined;
-				try {
-					const sessionsPromise = this.authenticationService.getSessions(providerId, undefined, undefined, true);
-					const timeoutPromise = new Promise<readonly AuthenticationSession[]>(resolve => {
-						timeoutId = setTimeout(() => resolve([]), 5000);
-					});
-					// Some providers also expose the account e-mail at runtime.
-					const sessions: ReadonlyArray<AuthenticationSession & { readonly account: { readonly email?: string } }> = await Promise.race([sessionsPromise, timeoutPromise]);
-					clearTimeout(timeoutId);
-					if (sessions && sessions.length > 0) {
-						return { providerId, session: sessions[0] };
-					}
-				} catch {
-					clearTimeout(timeoutId);
-				}
-				return null;
-			});
-
-			const results = await Promise.all(sessionPromises);
-			if (!isLatest()) {
-				return; // CI-116: a newer pass started meanwhile; its answer wins
-			}
-			const activeResult = results.find(r => r !== null && r !== undefined);
-			let newUserIdentifier = '';
-
-			if (activeResult) {
-				const label = activeResult.session.account.label || activeResult.session.account.email || '';
-				const match = label.match(/\(([^)]+)\)/);
-				newUserIdentifier = (match ? match[1] : label).trim().toLowerCase();
-			}
-
-			// The first time always loads: signed out, '' equals the initial value and the stored credentials were never read
-			if (newUserIdentifier !== this.activeUserEmail || !this._userResolved) {
-				this._userResolved = true;
-				this.activeUserEmail = newUserIdentifier;
-				this._loadCredentials();
-				this._loadDefaultModel();
-				this._onDidChangeCredentials.fire();
-			}
-		} catch (err) {
-			console.error('Failed to update active user in AgentCredentialService:', err);
+	private updateActiveUser(): void {
+		const newUserIdentifier = this.identityService.identity?.email ?? '';
+		// The first time always loads: signed out, '' equals the initial value and the stored credentials were never read
+		if (newUserIdentifier !== this.activeUserEmail || !this._userResolved) {
+			this._userResolved = true;
+			this.activeUserEmail = newUserIdentifier;
+			this._loadCredentials();
+			this._loadDefaultModel();
+			this._onDidChangeCredentials.fire();
 		}
 	}
 
@@ -191,15 +153,6 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			ref = undefined;
 		}
 		this._applyDefaultModel(ref);
-	}
-
-	/**
-	 * DEMOW-0140: publishes the speech model a credential carries in its `speechModel` field. The first enabled key with
-	 * one wins. Kept apart from the Default Model, so picking a speech model never changes the app-wide default (chat).
-	 */
-	private _applySpeechModel(): void {
-		const cred = this._credentials.find(c => c.isEnabled !== false && typeof c.speechModel === 'string' && c.speechModel.length > 0);
-		this._speechModel = cred ? { providerId: cred.providerId, modelId: cred.speechModel!, credentialId: cred.id } : undefined;
 	}
 
 	/** Publishes the stored Default Model, ignoring it while its credential is missing or disabled. */
@@ -227,30 +180,50 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		this._applyDefaultModel(ref);
 	}
 
-	/** DEMOW-0140: the speech model the user picked for "Read aloud", or undefined when none is set. */
-	getSpeechModel(): IAgentModelReference | undefined {
-		return this._speechModel;
+	private get speechModelStorageKey(): string {
+		return accountStorageKey('workbench.agentsManager.speechModel', this.storageService);
 	}
 
-	/**
-	 * DEMOW-0140: remembers the speech model the user picked for "Read aloud" on one of its keys, WITHOUT touching the
-	 * Default Model, so chat keeps its own default. The model is written into that key's `speechModel` field and saved
-	 * with the credentials; `_applySpeechModel()` publishes it right away and on the next load. `undefined` clears it on
-	 * every key, so the next Read aloud uses the browser voice. Only an enabled credential can hold it.
-	 */
-	setDefaultSpeechModel(ref: IAgentModelReference | undefined): void {
-		if (ref) {
-			const index = this._credentials.findIndex(c => c.isEnabled !== false && (ref.credentialId ? c.id === ref.credentialId : c.providerId === ref.providerId));
-			if (index === -1) {
-				return; // a key that is missing or disabled cannot hold the speech model
-			}
-			this._credentials[index] = { ...this._credentials[index], speechModel: ref.modelId };
-		} else {
-			this._credentials = this._credentials.map(c => (c.speechModel === undefined ? c : { ...c, speechModel: undefined }));
+	/** Read from the storage every time: the last pick counts at once, in every window. */
+	getSpeechModel(): ISpeechModelReference | undefined {
+		const stored = this.storageService.get(this.speechModelStorageKey, StorageScope.PROFILE);
+		if (stored === undefined) {
+			return standardSpeechModel(this._credentials);
 		}
-		this._saveCredentials();
-		this._applySpeechModel();
-		this._onDidChangeCredentials.fire();
+		try {
+			const p = JSON.parse(stored || 'null');
+			const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
+			const providerId = text(p?.providerId), modelId = text(p?.modelId), credentialId = text(p?.credentialId), voice = text(p?.voice);
+			return providerId && modelId ? { providerId, modelId, ...(credentialId ? { credentialId } : {}), ...(voice ? { voice } : {}) } : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	setDefaultSpeechModel(ref: ISpeechModelReference | undefined): void {
+		// "Not set" is stored as null, so that neither the standard one nor an old pick on a key (moveOldSpeechModel) comes back
+		this.storageService.store(this.speechModelStorageKey, JSON.stringify(ref ?? null), StorageScope.PROFILE, StorageTarget.USER);
+	}
+
+	/** CI-298: an older version kept the pick as a field of a key. It is moved to the setting once and removed from the keys. */
+	private moveOldSpeechModel(): void {
+		const old = this._credentials.map(c => (c as IAgentCredential & { speechModel?: unknown }).speechModel);
+		if (old.every(m => m === undefined)) {
+			return;
+		}
+		const has = (i: number) => typeof old[i] === 'string' && !!(old[i] as string).trim();
+		const enabled = this._credentials.findIndex((c, i) => has(i) && c.isEnabled !== false);
+		const from = enabled >= 0 ? enabled : this._credentials.findIndex((_c, i) => has(i));
+		if (from >= 0 && this.storageService.get(this.speechModelStorageKey, StorageScope.PROFILE) === undefined) {
+			const cred = this._credentials[from];
+			this.setDefaultSpeechModel({ providerId: cred.providerId, modelId: (old[from] as string).trim(), credentialId: cred.id });
+		}
+		this._credentials = this._credentials.map(c => {
+			const rest: IAgentCredential & { speechModel?: unknown } = { ...c };
+			delete rest.speechModel;
+			return rest;
+		});
+		this.storageService.store(this.credentialsStorageKey, JSON.stringify(this._credentials), StorageScope.PROFILE, StorageTarget.USER);
 	}
 
 	private get credentialsStorageKey(): string {
@@ -268,14 +241,13 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		if (raw) {
 			try {
 				this._credentials = JSON.parse(raw) as IAgentCredential[];
-				this._applySpeechModel(); // DEMOW-0140: publish the speech model the keys carry
+				this.moveOldSpeechModel();
 				return;
 			} catch (e) {
 				console.error('Failed to parse stored credentials', e);
 			}
 		}
 		this._credentials = [];
-		this._applySpeechModel(); // DEMOW-0140: no keys, so no speech model either
 	}
 
 	private _saveCredentials(): void {
@@ -286,7 +258,6 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			StorageTarget.USER
 		);
 		this._loadDefaultModel();
-		this._applySpeechModel(); // DEMOW-0140: the keys changed, republish their speech model
 	}
 
 	async getCredentials(): Promise<IAgentCredential[]> {
@@ -425,6 +396,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				}
 
 				const data = await asJson<IProviderModelListResponse>(response);
+				thinkingMemory.setListed(thinkingEndpointKey(providerId, customUrlVal), levelsFromModelList(data)); // CI-273
 				if (data && Array.isArray(data.data)) {
 					return data.data.map(m => m.id);
 				} else if (data && Array.isArray(data.models)) {
@@ -447,6 +419,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				}
 
 				const data = await asJson<IProviderModelListResponse>(response);
+				thinkingMemory.setListed('anthropic', levelsFromModelList(data)); // CI-273
 				if (data && Array.isArray(data.data)) {
 					return data.data.map(m => m.id);
 				}
@@ -819,7 +792,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		}
 	}
 
-	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<{ success: boolean; text?: string; error?: string }> {
+	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<{ success: boolean; text?: string; error?: string }> {
 		await this.initializationPromise;
 		// CI-221: the earlier turns of an AI Prompt card's conversation, sent before `prompt`
 		const earlier: IChatMessagePayload[] = (history ?? []).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
@@ -887,6 +860,17 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				success: false,
 				error: `API key not found for credential '${cred.name}'. Please re-enter the API key in Settings.`
 			};
+		}
+
+		if (thinking && thinking !== 'default') {
+			// CI-273: with a thinking strength (only when the model's levels are known; else the request below, without one)
+			const provider: IAgentLoopProvider = { providerId: cred.providerId, model: sanitizedModel, apiKey, ...(cred.customUrl || cred.providerId === 'openai' ? { baseUrl: cred.customUrl } : { baseUrl: getDefaultBaseUrl(cred.providerId) }) };
+			if (isThinkingKnown(provider)) {
+				const answer = await this.executeWithThinking(provider, prompt, systemPrompt, history, thinking);
+				if (answer) {
+					return answer;
+				}
+			}
 		}
 
 		try {
@@ -1053,6 +1037,52 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		}
 	}
 
+	/**
+	 * CI-273: one prompt with a thinking strength. Streamed, so a long thinking phase does not run into the time limit of
+	 * a silent connection. Undefined: this way of asking does not work here (the caller asks without a strength).
+	 */
+	private async executeWithThinking(provider: IAgentLoopProvider, prompt: string, systemPrompt: string | undefined, history: readonly IPromptHistoryMessage[] | undefined, effort: AgentEffort): Promise<{ success: boolean; text?: string; error?: string } | undefined> {
+		const cts = new CancellationTokenSource();
+		const limit = disposableTimeout(() => cts.cancel(), THINKING_PROMPT_LIMIT_MS);
+		try {
+			const adapter = createLlmAdapter({
+				transport: this.requestService, provider, systemPrompt: systemPrompt ?? '', userMessage: prompt,
+				history: (history ?? []).map(m => ({ role: m.role === 'assistant' ? 'assistant' as const : 'user' as const, text: m.content })), tools: [], effort
+			});
+			const turn = await adapter.runTurn({ token: cts.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } });
+			if (cts.token.isCancellationRequested) {
+				return { success: false, error: `The model did not finish within ${THINKING_PROMPT_LIMIT_MS / 60_000} minutes.` };
+			}
+			if (turn.text.trim()) {
+				return { success: true, text: turn.text.trim() };
+			}
+			return turn.cutOff ? { success: false, error: 'The model used its whole output limit for thinking and wrote no answer. Choose a lower thinking strength or a shorter prompt.' } : undefined;
+		} catch (err) {
+			if (err instanceof LlmHttpError && err.status !== undefined && [400, 404, 405, 422].includes(err.status)) {
+				return undefined;
+			}
+			return { success: false, error: redactKey(err instanceof Error ? err.message : String(err), provider.apiKey) };
+		} finally {
+			limit.dispose();
+			cts.dispose();
+		}
+	}
+
+	/** CI-273: the endpoints whose model list was read for its thinking levels in this window. */
+	private readonly listsRead = new Set<string>();
+
+	/** CI-273: a model of this key was picked: its provider's list may name the levels (once per window, without waiting). */
+	private async readThinkingLevels(credentialId: string | undefined): Promise<void> {
+		const cred = credentialId ? this._credentials.find(c => c.id === credentialId) : undefined;
+		if (!cred || !['anthropic', 'custom-openai'].includes(cred.providerId) || this.listsRead.has(cred.id)) {
+			return;
+		}
+		this.listsRead.add(cred.id);
+		try {
+			await this.fetchModels(cred.providerId, await this.getApiKey(cred.id) ?? '', cred.customUrl);
+		} catch { /* no list: the table of our server, or an unknown model */ }
+	}
+
 	async synthesizeSpeech(options: {
 		text: string;
 		modelId?: string;
@@ -1075,7 +1105,11 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			return { success: false, error: 'Text input is empty. Please enter text to convert to speech.' };
 		}
 
-		const sanitizedModel = (options.modelId || 'tts-1').replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
+		// CI-298: exactly the picked model and account. When they do not work the caller gets the error; nothing else is tried.
+		const sanitizedModel = (options.modelId || '').replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
+		if (!sanitizedModel) {
+			return { success: false, error: 'No speech model is picked. Pick a speech model in the settings of the card or page that makes this audio.' };
+		}
 		const requestedFormat = (options.format || 'mp3').toLowerCase() as 'mp3' | 'wav' | 'opus' | 'aac';
 		const voice = (options.voice || '').trim();
 
@@ -1083,34 +1117,27 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		let cred: IAgentCredential | undefined;
 		if (options.credentialId) {
 			cred = this._credentials.find(c => c.id === options.credentialId);
-		}
-		if (!cred && (options.providerId === ALIYUN_PROVIDER_ID || (!options.providerId && /^qwen.*tts/i.test(sanitizedModel)))) {
-			// No credential picked: the Alibaba Cloud credential whose region has TTS (e.g. Singapore), not the first one (often US)
-			cred = pickQwenTtsCredential(this._credentials);
-		}
-		if (!cred && options.providerId) {
-			cred = this._credentials.find(c => (c.id === options.providerId || c.providerId === options.providerId || c.name.toLowerCase() === options.providerId!.toLowerCase()) && c.isEnabled !== false);
-		}
-		if (!cred) {
-			let inferredProvider = 'openai';
-			if (sanitizedModel.toLowerCase().includes('gemini')) {
-				inferredProvider = 'gemini';
-			} else if (/^qwen.*tts/i.test(sanitizedModel)) {
-				inferredProvider = ALIYUN_PROVIDER_ID;
-			} else if (sanitizedModel.toLowerCase().startsWith('tts-') || sanitizedModel.toLowerCase().includes('gpt')) {
-				inferredProvider = 'openai';
+			if (!cred) {
+				return { success: false, error: `The account picked for speech (id '${options.credentialId}') was not found. Add it under Settings > AI LLM Providers, or pick another speech model.` };
 			}
-			cred = this._credentials.find(c => c.providerId === inferredProvider && c.isEnabled !== false);
-		}
-		if (!cred) {
-			cred = this._credentials.find(c => c.isEnabled !== false);
-		}
-
-		if (!cred) {
-			return {
-				success: false,
-				error: 'No configured AI credential found. Please configure an API Key in Agent Central / Models.'
-			};
+			if (cred.isEnabled === false) {
+				return { success: false, error: `The account ${cred.name} is switched off. Switch it on under Settings > AI LLM Providers, or pick another speech model.` };
+			}
+		} else {
+			// Neither account nor provider: the provider the model's own name tells
+			const name = sanitizedModel.toLowerCase();
+			const provider = options.providerId || (name.includes('gemini') ? 'gemini' : /^qwen.*tts/.test(name) ? ALIYUN_PROVIDER_ID : name.startsWith('tts-') || name.includes('gpt') ? 'openai' : undefined);
+			const choice = provider ? ttsAccountOf(this._credentials, provider, this._defaultModel) : undefined;
+			if (choice && !choice.account && choice.enabled.length > 1) {
+				return { success: false, error: `Several accounts of the provider '${provider}' are switched on: ${choice.enabled.map(c => c.name).join(', ')}. Pick one of them on the card at 'AI Model'.` };
+			}
+			cred = choice?.account;
+			if (!cred && options.providerId) {
+				return { success: false, error: `There is no enabled account for the picked provider '${options.providerId}'. Add one or switch it on under Settings > AI LLM Providers, or pick another speech model.` };
+			}
+			if (!cred) {
+				return { success: false, error: `No account is picked for the speech model '${sanitizedModel}', and no enabled account fits it. Pick an account, or add one under Settings > AI LLM Providers.` };
+			}
 		}
 
 		// Alibaba Cloud: the region decides whether TTS exists at all (none in US (Virginia)), before any key is needed
@@ -1119,6 +1146,14 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			return { success: false, error: regionError };
 		}
 
+		// CI-298: no voice: the provider's first one; a voice the provider does not have is an error (a custom endpoint has its own)
+		const voices = ttsVoicesFor(cred.providerId);
+		const knownVoice = voice ? voices.find(v => v.toLowerCase() === voice.toLowerCase()) : voices[0];
+		if (!knownVoice && ['openai', 'gemini', ALIYUN_PROVIDER_ID].includes(cred.providerId)) {
+			return { success: false, error: unknownTtsVoiceMessage(voice, sanitizedModel, voices) };
+		}
+		const selectedVoice = knownVoice ?? voice;
+
 		const apiKey = await this.getApiKey(cred.id);
 		if (!apiKey) {
 			return {
@@ -1126,6 +1161,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				error: `API key not found for credential '${cred.name}'. Please re-enter the API key in Settings.`
 			};
 		}
+
+		const fail = (error: string) => ({ success: false, error: redactKey(redactKey(error, apiKey), encodeURIComponent(apiKey)) });
 
 		const mimeMap: Record<string, string> = {
 			mp3: 'audio/mpeg',
@@ -1156,167 +1193,106 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					apiKey,
 					regionUrl: aliyunCredentialBaseUrl(cred),
 					model: sanitizedModel,
-					voice,
+					voice: selectedVoice,
 					language: options.language,
 					http
 				});
 				if (!qwen.success) {
-					return { success: false, error: qwen.error };
+					return fail(qwen.error);
 				}
 				return { success: true, audioBuffer: qwen.audio, mimeType: qwen.mimeType, format: qwen.format };
 			} else if (cred.providerId === 'gemini') {
-				const geminiVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Zephyr', 'Leda', 'Orus'];
-				const selectedGeminiVoice = geminiVoices.find(v => v.toLowerCase() === voice.toLowerCase()) || 'Kore';
 
-				// Candidate models to try in order (selected model first if it's a TTS/2.0/2.5 model, then dedicated Gemini TTS models)
-				const candidateModels: string[] = [];
-				if (sanitizedModel && sanitizedModel.toLowerCase().includes('gemini')) {
-					candidateModels.push(sanitizedModel.replace(/^models\//, ''));
-				}
-				for (const fallbackModel of ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts']) {
-					if (!candidateModels.includes(fallbackModel)) {
-						candidateModels.push(fallbackModel);
-					}
-				}
+				const model = sanitizedModel.replace(/^models\//, '');
+				const isDedicatedTtsModel = model.toLowerCase().includes('-tts');
+				const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+				const promptText = isDedicatedTtsModel
+					? inputText
+					: `Please read the following text aloud verbatim without adding any extra commentary:\n\n${inputText}`;
 
-				let lastError = '';
-				for (const candidateModel of candidateModels) {
-					const isDedicatedTtsModel = candidateModel.toLowerCase().includes('-tts');
-					const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${apiKey}`;
-					const promptText = isDedicatedTtsModel
-						? inputText
-						: `Please read the following text aloud verbatim without adding any extra commentary:\n\n${inputText}`;
-
-					const payload = {
-						contents: [{ parts: [{ text: promptText }] }],
-						generationConfig: {
-							responseModalities: ['AUDIO'],
-							speechConfig: {
-								voiceConfig: {
-									prebuiltVoiceConfig: {
-										voiceName: selectedGeminiVoice
-									}
+				const payload = {
+					contents: [{ parts: [{ text: promptText }] }],
+					generationConfig: {
+						responseModalities: ['AUDIO'],
+						speechConfig: {
+							voiceConfig: {
+								prebuiltVoiceConfig: {
+									voiceName: selectedVoice
 								}
 							}
 						}
-					};
-
-					const response = await this.requestService.request({
-						type: 'POST',
-						url: endpoint,
-						headers: { 'Content-Type': 'application/json' },
-						data: JSON.stringify(payload),
-						timeout: 60000,
-						callSite: 'agentCredentialService.synthesizeSpeech.gemini'
-					}, CancellationToken.None);
-
-					if (response.res.statusCode === 200) {
-						const data = await asJson<IProviderGenerateResponse>(response);
-						const parts = data?.candidates?.[0]?.content?.parts || [];
-						const audioPart = parts.find(p => p.inlineData && p.inlineData.data);
-						if (audioPart && audioPart.inlineData?.data) {
-							const rawMime: string = audioPart.inlineData.mimeType || 'audio/pcm';
-							const rawBytes = decodeBase64(audioPart.inlineData.data).buffer;
-							// If Gemini returns raw L16 PCM bytes, wrap with a 44-byte WAV header so <audio> plays natively
-							if (rawMime.toLowerCase().includes('l16') || rawMime.toLowerCase().includes('pcm')) {
-								const rateMatch = rawMime.match(/rate=(\d+)/i);
-								const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
-								const wavBytes = this._wrapPcmInWavHeader(rawBytes, sampleRate, 1, 16);
-								return {
-									success: true,
-									audioBuffer: wavBytes,
-									mimeType: 'audio/wav',
-									format: 'wav'
-								};
-							}
-							return {
-								success: true,
-								audioBuffer: rawBytes,
-								mimeType: rawMime || mimeMap[requestedFormat] || 'audio/mpeg',
-								format: requestedFormat
-							};
-						}
-						lastError = 'Model response did not contain audio inlineData.';
-					} else {
-						const errText = await asText(response) || '';
-						try {
-							const parsed = JSON.parse(errText);
-							lastError = parsed.error?.message || errText;
-						} catch {
-							lastError = errText || `HTTP ${response.res.statusCode}`;
-						}
 					}
-				}
-
-				return {
-					success: false,
-					error: `Gemini TTS synthesis failed: ${lastError || 'Unable to generate audio.'}`
 				};
+
+				const response = await this.requestService.request({
+					type: 'POST',
+					url: endpoint,
+					headers: { 'Content-Type': 'application/json' },
+					data: JSON.stringify(payload),
+					timeout: 60000,
+					callSite: 'agentCredentialService.synthesizeSpeech.gemini'
+				}, CancellationToken.None);
+
+				const status = response.res.statusCode ?? 0;
+				const body = (await streamToBuffer(response.stream)).toString();
+				if (status !== 200) {
+					return fail(speechServiceError(`Google Gemini could not make speech with the model '${model}'.`, status, body));
+				}
+				let data: IProviderGenerateResponse | undefined;
+				try {
+					data = JSON.parse(body);
+				} catch { /* not JSON: no audio, the answer is shown below */ }
+				const audio = data?.candidates?.[0]?.content?.parts?.find(p => p.inlineData && p.inlineData.data)?.inlineData;
+				if (!audio?.data) {
+					return fail(speechServiceError(`Google Gemini answered without audio for the model '${model}'.`, status, body));
+				}
+				const rawMime: string = audio.mimeType || 'audio/pcm';
+				const rawBytes = decodeBase64(audio.data).buffer;
+				// If Gemini returns raw L16 PCM bytes, wrap with a 44-byte WAV header so <audio> plays natively
+				if (rawMime.toLowerCase().includes('l16') || rawMime.toLowerCase().includes('pcm')) {
+					const rateMatch = rawMime.match(/rate=(\d+)/i);
+					const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+					const wavBytes = this._wrapPcmInWavHeader(rawBytes, sampleRate, 1, 16);
+					return { success: true, audioBuffer: wavBytes, mimeType: 'audio/wav', format: 'wav' };
+				}
+				return { success: true, audioBuffer: rawBytes, mimeType: rawMime, format: requestedFormat };
 			} else if (cred.providerId === 'openai' || cred.providerId === 'custom-openai') {
 				const baseEndpoint = cred.providerId === 'openai' ? 'https://api.openai.com/v1' : (cred.customUrl || getDefaultBaseUrl(cred.providerId));
 				const cleanBase = baseEndpoint.replace(/\/chat\/completions\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/audio\/speech\/?$/, '').replace(/\/$/, '');
 				const speechUrl = `${cleanBase}/audio/speech`;
 
-				const openaiVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer', 'verse'];
-				const selectedVoice = openaiVoices.find(v => v.toLowerCase() === voice.toLowerCase()) || (cred.providerId === 'custom-openai' && voice ? voice : 'alloy');
+				const payload = {
+					model: sanitizedModel,
+					input: inputText,
+					voice: selectedVoice,
+					response_format: requestedFormat
+				};
 
-				// Try the user's selected model first; if it's a chat model (like gpt-4o) that fails on /audio/speech, fallback to tts-1
-				const candidateModels: string[] = [];
-				if (sanitizedModel) {
-					candidateModels.push(sanitizedModel);
+				const response = await this.requestService.request({
+					type: 'POST',
+					url: speechUrl,
+					headers: {
+						'Content-Type': 'application/json',
+						'Authorization': `Bearer ${apiKey}`
+					},
+					data: JSON.stringify(payload),
+					timeout: 60000,
+					callSite: 'agentCredentialService.synthesizeSpeech.openai'
+				}, CancellationToken.None);
+
+				const status = response.res.statusCode ?? 0;
+				const body = await streamToBuffer(response.stream);
+				if (status !== 200) {
+					return fail(speechServiceError(`The account '${cred.name}' could not make speech with the model '${sanitizedModel}'.`, status, body.toString()));
 				}
-				for (const fb of ['tts-1', 'gpt-4o-mini-tts', 'tts-1-hd']) {
-					if (!candidateModels.includes(fb)) {
-						candidateModels.push(fb);
-					}
+				if (body.byteLength === 0) {
+					return fail(speechServiceError(`The account '${cred.name}' answered without audio for the model '${sanitizedModel}'.`, status, ''));
 				}
-
-				let lastError = '';
-				for (const candidateModel of candidateModels) {
-					const payload = {
-						model: candidateModel,
-						input: inputText,
-						voice: selectedVoice,
-						response_format: requestedFormat
-					};
-
-					const response = await this.requestService.request({
-						type: 'POST',
-						url: speechUrl,
-						headers: {
-							'Content-Type': 'application/json',
-							'Authorization': `Bearer ${apiKey}`
-						},
-						data: JSON.stringify(payload),
-						timeout: 60000,
-						callSite: 'agentCredentialService.synthesizeSpeech.openai'
-					}, CancellationToken.None);
-
-					if (response.res.statusCode === 200) {
-						const vsBuffer = await streamToBuffer(response.stream);
-						if (vsBuffer.byteLength > 0) {
-							return {
-								success: true,
-								audioBuffer: vsBuffer.buffer,
-								mimeType: mimeMap[requestedFormat] || 'audio/mpeg',
-								format: requestedFormat
-							};
-						}
-						lastError = 'Received empty audio stream from server.';
-					} else {
-						const errText = await asText(response) || '';
-						try {
-							const parsed = JSON.parse(errText);
-							lastError = parsed.error?.message || errText;
-						} catch {
-							lastError = errText || `HTTP ${response.res.statusCode}`;
-						}
-					}
-				}
-
 				return {
-					success: false,
-					error: `TTS synthesis failed: ${lastError}`
+					success: true,
+					audioBuffer: body.buffer,
+					mimeType: mimeMap[requestedFormat] || 'audio/mpeg',
+					format: requestedFormat
 				};
 			} else {
 				return {
@@ -1325,10 +1301,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				};
 			}
 		} catch (err) {
-			return {
-				success: false,
-				error: `Speech synthesis failed: ${err.message || String(err)}`
-			};
+			// no answer of the service, so no HTTP status
+			return fail(`The speech request to the account '${cred.name}' failed.\nOriginal error: ${err.message || String(err)}`);
 		}
 	}
 

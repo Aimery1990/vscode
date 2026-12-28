@@ -46,6 +46,25 @@ export function isAbsolutePath(p: string, f: IPathFlavor): boolean {
  * path is taken from `base` (undefined without one). Symlinks are not resolved here (the caller passes a real path).
  */
 export function normalizeLocation(raw: string, f: IPathFlavor, base?: string): string | undefined {
+	const p = expandLocation(raw, f);
+	if (p === undefined) {
+		return undefined;
+	}
+	if (isAbsolutePath(p, f)) {
+		return resolveLocation(p, f);
+	}
+	const b = base ? normalizeLocation(base, f) : undefined;
+	return b ? resolveLocation(`${b}${sepOf(f)}${p}`, f) : undefined;
+}
+
+/** UI-218: `normalizeLocation(raw, f, base)` for each of `bases`, which are normalised already; an absolute path is the same from all of them. */
+export function locationsFrom(raw: string, f: IPathFlavor, bases: readonly string[]): string[] {
+	const p = expandLocation(raw, f);
+	return p === undefined ? [] : isAbsolutePath(p, f) ? [resolveLocation(p, f)] : bases.map(b => resolveLocation(`${b}${sepOf(f)}${p}`, f));
+}
+
+/** Without quotes and file://, ~ expanded. */
+function expandLocation(raw: string, f: IPathFlavor): string | undefined {
 	let p = String(raw ?? '').trim().replace(/^["']|["']$/g, '');
 	if (!p) {
 		return undefined;
@@ -66,16 +85,11 @@ export function normalizeLocation(raw: string, f: IPathFlavor, base?: string): s
 	} else if (p === '$HOME' || p.startsWith('$HOME/')) {
 		p = `${f.home.replace(/[\\/]+$/, '')}${p.slice(5)}`;
 	}
-	if (!isAbsolutePath(p, f)) {
-		if (!base) {
-			return undefined;
-		}
-		const b = normalizeLocation(base, f);
-		if (!b) {
-			return undefined;
-		}
-		p = `${b}${sepOf(f)}${p}`;
-	}
+	return p;
+}
+
+/** `.` / `..` resolved, separators made one kind. */
+function resolveLocation(p: string, f: IPathFlavor): string {
 	const sep = sepOf(f);
 	let prefix = '';
 	let rest = p;
@@ -252,17 +266,73 @@ export const BUILT_IN_PROTECTED: readonly IBuiltInProtected[] = [
 			'~/AppData/Local/BraveSoftware'
 		]
 	},
-	// CI-217: also the project map index each project keeps (`<project>/.anyagent/index`): it names every file
-	{ id: 'builtin:anyagent', label: '~/.anyagent and project map indexes (AnyAgent\'s own data)', paths: ['~/.anyagent'], pattern: /(^|\/)\.anyagent\/index(\/|$)/i, never: false }
+	// CI-234: the project map index (`<project>/.anyagent/index`) is no longer protected: it leaves every protected entry out itself
+	{ id: 'builtin:anyagent', label: '~/.anyagent (AnyAgent\'s own data)', paths: ['~/.anyagent'], never: false }
 ];
+
+/** CI-234: what a credential file is, in plain words, by its name. */
+const CREDENTIAL_FILE_WORDS: Readonly<Record<string, string>> = {
+	'.npmrc': 'an npm settings file', '.netrc': 'a login file', '_netrc': 'a login file', '.git-credentials': 'a Git password file',
+	'.pypirc': 'a Python package settings file', '.pgpass': 'a database password file', 'credentials': 'a credentials file',
+	'credentials.json': 'a credentials file', '.htpasswd': 'a web server password file'
+};
+
+/**
+ * CI-234 (ANYAG-0987): a built-in protected location in plain words, with the name of the file or folder that was hit
+ * ("an npm settings file (.npmrc)", "the SSH keys folder (.ssh)"). `id` is the built-in id (`builtin:...`), `path` the
+ * path that was hit. undefined for a location the user added: it stays unnamed until the PIN.
+ */
+export function builtInPlainName(id: string, path: string): string | undefined {
+	const segs = path.split(/[\\/]+/).filter(Boolean);
+	const name = segs[segs.length - 1] ?? '';
+	const folderOf = (re: RegExp) => segs.find(x => re.test(x));
+	switch (id) {
+		case 'builtin:ssh': return 'the SSH keys folder (.ssh)';
+		case 'builtin:env': return `a .env file (${/^\.env/i.test(name) ? name : '.env'})`;
+		case 'builtin:keys': return `a key or certificate file (${name || 'key file'})`;
+		case 'builtin:credentials': {
+			const words = CREDENTIAL_FILE_WORDS[name.toLowerCase()];
+			return words ? `${words} (${name})` : 'a password or login file';
+		}
+		case 'builtin:cloud': {
+			const folder = folderOf(/^(?:\.aws|\.azure|\.kube|\.docker|\.gnupg|gcloud)$/i);
+			return `a cloud or tool keys folder (${folder ?? 'cloud keys'})`;
+		}
+		case 'builtin:browser': return 'browser profile data (cookies, saved passwords)';
+		case 'builtin:anyagent': return 'AnyAgent\'s own data folder (~/.anyagent)';
+		case 'builtin:keychain': return 'the macOS keychains';
+		default: {
+			const b = BUILT_IN_PROTECTED.find(x => x.id === id);
+			return b ? b.label : undefined;
+		}
+	}
+}
+
+/** CI-234: a protected location as the request names it: built-in ones by name, the user's unnamed until the PIN. */
+export function protectedPlaceWords(hit: { readonly entry: string; readonly path: string }): string {
+	return (hit.entry.startsWith('builtin:') ? builtInPlainName(hit.entry, hit.path) : undefined) ?? 'one of the folders or files you protected';
+}
+
+/** UI-218: the normalised paths of the built-in locations, made once per flavor (a long text asks for thousands of paths). */
+const builtInPaths = new WeakMap<IPathFlavor, Map<IBuiltInProtected, readonly string[]>>();
+function builtInPathsOf(b: IBuiltInProtected, f: IPathFlavor): readonly string[] {
+	let all = builtInPaths.get(f);
+	if (!all) {
+		all = new Map();
+		builtInPaths.set(f, all);
+	}
+	let paths = all.get(b);
+	if (!paths) {
+		paths = b.paths.map(raw => normalizeLocation(raw, f)).filter((p): p is string => !!p);
+		all.set(b, paths);
+	}
+	return paths;
+}
 
 /** True when a normalised path is in (or is) the built-in location `b`. */
 export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFlavor): boolean {
-	for (const raw of b.paths) {
-		const loc = normalizeLocation(raw, f);
-		if (loc && isInsideLocation(normalized, loc, f)) {
-			return true;
-		}
+	if (builtInPathsOf(b, f).some(loc => isInsideLocation(normalized, loc, f))) {
+		return true;
 	}
 	if (b.pattern && b.pattern.test(normalized.replace(/\\/g, '/'))) {
 		return true;
@@ -299,7 +369,6 @@ export function builtInNameRules(ids?: readonly string[]): { readonly files: str
 	add('builtin:keys', ['*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.ppk', '*.asc', '*.gpg', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*'], []);
 	add('builtin:credentials', ['.netrc', '_netrc', '.git-credentials', '.npmrc', '.pypirc', '.pgpass', 'credentials', 'credentials.json', '.htpasswd'], []);
 	add('builtin:cloud', [], ['.aws', '.azure', '.kube', '.docker', '.gnupg', 'gcloud']);
-	add('builtin:anyagent', [], ['.anyagent']);
 	return { files, folders };
 }
 
@@ -312,7 +381,6 @@ export function builtInNameGlobs(ids?: readonly string[]): string[] {
 	add('builtin:keys', ['**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx', '**/*.jks', '**/*.keystore', '**/*.ppk', '**/*.asc', '**/*.gpg', '**/id_rsa*', '**/id_dsa*', '**/id_ecdsa*', '**/id_ed25519*']);
 	add('builtin:credentials', ['**/.netrc', '**/_netrc', '**/.git-credentials', '**/.npmrc', '**/.pypirc', '**/.pgpass', '**/credentials', '**/credentials.json', '**/.htpasswd']);
 	add('builtin:cloud', ['**/.aws/**', '**/.azure/**', '**/.kube/**', '**/.docker/**', '**/.gnupg/**']);
-	add('builtin:anyagent', ['**/.anyagent/index/**']);
 	return out;
 }
 

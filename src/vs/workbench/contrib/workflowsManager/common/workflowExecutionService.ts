@@ -84,6 +84,8 @@ export interface ISubWorkflowInvocationResult {
 	output?: unknown;
 	durationMs: number;
 	error?: string;
+	/** CI-252: work its AI Agent cards left open. */
+	openWork?: string;
 	/** Set when a recursion / depth guard stopped the call: the whole calling run must stop too. */
 	callChainError?: string;
 }
@@ -107,6 +109,13 @@ export interface IWorkflowExecutionService {
 	readonly onDidEmitLog: Event<{ runId: string; log: IWorkflowLogEntry }>;
 	readonly onDidDisplayVariable: Event<IWorkflowDisplayCard>;
 	readonly onDidUpdateNodeComponents: Event<{ workflowUri: string; nodeId: string; node: { pipeline?: unknown } }>;
+	/**
+	 * CI-241: the user removed runs of a workflow: `runIds` deleted from Run History, or every run (no `runIds`: Clear All
+	 * Run History, Reset of the whole workflow). An open canvas drops the component results of those runs
+	 * (componentLastResults.ts); without an open canvas the service updates the canvas file itself. Runs that only age
+	 * out of the kept history are not removed (their results stay).
+	 */
+	readonly onDidRemoveRuns: Event<{ workflowUri: string; runIds?: readonly string[] }>;
 	readonly onDidChangeSubWorkflows: Event<void>;
 	/** Fires whenever a running Sub-Workflow run changes (start, node progress, completion / failure). */
 	readonly onDidChangeSubWorkflowRun: Event<IWorkflowExecutionRun>;
@@ -206,7 +215,7 @@ export interface IWorkflowExecutionService {
 	deleteRun(runId: string): void;
 	/**
 	 * Deletes the run records (Run History) of one workflow, or of every workflow when no URI is given, and saves the
-	 * result to `<workflow>/.agents/workflow_runs.json` (and its backup), so the deleted runs do not come back.
+	 * result to `<workflow>/.agents/workflow_runs.json` (the only copy, CI-241), so the deleted runs do not come back.
 	 */
 	clearRuns(workflowUri?: URI | string): void;
 	/**

@@ -34,6 +34,7 @@ import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accoun
 import { isBuiltInCanvasTypeId, WORKFLOW_BUILT_IN_DESCRIPTION, getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { accountStorageKey } from '../common/anyagentAccountData.js';
+import { categoriesFromTemplates, storedCategories } from '../common/templateCategories.js';
 
 /** Moved to `common/templateYaml.ts` (CI-84); re-exported for existing callers. */
 export { stringifyYaml };
@@ -685,26 +686,30 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		return [...found.values()];
 	}
 
+	/**
+	 * CI-245 (ANYAG-1005): the one list of template categories, kept in storage (its order is the pane's order). A
+	 * template's `category` only says which listed category it is in (a name not in the list: the template is
+	 * uncategorized), so a deleted category never comes back from a template that still has its name. Only when the list
+	 * was never stored (a profile from before) is it made once from the templates' categories.
+	 */
+	private get _categoriesKey(): string {
+		return accountStorageKey('customModules.categories', this.storageService);
+	}
+
+	private _storeCategories(categories: readonly string[]): void {
+		this.storageService.store(this._categoriesKey, JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
+	}
+
 	async getCategories(): Promise<string[]> {
-		const raw = this.storageService.get(accountStorageKey('customModules.categories', this.storageService), StorageScope.PROFILE, '[]');
-		let stored: string[] = [];
-		try {
-			stored = JSON.parse(raw);
-		} catch {
-			stored = [];
-		}
-		if (!Array.isArray(stored)) {
-			stored = [];
-		}
-		// CI-112: "Built-in" is not a user category (the pane always shows it for the built-in templates)
-		const catSet = new Set<string>(stored.filter(c => typeof c === 'string' && c.trim().length > 0 && !isBuiltInTemplateCategory(c)));
-		const modules = await this.getCustomModules();
-		for (const m of modules) {
-			if (m.category && typeof m.category === 'string' && m.category.trim() && !isBuiltInTemplateCategory(m.category) && !isBuiltInTemplateId(m.id)) {
-				catSet.add(m.category.trim());
+		const raw = this.storageService.get(this._categoriesKey, StorageScope.PROFILE);
+		if (raw === undefined) {
+			const adopted = categoriesFromTemplates(await this.getCustomModules());
+			if (adopted.length) {
+				this._storeCategories(adopted);
 			}
+			return adopted;
 		}
-		return Array.from(catSet);
+		return storedCategories(raw);
 	}
 
 	async addCategory(category: string): Promise<void> {
@@ -715,9 +720,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 			return;
 		}
 		const categories = await this.getCategories();
-		if (!categories.includes(trimmed)) {
+		if (!categories.some(c => c.toLowerCase() === trimmed.toLowerCase())) {
 			categories.push(trimmed);
-			this.storageService.store(accountStorageKey('customModules.categories', this.storageService), JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
+			this._storeCategories(categories);
 			this._onDidChangeModules.fire();
 		}
 	}
@@ -725,14 +730,14 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	async deleteCategory(category: string): Promise<void> {
 		const trimmed = (category || '').trim();
 		if (!trimmed) { return; }
-		let categories = await this.getCategories();
-		categories = categories.filter(c => c !== trimmed);
-		this.storageService.store(accountStorageKey('customModules.categories', this.storageService), JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
+		const categories = await this.getCategories();
+		this._storeCategories(categories.filter(c => c.toLowerCase() !== trimmed.toLowerCase()));
 
+		// the templates' names are cleared too (tidy files); a template missed here is uncategorized all the same
 		const modules = await this.getCustomModules();
 		let changed = false;
 		for (const m of modules) {
-			if (m.category === trimmed) {
+			if (typeof m.category === 'string' && m.category.trim().toLowerCase() === trimmed.toLowerCase()) {
 				delete m.category;
 				changed = true;
 			}
@@ -753,17 +758,13 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 			return;
 		}
 
-		let categories = await this.getCategories();
-		categories = categories.map(c => c === o ? n : c);
-		if (!categories.includes(n)) {
-			categories.push(n);
-		}
-		this.storageService.store(accountStorageKey('customModules.categories', this.storageService), JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
+		const categories = (await this.getCategories()).map(c => c.toLowerCase() === o.toLowerCase() ? n : c);
+		this._storeCategories(categories.filter((c, i) => categories.findIndex(x => x.toLowerCase() === c.toLowerCase()) === i));
 
 		const modules = await this.getCustomModules();
 		let changed = false;
 		for (const m of modules) {
-			if (m.category === o) {
+			if (typeof m.category === 'string' && m.category.trim().toLowerCase() === o.toLowerCase()) {
 				m.category = n;
 				changed = true;
 			}

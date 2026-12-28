@@ -16,6 +16,8 @@
  * Pure: no file system, no settings.
  */
 
+import { actsOfCommand, ICommandAct } from './commandActs.js';
+
 export type CommandKind = 'read' | 'change' | 'high';
 
 /**
@@ -28,7 +30,7 @@ export type CommandPathRole = 'cd' | 'read' | 'list' | 'write' | 'search' | 'arc
 /**
  * CI-217: the high-risk kinds. Each can be always allowed in a project on its own (one grant never opens the others).
  */
-export type RiskKind = 'delete' | 'push' | 'reset' | 'clean' | 'send' | 'sudo' | 'permissions' | 'remote' | 'publish' | 'system' | 'history' | 'outside';
+export type RiskKind = 'delete' | 'push' | 'reset' | 'clean' | 'send' | 'sudo' | 'permissions' | 'remote' | 'publish' | 'system' | 'history' | 'outside' | 'programs';
 
 /** What the user reads for a high-risk kind ("Always allow <words> in this project"). */
 export const RISK_KIND_WORDS: Readonly<Record<RiskKind, string>> = {
@@ -43,7 +45,8 @@ export const RISK_KIND_WORDS: Readonly<Record<RiskKind, string>> = {
 	publish: 'publishing (npm publish, docker push)',
 	system: 'changing the computer itself (dd, shutdown)',
 	history: 'rewriting git history (git filter-branch)',
-	outside: 'changes outside this project'
+	outside: 'changes outside this project',
+	programs: 'closing programs the AI did not start'
 };
 
 export const RISK_KINDS: readonly RiskKind[] = Object.keys(RISK_KIND_WORDS) as RiskKind[];
@@ -55,6 +58,10 @@ export interface ICommandPath {
 	readonly base: readonly string[];
 	/** cd: a folder the line moves to; read: a file it reads; list: a folder it lists or walks; write: a file it writes. */
 	readonly role: CommandPathRole;
+	/** CI-267: the output of the command goes there (>, >>, tee). */
+	readonly redirect?: true;
+	/** UI-210: what happens to it, when the role does not say it: `rm x` deletes it; the first file of `cp a b` is only read. */
+	readonly does?: 'look' | 'delete';
 }
 
 export interface ICommandClass {
@@ -81,6 +88,8 @@ export interface ICommandClass {
 	readonly subContent: boolean;	/** Why it is this kind, in plain words ("Read-only command", "sends commits to another computer (git push)"). */
 	readonly reason: string;
 	readonly paths: readonly ICommandPath[];
+	/** UI-210: what the parts of the line do (also those inside $(...), sudo, find -exec). */
+	readonly acts: readonly ICommandAct[];
 }
 
 /** CI-217: one simple command of a line. */
@@ -632,12 +641,84 @@ function worse(a: IVerdict, b: IVerdict): IVerdict {
 	return a;
 }
 
+/**
+ * CI-253: true unless every command of a sed script only edits or prints the text it reads: w / W (also `w/path` and the
+ * w flag of s///) write a file, e runs a command, r / R read a file that is not among the arguments. A script this does
+ * not understand counts as well.
+ */
+function sedScriptWrites(s: string): boolean {
+	let i = 0;
+	/** past the next unescaped delimiter; in a pattern one inside [...] is a plain character */
+	const skipTo = (delim: string, pattern: boolean): boolean => {
+		while (i < s.length) {
+			const c = s[i++];
+			if (c === delim) {
+				return true;
+			}
+			if (c === '\\') {
+				i++;
+			} else if (pattern && c === '[') {
+				const set = /^\^?\]?(?:\[[:.=][\s\S]*?[:.=]\]|[^\]])*\]/.exec(s.slice(i));
+				if (!set) {
+					return false;
+				}
+				i += set[0].length;
+			}
+		}
+		return false;
+	};
+	while (i < s.length) {
+		const c = s[i];
+		if (/[\s;{}!,~+$\d]/.test(c)) {
+			// between commands, and the parts of an address
+			i++;
+		} else if (c === '/' || c === '\\') {
+			i += c === '/' ? 1 : 2;
+			if (!skipTo(c === '/' ? '/' : s[i - 1], true)) {
+				return true;
+			}
+			while (i < s.length && /[IM]/.test(s[i])) {
+				i++;
+			}
+		} else if (c === 's' || c === 'y') {
+			const delim = s[i + 1];
+			i += 2;
+			if (!delim || !skipTo(delim, c === 's') || !skipTo(delim, false)) {
+				return true;
+			}
+			if (c === 's') {
+				while (i < s.length && /[gpIiMm\d]/.test(s[i])) {
+					i++;
+				}
+				if (/[we]/.test(s[i] ?? '')) {
+					return true;
+				}
+			}
+		} else if (/[pPdDgGhHxnNlqQzF=]/.test(c)) {
+			i++;
+		} else if (c === '#' || /[btT:]/.test(c)) {
+			while (i < s.length && s[i] !== '\n' && (c === '#' || !/[;}]/.test(s[i]))) {
+				i++;
+			}
+		} else if (/[aic]/.test(c)) {
+			// the text goes to the end of the line (a line that ends with \ goes on)
+			while (i < s.length && s[i] !== '\n') {
+				i += s[i] === '\\' ? 2 : 1;
+			}
+		} else {
+			return true;
+		}
+	}
+	return false;
+}
+
 /** sed changes files with -i, or writes with its w / W commands, or runs commands with e. */
 function sedWrites(flags: readonly string[], scripts: readonly string[]): boolean {
-	if (flags.some(f => f === '-i' || f === '-I' || f.startsWith('--in-place') || (/^-[A-Za-z]+$/.test(f) && /[iI]/.test(f.slice(1))))) {
+	// (also with the ending of the copy it keeps: -i.bak)
+	if (flags.some(f => /^(?:--in-place|-[nErsuz]*[iI])/.test(f))) {
 		return true;
 	}
-	return scripts.some(s => /(?:^|[;{}\n/]|\d)\s*[wWe](?:\s|$)/.test(s) || /\/[gpIiMm0-9]*[wWe]\s/.test(s));
+	return scripts.some(sedScriptWrites);
 }
 
 const GIT_READ = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'blame', 'ls-files', 'ls-tree', 'cat-file', 'describe', 'shortlog', 'whatchanged',
@@ -764,11 +845,18 @@ function gitRule(args: readonly IWord[], paths: (p: string, role: CommandPathRol
 			return ['status', 'summary'].includes(pos[0] ?? '') ? READ : change('changes submodules (git submodule)');
 		default:
 			if (GIT_READ.has(sub)) {
+				if (sub === 'diff') {
+					// CI-253: git diff also compares two files that are in no repository
+					pos.filter(p => /^(?:[/~\\]|\.\.|[A-Za-z]:[\\/])/.test(p)).forEach(p => paths(p, 'read'));
+					if (hasFlag(flags, '--no-index')) {
+						return change('compares any two files (git diff --no-index)');
+					}
+				}
 				if (flags.some(f => f === '--output' || f.startsWith('--output=') || f === '--ext-diff' || f === '--textconv' && sub === 'cat-file')) {
 					return change(`writes or runs something (git ${sub} ${flags.find(f => f.startsWith('--output') || f === '--ext-diff') ?? ''})`.trim());
 				}
-				if ((sub === 'grep' && hasFlag(flags, '-O', '--open-files-in-pager')) || (sub === 'fsck' && hasFlag(flags, '--lost-found')) || (sub === 'help' && hasFlag(flags, '-w', '--web'))) {
-					return change(`runs another program or writes files (git ${sub} ${flags.find(f => /^(?:-O|--open-files-in-pager|--lost-found|-w|--web)/.test(f))})`);
+				if ((sub === 'grep' && (hasFlag(flags, '--open-files-in-pager') || flags.some(f => /^-[A-Za-z]*O/.test(f)))) || (sub === 'fsck' && hasFlag(flags, '--lost-found')) || (sub === 'help' && hasFlag(flags, '-w', '--web'))) {
+					return change(`runs another program or writes files (git ${sub} ${flags.find(f => /^(?:-[A-Za-z]*O|--open-files-in-pager|--lost-found|-w|--web)/.test(f))})`);
 				}
 				if (sub === 'grep' || sub === 'ls-files') {
 					// CI-217: git grep prints "path:line" (filtered); without names (-h) it cannot be filtered
@@ -899,12 +987,23 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 		case 'sed': {
 			const scripts: string[] = [];
 			args.forEach((a, k) => { if ((a.v === '-e' || a.v === '--expression') && args[k + 1]) { scripts.push(args[k + 1].v); } });
-			const explicit = scripts.length > 0 || hasFlag(flags, '-f', '--file');
+			// CI-253: `-es/a/b/` and `--expression=...`; the commands of a script file are not known here
+			flags.forEach(f => { const m = /^(?:--expression=|-[nErsuz]*e)([\s\S]+)$/.exec(f); if (m) { scripts.push(m[1]); } });
+			// CI-267: `sed -i "" script file` (macOS): the empty word is the ending of the backup, not the script
+			if (positionals[0]?.v === '' && flags.some(f => /^-[A-Za-z]*[iI]$/.test(f))) {
+				positionals.shift();
+			}
+			if (hasFlag(flags, '-f', '--file') || flags.some(f => /^-[nErsuz]*f/.test(f))) {
+				positionals.forEach(p => paths(p.v, 'read'));
+				return change('runs a sed script file (sed -f)');
+			}
+			const explicit = scripts.length > 0;
 			if (!explicit && positionals.length) {
 				scripts.push(positionals[0].v);
 			}
-			(explicit ? positionals : positionals.slice(1)).forEach(p => paths(p.v, 'read'));
-			return sedWrites(flags, scripts) ? change('changes files in place or writes files (sed -i / w)') : READ;
+			const writes = sedWrites(flags, scripts);
+			(explicit ? positionals : positionals.slice(1)).forEach(p => paths(p.v, writes ? 'write' : 'read'));
+			return writes ? change('changes files in place or writes files (sed -i / w)') : READ;
 		}
 		case 'sort':
 			positionals.forEach(p => paths(p.v, 'read'));
@@ -1025,12 +1124,39 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 	return READ;
 }
 
+/** UI-210: the command behind `sudo`, `time`, `X=1`, `do`, `if` ... ([]: there is none, e.g. `done`, `for x in a b`). */
+function innerCommand(words: IWord[]): { readonly rest: IWord[]; readonly admin: boolean } {
+	let rest = words;
+	let admin = false;
+	for (; ;) {
+		const w = rest[0];
+		if (!w || w.quoted) {
+			return { rest, admin };
+		}
+		if (/^(?:[{}!]|time|then|do|else|elif|fi|done|esac|if|while|until|nohup|caffeinate|command|builtin|exec)$/.test(w.v) || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w.v)) {
+			rest = rest.slice(1);
+		} else if (/^(?:for|case|select|function)$/.test(w.v)) {
+			rest = [];
+		} else if (/^(?:sudo|doas|env|nice|timeout)$/.test(w.v)) {
+			admin ||= w.v === 'sudo' || w.v === 'doas';
+			let i = 1;
+			while (i < rest.length && (rest[i].v.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[i].v) || (w.v === 'timeout' && /^\d/.test(rest[i].v)))) {
+				i += /^-[ugnskh]$/.test(rest[i].v) && w.v !== 'env' ? 2 : 1;
+			}
+			rest = rest.slice(i);
+		} else {
+			return { rest, admin };
+		}
+	}
+}
+
 interface ICommandClassInternal {
 	kind: CommandKind;
 	push: boolean;
 	risks: RiskKind[];
 	reason: string;
 	paths: ICommandPath[];
+	acts: ICommandAct[];
 	gitContent: boolean;
 	search: boolean;
 	piped: boolean;
@@ -1042,7 +1168,7 @@ interface ICommandClassInternal {
 }
 
 function blank(kind: CommandKind, reason: string): ICommandClassInternal {
-	return { kind, push: false, risks: [], reason, paths: [], gitContent: false, search: false, piped: false, redirected: false, segments: [], subContent: false };
+	return { kind, push: false, risks: [], reason, paths: [], acts: [], gitContent: false, search: false, piped: false, redirected: false, segments: [], subContent: false };
 }
 
 const MAX_DEPTH = 6;
@@ -1064,6 +1190,7 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 		out.piped ||= inner.piped;
 		out.redirected ||= inner.redirected;
 		out.unfilterable ??= inner.unfilterable;
+		out.acts.push(...inner.acts);
 	};
 	let verdict: IVerdict = READ;
 	const add = (v: IVerdict) => { verdict = worse(verdict, v); };
@@ -1089,12 +1216,67 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 		const r = classifyInternal(t, windows, depth + 1);
 		segFacts = saved;
 		r.paths.forEach(p => out.paths.push({ ...p, base: [...cdChain, ...p.base] }));
-		merge(r);
+		merge({ ...r, acts: r.acts.map(a => a.here ? { ...a, here: [...cdChain, ...a.here] } : a) });
 		segFacts.gitContent ||= r.gitContent;
 		segFacts.search ||= r.search;
 		return r;
 	};
-	const recWords = (ws: IWord[]): IVerdict => simpleRule(ws, rec, recWords, (p, role) => out.paths.push({ path: p, base: [...cdChain], role }), windows);
+	const recWords = (ws: IWord[]): IVerdict => {
+		const from = out.paths.length;
+		const v = simpleRule(ws, rec, recWords, (p, role) => out.paths.push({ path: p, base: [...cdChain], role }), windows);
+		noteActs(ws, v, from);
+		return v;
+	};
+	/** UI-210: what a simple command does, and to which of its paths. `blind`: its paths were not read (behind sudo, X=1 ...). */
+	const noteActs = (ws: IWord[], v: IVerdict, from: number, blind = false): void => {
+		while (ws.length && !ws[0].quoted && /^(?:[{}!]|time)$/.test(ws[0].v)) {
+			ws = ws.slice(1);
+		}
+		const { rest, admin } = innerCommand(ws);
+		if (admin) {
+			out.acts.push({ effect: 'admin' });
+		}
+		if (rest.length === 0) {
+			return;
+		}
+		if (rest.length < ws.length || admin) {
+			const kept = segFacts;
+			segFacts = {};
+			const inner = (text: string): ICommandClassInternal => {
+				const c = classifyInternal(text, windows, depth + 1);
+				out.acts.push(...c.acts.map(a => ({ ...a, blind: true as const })));
+				return c;
+			};
+			const innerWords = (w: IWord[]): IVerdict => {
+				const iv = simpleRule(w, inner, innerWords, () => { }, windows);
+				noteActs(w, iv, out.paths.length, true);
+				return iv;
+			};
+			innerWords(rest);
+			segFacts = kept;
+			return;
+		}
+		const program = /^(?:\/(?:usr\/)?(?:local\/)?s?bin\/)?([^/]+)$/.exec(ws[0].v)?.[1] ?? ws[0].v;
+		const name = windows ? program.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '') : program;
+		if (SHELLS.has(name) && ws.slice(1).some(w => w.v === '-c' || /^-[a-z]*c$/.test(w.v))) {
+			return;
+		}
+		const acts = ws[0].dyn ? [{ effect: 'run' as const, program: 'a command whose name is computed', here: [...cdChain] }] : actsOfCommand(name, ws.slice(1).map(w => w.v), v.kind, [...cdChain]);
+		out.acts.push(...acts.map(a => blind ? { ...a, blind: true as const } : a));
+		if (blind) {
+			return;
+		}
+		const deletes = v.kind !== 'read' && (acts.some(a => a.effect === 'delete') || (name === 'find' && /^delete/.test(v.reason)));
+		const last = out.paths.length - 1;
+		for (let i = from; i < out.paths.length; i++) {
+			const p = out.paths[i];
+			if (deletes && !p.does && p.role !== 'cd') {
+				out.paths[i] = { ...p, does: 'delete' };
+			} else if (name === 'cp' && p.role === 'write' && i < last) {
+				out.paths[i] = { ...p, does: 'look' };
+			}
+		}
+	};
 	/** CI-217: the simple commands of the line: what each did with contents, and the operator after it */
 	const segments: { facts: ISegmentFacts; op: string | undefined; name: string; words: IWord[]; end: number; toFile: boolean }[] = [];
 	let segEnd = 0;
@@ -1136,7 +1318,8 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 					segToFile = true;
 					out.redirected = true;
 					add(change(`writes its output to a file (${tok.op} ${target.v})`));
-					out.paths.push({ path: target.v, base: [...cdChain], role: 'write' });
+					out.paths.push({ path: target.v, base: [...cdChain], role: 'write', redirect: true });
+					out.acts.push({ effect: 'change' });
 				}
 			} else if (!isNull) {
 				out.paths.push({ path: target.v, base: [...cdChain], role: 'read' });

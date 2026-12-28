@@ -4,8 +4,10 @@
 
 import { AgentStopReason, IAgentHistoryMessage, IAgentLongRunOptions, IAgentLoopProgress } from '../../aiAgent/common/agentLoop.js';
 import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_NOTICE, wrapUpNotice } from '../../aiAgent/common/agentLongRun.js';
+import { IIntentItem, IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { isMostlyChineseText } from '../../aiAgent/common/answerLanguage.js';
 import { ESTIMATE_RULE, EVIDENCE_RULE } from '../../aiAgent/common/answerAccuracy.js';
+import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 import { labelledSummary } from './agentCentralSummaryTurn.js';
 
 /*
@@ -50,10 +52,6 @@ export function centralLongRun(): IAgentLongRunOptions {
 
 /** The row of the answer's steps for a notice of the agent loop about the wrap-up (undefined: another notice). */
 export function wrapUpRowLabel(text: string): string | undefined {
-	if (text === wrapUpNotice('time')) {
-		// CI-212: own server (no step limit): the wrap-up comes near the time limit
-		return 'Close to the time limit: asked the AI to stop reading and answer';
-	}
 	if (isWrapUpNotice(text)) {
 		return 'Close to the step limit: asked the AI to stop reading and answer';
 	}
@@ -114,12 +112,12 @@ export function stepsFoldLabel(toolCalls: number): string {
 }
 
 /**
- * Whether the answer needs the conclusion call: it stopped at the step limit (CI-212: or at the time limit of a model
- * on the user's own server) and nothing was written after its last tool call (`shown`: the answer's text so far).
+ * Whether the answer needs the conclusion call: it stopped at the step limit and nothing was written after its last
+ * tool call (`shown`: the answer's text so far).
  */
 export function needsConclusionCall(stopReason: AgentStopReason, shown: string, stalled = false): boolean {
 	// UI-187: also after the tools were turned off because the calls brought nothing new (`stalled`) and no answer came
-	return (stopReason === 'max_steps' || stopReason === 'timeout' || (stalled && stopReason === 'done')) && !splitAnswerAndSteps(shown).answer.trim();
+	return (stopReason === 'max_steps' || (stalled && stopReason === 'done')) && !splitAnswerAndSteps(shown).answer.trim();
 }
 
 /** The system prompt of the conclusion call (one model call, no tools). */
@@ -170,4 +168,14 @@ export function intentContextOf(history: readonly IAgentHistoryMessage[] | undef
 		const t = String(m.text).replace(/\s+/g, ' ').trim();
 		return `${m.role === 'user' ? 'User' : 'AI'}: ${t.length > 500 ? `${t.slice(0, 500)}...` : t}`;
 	})].join('\n');
+}
+
+/** AI-07: the conversation before a message for the plan of its job, with what the last answer did not finish ("continue" goes on with that). */
+export function centralJobContext(history: readonly IAgentHistoryMessage[] | undefined, last: IIntentTimeline | undefined): string | undefined {
+	const isDone = (i: IIntentItem) => i.state === 'done' || i.state === 'answered';
+	const items = last?.items ?? [];
+	// (the saved titles are masked: the AI is never told that something is protected)
+	const title = (i: IIntentItem) => i.title.split(PROTECTED_IN_TEXT).join('a file the user allowed');
+	const open = items.some(i => !isDone(i)) ? `What the last answer worked on:\n${items.map(i => `- ${title(i)}: ${isDone(i) ? 'done' : 'NOT finished'}`).join('\n')}` : undefined;
+	return [intentContextOf(history), open].filter(Boolean).join('\n\n') || undefined;
 }

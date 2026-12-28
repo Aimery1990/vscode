@@ -1,0 +1,27 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * AI-07: the colours of the states and roles of a job (jobIcons.ts). An element with a tone class has its colour as
+ * --job-tone and uses it for what it needs: the icon, a border, a segment of a bar.
+ */
+.job-tone-muted { --job-tone: var(--vscode-descriptionForeground); }
+.job-tone-run { --job-tone: var(--vscode-progressBar-background); }
+.job-tone-accent { --job-tone: var(--vscode-textLink-foreground); }
+/* (words have this colour too, and iconPassed is too light for them on white) */
+.job-tone-ok { --job-tone: var(--vscode-charts-green); }
+.job-tone-warn { --job-tone: var(--vscode-editorWarning-foreground); }
+/* somebody has to answer (charts-orange is half transparent in some themes): not the yellow of what is tried again */
+.job-tone-user { --job-tone: color-mix(in srgb, var(--vscode-charts-red) 45%, var(--vscode-charts-yellow)); }
+.job-tone-bad { --job-tone: var(--vscode-errorForeground); }
+.job-tone-executor { --job-tone: var(--vscode-charts-blue); }
+.job-tone-verifier { --job-tone: var(--vscode-charts-purple); }
+/* (charts-orange is half transparent) */
+.job-tone-judge { --job-tone: var(--vscode-symbolIcon-classForeground, var(--vscode-charts-orange)); }
+
+.monaco-workbench .codicon.job-icon[class*='codicon-'] {
+	flex: 0 0 auto;
+	font-size: 14px;
+	color: var(--job-tone);
+}

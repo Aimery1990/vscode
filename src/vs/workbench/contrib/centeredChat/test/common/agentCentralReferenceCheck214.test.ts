@@ -80,6 +80,19 @@ suite('CI-214 reference check: only real code references', () => {
 		assert.match(shown, /this code reference was not found in the project: `src\/vs\/foo\/doesNotExist\.ts`/);
 	});
 
+	test('AI-39 Agent Central: the look-up of a name knows which files were changed here; without a name it does not have to', async () => {
+		const calls: IReferenceQuery[] = [];
+		const seen = new SeenInToolResults();
+		['/tmp/work/report.py', '/p/src/a.ts', '/tmp/work/report.py'].forEach(p => seen.changed.add(p));
+		const check = createCentralReferenceCheck({ lookUp: lookUp(calls), folders: () => ['/p', '/tmp'], ignore: [], seen, onRow: () => { }, onToken: () => { }, now: () => 0 });
+		await check('I wrote `make_week_report`.', { stepsLeft: 5 }, CancellationToken.None);
+		await check('It is in src/vs/foo/doesNotExist.ts.', { stepsLeft: 5 }, CancellationToken.None);
+		assert.deepStrictEqual(calls, [
+			{ paths: [], names: ['make_week_report'], changed: ['/tmp/work/report.py', '/p/src/a.ts'] },
+			{ paths: [{ path: 'src/vs/foo/doesNotExist.ts' }], names: [] }
+		]);
+	});
+
 	test('a sent-back answer is replaced by the corrected one: one answer, not the first plus a second summary', () => {
 		const guard = new AgentCentralClaimGuard();
 		guard.recordCall('anyagent_read_file', 'ok');

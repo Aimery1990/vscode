@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { QWEN_TTS_US_REGION_ERROR } from '../../common/qwenTts.js';
-import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../common/ttsProviderOptions.js';
+import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsModelsOfAccounts, ttsVoicesFor } from '../../common/ttsProviderOptions.js';
 
 const SG = { id: 'sg', providerId: 'aliyun', customUrl: 'https://ws-abc123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', cachedModels: ['qwen-plus', 'qwen3-max', 'qwen3-tts-flash', 'qwen3-tts-flash-realtime', 'qwen3-tts-flash-2025-11-27', 'deepseek-v3'] };
 const US = { id: 'us', providerId: 'aliyun', customUrl: 'https://dashscope-us.aliyuncs.com/compatible-mode/v1', cachedModels: ['qwen-plus', 'qwen3-tts-flash'] };
@@ -33,9 +33,9 @@ suite('TTS options per credential (CI-29)', () => {
 		assert.deepStrictEqual(ttsFormatsFor('openai').map(f => f.value), ['mp3', 'wav', 'opus', 'aac']);
 	});
 
-	test('reconcile: the stored Aliyun + Gemini model + Kore + MP3 card is corrected', () => {
+	test('reconcile: the format is corrected, a stored model or voice is never replaced (CI-298)', () => {
 		const r = reconcileTtsSelection('aliyun', SG, { model: 'gemini-2.5-flash-preview-tts', voice: 'Kore', format: 'mp3' });
-		assert.deepStrictEqual({ model: r.model, voice: r.voice, format: r.format, changed: r.changed, unavailable: r.unavailable }, { model: 'qwen3-tts-flash', voice: 'Cherry', format: 'wav', changed: ['model', 'voice', 'format'], unavailable: undefined });
+		assert.deepStrictEqual({ model: r.model, voice: r.voice, format: r.format, changed: r.changed, unavailable: r.unavailable }, { model: 'gemini-2.5-flash-preview-tts', voice: 'Kore', format: 'wav', changed: ['format'], unavailable: undefined });
 	});
 
 	test('reconcile: a fitting selection is kept (voice case normalized)', () => {
@@ -45,18 +45,25 @@ suite('TTS options per credential (CI-29)', () => {
 		assert.deepStrictEqual(o.changed, []);
 	});
 
-	test('reconcile: switching to Gemini / OpenAI resets what does not fit', () => {
-		const g = reconcileTtsSelection('gemini', GEM, { model: 'qwen3-tts-flash', voice: 'Cherry', format: 'wav' });
-		assert.deepStrictEqual([g.model, g.voice, g.format, g.changed], ['gemini-2.5-flash-preview-tts', 'Kore', 'wav', ['model', 'voice']]);
-		const o = reconcileTtsSelection('openai', OAI, { model: 'gemini-2.5-flash-preview-tts', voice: 'Kore', format: 'wav' });
-		assert.deepStrictEqual([o.model, o.voice, o.format, o.changed], ['tts-1', 'alloy', 'wav', ['model', 'voice']]);
-		const c = reconcileTtsSelection('custom-openai', undefined, { model: 'my-local-tts', voice: 'alloy', format: 'mp3' });
+	test('reconcile: switching the account to Gemini / OpenAI: a model of the old account is not picked any more, no other one is taken', () => {
+		const g = reconcileTtsSelection('gemini', GEM, { model: 'qwen3-tts-flash', voice: 'Cherry', format: 'wav' }, true);
+		assert.deepStrictEqual([g.model, g.voice, g.format, g.changed], ['', 'Kore', 'wav', ['model', 'voice']]);
+		const o = reconcileTtsSelection('openai', OAI, { model: 'gemini-2.5-flash-preview-tts', voice: 'Kore', format: 'wav' }, true);
+		assert.deepStrictEqual([o.model, o.voice, o.format, o.changed], ['', 'alloy', 'wav', ['model', 'voice']]);
+		const c = reconcileTtsSelection('custom-openai', undefined, { model: 'my-local-tts', voice: 'alloy', format: 'mp3' }, true);
 		assert.deepStrictEqual([c.model, c.changed], ['my-local-tts', []], 'a custom endpoint keeps a custom model id');
 	});
 
-	test('reconcile: the US Aliyun credential is flagged with the region message, never a Gemini model', () => {
+	test('reconcile: the US Aliyun credential is flagged with the region message, the stored model stays', () => {
 		const r = reconcileTtsSelection('aliyun', US, { model: 'gemini-2.5-flash-preview-tts', voice: 'Kore', format: 'mp3' });
 		assert.strictEqual(r.unavailable, QWEN_TTS_US_REGION_ERROR);
-		assert.strictEqual(r.model, 'qwen3-tts-flash');
+		assert.strictEqual(r.model, 'gemini-2.5-flash-preview-tts');
+	});
+
+	test('CI-298: a card without an account offers the speech models of all accounts, each with its account; chat-only providers offer none', () => {
+		const all = [{ id: 'o', name: 'My OpenAI', providerId: 'openai' }, { id: 'd', name: 'Chat only', providerId: 'deepseek' }, { id: 'c', name: 'Own server', providerId: 'custom-openai', cachedModels: ['chat', 'my-tts'] }];
+		const list = ttsModelsOfAccounts(all).map(m => `${m.account.id}/${m.id}/${m.badge}`);
+		assert.ok(list.includes('o/tts-1/My OpenAI') && list.includes('c/my-tts/Own server'));
+		assert.ok(!list.some(x => x.startsWith('d/') || x.includes('/chat/')));
 	});
 });

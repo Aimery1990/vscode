@@ -57,7 +57,7 @@ suite('UI-181 folder index (shared process)', () => {
 	test('one index for every user of the folder: the second reads no file again; a changed file is read on the next refresh; the index is never indexed', async () => {
 		const app = join(root, 'repo', 'app');
 		const first = new ProjectMapNodeService(new NullLogService());
-		const mapFile = (await first.folderPlace({ folder: app })).mapFile;
+		const mapFile = (await first.folderPlace({ folder: app })).mapFile!;
 		const built = await first.refresh(request(app, { mapFile }));
 		assert.deepStrictEqual([built.files, built.read, built.reused], [2, 2, 0]);
 		const saved = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
@@ -83,7 +83,7 @@ suite('UI-181 folder index (shared process)', () => {
 		await old.refresh(request(plain, { mapFile: oldFile }));
 		assert.ok(fs.readFileSync(oldFile, 'utf8').startsWith(codeMapFileStart(plain)));
 		const svc = new ProjectMapNodeService(new NullLogService());
-		const mapFile = (await svc.folderPlace({ folder: plain })).mapFile;
+		const mapFile = (await svc.folderPlace({ folder: plain })).mapFile!;
 		const seeded = await svc.refresh(request(plain, { mapFile, seedFile: oldFile }));
 		assert.deepStrictEqual([seeded.read, seeded.reused], [0, 1]);
 		assert.ok(fs.existsSync(mapFile));
@@ -101,7 +101,7 @@ suite('UI-181 folder index (shared process)', () => {
 		try {
 			const place = await new ProjectMapNodeService(new NullLogService()).folderPlace({ folder: ro });
 			assert.strictEqual(place.inFolder, false);
-			assert.ok(place.mapFile.startsWith(join(root, 'home', '.anyagent', 'folder_indexes', 'readonly_')), place.mapFile);
+			assert.ok(place.mapFile?.startsWith(join(root, 'home', '.anyagent', 'folder_indexes', 'readonly_')), place.mapFile);
 			assert.ok(!fs.existsSync(join(ro, '.anyagent')));
 		} finally {
 			process.env.HOME = home;

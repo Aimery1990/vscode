@@ -22,7 +22,9 @@ import { checkLinkCondition, ILinkConditionProblem, linkConditionErrorSentence }
 import { nodeBadgeGoesBelow } from '../common/workflowNodeBadgePlacement.js';
 import { workflowVariableKeys } from '../common/workflowTemplateInputs.js';
 import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
-import { serializeFlowchart, withoutTransientFields } from '../common/workflowTransientFields.js';
+import { canvasFileOpenErrorMessage } from '../common/workflowCanvasFile.js';
+import { clearComponentResults, COMPONENT_RESULT_MERGE_KEYS, dropResultsOfRemovedRuns } from '../common/componentLastResults.js';
+import { serializeFlowchart } from '../common/workflowTransientFields.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
@@ -66,6 +68,7 @@ import { defaultScheduleConfig, describeSchedule, pickScheduleConfig } from '../
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { accShortenedHint } from '../../customModules/browser/componentCardStyles.js';
+import { OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -81,6 +84,7 @@ import { IPlacedLinkLabel, isManualLabelPosition, personLabelPosition, placeLink
 import { CAPSULE_RUN_CLASSES, isEarlierValueWorthShowing, resolveCapsuleRunState } from '../common/capsuleRunState.js';
 import { effectiveWaypoints, hasManualWaypoints, LinkRouteCache, routeLinks } from '../common/workflowLinkRouting.js';
 import { resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { ttsModelLabel } from '../../customModules/common/ttsCardSettings.js';
 import {
 	WorkflowToPythonConverter,
 	PythonToWorkflowParser,
@@ -103,6 +107,7 @@ import {
 } from '../common/workflowExecutionModel.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 import { attachInputSuggestions, IInputSuggestion } from '../../customModules/browser/modelPickerField.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 export interface INodeVariable {
 	name: string;
@@ -1153,7 +1158,9 @@ export class WorkflowEditor extends EditorPane {
 				let parsed: IRawFlowchartFile | null | undefined;
 				try {
 					parsed = JSON.parse(content.value.toString());
-				} catch {
+				} catch (err) {
+					// CI-241: said, not hidden (the canvas shows empty; a run reads the file and stops with the same error)
+					this._notificationService.error(canvasFileOpenErrorMessage(this._flowchartJsonUri.fsPath, err instanceof Error ? err.message : String(err)));
 					parsed = {};
 				}
 				if (this._subWorkflowTicket && this._workflowUri && Array.isArray(parsed?.nodes)) {
@@ -1251,63 +1258,33 @@ export class WorkflowEditor extends EditorPane {
 					}
 				}
 
-				// Sync back to snapshot if missing in snapshot (a Sub-Workflow ticket keeps its definition file only)
-				if (this._workflowUri && !this._subWorkflowTicket) {
-					const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-					if (snapshot && (!snapshot.customMetadata || !snapshot.customMetadata['flowchartJson'])) {
-						snapshot.customMetadata = {
-							...(snapshot.customMetadata || {}),
-							flowchartJson: serializeFlowchart(this._data, 2)
-						};
-						await this._entityPersistenceService.saveSnapshot(snapshot);
-					}
-				}
 			} else if (this._subWorkflowTicket) {
 				// A Sub-Workflow ticket without a definition file: an empty canvas, written on the first edit
 				this._data = { nodes: [], links: [], routingMode: 'orthogonal' };
 				this._activeRoutingMode = 'orthogonal';
 			} else {
-				// Check if snapshot has flowchartJson backup first
-				let restored = false;
-				if (this._workflowUri) {
-					const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-					if (snapshot?.customMetadata?.['flowchartJson']) {
-						try {
-							const parsed = JSON.parse(snapshot.customMetadata['flowchartJson']);
-							if (Array.isArray(parsed.nodes) && Array.isArray(parsed.links)) {
-								this._data = parsed;
-								restored = true;
-							}
-						} catch {
-							// ignore
-						}
-					}
-				}
-
-				if (!restored) {
-					// No existing flowchart, create a standard ProcessOn templates structure!
-					this._data = {
-						nodes: [
-							{ id: 'start', type: 'circle', x: 100, y: 150, width: 60, height: 60, label: 'Start' },
-							{ id: 'task1', type: 'round-rect', x: 230, y: 145, width: 100, height: 50, label: 'Initialize' },
-							{ id: 'decision', type: 'diamond', x: 400, y: 130, width: 80, height: 80, label: 'Is Approved?' },
-							{ id: 'opt1', type: 'rect', x: 550, y: 80, width: 90, height: 45, label: 'Option 1' },
-							{ id: 'opt2', type: 'rect', x: 550, y: 210, width: 90, height: 45, label: 'Option 2' },
-							{ id: 'end', type: 'circle', x: 720, y: 150, width: 60, height: 60, label: 'End' }
-						],
-						links: [
-							{ id: 'link1', from: 'start', to: 'task1', style: 'arrow-single' },
-							{ id: 'link2', from: 'task1', to: 'decision', style: 'arrow-single' },
-							{ id: 'link3', from: 'decision', to: 'opt1', style: 'arrow-single', label: 'Yes' },
-							{ id: 'link4', from: 'decision', to: 'opt2', style: 'arrow-single', label: 'No' },
-							{ id: 'link5', from: 'opt1', to: 'end', style: 'arrow-single' },
-							{ id: 'link6', from: 'opt2', to: 'end', style: 'arrow-single' }
-						],
-						routingMode: 'orthogonal',
-						// CI-155: a new workflow puts each run's results in its own folder
-						runFolders: true
-					};
-				}
+				// No canvas file yet: a starter canvas (CI-241: there is no second, in-memory copy of a canvas to restore from)
+				this._data = {
+					nodes: [
+						{ id: 'start', type: 'circle', x: 100, y: 150, width: 60, height: 60, label: 'Start' },
+						{ id: 'task1', type: 'round-rect', x: 230, y: 145, width: 100, height: 50, label: 'Initialize' },
+						{ id: 'decision', type: 'diamond', x: 400, y: 130, width: 80, height: 80, label: 'Is Approved?' },
+						{ id: 'opt1', type: 'rect', x: 550, y: 80, width: 90, height: 45, label: 'Option 1' },
+						{ id: 'opt2', type: 'rect', x: 550, y: 210, width: 90, height: 45, label: 'Option 2' },
+						{ id: 'end', type: 'circle', x: 720, y: 150, width: 60, height: 60, label: 'End' }
+					],
+					links: [
+						{ id: 'link1', from: 'start', to: 'task1', style: 'arrow-single' },
+						{ id: 'link2', from: 'task1', to: 'decision', style: 'arrow-single' },
+						{ id: 'link3', from: 'decision', to: 'opt1', style: 'arrow-single', label: 'Yes' },
+						{ id: 'link4', from: 'decision', to: 'opt2', style: 'arrow-single', label: 'No' },
+						{ id: 'link5', from: 'opt1', to: 'end', style: 'arrow-single' },
+						{ id: 'link6', from: 'opt2', to: 'end', style: 'arrow-single' }
+					],
+					routingMode: 'orthogonal',
+					// CI-155: a new workflow puts each run's results in its own folder
+					runFolders: true
+				};
 				this._activeRoutingMode = this._data.routingMode || 'orthogonal';
 				await this._saveFlowchartData(true);
 			}
@@ -1453,18 +1430,6 @@ export class WorkflowEditor extends EditorPane {
 			this._syncPeerEditors();
 
 			if (this._workflowUri) {
-				// 2. Persist lightweight structural copy into Entity Persistence Snapshot (strip multi-MB voice audioDataUrl already saved in workflow_flowchart.json)
-				const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-				if (snapshot) {
-					const lightFlowchartJson = jsonStr.length > 500_000
-						? JSON.stringify(this._data, (key, value) => key === 'audioDataUrl' ? undefined : withoutTransientFields(key, value))
-						: jsonStr;
-					snapshot.customMetadata = {
-						...(snapshot.customMetadata || {}),
-						flowchartJson: lightFlowchartJson
-					};
-					await this._entityPersistenceService.saveSnapshot(snapshot);
-				}
 				void this._reportSubWorkflowCallCycle(this._workflowUri);
 			}
 		} catch (err) {
@@ -1690,6 +1655,20 @@ export class WorkflowEditor extends EditorPane {
 			this._addDisplayInspectorCard(card);
 		}));
 
+		this._contentDisposables.add(this._workflowExecutionService.onDidRemoveRuns(({ workflowUri, runIds }) => {
+			if (!this._workflowUri || workflowUri !== this._workflowUri.toString() || this._dropResultsOfRemovedRuns(runIds ? new Set(runIds) : 'all') === 0) {
+				return;
+			}
+			if (!this._canvasSync.isLocked()) {
+				this._saveFlowchartData(true);
+			}
+			this._renderNodes();
+			this._drawLinks();
+			if (this._inspectorEl) {
+				this._renderInspector(this._inspectorEl);
+			}
+		}));
+
 		this._contentDisposables.add(this._workflowExecutionService.onDidUpdateNodeComponents(({ workflowUri, nodeId, node }) => {
 			if (!this._workflowUri || workflowUri !== this._workflowUri.toString()) {
 				return;
@@ -1711,15 +1690,8 @@ export class WorkflowEditor extends EditorPane {
 						}
 						if (dstStep.component) {
 							// Merge ONLY runtime execution telemetry — NEVER overwrite user-edited configuration (outputSpecs, parameters, wfDisplayValue, pythonCode, etc.)
-							const runtimeOnlyKeys = [
-								'lastExecutionStatus', 'lastExecutionDurationMs', 'lastExecutedAt',
-								'lastExecutionOutput', 'lastExecutionLog', 'lastExecutionInputs',
-								'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
-								'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders',
-								'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-								'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
-							];
-							for (const rk of runtimeOnlyKeys) {
+							// CI-241: the one shared key list (componentLastResults.ts), incl. the run the results came from
+							for (const rk of COMPONENT_RESULT_MERGE_KEYS) {
 								const runtimeValue: unknown = Reflect.get(srcComp, rk);
 								if (runtimeValue !== undefined) {
 									Object.assign(dstStep.component, { [rk]: runtimeValue });
@@ -4033,6 +4005,15 @@ export class WorkflowEditor extends EditorPane {
 			};
 		};
 
+		// UI-217: an AI's answer: with Markdown it has the button "Format" / "Plain text"
+		const showAiText = (titleRow: HTMLElement, pre: HTMLElement, text: string) => {
+			const format = new OutputFormatView(this._instantiationService.createInstance(OutputFormatHost), `${this._workflowUri?.toString() ?? ''}#trace#${step.fieldId || step.fieldLabel}`);
+			format.button.style.marginLeft = 'auto';
+			titleRow.style.flexWrap = 'wrap'; // in a narrow panel the buttons go under the title, never out of the box
+			titleRow.insertBefore(format.button, titleRow.lastElementChild);
+			format.show(pre, { text });
+		};
+
 		// 1. Python Primitive Trace
 		if (step.fieldType === 'python') {
 			if (d.pythonPath || d.exitCode !== undefined) {
@@ -4100,7 +4081,7 @@ export class WorkflowEditor extends EditorPane {
 				const fullResp = String(d.response).trim();
 				attachTraceCopyBtn(rTitleRow, 'Copy Response', () => fullResp, 'AI Model Response copied to clipboard.');
 				const rPre = append(respSec, $('pre.workflow-trace-pre'));
-				rPre.textContent = fullResp;
+				showAiText(rTitleRow, rPre, fullResp);
 			}
 		}
 		// 3. Browser Primitive Trace
@@ -4220,7 +4201,11 @@ export class WorkflowEditor extends EditorPane {
 			const fullGeneric = typeof step.output === 'object' && step.output !== null ? JSON.stringify(step.output, null, 2) : String(step.output ?? '(empty)');
 			attachTraceCopyBtn(gTitleRow, 'Copy', () => fullGeneric, 'Step output value copied to clipboard.');
 			const gPre = append(gSec, $('pre.workflow-trace-pre'));
-			gPre.textContent = fullGeneric;
+			if (step.fieldType === 'ai_agent' && typeof step.output === 'string') {
+				showAiText(gTitleRow, gPre, fullGeneric);
+			} else {
+				gPre.textContent = fullGeneric;
+			}
 		}
 
 		if (step.error) {
@@ -4631,31 +4616,23 @@ export class WorkflowEditor extends EditorPane {
 		this._switchDrawerTab(this._activeDrawerTab);
 	}
 
+	/**
+	 * CI-241: drops (in memory) the component results of runs the user removed (deleted, cleared, Reset away). Not for a
+	 * Sub-Workflow ticket canvas or a plain diagram (their results come from other runs). Returns how many were dropped.
+	 */
+	private _dropResultsOfRemovedRuns(removed: ReadonlySet<string> | 'all'): number {
+		if (!this._workflowUri || this._subWorkflowTicket || this._isPureDiagram || !this._data) {
+			return 0;
+		}
+		return dropResultsOfRemovedRuns(this._data, removed);
+	}
+
 	private _clearNodeComponentsExecutionData(node: IFlowchartNode): void {
 		if (!Array.isArray(node.pipeline)) {
 			return;
 		}
 		for (const step of node.pipeline) {
-			const comp = wfComponent(step?.component);
-			if (!comp) { continue; }
-			delete comp.lastExecutionOutput;
-			delete comp.lastExecutionLog;
-			delete comp.lastExecutionStatus;
-			delete comp.lastExecutionDurationMs;
-			delete comp.lastExecutedAt;
-			delete comp.lastExecutionExitCode;
-			delete comp.lastAiAgentRun;
-			delete comp.lastPromptTurns;
-			delete comp.lastPromptCheck;
-			delete comp.lastExecutionInputs;
-			delete comp.lastSentPrompt;
-			delete comp.pythonOutput;
-			delete comp.pythonResult;
-			delete comp.pythonStructuredData;
-			delete comp.structuredData;
-			delete comp.debugPromptOutput;
-			delete comp.debugSqlOutput;
-			delete comp.debugOutput;
+			clearComponentResults(step?.component);
 		}
 		const schemaInput = this._nodeEditorInputsByNodeId.get(node.id);
 		if (schemaInput && !schemaInput.isDisposed() && schemaInput.draftModule) {
@@ -5404,7 +5381,7 @@ export class WorkflowEditor extends EditorPane {
 					return;
 				}
 				const rect = targetEl.getBoundingClientRect();
-				const tip = append(this._targetWindow.document.body, $('div.workflow-toolbox-instant-tooltip', {
+				const tip = append(overlayHostOf(this._targetWindow), $('div.workflow-toolbox-instant-tooltip', {
 					style: `position: fixed; z-index: 100000; pointer-events: none; font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif); background: rgba(15, 23, 42, 0.96); border: 1px solid ${accentColor}; border-left: 3px solid ${accentColor}; border-radius: 7px; padding: 7px 11px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75); max-width: 260px; display: flex; flex-direction: column; gap: 3px; backdrop-filter: blur(6px);`
 				}));
 				append(tip, $('div', {
@@ -5464,7 +5441,7 @@ export class WorkflowEditor extends EditorPane {
 			};
 		}
 
-		this._targetWindow.document.body.appendChild(popover);
+		overlayHostOf(this._targetWindow).appendChild(popover);
 
 		const dismiss = (e: MouseEvent) => {
 			if (!popover.contains(e.target as Node) && e.target !== anchorEl) {
@@ -5574,7 +5551,7 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._ticketHoverPopoverEl) {
 			this._ticketHoverPopoverEl = document.createElement('div');
 			this._ticketHoverPopoverEl.className = 'workflow-ticket-popover';
-			this._targetWindow.document.body.appendChild(this._ticketHoverPopoverEl);
+			overlayHostOf(this._targetWindow).appendChild(this._ticketHoverPopoverEl);
 
 			this._ticketHoverPopoverEl.addEventListener('mouseenter', () => {
 				if (this._ticketHoverTimeout) {
@@ -5986,7 +5963,7 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._pythonStepHoverPopoverEl) {
 			this._pythonStepHoverPopoverEl = document.createElement('div');
 			this._pythonStepHoverPopoverEl.className = 'workflow-python-step-popover';
-			this._targetWindow.document.body.appendChild(this._pythonStepHoverPopoverEl);
+			overlayHostOf(this._targetWindow).appendChild(this._pythonStepHoverPopoverEl);
 
 			this._pythonStepHoverPopoverEl.addEventListener('mouseenter', () => {
 				if (this._pythonStepHoverHideTimeout) {
@@ -6075,7 +6052,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 				case 'tts': {
 					metadataLabel = 'Model';
-					metadataValue = (comp.targetModel || (comp.targetProvider === 'openai' ? 'tts-1' : 'gemini-2.5-flash-preview-tts')).trim();
+					metadataValue = ttsModelLabel(comp.targetModel).trim();
 					break;
 				}
 				case 'media_player': {
@@ -6968,7 +6945,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 				dropdownEl = document.createElement('div');
 				dropdownEl.className = 'pipeline-autocomplete-dropdown';
-				this._targetWindow.document.body.appendChild(dropdownEl);
+				overlayHostOf(this._targetWindow).appendChild(dropdownEl);
 				this._activePipelineDropdown = dropdownEl;
 			}
 
@@ -10165,7 +10142,7 @@ export class WorkflowEditor extends EditorPane {
 					if (compStyle.color) {
 						ghostEl.style.color = compStyle.color;
 					}
-					this._targetWindow.document.body.appendChild(ghostEl);
+					overlayHostOf(this._targetWindow).appendChild(ghostEl);
 				}
 
 				if (!isDragging) {
@@ -17322,7 +17299,7 @@ export class WorkflowEditor extends EditorPane {
 	private _showContextMenu(x: number, y: number, targetType: 'node' | 'link' | 'canvas', targetId: string): void {
 		this._closeContextMenu();
 
-		const menu = append(this._targetWindow.document.body, $('.workflow-context-menu'));
+		const menu = append(overlayHostOf(this._targetWindow), $('.workflow-context-menu'));
 		this._contextMenuEl = menu;
 		menu.style.position = 'fixed';
 		menu.style.left = `${x}px`;
@@ -18433,15 +18410,7 @@ export class WorkflowEditor extends EditorPane {
 		const clonedStep: INodePipelineStep = JSON.parse(JSON.stringify(step));
 		if (clonedStep.component) {
 			const compAny = wfComponent(clonedStep.component);
-			delete compAny.lastExecutionLog;
-			delete compAny.lastExecutionOutput;
-			delete compAny.lastExecutionStatus;
-			delete compAny.lastExecutionDurationMs;
-			delete compAny.lastExecutedAt;
-			delete compAny.lastExecutionExitCode;
-			delete compAny.lastAiAgentRun;
-			delete compAny.lastPromptTurns;
-			delete compAny.lastPromptCheck;
+			clearComponentResults(compAny);
 		}
 		const varNames = this._extractStepVariableNames(clonedStep);
 		const sourceVars: Array<{ name: string; initialValue: string; expression?: string }> = [];
@@ -18674,15 +18643,7 @@ export class WorkflowEditor extends EditorPane {
 		// Strip transient runtime execution logs/status from copied component while preserving all config & params
 		if (clonedStep.component) {
 			const compAny = wfComponent(clonedStep.component);
-			delete compAny.lastExecutionLog;
-			delete compAny.lastExecutionOutput;
-			delete compAny.lastExecutionStatus;
-			delete compAny.lastExecutionDurationMs;
-			delete compAny.lastExecutedAt;
-			delete compAny.lastExecutionExitCode;
-			delete compAny.lastAiAgentRun;
-			delete compAny.lastPromptTurns;
-			delete compAny.lastPromptCheck;
+			clearComponentResults(compAny);
 		}
 
 		const varNames = this._extractStepVariableNames(clonedStep);
@@ -19063,7 +19024,7 @@ export class WorkflowEditor extends EditorPane {
 			return;
 		}
 
-		const menu = append(this._targetWindow.document.body, $('.workflow-context-menu'));
+		const menu = append(overlayHostOf(this._targetWindow), $('.workflow-context-menu'));
 		this._contextMenuEl = menu;
 		menu.style.position = 'fixed';
 		menu.style.left = `${x}px`;
@@ -20348,7 +20309,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		const rect = anchorEl.getBoundingClientRect();
-		const menuEl = append(this._targetWindow.document.body, $('.workflow-export-floating-menu'));
+		const menuEl = append(overlayHostOf(this._targetWindow), $('.workflow-export-floating-menu'));
 		wfExportFloatingMenus.set(targetDocument, menuEl);
 		menuEl.style.position = 'fixed';
 		menuEl.style.top = `${rect.bottom + 6}px`;
@@ -21018,9 +20979,10 @@ export class WorkflowEditor extends EditorPane {
 			return undefined;
 		}
 
-		const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-		const workflowId = snapshot?.ticketId || (this.input as WorkflowEditorInput)?.workflowName || this._workflowUri.path.split('/').pop() || 'workflow';
-		const workflowName = snapshot?.entityName || (this.input as WorkflowEditorInput)?.workflowName || workflowId;
+		// CI-242: the file is named after the workflow's folder (its Ticket Path), never after the in-memory snapshot
+		// (a stale snapshot used to make a second .workflow.py)
+		const workflowId = this._workflowUri.path.split('/').filter(Boolean).pop() || (this.input as WorkflowEditorInput)?.workflowName || 'workflow';
+		const workflowName = (this.input as WorkflowEditorInput)?.workflowName || workflowId;
 		const safeId = workflowId.replace(/[^a-zA-Z0-9_-]/g, '_');
 
 		const pyFileUri = this._isPureDiagram
@@ -21852,6 +21814,7 @@ export class WorkflowEditor extends EditorPane {
 
 		schemaInput.isFlowchartNodeMode = true;
 		schemaInput.nodeId = targetNodeId;
+		schemaInput.workflowUriProvider = () => this._workflowUri;
 		schemaInput.draftModule = draftModule;
 		// UI-134: the panel's "Node text" section (title and the line under it); an edit is saved at once, one undo step
 		const nodeText = readNodeText(node);

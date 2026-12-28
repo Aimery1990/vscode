@@ -41,14 +41,14 @@ suite('UI-185 Agent Central: the conclusion first', () => {
 		assert.ok(AGENT_CENTRAL_ANSWER_RULE.length < 1400, `rule is ${AGENT_CENTRAL_ANSWER_RULE.length} chars`);
 	});
 
-	test('wrap-up wiring: Agent Central uses the CI-191 wrap-up (told at step 34 of 40), tools off for the last 3 steps', () => {
+	test('wrap-up wiring: Agent Central uses the CI-191 wrap-up (told at step 255 of 300), tools off for the last 3 steps', () => {
 		const lr = centralLongRun();
 		assert.strictEqual(lr.wrapUp, AGENT_CENTRAL_WRAP_UP);
 		assert.strictEqual(lr.stubs, undefined, 'no stubs: Agent Central keeps its CI-188 compaction');
 		assert.strictEqual(lr.foldAtChars, undefined, 'no notes call');
 		const state = (steps: number) => ({ steps, maxSteps: AGENT_CENTRAL_MAX_STEPS, tokens: 0, lastStepTokens: 0, elapsedMs: 0, avgStepMs: 0 });
-		assert.strictEqual(wrapUpDue(state(33), lr.wrapUp), undefined);
-		assert.strictEqual(wrapUpDue(state(34), lr.wrapUp), 'steps');
+		assert.strictEqual(wrapUpDue(state(254), lr.wrapUp), undefined);
+		assert.strictEqual(wrapUpDue(state(255), lr.wrapUp), 'steps');
 		assert.strictEqual(toolsOffDue(lr.wrapUp, 4, 'steps'), false);
 		assert.strictEqual(toolsOffDue(lr.wrapUp, 3, 'steps'), true);
 		assert.strictEqual(toolsOffDue(lr.wrapUp, undefined, 'time'), true, 'a wrap-up for the time limit turns the tools off');

@@ -6,7 +6,9 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { AgentStopReason, IAgentLoopProgress, redactSecret } from './agentLoop.js';
 import { CACHED_INPUT_WEIGHT } from './agentLongRun.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
-import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
+import { IIntentResume, IIntentTimeline, mapIntentResume, planOfCappedRun, readIntentResume } from './intentPlan.js';
+import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from './protectedRecord.js';
+import { COPY_LINES_TOOL, DELETE_FILE_TOOL, EDIT_FILE_TOOL, headTail, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
 
 /*
  * CI-191 (ANYAG-0842): an AI Agent card run that stopped before it finished (a limit, Stop or an error) keeps its
@@ -25,6 +27,22 @@ export interface IAiAgentRoundTotals {
 	readonly durationMs: number;
 }
 
+/** AI-07: the job of a run (orchestration/jobModel.ts) as a saved value names it. The job itself is in the run log (browser/orchestration/savedJob.ts reads it). */
+export interface IJobRef {
+	readonly id: string;
+	/** The log that holds it: its name without the ending (runLogFiles). Undefined: the run had no log. */
+	readonly log?: string;
+}
+
+/** The job as the record of a run names it: what is shown before its log is read. */
+export interface IJobRecord extends IJobRef {
+	/** The tasks that are worked on themselves (jobCounts), and how many of them are done. */
+	readonly tasks: number;
+	readonly done: number;
+	/** UI-223: how many tool calls it made, also outside of the steps (missing: saved before that was counted). */
+	readonly calls?: number;
+}
+
 /** What a stopped run saves so "Continue" can go on from it. */
 export interface IAiAgentProgress {
 	readonly version: 1;
@@ -37,10 +55,21 @@ export interface IAiAgentProgress {
 	/** The totals of all rounds so far. */
 	readonly totals: IAiAgentRoundTotals;
 	readonly savedAt: string;
+	/** CI-247: the plan, with the items set aside and the rounds each item had. */
+	readonly plan?: IIntentResume;
+	/** CI-259: where the restore points of the run are (browser/restorePointRun.ts). */
+	readonly restorePoints?: string;
+	/** AI-07: the job Continue goes on with (undefined: a run from before the agent engine). */
+	readonly job?: IJobRef;
+	/** AI-07: the conversation each task that is not done was left in (notes and last steps, secrets masked), by the id of the task. */
+	readonly tasks?: Readonly<Record<string, string>>;
 }
 
 /** The progress text is at most this long (it is saved in the card value and sent to the model on Continue). */
 export const AI_AGENT_PROGRESS_MAX_CHARS = 40000;
+/** AI-07: the same for what one task of a job was left in, and for all of them together (then each gets less). */
+export const JOB_TASK_LEFT_MAX_CHARS = 12000;
+export const JOB_TASKS_LEFT_MAX_CHARS = 120000;
 
 export const ZERO_TOTALS: IAiAgentRoundTotals = { steps: 0, toolCalls: 0, input: 0, output: 0, cached: 0, durationMs: 0 };
 
@@ -60,6 +89,20 @@ export function pickTotals(v: unknown): IAiAgentRoundTotals | undefined {
 	return { steps: num(o.steps), toolCalls: num(o.toolCalls), input: num(o.input), output: num(o.output), cached: num(o.cached), durationMs: num(o.durationMs) };
 }
 
+const fieldsOf = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+
+function pickJobRef(v: unknown): IJobRef | undefined {
+	const { id, log } = fieldsOf(v);
+	return typeof id === 'string' && id ? { id, ...(typeof log === 'string' && log ? { log } : {}) } : undefined;
+}
+
+/** AI-07: the job a saved run names (undefined: a run without one, or not usable). */
+export function pickJobRecord(v: unknown): IJobRecord | undefined {
+	const ref = pickJobRef(v);
+	const { tasks, done, calls } = fieldsOf(v);
+	return ref && { ...ref, tasks: Math.floor(num(tasks)), done: Math.floor(num(done)), ...(num(calls) >= 1 ? { calls: Math.floor(num(calls)) } : {}) };
+}
+
 /** The saved progress of a card value (undefined: none, or not usable). */
 export function pickAiAgentProgress(v: unknown): IAiAgentProgress | undefined {
 	if (!v || typeof v !== 'object' || Array.isArray(v)) {
@@ -69,13 +112,19 @@ export function pickAiAgentProgress(v: unknown): IAiAgentProgress | undefined {
 	if (o.version !== 1 || typeof o.text !== 'string' || !o.text.trim()) {
 		return undefined;
 	}
+	const job = pickJobRef(o.job);
+	const tasks = Object.entries(fieldsOf(o.tasks)).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1].trim());
 	return {
 		version: 1,
 		rounds: Math.max(1, Math.floor(num(o.rounds)) || 1),
 		text: o.text,
 		...(typeof o.notes === 'string' && o.notes.trim() ? { notes: o.notes } : {}),
 		totals: pickTotals(o.totals) ?? ZERO_TOTALS,
-		savedAt: typeof o.savedAt === 'string' ? o.savedAt : ''
+		savedAt: typeof o.savedAt === 'string' ? o.savedAt : '',
+		...(readIntentResume(o.plan) ? { plan: readIntentResume(o.plan) } : {}),
+		...(typeof o.restorePoints === 'string' && o.restorePoints ? { restorePoints: o.restorePoints } : {}),
+		...(job ? { job } : {}),
+		...(tasks.length ? { tasks: Object.fromEntries(tasks) } : {})
 	};
 }
 
@@ -120,6 +169,8 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 	const listed: string[] = [];
 	const other = new Map<string, number>();
 	let failed = 0;
+	// (a call that touched a protected location: that it was made, not what)
+	const what = (t: ITraceLike, key: string) => t.args === PROTECTED_NOT_RECORDED ? PROTECTED_NOT_RECORDED.replace(/\.$/, '') : argOf(t.args, key);
 	for (const t of trace) {
 		if (t.kind !== 'tool' || !t.tool) {
 			continue;
@@ -128,12 +179,12 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 			failed++;
 		}
 		switch (t.tool) {
-			case READ_FILE_TOOL: read.push(short(argOf(t.args, 'path') ?? '(a file)')); break;
-			case RUN_COMMAND_TOOL: commands.push(argOf(t.args, 'command') ?? '(a command)'); break;
-			case SEARCH_FILES_TOOL: searches.push(argOf(t.args, 'query') ?? ''); break;
-			case LIST_FILES_TOOL: listed.push(short(argOf(t.args, 'folder') ?? '.')); break;
+			case READ_FILE_TOOL: case LOOK_AT_IMAGE_TOOL: read.push(short(what(t, 'path') ?? '(a file)')); break;
+			case RUN_COMMAND_TOOL: if (!argOf(t.args, 'background_id')) { commands.push(what(t, 'command') ?? '(a command)'); } break;
+			case SEARCH_FILES_TOOL: searches.push(what(t, 'query') ?? ''); break;
+			case LIST_FILES_TOOL: listed.push(short(what(t, 'folder') ?? '.')); break;
 			// the files written are listed from the changes
-			case WRITE_FILE_TOOL: case EDIT_FILE_TOOL: case DELETE_FILE_TOOL: break;
+			case WRITE_FILE_TOOL: case EDIT_FILE_TOOL: case COPY_LINES_TOOL: case DELETE_FILE_TOOL: break;
 			default: other.set(t.tool, (other.get(t.tool) ?? 0) + 1);
 		}
 	}
@@ -192,6 +243,9 @@ export function buildAiAgentProgress(input: {
 	readonly totals: IAiAgentRoundTotals;
 	readonly apiKey?: string;
 	readonly earlier?: IAiAgentProgress;
+	/** AI-07: the job of the run, and what its tasks that are not done were left in (browser/orchestration/savedJob.ts, tasksLeft). */
+	readonly job?: IJobRef;
+	readonly tasks?: Readonly<Record<string, string>>;
 }): IAiAgentProgress {
 	const parts: string[] = [];
 	const notes = input.loop?.notes ?? input.earlier?.notes;
@@ -202,8 +256,9 @@ export function buildAiAgentProgress(input: {
 		parts.push(`=== EARLIER ROUNDS ===\n${input.earlier.text.slice(0, Math.floor(AI_AGENT_PROGRESS_MAX_CHARS / 3))}`);
 	}
 	parts.push(`=== WHAT WAS DONE IN ROUND ${input.rounds} ===\n${input.whatWasDone}`);
-	if (input.loop?.recent.trim()) {
-		parts.push(`=== LAST STEPS OF ROUND ${input.rounds} (older tool output shortened) ===\n${input.loop.recent.trim()}`);
+	const recent = (input.loop?.recentSaved ?? input.loop?.recent)?.trim();
+	if (recent) {
+		parts.push(`=== LAST STEPS OF ROUND ${input.rounds} (older tool output shortened) ===\n${recent}`);
 	}
 	if (input.partialAnswer.trim()) {
 		parts.push(`=== YOUR LAST ANSWER (unfinished) ===\n${input.partialAnswer.trim().slice(0, 6000)}`);
@@ -212,7 +267,50 @@ export function buildAiAgentProgress(input: {
 	if (text.length > AI_AGENT_PROGRESS_MAX_CHARS) {
 		text = `${text.slice(0, AI_AGENT_PROGRESS_MAX_CHARS)}\n[... progress cut here ...]`;
 	}
-	return { version: 1, rounds: input.rounds, text, ...(notes ? { notes: clean(notes, input.apiKey) } : {}), totals: input.totals, savedAt: new Date().toISOString() };
+	const plan = input.loop ? input.loop.plan : input.earlier?.plan;
+	const job = pickJobRef(input.job);
+	const left = Object.entries(input.tasks ?? {});
+	const each = Math.min(JOB_TASK_LEFT_MAX_CHARS, Math.floor(JOB_TASKS_LEFT_MAX_CHARS / left.length));
+	return {
+		version: 1, rounds: input.rounds, text, ...(plan ? { plan: mapIntentResume(plan, t => clean(t, input.apiKey)) } : {}), ...(notes ? { notes: clean(notes, input.apiKey) } : {}), totals: input.totals, savedAt: new Date().toISOString(),
+		...(job ? { job } : {}),
+		// (the notes are at the start of a task's text, its last steps at the end: the middle goes)
+		...(left.length ? { tasks: Object.fromEntries(left.map(([id, t]) => [id, headTail(clean(t, input.apiKey), each).text])) } : {})
+	};
+}
+
+/** The parts of a saved run record {@link progressOfRecord} reads. */
+interface ISavedRun {
+	readonly progress?: IAiAgentProgress;
+	readonly intent?: IIntentTimeline;
+	readonly job?: IJobRef;
+	readonly output: unknown;
+	readonly trace: readonly ITraceLike[];
+	readonly changes?: readonly IAiAgentChange[];
+	readonly whatWasDone?: string;
+	readonly round?: number;
+	readonly allRounds?: IAiAgentRoundTotals;
+	readonly steps: number;
+	readonly toolCalls: number;
+	readonly durationMs: number;
+	readonly usage: { readonly input: number; readonly output: number; readonly cached?: number };
+}
+
+/**
+ * CI-247: what Continue goes on from: the saved progress. A run from before that gave up an item gets its plan from its
+ * timeline (the item is set aside, not finished), and its progress from its steps when it had saved none.
+ */
+export function progressOfRecord(r: ISavedRun): IAiAgentProgress | undefined {
+	// (AI-07: the timeline of a job is only made for the readers of before: Continue goes on with the job)
+	const plan = r.progress?.plan || r.job ? undefined : planOfCappedRun(r.intent);
+	if (!plan) {
+		return r.progress;
+	}
+	if (r.progress) {
+		return { ...r.progress, plan };
+	}
+	const totals = r.allRounds ?? { steps: r.steps, toolCalls: r.toolCalls, input: num(r.usage.input), output: num(r.usage.output), cached: num(r.usage.cached), durationMs: r.durationMs };
+	return buildAiAgentProgress({ loop: { recent: '', plan }, partialAnswer: typeof r.output === 'string' ? r.output : JSON.stringify(r.output ?? ''), whatWasDone: r.whatWasDone ?? whatWasDone(r.trace, r.changes ?? []), rounds: r.round ?? 1, totals });
 }
 
 /** The first user message of a Continue round: the task, then the saved progress. */
@@ -221,7 +319,8 @@ export function buildContinueMessage(userMessage: string, progress: IAiAgentProg
 		userMessage.trim(),
 		'',
 		`=== YOUR PROGRESS FROM ${progress.rounds === 1 ? 'THE EARLIER RUN' : `THE EARLIER ${progress.rounds} ROUNDS`} (it stopped before it finished) ===`,
-		'You already worked on this task; the run stopped at a limit or was stopped. Continue from where you stopped: do not redo the work listed below, and re-run a tool only if you need its exact output again. When you are done, give your final answer for the whole task (not only for this round).',
+		'You already worked on this task; the run stopped at a limit, was stopped or could not get further. Continue from where you stopped: do not redo the work listed below, and re-run a tool only if you need its exact output again. When you are done, give your final answer for the whole task (not only for this round).',
+		...(progress.text.includes(PROTECTED_NOT_RECORDED) ? [PROTECTED_ON_CONTINUE] : []),
 		'',
 		progress.text
 	].join('\n');
@@ -232,7 +331,8 @@ const LIMIT_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done'>, string>
 	timeout: 'The run reached its time limit before it finished.',
 	token_budget: 'The run used up its token limit before it finished.',
 	cancelled: 'The run was stopped before it finished.',
-	error: 'The run failed before it finished.'
+	error: 'The run failed before it finished.',
+	no_progress: 'The agent changed its approach several times and could not finish everything.'
 };
 
 /**

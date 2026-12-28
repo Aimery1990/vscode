@@ -38,8 +38,9 @@ export const ReadRunLogToolId = 'anyagent_read_run_log';
 /** The tool's description (always sent to the model: keep it short). */
 export const READ_RUN_LOG_DESCRIPTION = 'Read-only. The runs and run logs of a ticket (workflow, Sub-Workflow or plain ticket): the same lines as its Execution Logs and run history. '
 	+ 'mode "list": its runs, newest first: run, number, start / end, who ran it, result, failed step and error. '
-	+ 'mode "read": the log lines of one run in order (time, level, node), also of a run still going; filter with level, node and contains; page with offset and limit (the result says how many lines there are and the next offset). '
-	+ 'A read starts with "stats": steps, calls, time, tokens, repeated calls.';
+	+ 'mode "read": the log lines of one run in order (time, level, node), also of a run still going; filter with level, node and contains; page with offset and limit. '
+	+ 'A read starts with "stats": steps, calls, time, tokens, repeated calls. '
+	+ 'The steps of an AI Agent card, also while it runs: the files .agents/ai_agent_runs/*.log.md of the ticket.';
 
 const WORKSPACE_ID_DESCRIPTION = 'The workspace: its code (e.g. \'FNDJ1\'), root ticket ID, name or absolute folder path. Optional: left out, it is found from the ticket ID\'s prefix, else the current workspace is used.';
 

@@ -2,9 +2,11 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { posix } from '../../../../base/common/path.js';
 import { AiAgentScope } from './aiAgentConfig.js';
 import { worksOnAllowedFolders } from './agentToolRegistry.js';
 import { EDIT_COMPONENTS_TOOL } from './componentTools.js';
+import { IOutsidePlace, IPlaceHost, isInside, isReallyInside, isTicketHere, placeInside, placesOutside, plainPath, realPlace, TICKET_REF_ARGS, withPlainPlaces } from './realPlaces.js';
 import { allowedToolIds, AiAgentPermissionId, notAllowedToolText, permissionsOfTool, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
 
 /*
@@ -45,6 +47,12 @@ export interface IAiAgentGuardContext {
 	readonly otherWorkspaceAllowed?: boolean;
 	/** CI-203: the user allowed this call to continue / stop a workflow run the agent did not start (one call). */
 	readonly otherRunAllowed?: boolean;
+	/** CI-281: the real path (links resolved) of something that exists, or undefined. */
+	realpath?(path: string): Promise<string | undefined>;
+	/** CI-282: the folder of another workspace named by its code, or undefined. */
+	workspaceFolderOf?(code: string): Promise<string | undefined>;
+	/** CI-282: whether a place (real path) is a protected location the user has not opened. */
+	protectedPlace?(path: string, access: 'read' | 'change'): Promise<boolean>;
 }
 
 /**
@@ -61,6 +69,7 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	if (effectiveGuardScope(ctx) !== ctx.scope) {
 		ctx = { ...ctx, scope: effectiveGuardScope(ctx) };
 	}
+	args = await withRealWorkspace(ctx, toolId, args);
 	const recursion = await recursionProblem(ctx, toolId, args);
 	if (recursion) {
 		return recursion;
@@ -78,8 +87,15 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 		// own-workspace rule below is for tickets, workflows and templates only
 		return undefined;
 	}
+	const changes = permissionsOfTool(toolId).some(p => p.changes);
+	// CI-282: no answer about workspaces opens a protected location
+	for (const place of ctx.protectedPlace ? await outsideFolders(ctx, toolId, args) : []) {
+		if (await ctx.protectedPlace!(place, changes ? 'change' : 'read')) {
+			return PROTECTED_PLACE_TEXT;
+		}
+	}
 	// CI-167: reading stays in its own workspace too (change tools keep their own workspace check below)
-	const other = permissionsOfTool(toolId).some(p => p.changes) ? undefined : otherWorkspaceProblem(ctx, toolId, args);
+	const other = changes ? undefined : await otherWorkspaceProblem(ctx, toolId, args);
 	if (other) {
 		return other;
 	}
@@ -111,10 +127,8 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 
 /** CI-167: the tools that do not act inside one workspace (creating / adding a workspace is its own permission). */
 const NOT_IN_A_WORKSPACE_TOOLS = new Set(['anyagent_create_workspace', 'anyagent_add_existing_workspace', 'anyagent_list_workspaces']);
-/** Arguments that name tickets by ID or Ticket Path. */
-const TICKET_REF_ARGS = ['ticket_id', 'ticket_ids', 'source_ticket_ids', 'target_ticket_ids', 'parent_ticket', 'target_parent_id', 'subWorkflowId'];
-/** Arguments that are folder paths or file URIs. */
-const FOLDER_ARGS = ['workflow_uri', 'target_path', 'path', 'folder', 'entity_uri'];
+/** CI-282: what the model reads for a place outside its workspace that is protected. */
+export const PROTECTED_PLACE_TEXT = 'Not run: this place is protected. It stays closed, whatever else is allowed. Go on without it.';
 
 function ownCode(ctx: IAiAgentGuardContext): string {
 	return (ctx.workspaceCode || '').replace(/-0000$/i, '').toLowerCase();
@@ -126,18 +140,60 @@ function codeOfTicketId(segment: string): string | undefined {
 	return m ? m[1].toLowerCase() : undefined;
 }
 
-function plainPath(raw: string): string | undefined {
-	let p = raw.trim().replace(/^file:\/\//, '');
-	try { p = decodeURIComponent(p); } catch { /* keep */ }
-	p = p.replace(/[/\\]+$/, '');
-	return p.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(p) ? p : undefined;
+/** Where the places a call names are looked up; undefined: its workspace folder is not known. */
+function placeHost(ctx: IAiAgentGuardContext): IPlaceHost | undefined {
+	const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
+	return root ? { root, ...(ctx.realpath ? { realpath: p => ctx.realpath!(p) } : {}), findTicket: ref => ctx.resolveTicketFolder(ref) } : undefined;
+}
+
+/** CI-282: the places outside its workspace that a call names in a ticket or folder argument. */
+async function outsidePlaces(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<IOutsidePlace[]> {
+	const host = placeHost(ctx);
+	return host ? placesOutside(host, toolId, args) : [];
+}
+
+/** The ticket of another workspace a call names by its ID; undefined: none (a ticket in its own workspace is its own, whatever its ID). */
+async function otherTicketId(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<{ readonly ref: string; readonly code: string } | undefined> {
+	const code = ownCode(ctx);
+	const host = placeHost(ctx);
+	for (const ref of code ? TICKET_REF_ARGS.flatMap(k => texts(args[k])).flatMap(t => toolId === 'anyagent_manage_links' ? texts(t.split(',')) : [t]) : []) {
+		if (ref.startsWith('/') && plainPath(ref)) {
+			continue; // a folder path or a Ticket Path: by its place
+		}
+		const other = ref.split(/[/\\]/).filter(Boolean).map(codeOfTicketId).find(c => c && c !== code);
+		if (other && !(host && await isTicketHere(host, ref))) {
+			return { ref, code: other };
+		}
+	}
+	return undefined;
+}
+
+/** CI-282: the folders of other workspaces a call works in, also when it may (for the protected locations). */
+async function outsideFolders(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string[]> {
+	if (NOT_IN_A_WORKSPACE_TOOLS.has(toolId)) {
+		return [];
+	}
+	const out = (await outsidePlaces(ctx, toolId, args)).map(p => p.folder);
+	if (workspaceArgProblem({ ...ctx, otherWorkspaceAllowed: false }, args)) {
+		const raw = texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0];
+		const folder = plainPath(raw) ?? await ctx.workspaceFolderOf?.(raw.replace(/-0000$/i, ''));
+		if (folder) {
+			out.push(await realPlace(ctx, folder));
+		}
+	}
+	const other = await otherTicketId(ctx, toolId, args);
+	const folder = other && (await ctx.resolveTicketFolder(other.ref) ?? await ctx.workspaceFolderOf?.(other.code));
+	if (folder) {
+		out.push(await realPlace(ctx, folder));
+	}
+	return [...new Set(out)];
 }
 
 /**
  * CI-167: without "Use other workspaces" an AI Agent stays in its own workspace (reading included). Undefined: fine (or
  * its workspace is not known, then nothing is limited here).
  */
-export function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): string | undefined {
+export async function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
 	if (ctx.permissions.includes('workspaces.read') || ctx.otherWorkspaceAllowed || NOT_IN_A_WORKSPACE_TOOLS.has(toolId) || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
 		return undefined;
 	}
@@ -146,32 +202,22 @@ export function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string,
 	if (ws) {
 		return refuse(`'${texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0]}'`);
 	}
-	const code = ownCode(ctx);
-	if (code) {
-		for (const key of TICKET_REF_ARGS) {
-			for (const ref of texts(args[key])) {
-				if (ref.startsWith('/') && plainPath(ref)) {
-					continue; // a folder path: checked below
-				}
-				const other = ref.split(/[/\\]/).filter(Boolean).map(codeOfTicketId).find(c => c && c !== code);
-				if (other) {
-					return refuse(`the ticket '${ref}'`);
-				}
-			}
-		}
+	const other = await otherTicketId(ctx, toolId, args);
+	if (other) {
+		return refuse(`the ticket '${other.ref}'`);
 	}
-	const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
-	if (root) {
-		for (const key of [...FOLDER_ARGS, ...TICKET_REF_ARGS]) {
-			for (const raw of texts(args[key])) {
-				const p = plainPath(raw);
-				if (p && !isInside(p, root)) {
-					return refuse(`the folder '${raw}'`);
-				}
-			}
-		}
+	// CI-282: the place counts, not how it is written
+	const place = (await outsidePlaces(ctx, toolId, args))[0];
+	return place && refuse(`the ${place.isTicket ? 'ticket' : 'folder'} '${place.named}'`);
+}
+
+/** CI-281: the other workspace a call names, by its code or a folder in it; undefined: none. */
+export async function otherWorkspaceNamed(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
+	if (workspaceArgProblem({ ...ctx, otherWorkspaceAllowed: false }, args)) {
+		const raw = texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0];
+		return plainPath(raw) ?? raw.replace(/-0000$/i, '');
 	}
-	return undefined;
+	return (await outsidePlaces(ctx, toolId, args))[0]?.folder ?? (await otherTicketId(ctx, toolId, args))?.code.toUpperCase();
 }
 
 /**
@@ -185,16 +231,82 @@ export function withOwnWorkspace(ctx: Pick<IAiAgentGuardContext, 'permissions' |
 	}
 	const out = { ...args };
 	const code = (ctx.workspaceCode || '').replace(/-0000$/i, '');
-	if (code && schemaProps.includes('workspace_id') && (out.workspace_id === undefined || out.workspace_id === '' || out.workspace_id === null)) {
+	// (CI-282: "current" is the workspace of the agent, not the one the window shows)
+	const own = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && ['', '/', 'current'].includes(v.trim().toLowerCase()));
+	if (code && schemaProps.includes('workspace_id') && own(out.workspace_id)) {
 		out.workspace_id = code;
 	}
-	if (ctx.workspaceFolder && schemaProps.includes('workspace_uri') && (out.workspace_uri === undefined || out.workspace_uri === '')) {
+	if (ctx.workspaceFolder && schemaProps.includes('workspace_uri') && own(out.workspace_uri)) {
 		out.workspace_uri = ctx.workspaceFolder;
 	}
-	if (toolId === 'GET_TICKETS' && ctx.workspaceFolder && (out.path === undefined || out.path === '')) {
+	// (CI-282: "." and "/" too, they would search every open workspace)
+	if (toolId === 'GET_TICKETS' && ctx.workspaceFolder && (own(out.path) || (typeof out.path === 'string' && /^[./]+$/.test(out.path.trim()) && !out.path.includes('..')))) {
 		out.path = ctx.workspaceFolder;
 	}
 	return out;
+}
+
+/**
+ * CI-281: a workspace argument that names a folder in the agent's own workspace (the folder of a ticket) or one of its
+ * tickets means its own workspace: the arguments with the real one. What the folder said about the place inside the
+ * workspace goes where it belongs (the parent of a new ticket, the folder tickets are looked up in). `..` and links are
+ * resolved first; a folder outside, or a link that leads outside, is left as it is (it is asked for).
+ */
+export async function withRealWorkspace(ctx: Pick<IAiAgentGuardContext, 'workspaceCode' | 'workspaceFolder' | 'realpath'>, toolId: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+	const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
+	const code = (ctx.workspaceCode || '').replace(/-0000$/i, '');
+	if (!root) {
+		return args;
+	}
+	let out = args;
+	for (const key of ['workspace_id', 'workspace_uri']) {
+		const raw = texts(args[key])[0];
+		if (!raw || typeof args[key] !== 'string') {
+			continue;
+		}
+		const own = key === 'workspace_id' && code ? code : root;
+		if (code && codeOfTicketId(raw) === code.toLowerCase() && !/-0000$/.test(raw)) {
+			out = { ...out, [key]: own };
+			continue;
+		}
+		const inner = await innerFolder(ctx, raw, root);
+		if (!inner) {
+			continue;
+		}
+		out = { ...out, [key]: own };
+		const isTicket = !!code && codeOfTicketId(lastSegment(inner)) === code.toLowerCase();
+		const text = (k: string) => typeof out[k] === 'string' ? (out[k] as string).trim() : '';
+		if (toolId === 'CREATE_TICKETS') {
+			// (the tool takes it from the workspace, also with a "/" in front)
+			const target = posix.normalize(`${inner}/${text('target_path').replace(/^[/\\]+/, '')}`).replace(/\/+$/, '');
+			out = { ...out, target_path: target };
+		} else if (toolId === 'GET_TICKETS' && !plainPath(text('path'))) {
+			const folder = posix.normalize(`${root}/${inner}/${text('path')}`).replace(/\/+$/, '');
+			if (!isInside(folder, root)) {
+				return args;
+			}
+			out = { ...out, path: folder };
+		} else if (toolId === 'anyagent_create_ticket' && isTicket && ['', '/'].includes(text('parent_ticket'))) {
+			out = { ...out, parent_ticket: inner };
+		} else if (toolId === 'anyagent_query_workspace_tree' && isTicket && ['', '/', '.', 'root'].includes(text('parent_ticket_id'))) {
+			out = { ...out, parent_ticket_id: inner };
+		}
+	}
+	// CI-282: the places it names in its own workspace, `..` resolved (another workspace: its paths are not touched)
+	const ws = texts(out.workspace_id)[0] ?? texts(out.workspace_uri)[0];
+	const isOwn = !ws || ws === '/' || ws.toLowerCase() === 'current' || plainPath(ws) === root || (!!code && ws.replace(/-0000$/i, '').toLowerCase() === code.toLowerCase());
+	return isOwn && !worksOnAllowedFolders(toolId) && !NOT_IN_A_WORKSPACE_TOOLS.has(toolId) ? withPlainPlaces({ root, ...(ctx.realpath ? { realpath: (p: string) => ctx.realpath!(p) } : {}) }, toolId, out) : out;
+}
+
+/** Where a folder lies in the workspace ("DEMO-0001/DEMO-0003"), with `..` and links resolved; undefined: not in it, or the workspace itself. */
+async function innerFolder(ctx: Pick<IAiAgentGuardContext, 'realpath'>, raw: string, root: string): Promise<string | undefined> {
+	const plain = plainPath(raw);
+	const p = plain && !plain.includes('\\') ? posix.normalize(plain).replace(/\/+$/, '') : undefined;
+	if (!p || !ctx.realpath || plain === root) {
+		return undefined;
+	}
+	const inner = await placeInside({ root, realpath: x => ctx.realpath!(x) }, p);
+	return inner === '' ? '.' : inner;
 }
 
 /** CI-143: anyagent_generate_custom_module creates a new template (templates.create) or changes one (templates.change). */
@@ -342,12 +454,6 @@ async function ownCardEditProblem(ctx: IAiAgentGuardContext, args: Record<string
 	return hit ? `Not run: an AI Agent cannot change or remove its own card ("${ctx.cardLabel}").` : undefined;
 }
 
-function isInside(folder: string, root: string): boolean {
-	const f = folder.replace(/[/\\]+$/, '');
-	const r = root.replace(/[/\\]+$/, '');
-	return f === r || f.startsWith(`${r}/`) || f.startsWith(`${r}\\`);
-}
-
 function workspaceArgProblem(ctx: IAiAgentGuardContext, args: Record<string, unknown>, what = 'tickets'): string | undefined {
 	const raw = texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0];
 	if (!raw || raw === '/' || raw.toLowerCase() === 'current' || ctx.otherWorkspaceAllowed || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
@@ -373,6 +479,13 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 	if (wsProblem) {
 		return wsProblem;
 	}
+	if (!ctx.otherWorkspaceAllowed) {
+		// CI-282: also when another ID, a title, a link or `..` leads there (a link of tickets is written in both)
+		const other = (await outsidePlaces(ctx, toolId, args))[0]?.named ?? (toolId === 'anyagent_manage_links' ? (await otherTicketId(ctx, toolId, args))?.ref : undefined);
+		if (other !== undefined) {
+			return `Not run: this AI Agent may only change tickets of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${other}'.`;
+		}
+	}
 	if (ctx.scope !== 'workspace' && !ctx.ticketFolder) {
 		return `Not run: this AI Agent runs in a workflow node, which has no ticket, so "${SCOPE_WORDS[ctx.scope]}" allows no changes (changing tickets here needs "Tickets the agent may change" set to "Whole workspace").`;
 	}
@@ -394,11 +507,14 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 			if (!folder) {
 				return undefined; // the tool itself reports a bad workflow_uri
 			}
+			if (ctx.scope === 'workspace' && ctx.otherWorkspaceAllowed && ctx.workspaceFolder && !(await isReallyInside(ctx, folder, ctx.workspaceFolder))) {
+				return undefined; // CI-282: the user allowed this one call
+			}
 			const root = ctx.scope === 'workspace' ? ctx.workspaceFolder : (ctx.scope === 'children' ? ctx.ticketFolder : undefined);
 			if (ctx.scope === 'workspace' && !root) {
 				return undefined;
 			}
-			return root && isInside(folder, root) ? undefined : outside(`running the workflow '${lastSegment(folder)}'`);
+			return root && await isReallyInside(ctx, folder, root) ? undefined : outside(`running the workflow '${lastSegment(folder)}'`);
 		}
 		case 'anyagent_move_ticket':
 			changed.push(...texts(args.ticket_id));
@@ -413,13 +529,10 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 		case 'CREATE_TICKETS': {
 			const target = texts(args.target_path)[0] || '';
 			if (ctx.scope === 'workspace') {
-				// CI-200: an absolute target_path must be inside its own workspace folder too (like workspace_uri above)
-				const abs = plainPath(target);
-				const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
-				return abs && root && !isInside(abs, root) && !ctx.otherWorkspaceAllowed ? `Not run: this AI Agent may only change tickets of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${target}'.` : undefined;
+				return undefined;
 			}
 			const folder = target.startsWith('/') ? target : (ctx.workspaceFolder ? `${ctx.workspaceFolder.replace(/[/\\]+$/, '')}/${target}` : target);
-			if (ctx.scope === 'ticket' || !ctx.ticketFolder || !isInside(folder, ctx.ticketFolder)) {
+			if (ctx.scope === 'ticket' || !ctx.ticketFolder || !(await isReallyInside(ctx, folder, ctx.ticketFolder))) {
 				return outside(`creating a ticket at '${target || '/'}'`);
 			}
 			return undefined;
@@ -436,7 +549,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 		if (!folder) {
 			continue; // the tool itself reports a missing ticket
 		}
-		const ok = ctx.scope === 'ticket' ? isInside(own, folder) && isInside(folder, own) : isInside(folder, own);
+		const ok = await isReallyInside(ctx, folder, own) && (ctx.scope !== 'ticket' || await isReallyInside(ctx, own, folder));
 		if (!ok) {
 			return outside(`${toolId === 'anyagent_run_ticket' ? 'running' : toolId === 'anyagent_delete_ticket' ? 'deleting' : 'changing'} ${lastSegment(ref)}`);
 		}
@@ -446,7 +559,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 			return outside(toolId === 'anyagent_move_ticket' ? `moving a ticket under ${lastSegment(ref) || 'the workspace root'}` : 'creating a new ticket');
 		}
 		const folder = ref === '/' ? undefined : await ctx.resolveTicketFolder(ref);
-		if (ref === '/' || (folder && !isInside(folder, own))) {
+		if (ref === '/' || (folder && !(await isReallyInside(ctx, folder, own)))) {
 			return outside(ref === '/' ? 'the workspace root' : `putting a ticket under ${lastSegment(ref)}`);
 		}
 	}
@@ -528,6 +641,7 @@ export function withGuardGrant<T extends IAiAgentGuardContext>(ctx: T, g: GuardG
  * the agent did not start. Undefined when nothing does (running itself again, deleting its own ticket ...: never asked).
  */
 export async function guardGrantsNeeded(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<GuardGrant[] | undefined> {
+	ctx = remembering(ctx);
 	const candidates: GuardGrant[] = [];
 	for (const id of [...permissionsOfTool(toolId).map(p => p.id), 'workspaces.read', 'templates.create', 'templates.change'] as AiAgentPermissionId[]) {
 		if (!ctx.permissions.includes(id) && !candidates.some(c => c.kind === 'permission' && c.permission === id)) {
@@ -566,4 +680,18 @@ export async function guardGrantsNeeded(ctx: IAiAgentGuardContext, toolId: strin
 		}
 	}
 	return undefined;
+}
+
+/** The same context, each look-up made once (one call is judged many times with other grants). */
+function remembering(ctx: IAiAgentGuardContext): IAiAgentGuardContext {
+	const once = <T>(f: (...a: string[]) => Promise<T>) => {
+		const known = new Map<string, Promise<T>>();
+		return (...a: string[]) => { const k = a.join('\u0000'); const v = known.get(k) ?? f(...a); known.set(k, v); return v; };
+	};
+	return {
+		...ctx, resolveTicketFolder: once(ref => ctx.resolveTicketFolder(ref)),
+		...(ctx.realpath ? { realpath: once(p => ctx.realpath!(p)) } : {}),
+		...(ctx.protectedPlace ? { protectedPlace: once((p, access) => ctx.protectedPlace!(p, access as 'read' | 'change')) } : {}),
+		...(ctx.workspaceFolderOf ? { workspaceFolderOf: once(c => ctx.workspaceFolderOf!(c)) } : {})
+	};
 }

@@ -2,10 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { ICustomField, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
+import { ICustomField, ICustomModule, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IFileService, IFileStat } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -23,6 +22,9 @@ import { findStatusOption } from '../../common/ticketStatusPicker.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { TicketWorklogStorage } from '../ticketWorklogStorage.js';
+import { IAiRunLimit, limitedStart } from '../../../aiAgent/common/aiRunLimit.js';
+import { IOldRunProtection } from '../../../aiAgent/browser/oldRunProtection.js';
+import { isChangeOfRun, mayHoldRunRecord } from '../../../aiAgent/common/oldRunRecords.js';
 import { readTicketFieldVersion, writeTicketFile } from '../ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../ticketFieldFiles.js';
 import { readTicketMdForFields } from '../../common/ticketMdRead.js';
@@ -38,11 +40,13 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
-import { floorAiAgentCardValue, IAiLimitAdjustment, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
+import { aiWrittenCardValue, applyFieldPatch, cardValueObject } from '../../../customModules/common/freestyleCardSettings.js';
+import { aiAgentValueWithoutSettings, floorAiAgentCardValue, freestyleSettingsAfterValueWrite, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig, setAiAgentSettingsOnField, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
+import { editTicketTypePrompt, resolveTicketTypePrompt } from '../../common/ticketTypePrompt.js';
 import { readDependsOn } from '../../common/ticketDependencies.js';
 import { coerceRunAfterInput, readRunAfterChildren, readRunAfterDependencies, setRunAfterChildrenLine, setRunAfterDependenciesLine } from '../../common/ticketAutoRun.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
@@ -92,6 +96,12 @@ function isAttachmentLike(obj: object): obj is { name?: unknown; file?: unknown;
 	return 'name' in obj || 'file' in obj || 'uri' in obj;
 }
 
+/** CI-242: the prompt of a ticket's template (a Freestyle structure has none to follow). */
+function templatePromptOf(schema: object | null): string | undefined {
+	const prompt = schema ? (schema as { prompt?: unknown; id?: unknown }).prompt : undefined;
+	return typeof prompt === 'string' && (schema as { id?: unknown }).id !== 'freestyle' ? prompt : undefined;
+}
+
 /** CI-136: the `/Custom/...` updates of an updateTicket call, checked before anything is written. */
 interface ICheckedCustomUpdates {
 	/** Keys stored without a card (ticket without template / built-in type). */
@@ -106,6 +116,8 @@ interface ICheckedCustomUpdates {
 	readonly linkRemove: string[];
 	/** CI-176: AI Agent limits asked below the defaults without the user's words: raised to the defaults. */
 	readonly limitsAdjusted: ITicketLimitAdjustment[];
+	/** CI-236: a Freestyle ticket's structure with AI Agent card settings an AI wrote into a card value (saved before the values). */
+	freestyleSchema?: ICustomModule;
 }
 
 /** CI-176: one AI Agent card limit an AI tool asked below the default (the default was kept). */
@@ -1366,7 +1378,13 @@ export class TicketDataEngine {
 			throw new Error(`Field '${fieldPath}' was removed: a ticket's parent is the folder that contains it. Read '/Ticket Path' (the ticket's own folder path) or '/Parent Ticket Path' / '/Parent Ticket ID' (derived from the folder).`);
 		}
 		// CI-136: plain secrets in card values and card settings come back as •••• (the files are not changed)
-		const fullData = maskTicketDataSecretsForAi(await this._getFullTicketData(workspaceId, ticketId));
+		let fullData = maskTicketDataSecretsForAi(await this._getFullTicketData(workspaceId, ticketId));
+		if (mayHoldRunRecord(JSON.stringify(fullData.self_defined_data ?? ''))) {
+			// CI-272: an AI Agent result from before CI-264 that holds what came from a protected location
+			const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
+			const folder = wsUri && (await this.resolveTicketPaths(wsUri, ticketId))?.folderUri;
+			fullData = await this._oldRuns().answer(fullData, undefined, folder);
+		}
 		const resolvedNote = this._resolvedTicketNote(ticketId, fullData.ticket_id, fullData.ticket_path);
 		if (!fieldPath || fieldPath === '/' || fieldPath === '') {
 			// CI-163: the ticket summary with the work log entries after it; related tickets: their summary only
@@ -1388,6 +1406,10 @@ export class TicketDataEngine {
 		} catch {
 			return undefined;
 		}
+	}
+
+	private _oldRuns(): IOldRunProtection {
+		return this.instantiationService.invokeFunction(accessor => accessor.get(IOldRunProtection));
 	}
 
 	/**
@@ -1445,7 +1467,7 @@ export class TicketDataEngine {
 			for (const r of related) {
 				const s = await service.read(r.folder);
 				if (s?.body) {
-					relatedSummaries.push({ ticket_id: r.ticket_id || s.ticket, relation: r.relation, summary: maskSecretsInTextForWeb(s.body), covers_until: s.coversUntil || null, updated: s.updated || null });
+					relatedSummaries.push({ ticket_id: r.ticket_id || s.ticket, relation: r.relation, summary: maskSecretsInTextForWeb(await this._oldRuns().workLog(r.folder, s.body)), covers_until: s.coversUntil || null, updated: s.updated || null });
 				}
 			}
 			return { ticket_summary: ticketSummary, related_ticket_summaries: relatedSummaries };
@@ -1458,7 +1480,7 @@ export class TicketDataEngine {
 	 * CI-208: the cards of a ticket as its page shows them (a Freestyle ticket's own structure, else its template or its
 	 * template snapshot) and its folder, for a copy of a card's setting or an attachment.
 	 */
-	public async readTicketCards(workspaceId: string | undefined, ticketId: string): Promise<{ fields: ICustomField[]; folderUri: URI; ticketId: string; workspaceId: string }> {
+	public async readTicketCards(workspaceId: string | undefined, ticketId: string): Promise<{ fields: ICustomField[]; folderUri: URI; ticketId: string; workspaceId: string; ticketType: string }> {
 		const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
 		if (!wsUri) {
 			throw new Error(`Workspace '${workspaceId ?? ''}' not found.`);
@@ -1468,7 +1490,7 @@ export class TicketDataEngine {
 			throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId || basename(wsUri)}'.`);
 		}
 		const fields = getTemplateFields(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType));
-		return { fields, folderUri: paths.folderUri, ticketId: paths.ticketId, workspaceId: paths.workspaceId };
+		return { fields, folderUri: paths.folderUri, ticketId: paths.ticketId, workspaceId: paths.workspaceId, ticketType: paths.ticketType };
 	}
 
 	/** CI-163: makes the ticket's summary now (anyagent_get_ticket_data refresh_summary: true). */
@@ -1519,6 +1541,12 @@ export class TicketDataEngine {
 		const paths = await this.resolveTicketPaths(wsUri, ticketId);
 		if (!paths) { throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId}'.`); }
 
+		// CI-242: the two sides of this ticket's links are repaired first (Link To is the source of Linked By)
+		try {
+			await this.relationOps.repairLinkPairs(paths.folderUri, 'System');
+		} catch (err) {
+			console.warn('[TicketDataEngine] Link repair failed:', err);
+		}
 		// Read files (CI-158: component values exact, so a multi-line value is returned in full, not joined by spaces)
 		const ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri, { form: 'exact' });
 		const readmeContent = await this._safeRead(paths.readmeMdUri);
@@ -1545,23 +1573,10 @@ export class TicketDataEngine {
 
 		// Load the ticket's template (type) definition, if any, as a plain object
 		const schemaDefinition = await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType);
+		const typePrompt = resolveTicketTypePrompt(instructionContent, templatePromptOf(schemaDefinition));
 
-		// Also merge customMetadata from .agents/entity_snapshot.json if present (e.g. Workflows)
+		// CI-242: ticket.md is the only source of the values (a legacy .agents/entity_snapshot.json is no fallback)
 		const mergedSelfDefinedData: Record<string, unknown> = { ...parsedTicket.selfDefinedData };
-		const snapshotUri = URI.joinPath(paths.folderUri, '.agents', 'entity_snapshot.json');
-		if (await this.fileService.exists(snapshotUri)) {
-			try {
-				const snapRaw = (await this.fileService.readFile(snapshotUri)).value.toString();
-				const snapObj = JSON.parse(snapRaw);
-				if (snapObj && snapObj.customMetadata && typeof snapObj.customMetadata === 'object') {
-					for (const [k, v] of Object.entries(snapObj.customMetadata)) {
-						if (mergedSelfDefinedData[k] === undefined) {
-							mergedSelfDefinedData[k] = v;
-						}
-					}
-				}
-			} catch { }
-		}
 
 		const fullData = {
 			workspace_id: paths.workspaceId,
@@ -1593,7 +1608,9 @@ export class TicketDataEngine {
 			run_after_children: readRunAfterChildren(ticketContent),
 			attachments: parsedTicket.attachments,
 			prompts: {
-				ticket_type_prompt: parsedInstruction.typePrompt || '',
+				// CI-242: the template's prompt unless the ticket changed it (the source says which)
+				ticket_type_prompt: typePrompt.text,
+				ticket_type_prompt_source: typePrompt.source === 'template' ? 'Template' : 'This ticket',
 				ticket_prompt: parsedInstruction.ticketPrompt || ''
 			},
 			status_flow: {
@@ -2156,10 +2173,14 @@ export class TicketDataEngine {
 		let ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri);
 		let readmeContent = await this._safeRead(paths.readmeMdUri);
 		let instructionContent = await this._safeRead(paths.instructionMdUri);
+		const asBefore = [ticketContent, readmeContent, instructionContent];
 
 		// ANYAG-0368: every /Custom/ path is checked before anything is written: its card must exist, input card values
 		// must be valid for the card, and a list / entry path must find what it changes
 		const checkedCustom = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates, textNormalized);
+		if (checkedCustom.freestyleSchema) {
+			await writeFreestyleSchema(this.fileService, paths.folderUri, checkedCustom.freestyleSchema);
+		}
 		const newCustomFields = checkedCustom.newKeys;
 
 		let ticketModified = false;
@@ -2290,7 +2311,9 @@ export class TicketDataEngine {
 				instructionModified = true;
 			}
 			else if (path === '/Instructions/Ticket Type Prompt' || path === '/Ticket Type Prompt') {
-				instructionContent = replaceTicketBlockValue(instructionContent, 'Ticket Type Prompt', String(rawVal || 'None')).content;
+				// CI-242: the ticket's own prompt ("This ticket"), or its template's again when set to the template text / empty
+				const templatePrompt = templatePromptOf(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType));
+				instructionContent = editTicketTypePrompt(instructionContent, String(rawVal ?? ''), templatePrompt);
 				instructionModified = true;
 			}
 			else if (path === '/Instructions/Instruction Notes' || path === '/Instruction Notes' || path === '/Instructions') {
@@ -2328,6 +2351,9 @@ export class TicketDataEngine {
 			}
 		}
 
+		// CI-249: every value was already there (an AI run then does not count it as a change)
+		const nothingChanged = !checkedCustom.freestyleSchema && [ticketContent, readmeContent, instructionContent].every((c, i) => c === asBefore[i]);
+
 		// Update Last Updated At / By in ticket.md
 		const nowFormatted = this._getFormattedDateTime();
 		ticketContent = ticketContent.replace(/^-\s*\*\*Last Updated At\*\*:\s*.*$/m, `- **Last Updated At**: ${nowFormatted}`);
@@ -2343,43 +2369,6 @@ export class TicketDataEngine {
 		}
 		if (instructionModified) {
 			await writeTicketFile(this.fileService, paths.instructionMdUri, instructionContent, 'AI Agent');
-		}
-
-		// Sync .agents/entity_snapshot.json if present (e.g. Workflows or snapshots)
-		const snapshotUri = URI.joinPath(paths.folderUri, '.agents', 'entity_snapshot.json');
-		if (await this.fileService.exists(snapshotUri)) {
-			try {
-				const snapRaw = (await this.fileService.readFile(snapshotUri)).value.toString();
-				const snapObj = JSON.parse(snapRaw);
-				if (snapObj && typeof snapObj === 'object') {
-					let snapModified = false;
-					if (!snapObj.customMetadata || typeof snapObj.customMetadata !== 'object') {
-						snapObj.customMetadata = {};
-					}
-					for (const [rawPath, rawVal] of Object.entries(updates)) {
-						const p = rawPath.trim();
-						if (p === '/Title' || p === 'Title' || p === '/README/Title') {
-							if (rawVal) { snapObj.title = String(rawVal); snapModified = true; }
-						} else if (p === '/Description' || p === 'Description' || p === '/README/Description') {
-							snapObj.description = String(rawVal || ''); snapModified = true;
-						} else if (p === '/Status' || p === '/Attributes/Status' || p === 'Status') {
-							if (rawVal) { snapObj.status = String(rawVal); snapModified = true; }
-						} else if (p === '/Priority' || p === '/Attributes/Priority' || p === 'Priority') {
-							if (rawVal) { snapObj.priority = String(rawVal); snapModified = true; }
-						} else if (p.startsWith('/Custom/') || p.startsWith('Custom/')) {
-							const cleanKey = p.replace(/^\/?Custom\//, '').split('/')[0];
-							if (cleanKey) {
-								snapObj.customMetadata[cleanKey] = (typeof rawVal === 'object' && rawVal !== null) ? JSON.stringify(rawVal) : String(rawVal ?? '');
-								snapModified = true;
-							}
-						}
-					}
-					if (snapModified) {
-						snapObj.updatedAt = new Date().toISOString();
-						await this.fileService.writeFile(snapshotUri, VSBuffer.fromString(JSON.stringify(snapObj, null, 2)));
-					}
-				}
-			} catch { }
 		}
 
 		// CI-53: a status change must really be in the file; otherwise report the failure instead of success
@@ -2403,6 +2392,7 @@ export class TicketDataEngine {
 			ticket_path: ticketPath,
 			...(resolvedNote ? { requested_ticket_id: options.ticket_id, resolved_note: resolvedNote } : {}),
 			...(statusChange ? { status_change: statusChange } : {}),
+			...(nothingChanged ? { nothing_changed: true } : {}),
 			modified_files: [
 				ticketModified ? 'ticket.md' : null,
 				readmeModified ? 'README.md' : null,
@@ -2495,6 +2485,34 @@ export class TicketDataEngine {
 				try {
 					const checked = checkCustomFieldValue(fieldDef, updates[rawPath], { stored: stored[storageKey], adjusted: out.limitsAdjusted });
 					updates[rawPath] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, rawPath, textNormalized) : checked;
+					// CI-236 (ANYAG-0995): a Freestyle card has one set of settings, in its structure: settings written into its
+					// value go there (a copy in the value would never be used and would differ from the panel)
+					const written = freestyle && fieldDef.type === 'ai_agent' ? parseAiAgentTicketValue(updates[rawPath]) : undefined;
+					if (written && schema && Object.keys(pickAiAgentConfig(written)).length > 0) {
+						out.freestyleSchema ??= JSON.parse(JSON.stringify(schema)) as ICustomModule;
+						const target = out.freestyleSchema.fields?.find(f => f.id === fieldDef.id);
+						if (target) {
+							setAiAgentSettingsOnField(target, freestyleSettingsAfterValueWrite(pickAiAgentConfig(target), pickAiAgentConfig(parseAiAgentTicketValue(stored[storageKey])), pickAiAgentConfig(written)));
+							const kept = aiAgentValueWithoutSettings(written);
+							updates[rawPath] = typeof updates[rawPath] === 'string' ? JSON.stringify(kept) : kept;
+						}
+					}
+					// CI-238 (ANYAG-0998): the other card types follow their one rule too: on a Freestyle ticket the settings
+					// written go into the structure; on a template ticket an AI Prompt / TTS setting written is the ticket's own
+					const writtenObj = fieldDef.type !== 'ai_agent' ? cardValueObject(updates[rawPath]) : undefined;
+					if (writtenObj) {
+						const adjusted = aiWrittenCardValue(fieldDef.type, writtenObj, freestyle);
+						if (adjusted.structurePatch && schema) {
+							out.freestyleSchema ??= JSON.parse(JSON.stringify(schema)) as ICustomModule;
+							const target = out.freestyleSchema.fields?.find(f => f.id === fieldDef.id);
+							if (target) {
+								applyFieldPatch(target, adjusted.structurePatch);
+							}
+						}
+						if (JSON.stringify(adjusted.value) !== JSON.stringify(writtenObj)) {
+							updates[rawPath] = typeof updates[rawPath] === 'string' ? JSON.stringify(adjusted.value) : adjusted.value;
+						}
+					}
 				} catch (err) {
 					problems.push(`'${rawPath}': ${errorMessageOf(err)}`);
 				}
@@ -2927,13 +2945,18 @@ export class TicketDataEngine {
 				if (options.field && !ticketChangeRecordMatchesField(r, options.field)) {
 					continue;
 				}
-				const change: ITicketHistoryChange = { ...r, log_file: meta.partFiles[0] };
+				// CI-272: an old AI Agent result in a change is shown without what came from a protected location
+				const change: ITicketHistoryChange = { ...(isChangeOfRun(r) ? await this._oldRuns().record(paths.folderUri, r) : r), log_file: meta.partFiles[0] };
 				if (includeFullText) {
+					const full = async (path: string) => {
+						const text = await readTicketFieldVersion(this.fileService, paths.folderUri, path);
+						return text === undefined || !mayHoldRunRecord(text) ? text : this._oldRuns().value(paths.folderUri, text);
+					};
 					if (r.oldPath) {
-						change.old_full_text = await readTicketFieldVersion(this.fileService, paths.folderUri, r.oldPath);
+						change.old_full_text = await full(r.oldPath);
 					}
 					if (r.newPath) {
-						change.new_full_text = await readTicketFieldVersion(this.fileService, paths.folderUri, r.newPath);
+						change.new_full_text = await full(r.newPath);
 					}
 				}
 				if (r.field === 'description') {
@@ -3331,7 +3354,7 @@ export class TicketDataEngine {
 	 * 6. anyagent_operate_ticket_table
 	 * Structured AI interface for Data Table primitives & SQLite persistence
 	 */
-	public async operateTicketTable(options: IOperateTicketTableToolOptions) {
+	public async operateTicketTable(options: IOperateTicketTableToolOptions, aiLimit?: IAiRunLimit) {
 		assertNoParentPath(options);
 		// CI-136: a missing required parameter is named (it used to say "Ticket 'undefined' not found")
 		// (a missing operation alone keeps its own error listing the operations, below)
@@ -3620,7 +3643,7 @@ export class TicketDataEngine {
 				try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
 			});
 			if (inspectRuntime) {
-				const inspect = await inspectRuntime.executeSqliteTableOperation({ workspaceUri: wsUri, workingDirUri: paths.folderUri, dbPath, tableName, action: 'inspect_schema' });
+				const inspect = await inspectRuntime.executeSqliteTableOperation({ ai: limitedStart(aiLimit, `Read the database of the table "${canonicalKey}"`), workspaceUri: wsUri, workingDirUri: paths.folderUri, dbPath, tableName, action: 'inspect_schema' });
 				if (inspect.success) {
 					databaseColumns = inspect.tableExists && Array.isArray(inspect.columns) ? inspect.columns : [];
 				}
@@ -3653,6 +3676,7 @@ export class TicketDataEngine {
 					: (op === 'load_from_sqlite' ? 'load' : op === 'bind_sqlite' ? 'inspect_schema' : 'query');
 
 				const sqRes = await runtime.executeSqliteTableOperation({
+					ai: limitedStart(aiLimit, `Change the database of the table "${canonicalKey}"`),
 					workspaceUri: wsUri,
 					workingDirUri: paths.folderUri,
 					dbPath,

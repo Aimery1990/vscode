@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { PROTECTED_NOT_RECORDED } from './protectedRecord.js';
 import { IShrinkableText } from './toolResultFit.js';
 
 /*
@@ -106,9 +107,9 @@ export function stubOlderToolResults(parts: readonly IShrinkableText[], o: IStub
 	return due.length;
 }
 
-/** "anyagent_run_command {"command":"grep -rn foo src"}" (arguments cut to 200 characters). */
-export function toolLabel(name: string, args: unknown): string {
-	let a = typeof args === 'string' ? args : JSON.stringify(args ?? {});
+/** "anyagent_run_command {"command":"grep -rn foo src"}" (arguments cut to 200 characters; `safe` masks them before the cut, half a text is not recognised). */
+export function toolLabel(name: string, args: unknown, safe: (text: string) => string = t => t): string {
+	let a = safe(typeof args === 'string' ? args : JSON.stringify(args ?? {}));
 	if (a.length > 200) {
 		a = `${a.slice(0, 200)}...`;
 	}
@@ -121,8 +122,8 @@ export function toolLabel(name: string, args: unknown): string {
 
 /** One item of what the model saw and did in a run, in order. */
 export type AgentLogItem =
-	| { readonly kind: 'assistant'; readonly text: string; readonly calls: readonly { readonly name: string; readonly args: unknown }[] }
-	| { readonly kind: 'tool'; readonly name: string; readonly args: unknown; readonly text: string; readonly isError?: boolean }
+	| { readonly kind: 'assistant'; readonly text: string; readonly calls: readonly { readonly name: string; readonly args: unknown; /** CI-264: it has not ended, so it is not known yet whether it touches a protected location. */ running?: boolean; protected?: boolean }[] }
+	| { readonly kind: 'tool'; readonly name: string; readonly args: unknown; readonly text: string; readonly isError?: boolean; /** CI-264: it touches a protected location. */ readonly protected?: boolean }
 	| { readonly kind: 'user'; readonly text: string };
 
 export interface ITranscriptOptions {
@@ -132,6 +133,12 @@ export interface ITranscriptOptions {
 	readonly recentResults: number;
 	readonly recentResultChars: number;
 	readonly olderResultChars: number;
+	/** CI-247: a cut result says that the call may be run again for the rest. */
+	readonly runAgainNote?: boolean;
+	/** CI-247: results that are given whole elsewhere in the same message. */
+	readonly givenWhole?: ReadonlySet<AgentLogItem>;
+	/** CI-264: the transcript is saved: calls that touch a protected location are left out, the texts are masked with this. */
+	readonly saved?: (text: string) => string;
 }
 
 export const NOTES_TRANSCRIPT: ITranscriptOptions = { maxChars: 100000, recentResults: 6, recentResultChars: 4000, olderResultChars: 2500 };
@@ -142,20 +149,33 @@ function cut(text: string, max: number): string {
 	return t.length > max ? `${t.slice(0, max)}\n... [${t.length - max} more characters]` : t;
 }
 
+/** CI-247: a cut result the model may get again. */
+function cutRunAgain(text: string, max: number): string {
+	return text.length > max ? `${text.slice(0, max)}\n... [cut here: ${text.length - max} more characters are not shown. Run this call again if you need them.]` : text;
+}
+
+/** CI-247: the heading of the file reads a fold keeps whole. */
+export const KEPT_READS_TITLE = '"FILES YOU READ LAST"';
+
 /** The log as plain text (for the notes call and the saved progress). */
 export function renderTranscript(items: readonly AgentLogItem[], o: ITranscriptOptions): string {
 	const toolIdx = items.map((it, i) => it.kind === 'tool' ? i : -1).filter(i => i >= 0);
 	const recent = new Set(toolIdx.slice(-Math.max(0, o.recentResults)));
+	const safe = o.saved ?? (t => t);
+	const label = (c: { readonly name: string; readonly args: unknown; readonly running?: boolean; readonly protected?: boolean }) => o.saved && c.running ? `${c.name} (it had not ended when this was saved)` : o.saved && c.protected ? `${c.name} (${PROTECTED_NOT_RECORDED})` : toolLabel(c.name, c.args, safe);
 	const blocks = items.map((it, i) => {
 		switch (it.kind) {
 			case 'assistant': {
-				const calls = it.calls.map(c => `  - calls ${toolLabel(c.name, c.args)}`).join('\n');
-				return `Agent:${it.text.trim() ? ` ${cut(it.text.trim(), 2000)}` : ''}${calls ? `\n${calls}` : ''}`;
+				const calls = it.calls.map(c => `  - calls ${label(c)}`).join('\n');
+				return `Agent:${it.text.trim() ? ` ${cut(safe(it.text.trim()), 2000)}` : ''}${calls ? `\n${calls}` : ''}`;
 			}
 			case 'tool':
-				return `Result of ${toolLabel(it.name, it.args)}${it.isError ? ' (failed)' : ''}:\n${cut(it.text, recent.has(i) ? o.recentResultChars : o.olderResultChars)}`;
+				if (o.givenWhole?.has(it)) {
+					return `Result of ${label(it)}: whole, under ${KEPT_READS_TITLE}`;
+				}
+				return `Result of ${label(it)}${it.isError ? ' (failed)' : ''}:\n${(o.runAgainNote ? cutRunAgain : cut)(o.saved && it.protected ? PROTECTED_NOT_RECORDED : safe(it.text), recent.has(i) ? o.recentResultChars : o.olderResultChars)}`;
 			case 'user':
-				return `Message to the agent: ${cut(it.text, 1500)}`;
+				return `Message to the agent: ${cut(safe(it.text), 1500)}`;
 		}
 	});
 	let total = blocks.reduce((n, b) => n + b.length + 2, 0);
@@ -201,14 +221,17 @@ export function buildNotesRequest(goal: string, oldNotes: string | undefined, tr
 }
 
 /** The reply of the notes call as notes: without a thinking block, trimmed and cut. */
-export function finalizeNotes(reply: string): string {
+export function finalizeNotes(reply: string, keep = AGENT_NOTES_KEEP_CHARS): string {
 	const text = String(reply ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-	return text.length > AGENT_NOTES_KEEP_CHARS ? `${text.slice(0, AGENT_NOTES_KEEP_CHARS)}\n[... notes cut here ...]` : text;
+	return text.length > keep ? `${text.slice(0, keep)}\n[... notes cut here ...]` : text;
 }
 
 /** The first user message after a fold: the task, then the notes (and the newest steps word for word). */
-export function messageWithNotes(userMessage: string, notes: string, recentSteps?: string): string {
+export function messageWithNotes(userMessage: string, notes: string, recentSteps?: string, keptReads?: string): string {
 	const parts = [userMessage.trim(), '', '=== YOUR NOTES FROM YOUR EARLIER STEPS ===', '(Your earlier steps are no longer sent to you; these notes replace them. Do not redo work listed here; re-run a tool only if you need its exact output again.)', notes.trim()];
+	if (keptReads) {
+		parts.push('', `=== ${KEPT_READS_TITLE.replace(/"/g, '')} (whole, as they were when you read them) ===`, keptReads);
+	}
 	if (recentSteps?.trim()) {
 		parts.push('', '=== YOUR MOST RECENT STEPS ===', recentSteps.trim());
 	}
@@ -258,7 +281,7 @@ export const NO_PROGRESS_TOOLS_OFF_NOTICE = 'The AI kept repeating reads that br
 export const CARD_CONCLUSION_SYSTEM_PROMPT = 'You are an AI agent. Your run was stopped because your last tool calls only repeated what you already had, and you did not write your answer. Write your final answer now from the steps below only; you cannot call tools. Start with a one-sentence conclusion, then what you found (one point per line), then what is still left to do. Never invent facts the steps do not show.';
 
 /** UI-187: the user message of the card's conclusion call: the goal and what was read. */
-export function cardConclusionRequest(goal: string, progress: { readonly notes?: string; readonly recent: string } | undefined, languageRule?: string): string {
+export function cardConclusionRequest(goal: string, progress: { readonly notes?: string; readonly recent: string } | undefined, languageRule?: string, notDone: readonly string[] = []): string {
 	const g = String(goal ?? '').trim();
 	return [
 		'=== YOUR GOAL ===',
@@ -268,6 +291,7 @@ export function cardConclusionRequest(goal: string, progress: { readonly notes?:
 		'=== WHAT YOU READ (oldest first) ===',
 		progress?.recent?.trim() || '(nothing was read)',
 		'',
+		...(notDone.length ? ['=== NOT FINISHED (say so in the answer, with why) ===', ...notDone.map(x => `- ${x}`), ''] : []),
 		languageRule ? `Write your final answer now. ${languageRule}` : 'Write your final answer now.'
 	].join('\n');
 }

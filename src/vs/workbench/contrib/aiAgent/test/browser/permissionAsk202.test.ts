@@ -16,7 +16,7 @@ import { buildPermissionRequest, centralSettingForPermission, grantFor, IPermiss
 import { parsePermissionHint, PERMISSION_HINT_SYSTEM_PROMPT } from '../../common/permissionHint.js';
 import { smallestGuardGrant } from '../../common/aiAgentGuard.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS } from '../../common/aiAgentToolGroups.js';
-import { centralModeOf } from '../../browser/codingToolsService.js';
+import { centralModeOf } from '../../common/agentCentralSettings.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { askCardPermission, isRequestVisible, permissionRequests, renderPermissionRequest } from '../../browser/permissionRequests.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -75,7 +75,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		assert.match(read.args, /"path": "\/a\/b\.md"/);
 		assert.strictEqual(read.offerAll, false, 'CI-216: Allow all is in Settings');
 		const folder = buildPermissionRequest({ ...base, refusal: refusal('folder', '/repo/docs'), tool: 'anyagent_read_file', args: { path: '/repo/docs/p.md' }, folder: '/repo' });
-		assert.strictEqual(folder.alwaysLabel, 'Always allow: add folder /repo');
+		assert.strictEqual(folder.alwaysLabel, 'Always allow looking at files in /repo');
 		assert.match(folder.sentence, /needs the folder \/repo\.$/);
 		const write = buildPermissionRequest({ ...base, refusal: refusal('permission', 'files.change', 'Change files'), tool: 'anyagent_write_file', args: { path: 'a.ts' } });
 		assert.strictEqual(write.alwaysLabel, 'Always allow changing files');
@@ -153,10 +153,11 @@ suite('CI-202 read files by default, ask and go on', () => {
 		const r = buildPermissionRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', refusal: refusal('folder', '/repo'), tool: 'anyagent_read_file', args: { path: '/repo/a.md' } });
 		const got: IPermissionAnswer[] = [];
 		const box = renderPermissionRequest(host, r, a => got.push(a));
-		const buttons = Array.from(box.getElementsByTagName('button'));
-		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow: add folder /repo', 'Don\'t allow']);
-		assert.match(box.textContent ?? '', /Agent Central wants to read \/repo\/a\.md/);
-		assert.match(box.textContent ?? '', /Outside this project/, 'CI-216: a read outside the project says so');
+		const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>('.anyagent-permission-request-buttons button'));
+		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow', 'Don\'t allow']);
+		assert.match(box.getElementsByClassName('anyagent-permission-request-covers')[0].textContent ?? '', /\/repo/, 'UI-210: what it covers is under the buttons');
+		assert.match(box.textContent ?? '', /Agent Central asks for your permission[\s\S]*Wants to look at a file[\s\S]*Look at\/repo\/a\.md/);
+		assert.match(box.textContent ?? '', /outside this project/, 'CI-216: a read outside the project says so');
 		buttons[1].click();
 		assert.deepStrictEqual(got, [{ answer: 'always' }]);
 		buttons[0].click();
@@ -164,7 +165,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		assert.ok(buttons.every(b => b.disabled));
 	});
 
-	test('card request: the notification only while the request is not in view; an answer closes it', async () => {
+	test('card request: the notification only when the request is not in view; it stays until an answer closes it', async () => {
 		const r = buildPermissionRequest({ id: 'n1', key: 'k-n', asker: 'card', who: 'AI Agent "R"', refusal: refusal('folder', '/repo'), tool: 'anyagent_read_file', args: { path: '/repo/a.md' } });
 		const host = document.createElement('div');
 		renderPermissionRequest(host, r, () => { });
@@ -179,6 +180,12 @@ suite('CI-202 read files by default, ask and go on', () => {
 		await new Promise(res => setTimeout(res, 120));
 		assert.strictEqual(shown.length, 1, 'shown once while nobody sees the card');
 		assert.match(shown[0], /The run waits for your answer/);
+		// CI-231: the card comes into view: the notification is not pulled away (it stays in the bell until answered)
+		document.body.appendChild(host);
+		renderPermissionRequest(host, r, () => { });
+		await new Promise(res => setTimeout(res, 120));
+		assert.strictEqual(closed, 0, 'not closed when the card is seen');
+		host.remove();
 		permissionRequests.answer('n1', { answer: 'once' });
 		assert.deepStrictEqual(await p, { answer: 'once' });
 		assert.strictEqual(closed, 1, 'answered: the notification is closed');
@@ -206,6 +213,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		const asked: IPermissionRequest[] = [];
 		const grants: IPermissionRequest[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials, transport,
 			tools: { getTool: id => toolData(id), invokeTool: async (): Promise<IToolResult> => ({ content: [{ kind: 'text', value: '{"success": true}' }] }) },
 			coding: {

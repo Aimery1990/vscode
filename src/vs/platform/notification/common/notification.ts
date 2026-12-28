@@ -59,6 +59,12 @@ export interface INotificationProperties {
 	 * such as future requests will not cause the notification to show again.
 	 */
 	readonly neverShowAgain?: INeverShowAgainOptions;
+
+	/**
+	 * UI-210: the message is plain text of several lines: its line breaks are shown and nothing in it is read as a
+	 * link, except the lines that are exactly the `label` of one of `links`.
+	 */
+	readonly plainLines?: { readonly links?: readonly { readonly label: string; readonly href: string; readonly title?: string }[] };
 }
 
 export enum NeverShowAgainScope {

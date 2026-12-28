@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { canvasCards, cardThinkingStates } from '../../../aiAgent/common/cardThinking.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
@@ -24,6 +25,7 @@ import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite, setCanvasLockFile } from '../workflowCanvasLockGuard.js';
 import { canAskUser, takeToolApproval, toolApprovalNeededResult } from '../../../aiAgent/common/toolApproval.js';
+import { provenUserSaid, userWordsOf } from '../../../aiAgent/common/userSaid.js';
 import { addedCardTypesOfWorkflowOps, ensureComponentsInstalled, installedComponentsSentence } from '../../../market/common/marketInstalled.js';
 import { WORKFLOW_ICON } from '../../common/workflowIcon.js';
 import { serializeFlowchart } from '../../common/workflowTransientFields.js';
@@ -250,11 +252,13 @@ export class GetWorkflowTool implements IToolImpl {
 			described.warnings = await canvasWarnings(this.deps, target, file.raw ?? { nodes: [], links: [] });
 			// CI-165: the templates of the tickets this workflow creates, with the Inputs they miss (CI-159 rule)
 			const ticketTemplates = await this._ticketTemplates(target, file.raw, invocation.parameters?.workspace_id);
+			const thinking = cardThinkingStates(canvasCards(file.raw));
 			const missing = ticketTemplates.report.filter(t => t.status !== 'complete').length;
 			return toolResult({
 				ticket_id: target.ticketId,
 				...(file.exists ? {} : { note: 'This workflow has no canvas file yet: it is empty. anyagent_edit_workflow creates it (with a Start node when you add none).' }),
 				...described,
+				...(thinking.length ? { thinking_strength: thinking } : {}),
 				...(ticketTemplates.report.length ? { ticket_templates: ticketTemplates.report } : {}),
 				...(ticketTemplates.hint ? { ticket_templates_hint: ticketTemplates.hint } : {}),
 				...(ticketTemplates.error ? { ticket_templates_error: ticketTemplates.error } : {})
@@ -386,7 +390,7 @@ export class EditWorkflowTool implements IToolImpl {
 								ignore_error: { type: 'boolean' },
 								disabled: { type: 'boolean' },
 								index: { type: 'number', description: 'add_card: the place in the node (0 = first); default last.' },
-								limits_reason: { type: 'string', description: 'add_card / update_card / a card in add_node: why you set the limits in settings (agentMaxSteps, agentTimeLimitSec, agentMaxTokens, shellTimeoutSec, httpTimeoutMs, pythonTimeoutSec): your estimate of the work, e.g. "8 tickets x 4 tool calls = about 32 steps". Recorded on the card and shown to people. On AI Agent cards set agentTimeLimitSec to fit the task and leave agentMaxSteps / agentMaxTokens out (no limit); a step or token number, a time below 1200 or a time of 0 (no limit) need user_said quoting the user.' },
+								limits_reason: { type: 'string', description: 'add_card / update_card / a card in add_node: why you set the limits in settings (shellTimeoutSec, httpTimeoutMs, pythonTimeoutSec): your estimate of the work, e.g. "the test run takes about 15 min". Recorded on the card and shown to people. On AI Agent cards leave agentTimeLimitSec, agentMaxSteps and agentMaxTokens out; one of them needs user_said quoting the user.' },
 								user_said: { type: 'string', description: 'add_card / update_card / a card in add_node (AI Agent cards only): the user\'s own words in this chat that allow the high-risk permissions you tick (delete, run, other workspaces, add workspaces), quoted. Recorded on the card as the reason. Without it, high-risk permissions you tick are not kept.' },
 								width: { type: 'number', description: 'update_node: the node\'s width in canvas pixels (40 to 1600).' },
 								height: { type: 'number', description: 'update_node: the node\'s height in canvas pixels (40 to 1600).' },
@@ -516,7 +520,8 @@ export class EditWorkflowTool implements IToolImpl {
 			if (!plan.ok) {
 				return toolError(plan.error, { ticket_id: target.ticketId });
 			}
-			params = { ...params, operations: plan.operations };
+			// CI-283: a user_said the user did not type is taken out
+			params = { ...params, operations: provenUserSaid(plan.operations, userWordsOf(params)) };
 			let ticketTypes: readonly ITicketTypeTemplate[] | undefined;
 			try {
 				ticketTypes = await this.deps.listTicketTypes?.(target.workspaceUri);
@@ -567,6 +572,8 @@ export class EditWorkflowTool implements IToolImpl {
 			const tellTheUser = [...templates.updated.map(t => t.message), ...templates.notUpdated.map(t => t.reason), installedNote].filter(x => !!x).join(' ');
 			// CI-177: the AI cards this call added / changed / removed (Agent Central names them for the user)
 			const modelCards = workflowModelCards(target.ticketId, canvasPart, next);
+			// CI-273: what the thinking strength of these cards really uses
+			const thinking = cardThinkingStates(canvasCards(next, (modelCards?.cards ?? []).map(c => c.id)));
 			const summary = {
 				success: true,
 				ticket_id: target.ticketId,
@@ -595,7 +602,8 @@ export class EditWorkflowTool implements IToolImpl {
 				...(marketInstall.installed.length ? { installed: marketInstall.installed } : {}),
 				...(marketInstall.error ? { install_error: marketInstall.error } : {}),
 				...(tellTheUser ? { tell_the_user: tellTheUser } : {}),
-				...(modelCards ? { model_cards: modelCards } : {})
+				...(modelCards ? { model_cards: modelCards } : {}),
+				...(thinking.length ? { thinking_strength: thinking } : {})
 			};
 			return toolResult(summary, `Changed workflow ${target.ticketId}: ${result.done.length} operation(s), ${next.nodes.length} node(s), ${next.links.length} link(s)${warnings.length ? `, ${warnings.length} warning(s)` : ''}${templates.updated.length ? `, Inputs added to ${templates.updated.length} template(s)` : ''}`);
 		} catch (err) {

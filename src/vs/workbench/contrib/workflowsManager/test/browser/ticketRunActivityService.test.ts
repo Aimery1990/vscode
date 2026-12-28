@@ -14,6 +14,7 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
+import { IAiRunLimit, limitsOfTicketRuns } from '../../../aiAgent/common/aiRunLimit.js';
 import { describeLiveRunChip, describeLiveRunTooltip, ITicketRunStateChange, ticketRunKey, workflowTicketFolder } from '../../common/ticketRunActivity.js';
 import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
 import { TicketRunActivityService, WorkflowRunRecorder } from '../../browser/ticketRunActivityService.js';
@@ -97,6 +98,33 @@ suite('UI-50 live run state service', () => {
 		const history = await service.getHistory();
 		assert.deepStrictEqual(history.map(r => `${r.runNumber}:${r.outcome}`), ['1:succeeded', '2:failed', '3:succeeded']);
 		assert.strictEqual((await service.getRunDetails(history[1].id))?.steps?.[0].output, 'run 2');
+	});
+
+	test('CI-276: the limit of a workflow run is known by the id of its record until what waits for it was started', async () => {
+		const onRun = disposables.add(new Emitter<IWorkflowExecutionRun>());
+		const onSub = disposables.add(new Emitter<IWorkflowExecutionRun>());
+		const limits = new Map([['r1', {} as IAiRunLimit], ['r2', {} as IAiRunLimit]]);
+		disposables.add(new WorkflowRunRecorder({ onDidChangeRunState: onRun.event, onDidChangeSubWorkflowRun: onSub.event }, service, undefined, r => limits.get(r.runId)));
+		const run = (runId: string, ticket: string, more: Partial<IWorkflowExecutionRun> = {}): IWorkflowExecutionRun => ({ runId, workflowUri: URI.joinPath(ws, ticket).toString(), workflowName: ticket, status: 'running', mode: 'standard', visitedNodeIds: [], startedAt: Date.now(), updatedAt: Date.now(), contextVariables: {}, nodeStates: {}, logs: [], ...more });
+		const ended: [string, boolean][] = [];
+		disposables.add(service.onDidChangeRunState(e => {
+			if (e.state === 'ended') {
+				ended.push([e.run.ticketId, limitsOfTicketRuns.get(e.run.runId) === limits.get(e.run.ticketId === 'ANYAG-0300' ? 'r1' : 'r2')]);
+			}
+		}));
+		// one that the workflow editor started, and one whose record its caller began (a workflow ticket run as a ticket)
+		const recordId = service.beginRun({ kind: 'workflow', ticketUri: URI.joinPath(ws, 'ANYAG-0302'), ticketId: 'ANYAG-0302' });
+		const direct = run('r1', 'ANYAG-0300');
+		const asTicket = run('r2', 'ANYAG-0302', { historyRecordId: recordId });
+		onRun.fire(direct);
+		onRun.fire(asTicket);
+		await new Promise(r => setTimeout(r, 10));
+		onRun.fire({ ...direct, status: 'completed', completedAt: Date.now() });
+		onRun.fire({ ...asTicket, status: 'completed', completedAt: Date.now() });
+		await new Promise(r => setTimeout(r, 10));
+		service.endRun(recordId, { outcome: 'succeeded' });
+		assert.deepStrictEqual(ended, [['ANYAG-0300', true], ['ANYAG-0302', true]]);
+		await service.whenIdle();
 	});
 
 	test('workflow runs are recorded from the engine events; a Sub-Workflow run under its caller', async () => {

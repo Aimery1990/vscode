@@ -19,7 +19,10 @@ import { labelledSummary } from './agentCentralSummaryTurn.js';
 export const CENTRAL_CHECK_LINE_START = '*(AnyAgent check:';
 
 /** Shown in the answer where the AI was sent back to work. */
-export function centralCheckGoesOnLine(v: ICompletionVerdict): string {
+export function centralCheckGoesOnLine(v: ICompletionVerdict, unsure = false): string {
+	if (unsure) {
+		return `${CENTRAL_CHECK_LINE_START} AnyAgent could not check one sentence of the answer. The AI is asked about it.)*`;
+	}
 	if (v.falseClaim) {
 		// UI-186: an untrue claim of a change (the correction line under the answer says which)
 		return `${CENTRAL_CHECK_LINE_START} the answer says a change was made that did not succeed. The AI is asked to correct it.)*`;

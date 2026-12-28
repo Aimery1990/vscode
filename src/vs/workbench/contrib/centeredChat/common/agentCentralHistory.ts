@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
+import { withBlockClosed } from '../../aiAgent/common/codeBlock.js';
 import { FAKE_CLAIM_NUDGE_SHOWN, FAKE_CLAIM_WARNING } from './agentCentralClaimGuard.js';
 import { withoutCheckLines } from './agentCentralCompletionCheck.js';
 
@@ -150,7 +151,7 @@ export function withStoppedNote(text: string): string {
 	if (kept.endsWith(AGENT_CENTRAL_STOPPED_NOTE)) {
 		return kept;
 	}
-	return kept ? `${kept}\n\n${AGENT_CENTRAL_STOPPED_NOTE}` : AGENT_CENTRAL_STOPPED_NOTE;
+	return kept ? `${withBlockClosed(kept)}\n\n${AGENT_CENTRAL_STOPPED_NOTE}` : AGENT_CENTRAL_STOPPED_NOTE;
 }
 
 /**

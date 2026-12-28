@@ -20,7 +20,8 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccountSignInModal } from './accountSignInModal.js';
-import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
+import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, ISpeechModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
+import { speechModelGroups } from '../../agentsManager/common/ttsProviderOptions.js';
 import { isOwnServerKey, OWN_SERVER_COST_TEXT, OWN_SERVER_DEFAULT_OFF, OWN_SERVER_DEFAULT_ON, OWN_SERVER_HELP, OWN_SERVER_LABEL, ownServerDefault } from '../../agentsManager/common/ownServer.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -32,6 +33,7 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { renderAgentPermissionsSettings } from './agentPermissionsSettings.js';
+import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -572,6 +574,7 @@ export class AccountManagementDialog extends Disposable {
 					return [];
 				}
 			},
+			centralFolders: () => this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).centralFolders(),
 			redraw: () => { void this.renderContent(container, targetDocument); }
 		});
 	}
@@ -623,42 +626,39 @@ export class AccountManagementDialog extends Disposable {
 			await this.renderContent(container, targetDocument);
 		};
 		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
+	}
 
-		// DEMOW-0140: a speech model picker of its own for "Read aloud", kept apart from the Default Model above.
-		// The reader never picks a model the user did not set, so this is where the user names one; choosing it here
-		// leaves the Default Model (and chat) untouched, and changing the Default Model leaves this one untouched.
-		const speechCurrent = this.agentCredentialService.getSpeechModel();
-		const speechCard = append(page, $('div.aas-card.aas-speech-model-card'));
-		const speechRow = append(speechCard, $('div.aas-row'));
-		const speechText = append(speechRow, $('div.aas-row-main'));
-		append(speechText, $('div.aas-name.aas-name-sm', undefined, 'Speech Model'));
-		append(speechText, $('div.aas-desc', undefined, 'The model the Reader reads aloud with. The browser voice reads the text when none is set. Setting one here does not change the Default Model above.'));
-		const speechSelect = $<HTMLSelectElement>('select.aas-speech-model-select', { 'aria-label': 'Speech Model' });
-		speechSelect.appendChild(option('', 'Not set (the browser voice reads the text)'));
-		for (const cred of credentials) {
-			const speech = (cred.cachedModels || []).filter(m => isNonChatModelId(m)).sort((a, b) => a.localeCompare(b));
-			if (speech.length === 0) {
-				continue;
-			}
-			const group = $<HTMLOptGroupElement>('optgroup');
-			group.label = `${cred.name} (${cred.providerId})`;
-			for (const m of speech) {
-				const selected = !!speechCurrent && speechCurrent.modelId === m && (speechCurrent.credentialId ? speechCurrent.credentialId === cred.id : speechCurrent.providerId === cred.providerId);
-				group.appendChild(option(
-					JSON.stringify({ providerId: cred.providerId, modelId: m, credentialId: cred.id }),
-					m,
-					selected
-				));
-			}
-			speechSelect.appendChild(group);
+	/** CI-298: "Speech Model" picker, kept apart from the Default Model. */
+	private async renderSpeechModelCard(page: HTMLElement, container: HTMLElement, targetDocument: Document): Promise<void> {
+		const current = this.agentCredentialService.getSpeechModel();
+		const groups = speechModelGroups(await this.agentCredentialService.getCredentials(), current);
+		const row = append(append(page, $('div.aas-card.aas-speech-model-card')), $('div.aas-row'));
+		const textCol = append(row, $('div.aas-row-main'));
+		append(textCol, $('div.aas-name.aas-name-sm', undefined, 'Speech Model'));
+		append(textCol, $('div.aas-desc', undefined, 'Reads text aloud: the listening questions of a Quiz, and every Text to Speech card without a model of its own. The list shows all models of your accounts: pick one that can speak.'));
+		if (current?.voice) {
+			append(textCol, $('div.aas-desc', undefined, `Voice: ${current.voice}`));
 		}
-		speechSelect.onchange = async () => {
-			const ref = speechSelect.value ? JSON.parse(speechSelect.value) as IAgentModelReference : undefined;
+		if (!groups.length) {
+			append(textCol, $('div.aas-desc', undefined, 'Add a provider below and click Refresh to load its models first.'));
+		}
+		const select = $<HTMLSelectElement>('select.aas-speech-model-select', { 'aria-label': 'Speech Model' });
+		select.appendChild(option('', 'Not set (nothing is read aloud)'));
+		for (const g of groups) {
+			const group = $<HTMLOptGroupElement>('optgroup');
+			group.label = g.label;
+			for (const m of g.models) {
+				group.appendChild(option(JSON.stringify(m.ref), m.label, m.selected));
+			}
+			select.appendChild(group);
+		}
+		select.onchange = async () => {
+			const ref = select.value ? JSON.parse(select.value) as ISpeechModelReference : undefined;
 			this.agentCredentialService.setDefaultSpeechModel(ref);
-			this.notificationService.status(ref ? `Speech model set to ${ref.modelId} for Read aloud. The Default Model is unchanged.` : 'Speech model cleared; the browser voice reads the text.', { hideAfter: 3000 });
+			this.notificationService.status(ref ? `Speech model set to ${ref.modelId}.` : 'Speech model cleared.', { hideAfter: 3000 });
 			await this.renderContent(container, targetDocument);
 		};
-		append(speechRow, $('div.aas-control', undefined, accSelectWrap(speechSelect)));
+		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
 	}
 
 	/** CI-193: the app-wide switch "Choose the model automatically by task" (default on). */
@@ -931,25 +931,15 @@ export class AccountManagementDialog extends Disposable {
 				const actionCell = append(tr, $('td.aas-col-action'));
 				if (def) {
 					append(actionCell, settingsPill('Default', 'info'));
-				} else {
-					// A text button on every model row, including a speech (non-chat) model: the Default Model is
-					// used wherever a model can be chosen but was not, so a speech model can be the default too
-					// (DEMOW-0137 item 3: the setting path the Read aloud hint names must be doable). A chat model
-					// gets the same button; a non-chat model is marked so the user sees what it is.
-					const btn = append(actionCell, settingsButton(row.chat ? 'Set default' : 'Select Speech Model', 'secondary', { small: true, title: row.chat ? 'Use this model by default' : 'Read aloud with this speech model (the Default Model stays as it is)' }));
+				} else if (row.chat) {
+					const btn = append(actionCell, settingsButton('Set default', 'secondary', { small: true }));
 					btn.onclick = async () => {
-						if (row.chat) {
-							this.agentCredentialService.setDefaultModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
-							this.notificationService.status(`Default model set to ${row.id}.`, { hideAfter: 3000 });
-						} else {
-							this.agentCredentialService.setDefaultSpeechModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
-							this.notificationService.status(`Read aloud now uses the speech model ${row.id}. The Default Model is unchanged.`, { hideAfter: 3000 });
-						}
+						this.agentCredentialService.setDefaultModel({ providerId: cred.providerId, modelId: row.id, credentialId: cred.id });
+						this.notificationService.status(`Default model set to ${row.id}.`, { hideAfter: 3000 });
 						await this.renderContent(container, targetDocument);
 					};
-					if (!row.chat) {
-						append(actionCell, $('span.aas-muted', undefined, 'non-chat'));
-					}
+				} else {
+					append(actionCell, $('span.aas-muted', undefined, 'non-chat'));
 				}
 			}
 
@@ -973,6 +963,7 @@ export class AccountManagementDialog extends Disposable {
 
 		await this.loadPriceCatalog();
 		await this.renderDefaultModelCard(page, container, targetDocument);
+		await this.renderSpeechModelCard(page, container, targetDocument);
 		this.renderAutoModelCard(page, container, targetDocument);
 		this.renderTicketSummaryCard(page);
 		this.renderPriceDisclaimer(page, container, targetDocument);

@@ -88,6 +88,13 @@ export interface ITicketRunRecord {
 	readonly onlyCard?: string;
 	/** CI-155: a workflow run with run folders on: the folder holding what the run produced (URI string). */
 	readonly runFolder?: string;
+	/**
+	 * CI-243: the ticket's last result after this run (its `.agents/last_run.json`, the one result the tree dot, the
+	 * card colours and this view show). Differs from `outcome` after a one-card run: the card passed, another card of
+	 * the ticket still failed ({@link ticketFailedStep}).
+	 */
+	readonly ticketOutcome?: 'succeeded' | 'failed';
+	readonly ticketFailedStep?: string;
 }
 
 export interface IRunHistoryIndex {
@@ -148,22 +155,27 @@ function num(raw: Record<string, unknown>, key: string): number | undefined {
 
 const OUTCOMES: readonly TicketRunOutcome[] = ['running', 'waiting', 'succeeded', 'failed', 'stopped'];
 
-function parseRecord(value: unknown): ITicketRunRecord | undefined {
+/**
+ * `folder`: CI-243: the ticket folder the record was read from (a ticket's own run_history.json): it is the record's
+ * ticket, whatever path an older file stored (the ticket may have been moved or renamed since).
+ */
+function parseRecord(value: unknown, folder?: string): ITicketRunRecord | undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		return undefined;
 	}
 	const raw = value as Record<string, unknown>;
 	const id = str(raw, 'id');
-	const ticketPath = str(raw, 'ticketPath');
+	// a ticket's own file: the folder it was read from (an old file's stored path is ignored, and dropped on the next write)
+	const ticketPath = folder !== undefined ? (folder || str(raw, 'ticketPath') || '') : str(raw, 'ticketPath');
 	const startedAt = str(raw, 'startedAt');
 	const outcome = str(raw, 'outcome') as TicketRunOutcome | undefined;
-	if (!id || !ticketPath || !startedAt || !outcome || !OUTCOMES.includes(outcome)) {
+	if (!id || ticketPath === undefined || (!ticketPath && folder === undefined) || !startedAt || !outcome || !OUTCOMES.includes(outcome)) {
 		return undefined;
 	}
 	const rec: { -readonly [K in keyof ITicketRunRecord]: ITicketRunRecord[K] } = {
 		id, kind: raw.kind === 'workflow' ? 'workflow' : raw.kind === 'card' ? 'card' : 'ticket', ticketPath, ticketId: str(raw, 'ticketId') || ticketPath.split('/').filter(Boolean).pop() || ticketPath, startedAt, outcome
 	};
-	for (const k of ['workspace', 'title', 'type', 'endedAt', 'failedStep', 'error', 'waitingAt', 'checkFailed', 'runBy', 'runByName', 'batchId', 'batchRootId', 'parentRunId', 'onlyCard', 'runFolder'] as const) {
+	for (const k of ['workspace', 'title', 'type', 'endedAt', 'failedStep', 'error', 'waitingAt', 'checkFailed', 'runBy', 'runByName', 'batchId', 'batchRootId', 'parentRunId', 'onlyCard', 'runFolder', 'ticketFailedStep'] as const) {
 		const v = str(raw, k);
 		if (v) {
 			rec[k] = v;
@@ -177,6 +189,9 @@ function parseRecord(value: unknown): ITicketRunRecord | undefined {
 	}
 	if (raw.source === 'app' || raw.source === 'cli') {
 		rec.source = raw.source;
+	}
+	if (raw.ticketOutcome === 'succeeded' || raw.ticketOutcome === 'failed') {
+		rec.ticketOutcome = raw.ticketOutcome;
 	}
 	return rec;
 }
@@ -192,7 +207,7 @@ export function parseRunHistoryIndex(text: string | undefined): IRunHistoryIndex
 	}
 	try {
 		const raw = JSON.parse(text) as Record<string, unknown>;
-		const runs = Array.isArray(raw?.runs) ? raw.runs.map(parseRecord).filter((r): r is ITicketRunRecord => !!r) : [];
+		const runs = Array.isArray(raw?.runs) ? raw.runs.map(r => parseRecord(r)).filter((r): r is ITicketRunRecord => !!r) : [];
 		const counters: { [k: string]: number } = {};
 		if (raw?.counters && typeof raw.counters === 'object' && !Array.isArray(raw.counters)) {
 			for (const [k, v] of Object.entries(raw.counters as Record<string, unknown>)) {
@@ -330,7 +345,15 @@ export interface ITicketRunFile {
 export interface IRunTicketList {
 	readonly about: string;
 	readonly version: 1;
-	readonly tickets: { readonly [ticketPath: string]: { readonly workspace?: string; readonly lastRunAt: string } };
+	readonly tickets: { readonly [ticketPath: string]: IRunTicketListEntry };
+}
+
+/** One ticket of {@link IRunTicketList}. */
+export interface IRunTicketListEntry {
+	readonly workspace?: string;
+	readonly lastRunAt: string;
+	/** CI-243: the ticket's ID, to find the ticket again after it was moved or renamed outside the app. */
+	readonly ticketId?: string;
 }
 
 export const TICKET_RUN_FILE_ABOUT = 'AnyAgent: the runs of this ticket (Run history / Records view). Deleting this file deletes them.';
@@ -340,8 +363,11 @@ export function emptyTicketRunFile(): ITicketRunFile {
 	return { about: TICKET_RUN_FILE_ABOUT, version: 1, lastRunNumber: 0, runs: [] };
 }
 
-/** Reads a ticket's run file; a missing or broken file is an empty one. */
-export function parseTicketRunFile(text: string | undefined): ITicketRunFile {
+/**
+ * Reads a ticket's run file; a missing or broken file is an empty one. `folder` (CI-243): the ticket folder it was read
+ * from (URI string): every record belongs to it (records do not store the ticket's path any more).
+ */
+export function parseTicketRunFile(text: string | undefined, folder = ''): ITicketRunFile {
 	if (!text) {
 		return emptyTicketRunFile();
 	}
@@ -349,7 +375,7 @@ export function parseTicketRunFile(text: string | undefined): ITicketRunFile {
 		const raw = JSON.parse(text) as Record<string, unknown>;
 		const runs: ITicketRunEntry[] = [];
 		for (const r of Array.isArray(raw?.runs) ? raw.runs : []) {
-			const rec = parseRecord(r);
+			const rec = parseRecord(r, folder);
 			if (rec) {
 				const d = (r as { details?: unknown }).details;
 				runs.push(d && typeof d === 'object' && !Array.isArray(d) ? { ...rec, details: d as ITicketRunEntry['details'] } : rec);
@@ -362,19 +388,21 @@ export function parseTicketRunFile(text: string | undefined): ITicketRunFile {
 	}
 }
 
+/** CI-243: the records are written without the ticket's path (the file is in the ticket: its folder is the path). */
 export function formatTicketRunFile(file: ITicketRunFile): string {
-	return JSON.stringify({ about: TICKET_RUN_FILE_ABOUT, version: 1, lastRunNumber: file.lastRunNumber, runs: file.runs }, undefined, '\t') + '\n';
+	const runs = file.runs.map(({ ticketPath: _path, ...r }) => r);
+	return JSON.stringify({ about: TICKET_RUN_FILE_ABOUT, version: 1, lastRunNumber: file.lastRunNumber, runs }, undefined, '\t') + '\n';
 }
 
 export function parseRunTicketList(text: string | undefined): IRunTicketList {
 	try {
 		const raw = text ? JSON.parse(text) as Record<string, unknown> : undefined;
-		const tickets: { [k: string]: { workspace?: string; lastRunAt: string } } = {};
+		const tickets: { [k: string]: IRunTicketListEntry } = {};
 		if (raw?.tickets && typeof raw.tickets === 'object' && !Array.isArray(raw.tickets)) {
 			for (const [k, v] of Object.entries(raw.tickets as Record<string, unknown>)) {
-				const e = v as { workspace?: unknown; lastRunAt?: unknown } | undefined;
+				const e = v as { workspace?: unknown; lastRunAt?: unknown; ticketId?: unknown } | undefined;
 				if (e && typeof e.lastRunAt === 'string') {
-					tickets[k] = { ...(typeof e.workspace === 'string' && e.workspace ? { workspace: e.workspace } : {}), lastRunAt: e.lastRunAt };
+					tickets[k] = { ...(typeof e.workspace === 'string' && e.workspace ? { workspace: e.workspace } : {}), lastRunAt: e.lastRunAt, ...(typeof e.ticketId === 'string' && e.ticketId ? { ticketId: e.ticketId } : {}) };
 				}
 			}
 		}
@@ -408,25 +436,67 @@ export interface IRunHistoryIO {
 	writeTicket(ticketPath: string, text: string): Promise<boolean>;
 	readList(): Promise<string | undefined>;
 	writeList(text: string): Promise<void>;
+	/** CI-243: whether the ticket folder is still there (not given: it is). */
+	ticketExists?(ticketPath: string): Promise<boolean>;
+	/**
+	 * CI-243: where a ticket that is no longer at `oldPath` is now: the folder of its workspace whose ticket has this ID
+	 * and a run_history.json (moved or renamed outside the app). Undefined: not found (deleted, or moved elsewhere).
+	 */
+	locateTicket?(ticketId: string, workspace: string | undefined, oldPath: string): Promise<string | undefined>;
 }
 
 export type TicketRunRecordPatch = { -readonly [K in keyof ITicketRunRecord]?: ITicketRunRecord[K] };
 
+/** `path` is `from` or inside it: the same path under `to`; else undefined. */
+export function movedTicketPath(path: string, from: string, to: string): string | undefined {
+	const p = path.replace(/\/+$/, '');
+	const f = from.replace(/\/+$/, '');
+	if (p === f) {
+		return to.replace(/\/+$/, '');
+	}
+	return p.startsWith(f + '/') ? to.replace(/\/+$/, '') + p.slice(f.length) : undefined;
+}
+
+/** The ticket ID a list entry stands for (CI-243 entries store it; older ones: the folder name). */
+function listEntryTicketId(ticketPath: string, entry: IRunTicketListEntry): string {
+	if (entry.ticketId) {
+		return entry.ticketId;
+	}
+	const name = ticketPath.replace(/\/+$/, '').split('/').pop() || '';
+	try {
+		return decodeURIComponent(name);
+	} catch {
+		return name;
+	}
+}
+
 /**
  * The run history store. Every change runs one after the other (no lost update between two runs of this process) and
  * re-reads the ticket's file first (changes from another window / the CLI are kept).
+ *
+ * CI-243: a record belongs to the ticket whose folder holds it: the path is never taken from the record. The list of
+ * tickets with runs follows a ticket that moves ({@link relocate}, called on every move / rename the app makes), and a
+ * listed ticket missing from its folder is searched by its ID in its workspace (moved outside the app) before it
+ * leaves the list. A run that ends after its ticket moved writes its end into the ticket's new place.
  */
 export class TicketRunHistoryStore {
 	private readonly _sequencer = new Sequencer();
 	/** Record id -> ticket folder (from appends and reads). */
 	private readonly _ticketOf = new Map<string, string>();
+	/** Record id -> the ticket's ID and workspace (to find a ticket that moved during a run). */
+	private readonly _whoOf = new Map<string, { readonly ticketId: string; readonly workspace?: string }>();
 
 	constructor(private readonly _io: IRunHistoryIO, private readonly _now: () => number = () => Date.now()) { }
 
+	private _remember(r: ITicketRunRecord): void {
+		this._ticketOf.set(r.id, r.ticketPath);
+		this._whoOf.set(r.id, { ticketId: r.ticketId, ...(r.workspace ? { workspace: r.workspace } : {}) });
+	}
+
 	/** Adds a run; gives it the ticket's next #n (unless it has one). Returns the stored record. */
 	append(record: ITicketRunRecord, details?: ITicketRunDetails): Promise<ITicketRunRecord> {
-		this._ticketOf.set(record.id, record.ticketPath);
-		return this._mutate(record.ticketPath, async file => {
+		this._remember(record);
+		return this._sequencer.queue(() => this._mutateNow(record.ticketPath, async file => {
 			let stored = record;
 			if (record.runNumber === undefined) {
 				const previous = Math.max(file.lastRunNumber, ...file.runs.map(r => r.runNumber ?? 0));
@@ -434,24 +504,57 @@ export class TicketRunHistoryStore {
 			}
 			const entry: ITicketRunEntry = details ? { ...stored, details: detailsBody(details) } : stored;
 			return { file: { ...file, lastRunNumber: Math.max(file.lastRunNumber, stored.runNumber ?? 0), runs: [...file.runs.filter(r => r.id !== stored.id), entry] }, result: stored };
-		});
+		}));
 	}
 
 	/** Changes a run (no-op when it is gone); `details` replaces its details. Returns the record, if any. */
-	async update(id: string, patch: TicketRunRecordPatch, details?: ITicketRunDetails): Promise<ITicketRunRecord | undefined> {
-		const ticketPath = this._ticketOf.get(id) ?? (await this._findTicket(id));
-		if (!ticketPath) {
-			return undefined;
-		}
-		return this._mutate(ticketPath, async file => {
-			const at = file.runs.findIndex(r => r.id === id);
-			if (at < 0) {
-				return { file: undefined, result: undefined };
+	update(id: string, patch: TicketRunRecordPatch, details?: ITicketRunDetails): Promise<ITicketRunRecord | undefined> {
+		return this._sequencer.queue(async () => {
+			// where the ticket is NOW (it may have moved since the run started)
+			const known = this._ticketOf.get(id) ?? (await this._listNow(), this._ticketOf.get(id));
+			if (!known) {
+				return undefined;
 			}
-			const updated: ITicketRunEntry = { ...file.runs[at], ...patch, id, ...(details ? { details: detailsBody(details) } : {}) };
-			const runs = [...file.runs];
-			runs[at] = updated;
-			return { file: { ...file, runs }, result: withoutDetails(updated) };
+			const ticketPath = await this._whereNow(id, known);
+			return this._mutateNow(ticketPath, async file => {
+				const at = file.runs.findIndex(r => r.id === id);
+				if (at < 0) {
+					return { file: undefined, result: undefined };
+				}
+				const updated: ITicketRunEntry = { ...file.runs[at], ...patch, id, ...(details ? { details: detailsBody(details) } : {}) };
+				const runs = [...file.runs];
+				runs[at] = updated;
+				return { file: { ...file, runs }, result: withoutDetails(updated) };
+			});
+		});
+	}
+
+	/**
+	 * CI-243: the ticket folder `from` was moved or renamed to `to` (its child tickets with it): the list of tickets with
+	 * runs and the runs in progress follow it. Returns how many listed tickets moved.
+	 */
+	relocate(from: string, to: string): Promise<number> {
+		return this._sequencer.queue(async () => {
+			for (const [id, path] of this._ticketOf) {
+				const moved = movedTicketPath(path, from, to);
+				if (moved) {
+					this._ticketOf.set(id, moved);
+				}
+			}
+			const list = parseRunTicketList(await this._io.readList());
+			let count = 0;
+			const tickets: { [k: string]: IRunTicketListEntry } = {};
+			for (const [path, entry] of Object.entries(list.tickets)) {
+				const moved = movedTicketPath(path, from, to);
+				if (moved) {
+					count++;
+				}
+				tickets[moved ?? path] = moved ? { ...entry, ticketId: listEntryTicketId(path, entry) } : entry;
+			}
+			if (count) {
+				await this._io.writeList(formatRunTicketList({ ...list, tickets }));
+			}
+			return count;
 		});
 	}
 
@@ -459,75 +562,138 @@ export class TicketRunHistoryStore {
 	 * Deletes every finished record (with its details) of every ticket in the list. Runs in progress are kept (they end
 	 * later); the #n counters are kept. Returns how many records were deleted.
 	 */
-	async clear(): Promise<number> {
-		let removed = 0;
-		for (const ticketPath of Object.keys(parseRunTicketList(await this._io.readList()).tickets)) {
-			removed += await this._mutate(ticketPath, async file => {
-				const gone = file.runs.filter(r => !isRunInProgress(r)).length;
-				return { file: gone ? { ...file, runs: file.runs.filter(r => isRunInProgress(r)) } : undefined, result: gone };
-			});
-		}
-		return removed;
+	clear(): Promise<number> {
+		return this._sequencer.queue(async () => {
+			let removed = 0;
+			for (const ticketPath of Object.keys((await this._readListNow()).tickets)) {
+				removed += await this._mutateNow(ticketPath, async file => {
+					const gone = file.runs.filter(r => !isRunInProgress(r)).length;
+					return { file: gone ? { ...file, runs: file.runs.filter(r => isRunInProgress(r)) } : undefined, result: gone };
+				});
+			}
+			return removed;
+		});
 	}
 
 	/** The kept runs of every ticket in the list (oldest first per ticket). */
 	list(): Promise<ITicketRunRecord[]> {
-		return this._sequencer.queue(async () => {
-			const out: ITicketRunRecord[] = [];
-			const tickets = Object.keys(parseRunTicketList(await this._io.readList()).tickets);
-			const files = await Promise.all(tickets.map(t => this._io.readTicket(t).catch(() => undefined)));
-			for (const text of files) {
-				for (const r of parseTicketRunFile(text).runs) {
-					this._ticketOf.set(r.id, r.ticketPath);
-					out.push(withoutDetails(r));
-				}
-			}
-			return out;
-		});
+		return this._sequencer.queue(() => this._listNow());
 	}
 
 	/** The kept runs of one ticket (oldest first). */
 	listTicket(ticketPath: string): Promise<ITicketRunRecord[]> {
-		return this._sequencer.queue(async () => parseTicketRunFile(await this._io.readTicket(ticketPath).catch(() => undefined)).runs.map(r => {
-			this._ticketOf.set(r.id, r.ticketPath);
+		return this._sequencer.queue(async () => parseTicketRunFile(await this._io.readTicket(ticketPath).catch(() => undefined), ticketPath).runs.map(r => {
+			this._remember(r);
 			return withoutDetails(r);
 		}));
 	}
 
-	async details(id: string, ticketPath?: string): Promise<ITicketRunDetails | undefined> {
-		const where = ticketPath ?? this._ticketOf.get(id) ?? (await this._findTicket(id));
-		if (!where) {
-			return undefined;
-		}
-		const entry = parseTicketRunFile(await this._io.readTicket(where).catch(() => undefined)).runs.find(r => r.id === id);
-		return entry?.details ? { ...entry.details, recordId: id } : undefined;
-	}
-
-	private async _findTicket(id: string): Promise<string | undefined> {
-		await this.list();
-		return this._ticketOf.get(id);
-	}
-
-	private _mutate<T>(ticketPath: string, fn: (file: ITicketRunFile) => Promise<{ file: ITicketRunFile | undefined; result: T }>): Promise<T> {
+	details(id: string, ticketPath?: string): Promise<ITicketRunDetails | undefined> {
 		return this._sequencer.queue(async () => {
-			const current = parseTicketRunFile(await this._io.readTicket(ticketPath));
-			const { file, result } = await fn(current);
-			if (file) {
-				const { kept } = capTicketRuns(file.runs, this._now());
-				const written = await this._io.writeTicket(ticketPath, formatTicketRunFile({ ...file, runs: kept }));
-				// the list of tickets with runs (the Records view reads it); a ticket that is gone leaves it
-				const list = parseRunTicketList(await this._io.readList());
-				const tickets = { ...list.tickets };
-				const last = kept.length ? sortRunsNewestFirst(kept)[0] : undefined;
-				if (written && last) {
-					tickets[ticketPath] = { ...(last.workspace ? { workspace: last.workspace } : {}), lastRunAt: last.endedAt ?? last.startedAt };
-				} else {
-					delete tickets[ticketPath];
-				}
-				await this._io.writeList(formatRunTicketList({ ...list, tickets }));
+			const where = ticketPath ?? this._ticketOf.get(id) ?? (await this._listNow(), this._ticketOf.get(id));
+			if (!where) {
+				return undefined;
 			}
-			return result;
+			const entry = parseTicketRunFile(await this._io.readTicket(where).catch(() => undefined), where).runs.find(r => r.id === id);
+			return entry?.details ? { ...entry.details, recordId: id } : undefined;
 		});
+	}
+
+	/** The list, with every ticket missing from its folder looked up by its ID (and the list rewritten when one moved or is gone). */
+	private async _readListNow(): Promise<IRunTicketList> {
+		const list = parseRunTicketList(await this._io.readList());
+		const exists = this._io.ticketExists?.bind(this._io);
+		if (!exists) {
+			return list;
+		}
+		let changed = false;
+		const tickets: { [k: string]: IRunTicketListEntry } = {};
+		for (const [path, entry] of Object.entries(list.tickets)) {
+			if (await exists(path).catch(() => true)) {
+				tickets[path] = entry;
+				continue;
+			}
+			changed = true;
+			const ticketId = listEntryTicketId(path, entry);
+			const found = await this._io.locateTicket?.(ticketId, entry.workspace, path).catch(() => undefined);
+			if (found && !list.tickets[found] && !tickets[found]) {
+				tickets[found] = { ...entry, ticketId };
+				for (const [id, p] of this._ticketOf) {
+					if (p === path) {
+						this._ticketOf.set(id, found);
+					}
+				}
+			}
+			// not found: the ticket was deleted (its runs went with it) or is somewhere we cannot know: it leaves the list
+		}
+		if (changed) {
+			const next = { ...list, tickets };
+			await this._io.writeList(formatRunTicketList(next));
+			return next;
+		}
+		return list;
+	}
+
+	private async _listNow(): Promise<ITicketRunRecord[]> {
+		const out: ITicketRunRecord[] = [];
+		const list = await this._readListNow();
+		const tickets = Object.entries(list.tickets);
+		const files = await Promise.all(tickets.map(([t]) => this._io.readTicket(t).catch(() => undefined)));
+		tickets.forEach(([path, entry], i) => {
+			for (const r of parseTicketRunFile(files[i], path).runs) {
+				// the workspace of the list entry (it follows the ticket), else the one the record names
+				const rec = entry.workspace && entry.workspace !== r.workspace ? { ...r, workspace: entry.workspace } : r;
+				this._remember(rec);
+				out.push(withoutDetails(rec));
+			}
+		});
+		return out;
+	}
+
+	/** Where the ticket of record `id` is now: `known` while it exists, else found by its ID (the list follows it). */
+	private async _whereNow(id: string, known: string): Promise<string> {
+		if (!this._io.ticketExists || await this._io.ticketExists(known).catch(() => true)) {
+			return known;
+		}
+		const who = this._whoOf.get(id);
+		const found = who ? await this._io.locateTicket?.(who.ticketId, who.workspace, known).catch(() => undefined) : undefined;
+		if (!found) {
+			return known;
+		}
+		for (const [rid, p] of this._ticketOf) {
+			if (p === known) {
+				this._ticketOf.set(rid, found);
+			}
+		}
+		const list = parseRunTicketList(await this._io.readList());
+		if (list.tickets[known]) {
+			const tickets = { ...list.tickets };
+			tickets[found] = { ...tickets[known], ticketId: listEntryTicketId(known, tickets[known]) };
+			delete tickets[known];
+			await this._io.writeList(formatRunTicketList({ ...list, tickets }));
+		}
+		return found;
+	}
+
+	/** Changes a ticket's file (call inside the queue). */
+	private async _mutateNow<T>(ticketPath: string, fn: (file: ITicketRunFile) => Promise<{ file: ITicketRunFile | undefined; result: T }>): Promise<T> {
+		const current = parseTicketRunFile(await this._io.readTicket(ticketPath), ticketPath);
+		const { file, result } = await fn(current);
+		if (file) {
+			const { kept } = capTicketRuns(file.runs, this._now());
+			const written = await this._io.writeTicket(ticketPath, formatTicketRunFile({ ...file, runs: kept }));
+			// the list of tickets with runs (the Records view reads it); a ticket that is gone leaves it
+			const list = parseRunTicketList(await this._io.readList());
+			const tickets = { ...list.tickets };
+			const last = kept.length ? sortRunsNewestFirst(kept)[0] : undefined;
+			if (written && last) {
+				tickets[ticketPath] = { ...(last.workspace ? { workspace: last.workspace } : {}), lastRunAt: last.endedAt ?? last.startedAt, ticketId: last.ticketId };
+			} else {
+				delete tickets[ticketPath];
+			}
+			await this._io.writeList(formatRunTicketList({ ...list, tickets }));
+		}
+		return result;
 	}
 }
 
@@ -624,15 +790,22 @@ export function groupRunHistory(records: readonly ITicketRunRecord[], opts: { re
 	};
 	return {
 		running: filter === 'failed' ? [] : group(inProgress, () => true),
-		recent: filter === 'running' ? [] : group(finished, g => filter !== 'failed' || g.latest.outcome === 'failed'),
+		// CI-243: "failed" is the ticket's last result (a card run alone may pass while another card still fails)
+		recent: filter === 'running' ? [] : group(finished, g => filter !== 'failed' || (g.latest.ticketOutcome ?? g.latest.outcome) === 'failed'),
 		childrenOf
 	};
 }
 
-/** "Run succeeded", "Run failed at "<step>"", "Waiting for a person", "Stopped", "Running", "Interrupted". */
-export function describeRunRecordOutcome(r: Pick<ITicketRunRecord, 'outcome' | 'failedStep'>, interrupted = false): string {
+/**
+ * "Run succeeded", "Run failed at "<step>"", "Waiting for a person", "Stopped", "Running", "Interrupted"; a one-card
+ * run (CI-243): "Card "<title>" succeeded" / "Card "<title>" failed".
+ */
+export function describeRunRecordOutcome(r: Pick<ITicketRunRecord, 'outcome' | 'failedStep'> & Partial<Pick<ITicketRunRecord, 'kind' | 'onlyCard'>>, interrupted = false): string {
 	if (interrupted) {
 		return 'Interrupted';
+	}
+	if (r.kind === 'card' && r.onlyCard && (r.outcome === 'succeeded' || r.outcome === 'failed')) {
+		return `Card "${r.onlyCard}" ${r.outcome}`;
 	}
 	switch (r.outcome) {
 		case 'succeeded': return 'Run succeeded';
@@ -641,6 +814,20 @@ export function describeRunRecordOutcome(r: Pick<ITicketRunRecord, 'outcome' | '
 		case 'stopped': return 'Stopped';
 		case 'running': return 'Running';
 	}
+}
+
+/**
+ * CI-243: the ticket's last result when this run's own outcome does not say it: a card run alone passed while another
+ * card of the ticket still fails ("Ticket still fails at "<card>""), or the other way round. Undefined otherwise.
+ */
+export function describeRunRecordTicketResult(r: Pick<ITicketRunRecord, 'outcome' | 'ticketOutcome' | 'ticketFailedStep'>): string | undefined {
+	if (!r.ticketOutcome || isRunInProgress(r) || r.ticketOutcome === r.outcome) {
+		return undefined;
+	}
+	if (r.ticketOutcome === 'failed') {
+		return r.ticketFailedStep ? `Ticket still fails at "${r.ticketFailedStep}"` : 'Ticket still fails';
+	}
+	return r.outcome === 'failed' ? undefined : 'Ticket passes';
 }
 
 /** "Checks passed (2/2)", "Check failed: <name>", "Checks not finished (1/2 passed)", or undefined without Checks. */

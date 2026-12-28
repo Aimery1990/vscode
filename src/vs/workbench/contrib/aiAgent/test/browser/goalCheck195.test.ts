@@ -57,7 +57,7 @@ suite('CI-195 goal check and Strong default', () => {
 	async function runDemow(replies: ScriptedReply[] | ((r: IRecordedRequest, i: number) => ScriptedReply), config: IAiAgentConfig = {}, cred: IAgentCredential = { id: 'c1', name: 'Aliyun', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ALIYUN }, defaultModelId = 'qwen3.8-max') {
 		const transport = new FakeLlmTransport(replies);
 		const written: string[] = [];
-		const record = await runAiAgentCard(deps(cred, defaultModelId, transport, written), {
+		const record = await runAiAgentCard({ ...deps(cred, defaultModelId, transport, written), oneLoop: true }, {
 			config: effectiveAiAgentConfig({}, { agentTools: [...DEMOW_0116_TOOLS], agentFolders: ['/proj'], ...config }),
 			cardLabel: 'AI Agent',
 			cardKey: `/ws/DEMOW-0116#agent-${Math.random()}`,

@@ -2,11 +2,12 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
-import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
+import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolResultCompaction } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -19,6 +20,8 @@ export const ANTHROPIC_VERSION = '2023-06-01';
 const DEFAULT_MAX_TOKENS = 16384;
 
 interface IBlock { type: string;[key: string]: unknown }
+
+const imageBlock = (i: IAgentImage): IBlock => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } });
 
 /**
  * CI-191: cache breakpoints on the last block of the end of the previous request and of this one (user turns: text or
@@ -54,12 +57,15 @@ export class AnthropicAdapter implements ILlmAdapter {
 	private readonly messages: { role: 'user' | 'assistant'; content: string | IBlock[] }[];
 	/** CI-148: the earlier turns at the start of `messages` (the current user message follows them). */
 	private readonly historyCount: number;
-	private effort: IEffortParams;
-	private noticeSent = false;
+	private readonly thinking: ThinkingSession;
+	/** CI-273: a model with a smaller output limit than a high strength asks for */
+	private smallLimit = false;
 	/** UI-145: the images of the current user message (emptied when the model refuses them). */
 	private images: readonly IAgentImage[];
 	private readonly current: { role: 'user' | 'assistant'; content: string | IBlock[] };
 	private readonly currentText: string;
+	/** AI-35: the pictures tools gave. */
+	private readonly pictures = new ToolPictures(text => ({ type: 'text', text }), imageBlock);
 	/** CI-191: the index of the last message of the previous request (its cache breakpoint is sent again). */
 	private previousEnd = -1;
 
@@ -70,9 +76,13 @@ export class AnthropicAdapter implements ILlmAdapter {
 		this.current = this.messages[this.messages.length - 1];
 		this.currentText = String(this.current.content);
 		if (this.images.length) {
-			this.current.content = [...this.images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } })), { type: 'text', text: this.currentText }];
+			this.current.content = [...this.images.map(imageBlock), { type: 'text', text: this.currentText }];
 		}
-		this.effort = effortParamsFor('anthropic', options.provider.model, options.effort);
+		this.thinking = new ThinkingSession({ ...options.provider, providerId: 'anthropic' }, options.effort, 'chat');
+	}
+
+	holds(text: string): boolean {
+		return this.messages.some(m => typeof m.content === 'string' ? m.content.includes(text) : m.content.some(b => [b.content, b.text].some(t => typeof t === 'string' && t.includes(text))));
 	}
 
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
@@ -98,18 +108,18 @@ export class AnthropicAdapter implements ILlmAdapter {
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
-		const thinking = this.effort.anthropic;
+		const thinking = this.thinking.params.anthropic;
 		return {
 			model: this.options.provider.model,
-			max_tokens: Math.max(DEFAULT_MAX_TOKENS, thinking?.minMaxTokens ?? 0),
+			max_tokens: this.smallLimit ? DEFAULT_MAX_TOKENS : Math.max(DEFAULT_MAX_TOKENS, thinking?.minMaxTokens ?? 0),
 			stream: true,
 			// CI-191: prompt caching: the system prompt (with the tools before it) and the end of the conversation are
 			// cache breakpoints, so each step reads the earlier steps from the cache
-			system: this.options.systemPrompt ? [{ type: 'text', text: this.options.systemPrompt, cache_control: CACHE_CONTROL }] : this.options.systemPrompt,
+			system: this.options.systemPrompt ? [{ type: 'text', text: this.options.systemPrompt, cache_control: CACHE_CONTROL }] : undefined,
 			messages: withAnthropicCacheMarkers(this.messages, this.previousEnd),
 			...(this.options.tools.length > 0 ? { tools: this.options.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) } : {}),
 			// UI-185: text only (the tools stay defined: the conversation has tool calls)
@@ -131,30 +141,41 @@ export class AnthropicAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
-		if (this.effort.support === 'no' && !this.noticeSent) {
-			this.noticeSent = true;
-			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
-		}
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
+	}
+
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
 		const headers = { 'Content-Type': 'application/json', 'x-api-key': this.options.provider.apiKey, 'anthropic-version': ANTHROPIC_VERSION };
-		let response;
-		try {
-			response = await postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', 'aiAgent.anthropic');
-		} catch (err) {
-			if (err instanceof LlmHttpError && this.images.length && isImageRejection(err.status, err.message)) {
-				// UI-145: the model takes no images: the message once more without them, with a visible notice
-				this.images = [];
-				this.current.content = this.currentText;
-				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
-				response = await postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', 'aiAgent.anthropic.noImages');
-			} else if (err instanceof LlmHttpError && this.effort.anthropic && isEffortRejection(err.status, err.message)) {
-				this.effort = { support: 'no' };
-				this.noticeSent = true;
-				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
-				response = await postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', 'aiAgent.anthropic.noThinking');
-			} else {
-				throw err;
+		const send = (callSite: string) => postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', callSite);
+		let response: IRequestContext | undefined;
+		for (let callSite = 'aiAgent.anthropic'; !response;) {
+			try {
+				response = await send(callSite);
+			} catch (err) {
+				if (!(err instanceof LlmHttpError)) {
+					throw err;
+				}
+				if (isImageRejection(err.status, err.message) && this.pictures.refuse(err.message, this.images.length, t => ctx.onNotice(t))) {
+					callSite = 'aiAgent.anthropic.fewerPictures';
+				} else if (this.images.length && isImageRejection(err.status, err.message)) {
+					// UI-145: the model takes no images: the message once more without them, with a visible notice
+					this.images = [];
+					this.current.content = this.currentText;
+					ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
+					callSite = 'aiAgent.anthropic.noImages';
+				} else if (!this.smallLimit && (this.thinking.params.anthropic?.minMaxTokens ?? 0) > DEFAULT_MAX_TOKENS && err.status === 400 && /max_tokens: \d+ >|maximum allowed number of output tokens/i.test(err.message)) {
+					this.smallLimit = true;
+					callSite = 'aiAgent.anthropic.smallLimit';
+				} else if (this.thinking.refused(err.status, err.message)) {
+					// CI-273: another level of this model, or without the setting; bounded by the session
+					callSite = 'aiAgent.anthropic.otherThinking';
+				} else {
+					throw err;
+				}
 			}
 		}
+		this.thinking.accepted();
+		this.pictures.accepted();
 
 		this.previousEnd = this.messages.length - 1;
 		const blocks: IBlock[] = [];
@@ -198,6 +219,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 					ctx.onText(delta.text);
 				} else if (delta?.type === 'input_json_delta' && delta.partial_json) {
 					partialJson += delta.partial_json;
+					ctx.watch('arguments', delta.partial_json);
 				} else if (delta?.type === 'thinking_delta' && delta.thinking) {
 					current.thinking = String(current.thinking ?? '') + delta.thinking;
 					ctx.onThinking(delta.thinking);
@@ -226,6 +248,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 			}
 		});
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		ctx.whole();
 		parser.end();
 		if (streamError) {
 			throw new LlmHttpError(undefined, `Error from ANTHROPIC API: ${streamError}`);
@@ -236,17 +259,17 @@ export class AnthropicAdapter implements ILlmAdapter {
 			b.input = call.args;
 			return call;
 		});
-		if (blocks.length > 0) {
+		if (blocks.length > 0 && !(cutOff && !text.trim() && !toolCalls.length)) {
 			// every block exactly as the model sent it (thinking / redacted_thinking with their signatures)
 			this.messages.push({ role: 'assistant', content: blocks });
 		}
-		return { text, toolCalls, usage: input || output || cacheRead ? { input: input + cacheRead + cacheWrite, output, ...(cacheRead ? { cached: cacheRead } : {}) } : undefined };
+		return { text, toolCalls, ...(cutOff ? { cutOff } : {}), usage: input || output || cacheRead ? { input: input + cacheRead + cacheWrite, output, ...(cacheRead ? { cached: cacheRead } : {}) } : undefined };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
 		this.messages.push({
 			role: 'user',
-			content: results.map(r => ({ type: 'tool_result', tool_use_id: r.call.id, content: r.outcome.text, ...(r.outcome.isError || r.outcome.blocked ? { is_error: true } : {}) }))
+			content: [...results.map(r => ({ type: 'tool_result', tool_use_id: r.call.id, content: r.outcome.text, ...(r.outcome.isError || r.outcome.blocked ? { is_error: true } : {}) })), ...this.pictures.partsFor(results) as IBlock[]]
 		});
 	}
 

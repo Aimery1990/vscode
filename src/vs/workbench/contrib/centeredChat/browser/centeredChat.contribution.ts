@@ -32,9 +32,14 @@ import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_CHAT_TRY_AGAIN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
 import { IWebChatAttachment } from '../common/agentCentralWebAttachments.js';
+import { IWebSteps, IWebStepsRequest } from '../../aiAgent/common/webSteps.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
+import { AI_AGENT_DEFAULTS } from '../../aiAgent/common/aiAgentConfig.js';
+import { CENTRAL_CONCURRENT_TASKS_SETTING } from '../common/agentCentralLimits.js';
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
@@ -42,6 +47,22 @@ const OPEN_DEFAULT_BROWSER_TAB_COMMAND_ID = 'workbench.action.browser.openDefaul
 
 /** CI-161: dev command that returns (and logs) the Agent Central system prompt. */
 export const DEV_SHOW_AGENT_CENTRAL_SYSTEM_PROMPT_COMMAND_ID = 'workbench.action.anyagent.dev.showAgentCentralSystemPrompt';
+
+// AI-07: a message that asks for several things is worked on as several tasks
+Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
+	id: 'anyagentAgentCentralTasks',
+	title: localize('anyagentAgentCentralTasks.title', "Agent Central: Tasks"),
+	type: 'object',
+	properties: {
+		[CENTRAL_CONCURRENT_TASKS_SETTING]: {
+			type: 'integer',
+			minimum: 1,
+			default: AI_AGENT_DEFAULTS.agentConcurrentTasks,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralTasks.concurrent', "When you ask Agent Central for several things in one message, how many of them it works on at the same time, at most. 1: one after the other. Things that need each other are always done one after the other. A larger number is only faster when the model server answers that many requests at once.")
+		}
+	}
+});
 
 // Decoupled communication event for title bar click triggers
 const onToggleCenteredChat = new Emitter<ICenteredChatOpenContext | undefined>();
@@ -235,15 +256,22 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, (_accessor, args?: { session_id?: string; file?: string }): Promise<IWebChatImageResult> => {
 			return this.widget.readWebChatImage(String(args?.session_id ?? ''), String(args?.file ?? ''));
 		}));
+		// UI-208: the steps of one answer for the website
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, (accessor, args?: { session_id?: string; message_id?: string; request?: IWebStepsRequest }): Promise<IWebSteps> => {
+			return this.widget.webChatSteps(String(args?.session_id ?? ''), String(args?.message_id ?? ''), args?.request ?? {}, webHome(accessor));
+		}));
 		// CI-223: Stop of a chat's running answer from the website
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, (_accessor, args?: { session_id?: string }) => {
 			return this.widget.stopWebChat(String(args?.session_id ?? ''));
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_TRY_AGAIN_COMMAND_ID, (_accessor, args?: { session_id?: string; message_id?: string }) => {
+			return this.widget.tryAgainFromWeb(String(args?.session_id ?? ''), String(args?.message_id ?? ''));
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, async (accessor, args?: { session_id?: string; after?: string }): Promise<IWebChatPollResult> => {
 			const home = webHome(accessor);
 			const id = String(args?.session_id ?? '');
 			// CI-222: with where the chat's memory goes (the chip) and its "now goes to" lines
-			const r = this.widget.pollWebMessages(id, args?.after ? String(args.after) : undefined, home);
+			const r = await this.widget.pollWebMessages(id, args?.after ? String(args.after) : undefined, home);
 			return { ...r, ...(await this.widget.webMemoryState(r.session_id || id, home)) };
 		}));
 		// UI-156: the website lists this computer's chats and opens one (read only; sending goes through chat.send)
@@ -252,7 +280,7 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, async (accessor, args?: { session_id?: string; before?: string; limit?: number }): Promise<IWebChatOpenResult> => {
 			const home = webHome(accessor);
-			const r = this.widget.openWebChat(String(args?.session_id ?? ''), args?.before ? String(args.before) : undefined, typeof args?.limit === 'number' ? args.limit : undefined, home);
+			const r = await this.widget.openWebChat(String(args?.session_id ?? ''), args?.before ? String(args.before) : undefined, typeof args?.limit === 'number' ? args.limit : undefined, home);
 			return { ...r, ...(await this.widget.webMemoryState(r.session_id, home)) };
 		}));
 

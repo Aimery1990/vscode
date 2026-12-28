@@ -34,6 +34,7 @@ suite('UI-173 AI Agent Steps copy (view)', () => {
 			const copied: string[] = [];
 			renderAiAgentRunView(el, { running: false, maxSteps: 20, trace: [], notices: [], record: rec, title: 'Card A' }, t => copied.push(t));
 			const steps = el.querySelector('details.ai-agent-steps') as HTMLDetailsElement;
+			(steps.firstElementChild as HTMLElement).click();
 			const rows = [...el.querySelectorAll('details.ai-agent-step')] as HTMLDetailsElement[];
 			assert.strictEqual(rows.length, 3);
 			assert.strictEqual(el.querySelectorAll('.ai-agent-step-copy').length, 3, 'one Copy per row');
@@ -48,7 +49,7 @@ suite('UI-173 AI Agent Steps copy (view)', () => {
 			assert.strictEqual(all.textContent, '', 'UI-175: the copy icon only');
 			assert.strictEqual(all.getAttribute('aria-label'), 'Copy all steps');
 			all.click();
-			assert.strictEqual(steps.open, false, 'Copy all steps does not open the list');
+			assert.strictEqual(steps.open, true, 'Copy all steps does not close the list');
 			assert.ok(copied[1].startsWith('AI Agent "Card A": Succeeded'));
 			assert.ok(copied[1].includes('Model: m1 · Stop reason: done · Tokens: 5 input, 6 output, 11 total'));
 			assert.ok(copied[1].includes('Step 1 · Thinking:') && copied[1].includes(LONG) && copied[1].includes('Step 2 · Used tool: tool_b'));
@@ -64,6 +65,7 @@ suite('UI-173 AI Agent Steps copy (view)', () => {
 			const copied: string[] = [];
 			const nodeRec = compactAiAgentRecordForNode(rec);
 			renderAiAgentRunView(el, { running: false, maxSteps: 20, trace: [], notices: [], record: nodeRec, title: 'Node Card', loadFull: async () => ({ record: full, ...(note ? { note } : {}) }) }, t => copied.push(t));
+			el.querySelectorAll<HTMLElement>('.job-record > summary').forEach(s => s.click());
 			(el.querySelectorAll('.ai-agent-step-copy')[1] as HTMLButtonElement).click();
 			(el.querySelector('.ai-agent-copy-all-steps') as HTMLButtonElement).click();
 			await new Promise(r => setTimeout(r, 0));

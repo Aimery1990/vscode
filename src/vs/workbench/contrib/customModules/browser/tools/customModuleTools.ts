@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { cardThinkingStates } from '../../../aiAgent/common/cardThinking.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -29,6 +30,7 @@ import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, miss
 import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
 import { addVariablesToInputs, ambiguousVariablesSentence, findUndefinedCardVariables, inputCandidateNames, setInCodeSentences, usedByMap, variableKey } from '../../common/selfContainedInputs.js';
 import { templateModelCards } from '../../../workflowsManager/common/workflowModelCards.js';
+import { provenUserSaid, userWordsOf } from '../../../aiAgent/common/userSaid.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
 export const GenerateCustomModuleToolId = 'anyagent_generate_custom_module';
@@ -486,8 +488,8 @@ export interface IGenerateCustomModuleFieldParameter {
 }
 
 /**
- * CI-176 (ANYAG-0781): the AI Agent limits an AI sets on a template card: below the defaults only when the card's
- * user_said quotes the user (floorAiSetAgentLimits); recorded on the card (limitsSetBy) with limits_reason.
+ * CI-176 (ANYAG-0781): the AI Agent limits an AI sets on a template card: only when the card's user_said quotes the user
+ * (floorAiSetAgentLimits); recorded on the card (limitsSetBy) with limits_reason.
  */
 function floorTemplateAgentLimits(field: ICustomField, merged: Record<string, unknown>, given: Record<string, unknown>, existing: ICustomField | undefined, adjustedOut: (IAiLimitAdjustment & { card: string })[]): void {
 	const target = field as unknown as Record<string, unknown>;
@@ -500,13 +502,17 @@ function floorTemplateAgentLimits(field: ICustomField, merged: Record<string, un
 	const userSaid = text(given.user_said);
 	const reason = text(given.limits_reason);
 	const floor = floorAiSetAgentLimits(target, keys, { userSaid, before, howToKeep: 'give "user_said" on this card quoting the user' });
+	adjustedOut.push(...floor.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
+	const set = keys.filter(k => !floor.leftOut.includes(k));
+	if (set.length === 0) {
+		return;
+	}
 	const values: Record<string, number> = {};
-	for (const k of keys) {
+	for (const k of set) {
 		values[k] = target[k] as number;
 	}
-	const adjusted = floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }));
+	const adjusted = floor.adjusted.filter(a => set.some(k => k === a.field)).map(a => ({ field: a.field, asked: a.asked, now: a.now }));
 	target.limitsSetBy = { by: 'AI', because: reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON), at: new Date().toISOString(), values, ...(adjusted.length ? { adjusted } : {}) };
-	adjustedOut.push(...floor.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
 }
 
 /** ANYAG-0371: the field keys generateCustomModule reads for a type, besides the type's `config` settings. */
@@ -520,7 +526,7 @@ function handledFieldKeys(type: string): string[] {
 		case 'table': keys.push('tableColumns', 'tableDbPath', 'tableDbTableName', 'tableRows'); break;
 		case 'parameters': keys.push('parameters'); break;
 		case 'output': keys.push('outputSpecs'); break;
-		// CI-176: the user's words for limits below the defaults, and why the limits were set
+		// CI-176: the user's words for a limit, and why the limits were set
 		case 'ai_agent': keys.push('user_said', 'limits_reason'); break;
 	}
 	return keys;
@@ -867,7 +873,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		try {
-			const params = invocation.parameters as IGenerateCustomModuleParameters;
+			// CI-283: a user_said the user did not type is taken out
+			const params = provenUserSaid(invocation.parameters, userWordsOf(invocation.parameters)) as IGenerateCustomModuleParameters;
 			if (!params || !params.module_id) {
 				return toolError('Missing required parameter: \'module_id\' must be provided.');
 			}
@@ -1123,6 +1130,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						}
 					}
 
+					// CI-273: a new AI Prompt card has Standard, like one added in the designer
+					if (fieldType === 'prompt' && cleanField.promptThinking === undefined && existingFieldMatch?.type !== 'prompt') {
+						cleanField.promptThinking = 'medium';
+					}
+
 					// CI-123b: a new Data Table card is saved with "Write changes to the database automatically" unchecked (visible state)
 					if (fieldType === 'table' && typeof cleanField.tableAutoWriteDb !== 'boolean' && (!existingFieldMatch || existingFieldMatch.type !== 'table')) {
 						cleanField.tableAutoWriteDb = false;
@@ -1328,6 +1340,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			// ANYAG-0371: exactly what changed: template settings, cards added / changed / removed, inputs not applied
 			const cards = diffTemplateCards(existingMod?.fields ?? [], newModule.fields ?? []);
 			const modelCards = templateModelCards(newModule.id, existingMod?.fields, newModule.fields ?? []);
+			// CI-273: what the thinking strength of these cards really uses
+			const thinking = cardThinkingStates((newModule.fields ?? []).filter(f => modelCards?.cards.some(c => c.id === f.id)));
 			const settingsChanged: string[] = [];
 			if (existingMod) {
 				const pairs: [string, unknown, unknown][] = [
@@ -1389,6 +1403,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				...(missingCards.length ? { missing_default_cards: missingCards } : {}),
 				// CI-177: the AI cards this call added / changed / removed (Agent Central names them for the user)
 				...(modelCards ? { model_cards: modelCards } : {}),
+				...(thinking.length ? { thinking_strength: thinking } : {}),
 				// UI-153: components installed from the Market because the new cards use them
 				...(marketInstall.installed.length ? { installed: marketInstall.installed } : {}),
 				...(marketInstall.error ? { install_error: marketInstall.error } : {}),

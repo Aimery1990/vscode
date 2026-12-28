@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
 import {
-	agentCardStateForWeb, findWebCard, WEB_LIVE_TEXT_MAX, WEB_RUN_REPEAT_MS, WEB_RUNNABLE_CARD_BUTTONS, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb
+	agentCardStateForWeb, cardPermissionForWeb, findWebCard, parsePermissionKey, WEB_LIVE_TEXT_MAX, WEB_RUN_REPEAT_MS, WEB_RUNNABLE_CARD_BUTTONS, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb
 } from '../../common/anyagentWebCardRun.js';
 
 suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', () => {
@@ -69,21 +69,36 @@ suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', 
 
 	test('an AI Agent card\'s live run for the web: steps, the end of the answer, a permission wait, Continue after a stop', () => {
 		const mask = (t: string) => t.replace(/sk-\w+/g, 'sk-••••');
-		const live = { startedAt: Date.UTC(2026, 11, 21), maxSteps: 8, step: 2, toolCalls: 1, tokens: 900, text: 'x'.repeat(WEB_LIVE_TEXT_MAX + 10) + 'END sk-secret1' };
+		const live = { startedAt: Date.UTC(2026, 11, 21), maxSteps: 8, step: 2, toolCalls: 1, tokens: 900, text: 'x'.repeat(WEB_LIVE_TEXT_MAX + 10) + 'END sk-secret1 ' };
 		const running = agentCardStateForWeb(live, mask);
 		assert.strictEqual(running.state, 'running');
 		assert.strictEqual(running.can_stop, true);
 		assert.deepStrictEqual([running.step, running.max_steps, running.tool_calls, running.tokens], [2, 8, 1, 900]);
-		assert.ok(running.text!.endsWith('END sk-••••'), 'the end of the streaming answer, masked');
+		assert.ok(running.text!.endsWith('END sk-•••• '), 'the end of the streaming answer, masked');
 		assert.ok(running.text!.length <= WEB_LIVE_TEXT_MAX);
 		const waiting = agentCardStateForWeb({ ...live, text: '', permissionRequest: { label: 'Read files' } }, mask);
 		assert.deepStrictEqual([waiting.state, waiting.waiting_permission, waiting.permission, waiting.text], ['waiting', true, 'Read files', undefined]);
+		assert.strictEqual(agentCardStateForWeb({ ...live, permissionRequest: { kind: 'folder' } }, mask).permission, 'to use a folder');
+		assert.strictEqual(agentCardStateForWeb({ ...live, permissionRequest: { kind: 'folder', folders: ['/x', '/y', '/z'] } }, mask).permission, 'to use 3 folders', 'CI-253');
 		const stopped = agentCardStateForWeb({ ...live, result: { stopReason: 'cancelled', progress: { steps: 2 } } }, mask);
 		assert.deepStrictEqual([stopped.state, stopped.can_continue, stopped.can_stop], ['stopped', true, undefined]);
 		const done = agentCardStateForWeb({ ...live, result: { stopReason: 'done' } }, mask);
 		assert.deepStrictEqual([done.state, done.can_continue], ['succeeded', false]);
 		const failed = agentCardStateForWeb({ ...live, result: { stopReason: 'error', error: 'HTTP 401 key sk-abc' } }, mask);
 		assert.deepStrictEqual([failed.state, failed.message], ['failed', 'HTTP 401 key sk-••••']);
+	});
+
+	test('AI-37: while an answer grows, no part of a key is shown, neither the one that is being written nor the end of one that moves out of the last characters', () => {
+		const KEY = `sk-${'Ab3'.repeat(20)}`;
+		const mask = (t: string) => t.replace(/sk-\w{20,}/g, 'sk-••••');
+		const all = `The key is ${KEY} and it works. ${'More words follow here. '.repeat(100)}`;
+		for (let n = 1; n <= all.length; n++) {
+			const shown = agentCardStateForWeb({ startedAt: 0, maxSteps: 0, step: 1, toolCalls: 0, tokens: 0, text: all.slice(0, n) }, mask).text ?? '';
+			assert.ok(!/Ab3|b3A|3Ab/.test(shown), `${n}: ${shown.slice(0, 80)}`);
+		}
+		// (a language without spaces is not held back)
+		// allow-any-unicode-next-line
+		assert.strictEqual(agentCardStateForWeb({ startedAt: 0, maxSteps: 0, step: 1, toolCalls: 0, tokens: 0, text: '三个文件都在，页面能打开' }, mask).text, '三个文件都在，页面能打开');
 	});
 
 	test('a workflow run: Stop while it runs, is paused or waits; Resume only when paused', () => {
@@ -93,5 +108,21 @@ suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', 
 		assert.deepStrictEqual(workflowRunForWeb({ status: 'waiting_human' }), { status: 'waiting_human', can_stop: true, can_resume: false });
 		assert.deepStrictEqual(workflowRunForWeb({ status: 'completed' }), { status: 'completed', can_stop: false, can_resume: false });
 		assert.deepStrictEqual(workflowRunForWeb({ status: 'stopped' }), { status: 'stopped', can_stop: false, can_resume: false });
+	});
+
+	test('UI-209: whose request a permission key names; the permission methods name a chat or a ticket, never both', () => {
+		assert.deepStrictEqual(parsePermissionKey('central:abc-1'), { kind: 'chat', sessionId: 'abc-1' });
+		assert.deepStrictEqual(parsePermissionKey('workflow:run_1#node-2#ai_agent_3'), { kind: 'node', runId: 'run_1', nodeId: 'node-2', cardId: 'ai_agent_3' });
+		assert.deepStrictEqual(parsePermissionKey('/w/C# notes/T-1#ai_agent_2'), { kind: 'card', folder: '/w/C# notes/T-1', cardId: 'ai_agent_2' });
+		assert.strictEqual(parsePermissionKey('nothing'), undefined);
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.waiting', { x: 1 }), { kind: 'permissionWaiting' });
+		const ticket = { workspace_id: 'W-0000', ticket_id: 'W-0001' };
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.answer', { ...ticket, request_id: 'r1', action: 'once' }), { kind: 'permissionAnswer', workspaceId: 'W-0000', ticketId: 'W-0001', requestId: 'r1', action: 'once' });
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.access', { ...ticket, left_out_key: 'l1', pin: '123456' }), { kind: 'permissionAccess', workspaceId: 'W-0000', ticketId: 'W-0001', target: { type: 'leftOut', id: 'l1' }, pin: '123456' });
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.grant', { ...ticket, session_id: 's1', request_id: 'r1', choice: 1 }), { kind: 'permissionGrant', sessionId: 's1', target: { type: 'request', id: 'r1' }, choice: 1 });
+		assert.strictEqual(planAnyAgentWebRequest('permission.answer', { ...ticket, session_id: 'not/an id', request_id: 'r1' }).kind, 'error');
+		assert.strictEqual(planAnyAgentWebRequest('permission.answer', { ticket_id: 'W-0001', request_id: 'r1' }).kind, 'error');
+		assert.deepStrictEqual(cardPermissionForWeb({}), {});
+		assert.deepStrictEqual(cardPermissionForWeb({ permission_answered: { id: 'r', by: 'your computer' }, left_out: ['l'] }), { permission_answered: { id: 'r', by: 'your computer' }, left_out: ['l'] });
 	});
 });

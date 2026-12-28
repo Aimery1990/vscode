@@ -8,7 +8,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
-import { IQuickNoteAttachment, IQuickNoteConversion, IQuickNoteItem, IQuickNoteLink, IQuickNotesService, QuickNoteStatus } from '../common/quickNotes.js';
+import { IQuickNoteAttachment, IQuickNoteConversion, IQuickNoteItem, IQuickNoteLink, IQuickNotesService, isBlankQuickNote, QuickNoteStatus } from '../common/quickNotes.js';
 import { migrateStoredQuickNotes, parseQuickNoteConversion, readDefaultConversion, readRememberPromptSuppressed, writeDefaultConversion, writeRememberPromptSuppressed } from '../common/quickNotesConversion.js';
 import { accountStorageKey, SIGNED_OUT_ACCOUNT, storageKeyForAccount } from '../../customModules/common/anyagentAccountData.js';
 
@@ -171,18 +171,11 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 
 				if (pendingSessionNotes.length > 0) {
 					const existingIds = new Set(storedNotes.map(n => n.id));
-					const topStoredIsEmptyTodo = storedNotes.length > 0 && storedNotes[0].content.trim() === '' && (!storedNotes[0].attachments || storedNotes[0].attachments.length === 0) && storedNotes[0].status === 'todo';
-					const toMerge = pendingSessionNotes.filter(n => {
-						if (existingIds.has(n.id)) {
-							return false;
-						}
-						// Avoid stacking a redundant empty note on top of an already empty top note
-						if (topStoredIsEmptyTodo && n.content.trim() === '' && (!n.attachments || n.attachments.length === 0) && n.status === 'todo') {
-							return false;
-						}
-						return true;
-					});
-					this.notes = [...toMerge, ...storedNotes];
+					const toMerge = pendingSessionNotes.filter(n => !existingIds.has(n.id));
+					// UI-219: a blank note opened before the stored notes were loaded takes the place of the stored blank
+					// one (the opened one is kept: it has the focus and the time of now)
+					const replaced = toMerge.some(isBlankQuickNote) ? storedNotes.findIndex(isBlankQuickNote) : -1;
+					this.notes = [...toMerge, ...storedNotes.filter((_, i) => i !== replaced)];
 					if (toMerge.length > 0) {
 						this.saveToStorage();
 					}
@@ -224,6 +217,22 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 		}
 		this._onDidChangeNotes.fire();
 		this._onDidCreateNote.fire(note);
+		return note;
+	}
+
+	openBlankNote(isBusy?: (id: string) => boolean): IQuickNoteItem {
+		const index = this.notes.findIndex(n => isBlankQuickNote(n) && !isBusy?.(n.id));
+		if (index === -1) {
+			return this.createNote();
+		}
+		const now = Date.now();
+		const note: IQuickNoteItem = { ...this.notes[index], createdAt: now, updatedAt: now };
+		this.notes.splice(index, 1);
+		this.notes.unshift(note);
+		if (this.hasResolvedInitialUser) {
+			this.saveToStorage();
+		}
+		this._onDidChangeNotes.fire();
 		return note;
 	}
 

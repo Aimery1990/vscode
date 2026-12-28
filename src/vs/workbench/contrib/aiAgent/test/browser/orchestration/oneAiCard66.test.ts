@@ -1,0 +1,171 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { timeout } from '../../../../../../base/common/async.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../../customModules/common/anyagentAccountData.js';
+import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
+import { isOneAi } from '../../../common/orchestration/jobModel.js';
+import { jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
+import { act, Args, Card, command, Computer, ICardWorld, pictureOf, read, rewrite, say, write } from './cardOnComputer.js';
+
+/*
+ * AI-66: a card with "One AI (Beta)" on a computer: the card, the file and command tools, the limit of the run, the
+ * questions to the user and the copies of the files are the real ones, only the model is scripted.
+ */
+suite('AI-66 a card with One AI on the computer', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => {
+		forgetPrograms();
+		resetCurrentAnyAgentAccountForTests();
+	});
+
+	const begin = async (files: Parameters<Computer['begin']>[0] = { 'a.txt': 'green' }) => {
+		const on = store.add(new Computer());
+		await on.begin(files);
+		return { on, card: store.add(new Card(on)) };
+	};
+	const ONE = { agentEffort: 'one' as const };
+	const attempt = (line: string, more: Args = {}): [string, Args] => ['try_command', { command: line, ...more }];
+	const right = jsonReply({ right: [{ case: '1.1', seen: 'a.txt says: red' }] });
+	const list: NonNullable<ICardWorld['roles']> = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] }]) };
+	/** The look says these things one after the other, then that all is right. */
+	const looks = (...turns: ScriptedReply[]): NonNullable<ICardWorld['roles']> => ({ ...list, look: (_read, n) => turns[n] ?? right });
+	const work: ICardWorld['work'] = { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] };
+	/** What the look read, all tool results. */
+	const lookRead = (card: Card) => card.transport.roleRequests.filter(q => q.role === 'look').flatMap(q => q.req.body.messages as { role: string; content: string }[]).filter(m => m.role === 'tool').map(m => m.content);
+
+	test('what the look tries leaves nothing behind: a file its command names, one it does not name, a new one, a deleted one', async () => {
+		const SHOT = 'results/shot.png';
+		const { on, card } = await begin({ 'a.txt': 'green', 'data.json': 'mine', 'old.txt': 'old', [SHOT]: pictureOf('old') });
+		const r = await card.run({
+			config: ONE, goal: 'Make it red.', work,
+			roles: looks(act(attempt('put data.json example && has a.txt red')), act(attempt('shoot new && has a.txt red')), act(attempt('put new.txt x && erase old.txt')), act(attempt('has a.txt red', { before: true })))
+		});
+		assert.deepStrictEqual([r.stopReason, String(r.output), await on.text('a.txt'), await on.text('data.json'), await on.text('new.txt'), await on.text('old.txt')], ['done', 'It is red.', 'red', 'mine', undefined, 'old'], r.notices.join('\n'));
+		assert.ok((await on.files.readFile(URI.file(`/p/${SHOT}`))).value.equals(pictureOf('old')), 'the picture is the old one, byte by byte');
+		const seen = lookRead(card).join('\n');
+		assert.match(seen, /It changed [^\n]*data\.json[^\n]*That is not kept/);
+		assert.match(seen, /exit_code: 1\na\.txt says: green/, 'the files from before the work');
+		assert.deepStrictEqual(r.changes?.map(c => c.effect ?? c.title), ['a.txt'], 'only the work itself is listed as changed');
+	});
+
+	test('Stop while the look tries the old files: the work is there again', async () => {
+		const { on, card } = await begin();
+		const held = on.hold('trying');
+		void held.there.p.then(() => card.stop.cancel());
+		const r = await card.run({ config: ONE, goal: 'Make it red.', work, roles: looks(act(attempt('has a.txt green && hold trying', { before: true }))) });
+		assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), !!r.progress?.job], ['cancelled', 'red', true]);
+	});
+
+	test('a command that leaves the folders asks the user, yes and no; the look asks nobody', async () => {
+		for (const answer of ['once', 'deny'] as const) {
+			const { on, card } = await begin();
+			const r = await card.run({
+				config: ONE, goal: 'Make it red.', answer: () => ({ answer }), roles: looks(act(attempt('put /work/out/look.txt x'))),
+				work: { T1: [act(command('put /work/out/x.txt red')), act(...rewrite('a.txt', 'red')), say('It is red.')] }
+			});
+			assert.deepStrictEqual([r.stopReason, card.asked.map(q => q.missing), await on.text('/work/out/x.txt'), await on.text('/work/out/look.txt'), await on.text('a.txt')], ['done', ['/work/out'], answer === 'once' ? 'red' : undefined, undefined, 'red']);
+			assert.deepStrictEqual(on.ran.filter(x => !x.limit), [], 'every program has the limit');
+		}
+	});
+
+	test('a file in a protected location: nobody reads it without asking, and its path is in nothing that is saved for others', async () => {
+		const { on, card } = await begin({ 'a.txt': 'green', 'vault.txt': 'the secret words' });
+		await on.permissions.addEntry('/p/vault.txt');
+		const r = await card.run({
+			config: ONE, goal: 'Make it red.', answer: () => ({ answer: 'deny' }), roles: looks(act(read('vault.txt'))),
+			work: { T1: [act(read('vault.txt')), act(...rewrite('a.txt', 'red')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([r.stopReason, card.asked.length > 0, await on.text('vault.txt')], ['done', true, 'the secret words']);
+		assert.doesNotMatch(JSON.stringify([card.transport.requests.map(q => q.body), card.transport.roleRequests.map(q => q.req.body), await card.logText()]), /the secret words/);
+	});
+
+	test('without Run commands: nothing is run, the look reads, and the run says what it saw', async () => {
+		const { on, card } = await begin();
+		const programs = on.ran.length;
+		const r = await card.run({ config: { ...ONE, agentTools: ['files.read', 'files.create', 'files.change'] }, goal: 'Make it red.', roles: looks(act(read('a.txt'))), work });
+		assert.deepStrictEqual([r.stopReason, String(r.output), await on.text('a.txt')], ['done', 'It is red.', 'red']);
+		const tools = card.transport.roleRequests.filter(q => q.role === 'look').flatMap(q => (q.req.body.tools as { function: { name: string } }[]).map(t => t.function.name));
+		assert.ok(!tools.includes('try_command') && tools.includes('list_points'), String([...new Set(tools)]));
+		assert.ok(on.ran.slice(programs).every(p => !/a\.txt/.test(p.script)), 'no program worked on the project');
+	});
+
+	test('a question changes no file, and its answer is looked at once', async () => {
+		const { on, card } = await begin();
+		const r = await card.run({ config: ONE, goal: 'Which color is in a.txt?', roles: looks(act(attempt('has a.txt green'))), work: { T1: [act(read('a.txt')), say('It is green.')] } });
+		assert.deepStrictEqual([r.stopReason, String(r.output), await on.names(), r.changes ?? []], ['done', 'It is green.', ['a.txt'], []]);
+		assert.ok(isOneAi(card.now().job!.events));
+	});
+
+	// ----- Stop and Continue at every moment -----
+
+	/** Two files, one with a tool and one with a command; it goes on from wherever it was stopped. */
+	const both = (on: Computer): ICardWorld => ({
+		config: ONE, goal: 'Make a.txt red and b.txt blue.', work: {},
+		roles: { ...list, look: (_read, n) => n ? right : act(attempt('has a.txt red', { before: true }), attempt('put data.json x && has a.txt red')) },
+		model: async () => await on.text('a.txt') !== 'red' ? act(...rewrite('a.txt', 'red')) : await on.text('b.txt') !== 'blue' ? act(command('put b.txt blue')) : say('a.txt is red and b.txt is blue.')
+	});
+	const files = async (on: Computer) => [await on.text('a.txt'), await on.text('b.txt'), await on.text('data.json')];
+
+	const atEveryMoment = async (count: number, stops: readonly string[], world: (on: Computer, card: Card, at: number) => Partial<ICardWorld>) => {
+		const wrong: unknown[] = [];
+		for (let at = 1; at <= count; at++) {
+			forgetPrograms();
+			const { on, card } = await begin({ 'a.txt': 'green', 'b.txt': 'green', 'data.json': 'mine' });
+			const r = await card.run({ ...both(on), ...world(on, card, at) });
+			on.onProgram = undefined;
+			const state = async () => JSON.stringify([on.ran.length, await files(on), card.now().job!.events.length]);
+			const then = await state();
+			await timeout(20);
+			const now = await state();
+			const next = r.stopReason === 'done' ? r : await card.run({ ...both(on), resume: r.progress });
+			const end = await files(on);
+			if (!['done', ...stops].includes(r.stopReason) || then !== now || JSON.parse(then)[1][2] !== 'mine' || next.stopReason !== 'done' || String(end) !== 'red,blue,mine' || on.ran.some(x => !x.limit)) {
+				wrong.push({ at, stop: r.stopReason, error: r.error, then, now, next: next.stopReason, nextError: next.error, end });
+			}
+		}
+		return wrong;
+	};
+	const countAll = async () => {
+		const { on, card } = await begin({ 'a.txt': 'green', 'b.txt': 'green', 'data.json': 'mine' });
+		let calls = 0;
+		const r = await card.run({ ...both(on), onCall: n => { calls = n; } });
+		assert.deepStrictEqual([r.stopReason, await files(on)], ['done', ['red', 'blue', 'mine']]);
+		return { calls, programs: on.ran.length };
+	};
+
+	test('Stop at every moment: the run ends, nothing goes on after it, the files are right, and Continue finishes the job', async () => {
+		const { calls, programs } = await countAll();
+		assert.ok(calls >= 7 && programs >= 4, `${calls} calls, ${programs} programs`);
+		assert.deepStrictEqual(await atEveryMoment(calls, ['cancelled'], (_on, card, at) => ({ onCall: n => { if (n === at) { card.stop.cancel(); } } })), []);
+		assert.deepStrictEqual(await atEveryMoment(programs, ['cancelled'], (on, card, at) => { on.onProgram = n => { if (n === at) { card.stop.cancel(); } }; return {}; }), []);
+	}).timeout(60_000);
+
+	test('an error or a senseless reply of the model at every moment: the job is done all the same, or it ends and Continue finishes it', async () => {
+		const { calls } = await countAll();
+		for (const reply of [{ status: 400, error: 'bad request' }, { text: '' }] as ScriptedReply[]) {
+			assert.deepStrictEqual(await atEveryMoment(calls, ['error', 'no_progress'], (_on, _card, at) => ({ onCall: n => n === at ? reply : undefined })), [], JSON.stringify(reply));
+		}
+	}).timeout(90_000);
+
+	test('the limit of steps at every size: the run ends with it, and Continue finishes the job', async () => {
+		for (const agentMaxSteps of [1, 2, 3]) {
+			const { on, card } = await begin({ 'a.txt': 'green', 'b.txt': 'green', 'data.json': 'mine' });
+			const r = await card.run({ ...both(on), config: { ...ONE, agentMaxSteps } });
+			const next = r.stopReason === 'done' ? r : await card.run({ ...both(on), resume: r.progress });
+			assert.deepStrictEqual([next.stopReason, await files(on)], ['done', ['red', 'blue', 'mine']], `${agentMaxSteps}: ${r.stopReason}`);
+		}
+	});
+
+	test('a file the AI made itself may be written anew by a command of the look: it is as the AI left it', async () => {
+		const { on, card } = await begin();
+		const r = await card.run({ config: ONE, goal: 'Make it red.', roles: looks(act(attempt('put made.txt other && has made.txt other'))), work: { T1: [act(...rewrite('a.txt', 'red'), write('made.txt', 'mine')), say('It is red.')] } });
+		assert.deepStrictEqual([r.stopReason, await on.text('made.txt')], ['done', 'mine']);
+	});
+});

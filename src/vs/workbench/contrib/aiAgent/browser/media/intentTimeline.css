@@ -73,6 +73,17 @@
 	font-size: 11px;
 }
 
+.intent-tried-line {
+	padding-left: 10px;
+	font-size: 11px;
+	opacity: 0.8;
+	overflow-wrap: anywhere;
+}
+
+.intent-shortfall {
+	opacity: 1;
+}
+
 .intent-order {
 	padding-left: 18px;
 }
@@ -316,6 +327,27 @@
 	flex: 0 1 auto;
 	min-width: 0;
 	max-width: 160px;
+	/* UI-207: nothing of the bar is ever drawn outside its own box (over the text beside it) */
+	overflow: hidden;
+}
+
+/*
+ * UI-207 (ANYAG-0996): more steps than fit as 10px blocks (13): one continuous strip of fixed width; each run of equal
+ * checks is one block sized by its share (flex-grow set per block), so 47 or 500 steps take the same width.
+ */
+.intent-bar.intent-bar-dense {
+	gap: 0;
+	/* a basis, not a width: the strip adds nothing to the row's smallest width, so a narrow card or side bar shrinks it */
+	flex: 0 1 160px;
+	height: 6px;
+	border-radius: 2px;
+}
+
+.intent-bar.intent-bar-dense > .intent-seg {
+	flex: 1 1 0;
+	width: auto;
+	min-width: 0;
+	border-radius: 0;
 }
 
 /* many steps: the segments get narrower (at least 2px) so the bar never makes the view scroll sideways */
@@ -532,6 +564,59 @@ details[open] > summary > .codicon.intent-chevron {
 	outline-offset: 1px;
 }
 
+/* UI-208: the list of all steps, and the step numbers in the texts */
+.intent-timeline .intent-tree-btn[aria-pressed="true"] {
+	background: var(--vscode-toolbar-activeBackground, rgba(128, 128, 128, 0.2));
+	font-weight: 600;
+}
+
+.intent-flat {
+	gap: 2px;
+}
+
+.intent-flat-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.intent-flat-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.intent-flat .intent-step {
+	padding-left: 0;
+}
+
+.intent-flat-head:hover .intent-copy {
+	opacity: 0.8;
+}
+
+.intent-step-link {
+	color: var(--vscode-textLink-foreground, #3794ff);
+	cursor: pointer;
+}
+
+.intent-step-link:hover {
+	color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground, #3794ff));
+	text-decoration: underline;
+}
+
+.intent-step-link:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.intent-target > summary {
+	border-radius: 3px;
+	background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+}
+
 .intent-steps-title,
 .intent-conclusion-title {
 	white-space: nowrap;
@@ -598,8 +683,16 @@ details[open] > summary > .codicon.intent-chevron {
 	align-items: flex-start;
 }
 
+/* UI-207: when the bar and at least 140px of text do not fit side by side, the text goes on its own line below the bar */
+.intent-timeline .intent-lane-progress,
+.intent-timeline .intent-overall {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+
 .intent-timeline .intent-lane-text,
 .intent-timeline .intent-overall-text {
+	flex: 1 1 140px;
 	min-width: 0;
 }
 
@@ -607,4 +700,9 @@ details[open] > summary > .codicon.intent-chevron {
 .intent-timeline .intent-steps-title,
 .intent-timeline .intent-conclusion-title {
 	flex: 0 0 auto;
+}
+
+/* CI-252: what the work review left open, under "All steps" */
+.intent-review-open .intent-entry-text {
+	white-space: pre-line;
 }

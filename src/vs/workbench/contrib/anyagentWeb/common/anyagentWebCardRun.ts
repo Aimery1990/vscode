@@ -13,6 +13,10 @@
  * The pure parts are here (tested); the work is in anyagentWebActions.ts. Settings and values stay read-only.
  */
 
+import { IReachState, reachStatusText } from '../../aiAgent/common/modelReach.js';
+import { IWebNotAllowed, IWebPermissionAnswered, IWebPermissionRequest, IWebPermissionState } from '../../centeredChat/common/agentCentralWebPermission.js';
+import { withoutOpenWord } from '../../centeredChat/common/agentCentralWebChat.js';
+
 /** The cards a web user can run, with the words of their Run button on the computer. */
 export const WEB_RUNNABLE_CARD_BUTTONS: Readonly<Record<string, string>> = Object.freeze({
 	prompt: 'Run with model',
@@ -104,7 +108,9 @@ export interface IWebAgentLive {
 	readonly toolCalls: number;
 	readonly tokens: number;
 	readonly text: string;
-	readonly permissionRequest?: { readonly label?: string };
+	readonly permissionRequest?: { readonly label?: string; readonly kind?: string; readonly folders?: readonly string[] };
+	readonly earlierSteps?: number;
+	readonly reach?: IReachState;
 	readonly result?: { readonly stopReason?: string; readonly error?: string; readonly progress?: unknown };
 }
 
@@ -118,32 +124,96 @@ export interface IWebCardRunState {
 	message?: string;
 	/** AI Agent card: step i of n (n 0: no limit), tool calls and tokens so far, the end of the answer as it streams */
 	step?: number;
+	/** UI-211: a continued run: the steps of the rounds before this one */
+	earlier_steps?: number;
 	max_steps?: number;
 	tool_calls?: number;
 	tokens?: number;
 	text?: string;
-	/** AI Agent card: the run waits for a permission on the computer (UI-194 answers it from the web later) */
+	/** UI-212: the model cannot be reached now, the run tries again: the sentence and the original error */
+	no_model?: { readonly text: string; readonly error: string };
+	/** AI Agent card: the run waits for a permission; `request` is the request as the computer shows it (UI-209) */
 	waiting_permission?: boolean;
 	permission?: string;
+	request?: IWebPermissionRequest;
+	/** UI-209: who answered the card's last request; its calls that left protected items out ("Allow access…") */
+	permission_answered?: IWebPermissionAnswered;
+	left_out?: readonly string[];
+	/** CI-284: requests nobody answered ("Always allow") */
+	not_allowed?: readonly IWebNotAllowed[];
 	/** AI Agent card: the stopped run saved its progress, so Continue can go on from it */
 	can_continue?: boolean;
 	/** the web may stop this run now */
 	can_stop?: boolean;
 }
 
+/** UI-209: the permission state of an AI Agent card in its run state (`permission` is the older label there). */
+export function cardPermissionForWeb(state: IWebPermissionState): Pick<IWebCardRunState, 'request' | 'permission_answered' | 'left_out' | 'not_allowed'> {
+	return {
+		...(state.permission ? { request: state.permission } : {}),
+		...(state.permission_answered ? { permission_answered: state.permission_answered } : {}),
+		...(state.left_out ? { left_out: state.left_out } : {}),
+		...(state.not_allowed ? { not_allowed: state.not_allowed } : {})
+	};
+}
+
+/** UI-209: an AI Agent card in a node of a workflow run, with its permission state (getRunState `node_permissions`). */
+export interface IWebNodePermission extends IWebPermissionState {
+	readonly node_id: string;
+	readonly node_label: string;
+	readonly card_id: string;
+}
+
+/**
+ * UI-209: whose request a permission key names: an Agent Central chat (`central:<chat>`), a card of a workflow node
+ * (`workflow:<run>#<node>#<card>`) or a card of a ticket (`<ticket folder>#<card>`).
+ */
+export type WebPermissionKey =
+	| { readonly kind: 'chat'; readonly sessionId: string }
+	| { readonly kind: 'node'; readonly runId: string; readonly nodeId: string; readonly cardId: string }
+	| { readonly kind: 'card'; readonly folder: string; readonly cardId: string };
+
+export function parsePermissionKey(key: string): WebPermissionKey | undefined {
+	if (key.startsWith('central:')) {
+		return { kind: 'chat', sessionId: key.slice('central:'.length) };
+	}
+	const node = /^workflow:([^#]*)#([^#]*)#(.*)$/s.exec(key);
+	if (node) {
+		return { kind: 'node', runId: node[1], nodeId: node[2], cardId: node[3] };
+	}
+	const at = key.lastIndexOf('#');
+	return at > 0 ? { kind: 'card', folder: key.slice(0, at), cardId: key.slice(at + 1) } : undefined;
+}
+
+/** UI-209: one waiting request in the bar every page of the website has (permission.waiting). */
+export interface IWebWaitingPermission {
+	readonly id: string;
+	readonly heading: string;
+	readonly icon: string;
+	/** "Agent Central" or "AI Agent "<card>"" */
+	readonly who: string;
+	/** the chat's title, or the ticket's ID and title (and the node's name) */
+	readonly where: string;
+	/** where the website shows it; none: it can only be answered on the computer */
+	readonly open?: { readonly session_id: string } | { readonly workspace_id: string; readonly ticket_id: string; readonly card_id?: string; readonly node_id?: string };
+}
+
 /** The website's view of an AI Agent card's live run (or its end, kept until the next run of the card). */
 export function agentCardStateForWeb(live: IWebAgentLive, mask: (text: string) => string): IWebCardRunState {
 	if (!live.result) {
-		const text = live.text.length > WEB_LIVE_TEXT_MAX ? live.text.slice(live.text.length - WEB_LIVE_TEXT_MAX) : live.text;
+		// (AI-37: masked before it is cut: the end of a key is not known as one)
+		const text = mask(withoutOpenWord(live.text)).slice(-WEB_LIVE_TEXT_MAX);
 		return {
 			state: live.permissionRequest ? 'waiting' : 'running',
 			started_at: new Date(live.startedAt).toISOString(),
 			step: live.step,
+			...(live.earlierSteps ? { earlier_steps: live.earlierSteps } : {}),
 			max_steps: live.maxSteps,
 			tool_calls: live.toolCalls,
 			tokens: live.tokens,
-			...(text ? { text: mask(text) } : {}),
-			...(live.permissionRequest ? { waiting_permission: true, permission: mask(live.permissionRequest.label || 'a permission') } : {}),
+			...(text ? { text } : {}),
+			...(live.reach ? { no_model: { text: mask(reachStatusText(live.reach, Date.now())), error: mask(live.reach.error) } } : {}),
+			...(live.permissionRequest ? { waiting_permission: true, permission: mask(live.permissionRequest.label || (live.permissionRequest.kind === 'folder' ? `to use ${live.permissionRequest.folders ? `${live.permissionRequest.folders.length} folders` : 'a folder'}` : 'a permission')) } : {}),
 			can_stop: true
 		};
 	}

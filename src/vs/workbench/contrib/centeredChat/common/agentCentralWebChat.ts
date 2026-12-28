@@ -2,13 +2,14 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { PROTECTED_NOT_RECORDED } from '../../aiAgent/common/protectedRecord.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { expandFullTexts, IChatFullText } from './agentCentralFullText.js';
 import type { IWebChatProgress } from './agentCentralProgress.js';
 import { chatDisplayName, IAgentCentralSessionUse, lastUsedAt, sessionsByRecentUse } from './agentCentralSessions.js';
 import { splitAnswerAndSteps } from './agentCentralConclusion.js';
 import type { IWebChatAttachmentShown } from './agentCentralWebAttachments.js';
-import type { IWebPermissionAnswered, IWebPermissionRequest } from './agentCentralWebPermission.js';
+import type { IWebNotAllowed, IWebPermissionAnswered, IWebPermissionRequest } from './agentCentralWebPermission.js';
 import type { MemoryScope } from './agentMemory.js';
 
 /**
@@ -24,11 +25,15 @@ export const AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID = '_anyagent.agentCentral.we
 export const AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID = '_anyagent.agentCentral.webChat.poll';
 /** CI-223: Stop of a chat's running answer from the website (like the Stop of Agent Central on the computer). */
 export const AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID = '_anyagent.agentCentral.webChat.stop';
+/** UI-212: Try again on the last answer (its model could not be reached). */
+export const AGENT_CENTRAL_WEB_CHAT_TRY_AGAIN_COMMAND_ID = '_anyagent.agentCentral.webChat.tryAgain';
 /** UI-156: the list of this computer's chats, and one chat's messages, for the website (read only). */
 export const AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID = '_anyagent.agentCentral.webChat.list';
 export const AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID = '_anyagent.agentCentral.webChat.open';
 /** UI-193: one image kept with a chat, for the website (read only). */
 export const AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID = '_anyagent.agentCentral.webChat.image';
+/** UI-208: the steps of one answer. */
+export const AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID = '_anyagent.agentCentral.webChat.steps';
 /** UI-201: the model list of a chat, and a new model / workspace for a chat. */
 export const AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID = '_anyagent.agentCentral.webChat.models';
 export const AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID = '_anyagent.agentCentral.webChat.settings';
@@ -72,12 +77,16 @@ export interface IWebChatMessage {
 	 * and the finished rows; when it is done the summary line ("8 steps · 12 tool calls · 46 s · 31k tokens").
 	 */
 	readonly progress?: IWebChatProgress;
+	/** UI-208: how many steps the answer has so far (agent.steps gives them) */
+	readonly step_count?: number;
 	/** UI-156: the time the computer shows under the message ("14:02") */
 	readonly time?: string;
 	/** UI-156: the tag above a user message on the computer (e.g. "AnyAgent Web", or the ticket it was about) */
 	readonly tag?: string;
 	/** UI-193: the images and files sent with a user message (the text then has no "Attached files:" part) */
 	readonly attachments?: readonly IWebChatAttachmentShown[];
+	/** UI-212: the model could not be reached: the website offers Try again (chat.send with `try_again`) */
+	readonly try_again?: true;
 }
 
 /** CI-162: one "Memory updated" line of a web chat answer (no file text is sent; the computer keeps it for Undo). */
@@ -130,6 +139,7 @@ export interface IWebChatPollResult {
 	readonly permission_answered?: IWebPermissionAnswered;
 	/** UI-194: the left-out calls of the chat's latest answers (the step note's "Allow access…") */
 	readonly left_out?: readonly string[];
+	readonly not_allowed?: readonly IWebNotAllowed[];
 	/** CI-222: where this chat's memories go (the "Memory: ..." chip) */
 	readonly memory_location?: IWebChatMemoryLocation;
 	/** UI-196: the chat's Thinking level (quick / standard / deep) */
@@ -379,6 +389,18 @@ export function webSafeText(text: string, home: string | undefined): string {
 	return maskSecretsInTextForWeb(webHideHomeFolder(String(text ?? ''), home));
 }
 
+/**
+ * AI-37: a text that is still being written, without the word at its end: half a key is not known as one, and would be shown.
+ * (Languages without spaces are not held back: a key has none of their signs.)
+ */
+export function withoutOpenWord(text: string): string {
+	let end = text.length;
+	while (end > 0 && text.charCodeAt(end - 1) > 0x20 && text.charCodeAt(end - 1) < 0x7f) {
+		end--;
+	}
+	return text.slice(0, end);
+}
+
 /** A long message cut in the middle, with a note (UI-160: the message's copy_text has all of it). */
 export function webCutLongText(text: string, max = WEB_CHAT_TEXT_MAX): string {
 	if (text.length <= max) {
@@ -419,6 +441,7 @@ export interface IWebChatOpenResult {
 	readonly permission?: IWebPermissionRequest;
 	readonly permission_answered?: IWebPermissionAnswered;
 	readonly left_out?: readonly string[];
+	readonly not_allowed?: readonly IWebNotAllowed[];
 	readonly memory_location?: IWebChatMemoryLocation;
 	/** UI-196: the chat's Thinking level (quick / standard / deep) */
 	readonly thinking?: string;
@@ -471,6 +494,78 @@ export function webFullText(text: string, max = WEB_CHAT_FULL_TEXT_MAX): string 
 	return text.length > max ? `${text.slice(0, max)}\n\n[Cut here: ${text.length - max} more characters are on the computer.]` : text;
 }
 
+/** AI-07: the most bytes the messages of one answer to the website have: the relay takes 5 MB in all. */
+export const WEB_CHAT_MESSAGES_MAX_BYTES = 4 * 1024 * 1024;
+const CUT_NOTE = /\n\n\[Cut here: (\d+) more characters are on the computer\.\]$/;
+
+/** {@link webFullText} of a text that may have been cut already: the note counts everything that is missing. */
+function webCutFurther(text: string, max: number): string {
+	const had = CUT_NOTE.exec(text);
+	const own = had ? text.slice(0, had.index) : text;
+	return own.length > max ? `${own.slice(0, max)}\n\n[Cut here: ${own.length - max + Number(had?.[1] ?? 0)} more characters are on the computer.]` : text;
+}
+
+/**
+ * AI-07: the messages as they are, or with their complete texts (what Copy copies) cut so far that the website gets them at
+ * all: a long job has some hundred calls, and an answer over 5 MB never arrives. What is shown stays whole.
+ */
+export function webFitMessages(messages: IWebChatMessage[], maxBytes = WEB_CHAT_MESSAGES_MAX_BYTES): IWebChatMessage[] {
+	const encoder = new TextEncoder();
+	const bytes = (list: IWebChatMessage[]) => encoder.encode(JSON.stringify(list)).length;
+	let out = messages;
+	for (let max = WEB_CHAT_FULL_TEXT_MAX / 2; max >= 500 && bytes(out) > maxBytes; max /= 2) {
+		out = messages.map(m => ({
+			...m,
+			...(m.copy_text !== undefined ? { copy_text: webCutFurther(m.copy_text, max) } : {}),
+			...(m.progress ? { progress: { ...m.progress, rows: m.progress.rows.map(r => r.full_text ? { ...r, full_text: webCutFurther(r.full_text, max) } : r) } } : {})
+		}));
+	}
+	return out;
+}
+
+/** AI-07: in the block of a call that touched a protected location: what it was made with and gave stays on this computer. */
+export const PROTECTED_CALL_LINE = '**Protected:** this call used a protected location. The website and the phone do not get its text.';
+/** ... and in the block of another call that repeats what came from one (a protected text written into an ordinary file). */
+export const PROTECTED_TEXT_LINE = '**Protected text:** this call has text from a protected location. The website and the phone do not get it.';
+/** The block of a call whose arguments could not be read. */
+const NOT_RUN_LINE = '> **Not run:** ';
+/** A block has one of these once its call has ended (a call that still runs, or was stopped, was not looked at yet). */
+const WEB_TOOL_BLOCK_END = /^> \*\*(?:Result|Tool Completed Successfully|Tool Failed|Tool Error|Not run):?\*\*/;
+
+/** A text of several lines for a quoted block: every line of it stays in the quote. */
+export function quotedLines(text: string): string {
+	return text.split(/\r?\n/).join('\n> ');
+}
+
+/** An answer as it may leave this computer: of a call that touched a protected location (or has text from one), and of one that has not ended, only which tool it was. */
+export function webWithoutProtected(content: string): string {
+	const lines = String(content ?? '').split('\n');
+	const out: string[] = [];
+	for (let i = 0; i < lines.length;) {
+		if (!WEB_TOOL_BLOCK_START.test(lines[i])) {
+			out.push(lines[i++]);
+			continue;
+		}
+		const block = [lines[i++]];
+		// (up to the end of the quote: a result can hold a line that looks like the head of a block)
+		while (i < lines.length && lines[i].startsWith('>')) {
+			block.push(lines[i++]);
+		}
+		if (block[2]?.startsWith(NOT_RUN_LINE)) {
+			// (nobody could look at what the AI sent, and the original error can quote it)
+			out.push(...block.slice(0, 3));
+		} else if (block.includes(`> ${PROTECTED_CALL_LINE}`) || block.includes(`> ${PROTECTED_TEXT_LINE}`)) {
+			// (what the user answered stays, without what it was about)
+			const answers = block.flatMap(l => /^> \*\*Permission:\*\* .*\): (.+)$/.exec(l)?.[1] ?? []).flatMap(words => ['>', `> **Permission:** ${words}`]);
+			const failed = block.some(l => /^> \*\*Tool (?:Failed|Error):?\*\*/.test(l));
+			out.push(block[0], ...answers, '>', `> ${PROTECTED_NOT_RECORDED}`, ...(failed ? ['>', '> **Tool Failed**'] : []));
+		} else {
+			out.push(...(block.some(l => WEB_TOOL_BLOCK_END.test(l)) ? block : [block[0]]));
+		}
+	}
+	return out.join('\n');
+}
+
 /** One line of a quoted block without its quote mark ("> x" is "x", ">" is ""). */
 function unquoteLine(line: string): string {
 	return line.startsWith('> ') ? line.slice(2) : line.startsWith('>') ? line.slice(1) : line;
@@ -512,10 +607,15 @@ export function webToolBlockTexts(content: string): { tool: string; text: string
  * `safe` makes a text safe for the website (home as ~, secrets masked, pictures as placeholders).
  */
 export function webProgressWithFullTexts(progress: IWebChatProgress, content: string, fullTexts: readonly IChatFullText[] | undefined, safe: (text: string) => string): IWebChatProgress {
+	const shown = { ...progress, activity: safe(progress.activity), rows: progress.rows.map(r => ({ ...r, label: safe(r.label) })) };
+	return rowsWithFullTexts(shown, webWithoutProtected(expandFullTexts(content, fullTexts)), safe);
+}
+
+function rowsWithFullTexts(progress: IWebChatProgress, content: string, safe: (text: string) => string): IWebChatProgress {
 	if (!progress.rows.some(r => r.kind === 'tool')) {
 		return progress;
 	}
-	const blocks = webToolBlockTexts(expandFullTexts(content, fullTexts));
+	const blocks = webToolBlockTexts(content);
 	let next = 0;
 	const rows = progress.rows.map(r => {
 		if (r.kind !== 'tool' || r.state === 'blocked' || !r.tool) {
@@ -542,7 +642,7 @@ export function webProgressWithFullTexts(progress: IWebChatProgress, content: st
  * is the same as the text the website shows.
  */
 export function webChatCopyText(role: 'user' | 'assistant', content: string, fullTexts: readonly IChatFullText[] | undefined, shown: string, home: string | undefined): string | undefined {
-	const raw = role === 'assistant' ? expandFullTexts(String(content ?? ''), fullTexts) : String(content ?? '');
+	const raw = role === 'assistant' ? webWithoutProtected(expandFullTexts(String(content ?? ''), fullTexts)) : String(content ?? '');
 	const full = webFullText(webSafeText(webImagePlaceholders(raw), home));
 	return full === shown ? undefined : full;
 }
@@ -564,5 +664,5 @@ export function stepRowCopyText(row: { readonly label: string; readonly tool?: s
  * on this computer). `content` and `fullTexts` are the answer so far (a running answer: what is written yet).
  */
 export function progressRowCopyTexts(progress: IWebChatProgress, content: string, fullTexts: readonly IChatFullText[] | undefined): string[] {
-	return webProgressWithFullTexts(progress, content, fullTexts, t => t).rows.map(stepRowCopyText);
+	return rowsWithFullTexts(progress, expandFullTexts(content, fullTexts), t => t).rows.map(stepRowCopyText);
 }

@@ -33,6 +33,7 @@ suite('CI-167 AI Agent goal status', () => {
 		const transport = new FakeLlmTransport(replies);
 		const invoked: IToolInvocation[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials,
 			transport,
 			tools: {

@@ -75,6 +75,40 @@ export interface ITicketLastRunRecord {
 	readonly runBy?: string;
 	/** CI-74: the name of the AI agent or workflow that started the run, when known. */
 	readonly runByName?: string;
+	/**
+	 * CI-243: the latest result of every card that ran (in card order): the steps of the last ticket run, each replaced
+	 * by a later run of that card alone. `status` / `failedStep` above are worked out from these, so the tree dot, the
+	 * card colours on the ticket page and the Records view say the same thing. Missing in records before CI-243.
+	 */
+	readonly cards?: readonly ITicketLastRunCard[];
+	/** CI-243: the latest run was this one card alone (its title). */
+	readonly onlyCard?: string;
+}
+
+/** CI-243: one card's latest result in `last_run.json`. */
+export interface ITicketLastRunCard {
+	/** The card's id in the template / Freestyle schema, when known. */
+	readonly id?: string;
+	readonly label: string;
+	readonly type?: string;
+	/** `ignored`: it failed with Ignore error on (CI-71); `skipped`: disabled, did not run (CI-78). */
+	readonly status: 'success' | 'failed' | 'ignored' | 'skipped';
+	/** ISO time this result was recorded. */
+	readonly at: string;
+	readonly durationMs?: number;
+	readonly error?: string;
+}
+
+/** The part of a runtime step result {@link ticketLastRunRecordFromSteps} reads. */
+export interface ITicketRunStepLike {
+	readonly status: string;
+	readonly fieldId?: string;
+	readonly fieldLabel?: string;
+	readonly fieldType?: string;
+	readonly error?: string;
+	readonly durationMs?: number;
+	readonly failureIgnored?: boolean;
+	readonly details?: { readonly [key: string]: unknown };
 }
 
 /** The latest workflow run, read from the head of workflow_runs.json. */
@@ -138,10 +172,107 @@ export function parseTicketLastRunRecord(text: string | undefined): ITicketLastR
 		if (dismissedBy) {
 			record.dismissedBy = dismissedBy;
 		}
-		return { ...record, ...origin };
+		const cards = parseLastRunCards(raw.cards);
+		const onlyCard = str('onlyCard');
+		return { ...record, ...origin, ...(cards.length ? { cards } : {}), ...(onlyCard ? { onlyCard } : {}) };
 	} catch {
 		return undefined;
 	}
+}
+
+const CARD_STATUSES: readonly ITicketLastRunCard['status'][] = ['success', 'failed', 'ignored', 'skipped'];
+
+function parseLastRunCards(value: unknown): ITicketLastRunCard[] {
+	const out: ITicketLastRunCard[] = [];
+	for (const c of Array.isArray(value) ? value : []) {
+		const o = c && typeof c === 'object' ? c as Record<string, unknown> : undefined;
+		if (!o || typeof o.label !== 'string' || !o.label || !CARD_STATUSES.includes(o.status as ITicketLastRunCard['status']) || typeof o.at !== 'string') {
+			continue;
+		}
+		out.push({
+			...(typeof o.id === 'string' && o.id ? { id: o.id } : {}),
+			label: o.label,
+			...(typeof o.type === 'string' && o.type ? { type: o.type } : {}),
+			status: o.status as ITicketLastRunCard['status'],
+			at: o.at,
+			...(typeof o.durationMs === 'number' && Number.isFinite(o.durationMs) ? { durationMs: o.durationMs } : {}),
+			...(typeof o.error === 'string' && o.error ? { error: o.error } : {})
+		});
+	}
+	return out;
+}
+
+/** CI-243: a runtime step as a card result of `last_run.json`. */
+export function lastRunCardFromStep(step: ITicketRunStepLike, at: string): ITicketLastRunCard {
+	const status: ITicketLastRunCard['status'] = step.status === 'skipped' || step.details?.skipped === true ? 'skipped' : step.failureIgnored ? 'ignored' : step.status === 'failed' ? 'failed' : 'success';
+	return {
+		...(step.fieldId ? { id: step.fieldId } : {}),
+		label: step.fieldLabel || step.fieldId || step.fieldType || 'Step',
+		...(step.fieldType ? { type: step.fieldType } : {}),
+		status,
+		at,
+		...(typeof step.durationMs === 'number' && Number.isFinite(step.durationMs) ? { durationMs: step.durationMs } : {}),
+		...(step.error && (status === 'failed' || status === 'ignored') ? { error: truncate(step.error, 500) } : {})
+	};
+}
+
+function sameCard(a: Pick<ITicketLastRunCard, 'id' | 'label'>, b: Pick<ITicketLastRunCard, 'id' | 'label'>): boolean {
+	return (!!a.id && !!b.id && a.id.toLowerCase() === b.id.toLowerCase()) || a.label.toLowerCase() === b.label.toLowerCase();
+}
+
+/**
+ * CI-243: the ticket's last result after ONE card ran alone (its Run button, anyagent_run_ticket only_card, or a card
+ * panel's own run): the previous record with that card's result replaced. The ticket fails while any card's latest
+ * result is a failure (the first one in card order names it); a record from before CI-243 (no card list) keeps its
+ * failure unless it was this card that failed. `undefined` card (a person stopped the card): the record is unchanged.
+ */
+export function mergeCardRunIntoLastRun(previous: ITicketLastRunRecord | undefined, card: ITicketLastRunCard | undefined, origin?: ITicketRunOrigin): ITicketLastRunRecord | undefined {
+	if (!card) {
+		return previous;
+	}
+	const cards = [...(previous?.cards ?? [])];
+	const at = cards.findIndex(c => sameCard(c, card));
+	if (at >= 0) {
+		cards[at] = card;
+	} else {
+		cards.push(card);
+	}
+	const by = origin ? (origin.name ? { runBy: origin.by, runByName: origin.name } : { runBy: origin.by }) : {};
+	const failedCard = cards.find(c => c.status === 'failed');
+	// an older record (no card list) that failed at another card still fails there
+	const legacyFailure = !previous?.cards && previous?.status === 'Failed' && previous.failedStep && !sameCard({ label: previous.failedStep }, card)
+		? { failedStep: previous.failedStep, ...(previous.error ? { error: previous.error } : {}) } : undefined;
+	const base = { at: card.at, ...by, cards, onlyCard: card.label };
+	if (failedCard) {
+		const failed: ITicketLastRunRecord = { status: 'Failed', ...base, failedStep: failedCard.label, ...(failedCard.error ? { error: failedCard.error } : {}) };
+		return failed;
+	}
+	if (legacyFailure) {
+		const failed: ITicketLastRunRecord = { status: 'Failed', ...base, ...legacyFailure };
+		return failed;
+	}
+	const completed: ITicketLastRunRecord = { status: 'Completed', ...base };
+	return completed;
+}
+
+/** Reads `<ticket>/.agents/last_run.json`; undefined when missing or unreadable. */
+export async function readTicketLastRunRecord(fileService: IFileService, ticketFolder: URI): Promise<ITicketLastRunRecord | undefined> {
+	try {
+		return parseTicketLastRunRecord((await fileService.readFile(URI.joinPath(ticketFolder, '.agents', TICKET_LAST_RUN_FILE_NAME), { length: 262144 })).value.toString());
+	} catch {
+		return undefined;
+	}
+}
+
+/** CI-243: the run history words of a last run record (`ticketOutcome` of a run record). */
+export function lastRunTicketOutcome(record: ITicketLastRunRecord | undefined): { ticketOutcome: 'succeeded' | 'failed'; ticketFailedStep?: string } | undefined {
+	if (record?.status === 'Completed') {
+		return { ticketOutcome: 'succeeded' };
+	}
+	if (record?.status === 'Failed') {
+		return { ticketOutcome: 'failed', ...(record.failedStep ? { ticketFailedStep: record.failedStep } : {}) };
+	}
+	return undefined;
 }
 
 export function formatTicketLastRunRecord(record: ITicketLastRunRecord): string {
@@ -154,17 +285,23 @@ export function formatTicketLastRunRecord(record: ITicketLastRunRecord): string 
  * `stoppedByUser`: a person stopped the run at a gate; the step it stopped at "failed", but the run is `Stopped`
  * (not red, not a failure for dependents).
  */
-export function ticketLastRunRecordFromSteps(steps: readonly { readonly status: string; readonly fieldLabel?: string; readonly error?: string }[] | undefined, at: Date, stoppedByUser = false, origin?: ITicketRunOrigin): ITicketLastRunRecord {
-	// CI-74: who started the run, written last (after the outcome fields)
+export function ticketLastRunRecordFromSteps(steps: readonly ITicketRunStepLike[] | undefined, at: Date, stoppedByUser = false, origin?: ITicketRunOrigin): ITicketLastRunRecord {
+	// CI-74: who started the run, written last (after the outcome fields); CI-243: then each card's result
 	const by = origin ? (origin.name ? { runBy: origin.by, runByName: origin.name } : { runBy: origin.by }) : {};
+	const when = at.toISOString();
+	// (the built-in Title / Description are not cards)
+	const cardList = (steps || []).filter(s => (s.fieldLabel || s.fieldId) && s.fieldId !== 'title' && s.fieldId !== 'description').map(s => lastRunCardFromStep(s, when));
+	const cards = cardList.length ? { cards: cardList } : {};
 	if (stoppedByUser) {
-		return { status: 'Stopped', at: at.toISOString(), ...by };
+		// the card a person stopped at did not fail: it has no result
+		const ran = cardList.filter(c => c.status !== 'failed');
+		return { status: 'Stopped', at: when, ...by, ...(ran.length ? { cards: ran } : {}) };
 	}
 	const failed = (steps || []).find(s => s.status === 'failed');
 	if (failed) {
-		return { status: 'Failed', at: at.toISOString(), failedStep: failed.fieldLabel || undefined, error: failed.error ? truncate(failed.error, 500) : undefined, ...by };
+		return { status: 'Failed', at: when, failedStep: failed.fieldLabel || undefined, error: failed.error ? truncate(failed.error, 500) : undefined, ...by, ...cards };
 	}
-	return { status: 'Completed', at: at.toISOString(), ...by };
+	return { status: 'Completed', at: when, ...by, ...cards };
 }
 
 /** CI-74: "AI Agent", "AI Agent (Claude)", "Workflow (Nightly)", or '' when the record does not say who ran it. */

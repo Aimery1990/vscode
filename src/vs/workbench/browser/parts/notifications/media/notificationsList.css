@@ -73,6 +73,17 @@
 	word-wrap: break-word; /* never overflow long words, but break to next line */
 }
 
+/* UI-210: a message of several lines, and its own text buttons */
+.monaco-workbench .notifications-list-container .notification-offset-helper .plain-lines,
+.monaco-workbench .notifications-list-container .notification-list-item.expanded .notification-list-item-message .plain-lines {
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+}
+
+.monaco-workbench .notifications-list-container .notification-list-item .notification-list-item-message .plain-lines a {
+	text-decoration: underline;
+}
+
 /** Notification: Toolbar Container */
 
 .monaco-workbench .notifications-list-container .notification-list-item .notification-list-item-toolbar-container {

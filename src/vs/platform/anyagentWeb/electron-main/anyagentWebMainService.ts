@@ -10,8 +10,8 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { ILogService } from '../../log/common/log.js';
 import {
 	ANYAGENT_WEB_MAX_MESSAGE_BYTES, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, IAnyAgentWebConnectOptions, IAnyAgentWebDeviceRequest,
-	IAnyAgentWebDeviceRequestPoll, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus, parseAnyAgentWebServerMessage,
-	parseAnyAgentWebServerUrl, readAnyAgentWebDeviceRequest, readAnyAgentWebDeviceRequestPoll
+	IAnyAgentWebDeviceRequestPoll, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus, IAnyAgentWebUnpairResult, parseAnyAgentWebServerMessage,
+	parseAnyAgentWebServerUrl, readAnyAgentWebDeviceRequest, readAnyAgentWebDeviceRequestPoll, readAnyAgentWebUnpair
 } from '../common/anyagentWeb.js';
 
 /** No welcome within this time after the socket opened: drop it and try again. */
@@ -163,6 +163,28 @@ export class AnyAgentWebMainService extends Disposable implements IAnyAgentWebSe
 		this.closeSocket(1000, 'disconnected by the user');
 		this.setStatus({ state: 'off' });
 		this.logService.info('[AnyAgentWeb] disconnected');
+	}
+
+	async unpairDevice(serverUrl: string, deviceToken: string): Promise<IAnyAgentWebUnpairResult> {
+		const address = parseAnyAgentWebServerUrl(serverUrl);
+		if (!address.ok) {
+			return { removed: false, error: `The website address is not valid, so this computer could not be removed there. Original error: ${address.error}` };
+		}
+		let response: Response;
+		try {
+			response = await fetch(address.unpairUrl, {
+				method: 'POST',
+				headers: { 'Authorization': `Bearer ${deviceToken}` },
+				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+			});
+		} catch (err) {
+			this.logService.warn(`[AnyAgentWeb] removing this computer at ${address.host} failed: ${errorText(err)}`);
+			return { removed: false, error: `Could not reach ${address.host}. Original error: ${errorText(err)}` };
+		}
+		const body = await response.json().catch(() => undefined);
+		const result = readAnyAgentWebUnpair(response.status, body, address.host);
+		this.logService.info(`[AnyAgentWeb] removing this computer at ${address.host}: the server answered ${response.status}`);
+		return result;
 	}
 
 	async respond(id: string, response: IAnyAgentWebResponse): Promise<void> {

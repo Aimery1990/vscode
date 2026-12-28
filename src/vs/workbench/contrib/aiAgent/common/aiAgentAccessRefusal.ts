@@ -36,6 +36,8 @@ export interface IAccessRefusal {
 	readonly kind: 'folder' | 'permission';
 	/** folder: the folder the user would add; permission: the permission ID (files.read ...). */
 	readonly missing: string;
+	/** CI-253 folder: every folder the call needs, when it needs more than one (`missing` is the first). */
+	readonly folders?: readonly string[];
 	/** permission: its label ("Read files"). */
 	readonly label?: string;
 	/** Where the user adds it. */
@@ -44,11 +46,25 @@ export interface IAccessRefusal {
 	readonly error: string;
 }
 
+/** CI-253: the folders without repeats and without the ones inside another of them. */
+export function outermostFolders(folders: readonly string[]): string[] {
+	const key = (f: string) => f.replace(/[\\/]+$/, '');
+	const unique = folders.filter((f, i) => folders.findIndex(x => key(x) === key(f)) === i);
+	return unique.filter(f => !unique.some(o => o !== f && (key(f).startsWith(`${key(o)}/`) || key(f).startsWith(`${key(o)}\\`))));
+}
+
+/** CI-253: one refusal for the folder refusals of one call: it names every folder the call needs. */
+export function oneFolderRefusal(refusals: readonly IAccessRefusal[]): IAccessRefusal {
+	const folders = outermostFolders(refusals.flatMap(r => r.folders ?? [r.missing]));
+	const first = refusals.find(r => r.missing === folders[0]) ?? refusals[0];
+	return folders.length < 2 ? first : { ...first, folders, error: [...new Set(refusals.map(r => r.error))].join('\n') };
+}
+
 /** The fields an access refusal adds to a tool's `{ success: false, error }` result. */
 export function accessRefusalFields(r: IAccessRefusal, advice: string): Record<string, unknown> {
 	return {
 		refused: ACCESS_REFUSED,
-		...(r.kind === 'folder' ? { missing_folder: r.missing } : { missing_permission: r.missing, ...(r.label ? { missing_permission_label: r.label } : {}) }),
+		...(r.kind === 'folder' ? { missing_folder: r.missing, ...(r.folders && r.folders.length > 1 ? { missing_folders: r.folders } : {}) } : { missing_permission: r.missing, ...(r.label ? { missing_permission_label: r.label } : {}) }),
 		where_to_add: r.whereToAdd,
 		what_to_do: advice
 	};
@@ -82,7 +98,8 @@ export function parseAccessRefusal(text: string | undefined): IAccessRefusal | u
 	const error = s(o.error);
 	const whereToAdd = s(o.where_to_add);
 	if (s(o.missing_folder)) {
-		return { kind: 'folder', missing: s(o.missing_folder), whereToAdd, error };
+		const folders = Array.isArray(o.missing_folders) ? o.missing_folders.filter((f): f is string => typeof f === 'string' && !!f) : [];
+		return { kind: 'folder', missing: s(o.missing_folder), ...(folders.length > 1 ? { folders } : {}), whereToAdd, error };
 	}
 	if (s(o.missing_permission)) {
 		return { kind: 'permission', missing: s(o.missing_permission), ...(s(o.missing_permission_label) ? { label: s(o.missing_permission_label) } : {}), whereToAdd, error };
@@ -96,7 +113,7 @@ export function parseAccessRefusal(text: string | undefined): IAccessRefusal | u
  * then run the card again.' Empty for no refusals.
  */
 export function accessRefusalSentence(refusals: readonly IAccessRefusal[]): string {
-	const folders = [...new Set(refusals.filter(r => r.kind === 'folder').map(r => r.missing))];
+	const folders = [...new Set(refusals.filter(r => r.kind === 'folder').flatMap(r => r.folders ?? [r.missing]))];
 	const perms = new Map<string, string>();
 	for (const r of refusals) {
 		if (r.kind === 'permission' && !perms.has(r.missing)) {

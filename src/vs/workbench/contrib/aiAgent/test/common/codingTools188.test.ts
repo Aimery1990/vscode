@@ -6,7 +6,7 @@ import assert from 'assert';
 import { posix } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { secretEnvNamesToRemove } from '../../../../../platform/git/common/secretEnv.js';
-import { aiAgentAllowedFolders, aiAgentConfigProblems, effectiveAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentAllowedFolders, aiAgentConfigProblems, effectiveAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { fileChangeItem, setFileChange } from '../../common/aiAgentChanges.js';
 import { allowedToolIds, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionsOfTool, summarizePermissions } from '../../common/aiAgentToolGroups.js';
 import { checkAiAgentToolCall } from '../../common/aiAgentGuard.js';
@@ -14,7 +14,7 @@ import {
 	applyExactEdit, CODING_TOOL_IDS, codingToolsFor, commandNamesSecretFile, commandTimeoutSec, formatCommandResult, headTail, ICodingToolContext, isLikelySecretPath, numberedLines,
 	resolveAllowedPath, unifiedDiff
 } from '../../common/codingTools.js';
-import { compactOlderToolResults, IShrinkableText, shrinkToFit } from '../../common/toolResultFit.js';
+import { compactOlderToolResults, IShrinkableText, prepareToolResultForModel, shrinkToFit } from '../../common/toolResultFit.js';
 import { AGENT_CENTRAL_TOOLS } from '../../../centeredChat/common/agentCentralTools.js';
 
 /*
@@ -82,6 +82,28 @@ suite('CI-188 coding tools', () => {
 		assert.deepStrictEqual(applyExactEdit('a', 'a', '$&$1', false), { content: '$&$1', replaced: 1 });
 	});
 
+	test('CI-295: a text that is not in the file: the answer says where it was meant to be and which lines are not the same', () => {
+		const said = (content: string, old: string) => (applyExactEdit(content, old, 'x', false) as { error: string }).error;
+		const all = Array.from({ length: 36 }, (_, i) => i % 5 ? `\t\tawait step(${i}, 'name ${i}');` : '\t});');
+		const file = ['// one', '// two', ...all, '// end'].join('\n');
+		const wrong = all.map((l, i) => i === 32 ? l.replace('step(32', 'stepAfterRestart(32') : l);
+		assert.strictEqual(said(file, wrong.join('\n')), `old_text was not found in the file (0 matches). The nearest place is line 3 to 38. 1 of 36 lines are not the same there:
+Line 35 of the file: "\\t\\tawait step(32, 'name 32');"
+You wrote:           "\\t\\tawait stepAfterRestart(32, 'name 32');"
+If that is the place, take these lines as the file has them, or give only the few lines you change.`);
+		// (one tab too many: seen, because the lines stand in quotes)
+		assert.match(said('\tawait rec(1, () => {\n\t\tstop();\n', '\t\tawait rec(1, () => {\n\t\tstop();'), /line 1 to 2\. 1 of 2 lines are.*\nLine 1 of the file: "\\tawait rec\(1, \(\) => \{"\nYou wrote: {10}"\\t\\tawait/);
+		// one long line with a name left out: found by its words, shown where it begins to differ
+		const names = (n: number) => Array.from({ length: 40 }, (_, i) => `aLongName${i}`).filter((_, i) => i !== n).join(', ');
+		const one = said(`import x from 'x';\nimport { ${names(-1)} } from './y.js';\n`, `import { ${names(30)} } from './y.js';`);
+		assert.match(one, /nearest place is line 2\. 1 of 1 line is not the same there:\nLine 2 of the file: \.\.\. ".*aLongName30, aLongName31/);
+		assert.ok(one.length < 800, one);
+		// at most three lines are named
+		assert.strictEqual(said(file, all.map((l, i) => i > 28 ? `${l} // mine` : l).join('\n')).match(/You wrote/g)?.length, 3);
+		// nothing like it in the file: as before
+		assert.match(said(file, 'class Other extends Thing {'), /\(0 matches\)\. Read the file again and copy the text exactly\.$/);
+	});
+
 	test('read: numbered lines, ranges and the note for the rest', () => {
 		const r = numberedLines('one\ntwo\nthree\n', 2, 3);
 		assert.strictEqual(r.text, '2: two\n3: three');
@@ -91,6 +113,23 @@ suite('CI-188 coding tools', () => {
 		assert.strictEqual(n.from, 1);
 		assert.ok(n.to < 3000);
 		assert.match(n.note!, new RegExp(`Read the rest with start_line ${n.to + 1}`));
+	});
+
+	test('AI-07 read: a page is never longer than what a card gives the model, so it gets every line it is told of', () => {
+		const rows = (n: number, value: string) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: `${i}`, k: 'v', n: value })), undefined, '\t');
+		for (const text of [rows(900, 'a"b'), rows(40, '"\t\\'.repeat(200)), `${'\t'.repeat(15_000)}\nlast`, `${'"'.repeat(50_000)}\n${'x'.repeat(50_000)}\nlast`, '\u0001'.repeat(16_000)]) {
+			const all = text.split('\n');
+			let from = 1;
+			for (let pages = 0; from <= all.length; pages++) {
+				assert.ok(pages < all.length + 1, 'it gets on');
+				const n = numberedLines(text, from);
+				const result = JSON.stringify({ success: true, path: `/p/${'folder/'.repeat(30)}d.json`, lines: `${n.from}-${n.to} of ${n.total}`, content: n.text, note: n.note }, undefined, 2);
+				assert.strictEqual(prepareToolResultForModel(result, AI_AGENT_TOOL_RESULT_LIMIT).text, result, `${result.length} characters`);
+				const whole = all.slice(n.from - 1, n.to).map((l, i) => `${n.from + i}: ${l}`).join('\n');
+				assert.deepStrictEqual([n.from, n.to >= n.from, !!n.cut], [from, true, n.text !== whole]);
+				from = n.to + 1;
+			}
+		}
 	});
 
 	test('command output: head and tail with the size; timeouts', () => {
@@ -139,7 +178,7 @@ suite('CI-188 coding tools', () => {
 		assert.ok(DEFAULT_AI_AGENT_PERMISSIONS.includes('files.read') && !DEFAULT_AI_AGENT_PERMISSIONS.some(p => (p.startsWith('files.') && p !== 'files.read') || p.startsWith('commands.')));
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentTools: ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'] }), []);
 		// CI-193: "Read files" also gives anyagent_explore (the look-up helper on the Fast model); CI-192: and the project map tools
-		assert.deepStrictEqual([...allowedToolIds(['files.read'])].sort(), ['anyagent_explore', 'anyagent_file_outline', 'anyagent_find_symbol', 'anyagent_list_files', 'anyagent_project_map', 'anyagent_read_file', 'anyagent_search_files']);
+		assert.deepStrictEqual([...allowedToolIds(['files.read'])].sort(), ['anyagent_explore', 'anyagent_file_outline', 'anyagent_find_symbol', 'anyagent_list_files', 'anyagent_look_at_image', 'anyagent_project_map', 'anyagent_read_file', 'anyagent_search_files']);
 		assert.deepStrictEqual(permissionsOfTool('anyagent_write_file').map(p => p.id), ['files.create', 'files.change']);
 		assert.deepStrictEqual(codingToolsFor(['commands.run']), ['anyagent_run_command']);
 		assert.match(summarizePermissions(['tickets.read', 'files.read', 'files.change', 'commands.run']), /Files: read, change · Commands: run/);

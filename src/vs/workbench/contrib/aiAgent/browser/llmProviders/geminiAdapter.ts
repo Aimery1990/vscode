@@ -2,10 +2,11 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
-import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
+import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolResultCompaction } from './llmHttp.js';
+import { errorInReply, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Gemini generateContent (streamed, SSE). The API key goes in the `x-goog-api-key` header, never in the URL
@@ -18,25 +19,49 @@ export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta
 
 interface IPart { [key: string]: unknown }
 
+const imagePart = (i: IAgentImage): IPart => ({ inline_data: { mime_type: i.mimeType, data: i.base64 } });
+
 export function geminiStreamUrl(model: string): string {
 	return `${GEMINI_API_BASE}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+}
+
+/** A tool result as Gemini wants it: an object (a JSON object as it is, any other text wrapped). */
+function functionResponseOf(text: string): object {
+	let response: unknown;
+	try { response = JSON.parse(text); } catch { response = undefined; }
+	return response && typeof response === 'object' && !Array.isArray(response) ? response : { response: text };
 }
 
 export class GeminiAdapter implements ILlmAdapter {
 	private readonly contents: { role: 'user' | 'model'; parts: IPart[] }[];
 	/** CI-148: the earlier turns at the start of `contents` (the current user message follows them). */
 	private readonly historyCount: number;
-	private effort: IEffortParams;
-	private noticeSent = false;
+	private readonly thinking: ThinkingSession;
 	/** UI-145: the images of the current user message (emptied when the model refuses them). */
 	private images: readonly IAgentImage[];
+	/** AI-35: the pictures tools gave. */
+	private readonly pictures = new ToolPictures(text => ({ text }), imagePart);
 
 	constructor(private options: ILlmAdapterOptions) {
 		this.contents = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role === 'assistant' ? 'model' as const : 'user' as const, parts: [{ text: t.text }] }));
 		this.historyCount = this.contents.length - 1;
 		this.images = options.userImages ?? [];
-		this.contents[this.contents.length - 1].parts.push(...this.images.map(i => ({ inline_data: { mime_type: i.mimeType, data: i.base64 } })));
-		this.effort = effortParamsFor('gemini', options.provider.model, options.effort);
+		this.contents[this.contents.length - 1].parts.push(...this.images.map(imagePart));
+		this.thinking = new ThinkingSession({ ...options.provider, providerId: 'gemini' }, options.effort, 'chat');
+	}
+
+	holds(text: string): boolean {
+		// a JSON result is kept as an object, so it is compared as JSON (the notes after a result make it a text)
+		const json = JSON.stringify(functionResponseOf(text));
+		const inside = JSON.stringify(text).slice(1, -1);
+		return this.contents.some(c => c.parts.some(p => {
+			if (typeof p.text === 'string') {
+				return p.text.includes(text);
+			}
+			const response = (p.functionResponse as { response?: unknown } | undefined)?.response;
+			const sent = response === undefined ? '' : JSON.stringify(response);
+			return !!sent && (sent === json || sent.includes(inside));
+		}));
 	}
 
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
@@ -55,18 +80,18 @@ export class GeminiAdapter implements ILlmAdapter {
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
 	}
 
 	private body(): object {
 		const tools = this.options.tools;
 		return {
 			contents: this.contents,
-			system_instruction: { parts: [{ text: this.options.systemPrompt }] },
+			...(this.options.systemPrompt ? { system_instruction: { parts: [{ text: this.options.systemPrompt }] } } : {}),
 			...(tools.length > 0 ? { tools: [{ function_declarations: tools.map(t => ({ name: t.name, description: t.description, parameters: t.inputSchema })) }] } : {}),
 			// UI-185: text only (the declarations stay: the conversation has function calls)
 			...(this.toolsOff && tools.length > 0 ? { tool_config: { function_calling_config: { mode: 'NONE' } } } : {}),
-			...(this.effort.geminiThinkingConfig ? { generationConfig: { thinkingConfig: this.effort.geminiThinkingConfig } } : {})
+			...(this.thinking.params.geminiThinkingConfig ? { generationConfig: { thinkingConfig: this.thinking.params.geminiThinkingConfig } } : {})
 		};
 	}
 
@@ -82,32 +107,39 @@ export class GeminiAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
-		if (this.effort.support === 'no' && !this.noticeSent) {
-			this.noticeSent = true;
-			ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
-		}
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
+	}
+
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
 		const url = geminiStreamUrl(this.options.provider.model);
 		const headers = { 'Content-Type': 'application/json', 'x-goog-api-key': this.options.provider.apiKey };
-		let response;
-		try {
-			response = await postJson(this.options.transport, url, headers, this.body(), ctx.token, 'GEMINI API', 'aiAgent.gemini');
-		} catch (err) {
-			if (err instanceof LlmHttpError && this.images.length && isImageRejection(err.status, err.message)) {
-				// UI-145: the model takes no images: the message once more without them, with a visible notice
-				this.images = [];
-				const current = this.contents[this.historyCount];
-				current.parts = current.parts.filter(part => !part.inline_data);
-				ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
-				response = await postJson(this.options.transport, url, headers, this.body(), ctx.token, 'GEMINI API', 'aiAgent.gemini.noImages');
-			} else if (err instanceof LlmHttpError && this.effort.geminiThinkingConfig && isEffortRejection(err.status, err.message)) {
-				this.effort = { support: 'no' };
-				this.noticeSent = true;
-				ctx.onNotice(EFFORT_NOT_SUPPORTED_NOTICE);
-				response = await postJson(this.options.transport, url, headers, this.body(), ctx.token, 'GEMINI API', 'aiAgent.gemini.noThinking');
-			} else {
-				throw err;
+		let response: IRequestContext | undefined;
+		for (let callSite = 'aiAgent.gemini'; !response;) {
+			try {
+				response = await postJson(this.options.transport, url, headers, this.body(), ctx.token, 'GEMINI API', callSite);
+			} catch (err) {
+				if (!(err instanceof LlmHttpError)) {
+					throw err;
+				}
+				if (isImageRejection(err.status, err.message) && this.pictures.refuse(err.message, this.images.length, t => ctx.onNotice(t))) {
+					callSite = 'aiAgent.gemini.fewerPictures';
+				} else if (this.images.length && isImageRejection(err.status, err.message)) {
+					// UI-145: the model takes no images: the message once more without them, with a visible notice
+					this.images = [];
+					const current = this.contents[this.historyCount];
+					current.parts = current.parts.filter(part => !part.inline_data);
+					ctx.onNotice(IMAGES_NOT_SUPPORTED_NOTICE);
+					callSite = 'aiAgent.gemini.noImages';
+				} else if (this.thinking.refused(err.status, err.message)) {
+					// CI-273: another level of this model, or without the setting; bounded by the session
+					callSite = 'aiAgent.gemini.otherThinking';
+				} else {
+					throw err;
+				}
 			}
 		}
+		this.thinking.accepted();
+		this.pictures.accepted();
 
 		const parts: IPart[] = [];
 		const calls: IAgentToolCall[] = [];
@@ -115,7 +147,11 @@ export class GeminiAdapter implements ILlmAdapter {
 		let input = 0;
 		let output = 0;
 		let cached = 0;
+		let cutOff = false;
+		/** The server broke off while it wrote, and says so in the reply. */
+		let brokeOff: Error | undefined;
 		const parser = new SseParser(json => {
+			brokeOff ??= errorInReply(json.error, 'GEMINI API');
 			const usage = json.usageMetadata as { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number } | undefined;
 			if (usage) {
 				input = usage.promptTokenCount ?? input;
@@ -123,7 +159,8 @@ export class GeminiAdapter implements ILlmAdapter {
 				cached = usage.cachedContentTokenCount ?? cached;
 				output = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0) || output;
 			}
-			const candidate = (json.candidates as { content?: { parts?: IPart[] } }[] | undefined)?.[0];
+			const candidate = (json.candidates as { finishReason?: string; content?: { parts?: IPart[] } }[] | undefined)?.[0];
+			cutOff ||= candidate?.finishReason === 'MAX_TOKENS';
 			for (const p of candidate?.content?.parts ?? []) {
 				if (p.functionCall && typeof p.functionCall === 'object') {
 					const fc = p.functionCall as { name?: string; args?: Record<string, unknown>; id?: string };
@@ -159,24 +196,24 @@ export class GeminiAdapter implements ILlmAdapter {
 			}
 		});
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		ctx.whole();
 		parser.end();
-		if (parts.length > 0) {
+		if (brokeOff && !ctx.token.isCancellationRequested) {
+			throw brokeOff;
+		}
+		if (parts.length > 0 && !(cutOff && !text.trim() && !calls.length)) {
 			this.contents.push({ role: 'model', parts });
 		}
-		return { text, toolCalls: calls, usage: input || output ? { input, output, ...(cached ? { cached } : {}) } : undefined };
+		return { text, toolCalls: calls, ...(cutOff ? { cutOff } : {}), usage: input || output ? { input, output, ...(cached ? { cached } : {}) } : undefined };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
 		this.contents.push({
 			role: 'user',
-			parts: results.map(r => {
-				let response: unknown;
-				try { response = JSON.parse(r.outcome.text); } catch { response = undefined; }
-				if (!response || typeof response !== 'object' || Array.isArray(response)) {
-					response = { response: r.outcome.text };
-				}
-				return { functionResponse: { name: r.call.name, ...(r.call.id.startsWith('gemini_') ? {} : { id: r.call.id }), response } };
-			})
+			parts: [
+				...results.map(r => ({ functionResponse: { name: r.call.name, ...(r.call.id.startsWith('gemini_') ? {} : { id: r.call.id }), response: functionResponseOf(r.outcome.text) } })),
+				...this.pictures.partsFor(results)
+			]
 		});
 	}
 

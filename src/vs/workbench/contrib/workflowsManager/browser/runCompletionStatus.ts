@@ -109,6 +109,8 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 	readonly outcome: RunOutcome;
 	readonly statusAtStart: string | undefined;
 	readonly explicitStatus?: string;
+	/** CI-252: work the run left open (openWorkOfSteps). */
+	readonly openWork?: string;
 }): Promise<RunStatusDecision & { readonly currentStatus?: string }> {
 	const text = await readTicketMd(deps.fileService, args.ticketFolder);
 	const currentStatus = text !== undefined ? readTicketStatus(text) : undefined;
@@ -121,6 +123,7 @@ export async function decideTicketRunStatus(deps: IRunCompletionStatusDeps, args
 		setting: effectiveRunStatusSetting(text !== undefined ? readTicketRunStatusOverride(text, 'success') : undefined, args.schema?.statusOnSuccessfulRun),
 		failureSetting: effectiveRunStatusSetting(text !== undefined ? readTicketRunStatusOverride(text, 'failure') : undefined, args.schema?.statusOnFailedRun),
 		explicitStatus: args.explicitStatus,
+		openWork: args.openWork,
 		statusChangedDuringRun: changed,
 		currentStatus,
 		templateStatuses: args.schema?.statuses,
@@ -220,14 +223,14 @@ export async function loadTicketStatusSettings(deps: IRunCompletionStatusDeps, t
  * stopped run changes nothing; a status set during the run (from `startedAt` on) wins. Never throws; returns a
  * one-line description for the run log.
  */
-export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps, workflowUri: string | URI, workflowName: string, startedAt: number, outcome: RunOutcome): Promise<string> {
+export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps, workflowUri: string | URI, workflowName: string, startedAt: number, outcome: RunOutcome, openWork?: string): Promise<string> {
 	if (outcome === 'stopped') {
 		return 'Status after run: not changed (the run was stopped).';
 	}
 	if (!isAnyAgentWriteAllowed()) {
 		// UI-40: re-evaluated (and written) once the signed-in account is confirmed
 		deps.logService.info('[RunCompletionStatus] Not signed in yet: the status after the run is set once the signed-in account is confirmed.');
-		void whenAnyAgentWriteAllowed().then(() => applyStatusAfterWorkflowRun(deps, workflowUri, workflowName, startedAt, outcome)).then(message => deps.logService.info(`[RunCompletionStatus] ${message}`));
+		void whenAnyAgentWriteAllowed().then(() => applyStatusAfterWorkflowRun(deps, workflowUri, workflowName, startedAt, outcome, openWork)).then(message => deps.logService.info(`[RunCompletionStatus] ${message}`));
 		return 'Status after run: waiting until you are signed in.';
 	}
 	const folder = typeof workflowUri === 'string' ? URI.parse(workflowUri) : workflowUri;
@@ -240,6 +243,7 @@ export async function applyStatusAfterWorkflowRun(deps: IRunCompletionStatusDeps
 		const settings = await workflowSettings(deps.fileService, folder, template);
 		const decision = decideStatusAfterRun({
 			outcome,
+			openWork,
 			setting: effectiveRunStatusSetting(readTicketRunStatusOverride(text, 'success'), settings.success),
 			failureSetting: effectiveRunStatusSetting(readTicketRunStatusOverride(text, 'failure'), settings.failure),
 			statusChangedDuringRun: await statusChangedSince(deps.fileService, folder, startedAt),

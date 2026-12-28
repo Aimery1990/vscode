@@ -104,6 +104,7 @@ const desktopEntryPoints = [
 	'vs/platform/terminal/node/ptyHostMain',
 	'vs/platform/agentHost/node/agentHostMain',
 	'vs/platform/agentHost/node/diffWorkerMain',
+	'vs/platform/syntaxCheck/node/syntaxCheckWorkerMain',
 	'vs/workbench/api/node/extensionHostProcess',
 ];
 

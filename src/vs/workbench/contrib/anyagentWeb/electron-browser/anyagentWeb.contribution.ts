@@ -2,10 +2,12 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { hasKey } from '../../../../base/common/types.js';
 import { timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -26,7 +28,7 @@ import { ISecretStorageService } from '../../../../platform/secrets/common/secre
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_CHAT_TRY_AGAIN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesResultForWeb } from '../common/anyagentWebRequests.js';
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
@@ -35,6 +37,10 @@ import { IWebVoiceStatus, WebVoiceUploads, webVoiceResult } from '../common/anya
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
+import { AnyAgentWebQuiz } from './anyagentWebQuizActions.js';
+import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
+import { AnyAgentWebRunLogs } from './anyagentWebRunLogActions.js';
+import { stripQuizSecrets } from '../common/anyagentWebQuiz.js';
 import { accountSecretKey, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 
@@ -94,7 +100,8 @@ interface IAnyAgentWebWindowService {
  * `gh auth login`: the server gives a code, the browser opens the allow page, the computer polls until it is allowed),
  * and answers the website's requests that the main-process connection hands to this window: only the read tools, the
  * board, Agent Central chat, (UI-113) running one ticket like its Run button, (UI-168) a ticket's Schedule card
- * settings and (UI-171) the sound file of a ticket's Audio / TTS card (see planAnyAgentWebRequest).
+ * settings, (UI-171) the sound file of a ticket's Audio / TTS card and (UI-214) taking a ticket's Quiz card
+ * (see planAnyAgentWebRequest).
  */
 class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowService {
 	declare readonly _serviceBrand: undefined;
@@ -105,6 +112,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	private waiting: IWaitingRequest | undefined;
 	private details: AnyAgentWebDetails | undefined;
 	private webActions: AnyAgentWebActions | undefined;
+	private webQuiz: AnyAgentWebQuiz | undefined;
+	private webRunLogs: AnyAgentWebRunLogs | undefined;
 	/** UI-198: the web chat's voice recordings being received / transcribed (in memory only, never stored) */
 	private readonly voiceUploads = new WebVoiceUploads((audio, mimeType, onProgress) => this.transcribeWebVoice(audio, mimeType, onProgress));
 
@@ -383,11 +392,19 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 
 	async disconnect(): Promise<void> {
 		this.cancelWaiting();
+		// CI-244 (ANYAG-1004): the server removes this computer from the account too (one record of "connected"), so
+		// the website no longer lists it; offline: disconnected here anyway, the sentence says what is left to do
+		const token = await this.secretStorageService.get(this.tokenKey());
+		const unpaired = token ? await this.webService.unpairDevice(this.serverUrl(), token) : { removed: true };
 		await this.webService.disconnect();
 		await this.secretStorageService.delete(this.tokenKey());
 		this.paired = false;
 		this.updateStatusEntry();
-		this.notificationService.info(localize('anyagentWeb.disconnect.done', "AnyAgent Web: this computer is disconnected and its device token is forgotten. To connect again, click Connect to Web at the bottom right."));
+		if (unpaired.removed) {
+			this.notificationService.info(localize('anyagentWeb.disconnect.done', "AnyAgent Web: this computer is disconnected and removed from your account on the website, and its device token is forgotten. To connect again, click Connect to Web at the bottom right."));
+		} else {
+			this.notificationService.warn(localize('anyagentWeb.disconnect.notOnServer', "AnyAgent Web: this computer is disconnected and its device token is forgotten, but the website could not be told, so it may still list this computer. Remove it on the website's Computers page. {0}", unpaired.error ?? ''));
+		}
 	}
 
 	async showMenu(): Promise<void> {
@@ -423,7 +440,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		} else if (!paired) {
 			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
 		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, and play the sound of a ticket's Audio / TTS card. It cannot otherwise edit or delete tickets or templates.", host, name);
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, answer the AI's permission requests, play the sound of a ticket's Audio / TTS card, and take a ticket's quiz. It cannot otherwise edit or delete tickets or templates.", host, name);
 		} else if (status.state === 'unpaired') {
 			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
 		} else if (status.state === 'connecting') {
@@ -454,7 +471,10 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			response = { ok: false, error: err instanceof Error ? err.message : String(err) };
 		}
 		// only the method and the outcome are logged (never parameters or results)
-		this.logService.info(`[AnyAgentWeb] ${request.method}: ${response.ok ? 'answered' : 'refused or failed'}`);
+		// (UI-209: an open page asks permission.waiting every few seconds: only a failure is logged)
+		if (!response.ok || request.method !== 'permission.waiting') {
+			this.logService.info(`[AnyAgentWeb] ${request.method}: ${response.ok ? 'answered' : 'refused or failed'}`);
+		}
 		await this.webService.respond(request.id, response);
 	}
 
@@ -478,6 +498,16 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		return this.webActions;
 	}
 
+	/** UI-214: the Quiz cards (created on first use). */
+	private quiz(): AnyAgentWebQuiz {
+		return this.webQuiz ??= this.instantiationService.createInstance(AnyAgentWebQuiz, this.actions());
+	}
+
+	/** UI-211: the runs of the AI Agent cards (created on first use). */
+	private runLogs(): AnyAgentWebRunLogs {
+		return this.webRunLogs ??= this.instantiationService.createInstance(AnyAgentWebRunLogs, this.actions());
+	}
+
 	private async handle(method: string, params: unknown): Promise<IAnyAgentWebResponse> {
 		const plan = planAnyAgentWebRequest(method, params);
 		switch (plan.kind) {
@@ -494,7 +524,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				}
 				const data = toolTextToResult(text);
 				// UI-112: the workspaces in the Managed Workspaces panel's order (pinned first, like the panel; read only)
-				const answer: unknown = method === 'getTree' ? treeResultForWeb(data)
+				let answer: unknown = method === 'getTree' ? treeResultForWeb(data)
 					: method === 'listWorkspaces' ? workspacesResultForWeb(data, this.storageService.get(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this.storageService), StorageScope.PROFILE))
 						: data;
 				// UI-111: what the website needs to draw the tree and the ticket page like this app (never fails the answer)
@@ -503,12 +533,19 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 					if (method === 'getTree') {
 						await this.details.addTreeDetails(answer as Parameters<AnyAgentWebDetails['addTreeDetails']>[0]);
 					} else if (method === 'getTicket' && answer && typeof answer === 'object' && !Array.isArray(answer) && typeof (answer as Record<string, unknown>).ticket_id === 'string') {
+						if ((answer as Record<string, unknown>).overview === true) {
+							answer = await this.details.wholeTicket(answer as Record<string, unknown>);
+						}
 						await this.details.addTicketDetails(answer as Record<string, unknown>);
 					}
 				} catch {
 					this.logService.warn(`[AnyAgentWeb] ${method}: could not add the page details`);
 				}
-				return { ok: true, result: answer };
+				// UI-214: the answers of a quiz only come from quiz.get (after Submit)
+				// CI-272: old AI Agent results in it, also inside the ticket JSON of the copy button
+				const path = (answer as Record<string, unknown> | undefined)?.folder_path;
+				const folder = typeof path === 'string' && path ? URI.file(path) : undefined;
+				return { ok: true, result: stripQuizSecrets(await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(answer, undefined, folder), method === 'getHistory') };
 			}
 			case 'chatSend':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}), ...(plan.thinking ? { thinking: plan.thinking } : {}), ...(plan.memory ? { memory: plan.memory } : {}), ...(plan.settings ? { settings: plan.settings } : {}) }) };
@@ -518,11 +555,23 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'chatSettings':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, { session_id: plan.sessionId, settings: plan.settings }) };
 			// UI-194: the PIN is passed to the check on this computer only (the request log line names the method only)
+			// UI-209: or a request of an AI Agent card (a ticket's, or a workflow node's)
+			case 'permissionWaiting':
+				return { ok: true, result: await this.actions().permissionsWaiting() };
 			case 'permissionAnswer':
+				if (!hasKey(plan, { sessionId: true })) {
+					return { ok: true, result: await this.actions().permissionAnswer(plan.workspaceId, plan.ticketId, plan.requestId, plan.action) };
+				}
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, { session_id: plan.sessionId, request_id: plan.requestId, action: plan.action }) };
 			case 'permissionAccess':
+				if (!hasKey(plan, { sessionId: true })) {
+					return { ok: true, result: await this.actions().permissionAccess(plan.workspaceId, plan.ticketId, plan.target, plan.pin, plan.cancel === true) };
+				}
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, pin: plan.pin, cancel: plan.cancel }) };
 			case 'permissionGrant':
+				if (!hasKey(plan, { sessionId: true })) {
+					return { ok: true, result: await this.actions().permissionGrant(plan.workspaceId, plan.ticketId, plan.target, plan.choice) };
+				}
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, choice: plan.choice }) };
 			// UI-198: a voice recording of the web chat (the audio is never logged, stored or sent to the AI)
 			case 'voice': {
@@ -531,6 +580,9 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			}
 			case 'chatImage':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, { session_id: plan.sessionId, file: plan.file }) };
+			case 'chatTryAgain':
+				// UI-212: the last answer's question once more (its model could not be reached)
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_TRY_AGAIN_COMMAND_ID, { session_id: plan.sessionId, message_id: plan.messageId }) };
 			case 'chatStop':
 				// CI-223: the website's Stop of a running chat answer
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, { session_id: plan.sessionId }) };
@@ -558,9 +610,9 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'runState':
 				return { ok: true, result: await this.actions().runState(plan.workspaceId, plan.ticketId) };
 			case 'workflow':
-				return { ok: true, result: await this.actions().workflow(plan.workspaceId, plan.ticketId) };
+				return { ok: true, result: stripQuizSecrets(await this.actions().workflow(plan.workspaceId, plan.ticketId)) };
 			case 'workflowNode':
-				return { ok: true, result: await this.actions().workflowNode(plan.workspaceId, plan.ticketId, plan.nodeId) };
+				return { ok: true, result: stripQuizSecrets(await this.runLogs().markNode(plan.workspaceId, plan.ticketId, plan.nodeId, await this.actions().workflowNode(plan.workspaceId, plan.ticketId, plan.nodeId))) };
 			case 'scheduleGet':
 				return { ok: true, result: await this.actions().scheduleGet(plan.workspaceId, plan.ticketId) };
 			case 'scheduleSet':
@@ -573,6 +625,16 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.actions().stopRun(plan.workspaceId, plan.ticketId, plan.cardId) };
 			case 'resumeWorkflow':
 				return { ok: true, result: await this.actions().resumeWorkflow(plan.workspaceId, plan.ticketId) };
+			case 'agentSteps':
+				return { ok: true, result: hasKey(plan.of, { cardId: true }) ? stripQuizSecrets(await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(await this.actions().agentSteps(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request))) : await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, { session_id: plan.of.sessionId, message_id: plan.of.messageId, request: plan.request }) };
+			case 'agentGraph':
+				return { ok: true, result: stripQuizSecrets(await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(await this.actions().agentGraph(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request))) };
+			case 'agentRuns':
+				return { ok: true, result: await this.runLogs().list(plan.of) };
+			case 'agentRunLog':
+				return { ok: true, result: await this.runLogs().read(plan.of, plan.request) };
+			case 'quiz':
+				return { ok: true, result: await this.quiz().handle(plan.request) };
 			case 'answerDecision':
 				return { ok: true, result: await this.actions().answerDecision(plan.workspaceId, plan.ticketId, plan.decisionId, plan.buttonId, plan.stop) };
 		}

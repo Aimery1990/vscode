@@ -19,6 +19,7 @@ import { TicketWorklogStorage } from '../../browser/ticketWorklogStorage.js';
 import { ticketChangeCoalescer } from '../../common/ticketChangeLog.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO } from '../../common/templateStatuses.js';
 import { parseTicketSummary, TICKET_SUMMARY_AUTO_STORAGE_KEY, TICKET_SUMMARY_NO_MODEL_MESSAGE } from '../../common/ticketSummary.js';
+import { IOldRunProtection } from '../../../aiAgent/browser/oldRunProtection.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 
 const TICKET_MD = '# DEMO-0001\n\n## Overview\n\n- **Workspace ID**: DEMO-0000\n- **Ticket ID**: DEMO-0001\n- **Ticket Type**: task\n\n- **Status**: Todo\n- **Priority**: Medium\n';
@@ -61,7 +62,7 @@ suite('CI-163 ticket summary service', () => {
 		reply = { success: true, text: MODEL_ANSWER };
 		minute = 0;
 		settings = disposables.add(new InMemoryStorageService());
-		service = disposables.add(new TicketSummaryService(fileService, credentials, workspaces, new NullLogService(), settings));
+		service = disposables.add(new TicketSummaryService(fileService, credentials, workspaces, new NullLogService(), settings, { workLog: async (_folder: URI, text: string) => text } as unknown as IOldRunProtection));
 		storage = new TicketWorklogStorage(fileService);
 	});
 	teardown(() => {
@@ -156,6 +157,21 @@ suite('CI-163 ticket summary service', () => {
 		await addEntries(3);
 		await wait(150);
 		assert.strictEqual(calls.length, 1);
+	});
+
+	test('CI-294: a ticket deleted right after its last entry, or while its summary is made, stays deleted', async () => {
+		await addEntries(1);
+		await fileService.del(ticket, { recursive: true });
+		await wait(150);
+		assert.strictEqual(await fileService.exists(ticket), false, 'the automatic check does not bring the folder back');
+
+		await fileService.writeFile(URI.joinPath(agents, 'ticket.md'), VSBuffer.fromString(TICKET_MD));
+		await addEntries(1, 'E', 'Workflow');
+		const real = credentials.executePrompt;
+		(credentials as { executePrompt: unknown }).executePrompt = async () => { await fileService.del(ticket, { recursive: true }); return reply; };
+		const r = await service.refresh(ticket, 'manual').finally(() => { (credentials as { executePrompt: unknown }).executePrompt = real; });
+		assert.strictEqual(r.status, 'failed');
+		assert.strictEqual(await fileService.exists(ticket), false);
 	});
 
 	test('a status of the Done category makes a closing summary; another status does not', async () => {

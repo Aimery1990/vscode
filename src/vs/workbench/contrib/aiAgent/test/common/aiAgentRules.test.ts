@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AGENT_CENTRAL_ONLY_TOOL_IDS, AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentralTools.js';
-import { anthropicThinkingKind, effortParamsFor, geminiThinkingKind, isEffortKnownUnsupported, isEffortRejection } from '../../common/agentEffort.js';
+import { effortParamsFor, isEffortRejection, isThinkingKnown } from '../../common/agentEffort.js';
 import { aiAgentConfigProblems, effectiveAiAgentConfig, parseJsonAnswer, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, IAiAgentGuardContext } from '../../common/aiAgentGuard.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, DEFAULT_AI_AGENT_PERMISSIONS, permissionAt, permissionsChangeThings, permissionsOfTool, summarizePermissions } from '../../common/aiAgentToolGroups.js';
@@ -27,9 +27,10 @@ suite('CI-140 AI Agent rules', () => {
 			const perms = permissionsOfTool(id);
 			// CI-161: the memory tools are Agent Central only (no AI Agent card uses memory)
 			// CI-188: anyagent_write_file is in Create files and Change files (a new file vs an existing one)
+			// CI-297: anyagent_copy_lines too, for the same reason
 			// CI-189: the component catalog tools are in Read templates and Run components
 			// CI-202: anyagent_run_component is in Run components and Read tickets (read-only components)
-			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : ['anyagent_generate_custom_module', 'anyagent_write_file', 'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_validate_component_config', 'anyagent_run_component', 'anyagent_edit_components'].includes(id) ? 2 : 1;
+			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : ['anyagent_generate_custom_module', 'anyagent_write_file', 'anyagent_copy_lines', 'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_validate_component_config', 'anyagent_run_component', 'anyagent_edit_components'].includes(id) ? 2 : 1;
 			assert.strictEqual(perms.length, expected, `${id} is in ${perms.length} permissions`);
 		}
 		// CI-189: no Central-only tools any more (the card has the memory tools under "Memory")
@@ -121,9 +122,9 @@ suite('CI-140 AI Agent rules', () => {
 		assert.strictEqual(checkSubWorkflowCall(frames, { kind: 'ai_agent', key: '/ws/T-1#agent', label: 'AI Agent' }), undefined);
 	});
 
-	test('settings: defaults (Medium, CI-171 tickets.read + create + run + templates.read, children, CI-191 no step limit / 1200 s / no token limit, text); ticket wins; limits clamped', () => {
+	test('settings: defaults (Medium, CI-171 tickets.read + create + run + templates.read, children, CI-191 no step limit / AI-18 2 hours / no token limit, text); ticket wins; limits clamped', () => {
 		const d = effectiveAiAgentConfig({}, {});
-		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read'], 'children', undefined, 1200, undefined, 'text']);
+		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read'], 'children', undefined, 7200, undefined, 'text']);
 		const t = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'T', agentEffort: 'low', agentMaxSteps: 199, targetModel: 'm1', targetProvider: 'openai' }), pickAiAgentConfig({ agentGoal: 'mine', agentEffort: 'HIGH', agentTools: ['tickets.read', 'tickets.change', 'bogus'], agentMaxSteps: '5', targetCredentialId: 'c2' }));
 		// CI-197: a list saved before CI-197 (no agentToolsVersion) gets Read memory from the old switch (unset = on)
 		assert.deepStrictEqual([t.agentGoal, t.agentEffort, [...t.agentTools], t.agentMaxSteps], ['mine', 'high', ['tickets.read', 'tickets.change', 'memory.read'], 5]);
@@ -134,27 +135,26 @@ suite('CI-140 AI Agent rules', () => {
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: -1, agentTools: ['tickets.read', 'tickets.run', 'bogus'], agentGoal: 'use {{credential:Mail/password}}' }).map(p => p.split(' ')[0]), ['\'agentMaxSteps\'', '\'agentTools\'', '\'agentGoal\'']);
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 100, agentTools: ['tickets.read', 'tickets.change'] }), []);
 		assert.deepStrictEqual(aiAgentConfigProblems({ agentMaxSteps: 101 }), [], 'CI-191: no upper bound');
+		// AI-07: "0" is no limit for the other numbers, but not here
+		assert.deepStrictEqual([0, -3, 0.5, 'many'].map(n => aiAgentConfigProblems({ agentConcurrentTasks: n })), ['0', '-3', '0.5', '"many"'].map(n => [`'agentConcurrentTasks' must be a whole number, 1 or more (got ${n})`]));
+		assert.deepStrictEqual([1, 2, 60, '10', undefined].flatMap(n => aiAgentConfigProblems({ agentConcurrentTasks: n })), []);
 		assert.deepStrictEqual(parseJsonAnswer('```json\n{"a": 1}\n```').value, { a: 1 });
 		assert.match(parseJsonAnswer('not json').error!, /not valid JSON/);
 	});
 
 	test('reasoning strength mapping per provider and model', () => {
-		assert.strictEqual(anthropicThinkingKind('claude-opus-4-6'), 'adaptive');
-		assert.strictEqual(anthropicThinkingKind('claude-haiku-5-5'), 'adaptive');
-		assert.strictEqual(anthropicThinkingKind('claude-fable-5-1'), 'adaptive');
-		assert.strictEqual(anthropicThinkingKind('claude-haiku-4-5-20251001'), 'budget');
-		assert.strictEqual(anthropicThinkingKind('claude-opus-4-20250514'), 'budget');
-		assert.strictEqual(anthropicThinkingKind('claude-3-7-sonnet-20250219'), 'budget');
-		assert.strictEqual(anthropicThinkingKind('claude-3-5-haiku-20241022'), 'none');
-		assert.strictEqual(geminiThinkingKind('gemini-2.5-pro'), 'budget');
-		assert.strictEqual(geminiThinkingKind('gemini-4-neon'), 'level');
-		assert.strictEqual(geminiThinkingKind('gemini-2.0-flash'), 'none');
-		assert.deepStrictEqual(effortParamsFor('openai', 'o4-mini', 'low').chat, { reasoning_effort: 'low' });
-		assert.deepStrictEqual(effortParamsFor('openai', 'gpt-5.5', 'high').responses, { effort: 'high' });
-		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen-plus', 'medium').chat, { enable_thinking: true, thinking_budget: 8192 });
-		assert.strictEqual(effortParamsFor('aliyun', 'qwen-max', 'high').support, 'no');
-		assert.deepStrictEqual(effortParamsFor('anthropic', 'claude-opus-5-5', 'default'), { support: 'yes' });
-		assert.ok(isEffortKnownUnsupported('openai', 'gpt-4o') && !isEffortKnownUnsupported('openai', 'gpt-5.5') && !isEffortKnownUnsupported(undefined, undefined));
+		const of = (providerId: string, model: string, effort: 'default' | 'low' | 'medium' | 'high') => effortParamsFor({ providerId, model }, effort);
+		assert.deepStrictEqual(of('anthropic', 'claude-opus-4-6', 'high').anthropic, { thinking: { type: 'adaptive' }, output_config: { effort: 'max' }, minMaxTokens: 64_000 });
+		assert.deepStrictEqual(of('anthropic', 'claude-haiku-4-5-20251001', 'low').anthropic?.thinking, { type: 'enabled', budget_tokens: 1024 });
+		assert.deepStrictEqual(of('gemini', 'gemini-4-neon', 'high').geminiThinkingConfig, { thinkingLevel: 'XHIGH' });
+		assert.deepStrictEqual(of('openai', 'gpt-5.5', 'high').responses, { effort: 'xhigh' });
+		assert.deepStrictEqual(of('aliyun', 'qwen-plus', 'medium').chat, { enable_thinking: true, thinking_budget: 8192 });
+		for (const [providerId, model] of [['aliyun', 'qwen-max'], ['openai', 'gpt-4o'], ['anthropic', 'claude-3-5-haiku-20241022'], ['gemini', 'gemini-2.0-flash'], ['custom-openai', 'x']]) {
+			assert.deepStrictEqual(of(providerId, model, 'high'), {}, `${model}: unknown, nothing is sent`);
+			assert.ok(!isThinkingKnown({ providerId, model }));
+		}
+		assert.deepStrictEqual(of('anthropic', 'claude-opus-5-5', 'default'), {});
+		assert.ok(isThinkingKnown({ providerId: 'openai', model: 'gpt-5.5' }) && !isThinkingKnown(undefined));
 		assert.ok(isEffortRejection(400, 'Unknown parameter: reasoning_effort'));
 		assert.ok(isEffortRejection(400, 'thinking is not supported for this model'));
 		assert.ok(!isEffortRejection(401, 'reasoning'));

@@ -14,6 +14,9 @@ import { IWorkflowExecutionService } from '../../workflowsManager/common/workflo
 import { relativePath, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { compactToolData } from '../../aiAgent/common/toolResultFit.js';
+import { TicketDataEngine } from '../../workspacesExplorer/browser/tools/ticketDataEngine.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
@@ -27,11 +30,18 @@ import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetai
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
+import { RUN_LOG_FOLDER } from '../../aiAgent/common/aiAgentRunLog.js';
+import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, copyFieldsWithoutRunDetails, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
 const WORKLOG_MAX_ENTRIES = 30;
 const WORKLOG_MAX_BODY = 6000;
+/** UI-208: a ticket longer than this is shown as an overview (the relay takes at most 5 MB per answer). */
+const MAX_TICKET_CHARS = 1_000_000;
+/** CI-290: a longer ticket JSON is left out (no copy button), so that the page itself always arrives. */
+const MAX_COPY_CHARS = 1_000_000;
 
 const NOTHING_HIDDEN = new Set<never>();
 
@@ -40,7 +50,7 @@ export function maskTicketJsonForWeb(json: string): string {
 	try {
 		const payload = JSON.parse(json) as Record<string, unknown>;
 		if (payload && typeof payload === 'object' && payload.fields && typeof payload.fields === 'object' && !Array.isArray(payload.fields)) {
-			payload.fields = maskCardValuesForAi(payload.fields as Record<string, unknown>);
+			payload.fields = maskCardValuesForAi(copyFieldsWithoutRunDetails(payload.fields as Record<string, unknown>));
 		}
 		return maskSecretsInTextForWeb(JSON.stringify(payload, null, 2));
 	} catch {
@@ -59,7 +69,9 @@ export class AnyAgentWebDetails {
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
 		@IFileService private readonly fileService: IFileService,
 		@IHumanDecisionService private readonly decisions: IHumanDecisionService,
-		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService
+		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IOldRunProtection private readonly oldRuns: IOldRunProtection
 	) { }
 
 	/** UI-197: the tickets (folder keys) a decision waits on: its own ticket, and the workflow whose run waits. */
@@ -256,8 +268,22 @@ export class AnyAgentWebDetails {
 		}
 	}
 
+	/**
+	 * UI-208: the whole ticket for the page. The tool gives the AI an overview without values when a ticket is large (e.g.
+	 * after a long AI Agent run), and the page then had no cards at all.
+	 */
+	async wholeTicket(overview: Record<string, unknown>): Promise<Record<string, unknown>> {
+		this.ticketEngine ??= this.instantiationService.createInstance(TicketDataEngine);
+		const data = compactToolData(await this.ticketEngine.getTicketDataForTool(String(overview.workspace_id ?? ''), String(overview.ticket_path ?? overview.ticket_id ?? '')));
+		const whole = withoutRunDetailsForWeb(data as unknown as Record<string, unknown>);
+		return JSON.stringify(whole).length > MAX_TICKET_CHARS ? overview : whole;
+	}
+	private ticketEngine: TicketDataEngine | undefined;
+
 	/** Adds the type visual and the Work Log entries (newest first) to a getTicket answer. */
 	async addTicketDetails(result: Record<string, unknown>): Promise<void> {
+		// CI-244: each AI Agent card's settings as the card's panel and its run resolve them (the website only shows them)
+		addAiAgentSettingsForWeb(result);
 		const wsUri = await this.workspaceUri(result.workspace_id);
 		if (!wsUri) {
 			return;
@@ -274,9 +300,18 @@ export class AnyAgentWebDetails {
 		// UI-113: what the copy buttons copy: the folder on the computer ("Copy Path") and the ticket JSON of the tree's
 		// "Copy Ticket Content (JSON)" (secrets masked, without the Voice Note recordings)
 		result.folder_path = folder.fsPath;
+		// UI-211: the AI Agent cards whose runs can be listed (agent.runs)
+		let runFiles: string[] = [];
+		try {
+			runFiles = ((await this.fileService.resolve(joinPath(folder, ...RUN_LOG_FOLDER))).children ?? []).map(c => c.name);
+		} catch { /* no run files */ }
+		result.ai_agent_runs = aiAgentCardsWithRuns(result, runFiles);
 		try {
 			const built = await EntityDetailEditor.buildTicketJsonAtUri(folder, String(result.ticket_id || ''), this.fileService, false);
-			result.ticket_json = maskTicketJsonForWeb(built.json);
+			const copy = maskTicketJsonForWeb(built.json);
+			if (copy.length <= MAX_COPY_CHARS) {
+				result.ticket_json = copy;
+			}
 		} catch {
 			// no copy button content: the website hides the button
 		}
@@ -284,7 +319,8 @@ export class AnyAgentWebDetails {
 		try {
 			const summary = parseTicketSummary((await this.fileService.readFile(joinPath(folder, '.agents', TICKET_SUMMARY_FILE))).value.toString());
 			if (summary) {
-				result.summary = { body: maskSecretsInTextForWeb(summary.body), text: maskSecretsInTextForWeb(summary.text), updated: summary.updated, covers_until: summary.coversUntil };
+				const [body, whole] = [await this.oldRuns.workLog(folder, summary.body), await this.oldRuns.workLog(folder, summary.text)];
+				result.summary = { body: maskSecretsInTextForWeb(body), text: maskSecretsInTextForWeb(whole), updated: summary.updated, covers_until: summary.coversUntil };
 			}
 		} catch {
 			// no summary yet
@@ -296,12 +332,12 @@ export class AnyAgentWebDetails {
 			} catch {
 				continue;
 			}
-			result.worklogs = worklogEntriesNewestFirst(parseWorklogEntries(text)).slice(0, WORKLOG_MAX_ENTRIES)
-				.map(e => {
-					// masked before it is cut, so a cut never leaves part of a token
-					const body = maskSecretsInTextForWeb(e.body);
+			result.worklogs = await Promise.all(worklogEntriesNewestFirst(parseWorklogEntries(text)).slice(0, WORKLOG_MAX_ENTRIES)
+				.map(async e => {
+					// masked before it is cut, so a cut never leaves part of a token (CI-272: nor of a protected text)
+					const body = maskSecretsInTextForWeb(await this.oldRuns.workLog(folder, e.body));
 					return { header: maskSecretsInTextForWeb(formatWorklogHeadingForDisplay(e.header)), body: body.length > WORKLOG_MAX_BODY ? `${body.slice(0, WORKLOG_MAX_BODY)}…` : body };
-				});
+				}));
 			return;
 		}
 		result.worklogs = [];

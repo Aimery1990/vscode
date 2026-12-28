@@ -27,8 +27,10 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { ttsModelLabel } from '../../customModules/common/ttsCardSettings.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 interface IWorkflowProbeResult {
 	isExisting: boolean;
@@ -149,7 +151,7 @@ export async function createWorkflowDialog(
 		}
 
 		// 2. Create Modal Overlay (Blur backdrop)
-		const overlay = append(mainWindow.document.body, $('.create-workflow-modal-overlay'));
+		const overlay = append(overlayHostOf(mainWindow), $('.create-workflow-modal-overlay'));
 		activeWorkflowModalOverlay = overlay;
 		overlay.style.position = 'fixed';
 		overlay.style.top = '0';
@@ -920,7 +922,7 @@ export async function createWorkflowDialog(
 								style: 'display: flex; flex-direction: column; gap: 8px; border: 1px solid rgba(236, 72, 153, 0.25); background: rgba(236, 72, 153, 0.04); border-radius: 8px; padding: 10px 12px;'
 							}));
 							const topRow = append(ttsBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px;' }));
-							append(topRow, $('span', { style: 'font-size: 10.5px; opacity: 0.9; font-weight: 600; color: #f472b6;' }, `1. AI Model & Speech Synthesis Script (${field.targetModel || 'gemini-2.5-flash-preview-tts'} · ${(field.ttsFormat || 'mp3').toUpperCase()})`));
+							append(topRow, $('span', { style: 'font-size: 10.5px; opacity: 0.9; font-weight: 600; color: #f472b6;' }, `1. AI Model & Speech Synthesis Script (${ttsModelLabel(field.targetModel)} · ${(field.ttsFormat || 'mp3').toUpperCase()})`));
 							const ttsTextarea = append(ttsBox, $('textarea.monaco-inputbox.tts-text-input', {
 								placeholder: 'Pure speech synthesis script sent to the TTS model...',
 								rows: 2,
@@ -941,9 +943,9 @@ export async function createWorkflowDialog(
 								ttsShowSpeechTextInTicket: Boolean(field.ttsShowSpeechTextInTicket),
 								targetCredentialId: field.targetCredentialId || '',
 								targetProvider: field.targetProvider || 'gemini',
-								targetModel: field.targetModel || 'gemini-2.5-flash-preview-tts',
+								targetModel: field.targetModel || '',
 								ttsFormat: field.ttsFormat || 'mp3',
-								ttsVoice: field.ttsVoice || 'Kore',
+								ttsVoice: field.ttsVoice || (field.targetModel ? 'Kore' : ''),
 								ttsLanguage: field.ttsLanguage || '',
 								ttsAutoPlay: Boolean(field.ttsAutoPlay),
 								audioFileName: '',

@@ -14,6 +14,8 @@
  *   from the run history record of that run);
  * - the card's own saved last result (Python exit code (CI-68), git / shell / SSH / Check / HTTP last result), which
  *   wins when it is newer than that run (the card was run alone afterwards) or when the run has no step for it.
+ * CI-243: `last_run.json` keeps each card's latest result (`cards`, a card run alone replaces its entry): those are the
+ * steps, each with its own time; the saved result only wins when it is newer still (a run the record did not see).
  */
 
 export type CardRunStatus = 'success' | 'failed' | 'skipped';
@@ -32,6 +34,8 @@ export interface IRunStepLike {
 	readonly fieldId?: string;
 	readonly fieldLabel?: string;
 	readonly label?: string;
+	/** CI-243: epoch ms of this step's own result (a card of `last_run.json` run alone later than the ticket run). */
+	readonly at?: number;
 }
 
 export interface ICardForRunMark {
@@ -146,7 +150,8 @@ export function restoreCardRunMarks<T extends IRunStepLike>(cards: readonly ICar
 		const label = card.label.toLowerCase();
 		const step = run.steps?.find(s => (!!s.fieldId && !!id && s.fieldId.toLowerCase() === id) || (s.fieldLabel ?? s.label ?? '').toLowerCase() === label);
 		const saved = savedCardRun(card.type, card.value);
-		const savedIsNewer = !!saved && (!step || run.at === undefined || (saved.at !== undefined && saved.at > run.at + SAVED_NEWER_SLACK_MS));
+		const stepAt = step?.at ?? run.at;
+		const savedIsNewer = !!saved && (!step || stepAt === undefined || (saved.at !== undefined && saved.at > stepAt + SAVED_NEWER_SLACK_MS));
 		if (saved && savedIsNewer) {
 			out.push({ card, saved });
 		} else if (step) {

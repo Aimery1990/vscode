@@ -2,10 +2,11 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { parseSingleCredentialRef } from './credentialVault.js';
 import { GIT_COMMANDS, GIT_CONFIG_KEYS, IGitComponentConfig, validateGitConfig } from './gitComponent.js';
 import { IShellComponentConfig, SHELL_TYPES, validateShellConfig } from './shellComponent.js';
-import { AI_AGENT_RUN_KEYS, aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_OTHER_RUN_KEYS, AI_AGENT_RUN_KEYS, aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_PERMISSION_IDS } from '../../aiAgent/common/aiAgentToolGroups.js';
 
 /*
@@ -24,6 +25,8 @@ interface IKeySpec {
 	readonly kind: KeyKind;
 	/** enum: the allowed values (case ignored). */
 	readonly values?: readonly string[];
+	/** CI-273: a thinking strength: quick / standard / deep are accepted too and stored as low / medium / high. */
+	readonly thinking?: boolean;
 	/** Short meaning shown in the key list. */
 	readonly note?: string;
 	/** Only a credential reference {{credential:Title/item}} or a {variable}: never a plain secret. */
@@ -165,14 +168,17 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 		keys: {
 			userPrompts: { kind: 'textList', note: 'the user prompt(s), sent in order; the page and runs use this list when present' },
 			userPrompt: { kind: 'text', note: 'one user prompt; used only when there is no userPrompts list (on the ticket or the template\'s defaultUserPrompts)' },
-			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic' },
+			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic; this ticket\'s own choice (provider, model and key always together; the page and runs use them)' },
 			targetModel: { kind: 'text' },
-			userCustomizedTarget: { kind: 'boolean', note: 'true: the page shows this ticket\'s targetProvider / targetModel; runs use them whenever set' },
-			preInjectedPrompt: { kind: 'text', note: 'a run uses it instead of the template\'s pre-injected prompt when not empty; the page always shows (and saves back) the template\'s' },
+			targetCredentialId: { kind: 'text', note: 'the key of this ticket\'s own provider / model (empty: the provider\'s key)' },
+			userCustomizedTarget: { kind: 'boolean', note: 'true (set when a provider / model / key is written): this ticket\'s targetProvider / targetModel / targetCredentialId are used and shown; false or absent: the template\'s' },
+			promptThinking: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], thinking: true, note: 'thinking strength of this ticket: quick / standard / deep, stored as low / medium / high; default = the model decides; absent: the template\'s' },
+			preInjectedPrompt: { kind: 'text', note: 'this ticket\'s own pre-injected prompt (shown on the page and used by runs) instead of the template\'s' },
+			preInjectedCustomized: { kind: 'boolean', note: 'true (set when preInjectedPrompt is written): preInjectedPrompt is used; false or absent: the template\'s' },
 			userPromptsLocked: { kind: 'list', note: 'true / false per user prompt (page lock)', check: v => (v as unknown[]).every(x => x === null || typeof x === 'boolean') ? undefined : 'must be a list of true / false' },
 			preInjectedLocked: { kind: 'boolean', note: 'page lock' }
 		},
-		runKeys: ['output', 'lastExecuted', 'executedAt', 'lastSentPayload', 'prompt', 'interpolatedPrompt'],
+		runKeys: ['output', 'lastExecuted', 'executedAt', 'lastSentPayload', 'prompt', 'interpolatedPrompt', 'note', 'turns', 'check'],
 		plainText: 'read as the user prompt (the page shows it only when the template has no pre-injected prompt); write {userPrompts: [...]} instead'
 	},
 	ai_agent: {
@@ -182,23 +188,25 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic, aliyun, custom-openai' },
 			targetModel: { kind: 'text' },
 			targetCredentialId: { kind: 'text', note: 'wins over targetProvider' },
-			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], note: 'thinking strength; default = the model\'s own' },
+			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high', 'thorough', 'one'], thinking: true, note: 'thinking strength: quick / standard / deep, stored as low / medium / high; thorough = like deep, in tasks with checks, slow; one = like standard, one AI does all of it (Beta); default = the model\'s own' },
 			agentTools: { kind: 'textList', note: `permission IDs: ${AI_AGENT_PERMISSION_IDS.join(', ')}` },
 			agentScope: { kind: 'enum', values: ['ticket', 'children', 'workspace'], note: 'where changes are allowed' },
 			agentMaxSteps: { kind: 'number', note: '0 = no limit (default), else at least 1' },
-			agentTimeLimitSec: { kind: 'number', note: 'default 1200; 0 = no limit, else 10-86400' },
+			agentTimeLimitSec: { kind: 'number', note: '0 = no limit, else 10-86400; unset: no limit on the user\'s own server, else 7200' },
 			agentMaxTokens: { kind: 'number', note: '0 = no limit (default), else at least 10000' },
+			agentConcurrentTasks: { kind: 'number', note: 'how many tasks it may work on at the same time: 1 or more, default 2' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
 			useWorkspaceMemory: { kind: 'boolean', note: 'old setting, do not use: memory is memory.read in agentTools (true ticks it, false unticks it)' },
 			agentAutoModel: { kind: 'boolean', note: '"Choose the model automatically by task": true (default) sends look-ups and notes to the key\'s Fast model; false: everything uses the card\'s model' },
 			// ANYAG-0882: the card reads these from the ticket value too (they used to be refused here)
 			agentFolders: { kind: 'textList', note: 'folders (full paths) the file and command tools may use besides the workspace folder' },
-			agentUseWorkspaceFolder: { kind: 'boolean', note: 'the workspace folder is one of its folders (default true)' },
+			agentReadOnlyFolders: { kind: 'textList', note: 'those of agentFolders it may only read (the others it can change)' },
+			agentUseWorkspaceFolder: { kind: 'boolean', note: 'true (default): it may read and change files in the workspace folder; false: it may only read it' },
 			agentKeepEnv: { kind: 'textList', note: 'environment variable names passed to commands although they look like secrets' }
 		},
 		runKeys: [...AI_AGENT_RUN_KEYS],
-		recordKeys: ['limitsSetBy', 'agentToolsVersion', 'agentToolsGrantedBy'],
+		recordKeys: ['limitsSetBy', 'agentToolsVersion', 'agentToolsGrantedBy', ...AI_AGENT_OTHER_RUN_KEYS],
 		// CI-209: the old "Cards the agent can read" list (now {card title} in agentGoal); read and turned into references
 		olderKeys: ['agentContextCards'],
 		checkAll: value => aiAgentConfigProblems(value)
@@ -215,7 +223,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 		olderKeys: ['pythonCode'],
 		plainText: 'the code',
 		checkAll: v => v.code !== undefined && v.pythonCode !== undefined && String(v.code) !== String(v.pythonCode)
-			? ['\'code\' and \'pythonCode\' differ (the page uses code, a run uses pythonCode): write only \'code\'']
+			? ['\'code\' and \'pythonCode\' differ (pythonCode is an older name of code; the page and runs use code): write only \'code\'']
 			: []
 	},
 	shell: {
@@ -300,11 +308,12 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetCredentialId: { kind: 'text' },
 			ttsAutoPlay: { kind: 'boolean' },
 			ttsPlaybackRate: { kind: 'number', note: '0.25 - 2.5' },
-			ttsShowSpeechTextInTicket: { kind: 'boolean' }
+			ttsShowSpeechTextInTicket: { kind: 'boolean' },
+			ttsCustomized: { kind: 'boolean', note: 'true (set when a setting is written): the settings in this value are this ticket\'s own (key, provider, model and voice together); false: the template\'s apply' }
 		},
 		runKeys: ['audioFileName', 'audioRelativePath', 'lastGenerated', 'lastSynthesizedText'],
 		olderKeys: ['ttsDisplayText'],
-		plainText: 'shown by the page as the display text and spoken by a run (write {text} instead)'
+		plainText: 'the display text on the page and in a run (spoken only when there is no text); write {text} for the spoken text'
 	},
 	media_player: {
 		keys: {
@@ -395,7 +404,7 @@ function checkKey(key: string, spec: IKeySpec, value: unknown): string | undefin
 			wrong = !Array.isArray(value) || value.some(v => typeof v !== 'string');
 			break;
 		case 'enum':
-			wrong = typeof value !== 'string' || !(spec.values ?? []).some(v => v.toLowerCase() === value.trim().toLowerCase());
+			wrong = !(spec.thinking && parseThinkingStrength(value)) && (typeof value !== 'string' || !(spec.values ?? []).some(v => v.toLowerCase() === value.trim().toLowerCase()));
 			break;
 		case 'object':
 			wrong = !isRecord(value);
@@ -416,7 +425,8 @@ function checkKey(key: string, spec: IKeySpec, value: unknown): string | undefin
 
 /**
  * ANYAG-0384: checks a value an AI tool writes to a runnable card (JSON object, JSON text of one, or the plain text /
- * list the card reads). Throws an error naming the problems and the card's keys; returns the value unchanged.
+ * list the card reads). Throws an error naming the problems and the card's keys; returns the value unchanged (CI-273: only
+ * quick / standard / deep become low / medium / high).
  * Empty values (clearing) are accepted.
  */
 export function checkRunnableCardValue(type: string, value: unknown, name: string): unknown {
@@ -472,6 +482,11 @@ export function checkRunnableCardValue(type: string, value: unknown, name: strin
 	}
 	if (problems.length > 0) {
 		throw new Error(`${name}: ${problems.join('; ')}. Keys: ${describeRunnableCardKeys(type)}.`);
+	}
+	const strengths = Object.entries(spec.keys).filter(([key, k]) => k.thinking && parseThinkingStrength(obj[key]) && parseThinkingStrength(obj[key]) !== obj[key]);
+	if (strengths.length) {
+		const stored = { ...obj, ...Object.fromEntries(strengths.map(([key]) => [key, parseThinkingStrength(obj[key])])) };
+		return typeof value === 'string' ? JSON.stringify(stored) : stored;
 	}
 	return value;
 }

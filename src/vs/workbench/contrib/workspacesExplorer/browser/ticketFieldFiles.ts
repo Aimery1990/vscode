@@ -322,6 +322,16 @@ export async function planTicketFileWrites(fileService: IFileService, configDir:
 			items.push(untracked!);
 			continue;
 		}
+		// CI-242: a value moved to another key of the same file with its reference kept (a renamed card) keeps its field
+		// file: the claim of the old key by the previous content goes to the new key
+		const newIds = new Set(p.slots.map(s => s.span.id));
+		for (const slot of p.slots) {
+			const key = slot.ref?.fieldKey;
+			const owner = key ? claimed.get(key) : undefined;
+			if (key && owner?.startsWith(`${p.source}:`) && !otherKeys.has(key) && !newIds.has(owner.slice(p.source.length + 1)) && previousKeysOf.get(p)?.get(owner.slice(p.source.length + 1)) === key) {
+				claimed.set(key, `${p.source}:${slot.span.id}`);
+			}
+		}
 		const { externalize, inline } = planTicketFieldSlots(p.source, p.slots, claimed, previousKeysOf.get(p));
 		const byId = new Map(p.slots.map(s => [s.span.id, s]));
 		const refs = new Map<string, string>(inline);
@@ -421,11 +431,11 @@ export async function executeTicketFileWritePlan(fileService: IFileService, plan
 	}
 }
 
-/** Makes sure the newest version of every externalized value is that value (links current value and history). */
-export async function ensureExternalizedVersions(fileService: IFileService, plan: ITicketFileWritePlan, at: Date): Promise<void> {
+/** Makes sure the newest version of every externalized value is that value (links current value and history). `kept`: the value as a version may hold it (CI-272). */
+export async function ensureExternalizedVersions(fileService: IFileService, plan: ITicketFileWritePlan, at: Date, kept: (value: string) => Promise<string> = async v => v): Promise<void> {
 	for (const item of plan.items) {
 		for (const e of item.externalized) {
-			await storeTicketFieldVersion(fileService, plan.configDir, { id: e.fieldId, label: e.label, key: e.fieldKey }, e.value, at, true);
+			await storeTicketFieldVersion(fileService, plan.configDir, { id: e.fieldId, label: e.label, key: e.fieldKey }, await kept(e.value), at, true);
 		}
 	}
 }

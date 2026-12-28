@@ -89,6 +89,9 @@ export interface ITicketRunEndInfo {
 	readonly endedAt?: number;
 	/** CI-155: the run folder of a workflow run (URI string). */
 	readonly runFolder?: string;
+	/** CI-243: the ticket's last result after this run (its last_run.json), when the run wrote it. */
+	readonly ticketOutcome?: 'succeeded' | 'failed';
+	readonly ticketFailedStep?: string;
 }
 
 export interface ITicketRunActivityService {

@@ -181,6 +181,21 @@ suite('CI-80 a workflow ticket run as a ticket runs its flowchart', () => {
 		assert.match(describeTicketRunForTool(summary), /^Workflow ticket 'ANYAG-0129' ran successfully in \d+ms \(2 nodes: 2 succeeded\)$/);
 	});
 
+	test('CI-243: the ticket moved while its flowchart runs: last_run.json lands in the new place, the old folder is not created again', async () => {
+		const moved = URI.joinPath(ws, 'Archive', 'ANYAG-0129 renamed');
+		const engine = new FakeEngine(['Start', 'Run Shell'], async (run, e) => {
+			await step(e, run, 0, 'success');
+			await fileService.move(folder, moved);
+			await step(e, run, 1, 'success', { output: 'node-ok' });
+		});
+		const res = await runWorkflowTicket(setup2(engine), request({ runBy: 'User' }));
+		assert.strictEqual(res.success, true, res.error);
+		assert.strictEqual(await fileService.exists(folder), false, 'no copy of the old folder');
+		const record = JSON.parse((await fileService.readFile(URI.joinPath(moved, '.agents', 'last_run.json'))).value.toString());
+		assert.strictEqual(record.status, 'Completed');
+		await activity.whenIdle();
+	});
+
 	test('failed → failed with the failing node as failedStep (last_run.json and the record name it)', async () => {
 		const engine = new FakeEngine(['Start', 'Check Node', 'After'], async (run, e) => {
 			await step(e, run, 0, 'success');

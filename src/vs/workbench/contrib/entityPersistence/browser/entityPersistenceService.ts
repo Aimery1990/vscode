@@ -10,8 +10,6 @@ import { IStorageService, StorageScope } from '../../../../platform/storage/comm
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IEntityPersistenceService, IBaseEntitySnapshot } from '../common/entityPersistence.js';
-import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
-import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { BUILT_IN_TYPE_DEFINITIONS, BUILT_IN_TYPE_PROMPTS } from '../../customModules/common/builtInTemplates.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
@@ -25,7 +23,7 @@ import { ROOT_TICKET_PATH } from '../../workspacesExplorer/common/ticketRelation
 import { formatTicketDescriptionValue } from '../../workspacesExplorer/common/ticketDescription.js';
 import { formatWorklogTime, worklogHeading } from '../../workspacesExplorer/common/worklogTime.js';
 import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
-import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { assertAnyAgentWriteAllowed, IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 const SNAPSHOTS_STORAGE_KEY = 'anyagent.entityPersistence.snapshots';
@@ -43,7 +41,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
 		@IFileService private readonly fileService: IFileService,
-		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
 		@INativeEnvironmentService private readonly environmentService: INativeEnvironmentService
 	) {
 		super();
@@ -56,73 +54,16 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			// ignore cleanup error
 		}
 
-		this._register(this.authenticationService.onDidChangeSessions(async () => {
-			await this.updateActiveUser();
-		}));
-
-		this._register(this.authenticationService.onDidRegisterAuthenticationProvider(async () => {
-			await this.updateActiveUser();
-		}));
-
-		// CI-116: a provider declared later (its extension enabled when the folder is trusted) is asked too
-		this._register(this.authenticationService.onDidChangeDeclaredProviders(async () => {
-			await this.updateActiveUser();
-		}));
-
+		// CI-244 (ANYAG-1004, audit C15): who is signed in comes from the one identity service (no own scan)
+		this._register(this.identityService.onDidChangeIdentity(() => this.updateActiveUser()));
 		this.updateActiveUser();
 	}
 
-	/** CI-116: overlapping passes; only the latest applies its answer (a slow, older one is stale). */
-	private readonly activeUserPasses = new LatestPassRunner();
-
-	private updateActiveUser(): Promise<void> {
-		return this.activeUserPasses.run(isLatest => this.doUpdateActiveUser(isLatest));
-	}
-
-	private async doUpdateActiveUser(isLatest: () => boolean): Promise<void> {
-		try {
-			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
-			const uniqueProviders = Array.from(new Set(providers));
-
-			const sessionPromises = uniqueProviders.map(async providerId => {
-				let timeoutId: ReturnType<typeof setTimeout> | undefined;
-				try {
-					const sessionsPromise = this.authenticationService.getSessions(providerId, undefined, undefined, true);
-					const timeoutPromise = new Promise<readonly AuthenticationSession[]>(resolve => {
-						timeoutId = setTimeout(() => resolve([]), 5000);
-					});
-					const sessions = await Promise.race([sessionsPromise, timeoutPromise]);
-					clearTimeout(timeoutId);
-					if (sessions && sessions.length > 0) {
-						return { providerId, session: sessions[0] };
-					}
-				} catch {
-					clearTimeout(timeoutId);
-				}
-				return null;
-			});
-
-			const results = await Promise.all(sessionPromises);
-			if (!isLatest()) {
-				return; // CI-116: a newer pass started meanwhile; its answer wins
-			}
-			const activeResult = results.find(r => r !== null && r !== undefined);
-			let newUserIdentifier = '';
-
-			if (activeResult) {
-				// Some providers attach an `email` to the account at runtime.
-				const account: AuthenticationSessionAccount & { readonly email?: string } = activeResult.session.account;
-				const label = account.label || account.email || '';
-				const match = label.match(/\(([^)]+)\)/);
-				newUserIdentifier = (match ? match[1] : label).trim().toLowerCase();
-			}
-
-			if (newUserIdentifier !== this.activeUserEmail) {
-				this.activeUserEmail = newUserIdentifier;
-				this._onDidChangeSnapshots.fire();
-			}
-		} catch (err) {
-			console.error('Failed to update active user in EntityPersistenceService:', err);
+	private updateActiveUser(): void {
+		const newUserIdentifier = this.identityService.identity?.email ?? '';
+		if (newUserIdentifier !== this.activeUserEmail) {
+			this.activeUserEmail = newUserIdentifier;
+			this._onDidChangeSnapshots.fire();
 		}
 	}
 
@@ -370,13 +311,15 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		mainMdContent += `- **Last Updated By**: User\n\n`;
 
 		mainMdContent += `### Self Defined Data (If any)\n`;
+		// CI-242: a workspace's label definitions are its Profile Data line above, written once (not a value too)
+		const customValues = Object.entries(snapshot.customMetadata || {}).filter(([k]) => !(type === 'workspace' && k === 'Ticket Labels'));
 		const schemaRelPath = (validTypeDef && validTypeDef !== 'Built-in (System)' && validTypeDef !== 'None')
 			? validTypeDef
-			: ((snapshot.customMetadata && Object.keys(snapshot.customMetadata).length > 0) ? `.agents/entity_type/${type}.yaml` : 'None');
-		if (schemaRelPath !== 'None' && snapshot.customMetadata && Object.keys(snapshot.customMetadata).length > 0) {
+			: (customValues.length > 0 ? `.agents/entity_type/${type}.yaml` : 'None');
+		if (schemaRelPath !== 'None' && customValues.length > 0) {
 			mainMdContent += `- **Self Defined Data Structure**: ${schemaRelPath}\n`;
 			mainMdContent += `- **Self Defined Data Value**:\n`;
-			for (const [k, v] of Object.entries(snapshot.customMetadata)) {
+			for (const [k, v] of customValues) {
 				// CI-158: a multi-line value (Markdown with `---`, headings, tables) goes in its exact one line form; the
 				// write keeps it in `.agents/fields/<key>.txt` (it used to be written as raw lines: cut at its first `---`,
 				// the rest became sections of ticket.md)
@@ -471,6 +414,10 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		instructionContent += `- **Ticket Path**: ${ticketPath}\n`;
 		instructionContent += `- **Ticket Type**: ${type}\n`;
 		instructionContent += `- **Ticket Type Prompt**: ${typePromptStr}\n`;
+		if (!validSnapshotPrompt) {
+			// CI-242: the prompt is the template's (a creator's own text gets its source on the first read: see ticketTypePrompt.ts)
+			instructionContent += `- **Ticket Type Prompt Source**: Template\n`;
+		}
 		instructionContent += `- **Ticket Prompt**: ${ticketFieldValueForFile('instruction.md', ticketPromptStr)}\n`;
 		if (snapshot.git && (snapshot.git.remoteUrl || snapshot.git.branch)) {
 			instructionContent += `- **Git Remote URL**: ${snapshot.git.remoteUrl || 'Inherited'}\n`;
@@ -549,47 +496,42 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		if (type === 'workflow') {
 			const flowchartUri = URI.joinPath(configDir, 'workflow_flowchart.json');
 			if (!await this.fileService.exists(flowchartUri)) {
-				let flowchartContent: string;
-				if (snapshot.customMetadata && snapshot.customMetadata['flowchartJson']) {
-					flowchartContent = snapshot.customMetadata['flowchartJson'];
-				} else {
-					const initialFlowchart = {
-						nodes: [
-							{
-								id: 'start',
-								type: 'circle',
-								x: 80,
-								y: 150,
-								width: 64,
-								height: 64,
-								label: 'Start'
-							},
-							{
-								id: 'step1',
-								type: 'round-rect',
-								x: 240,
-								y: 142,
-								width: 180,
-								height: 80,
-								label: '1. Process Pipeline'
-							}
-						],
-						links: [
-							{
-								id: 'link1',
-								from: 'start',
-								to: 'step1',
-								style: 'arrow-single',
-								label: 'Proceed'
-							}
-						],
-						routingMode: 'orthogonal',
-						// CI-155: a new workflow puts each run's results in its own folder (a canvas without it is off)
-						runFolders: true
-					};
-					flowchartContent = JSON.stringify(initialFlowchart, null, 2);
-				}
-				await this.fileService.writeFile(flowchartUri, VSBuffer.fromString(flowchartContent));
+				// CI-241: a missing canvas file gets the starter canvas (a canvas lives only in its file, no in-memory copy)
+				const initialFlowchart = {
+					nodes: [
+						{
+							id: 'start',
+							type: 'circle',
+							x: 80,
+							y: 150,
+							width: 64,
+							height: 64,
+							label: 'Start'
+						},
+						{
+							id: 'step1',
+							type: 'round-rect',
+							x: 240,
+							y: 142,
+							width: 180,
+							height: 80,
+							label: '1. Process Pipeline'
+						}
+					],
+					links: [
+						{
+							id: 'link1',
+							from: 'start',
+							to: 'step1',
+							style: 'arrow-single',
+							label: 'Proceed'
+						}
+					],
+					routingMode: 'orthogonal',
+					// CI-155: a new workflow puts each run's results in its own folder (a canvas without it is off)
+					runFolders: true
+				};
+				await this.fileService.writeFile(flowchartUri, VSBuffer.fromString(JSON.stringify(initialFlowchart, null, 2)));
 			}
 		}
 

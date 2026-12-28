@@ -6,8 +6,9 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getAiConfigProps, getAllComponentSpecs, getComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
+import { IAiRunLimit } from '../common/aiRunLimit.js';
 import { ICodingToolContext, IPathRefusal, IResolvedPath } from '../common/codingTools.js';
-import { permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
+import { oneFolderRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { permissionById } from '../common/aiAgentToolGroups.js';
 import { componentRunMissingPermission, componentRunNeeds, componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL, VALIDATE_COMPONENT_CONFIG_TOOL } from '../common/componentTools.js';
 
@@ -28,6 +29,8 @@ export interface IComponentRunRequest {
 	/** The folder the component runs in (scripts start there). */
 	readonly workDir: string;
 	readonly token: CancellationToken;
+	/** CI-276: what the programs of the component may change. */
+	readonly limit?: IAiRunLimit;
 }
 
 export interface IComponentRunResult {
@@ -158,22 +161,32 @@ export async function runComponent(args: Record<string, unknown>, ctx: ICodingTo
 			workDir = base.real;
 		}
 	}
+	const outside: IPathRefusal[] = [];
 	for (const key of (policy.runnable ? policy.folderKeys : undefined) ?? []) {
 		const raw = config[key];
 		if (key === 'shellCwd' || (typeof raw === 'string' && raw.trim())) {
 			const r = await guard(typeof raw === 'string' && raw.trim() ? raw : workDir, key);
 			if (isGuardError(r)) {
-				return refusedPath(ctx, r);
+				if (r.protectedHit || !r.refusal) {
+					return refusedPath(ctx, r);
+				}
+				outside.push(r);
+				continue;
 			}
 			config[key] = r.real;
 		}
+	}
+	if (outside.length) {
+		// CI-253: one request for every folder the call needs
+		const refusal = oneFolderRefusal(outside.flatMap(r => r.refusal ?? []));
+		return refusedPath(ctx, { error: refusal.error, refusal });
 	}
 	if (!currentHost) {
 		return fail('Components can only run in the AnyAgent desktop app (the runtime is not available here).');
 	}
 	const inputs = args.inputs && typeof args.inputs === 'object' && !Array.isArray(args.inputs) ? args.inputs as Record<string, unknown> : {};
 	const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : spec.displayName.replace(/\s*\(.*\)$/, '');
-	const r = await currentHost.runComponent({ type, config, inputs, label, workspaceFolder: ctx.workspaceFolder, workDir: workDir ?? '', token });
+	const r = await currentHost.runComponent({ type, config, inputs, label, workspaceFolder: ctx.workspaceFolder, workDir: workDir ?? '', token, ...(ctx.limit ? { limit: ctx.limit.plus(ctx.changeOnce) } : {}) });
 	const data = {
 		type, label, status: r.status, duration_ms: r.durationMs,
 		output: cut(r.output, 12000),

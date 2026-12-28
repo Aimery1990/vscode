@@ -23,6 +23,10 @@ export interface IPathRefQuery {
 export interface IReferenceQuery {
 	readonly paths: readonly IPathRefQuery[];
 	readonly names: readonly string[];
+	/** AI-39: asked at the start of a run, where nobody waits long for it. */
+	readonly before?: boolean;
+	/** AI-39: the files whoever asks has changed: a name in one of them is there, whatever the maps know (no map is made of the computer's folder for temporary files). */
+	readonly changed?: readonly string[];
 }
 
 export type RefState = 'found' | 'missing' | 'unchecked';
@@ -54,6 +58,11 @@ export interface IReferenceAnswer {
 	readonly folder: string;
 	readonly paths: readonly IPathRefAnswer[];
 	readonly names: readonly INameRefAnswer[];
+	/**
+	 * AI-39: how much of the folder the answer knows, when that is not all of it: 'none' (its first map is still being
+	 * built), 'part' (its map is older than it should be, or does not hold every file). Nothing is "missing" there.
+	 */
+	readonly knows?: 'none' | 'part';
 }
 
 /** The most references of one check (more are not looked up). */

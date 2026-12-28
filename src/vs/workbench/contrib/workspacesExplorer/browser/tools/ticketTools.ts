@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { limitsOfToolCalls } from '../../../aiAgent/common/aiRunLimit.js';
 import { COPY_VALUE_WORDS } from '../../../aiAgent/common/copyValue.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -15,6 +16,7 @@ import { runnableCardValuesToolText } from '../../../customModules/common/ticket
 import { removedParentPathError } from '../../common/ticketRelations.js';
 import { TICKET_OVERVIEW_AT_CHARS, ticketReadForAi } from '../../common/ticketOverview.js';
 import { ICreateTicketToolOptions, IDeleteTicketToolOptions, IGetTicketHistoryToolOptions, IManageAttachmentsToolOptions, IManageLinksToolOptions, IMoveTicketToolOptions, IOperateTicketTableToolOptions, IQueryWorkspaceTreeToolOptions, IUpdateTicketToolOptions, TicketDataEngine } from './ticketDataEngine.js';
+import { provenUserSaid, userWordsOf } from '../../../aiAgent/common/userSaid.js';
 
 export const GetTicketDataToolId = 'anyagent_get_ticket_data';
 export const CreateTicketToolId = 'anyagent_create_ticket';
@@ -305,7 +307,7 @@ export class CreateTicketTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			const worklogNormalized: string[] = [];
-			const res = withTextNormalized(await this.ticketEngine.createTicket(withNormalizedWorklog<ICreateTicketToolOptions>(invocation.parameters, worklogNormalized), { normalizeAiText: true }), worklogNormalized);
+			const res = withTextNormalized(await this.ticketEngine.createTicket(withNormalizedWorklog<ICreateTicketToolOptions>(provenUserSaid(invocation.parameters, userWordsOf(invocation.parameters)), worklogNormalized), { normalizeAiText: true }), worklogNormalized);
 			return toolResult(res, `Ticket '${res.ticket_id}' (${res.title}) created successfully.`);
 		} catch (err) {
 			return toolError(errorText(err));
@@ -494,7 +496,7 @@ export class UpdateTicketTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			const worklogNormalized: string[] = [];
-			const res = withTextNormalized(await this.ticketEngine.updateTicket(withNormalizedWorklog<IUpdateTicketToolOptions>(invocation.parameters, worklogNormalized), { normalizeAiText: true }), worklogNormalized);
+			const res = withTextNormalized(await this.ticketEngine.updateTicket(withNormalizedWorklog<IUpdateTicketToolOptions>(provenUserSaid(invocation.parameters, userWordsOf(invocation.parameters)), worklogNormalized), { normalizeAiText: true }), worklogNormalized);
 			const missing = res.missing_attachments;
 			// CI-53: the confirmation names the exact ticket that was changed and the status change
 			const where = `Ticket '${res.ticket_id}' (${res.ticket_path})`;
@@ -852,7 +854,7 @@ export class OperateTicketTableTool implements IToolImpl {
 		try {
 			const worklogNormalized: string[] = [];
 			const { offset, limit, ...parameters } = (invocation.parameters ?? {}) as { offset?: unknown; limit?: unknown;[key: string]: unknown };
-			const res = withTextNormalized(await this.ticketEngine.operateTicketTable(withNormalizedWorklog<IOperateTicketTableToolOptions>(parameters, worklogNormalized)), worklogNormalized);
+			const res = withTextNormalized(await this.ticketEngine.operateTicketTable(withNormalizedWorklog<IOperateTicketTableToolOptions>(parameters, worklogNormalized), limitsOfToolCalls.get(invocation.callId)), worklogNormalized);
 			return toolResult(parameters.operation === 'get_table' ? pageTableRows(res, offset, limit) : res, res.summary || `Table '${res.table_field}' operation '${res.operation}' completed.`);
 		} catch (err) {
 			return toolError(errorText(err));

@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAiAgentChange } from './aiAgentChanges.js';
+import { IChangeCalls } from './runEvidence.js';
 
 /*
  * CI-196 (ANYAG-0856): the completion check. When an agent gives its final answer, one short model call judges BY
@@ -38,7 +39,9 @@ export interface ICompletionVerdict {
 	readonly wrongLanguage?: boolean;
 }
 
-const LIMITS = { goal: 6000, rules: 3000, answer: 4000, did: 3000 };
+/** The list of what the agent did is cut after this. */
+export const DID_MAX_CHARS = 3000;
+const LIMITS = { goal: 6000, rules: 3000, answer: 4000, did: DID_MAX_CHARS };
 
 function cut(text: string, max: number): string {
 	const t = (text || '').trim();
@@ -53,24 +56,44 @@ const OTHER_KIND: Readonly<Record<string, string>> = { created: 'Created ticket'
  * failed can be seen.
  */
 export function runActivityList(changes: readonly IAiAgentChange[], toolsUsed: readonly string[], failedCalls: readonly string[] = []): string {
-	const lines: string[] = [];
-	for (const c of changes) {
+	const lineOf = (c: IAiAgentChange): string => {
 		switch (c.kind) {
-			case 'file_created': lines.push(`Created file ${c.title || c.id}`); break;
-			case 'file_changed': lines.push(`Changed file ${c.title || c.id}`); break;
-			case 'file_deleted': lines.push(`Deleted file ${c.title || c.id}`); break;
-			case 'command': lines.push(`Ran command: ${c.title}${c.exitCode !== undefined ? ` (exit code ${c.exitCode})` : c.what ? ` (${c.what})` : ''}`); break;
-			case 'component': lines.push(`Ran component ${c.title}${c.what ? ` (${c.what})` : ''}`); break;
-			default: lines.push(`${OTHER_KIND[c.kind] ?? c.kind}: ${c.id}${c.title && c.title !== c.id ? ` "${c.title}"` : ''}${c.what ? ` (${c.what})` : ''}`);
+			case 'file_created': return `Created file ${c.title || c.id}`;
+			case 'file_changed': return `Changed file ${c.title || c.id}`;
+			case 'file_deleted': return `Deleted file ${c.title || c.id}`;
+			case 'command': return `Ran command: ${c.title}${c.exitCode !== undefined ? ` (exit code ${c.exitCode}${c.effect ? `; ${c.effect}` : ''})` : c.what ? ` (${c.what})` : ''}`;
+			case 'component': return `Ran component ${c.title}${c.what ? ` (${c.what})` : ''}`;
+			default: return `${OTHER_KIND[c.kind] ?? c.kind}: ${c.id}${c.title && c.title !== c.id ? ` "${c.title}"` : ''}${c.what ? ` (${c.what})` : ''}`;
 		}
+	};
+	const tools = toolsUsed.length ? [`Tools called: ${toolsUsed.join(', ')}`] : [];
+	const failed = failedCalls.map(f => `FAILED (nothing changed): ${f}`);
+	const all = [...changes.map(lineOf), ...tools, ...failed];
+	if (!all.length) {
+		return 'Nothing: no tool was called and nothing was changed.';
 	}
-	if (toolsUsed.length) {
-		lines.push(`Tools called: ${toolsUsed.join(', ')}`);
+	const number = (lines: readonly string[]) => lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
+	if (number(all).length <= LIMITS.did) {
+		return number(all);
 	}
-	for (const f of failedCalls) {
-		lines.push(`FAILED (nothing changed): ${f}`);
+	// CI-251: a long run: what changed and what failed comes first, so the end of the list (the commits) is never cut off
+	const command = (c: IAiAgentChange) => c.kind === 'command' && !c.effect;
+	const effectOf = (c: IAiAgentChange) => c.effect ? `Command (exit code ${c.exitCode}): ${c.effect}` : lineOf(c);
+	const plain = changes.filter(c => command(c) && !c.reads).reverse();
+	const lines: string[] = [];
+	let left = LIMITS.did - 120;
+	let skipped = 0;
+	for (const l of new Set([...changes.filter(c => !command(c)).reverse().map(effectOf), ...failed, ...tools, ...plain.map(lineOf)])) {
+		const short = l.length > 220 ? `${l.slice(0, 217)}...` : l;
+		if (short.length + 6 > left) {
+			skipped++;
+			continue;
+		}
+		left -= short.length + 6;
+		lines.push(short);
 	}
-	return lines.length ? lines.map((l, i) => `${i + 1}. ${l}`).join('\n') : 'Nothing: no tool was called and nothing was changed.';
+	const read = changes.filter(c => command(c) && c.reads).length;
+	return `${number(lines)}\n(The newest first. Not listed: ${read} commands that only read${skipped ? `, ${skipped} more lines` : ''}.)`;
 }
 
 /** What the check reads. */
@@ -142,28 +165,26 @@ export function quoteInAnswer(quote: string, answer: string): boolean {
 	return q.length >= 6 && normForQuote(answer).includes(q);
 }
 
-/** What the run did that decides whether a claim of a change can be true. */
-export interface IChangeCalls {
-	/** Change calls that ran and succeeded. */
-	readonly succeeded: number;
-	/** Change calls that failed or were not run. */
-	readonly failed: number;
-}
-
 /**
- * UI-187: the verdict with its `falseClaim` kept only when the claim is real: its quote is in the answer AND it is not
- * backed by a successful change (no change call succeeded, or one failed). Otherwise the flag is dropped and the check
- * counts as done (the judge's complaint was only that claim). `ignored`: a flag was dropped.
+ * UI-187: the verdict with its `falseClaim` kept only when the claim may be untrue: its quote is in the answer AND no
+ * successful change backs it. Otherwise the flag is dropped and the check counts as done (the judge's complaint was only
+ * that claim). `ignored`: a flag was dropped. CI-251: `unsure`: something was changed and something else failed (or ran
+ * without showing what it changed), and the sentence names neither: whether it is true cannot be told.
  */
-export function confirmFalseClaim(v: ICompletionVerdict, answer: string, calls: IChangeCalls): { readonly verdict: ICompletionVerdict; readonly ignored: boolean } {
+export function confirmFalseClaim(v: ICompletionVerdict, answer: string, calls: IChangeCalls): { readonly verdict: ICompletionVerdict; readonly ignored: boolean; readonly unsure?: boolean } {
 	if (!v.falseClaim) {
 		return { verdict: v, ignored: false };
 	}
-	const backed = calls.succeeded > 0 && calls.failed === 0;
-	if (quoteInAnswer(v.falseClaim, answer) && !backed) {
-		return { verdict: v, ignored: false };
+	const claim = v.falseClaim.toLowerCase();
+	const named = (names: readonly string[] | undefined) => !!names?.some(n => n.length > 3 && claim.includes(n.toLowerCase()));
+	const changed = named(calls.changedNames);
+	const failed = named(calls.failedNames);
+	const backed = calls.succeeded > 0 && (calls.failed === 0 || (changed && !failed));
+	if (!quoteInAnswer(v.falseClaim, answer) || backed) {
+		return { verdict: { done: true, missing: '', reason: v.reason, ...(v.wrongLanguage ? { wrongLanguage: true } : {}) }, ignored: true };
 	}
-	return { verdict: { done: true, missing: '', reason: v.reason, ...(v.wrongLanguage ? { wrongLanguage: true } : {}) }, ignored: true };
+	const untrue = (calls.succeeded === 0 && !calls.ran) || (failed && !changed);
+	return { verdict: v, ignored: false, ...(untrue ? {} : { unsure: true }) };
 }
 
 /** UI-187: the line of the check's step when a false-claim flag was dropped. */
@@ -173,6 +194,17 @@ export const FALSE_CLAIM_IGNORED = 'A flag about a claimed change was ignored: i
 export function falseClaimSentence(claim: string): string {
 	const c = claim.replace(/\s+/g, ' ').trim().replace(/[.\u3002]+$/, '');
 	return `The answer says "${c.length > 300 ? `${c.slice(0, 297)}...` : c}", but no change for it succeeded in this run, so it was not done.`;
+}
+
+/** CI-251: the sentence about a claim that could be neither confirmed nor ruled out. */
+export function unsureClaimSentence(claim: string): string {
+	const c = claim.replace(/\s+/g, ' ').trim().replace(/[.\u3002]+$/, '');
+	return `AnyAgent could not check this sentence of the answer: "${c.length > 300 ? `${c.slice(0, 297)}...` : c}". Look at the steps to see whether it was done.`;
+}
+
+/** CI-251: the message that asks the AI about such a claim, once. */
+export function unsureClaimMessage(claim: string, language?: string): string {
+	return `Your answer says "${claim}", but it is not clear which of your calls did that. If a call did it, give the same answer again. If not, correct your answer: say plainly what was done and what was not. Do not make new changes for this.${language ? ` ${language}` : ''}`;
 }
 
 /** The message that sends the agent back to work. */

@@ -57,6 +57,7 @@ function componentOf(spec: IComponentSpec): ICustomField {
 	field.label = field.label || spec.displayName;
 	const overridesByType: Record<string, Partial<ICustomField>> = {
 		python: { pythonCode: 'OUTPUT = {"status": "ok"}' },
+		tts: { targetProvider: 'gemini', targetModel: 'gemini-2.5-flash-preview-tts' },
 		ssh: { sshHost: 'mock-host', sshCommands: ['echo hi'], sshPassword: '' },
 		browser: { defaultUrl: 'https://example.test/page', credentials: [] },
 		media_player: { mediaFilePath: '/ws/media/clip.mp3', mediaSubtitlesEnabled: true },

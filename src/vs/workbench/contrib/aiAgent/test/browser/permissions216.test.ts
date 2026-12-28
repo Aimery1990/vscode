@@ -54,7 +54,10 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 	async function setup(s: Pick<DisposableStore, 'add'>) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
 		const files = s.add(new FileService(new NullLogService()));
-		s.add(files.registerProvider(Schemas.file, s.add(new InMemoryFileSystemProvider())));
+		// the programs write without the window: it knows nothing of it
+		const disk = s.add(new FileService(new NullLogService()));
+		const provider = s.add(new InMemoryFileSystemProvider());
+		[files, disk].forEach(f => s.add(f.registerProvider(Schemas.file, provider)));
 		const write = (path: string, text: string) => files.writeFile(URI.file(path), VSBuffer.fromString(text));
 		await write('/p/README.md', '# P\n');
 		await write('/p/src/a.ts', 'export const a = 1;\n');
@@ -83,7 +86,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		const svc = s.add(inst.createInstance(AgentPermissionsService));
 		inst.stub(IAgentPermissionsService, svc);
 		const coding = inst.createInstance(CodingToolsService);
-		return { files, write, storage, secrets, config, identity, ran, svc, coding };
+		return { files, disk, write, storage, secrets, config, identity, ran, svc, coding, inst };
 	}
 
 	const ctx = (o: Partial<ICodingToolContext> = {}): ICodingToolContext => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: 'this AI Agent', whereToAdd: 'w', ...o });
@@ -101,7 +104,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.strictEqual(two.alwaysLabel, 'Always allow git push and deleting folders and many files (rm -r) in this project');
 		const prot = buildProtectedRequest({ ...base, tool: 'anyagent_read_file', args: { path: '/p/private/secret.txt' }, hit: { entry: 'e1', path: '/p/private/secret.txt', project: '/p' }, neutralFolder: '/p/private', why: 'read the plan' });
 		assert.strictEqual(prot.heading, 'Protected location');
-		assert.match(prot.sentence, /protected locations/);
+		assert.match(prot.sentence, /one of the folders or files you protected/);
 		// what goes back to the chat and the model is the same as for any path outside the folders
 		const out = buildPermissionRequest({ ...base, tool: 'anyagent_read_file', args: { path: '/p/private/secret.txt' }, refusal: { kind: 'folder', missing: '/p/private', whereToAdd: 'w', error: 'x' } });
 		assert.strictEqual(permissionNoteText(prot, { answer: '15m' }), permissionNoteText(out, { answer: 'once' }));
@@ -114,8 +117,64 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		for (const r of [p, push, prot, out, write, buildPermissionRequest({ ...base, asker: 'central', who: 'Agent Central', refusal: { kind: 'permission', missing: 'files.read', whereToAdd: 'w', error: 'x' } })]) {
 			assert.strictEqual(r.offerAll, false, `${r.kind}: "Allow all for Agent Central" is in Settings now`);
 		}
-		assert.strictEqual(outsideReadsSummary([outsideReadLine(out), outsideReadLine({ action: 'Read /o/x.md', why: 'compare' })]), 'Read outside this project (allowed by you):\n1. Read /p/private/secret.txt\n2. Read /o/x.md (the AI\'s reason: compare)');
+		assert.strictEqual(outsideReadsSummary([outsideReadLine(out), outsideReadLine({ action: 'Read /o/x.md', why: 'compare' })]), 'Read outside this project:\n1. Read /p/private/secret.txt\n2. Read /o/x.md (the AI\'s reason: compare)');
 		assert.strictEqual(outsideReadsSummary([]), '');
+	});
+
+	test('CI-247: a changing command reports the files it really changed, of the ones it names and the watched ones; a read-only one compares nothing', async () => {
+		const { disk, write, coding, inst } = await setup(store);
+		inst.stub(ILocalGitService, {
+			execShell: async (): Promise<IGitExecResult> => { await disk.writeFile(URI.file('/p/src/a.ts'), VSBuffer.fromString('export const a = 2;\n')); await disk.writeFile(URI.file('/p/out.txt'), VSBuffer.fromString('new')); return { exitCode: 1, stdout: '', stderr: '', durationMs: 1, timedOut: false }; },
+			cancel: async () => { }
+		} as unknown as ILocalGitService);
+		await write('/p/same.txt', 'same');
+		const c = ctx({ permissions: ['files.read', 'commands.run'], watchedFiles: ['/p/src/a.ts', '/p/same.txt', '/other/o.txt'] });
+		const r = await coding.run('anyagent_run_command', { command: 'node build.js > out.txt', cwd: '/p' }, c, CancellationToken.None);
+		assert.deepStrictEqual(r.commandFiles, [{ path: '/p/out.txt', before: undefined, after: 'new' }, { path: '/p/src/a.ts', before: 'export const a = 1;\n', after: 'export const a = 2;\n' }], r.text);
+		assert.ok(!r.text.includes('export const'), 'not in the text for the model');
+		const again = await coding.run('anyagent_run_command', { command: 'node build.js > out.txt', cwd: '/p' }, c, CancellationToken.None);
+		assert.strictEqual(again.commandFiles, undefined, 'the same contents again');
+		const none = await coding.run('anyagent_run_command', { command: 'cat src/a.ts', cwd: '/p' }, c, CancellationToken.None);
+		assert.strictEqual(none.commandFiles, undefined);
+	});
+
+	test('CI-251: in a repository a command reports every file it changed and its commits, seen from git and not from its words', async () => {
+		const { disk, write, coding, inst } = await setup(store);
+		await write('/p/.git/HEAD', 'ref: refs/heads/main\n');
+		await write('/p/dirty.txt', 'mine');
+		const h = (n: number) => String(n).repeat(40);
+		let head = h(1);
+		let status = ['? dirty.txt'];
+		let effect = async () => { };
+		const gitCalls: string[] = [];
+		inst.stub(ILocalGitService, {
+			execShell: async (): Promise<IGitExecResult> => { await effect(); return { exitCode: 0, stdout: 'done\n', stderr: '', durationMs: 1, timedOut: false }; },
+			exec: async (_id: string, args: string[]): Promise<IGitExecResult> => {
+				gitCalls.push(args.includes('status') ? 'status' : args[0]);
+				const stdout = args.includes('status') ? [`# branch.oid ${head}`, ...status, ''].join('\0') : args[0] === 'log' ? `${h(2)}\t2222222\tcommit: Add it\tAdd it\n${h(1)}\t1111111\tcommit: Old\tOld` : '';
+				return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false };
+			},
+			cancel: async () => { }
+		} as unknown as ILocalGitService);
+		const c = ctx({ permissions: ['files.read', 'commands.run'], watchedFiles: [] });
+		const run = (command: string) => coding.run('anyagent_run_command', { command, cwd: '/p' }, c, CancellationToken.None);
+		// a script whose text names no file
+		effect = async () => { await disk.writeFile(URI.file('/p/src/a.ts'), VSBuffer.fromString('export const a = 22;\n')); status = ['? dirty.txt', `1 .M N... 100644 100644 100644 ${h(3)} ${h(3)} src/a.ts`]; };
+		const changed = await run('python3 patch.py');
+		assert.deepStrictEqual(changed.commandFiles?.map(f => [f.path, f.after]), [['/p/src/a.ts', 'export const a = 22;\n']], changed.text);
+		assert.strictEqual(changed.commits, undefined);
+		// a commit: no file changes, one commit
+		effect = async () => { head = h(2); status = ['? dirty.txt']; };
+		const commit = await run('python3 save.py');
+		assert.deepStrictEqual([commit.commits, commit.commandFiles], [[{ id: '2222222', title: 'Add it' }], undefined]);
+		// nothing changed, although the words say so
+		effect = async () => { };
+		const nothing = await run('echo "git commit" | python3 -');
+		assert.deepStrictEqual([nothing.commits, nothing.commandFiles], [undefined, undefined]);
+		// a command that only reads asks git nothing
+		gitCalls.length = 0;
+		await run('cat src/a.ts');
+		assert.deepStrictEqual(gitCalls.filter(x => x === 'status'), []);
 	});
 
 	test('ask and go on: the result says what to ask; Allow once allows only that command / location in that call; confirm can still refuse', async () => {
@@ -316,9 +375,9 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 			const got: IPermissionAnswer[] = [];
 			const r: IPermissionRequest = buildProtectedRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_read_file', args: { path: '/p/private/a' }, hit: { entry, path: '/p/private/a', project: '/p' }, neutralFolder: '/p/private', why: 'read the plan', workspace: 'DEMOW' });
 			const box = renderPermissionRequest(host, r, a => got.push(a));
-			const texts = [...box.getElementsByTagName('button')].map(b => b.textContent);
+			const texts = [...box.querySelectorAll('.anyagent-permission-request-buttons button')].map(b => b.textContent);
 			assert.deepStrictEqual(texts, ['Allow access…', 'Don\'t allow']);
-			assert.match(box.textContent ?? '', /The AI's reason: read the plan/);
+			assert.match(box.textContent ?? '', /The AI's note for this step\s*read the plan/);
 			assert.match(box.textContent ?? '', /\/p\/private\/a/, 'the real path is shown to the user');
 			const click = (cls: string) => (box.getElementsByClassName(cls)[0] as HTMLButtonElement).click();
 			click('anyagent-permission-access');

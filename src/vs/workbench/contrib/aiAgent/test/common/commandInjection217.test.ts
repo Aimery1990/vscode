@@ -29,9 +29,15 @@ suite('CI-217 excludes for everyday commands, listing filter', () => {
 		assert.ok(inject('git grep foo').script.startsWith('git grep foo -- . '), 'git grep: from the folder it runs in');
 		assert.strictEqual(inject('git log --oneline -20').script, 'git log --oneline -20', 'no contents: nothing added');
 		assert.strictEqual(inject('git status').script, 'git status');
-		// its own pathspec or a path argument: no excludes (the meaning would change); piped, it is not covered
+		// a path argument without --: no excludes (the meaning would change)
 		assert.strictEqual(inject('git diff src/a.ts').script, 'git diff src/a.ts');
-		assert.deepStrictEqual(inject('git diff -- src | grep x').uncovered.map(s => s.name), ['git']);
+		// CI-230: its own `-- <paths>`: the excludes after those paths, also before a pipe
+		const own = ` ':(top,exclude,icase)Vault' ':(top,exclude,glob,icase)**/.env' ':(top,exclude,glob,icase)**/.env.*' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/.ssh/**'`;
+		assert.strictEqual(inject('git show HEAD -- src/a.ts src/b.ts | head -80').script, `git show HEAD -- src/a.ts src/b.ts${own} | head -80`);
+		assert.strictEqual(inject('cd /r && git diff HEAD~1 -- src').script, `cd /r && git diff HEAD~1 -- src${own}`);
+		assert.strictEqual(inject('git grep foo -- src | head').script, `git grep foo -- src${own} | head`);
+		assert.deepStrictEqual(inject('git diff -- src | grep x').uncovered, []);
+		assert.deepStrictEqual(inject('git log -p -- . | head').uncovered, []);
 		assert.deepStrictEqual(inject('git diff | grep x').uncovered, []);
 	});
 

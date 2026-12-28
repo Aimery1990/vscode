@@ -22,7 +22,7 @@ suite('CI-173 builder diet', () => {
 	});
 
 	test('the build guide holds the details: tickets first, documents from templates, permissions, limits, provider', () => {
-		for (const re of [/prefer tickets/, /wfTicketType/, /wfTicketParams/, /user_said/, /permissions_not_granted/, /stop_and_ask_the_user/, /limits_reason/, /set agentTimeLimitSec to fit the task/, /leave targetProvider \/ targetModel out/, /f-string/]) {
+		for (const re of [/prefer tickets/, /wfTicketType/, /wfTicketParams/, /user_said/, /permissions_not_granted/, /stop_and_ask_the_user/, /limits_reason/, /on AI Agent cards leave agentTimeLimitSec, agentMaxSteps and agentMaxTokens out/, /leave targetProvider \/ targetModel out/, /f-string/]) {
 			assert.match(WORKFLOW_BUILD_GUIDE, re);
 		}
 	});

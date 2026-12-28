@@ -1541,6 +1541,13 @@ Streaming & Markdown Output Styles
 	opacity: 1;
 }
 
+/* AI-07: a saved answer whose job file cannot be read */
+.centered-chat-job-gone {
+	margin: 4px 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
 /* UI-121: a failed voice transcription stays above the input with Retry until it is used or dismissed */
 .centered-chat-inline-notice.centered-chat-voice-notice {
 	display: none;
@@ -2127,9 +2134,9 @@ Streaming & Markdown Output Styles
 	min-width: 0;
 	font-weight: 600;
 	color: var(--vscode-foreground);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	/* UI-212: "Could not reach the model ..." is read whole, beside the icon */
+	max-width: calc(100% - 20px);
+	overflow-wrap: anywhere;
 }
 
 .centered-chat-progress-meta {
@@ -2167,6 +2174,11 @@ Streaming & Markdown Output Styles
 .centered-chat-progress-summary-text {
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+
+/* AI-07: the job of an answer stands above its text */
+.centered-chat-intent > .job-view {
+	margin-bottom: 10px;
 }
 
 .centered-chat-progress-rows {
@@ -2255,6 +2267,7 @@ Streaming & Markdown Output Styles
 .centered-chat-progress-row.wrap .centered-chat-progress-label {
 	order: 10;
 	flex: 1 0 100%;
+	box-sizing: border-box;
 	padding-left: 18px;
 	white-space: normal;
 	overflow-wrap: break-word;

@@ -266,6 +266,8 @@ export interface IWorkflowExecutionRun {
 	callerNodeLabel?: string;
 	logs: IWorkflowLogEntry[];
 	error?: string;
+	/** CI-252: work the AI Agent cards of the last run of each node left open, by "<node>#<step or ticket>". */
+	openWork?: Record<string, string>;
 	/**
 	 * CI-103: why a `stopped` run stopped: `user` (its own Stop), `parent` (the run that called it was stopped, see
 	 * `stoppedByRunId`) or `interrupted` (AnyAgent was closed or restarted while it ran).

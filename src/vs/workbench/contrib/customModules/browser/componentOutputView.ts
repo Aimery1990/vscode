@@ -8,6 +8,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { IComponentOutputModel } from '../common/componentOutputModel.js';
 import { accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accShortenedHint, setShortenedText } from './componentCardStyles.js';
+import { IOutputFormatHost, OutputFormatView, plainOutput } from './outputFormatView.js';
 
 /*
  * CI-168: the shared Output area (see componentOutputModel.ts): the AI Prompt / AI Agent card's output style (section
@@ -49,6 +50,8 @@ export interface IComponentOutputViewOptions {
 	readonly onCopy: (text: string) => void;
 	/** Section title (default "Output"). */
 	readonly title?: string;
+	/** UI-217: a text value may be shown as formatted Markdown (a component whose value can be an AI's text). */
+	readonly format?: { readonly host: IOutputFormatHost; readonly card: string };
 }
 
 /** Renders the Output area into `parent` (replaces its content). */
@@ -59,7 +62,8 @@ export function renderComponentOutputView(parent: HTMLElement, model: IComponent
 		: model.state === 'failed'
 			? accPill(model.statusLabel, 'warning', Codicon.error, { 'data-role': 'component-output-status', 'data-state': model.state })
 			: accPill(model.statusLabel, 'neutral', undefined, { 'data-role': 'component-output-status', 'data-state': model.state });
-	const aside: HTMLElement[] = [];
+	const format = options.format && !model.valueIsJson ? new OutputFormatView(options.format.host, options.format.card) : undefined;
+	const aside: HTMLElement[] = format ? [format.button] : [];
 	if (model.copyText) {
 		const copy = accIconButton(Codicon.copy, 'Copy output', undefined, 'component-output-copy');
 		copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); options.onCopy(model.copyText); };
@@ -77,7 +81,11 @@ export function renderComponentOutputView(parent: HTMLElement, model: IComponent
 	const box = append(section, $(`div.acc-output.component-output-value${model.valueIsJson ? '.component-output-json' : ''}`, { style: 'white-space: pre-wrap; word-break: break-word;' }));
 	if (model.valueText) {
 		const hint = accShortenedHint();
-		setShortenedText(box, model.valueText, hint);
+		if (format) {
+			format.show(box, plainOutput(model.valueText, hint));
+		} else {
+			setShortenedText(box, model.valueText, hint);
+		}
 		append(section, hint);
 	} else {
 		append(box, accOutputPlaceholder(model.emptyHint)).classList.add('component-output-empty');

@@ -85,6 +85,20 @@ suite('CI-188 command runner', () => {
 		assert.strictEqual(alive('sleep 57.3'), '');
 	});
 
+	test('CI-288: a stopped command ends although a program outside its group holds the output open', async function () {
+		if (process.platform === 'win32') { this.skip(); }
+		this.timeout(15000);
+		const hold = `const c=require('child_process').spawn('sleep',['57.5'],{detached:true,stdio:['ignore','inherit','inherit']});c.unref();console.log('left')`;
+		const started = Date.now();
+		try {
+			const r = await startShellCommand({ shell: 'sh', platformShell: true, script: `"${process.execPath}" -e "${hold}"`, env: { ELECTRON_RUN_AS_NODE: '1' }, timeoutMs: 1500 }).result;
+			assert.deepStrictEqual({ timedOut: r.timedOut, said: r.stdout.trim() }, { timedOut: true, said: 'left' });
+			assert.ok(Date.now() - started < 8000);
+		} finally {
+			alive('sleep 57.5').split('\n').filter(x => x).forEach(pid => process.kill(Number(pid)));
+		}
+	});
+
 	test('CI-189: a cancel that overtakes the start (same operation id) still stops it', async function () {
 		if (process.platform === 'win32') { this.skip(); }
 		const service = new LocalGitService(new NullLogService());

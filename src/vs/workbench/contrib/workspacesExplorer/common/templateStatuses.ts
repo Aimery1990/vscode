@@ -82,6 +82,22 @@ export function buildTicketStatusInfo(templateStatuses: readonly ITemplateStatus
 	};
 }
 
+/**
+ * CI-293: a workspace keeps the version of a template it uses, so a status added to the global template later was not
+ * offered there. The statuses of the workspace's version plus the ones only the global template has. A status the
+ * workspace's version knows (same id or name, hidden ones included) stays as it is, a hidden global status is not
+ * added, and nothing is removed. A version without statuses keeps borrowing the system default.
+ */
+export function withAddedGlobalStatuses<T extends ITemplateStatusLike>(own: readonly T[] | undefined, global: readonly T[] | undefined): readonly T[] | undefined {
+	if (!own?.length || !global?.length || own === global) {
+		return own;
+	}
+	const keysOf = (s: ITemplateStatusLike) => [s.id, s.label].map(k => (k ?? '').trim().toLowerCase().replace(/[-_\s]+/g, '_')).filter(k => !!k);
+	const known = new Set(own.flatMap(keysOf));
+	const added = global.filter(s => !s.hidden && keysOf(s).length > 0 && !keysOf(s).some(k => known.has(k)));
+	return added.length > 0 ? [...own, ...added] : own;
+}
+
 /** UI-65: what the status chip of a ticket row shows. */
 export interface ITicketStatusChipModel {
 	/** The status, or "No status". */

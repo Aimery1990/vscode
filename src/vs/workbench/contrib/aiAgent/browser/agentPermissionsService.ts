@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -17,6 +17,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { accountSecretKey, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { CENTRAL_CODING_FOLDERS_SETTING } from '../common/agentCentralSettings.js';
 import { onDidRemoveAnyAgentWorkspace } from '../../workspacesExplorer/common/workspaceRemoved.js';
 import {
 	AccessLevel, allowedOnce, builtInProtectedOf, BUILT_IN_PROTECTED, EMPTY_PROTECTION_STATE, entryApplies, fromHex, grantUntil, hashIndex, IAgentGrant, IPathFlavor, IProtectedEntry,
@@ -110,27 +111,28 @@ export interface IAgentPermissionsService {
 	 * is not protected or a grant allows it (a use under a grant is written to the private log). `allowOnce`: entries
 	 * the user allowed for this one call.
 	 */
-	protectedHit(realPath: string, allowedFolders: readonly string[], who: string, allowOnce?: readonly string[], access?: AccessLevel, workspace?: string): Promise<IProtectedHit | undefined>;
+	protectedHit(realPath: string, allowedFolders: readonly string[], who: string, allowOnce?: readonly string[], access?: AccessLevel, workspace?: string, ignoreGrants?: boolean): Promise<IProtectedHit | undefined>;
 	/**
 	 * CI-217: a short-lived lookup for one check: the plain paths of the user's entries under (or above) `scope` are
 	 * decrypted from the secret storage now, kept only in the returned object, and gone when the caller drops it.
 	 * Nothing of the plain list is kept in the service, in a cache, a log or anything a model reads.
 	 */
-	lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<IProtectedLookup>;
+	/** `ignoreGrants` (CI-234): every protected location counts, allowed or not (what the project map leaves out). */
+	lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedLookup>;
 	/**
 	 * CI-217: a protected location inside `realFolder` (a listing, a copy or a search of it would show it), also files
 	 * protected by their name (.env, keys ...) found by a short bounded walk; undefined when none (or all allowed).
 	 */
-	protectedInsideDeep(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<IProtectedHit | undefined>;
+	protectedInsideDeep(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedHit | undefined>;
 	/**
 	 * CI-217: every protected location (distinct entries, at most 50) a listing / search of `realFolder` would leave out:
 	 * its children only (`deep` false: ls), or the whole tree by a short bounded walk. Nothing of it is kept.
 	 */
-	protectedEntriesInside(realFolder: string, allowedFolders: readonly string[], deep: boolean, allowOnce?: readonly string[], workspace?: string): Promise<IProtectedHit[]>;
+	protectedEntriesInside(realFolder: string, allowedFolders: readonly string[], deep: boolean, allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedHit[]>;
 	/** CI-217: the built-in locations matched by name that are not allowed in this project (for search excludes). */
 	ungrantedBuiltIns(project: string | undefined, allowOnce?: readonly string[], workspace?: string): string[];
 	/** The protected locations inside `realFolder` as paths relative to it ('/'-separated), for the project map. */
-	hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<string[]>;
+	hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<string[]>;
 	/** True when there is no user entry at all (listings can skip the hash checks). */
 	hasNoEntries(): boolean;
 
@@ -181,7 +183,6 @@ const SECRET_HMAC = 'anyagent.agentPermissions.key';
 const SECRET_PLAIN = 'anyagent.agentPermissions.protectedPaths';
 const SECRET_PIN = 'anyagent.agentPermissions.pin';
 const SECRET_LOG = 'anyagent.agentPermissions.log';
-const CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
 
 /** A successful identity check counts for this long (one answer or one Show). */
 const VERIFIED_FOR_MS = 2 * 60_000;
@@ -237,6 +238,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 	) {
 		super();
 		current = this;
+		this._register(toDisposable(() => { if (current === this) { current = undefined; } }));
 		let home = '';
 		try {
 			const h = pathService.userHome({ preferLocal: true }) as URI | undefined;
@@ -260,7 +262,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		// F: a folder removed from "Agent Central: Coding Folders"
 		this.codingFolders = this.readCodingFolders();
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (!e.affectsConfiguration(CODING_FOLDERS_SETTING)) {
+			if (!e.affectsConfiguration(CENTRAL_CODING_FOLDERS_SETTING)) {
 				return;
 			}
 			const now = this.readCodingFolders();
@@ -308,7 +310,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 	}
 
 	private readCodingFolders(): string[] {
-		const v = this.configurationService.getValue<unknown>(CODING_FOLDERS_SETTING);
+		const v = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
 		return (Array.isArray(v) ? v : []).map(x => String(x ?? '').trim()).filter(Boolean);
 	}
 
@@ -409,7 +411,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		return allowedFolders.map(a => normalizeLocation(a, this._flavor)).filter((a): a is string => !!a);
 	}
 
-	async protectedHit(realPath: string, allowedFolders: readonly string[], who: string, allowOnce?: readonly string[], access: AccessLevel = 'read', workspace?: string): Promise<IProtectedHit | undefined> {
+	async protectedHit(realPath: string, allowedFolders: readonly string[], who: string, allowOnce?: readonly string[], access: AccessLevel = 'read', workspace?: string, ignoreGrants?: boolean): Promise<IProtectedHit | undefined> {
 		const target = normalizeLocation(realPath, this._flavor);
 		if (!target) {
 			return undefined;
@@ -433,8 +435,8 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 				}
 			}
 		}
-		if (!hit) {
-			return undefined;
+		if (!hit || ignoreGrants) {
+			return hit;
 		}
 		if (allowedOnce(allowOnce, hit.entry, access)) {
 			void this.log({ event: 'use', path: realPath, who, detail: `allowed once (${access === 'change' ? 'change' : 'read'})` });
@@ -450,7 +452,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		return { ...hit, access, ...(readOnly ? { readOnly: true } : {}) };
 	}
 
-	async lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<IProtectedLookup> {
+	async lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedLookup> {
 		const f = this._flavor;
 		const near = normalizeLocation(scope, f);
 		const projects = this.projectsOf(allowedFolders);
@@ -472,7 +474,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 			}
 		}
 		const builtInFolders = BUILT_IN_PROTECTED.filter(b => !b.never).flatMap(b => b.paths.map(raw => ({ id: b.id, label: b.label, loc: normalizeLocation(raw, f), shown: raw.replace(/^~/, f.home) }))).filter((x): x is { id: string; label: string; loc: string; shown: string } => !!x.loc);
-		const free = (id: string, project: string | undefined) => allowedOnce(allowOnce, id) || !!protectedGrantFor(state, id, project, now, f, 'read', workspace);
+		const free = (id: string, project: string | undefined) => !ignoreGrants && (allowedOnce(allowOnce, id) || !!protectedGrantFor(state, id, project, now, f, 'read', workspace));
 		const sep = f.windows ? '\\' : '/';
 		const insideList = (realFolder: string) => {
 			const folder = normalizeLocation(realFolder, f);
@@ -502,17 +504,17 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 				if (!target) {
 					return undefined;
 				}
-				const project = projectOfPath(target, allowedFolders, f);
 				const b = builtInProtectedOf(target, f);
+				const at = kept.filter(k => k.locs.some(l => isInsideLocation(target, l, f)));
+				if (!b && !at.length) {
+					return undefined; // (UI-218: the usual case; the project is looked up only for a hit)
+				}
+				const project = projectOfPath(target, allowedFolders, f);
 				if (b && !free(b.id, project)) {
 					return { entry: b.id, path, project, builtIn: b.label };
 				}
-				for (const k of kept) {
-					if (!free(k.id, project) && entryApplies(k.entry, target, projects, f) && k.locs.some(l => isInsideLocation(target, l, f))) {
-						return { entry: k.id, path, project };
-					}
-				}
-				return undefined;
+				const k = at.find(x => !free(x.id, project) && entryApplies(x.entry, target, projects, f));
+				return k && { entry: k.id, path, project };
 			},
 			insideAll: (realFolder: string) => insideList(realFolder).map(x => ({ entry: x.id, path: x.shown, project: x.project, ...(x.builtIn ? { builtIn: x.builtIn } : {}) })),
 			inside: (realFolder: string) => {
@@ -528,8 +530,8 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		};
 	}
 
-	async hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<string[]> {
-		return (await this.lookup(realFolder, allowedFolders, allowOnce, workspace)).hiddenInside(realFolder);
+	async hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<string[]> {
+		return (await this.lookup(realFolder, allowedFolders, allowOnce, workspace, ignoreGrants)).hiddenInside(realFolder);
 	}
 
 	ungrantedBuiltIns(project: string | undefined, allowOnce?: readonly string[], workspace?: string): string[] {
@@ -537,8 +539,8 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		return BUILT_IN_PROTECTED.filter(b => !b.never && !allowedOnce(allowOnce, b.id) && !protectedGrantFor(this.state, b.id, project, now, this._flavor, 'read', workspace)).map(b => b.id);
 	}
 
-	async protectedInsideDeep(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<IProtectedHit | undefined> {
-		const look = await this.lookup(realFolder, allowedFolders, allowOnce, workspace);
+	async protectedInsideDeep(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedHit | undefined> {
+		const look = await this.lookup(realFolder, allowedFolders, allowOnce, workspace, ignoreGrants);
 		const near = look.inside(realFolder);
 		if (near) {
 			return near;
@@ -573,8 +575,8 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		return hit;
 	}
 
-	async protectedEntriesInside(realFolder: string, allowedFolders: readonly string[], deep: boolean, allowOnce?: readonly string[], workspace?: string): Promise<IProtectedHit[]> {
-		const look = await this.lookup(realFolder, allowedFolders, allowOnce, workspace);
+	async protectedEntriesInside(realFolder: string, allowedFolders: readonly string[], deep: boolean, allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedHit[]> {
+		const look = await this.lookup(realFolder, allowedFolders, allowOnce, workspace, ignoreGrants);
 		const found = new Map<string, IProtectedHit>();
 		const add = (h: IProtectedHit | undefined) => { if (h && !found.has(h.entry)) { found.set(h.entry, h); } };
 		if (deep) {

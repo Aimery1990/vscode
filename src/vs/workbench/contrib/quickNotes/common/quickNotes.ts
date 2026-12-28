@@ -77,6 +77,15 @@ export interface IQuickNoteItem {
 	updatedAt: number;
 }
 
+/**
+ * UI-219: a note nothing was ever put into: no title, text, attachment, link or chosen conversion, still To Do.
+ * New Note uses such a note again instead of adding another one.
+ */
+export function isBlankQuickNote(note: IQuickNoteItem): boolean {
+	return !note.content.trim() && !note.title?.trim() && !note.attachments?.length && !note.link && !note.conversion
+		&& (note.status ?? 'todo') === 'todo';
+}
+
 export const IQuickNotesService = createDecorator<IQuickNotesService>('quickNotesService');
 
 export interface IQuickNotesService {
@@ -87,6 +96,11 @@ export interface IQuickNotesService {
 
 	getNotes(): readonly IQuickNoteItem[];
 	createNote(initialContent?: string, init?: { readonly title?: string; readonly link?: IQuickNoteLink }): IQuickNoteItem;
+	/**
+	 * UI-219: the note New Note opens: the newest blank note, moved to the top with the time of now, else a new one.
+	 * `isBusy`: a blank note that is about to get text (being recorded or transcribed) is not used again.
+	 */
+	openBlankNote(isBusy?: (id: string) => boolean): IQuickNoteItem;
 	/** UI-88: a copy of the note (title, content, status, conversion, attachments; not its link) placed right below it. */
 	duplicateNote(id: string): IQuickNoteItem | undefined;
 	/** `refresh`: re-render the cards (a change made outside the card's text box, e.g. Polish > Replace). */

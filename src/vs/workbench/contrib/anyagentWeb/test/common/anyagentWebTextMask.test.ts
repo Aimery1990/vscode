@@ -34,6 +34,10 @@ suite('AnyAgent Web: free text is masked before it leaves the computer (ANYAG-05
 		assert.strictEqual(maskSecretsInTextForWeb('DB_PASSWORD="s3cr3t!!"'), `DB_PASSWORD="${M}"`);
 		assert.strictEqual(maskSecretsInTextForWeb('client_secret=abcdEFGH1234'), `client_secret=${M}`);
 		assert.strictEqual(maskSecretsInTextForWeb('token={api_token}'), 'token={api_token}');
+		// CI-260: masked again as JSON text (a line break is \\n there): the next line stays, a secret in it is still masked
+		const twice = (t: string) => JSON.parse(maskSecretsInTextForWeb(JSON.stringify(maskSecretsInTextForWeb(t))));
+		assert.strictEqual(twice('token=sk-0123456789abcdefghij\nstep 3\n'), `token=${M}\nstep 3\n`);
+		assert.strictEqual(maskSecretsInTextForWeb(JSON.stringify('token=sk-0123456789abcdefghij\npassword=hunter22')), JSON.stringify(`token=${M}\npassword=${M}`));
 		assert.strictEqual(maskSecretsInTextForWeb('token={{credential:GitHub/token}}'), 'token={{credential:GitHub/token}}');
 	});
 

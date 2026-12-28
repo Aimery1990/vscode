@@ -7,6 +7,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { versionLabel, templateVersionOf } from '../common/templateSnapshot.js';
 import { IWorkspaceTemplateCopy } from '../common/templateWorkspaceCopies.js';
 import { SavedWorkspacesPanel } from './templateSavedWorkspaces.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 /*
  * CI-93: the panel after "Save Module Schema" made a new global version: a card at the top right of the window (the
@@ -22,7 +23,7 @@ const SECONDARY = `${BTN} background: transparent; color: var(--vscode-foregroun
 export function createSavedWorkspacesPanel(themeSource?: HTMLElement): SavedWorkspacesPanel {
 	return input => new Promise<readonly IWorkspaceTemplateCopy[] | undefined>(resolve => {
 		const doc = mainWindow.document;
-		const card = append(doc.body, $('.template-saved-workspaces-panel', {
+		const card = append(overlayHostOf(doc), $('.template-saved-workspaces-panel', {
 			role: 'dialog',
 			style: 'position: fixed; right: 24px; top: 56px; z-index: 2600; width: min(560px, 92vw); max-height: 70vh; overflow: auto; background: var(--vscode-editorWidget-background, #1e1e1e); color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.15)); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,0.35);'
 		}));

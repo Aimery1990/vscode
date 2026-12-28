@@ -188,15 +188,16 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.defaultContent = 'Please analyze the ticket details and execute instructions:';
 			field.targetProvider = context.defaultModel.providerId;
 			field.targetModel = context.defaultModel.modelId;
+			field.promptThinking = 'medium'; // CI-273: Standard on new cards (older cards without it: Model default)
 			break;
 		case 'tts':
 			field.defaultContent = '';
 			field.ttsDisplayText = '';
 			field.ttsShowSpeechTextInTicket = false;
 			field.targetProvider = 'gemini';
-			field.targetModel = 'gemini-2.5-flash-preview-tts';
+			field.targetModel = ''; // CI-298: no model of its own: the user's Speech Model speaks, with its voice
 			field.ttsFormat = 'mp3';
-			field.ttsVoice = 'Kore';
+			field.ttsVoice = '';
 			field.ttsAutoPlay = false;
 			break;
 		case 'media_player':

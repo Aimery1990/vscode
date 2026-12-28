@@ -2,10 +2,12 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
 import { findPlaintextBrowserCredentials, normalizeBrowserCredentials } from './browserCredentials.js';
 import { ConfigPropRole, IComponentConfigProp, getComponentProps, getComponentSpec } from './componentRegistry.js';
 import { IGitComponentConfig, validateGitConfig } from './gitComponent.js';
+import { pythonCodeProblem } from './pythonCardCode.js';
 import { scheduleConfigProblems } from './scheduleComponent.js';
 import { quizConfigProblems } from './quizComponent.js';
 import { IShellComponentConfig, validateShellConfig } from './shellComponent.js';
@@ -117,8 +119,8 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 		}
 		if (prop.enum && typeof value === 'string' && !VARIABLE_REFERENCE.test(value)) {
 			const lower = value.toLowerCase();
-			if (!prop.enum.some(e => e.toLowerCase() === lower)) {
-				errors.push({ code: 'enum', prop: key, message: `'${label}.${key}' must be one of: ${prop.enum.map(e => e === '' ? '(empty)' : e).join(', ')}.` });
+			if (!prop.enum.some(e => e.toLowerCase() === lower) && !(prop.thinking && parseThinkingStrength(value))) {
+				errors.push({ code: 'enum', prop: key, message: `'${label}.${key}' must be one of: ${prop.thinking ? 'quick, standard, deep, ' : ''}${prop.enum.map(e => e === '' ? '(empty)' : e).join(', ')}.` });
 				continue;
 			}
 		}
@@ -170,6 +172,14 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 		}
 	}
 
+	if (spec.type === 'python' && options.aiWrite && typeof config.pythonCode === 'string' && !errors.some(e => e.prop === 'pythonCode')) {
+		// AI-16: a script that cannot start is told when it is written, not when the flow runs
+		const problem = pythonCodeProblem(config.pythonCode);
+		if (problem) {
+			errors.push({ code: 'invalidValue', prop: 'pythonCode', message: `'${label}.pythonCode': ${problem}.` });
+		}
+	}
+
 	if (spec.type === 'prompt') {
 		// CI-221: "Fix attempts on failure" is 0-3
 		const fixProblem = promptFixAttemptsProblem(config.promptFixAttempts);
@@ -204,7 +214,7 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
  */
 export function coerceComponentConfigValue(prop: IComponentConfigProp, value: unknown): unknown {
 	switch (prop.kind) {
-		case 'string': return typeof value === 'string' ? value : JSON.stringify(value);
+		case 'string': return prop.thinking && parseThinkingStrength(value) ? parseThinkingStrength(value) : typeof value === 'string' ? value : JSON.stringify(value);
 		case 'number': return Number(value);
 		case 'boolean': return value === true || value === 'true';
 		case 'stringArray': return (Array.isArray(value) ? value : [value]).map(v => String(v));

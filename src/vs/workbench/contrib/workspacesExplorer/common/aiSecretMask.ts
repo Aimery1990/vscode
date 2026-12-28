@@ -147,7 +147,8 @@ const TOKEN_SHAPES: readonly RegExp[] = [
 	/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g
 ];
 const BEARER = /\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-const NAMED_SECRET = /\b((?:[A-Za-z_-]*(?:api[-_]?key|apikey|token|secret|password|passwd|pwd|access[-_]?key|client[-_]?secret))\s*["']?\s*[=:]\s*["']?)([^\s"'&,;<>]{4,})/gi;
+// (a value that is masked already ends at an escaped line break: in JSON text the next line must not go with it)
+const NAMED_SECRET = /\b((?:[A-Za-z_-]*(?:api[-_]?key|apikey|token|secret|password|passwd|pwd|access[-_]?key|client[-_]?secret))\s*["']?\s*[=:]\s*["']?)(\u2022{4}(?=\\[nrt])|[^\s"'&,;<>]{4,})/gi;
 
 export function maskSecretsInTextForWeb(text: string): string {
 	if (!text) {

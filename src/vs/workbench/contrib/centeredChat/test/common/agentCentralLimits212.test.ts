@@ -4,58 +4,26 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { wrapUpDue, wrapUpNotice } from '../../../aiAgent/common/agentLongRun.js';
-import { AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS, agentCentralLimits, agentCentralTimeLimitMessage, testTimeLimitMsOf, timeLimitWords } from '../../common/agentCentralLimits.js';
-import { AGENT_CENTRAL_WRAP_UP, needsConclusionCall, wrapUpRowLabel } from '../../common/agentCentralConclusion.js';
+import { wrapUpDue } from '../../../aiAgent/common/agentLongRun.js';
+import { agentCentralMaxSteps } from '../../common/agentCentralLimits.js';
+import { AGENT_CENTRAL_WRAP_UP } from '../../common/agentCentralConclusion.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
-import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
 
-suite('CI-212 Agent Central limits with a model on the user\'s own server', () => {
+suite('CI-212, AI-18: the limit of an Agent Central answer', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('not own server: the step limits as before, no time limit', () => {
-		assert.deepStrictEqual(agentCentralLimits({ ownServer: false, coding: false }), { maxSteps: AGENT_CENTRAL_MAX_STEPS });
-		assert.deepStrictEqual(agentCentralLimits({ ownServer: false, coding: true }), { maxSteps: AGENT_CENTRAL_CODING_MAX_STEPS });
-		assert.deepStrictEqual(agentCentralLimits({ ownServer: false, coding: false, testTimeLimitMs: 5000 }), { maxSteps: AGENT_CENTRAL_MAX_STEPS });
+	test('the user\'s own server: none; any other model: 300 model replies', () => {
+		assert.deepStrictEqual([agentCentralMaxSteps(true), agentCentralMaxSteps(false)], [Number.POSITIVE_INFINITY, 300]);
 	});
 
-	test('own server: no step limit, a 60 minute time limit (CI-223: a chat from AnyAgent Web too)', () => {
-		assert.strictEqual(AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS, 60 * 60_000);
-		assert.deepStrictEqual(agentCentralLimits({ ownServer: true, coding: false }), { maxSteps: Number.POSITIVE_INFINITY, timeLimitMs: AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS });
-		assert.deepStrictEqual(agentCentralLimits({ ownServer: true, coding: true }), { maxSteps: Number.POSITIVE_INFINITY, timeLimitMs: AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS });
-		assert.deepStrictEqual(agentCentralLimits({ ownServer: true, coding: false, testTimeLimitMs: 45000 }), { maxSteps: Number.POSITIVE_INFINITY, timeLimitMs: 45000 });
+	test('the number for automated tests takes the place of the 300, never of "no limit"', () => {
+		assert.deepStrictEqual([agentCentralMaxSteps(false, '9'), agentCentralMaxSteps(true, '9')], [9, Number.POSITIVE_INFINITY]);
+		assert.deepStrictEqual(['', undefined, 'abc', '-3', '0', '2.5'].map(v => agentCentralMaxSteps(false, v)), Array(6).fill(300));
 	});
 
-	test('the test time limit from the env value', () => {
-		assert.strictEqual(testTimeLimitMsOf('45'), 45000);
-		assert.strictEqual(testTimeLimitMsOf(''), undefined);
-		assert.strictEqual(testTimeLimitMsOf(undefined), undefined);
-		assert.strictEqual(testTimeLimitMsOf('abc'), undefined);
-		assert.strictEqual(testTimeLimitMsOf('-3'), undefined);
-	});
-
-	test('the wrap-up comes near the time limit (not the step limit) and the tools go off', () => {
-		const at = (elapsedMs: number, steps: number) => wrapUpDue({ steps, maxSteps: Number.POSITIVE_INFINITY, tokens: 0, lastStepTokens: 0, elapsedMs, timeLimitMs: 60 * 60_000, avgStepMs: elapsedMs / steps }, AGENT_CENTRAL_WRAP_UP);
-		assert.strictEqual(at(10 * 60_000, 500), undefined, 'no step limit: 500 steps are fine');
-		assert.strictEqual(at(52 * 60_000, 600), 'time');
-		assert.strictEqual(wrapUpRowLabel(wrapUpNotice('time')), 'Close to the time limit: asked the AI to stop reading and answer');
-		assert.strictEqual(wrapUpRowLabel(wrapUpNotice('steps')), 'Close to the step limit: asked the AI to stop reading and answer');
-	});
-
-	test('stopped at the time limit with nothing written: the conclusion call', () => {
-		assert.strictEqual(needsConclusionCall('timeout', '> **AI Invoking Tool:** `x`\n> done'), true);
-		assert.strictEqual(needsConclusionCall('timeout', 'The answer.'), false);
-		assert.strictEqual(needsConclusionCall('max_steps', ''), true);
-		assert.strictEqual(needsConclusionCall('cancelled', ''), false);
-	});
-
-	test('the time limit line (English and Chinese)', () => {
-		assert.strictEqual(timeLimitWords(60 * 60_000), '60 minutes');
-		assert.strictEqual(timeLimitWords(45000), '45 seconds');
-		assert.strictEqual(agentCentralTimeLimitMessage(60 * 60_000, true), '**I stopped at the time limit of 60 minutes** (own server: no step limit), so the answer above is from what I read so far. Say "continue" and I will go on from here.');
-		assert.ok(agentCentralTimeLimitMessage(45000, false).startsWith('**I stopped at the time limit of 45 seconds** (own server: no step limit) before I finished.'));
-		// allow-any-unicode-next-line
-		assert.ok(agentCentralTimeLimitMessage(60 * 60_000, true, true).includes('60 分钟'));
+	test('without a limit no wrap-up comes, however long it takes; with the 300 it comes at 255', () => {
+		const at = (steps: number, maxSteps: number) => wrapUpDue({ steps, maxSteps, tokens: 1e9, lastStepTokens: 1e6, elapsedMs: 48 * 3600_000, avgStepMs: 60_000 }, AGENT_CENTRAL_WRAP_UP);
+		assert.deepStrictEqual([at(5000, agentCentralMaxSteps(true)), at(254, agentCentralMaxSteps(false)), at(255, agentCentralMaxSteps(false))], [undefined, undefined, 'steps']);
 	});
 
 	test('the status line without a step limit; the web gets 0 for "no limit"', () => {

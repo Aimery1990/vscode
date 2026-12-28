@@ -7,7 +7,6 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { AGENT_CENTRAL_NO_ANSWER_TURN, AGENT_CENTRAL_STOPPED_NOTE, AGENT_CENTRAL_TOOLS_ONLY_TURN, agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, NO_TOOL_CLAIM_NOTE, splitToolBlocks, summarizeToolBlocks, toolUseNote, withStoppedNote } from '../../common/agentCentralHistory.js';
 import { FAKE_CLAIM_NUDGE_SHOWN, FAKE_CLAIM_WARNING } from '../../common/agentCentralClaimGuard.js';
 import { conversationTurns } from '../../../aiAgent/common/agentLoop.js';
-import { AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
 
 /*
  * CI-146 (ANYAG-0632): Agent Central sends the earlier turns of the chat (tool blocks summarized, newest turns within
@@ -129,10 +128,7 @@ suite('CI-146 Agent Central conversation history', () => {
 		assert.strictEqual(fitChatAnswerForDisplay('short'), 'short');
 	});
 
-	test('step limit: 40 (CI-170), the AI Agent default; the message says how many steps and to say continue', () => {
-		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, 40);
-		// CI-191: the AI Agent card has no step limit by default now; Agent Central keeps its 40 per answer
-		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, 40);
+	test('the step limit message says how many steps and to say continue', () => {
 		const m = agentCentralStepLimitMessage(20);
 		assert.match(m, /I stopped after 20 steps/);
 		assert.match(m, /Say "continue"/);
@@ -150,6 +146,7 @@ suite('UI-123 Agent Central stopped answers', () => {
 		assert.strictEqual(withStoppedNote(''), AGENT_CENTRAL_STOPPED_NOTE);
 		assert.strictEqual(withStoppedNote('  \n'), AGENT_CENTRAL_STOPPED_NOTE);
 		assert.strictEqual(withStoppedNote('Half an answ'), `Half an answ\n\n${AGENT_CENTRAL_STOPPED_NOTE}`);
+		assert.strictEqual(withStoppedNote('```js\nlet a;'), `\`\`\`js\nlet a;\n\`\`\`\n\n${AGENT_CENTRAL_STOPPED_NOTE}`, 'AI-37: it is no line of the code');
 		const tool = 'Reading.\n\n> **AI Invoking Tool:** `anyagent_get_ticket`\n>\n> **Parameters:**\n> ```json\n> {}\n> ```\n';
 		assert.strictEqual(withStoppedNote(tool), `${tool.trimEnd()}\n\n${AGENT_CENTRAL_STOPPED_NOTE}`);
 		assert.strictEqual(withStoppedNote(withStoppedNote('x')), withStoppedNote('x'));

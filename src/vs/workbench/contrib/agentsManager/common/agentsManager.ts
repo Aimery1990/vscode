@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { Event } from '../../../../base/common/event.js';
 
@@ -24,13 +25,6 @@ export interface IAgentCredential {
 	/** CI-193: the user's own Fast / Strong model of this key (undefined: the default by rule, aiAgent/common/modelRouting.ts). */
 	readonly fastModel?: string;
 	readonly strongModel?: string;
-	/**
-	 * DEMOW-0140: the speech (text-to-speech) model this key uses for "Read aloud", set by the user on a speech
-	 * model row ("Select Speech Model"). Kept on the credential and read on its own, so choosing a speech model
-	 * never changes the Default Model: chat keeps its own default and reading aloud keeps its own speech model.
-	 * Undefined: the user has not picked one, so the browser voice reads the text.
-	 */
-	readonly speechModel?: string;
 	/**
 	 * CI-212: "Runs on my own server (no per-token cost)", as the user set it; undefined: never set, the default by the
 	 * endpoint address is used (agentsManager/common/ownServer.ts, isOwnServerKey).
@@ -69,6 +63,25 @@ let globalDefaultModel: IAgentModelReference | undefined;
 
 export function setGlobalDefaultModel(ref: IAgentModelReference | undefined): void {
 	globalDefaultModel = ref;
+}
+
+/** CI-298: the user's Speech Model: provider, account, model and, when one was given, the voice. */
+export interface ISpeechModelReference extends IAgentModelReference {
+	readonly voice?: string;
+}
+
+/** CI-298: where the user picks the Speech Model. */
+export const SPEECH_MODEL_SETTING_PLACE = 'Settings > AI LLM Providers > Speech Model';
+
+let globalSpeechModel: () => ISpeechModelReference | undefined = () => undefined;
+
+export function setGlobalSpeechModelReader(read: () => ISpeechModelReference | undefined): void {
+	globalSpeechModel = read;
+}
+
+/** The user's Speech Model for code without access to the service (what a card shows). Undefined: not set. */
+export function getGlobalSpeechModel(): ISpeechModelReference | undefined {
+	return globalSpeechModel();
 }
 
 /** The user's Default Model, or undefined if none is set (or its credential was removed / disabled). */
@@ -118,16 +131,11 @@ export interface IAgentCredentialService {
 	getDefaultModel(): IAgentModelReference | undefined;
 	setDefaultModel(ref: IAgentModelReference | undefined): void;
 	/**
-	 * DEMOW-0140: the speech model the user picked for "Read aloud" (Settings > AI LLM Providers), or undefined when
-	 * none is set. Read on its own: it is NOT the Default Model, so setting it leaves the Default Model (and chat) alone.
+	 * CI-298: the user's Speech Model (Settings > AI LLM Providers), kept apart from the Default Model. Undefined: not set.
+	 * It is what the user picked, also when its account is gone or switched off since (speaking then says so).
 	 */
-	getSpeechModel(): IAgentModelReference | undefined;
-	/**
-	 * DEMOW-0140: remembers the speech model the user picked for "Read aloud" on one of its keys, without touching the
-	 * Default Model. `undefined` clears it, so the next Read aloud uses the browser voice. Only an enabled credential
-	 * can hold it; a disabled one is ignored.
-	 */
-	setDefaultSpeechModel(ref: IAgentModelReference | undefined): void;
+	getSpeechModel(): ISpeechModelReference | undefined;
+	setDefaultSpeechModel(ref: ISpeechModelReference | undefined): void;
 	addCredential(name: string, providerId: string, apiKey: string, customUrl?: string): Promise<IAgentCredential>;
 	updateCredential(credential: IAgentCredential): Promise<void>;
 	removeCredential(id: string): Promise<void>;
@@ -136,8 +144,12 @@ export interface IAgentCredentialService {
 	testConnection(providerId: string, apiKey: string, modelId: string, customUrl?: string): Promise<{ success: boolean; message: string }>;
 	fetchModels(providerId: string, apiKey: string, customUrl?: string): Promise<string[]>;
 	refreshCredential(id: string): Promise<void>;
-	/** CI-141: `credentialId` (the card's credential) wins when it exists, is turned on and fits `targetProviderId`. */
-	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<{ success: boolean; text?: string; error?: string }>;
+	/**
+	 * CI-141: `credentialId` (the card's credential) wins when it exists, is turned on and fits `targetProviderId`.
+	 * CI-273: `thinking`: an AI Prompt card's strength; undefined / default, or a model whose levels are not known: nothing is sent.
+	 */
+	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<{ success: boolean; text?: string; error?: string }>;
+	/** CI-298: exactly the given model and account; when they do not work: an error, nothing else is tried. */
 	synthesizeSpeech(options: {
 		text: string;
 		modelId?: string;

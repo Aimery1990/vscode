@@ -309,7 +309,7 @@ export class NotificationService extends Disposable implements INotificationServ
 
 		// Show notification with actions
 		const actions: INotificationActions = { primary: primaryActions, secondary: secondaryActions };
-		const handle = this.notify({ severity, message, actions, sticky: options?.sticky, priority: options?.priority });
+		const handle = this.notify({ severity, message, actions, sticky: options?.sticky, priority: options?.priority, ...(options?.plainLines ? { plainLines: options.plainLines } : {}) });
 
 		Event.once(handle.onDidClose)(() => {
 

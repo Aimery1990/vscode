@@ -3,21 +3,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
-import { FILE_READ_TOOLS, FileReadCheck, IShortenedResults, NO_PROGRESS_REMINDER, NoProgressAction, NoProgressTracker, RepeatedFileReads } from '../../aiAgent/common/repeatFileReads.js';
+import { LOOK_AT_IMAGE_TOOL } from '../../aiAgent/common/codingTools.js';
+import { FILE_READ_TOOLS, FileReadCheck, IShortenedResults, NO_PROGRESS_NOTE, NO_PROGRESS_REMINDER, NoProgressAction, NoProgressTracker, RepeatedFileReads } from '../../aiAgent/common/repeatFileReads.js';
 
 /*
  * CI-167 (ANYAG-0744): one Agent Central answer has a step limit (AGENT_CENTRAL_MAX_STEPS). Building a workflow used up
  * the steps by reading the same things again (anyagent_list_custom_modules 8 times) and stopped half-built. So:
  * - a READ call with exactly the same arguments as an earlier one of the same answer, with no change call in between,
  *   is not run again: the model is told to use the earlier result (a third identical call runs, in case it really needs it);
- * - once the answer is building (anyagent_edit_workflow / anyagent_generate_custom_module was called), the step limit
- *   is AGENT_CENTRAL_BUILD_MAX_STEPS, and the limit message says what was saved and to say "continue".
+ * - once the answer is building (anyagent_edit_workflow / anyagent_generate_custom_module was called), the limit message
+ *   says what was saved and to say "continue".
  */
 
-/** CI-167: the step limit of an Agent Central answer that is building a workflow or template. */
-export const AGENT_CENTRAL_BUILD_MAX_STEPS = 60; // CI-170: was 30
-
-/** The tools that build: a call to one of them raises the step limit of the answer. */
+/** The tools that build. */
 export const AGENT_CENTRAL_BUILD_TOOLS: readonly string[] = ['anyagent_edit_workflow', 'anyagent_generate_custom_module', 'anyagent_workflow_code'];
 
 const READ_TOOLS = new Set<string>([
@@ -69,7 +67,9 @@ function normFolder(path: string): string {
 
 /** The repeated-read check of one Agent Central answer (create one per answer). */
 export class AgentCentralRepeatedReads {
-	private readonly seen = new Map<string, { step: number; blocked: number }>();
+	private readonly seen = new Map<string, { step: number; blocked: number; text?: string }>();
+	/** CI-247: whether a tool result is still whole in what the model reads (undefined: not known, taken as whole) */
+	private holds: ((resultText: string) => boolean) | undefined;
 	private building = false;
 	/** UI-185: the current run of reads of the same ticket and field path start (key and length) */
 	private fieldRun = { key: '', count: 0, reminded: false };
@@ -79,6 +79,10 @@ export class AgentCentralRepeatedReads {
 	private readonly fileReads: RepeatedFileReads;
 	/** UI-187: calls in a row that brought nothing new */
 	private readonly noProgress = new NoProgressTracker();
+	/** CI-247: the approach of this answer was changed once (the next stall ends it) */
+	private changed = false;
+	/** AI-07: another conversation changed something while the call ran: its result may be from before the change. */
+	private changedMeanwhile = false;
 
 	/**
 	 * @param shortened which older tool results the loop shortens (UI-187: a read whose result was shortened may run once more)
@@ -92,19 +96,38 @@ export class AgentCentralRepeatedReads {
 		return this.languageRule ? `${text} ${this.languageRule}` : text;
 	}
 
-	/** UI-187: the tools should be turned off now: the calls only repeat (see NoProgressTracker). */
-	get stalled(): boolean {
-		return this.noProgress.stalled;
+	/** UI-187: the calls only repeat (see NoProgressTracker): the calls that were repeated; undefined: no stall. */
+	get repeated(): readonly string[] | undefined {
+		return this.noProgress.repeated;
 	}
 
-	/** UI-187: after each call (blocked or run): whether to remind the model to answer, or to turn its tools off. */
-	afterCall(toolId: string, resultText: string, blocked: boolean): NoProgressAction {
-		return this.noProgress.onResult(toolId, resultText, blocked);
+	/** CI-247: `holds` says whether a tool result is still whole in what the model reads. */
+	bind(holds: (resultText: string) => boolean): void {
+		this.holds = holds;
+		this.fileReads.bind(holds);
+		this.noProgress.bind(holds);
 	}
 
-	/** UI-187: {@link NO_PROGRESS_REMINDER} with the answer language. */
+	/** CI-247: the answer changed its approach: the count starts again and a read that is no longer whole may run again. */
+	approachChanged(): void {
+		this.changed = true;
+		this.noProgress.restart();
+		this.fileReads.approachChanged();
+	}
+
+	/** UI-187: after each call (blocked or run): whether to give the model a note, or the calls are a stall. */
+	afterCall(toolId: string, resultText: string, blocked: boolean, args?: unknown): NoProgressAction {
+		return this.noProgress.onResult(toolId, resultText, blocked, args);
+	}
+
+	/** The note after calls that brought nothing new, with the answer language: go on; after the change of approach: answer now. */
 	get noProgressReminder(): string {
-		return this.lang(NO_PROGRESS_REMINDER);
+		return this.lang(this.changed ? NO_PROGRESS_REMINDER : NO_PROGRESS_NOTE);
+	}
+
+	/** CI-247: the row the chat shows for that note. */
+	get noProgressRow(): string {
+		return this.changed ? 'Reminder to the AI: its last calls brought nothing new, answer now' : 'Note to the AI: its last calls repeated what it already has';
 	}
 
 	/**
@@ -153,16 +176,18 @@ export class AgentCentralRepeatedReads {
 	 * earlier result was shortened; the note goes after its result) or undefined (run it). Call {@link ran} after it ran.
 	 */
 	checkCall(toolId: string, args: Record<string, unknown> | undefined, step: number): FileReadCheck {
+		this.changedMeanwhile = false;
 		if (FILE_READ_TOOLS.includes(toolId)) {
 			// UI-187: a file range inside one already read, or the same list / search: never a third time
 			return this.fileReads.check(toolId, args, step);
 		}
-		if (!isAgentCentralReadTool(toolId)) {
+		// (AI-35: a picture leaves the conversation while the text of its result stays, so nobody knows whether it is there)
+		if (!isAgentCentralReadTool(toolId) || toolId === LOOK_AT_IMAGE_TOOL) {
 			return undefined;
 		}
 		const key = `${toolId} ${canonical(args ?? {})}`;
 		const prev = this.seen.get(key);
-		if (prev && prev.blocked === 0) {
+		if (prev && prev.blocked === 0 && (prev.text === undefined || !this.holds || this.holds(prev.text))) {
 			prev.blocked++;
 			this.fileReads.noteBlocked();
 			return { kind: 'block', text: this.lang(`Not run again: you already called ${toolId} with the same arguments at step ${prev.step} of this answer, and nothing was changed since, so the result is the same. Use that result and go on with the next step (one anyagent_edit_workflow call can add many nodes with their cards).`) };
@@ -176,10 +201,17 @@ export class AgentCentralRepeatedReads {
 	/** UI-187: after a call ran (not a blocked one): {@link done} and the file reads it covers from now on. */
 	ran(toolId: string, args: Record<string, unknown> | undefined, resultText: string, step: number, failed: boolean): void {
 		this.done(toolId);
+		const seen = this.seen.get(`${toolId} ${canonical(args ?? {})}`);
+		if (seen) {
+			seen.text = resultText;
+		}
 		this.fileReads.record(toolId, args, resultText, step, failed, isAgentCentralReadTool(toolId));
+		if (this.changedMeanwhile) {
+			this.changedElsewhere();
+		}
 	}
 
-	/** After a call ran: a change call makes every earlier read stale; a build call raises the step limit. */
+	/** After a call ran: a change call makes every earlier read stale. */
 	done(toolId: string): void {
 		if (!isAgentCentralReadTool(toolId)) {
 			this.seen.clear();
@@ -189,13 +221,15 @@ export class AgentCentralRepeatedReads {
 		}
 	}
 
+	/** AI-07: another conversation of the answer may have changed something: what this one read may be different now. */
+	changedElsewhere(): void {
+		this.changedMeanwhile = true;
+		this.seen.clear();
+		this.fileReads.record('', undefined, '', 0, false, false);
+	}
+
 	/** Whether this answer is building a workflow or template (it called a build tool). */
 	get isBuilding(): boolean {
 		return this.building;
-	}
-
-	/** The step limit now: `base`, or AGENT_CENTRAL_BUILD_MAX_STEPS while building. */
-	stepLimit(base: number): number {
-		return this.building ? Math.max(base, AGENT_CENTRAL_BUILD_MAX_STEPS) : base;
 	}
 }

@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 /*
- * UI-194 (ANYAG-0939): the AI's permission requests answered from AnyAgent Web (the phone or browser).
+ * UI-194 (ANYAG-0939): the AI's permission requests answered from AnyAgent Web (the phone or browser). UI-209: those of
+ * AI Agent cards (a ticket's, a workflow node's) too, with the same view and the same code (webPermissionAnswers.ts).
  *
  * - A request an Agent Central answer waits on (CI-202 / CI-216 / CI-217) is sent with chat.poll / chat.open as
  *   `permission`: the same heading, sentence, reason, call and buttons as on the computer. The website answers with
@@ -18,7 +19,10 @@
  * This file holds the pure parts: what the website gets, and the checks of what it sends.
  */
 
-import type { IPermissionAnswer, IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
+import { CREDENTIAL_MASK } from '../../customModules/common/credentialVault.js';
+import { FACTS_COUNT, IPlainRequest, plainRequest } from '../../aiAgent/common/plainRequest.js';
+import { countdownTemplate, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT, READ_TOOLS } from '../../aiAgent/common/permissionRequest.js';
+import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 
 /** A button of a request on the website (its words and what it answers). */
 export interface IWebPermissionButton {
@@ -42,9 +46,63 @@ export interface IWebPermissionRequest {
 	readonly why?: string;
 	/** the folded box under the sentence ("The call: <tool>" and its parameters) */
 	readonly details?: { readonly summary: string; readonly text: string; readonly open: boolean };
+	/** UI-209: a value that looks like a key or a password is hidden in what the website shows (the page says so) */
+	readonly masked?: boolean;
 	readonly buttons: readonly IWebPermissionButton[];
-	/** the 10 s card: the seconds left (undefined: not counting any more) */
+	/** UI-210: the plain words, as on the computer (a website that does not know them shows the fields above) */
+	readonly plain?: IWebPlainRequest;
+	/** the 10 s card: the seconds left (undefined: not counting any more); kept for a website older than `countdown` */
 	readonly countdown_ms?: number;
+	/**
+	 * CI-246: the countdown of the 10 s card and of a protected location (a website that does not know it shows
+	 * `sentence`, which says the same): `ms` left (undefined: paused), its line (`text`; "{s}": the seconds) and the
+	 * sentence without it ('': the line is the sentence). While it counts the website offers Pause (action "pause").
+	 */
+	readonly countdown?: { readonly ms?: number; readonly text: string; readonly sentence: string };
+}
+
+/** UI-210: a request in plain words for the website (plainRequest.ts), its texts made safe. */
+export interface IWebPlainRequest extends Omit<IPlainRequest, 'details' | 'programs'> {
+	/** The AI's own sentence (undefined: not there yet, or none: `title` is shown). */
+	readonly words?: string;
+	/** Who decided `does` and `places`. */
+	readonly checked: string;
+	readonly details: IPlainRequest['details'];
+}
+
+/** A protected location is not named: "Allow access…" shows it after the PIN. */
+function webPlain(r: IPermissionRequest, words: string | undefined, safe: (t: string) => string): IWebPlainRequest {
+	const p = plainRequest(r);
+	const said = words ? { words: safe(withoutPath(words, r.hit?.path)) } : {};
+	const checked = p.level === 'safe' ? 'Checked by AnyAgent, not by the AI.' : FACTS_COUNT;
+	const asks = safe(p.asks);
+	if (r.kind === 'protected') {
+		const reads = r.hit?.access !== 'change' && verbOf(r.tool) === 'read';
+		return {
+			asks, ...said, title: reads ? 'Wants to look at a protected place' : 'Wants to use a protected place', level: p.level,
+			// (what a command does is said, without a sentence that could name the place)
+			does: [...(r.tool === 'anyagent_run_command' ? p.does.slice(0, -1).filter(d => !d.includes('(')) : []), `${reads ? 'Looks at' : 'Uses'} a protected place. Only you can allow it, with your PIN. "Allow access…" shows what it is.`],
+			checked: FACTS_COUNT, places: [], covers: 'After your PIN you choose what to allow, where and for how long.', details: []
+		};
+	}
+	return {
+		asks, ...said, title: safe(p.title), does: p.does.map(safe), level: p.level, checked,
+		places: p.places.map(x => ({ ...x, text: safe(x.text) })), ...(p.unclear ? { unclear: p.unclear } : {}),
+		covers: safe(p.covers).replace('PIN or Touch ID', 'PIN'),
+		details: r.kind === 'private' ? [] : p.details.map(d => ({ ...d, label: safe(d.label), text: safe(d.text) }))
+	};
+}
+
+/** CI-246: the countdown of a request for the website (undefined: this kind waits until it is answered). */
+function webCountdown(r: IPermissionRequest, end: number | undefined, now: number, sentence: string): { sentence: string; countdown?: IWebPermissionRequest['countdown'] } {
+	if (!countsDown(r)) {
+		return { sentence };
+	}
+	const ms = end !== undefined ? Math.max(0, end - now) : undefined;
+	// (the sentence is for an older website. It has no running seconds: AnyAgent Web draws the page again when a text changes,
+	// and that closed the node details that were open while a request waited)
+	const line = ms === undefined ? PAUSED_TEXT : r.kind === 'wait' ? countdownText(r, ms) : countdownTemplate(r).replace('in {s} s', `after ${Math.round((r.autoAnswerMs ?? 0) / 1000)} s without an answer`);
+	return { sentence: sentence ? `${sentence} ${line}` : line, countdown: { ...(ms !== undefined ? { ms } : {}), text: ms !== undefined ? countdownTemplate(r) : PAUSED_TEXT, sentence } };
 }
 
 /** Who answered a request of this chat last (the website shows "Answered on <device>"). */
@@ -52,6 +110,31 @@ export interface IWebPermissionAnswered {
 	readonly id: string;
 	/** "your computer" or "AnyAgent Web" */
 	readonly by: string;
+	/** CI-246: nobody answered it: what happened then (shown instead of "Answered on ...") */
+	readonly note?: string;
+}
+
+/** CI-284: a request nobody answered, which was not allowed: permission.answer with `key` as request_id and "always" allows it. */
+export interface IWebNotAllowed {
+	readonly key: string;
+	readonly text: string;
+	/** What "Always allow" allows. */
+	readonly label: string;
+	/** UI-233: the same in the words of the request: what, where, until when. */
+	readonly covers: string;
+}
+
+/** The permission state of one chat or card for the website (chat.poll / chat.open, getRunState). */
+export interface IWebPermissionState {
+	readonly permission?: IWebPermissionRequest;
+	readonly permission_answered?: IWebPermissionAnswered;
+	readonly left_out?: readonly string[];
+	readonly not_allowed?: readonly IWebNotAllowed[];
+}
+
+/** CI-246: what a website is told about a request that is not waiting any more. */
+export function answeredNote(a: IWebPermissionAnswered): string {
+	return a.note ?? answeredOnText(a.by);
 }
 
 export const WEB_ANSWERED_ON_COMPUTER = 'your computer';
@@ -64,6 +147,18 @@ export function answeredOnText(by: string): string {
 
 /** Shown on the website instead of the PIN box when no PIN is set (the PIN is set on the computer only). */
 export const WEB_SET_PIN_FIRST = 'Set a PIN on your computer first. Open "Allow access…" there once to set it; then you can allow access from here.';
+
+const masksIn = (t: string) => t.split(CREDENTIAL_MASK).length;
+
+/** UI-209: a protected location's path (also below the home folder) taken out of the AI's own words about the call. */
+function withoutPath(text: string, path: string | undefined): string {
+	if (!path) {
+		return text;
+	}
+	const inHome = path.replace(/^(?:\/Users|\/home)\/[^/]+(?=\/)/, '~');
+	const name = path.split(/[\\/]/).filter(Boolean).pop() ?? '';
+	return [path, inHome, name].filter(p => p.length > 1).reduce((t, p) => t.split(p).join('the protected location'), text);
+}
 
 function verbOf(tool: string): string {
 	if (/^anyagent_(write|edit|delete)_file$/.test(tool)) {
@@ -80,33 +175,35 @@ function verbOf(tool: string): string {
  * A protected location's request has neither its path nor the call (the path is in the call): the website sees the
  * paths only in the access panel, after the PIN.
  */
-export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number | undefined, now: number, safe: (t: string) => string): IWebPermissionRequest {
+export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number | undefined, now: number, safe: (t: string) => string, words?: string): IWebPermissionRequest {
 	const icon = r.kind === 'protected' || r.kind === 'wait' || r.kind === 'private' ? 'lock' : r.kind === 'risk' ? 'warning' : r.outside ? 'folder-opened' : 'shield';
-	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(r.why) } : {}) };
+	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(withoutPath(r.why, r.hit?.path)) } : {}), plain: webPlain(r, words, safe) };
 	const deny: IWebPermissionButton = { action: 'deny', label: r.denyLabel ?? 'Don\'t allow', title: 'Do not run it; the agent goes on without it', primary: false, icon: 'close' };
 	if (r.kind === 'private') {
 		// CI-222: private memories: the PIN on the website, then Once / For this chat (the computer checks the PIN)
 		return {
 			...base,
-			sentence: safe(r.sentence),
+			...webCountdown(r, countdownEnd, now, safe(r.sentence)),
 			buttons: [{ action: 'access', label: 'Allow…', title: 'Enter your PIN, then allow it once or for this chat', primary: true, icon: 'unlock' }, deny]
 		};
 	}
 	if (r.kind === 'protected') {
 		return {
 			...base,
-			sentence: `${r.who} wants to ${verbOf(r.tool)} a protected location. Only you can allow it, with your PIN. "Allow access…" shows what it is.`,
+			...webCountdown(r, countdownEnd, now, `${r.who} wants to ${verbOf(r.tool)} a protected location. Only you can allow it, with your PIN. "Allow access…" shows what it is.`),
 			buttons: [{ action: 'access', label: 'Allow access…', title: 'Enter your PIN, then see what it is and choose what to allow, for how long and where', primary: true, icon: 'unlock' }, deny]
 		};
 	}
-	const details = { summary: r.details?.summary ?? `The call: ${r.tool}`, text: safe(r.details?.text ?? r.args), open: !!r.details?.open };
+	const call = r.details?.text ?? r.args;
+	const details = { summary: r.details?.summary ?? `The call: ${r.tool}`, text: safe(call), open: !!r.details?.open };
+	const masked = masksIn(details.text) > masksIn(call) || masksIn(safe(r.sentence)) > masksIn(r.sentence) ? { masked: true } : {};
 	if (r.kind === 'wait') {
 		const where = r.asker === 'central' ? 'in this chat' : 'in this run';
 		const left = countdownEnd !== undefined ? Math.max(0, countdownEnd - now) : undefined;
 		return {
 			...base,
-			sentence: left !== undefined ? `Running in ${Math.ceil(left / 1000)} s with them left out.` : 'Waiting for your choice.',
-			details,
+			...webCountdown(r, countdownEnd, now, ''),
+			details, ...masked,
 			buttons: [
 				{ action: 'run_now', label: 'Run now', title: 'Run it now with the protected items left out', primary: true, icon: 'play' },
 				{ action: 'access', label: 'Allow access…', title: 'Enter your PIN, then choose what to allow, for how long and where', primary: false, icon: 'unlock' },
@@ -117,10 +214,50 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 	}
 	const buttons: IWebPermissionButton[] = [{ action: 'once', label: r.onceLabel ?? 'Allow once', title: r.kind === 'confirm' ? 'Confirm the script and run this step now' : 'Run this one call now; ask again next time', primary: true, icon: 'check' }];
 	if (r.alwaysLabel) {
-		buttons.push({ action: 'always', label: r.alwaysLabel, title: r.alwaysTitle, primary: false });
+		buttons.push({ action: 'always', label: safe(r.alwaysLabel), title: safe(r.alwaysTitle ?? ''), primary: false });
 	}
 	buttons.push(deny);
-	return { ...base, sentence: safe(r.sentence), details, buttons };
+	return { ...base, ...webCountdown(r, countdownEnd, now, safe(r.sentence)), details, ...masked, buttons };
+}
+
+/** AI-07: why a request of a call that uses a protected location is asked, without its path. */
+const WITHOUT_CALL: Partial<Record<IPermissionRequest['kind'], string>> = {
+	folder: ' It is outside the folders it may use.', project: ' It needs your OK in this project.', risk: ' It is a high-risk command.', confirm: ' No person has confirmed its script yet.'
+};
+
+/**
+ * AI-07: the request `w` of a call that names a protected location, as the website may have it: who asks for what kind of
+ * thing, and the buttons. What the call is made with stays on this computer (a command holds more than the path). Nobody
+ * allows for always, or a high-risk command at all, what is not shown: {@link mayAnswerWithoutCall}.
+ */
+export function webRequestWithoutCall(w: IWebPermissionRequest, r: IPermissionRequest): IWebPermissionRequest {
+	if (r.kind === 'protected' || r.kind === 'private') {
+		return w; // (it never has the call)
+	}
+	const path = /"path"\s*:\s*"([^"]+)"/.exec(r.args)?.[1];
+	const plain = (t: string) => withoutPath(t.split(`folder ${PROTECTED_IN_TEXT}`).join('the protected folder').split(PROTECTED_IN_TEXT).join('the protected location'), path);
+	const verb = verbOf(r.tool);
+	const sentence = `${r.who} wants to ${verb === 'read' && !READ_TOOLS.includes(r.tool) ? 'use' : verb} a protected location.${WITHOUT_CALL[r.kind] ?? ''} ${r.kind === 'risk' ? 'You can allow it on your computer, which shows the whole call.' : 'Your computer shows the whole call.'}`;
+	return {
+		...w, details: undefined, masked: undefined,
+		...(r.kind === 'wait' ? {} : { sentence: w.countdown ? `${sentence} ${w.sentence.slice(w.countdown.sentence.length).trim()}` : sentence, ...(w.countdown ? { countdown: { ...w.countdown, sentence } } : {}) }),
+		...(w.why ? { why: plain(w.why) } : {}),
+		...(w.plain ? {
+			plain: {
+				...w.plain, title: plain(w.plain.title), ...(w.plain.words ? { words: plain(w.plain.words) } : {}),
+				// (a sentence with a name of the call in it is left out)
+				does: [...(r.limit ? [] : w.plain.does.filter(d => !d.includes('('))), 'Uses a protected place. Your computer shows the whole call.'],
+				places: [], unclear: undefined, details: [],
+				covers: r.kind === 'wait' ? plain(w.plain.covers) : r.kind === 'risk' ? 'You can only allow it on your computer.' : r.alwaysLabel ? 'To allow it for longer than this once, answer on your computer.' : plain(w.plain.covers)
+			}
+		} : {}),
+		buttons: w.buttons.filter(b => mayAnswerWithoutCall(r, b.action)).map(b => ({ ...b, label: plain(b.label), title: plain(b.title) }))
+	};
+}
+
+/** AI-07: the answers the website may give to a request whose call it does not see. */
+export function mayAnswerWithoutCall(r: Pick<IPermissionRequest, 'kind'>, action: string): boolean {
+	return action !== 'always' && !(action === 'once' && r.kind === 'risk');
 }
 
 /** The answer of a button tapped on the website; undefined when this request has no such button. */

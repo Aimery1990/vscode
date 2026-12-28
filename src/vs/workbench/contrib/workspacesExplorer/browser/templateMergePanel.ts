@@ -10,6 +10,7 @@ import { defaultTicketRowChoice, ticketRowChoices, TicketRowChoice } from '../..
 import { AlignedChange, alignedMergeRows, IAlignedCell, IAlignedMergeRow } from '../../customModules/common/templateMergeAlignment.js';
 import { MergePanel, MergePanelResult } from './templatePickerUpgrade.js';
 import { ITicketVersionPanelInput, TicketVersionPanelResult } from './ticketTemplateUpdateFlow.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 /*
  * CI-84 / UI-57 / UI-61: the compare panel of the new-ticket type picker (see templatePickerUpgrade.ts), also used for
@@ -187,7 +188,7 @@ function buildAlignedTable(lines: readonly IAlignedMergeRow[], spec: IAlignedTab
 /** The overlay (on the body, above dialogs) and its box, with the workbench theme colours of `themeSource`. */
 function openOverlay(className: string, themeSource: HTMLElement | undefined): { readonly overlay: HTMLElement; readonly box: HTMLElement } {
 	const doc = mainWindow.document;
-	const overlay = append(doc.body, $('.template-merge-panel-overlay', {
+	const overlay = append(overlayHostOf(doc), $('.template-merge-panel-overlay', {
 		style: 'position: fixed; inset: 0; z-index: 100001; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;'
 	}));
 	// above the new-ticket dialog (on the body): take the theme colours (CSS variables) of the workbench

@@ -151,9 +151,18 @@ export async function placeCodeMap(fs: IProjectFs, workspace: string, folder: st
 	return { workspace: ws, cacheDir, mapFile: join(cacheDir, name), name: name.slice(CODE_MAP_PREFIX.length, -CODE_MAP_SUFFIX.length), removed };
 }
 
+/** CI-245: a path is a CI-199 map file: `<workspace>/.agents/cache/code_map_<name>.json` (and nothing else). */
+export function isWorkspaceCodeMapFile(path: string): boolean {
+	const name = basename(path);
+	const cache = dirname(path);
+	return name.startsWith(CODE_MAP_PREFIX) && name.endsWith(CODE_MAP_SUFFIX) && name.length > CODE_MAP_PREFIX.length + CODE_MAP_SUFFIX.length
+		&& basename(cache) === WORKSPACE_CACHE_SUBPATH[1] && basename(dirname(cache)) === WORKSPACE_CACHE_SUBPATH[0];
+}
+
 /**
- * UI-181 (ANYAG-0896): the CI-199 map file of `folder` in `workspace` when there is one with a map in it (nothing is
- * made or removed): it seeds the folder's own index once (folderIndexPlace.ts).
+ * UI-181 (ANYAG-0896): the CI-199 map file of `folder` in `workspace` when there is one (nothing is made or removed):
+ * it seeds the folder's own index once (folderIndexPlace.ts). CI-245: the shared process removes it as soon as the
+ * folder index is saved, so it is read at most once.
  */
 export async function findCodeMap(fs: IProjectFs, workspace: string, folder: string): Promise<string | undefined> {
 	const cacheDir = join(clean(workspace), ...WORKSPACE_CACHE_SUBPATH);
@@ -166,8 +175,9 @@ export async function findCodeMap(fs: IProjectFs, workspace: string, folder: str
 		const head = await fs.readHead(file, 4096);
 		const owner = folderOfCodeMap(head);
 		if (owner && clean(owner) === me) {
-			// a placeholder is only the start and "}" (no map in it yet)
-			return /"stats"\s*:/.test(head ?? '') ? file : undefined;
+			// CI-245: a placeholder (only the start and "}", no map in it) is given too: it seeds nothing, but it is
+			// removed with the older maps once the folder index is saved
+			return file;
 		}
 	}
 	return undefined;

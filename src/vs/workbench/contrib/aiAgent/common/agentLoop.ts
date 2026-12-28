@@ -2,11 +2,17 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ICommitMade } from './runEvidence.js';
 import { ICompactOlderToolResults } from './toolResultFit.js';
 import { IStubOlderToolResults, ITranscriptOptions, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
+import { IDeliveryVerdict } from './deliveryState.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
-import { IIntentTimeline } from './intentPlan.js';
+import { IIntentResume, IIntentTimeline } from './intentPlan.js';
+import type { IRestoreKept } from './restorePoints.js';
+import { INotRun } from './notRun.js';
+import type { IReachPolicy, IReachState } from './modelReach.js';
+import type { IRepeats, ReplyPart } from './endlessReply.js';
 
 /*
  * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
@@ -14,6 +20,11 @@ import { IIntentTimeline } from './intentPlan.js';
  * adapters (Anthropic, Gemini, OpenAI chat / Responses incl. Alibaba Cloud and custom OpenAI-compatible endpoints)
  * are browser/llmProviders/*.
  */
+
+/** CI-167: the AI Agent card's tool for saying that the goal cannot be reached. */
+export const GOAL_NOT_REACHED_TOOL = 'report_goal_not_reached';
+/** CI-141: the AI Agent card's tool that gives a JSON answer. */
+export const SUBMIT_FINAL_ANSWER_TOOL = 'submit_final_answer';
 
 /** Reasoning strength of a run: `default` sends nothing (the model's own default). */
 export type AgentEffort = 'default' | 'low' | 'medium' | 'high';
@@ -58,8 +69,12 @@ export interface IAgentToolCall {
 export interface IAgentToolOutcome {
 	readonly text: string;
 	readonly isError?: boolean;
+	/** AI-35: pictures the model gets after the results of the step (one it looks at itself). */
+	readonly images?: readonly IAgentImage[];
 	/** Set when the call was not run (not allowed, outside the change scope, recursion ...): the reason. */
 	readonly blocked?: string;
+	/** CI-246: who or what stopped a call that was not run, for its step (the model reads `text`). */
+	readonly notRun?: INotRun;
 	/** CI-141: the call gave the final answer (submit_final_answer accepted): the run ends after this step. */
 	readonly final?: boolean;
 	/**
@@ -68,8 +83,27 @@ export interface IAgentToolOutcome {
 	 */
 	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
 	readonly subSteps?: number;
-	/** UI-188: the caller's UI-187 check says the calls bring nothing new (a re-plan of the item is due). */
-	readonly noProgress?: boolean;
+	/** CI-247: the call gave a file a content it did not have before in this run (FileProgress): the item really moved. */
+	readonly realChange?: boolean;
+	/** CI-249: the names of what got a new content (files, tickets, templates); a check command (or ticket run) that passed. */
+	readonly made?: readonly string[];
+	readonly passed?: string;
+	/** CI-251: the paths of the files the call changed (also a command). */
+	readonly changedFiles?: readonly string[];
+	/** AI-07: of the files a command changed, the ones that were there before it. */
+	readonly overwritten?: readonly string[];
+	/** AI-07: the same, when a command of another task ran at the same time and may have written them. */
+	readonly overwrittenBeside?: readonly string[];
+	/** AI-49: files and folders that git ignored and that are gone since a command ran: nobody has a copy. */
+	readonly gone?: readonly string[];
+	/** CI-251: a command that ended with an error (what it changed does not count as the fix of an earlier step). */
+	readonly commandFailed?: true;
+	/** CI-251: the commits a command made. */
+	readonly commits?: readonly ICommitMade[];
+	/** CI-259: the call put files back to a restore point: the line for the timeline. */
+	readonly wentBack?: string;
+	/** CI-264: the call touches a protected location: its arguments and result are in nothing that is saved (undefined: not checked). */
+	readonly protected?: boolean;
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
 	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */
@@ -105,6 +139,8 @@ export interface IAgentImage {
 	/** e.g. image/png, image/jpeg */
 	readonly mimeType: string;
 	readonly base64: string;
+	/** AI-35: where the file lies, when a tool opened it. */
+	readonly path?: string;
 }
 
 /** UI-145: shown when the model refused the images and the message was sent again without them. */
@@ -139,6 +175,8 @@ export interface IAgentLoopRequest {
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
 	readonly effort: AgentRequestEffort;
+	/** UI-212: how long a model that cannot be reached is tried again (event `reach`). Undefined: the call fails at once. */
+	readonly reach?: IReachPolicy;
 	/** One step = one model call. */
 	readonly maxSteps: number;
 	/** Undefined: no time limit. */
@@ -187,6 +225,8 @@ export interface IAgentLoopRequest {
 	 * Undefined: every tool of `tools` is sent (as before), without anyagent_tool_help.
 	 */
 	readonly toolGroups?: IAgentToolGroupOptions;
+	/** CI-247: the tools that end the run (a submitted answer, "goal not reached"): held back while items are still set aside. */
+	readonly endTools?: readonly string[];
 }
 
 /** CI-218: which tool groups a run sends (see IAgentLoopRequest.toolGroups). */
@@ -199,15 +239,17 @@ export interface IAgentToolGroupOptions {
 export interface IAgentIntentOptions {
 	/** The user's request word for word (Agent Central: the newest message; the AI Agent card: its Goal). It anchors every re-plan. */
 	readonly request: string;
+	/** CI-259: the card's rules (the plan call reads there whether commits are asked for). */
+	readonly rules?: string;
 	/** A short text of the conversation before it (Agent Central), so a follow-up question is understood. */
 	readonly context?: string;
-	/** The timeline's words are in Chinese (the user's language). */
-	readonly zh: boolean;
 	/**
 	 * UI-196 (Agent Central's Standard thinking level): the tools get only the Reason / Expected fields, the gate asks
 	 * only those, a one-item plan has no gate, and no [eval] block is asked for.
 	 */
 	readonly light?: boolean;
+	/** CI-247 (Continue): the plan of the earlier round and how far each item got; used when the request is the same. */
+	readonly resume?: IIntentResume;
 }
 
 /** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */
@@ -216,10 +258,14 @@ export interface IAgentLongRunOptions {
 	readonly stubs?: IStubOlderToolResults;
 	/** When a request is longer than this (characters) after the stubs, the older steps are folded into notes. */
 	readonly foldAtChars?: number;
+	/** CI-247: the context size (tokens) of a model on the user's own server: it folds much later (contextLimits.ts). */
+	readonly contextTokens?: number;
 	/** Close to a limit, the model is told to finish now. */
 	readonly wrapUp?: IWrapUpOptions;
 	/** The task without earlier progress (the first message after a fold is this plus the notes). Undefined: userMessage. */
 	readonly baseUserMessage?: string;
+	/** AI-66: what the notes are to have in them, when not what AGENT_NOTES_SYSTEM_PROMPT says, and how long they may be. */
+	readonly notes?: { readonly prompt: string; readonly maxChars: number };
 	/** Notes of earlier rounds (Continue): the first fold merges them. */
 	readonly priorNotes?: string;
 	/** UI-185: how much of the steps `progress.recent` keeps. Undefined: PROGRESS_TRANSCRIPT. */
@@ -232,9 +278,14 @@ export interface IAgentLoopProgress {
 	readonly notes?: string;
 	/** The steps after the last fold as plain text (older tool results shortened). */
 	readonly recent: string;
+	/** CI-264: `recent` as it may be saved: without what came from protected locations (undefined: the same as `recent`). */
+	readonly recentSaved?: string;
+	/** CI-247: the plan with its unfinished and set-aside items (undefined: no plan, or nothing left in it). */
+	readonly plan?: IIntentResume;
 }
 
-export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';
+/** `no_progress` (CI-247): every change of approach was used and the work still did not get further. */
+export type AgentStopReason = 'no_progress' | 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';
 
 export interface IAgentUsage {
 	readonly input: number;
@@ -251,10 +302,20 @@ export type AgentLoopEvent =
 	| { readonly kind: 'thinking'; readonly step: number; readonly text: string }
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
-	| { readonly kind: 'notice'; readonly text: string }
+	| { readonly kind: 'notice'; readonly text: string; /** AI-37: it is about a reply that was ended, for it went round */ readonly repeats?: IRepeats }
+	/** UI-212: the model cannot be reached; the same call is tried again (IReachPolicy), or it answers again. */
+	| { readonly kind: 'reach'; readonly step: number; readonly reach: IReachState }
+	/**
+	 * AI-37: what came of the reply of this step so far is no part of the run. The connection was lost while it came, and the
+	 * same request is sent again; or (`because`, for the user) it was ended, for it went round. `kept`: what it said before
+	 * that is the reply now.
+	 */
+	| { readonly kind: 'reply_dropped'; readonly step: number; readonly because?: string; readonly kept?: string }
+	/** CI-254: a call that was not taken (its step fields are missing, items are left): the model gets `text`; no step of the run */
+	| { readonly kind: 'sent_back'; readonly step: number; readonly call: IAgentToolCall; readonly text: string }
 	/** UI-188: the plan and its timeline changed (a copy of it) */
 	| { readonly kind: 'intent'; readonly timeline: IIntentTimeline }
-	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };
+	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** AI-07: the requests these tokens are of (a helper makes several); else one */ readonly calls?: number; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };
 
 export interface IAgentLoopResult {
 	/** Text of the last model turn that had text (the answer when `stopReason` is `done`, else the partial answer). */
@@ -276,13 +337,15 @@ export interface IAgentLoopResult {
 	readonly wrappedUp?: WrapUpLimit;
 	/** CI-191: a run that did not end with 'done', or ended after the wrap-up message (with `longRun`): what to go on from. */
 	readonly progress?: IAgentLoopProgress;
+	/** UI-212: `error` only: the model could not be reached (the same request can be sent again later). */
+	readonly unreachable?: boolean;
 	/** CI-191: the times the older steps were folded into notes. */
 	readonly folds?: number;
 	/** CI-193: the tokens per model name (the main model, the Fast model of notes and sub-tasks). */
 	readonly usageByModel?: Readonly<Record<string, IAgentUsage>>;
 	/** CI-193: model calls made inside tool calls (anyagent_explore); they count toward the step limit. */
 	readonly subSteps?: number;
-	/** UI-187: the tools were turned off early because the model's calls brought nothing new (`wrapUpNow`). */
+	/** UI-187: the tools were turned off early because the model's calls brought nothing new (`noProgress`). */
 	readonly stalled?: boolean;
 	/** UI-188: the plan of the answer and how it went (`request.intent`). */
 	readonly intent?: IIntentTimeline;
@@ -292,6 +355,14 @@ export interface IAgentLoopResult {
 
 /** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */
 export const EMPTY_ANSWER_NUDGE = 'You stopped without giving an answer. Continue the task: call the tools you still need, or give your final answer to the user now.';
+
+/** AI-37: said to a model whose last reply went round and round and was ended. */
+export const endlessReplyMessage = (says: string) => `Your last reply was stopped, for it only said the same again and again${says ? `: "${says}"` : ''}. Nothing of it was used. Go on from where you were before it, and come to the point in few words. When a file really needs many lines like that, let a program write them.`;
+
+/** The same for the user. */
+export const endlessReplyNotice = (again: boolean, kept?: boolean) => again
+	? `The reply of the AI repeated itself without end once more. It was stopped${kept ? ', and what it said before that is its answer.' : ' and counts as no reply.'}`
+	: 'The reply of the AI repeated itself without end. It was stopped and asked for once more.';
 
 /** CI-165: the notice of a run that ended with an empty answer twice. */
 export const EMPTY_ANSWER_NOTICE = 'The AI stopped without an answer: it replied with nothing twice after using tools.';
@@ -315,6 +386,33 @@ export interface IAgentAnswerReply {
 	readonly falseClaim?: string;
 }
 
+/** AI-07: what the caller says after the tool calls of a turn (`onTurnEnd`). */
+export interface IAgentTurnEnd {
+	/** A text for the model, read with its next turn. */
+	readonly say?: string;
+	/** The loop ends now, with `done` (`say` is not used then: nobody would read it). */
+	readonly stop?: boolean;
+	/** Tokens of model calls the caller made meanwhile, counted toward the run like a tool's sub-tasks. */
+	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
+}
+
+/** CI-247: the caller's count of calls that brought nothing new (NoProgressTracker, RepeatedFileReads). */
+export interface INoProgressHost {
+	/** Checked after every step: the repeated calls when they are a stall, else undefined. */
+	repeated(): readonly string[] | undefined;
+	/** The approach was changed: count again, and let lost content be read once more. */
+	restart(): void;
+	/** CI-249: the last calls were repeats: this host's own note or a change of approach handles that stall. */
+	repeating?(): boolean;
+	/** Called once: `holds` says whether a tool result is still whole in what the model reads. */
+	bind?(holds: (resultText: string) => boolean): void;
+	/**
+	 * Agent Central (the user is there): one change of approach, then the tools are turned off and the model answers.
+	 * Undefined (the AI Agent card): the rounds of approachChange.ts.
+	 */
+	readonly once?: boolean;
+}
+
 /** What the caller of a loop provides. */
 export interface IAgentLoopCallbacks {
 	/** Runs one tool call. The caller decides whether it may run (allow-list, scope, recursion). Must not throw. */
@@ -331,21 +429,60 @@ export interface IAgentLoopCallbacks {
 	 * builds a workflow.
 	 */
 	stepLimit?(): number | undefined;
-	/**
-	 * UI-187: checked before every step: true turns the tools off now (NO_PROGRESS_TOOLS_OFF_MESSAGE) so the model writes
-	 * its answer with what it has (its tool calls only repeated what it already had). Once on, it stays on.
-	 */
-	wrapUpNow?(): boolean;
+	/** AI-07: the token limit now, when several loops share one (asked wherever the limit is looked at); undefined: `maxTotalTokens`. */
+	tokenLimit?(): number | undefined;
+	/** CI-247: the caller counts the calls that bring nothing new; the loop then changes the approach. */
+	readonly noProgress?: INoProgressHost;
 	/**
 	 * UI-190: the loop sent the answer just written back to the model itself (a wrong change is not fixed): the caller
 	 * lets the next answer take its place (like an answer its own check sent back).
 	 */
 	onAnswerSentBack?(): void;
+	/** CI-252: asked once when the run ended: what the review of the finished work left open (it goes into the plan's timeline). */
+	delivery?(): IDeliveryVerdict | undefined;
 	/**
 	 * CI-217: calls the user ran again (with access to protected locations they opened after the result): each goes to
 	 * the model before the next step as a normal tool call with its result. Taken once.
 	 */
 	takeToolExchanges?(): readonly IAgentToolExchange[];
+	/** CI-259: an item was finished: the caller keeps a restore point of the changed files (undefined: nothing changed since the last one). */
+	onItemFinished?(item: string): Promise<IRestoreKept | undefined>;
+	/** CI-259: the files the run changed that are not committed; asked only when the task asks for commits. */
+	notCommitted?(): Promise<readonly string[]>;
+	/**
+	 * AI-07: the tool calls of a turn ended (also when all of them were refused), their results are in the conversation and
+	 * the run goes on: not after a final outcome, a used up token limit or Stop. Before `onStepDone`. When it fails, the
+	 * run goes on with a notice.
+	 */
+	onTurnEnd?(turn: number, token: CancellationToken): Promise<IAgentTurnEnd | undefined>;
+	/**
+	 * AI-37: a reply is being written: at most once a second, and once more with 0 characters when it is there. Its text need
+	 * not be shown anywhere yet (the arguments of a call, what the model thinks).
+	 */
+	onWriting?(reply: IReplyWriting): void;
+	/** CI-248: a step ended (its tool calls ran) and the run goes on. `state` gives, when called, what a run that stops now would leave. */
+	onStepDone?(state: () => IAgentLoopState): void;
+	/** CI-264: masks a text of the conversation for what is saved (`recentSaved`); undefined: nothing is masked. */
+	maskSaved?(text: string): string;
+}
+
+/** AI-37: the reply that is written now. */
+export interface IReplyWriting {
+	readonly step: number;
+	/** What of it is written now. */
+	readonly part: ReplyPart;
+	/** The characters that came so far; 0: the reply is there. */
+	readonly chars: number;
+	/** When its first piece came. */
+	readonly since: number;
+}
+
+/** CI-248: a running loop's progress and totals. */
+export interface IAgentLoopState {
+	readonly progress: IAgentLoopProgress;
+	readonly steps: number;
+	readonly toolCalls: number;
+	readonly usage: IAgentUsage;
 }
 
 /** CI-217: a tool call and its result added to the conversation by the host (a call the user ran again). */
@@ -354,6 +491,8 @@ export interface IAgentToolExchange {
 	readonly args: Record<string, unknown>;
 	readonly text: string;
 	readonly isError?: boolean;
+	/** CI-264: see IAgentToolOutcome. */
+	readonly protected?: boolean;
 }
 
 /**
@@ -385,6 +524,7 @@ export function conversationTurns(history: readonly IAgentHistoryMessage[] | und
 export function describeStopReason(reason: AgentStopReason, error?: string): string {
 	switch (reason) {
 		case 'done': return 'Done';
+		case 'no_progress': return 'Stopped: no more progress';
 		case 'max_steps': return 'Stopped at step limit';
 		case 'timeout': return 'Time limit reached';
 		case 'token_budget': return 'Token limit reached';

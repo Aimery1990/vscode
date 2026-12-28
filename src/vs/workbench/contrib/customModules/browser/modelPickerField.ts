@@ -35,7 +35,7 @@ export interface IModelPickerField {
 const ITEM_SELECTED = 'background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground);';
 const ITEM_ACTIVE = 'background: var(--vscode-list-hoverBackground); outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px;';
 
-export function createModelPickerField(parent: HTMLElement, options: { readonly className?: string; readonly ariaLabel: string; onPick(model: string): void }): IModelPickerField {
+export function createModelPickerField(parent: HTMLElement, options: { readonly className?: string; readonly ariaLabel: string; onPick(model: string): void; /** The model that is already chosen was picked again. */ onPickSame?(): void }): IModelPickerField {
 	let state: IModelPickerFieldState = { models: [], value: undefined, placeholder: '', disabled: true };
 	let items: IModelPickerItem[] = [];
 	let active = -1;
@@ -131,6 +131,8 @@ export function createModelPickerField(parent: HTMLElement, options: { readonly 
 			state = { ...state, value };
 			showValue();
 			options.onPick(value);
+		} else if (value) {
+			options.onPickSame?.();
 		}
 	}
 

@@ -9,9 +9,8 @@
 			"enabled": true,
 			"icon": "google",
 			"clientId": "YOUR_GOOGLE_CLIENT_ID",
-			"clientSecret": "YOUR_GOOGLE_CLIENT_SECRET",
+			"tokenServerUrl": "https://urbay.ai/anyagent",
 			"authUri": "https://accounts.google.com/o/oauth2/auth",
-			"tokenUri": "https://oauth2.googleapis.com/token",
 			"userInfoUri": "https://www.googleapis.com/oauth2/v2/userinfo",
 			"redirectUri": "http://localhost:54321/callback",
 			"scopes": ["openid", "profile", "email"]

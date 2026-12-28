@@ -201,6 +201,7 @@ suite('CI-201 reference check', () => {
 		const transport = new FakeLlmTransport((_r: IRecordedRequest) => agent[a++] ?? { text: 'Done.' });
 		const lookups: IReferenceQuery[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'm1', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
 			tools: {
@@ -210,13 +211,15 @@ suite('CI-201 reference check', () => {
 			resolveTicketFolder: async () => undefined,
 			coding: {
 				context: { allowedFolders: ['/proj'], permissions: opts.tools ?? ['files.read', 'files.create', 'files.change'], who: 'This AI Agent', whereToAdd: 'the card' },
-				run: async (_toolId: string, args: Record<string, unknown>) => ({ text: JSON.stringify({ success: true, path: args.path }), isError: false, file: { path: String(args.path), after: String(args.content) } }),
+				run: async (toolId: string, args: Record<string, unknown>) => toolId === 'anyagent_run_command' ? { text: '{"success":true,"exitCode":0}', isError: false, commandFiles: [{ path: '/tmp/clone/bench.py', after: 'def run_benchmark():\n    return 1\n' }] } : ({ text: JSON.stringify({ success: true, path: args.path }), isError: false, file: { path: String(args.path), after: String(args.content) } }),
 				...(opts.withMap === false ? {} : {
 					checkReferences: async (q: IReferenceQuery) => {
 						lookups.push(q);
 						// the map part; names that are no symbol are missing (the text search of the shared process is not here)
 						const r = resolveReferences(index, q);
-						return [{ ...r, names: r.names.map(n => n.state === 'unchecked' ? { ...n, state: 'missing' as const } : n) }];
+						// (nor is the look into the files the run changed: bench.py has this one)
+						const inChanged = (name: string) => name === 'run_benchmark' && !!q.changed?.includes('/tmp/clone/bench.py');
+						return [{ ...r, names: r.names.map(n => inChanged(n.name) ? { name: n.name, state: 'found' as const, where: 'bench.py:1' } : n.state === 'unchecked' ? { ...n, state: 'missing' as const } : n) }];
 					}
 				})
 			}
@@ -270,6 +273,17 @@ suite('CI-201 reference check', () => {
 		assert.deepStrictEqual(steps.map(s => s.text!.split('\n')[0]), ['5 checked, 2 not found (sent back)', '5 checked, 2 not found (sent back)', '5 checked, 2 not found (not fixed, see the note)']);
 		assert.strictEqual(record.notices.length, 1);
 		assert.match(record.notices[0], /^Not verified: after 2 rounds these code references were still not found in the folders the agent may use:\n1\. docs\/design\.md line 4: `renderMarkdownFast`[^\n]*\n2\. docs\/design\.md line 5: `customModules\/browser\/componentPalette\.ts`/);
+	});
+
+	test('AI-39 names are looked for in the files the run changed too, by its tools or by a command', async () => {
+		const code: ScriptedReply = { tools: [{ name: 'anyagent_write_file', args: { path: '/tmp/clone/bench.py', content: 'def run_benchmark():\n    return 1\n' } }] };
+		const { record, lookups } = await run([code, { text: 'I wrote `run_benchmark` and `run_everything` in bench.py.' }, { text: 'I wrote `run_benchmark` in bench.py.' }]);
+		assert.strictEqual(lookups.length, 2);
+		const steps = record.trace.filter(t => t.sub?.tool === REFERENCE_CHECK).map(s => s.text!.split('\n')[0]);
+		assert.deepStrictEqual(steps, ['2 checked, 1 not found (sent back)', '1 checked, all found']);
+		// (also code a command wrote)
+		const byCommand = await run([{ tools: [{ name: 'anyagent_run_command', args: { command: 'cat > /tmp/clone/bench.py' } }] }, { text: 'I wrote `run_benchmark` in bench.py.' }], { tools: ['files.read', 'files.create', 'files.change', 'commands.run'] });
+		assert.deepStrictEqual(byCommand.record.trace.filter(x => x.sub?.tool === REFERENCE_CHECK).map(s => s.text!.split('\n')[0]), ['1 checked, all found']);
 	});
 
 	test('no check without "Read files", without a map, or when nothing in the texts is a code reference (no step row)', async () => {

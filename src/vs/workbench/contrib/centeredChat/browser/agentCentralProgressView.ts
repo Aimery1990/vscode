@@ -13,7 +13,8 @@ const STATE_ICON: Record<AgentStepRowState, ThemeIcon> = {
 	running: Codicon.loading,
 	ok: Codicon.check,
 	failed: Codicon.error,
-	blocked: Codicon.circleSlash,
+	// CI-246: only a repeated read is "blocked" here: skipped, not refused
+	blocked: Codicon.debugStepOver,
 	stopped: Codicon.debugStop,
 	// CI-215: the answer check flagged something: the same icon as the card's answer check step
 	warning: Codicon.references,
@@ -23,7 +24,7 @@ const STATE_WORDS: Record<AgentStepRowState, string> = {
 	running: 'running',
 	ok: 'done',
 	failed: 'failed',
-	blocked: 'not run',
+	blocked: 'skipped',
 	stopped: 'stopped',
 	warning: 'flagged',
 };
@@ -171,7 +172,12 @@ export class AgentCentralProgressView {
 		}
 		el.title = `${label}${row.tool ? ` (${row.tool})` : ''}: ${STATE_WORDS[row.state]}${duration ? `, ${duration}` : ''}`;
 		append(el, $('span.centered-chat-progress-time')).textContent = clockTime(p.startedAt + row.at);
-		append(el, iconEl(STATE_ICON[row.state], row.state === 'running')).classList.add('centered-chat-progress-state');
+		const stateIcon = append(el, iconEl(STATE_ICON[row.state], row.state === 'running'));
+		stateIcon.classList.add('centered-chat-progress-state');
+		if (row.state === 'blocked') {
+			// neutral, not the blue of the debug toolbar's icon
+			stateIcon.style.color = 'var(--vscode-descriptionForeground)';
+		}
 		append(el, $('span.centered-chat-progress-label')).textContent = label;
 		if (row.note) {
 			// CI-216: a short muted note ("Read-only command, allowed automatically")

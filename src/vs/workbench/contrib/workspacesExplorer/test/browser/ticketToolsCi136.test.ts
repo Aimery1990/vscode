@@ -209,6 +209,14 @@ suite('CI-136 ticket tools: code does what the tool reference says (B1)', () => 
 
 	// ---------------- 08 ----------------
 
+	test('CI-249: an update that writes only what is already there says nothing_changed', async () => {
+		const update = async (updates: Record<string, unknown>) => (await engine.updateTicket({ workspace_id: 'CIX-0000', ticket_id: 'CIX-0001', updates, worklog_record: worklog }) as { nothing_changed?: boolean }).nothing_changed;
+		assert.deepStrictEqual([
+			await update({ '/Custom/Notes': 'first' }), await update({ '/Custom/Notes': 'second' }), await update({ '/Custom/Notes': 'second' }),
+			await update({ '/Priority': 'Medium' }), await update({ '/Priority': 'High' })
+		], [true, undefined, true, true, undefined]);
+	});
+
 	test('08: /Custom/<card> matches the card title or id in any case; stored under the title', async () => {
 		await engine.updateTicket({ workspace_id: 'CIX-0000', ticket_id: 'CIX-0002', updates: { '/Custom/NOTES': 'upper', '/custom/education/add': { School: 'MIT' } }, worklog_record: worklog });
 		const text = await read('CIX-0002');

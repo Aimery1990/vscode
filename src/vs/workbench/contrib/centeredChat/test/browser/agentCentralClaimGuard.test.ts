@@ -45,6 +45,9 @@ suite('CI-172 Agent Central fake tool claims', () => {
 		assert.strictEqual(g.state, 'nudged');
 		assert.strictEqual(g.onAnswer('Done: [I used these tools: anyagent_edit_workflow]'), undefined);
 		assert.ok(g.failed);
+		const later = new AgentCentralClaimGuard();
+		[realCase, realCase, 'I changed nothing.'].forEach(text => later.onAnswer(text));
+		assert.deepStrictEqual([later.failed, later.finishAnswer('I changed nothing.')], [false, 'I changed nothing.'], 'a right answer after two wrong ones has no warning');
 		const shown = g.finishAnswer(`${realCase}\n\nDone: all linked.`);
 		assert.ok(!shown.includes('I used these tools'));
 		assert.ok(shown.startsWith('我已为你清空了旧节点'), 'the AI\'s own words are kept');

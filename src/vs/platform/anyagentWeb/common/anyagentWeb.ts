@@ -134,6 +134,11 @@ export interface IAnyAgentWebService {
 	connect(windowId: number, options: IAnyAgentWebConnectOptions): Promise<IAnyAgentWebStatus>;
 	/** Closes the connection and stops trying. */
 	disconnect(): Promise<void>;
+	/**
+	 * CI-244: asks the server to remove this computer from the account (its device token proves which one), so the
+	 * website no longer lists it. Never throws: a network problem is `{ removed: false, error }`.
+	 */
+	unpairDevice(serverUrl: string, deviceToken: string): Promise<IAnyAgentWebUnpairResult>;
 	respond(id: string, response: IAnyAgentWebResponse): Promise<void>;
 }
 
@@ -151,6 +156,8 @@ export interface IAnyAgentWebServerAddress {
 	readonly pollUrl: string;
 	/** The device WebSocket. */
 	readonly socketUrl: string;
+	/** CI-244: `POST` here with the device token (Authorization: Bearer) to remove this computer from the account. */
+	readonly unpairUrl: string;
 	readonly host: string;
 }
 
@@ -191,8 +198,30 @@ export function parseAnyAgentWebServerUrl(input: string): IAnyAgentWebServerAddr
 		requestUrl: `${origin}${basePath}/api/device-requests`,
 		pollUrl: `${origin}${basePath}/api/device-requests/poll`,
 		socketUrl: `${wsOrigin}${basePath}/ws/device`,
+		unpairUrl: `${origin}${basePath}/api/device/unpair`,
 		host: url.host
 	};
+}
+
+/** CI-244: the answer of the server to the computer's own Disconnect. */
+export interface IAnyAgentWebUnpairResult {
+	/** The server no longer lists this computer (removed now, or it was already removed there). */
+	readonly removed: boolean;
+	/** Not removed: one plain sentence, then "Original error: ..." with what the server or the network said. */
+	readonly error?: string;
+}
+
+/**
+ * CI-244: reads the server's answer to `POST /api/device/unpair`. 200 = removed; 401 = the server does not know this
+ * token (the computer was already removed on the website): removed too. Anything else is an error with the raw answer.
+ */
+export function readAnyAgentWebUnpair(httpStatus: number, body: unknown, host: string): IAnyAgentWebUnpairResult {
+	const b = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+	if ((httpStatus === 200 && b.ok === true) || httpStatus === 401) {
+		return { removed: true };
+	}
+	const raw = typeof b.error === 'string' && b.error ? b.error : JSON.stringify(body ?? null);
+	return { removed: false, error: `${host} did not remove this computer from your account. Original error: (${httpStatus}) ${raw}` };
 }
 
 /** The code to compare (`ABCD-EFGH`): 8 letters or digits, shown with a dash in the middle. */

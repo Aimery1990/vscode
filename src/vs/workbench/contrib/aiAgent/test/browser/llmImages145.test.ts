@@ -6,6 +6,7 @@ import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
+import { PICTURE_REFUSED_NOTICE } from '../../common/pictures.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
@@ -85,6 +86,71 @@ suite('UI-145 images in model requests', () => {
 		// CI-191: a model without explicit cache markers (qwen-plus gets a marked text block instead)
 		const { transport } = await run(p('aliyun', 'qwen-vl-max', 'http://127.0.0.1:9/v1'), [{ text: 'ok' }], []);
 		assert.strictEqual(lastOf(transport.requests[0].body.messages).content, 'What is in these?');
+	});
+
+	// ----- AI-35: pictures that tools give -----
+
+	const tool = { name: 'look', description: 'look', inputSchema: { type: 'object', properties: {} } };
+	/** The model calls look(name) once for every name, then answers. `reply`: what the server says instead to its n-th request. */
+	async function looking(provider: IAgentLoopProvider, names: readonly string[], refusals: Readonly<Record<number, ScriptedReply>> = {}, userImages: IAgentImage[] = []) {
+		const calls = names.map((name, i): ScriptedReply => ({ tools: [{ name: 'look', args: { name }, id: `c${i}` }] }));
+		const replies: ScriptedReply[] = [];
+		const answers = [...calls, { text: 'done' }];
+		for (let n = 0; answers.length; n++) {
+			replies.push(refusals[n] ?? answers.shift()!);
+		}
+		const transport = new FakeLlmTransport(replies);
+		const steps: object[] = [];
+		const result = await runAgentLoop(transport, { provider, systemPrompt: 'SYS', userMessage: 'Look', userImages, tools: [tool], effort: 'default', maxSteps: 30 }, {
+			invokeTool: async call => ({ text: `text of ${call.args.name}`, images: [{ name: String(call.args.name), mimeType: 'image/png', base64: `DATA-${call.args.name}` }] }),
+			onEvent: e => { if (e.kind === 'tool_result') { steps.push(e.outcome); } }
+		}, CancellationToken.None);
+		const sent = (n: number) => { const text = JSON.stringify(transport.requests[n].body); return [...new Set([...text.matchAll(/DATA-(\w+)/g)].map(m => m[1]))]; };
+		return { transport, result, steps, sent, texts: JSON.stringify(transport.requests[transport.requests.length - 1].body) };
+	}
+	const local = p('custom-openai', 'gpu-llm', 'http://127.0.0.1:9/v1');
+
+	test('AI-35 a picture of a tool follows its result in every format; who hears of the step gets no picture', async () => {
+		const chat = await looking(local, ['a']);
+		const messages = chat.transport.requests[1].body.messages as Record<string, unknown>[];
+		assert.deepStrictEqual(messages.slice(-2), [
+			{ role: 'tool', tool_call_id: 'c0', content: 'text of a' },
+			{ role: 'user', content: [{ type: 'text', text: 'a:' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,DATA-a' } }] }
+		]);
+		assert.deepStrictEqual(chat.steps, [{ text: 'text of a' }]);
+		const anthropic = lastOf((await looking(p('anthropic', 'claude-opus-5-5'), ['a'])).transport.requests[1].body.messages).content as Record<string, unknown>[];
+		assert.deepStrictEqual(anthropic.map(b => b.type), ['tool_result', 'text', 'image']);
+		const gemini = lastOf((await looking(p('gemini', 'gemini-3-pro'), ['a'])).transport.requests[1].body.contents).parts as Record<string, unknown>[];
+		assert.deepStrictEqual(gemini.map(b => Object.keys(b)[0]), ['functionResponse', 'text', 'inline_data']);
+		const responses = lastOf((await looking(p('openai', 'gpt-5-pro'), ['a'], { 0: { status: 400, error: 'This model is only supported in v1/responses' } })).transport.requests[2].body.input).content as Record<string, unknown>[];
+		assert.deepStrictEqual(responses, [{ type: 'input_text', text: 'a:' }, { type: 'input_image', image_url: 'data:image/png;base64,DATA-a' }]);
+	});
+
+	test('AI-35 older pictures leave the conversation, seldom, and it says so in their place', async () => {
+		for (const provider of [local, p('anthropic', 'claude-x'), p('gemini', 'gemini-x')]) {
+			const r = await looking(provider, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+			assert.deepStrictEqual([6, 7, 8].map(r.sent), [['a', 'b', 'c', 'd', 'e', 'f'], ['e', 'f', 'g'], ['e', 'f', 'g', 'h']], provider.providerId);
+			assert.ok(r.texts.includes('[a is not in this conversation any more: look at it again when you need it.]'), provider.providerId);
+		}
+	});
+
+	test('AI-35 a model that takes no pictures: once more without them, the AI is told that it saw nothing, and none is sent again', async () => {
+		for (const provider of [local, p('anthropic', 'claude-x'), p('gemini', 'gemini-x')]) {
+			const r = await looking(provider, ['a', 'b'], { 1: { status: 400, error: 'gpu-llm is not a multimodal model' } });
+			assert.deepStrictEqual([r.result.stopReason, r.result.notices, r.transport.requests.map((_, n) => r.sent(n))], ['done', [PICTURE_REFUSED_NOTICE], [[], ['a'], [], []]], provider.providerId);
+			assert.ok(r.texts.includes('nobody has seen a.') && r.texts.includes('nobody has seen b.'), provider.providerId);
+		}
+	});
+
+	test('AI-35 a model that takes only so many: the newest ones; one it does not take, after others: only that one is left out', async () => {
+		const few = await looking(local, ['a', 'b', 'c', 'd'], { 2: { status: 400, error: 'At most 1 image(s) may be provided in one prompt.' } });
+		assert.deepStrictEqual([few.result.notices, few.transport.requests.map((_, n) => few.sent(n))], [[], [[], ['a'], ['a', 'b'], ['b'], ['c'], ['d']]]);
+		const one = await looking(local, ['a', 'b', 'c'], { 2: { status: 400, error: 'The image is too small.' } });
+		assert.deepStrictEqual([one.result.notices, one.transport.requests.map((_, n) => one.sent(n))], [[], [[], ['a'], ['a', 'b'], ['a'], ['a', 'c']]]);
+		assert.ok(one.texts.includes('the model did not take b: HTTP 400') && one.texts.includes('The image is too small.'));
+		// the pictures of the user stay
+		const beside = await looking(local, ['a', 'b'], { 2: { status: 400, error: 'At most 2 image(s) may be provided in one prompt.' } }, [IMG]);
+		assert.deepStrictEqual([beside.result.notices, beside.sent(3), beside.texts.includes(IMG.base64)], [[], ['b'], true]);
 	});
 
 	test('isImageRejection: image / vision errors of 400-type statuses only', () => {

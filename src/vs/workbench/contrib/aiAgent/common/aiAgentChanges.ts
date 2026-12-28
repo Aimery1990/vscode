@@ -42,6 +42,9 @@ export interface IAiAgentChange {
 	readonly removed?: number;
 	/** CI-188: a command: its exit code. */
 	readonly exitCode?: number;
+	/** CI-251: a command: what it changed ("changed a.ts; commit 1a2b3c4 "Fix it""), or that all it can do is read. */
+	readonly effect?: string;
+	readonly reads?: true;
 }
 
 /** The headings of the card's "What the agent changed" section, in order. */
@@ -100,8 +103,8 @@ export function componentChangeItem(n: number, type: string, label: string, stat
 }
 
 /** CI-188: the item of a command the run ran (one per call, numbered). */
-export function commandChangeItem(n: number, command: string, cwd: string, exitCode: number, status: string): IAiAgentChange {
-	return { kind: 'command', id: `command-${n}`, title: command.length > 300 ? `${command.slice(0, 297)}...` : command, open: 'command', target: cwd, tool: 'anyagent_run_command', what: status, exitCode };
+export function commandChangeItem(n: number, command: string, cwd: string, exitCode: number, status: string, effect = '', reads = false): IAiAgentChange {
+	return { kind: 'command', id: `command-${n}`, title: command.length > 300 ? `${command.slice(0, 297)}...` : command, open: 'command', target: cwd, tool: 'anyagent_run_command', what: status, exitCode, ...(effect ? { effect } : {}), ...(reads ? { reads: true } : {}) };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

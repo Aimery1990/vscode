@@ -25,6 +25,16 @@ const { applyReporter, importMochaReporter } = require('../reporter');
 
 const minimist = require('minimist');
 
+// Nobody reads the output any more (`| head`, a shell that was ended): end the run. Without this, Electron opens an
+// error window for the line that cannot be written, and the run waits until somebody clicks it away.
+for (const stream of [process.stdout, process.stderr]) {
+	stream.on('error', err => {
+		if (/** @type {NodeJS.ErrnoException} */(err).code === 'EPIPE') {
+			app.exit(1);
+		}
+	});
+}
+
 /**
  * @type {{
  * _: string[];

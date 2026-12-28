@@ -6,6 +6,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomField, ICustomModule, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { externalizeVoiceFields, writeTicketStoreWithVoiceFiles } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
+import { cardTitleRenames, rememberPreviousCardTitles } from '../../workspacesExplorer/common/ticketCardValueKeys.js';
 
 /**
  * A "Freestyle" ticket is created without a template (Custom Module). Its component structure
@@ -220,7 +221,37 @@ export async function readFreestyleSchema(fileService: IFileService, ticketFolde
 	}
 }
 
+/**
+ * CI-242: called after a Freestyle structure save that renamed cards (by id): moves each renamed card's value in the
+ * ticket's ticket.md to its new title. Set by the ticket file layer (`workspacesExplorer/browser/ticketCardValueKeys.ts`).
+ */
+export type FreestyleCardRenameHandler = (fileService: IFileService, ticketFolderUri: URI, cards: readonly ICustomField[]) => Promise<void>;
+let freestyleCardRenameHandler: FreestyleCardRenameHandler | undefined;
+
+/** CI-242: sets the handler that moves renamed cards' values (see {@link FreestyleCardRenameHandler}). */
+export function setFreestyleCardRenameHandler(handler: FreestyleCardRenameHandler | undefined): void {
+	freestyleCardRenameHandler = handler;
+}
+
 export async function writeFreestyleSchema(fileService: IFileService, ticketFolderUri: URI, mod: ICustomModule): Promise<void> {
+	// CI-242: a card renamed by this save remembers its old title, and its value moves to the new title
+	const before = await readFreestyleSchema(fileService, ticketFolderUri);
+	const renamed = before ? cardTitleRenames(before.fields ?? [], mod.fields ?? []) : [];
+	if (renamed.length > 0) {
+		mod = JSON.parse(JSON.stringify(mod)) as ICustomModule;
+		rememberPreviousCardTitles(before!.fields ?? [], mod.fields ?? []);
+	}
+	await writeFreestyleSchemaFile(fileService, ticketFolderUri, mod);
+	if (renamed.length > 0 && freestyleCardRenameHandler) {
+		try {
+			await freestyleCardRenameHandler(fileService, ticketFolderUri, mod.fields ?? []);
+		} catch (err) {
+			console.warn('[FreestyleTicket] Failed to move the values of renamed cards:', err);
+		}
+	}
+}
+
+async function writeFreestyleSchemaFile(fileService: IFileService, ticketFolderUri: URI, mod: ICustomModule): Promise<void> {
 	// CI-92: Voice Note recordings of the structure are files in the ticket folder (the clips keep references)
 	await writeTicketStoreWithVoiceFiles(fileService, ticketFolderUri, getFreestyleSchemaUri(ticketFolderUri), builder => {
 		const copy = JSON.parse(JSON.stringify(mod)) as ICustomModule;
