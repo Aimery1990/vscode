@@ -109,11 +109,6 @@ export function qwenTtsCredentialError(cred: IQwenTtsCredentialLike | undefined)
 	return resolveQwenTtsEndpoint(aliyunCredentialBaseUrl(cred)).error;
 }
 
-/** The first enabled Alibaba Cloud credential whose region has TTS (e.g. Singapore), else undefined. */
-export function pickQwenTtsCredential<T extends IQwenTtsCredentialLike>(creds: readonly T[]): T | undefined {
-	return creds.find(c => c.providerId === ALIYUN_PROVIDER_ID && c.isEnabled !== false && qwenTtsCredentialError(c) === undefined);
-}
-
 // \u3002 \uFF01 \uFF1F \uFF1B \u2026: full-width . ! ? ; and the ellipsis
 const SENTENCE_END = new Set(['\u3002', '\uFF01', '\uFF1F', '!', '?', '\uFF1B', ';', '\u2026', '\n']);
 // \uFF0C \u3001 \uFF1A: full-width comma, enumeration comma, colon

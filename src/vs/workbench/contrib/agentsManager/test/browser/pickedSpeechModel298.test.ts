@@ -15,7 +15,7 @@ import { accountSecretKey, accountStorageKey } from '../../../customModules/comm
 import { AgentCredentialService } from '../../browser/agentCredentialService.js';
 import { getGlobalSpeechModel } from '../../common/agentsManager.js';
 import { wrapPcmInWav } from '../../common/qwenTts.js';
-import { speechModelGroups } from '../../common/ttsProviderOptions.js';
+import { speechModelGroups, standardSpeechModel, ttsAccountOf } from '../../common/ttsProviderOptions.js';
 
 /* CI-298: speech uses exactly the picked model and account; when that does not work, it stops and says so. */
 suite('CI-298 speech: the picked model and account only', () => {
@@ -83,8 +83,8 @@ suite('CI-298 speech: the picked model and account only', () => {
 		assert.deepStrictEqual([g.success, g.mimeType, g.format, g.audioBuffer && [...g.audioBuffer]], [true, 'audio/wav', 'wav', [...WAV]]);
 		assert.strictEqual(JSON.stringify(gemini.sent), JSON.stringify([post(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro-preview-tts:generateContent?key=${KEY}`, json, { contents: [{ parts: [{ text: 'Hi' }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig } }, 'gemini')]));
 
-		// only the provider is named: the account of the region that has speech
-		const qwen = await service(works);
+		// only the provider is named: its only account
+		const qwen = await service(works, CREDS.filter(c => c.id !== 'us'));
 		const q = await qwen.s.synthesizeSpeech({ text: 'Hi', modelId: 'qwen3-tts-flash', providerId: 'aliyun', voice: 'cherry', language: 'english' });
 		assert.deepStrictEqual([q.success, q.format, q.audioBuffer && [...q.audioBuffer]], [true, 'wav', [...WAV]]);
 		assert.strictEqual(JSON.stringify(qwen.sent), JSON.stringify([
@@ -138,13 +138,47 @@ suite('CI-298 speech: the picked model and account only', () => {
 		assert.strictEqual(onlyOther.sent.length, 0, 'not just any enabled account');
 	});
 
+	test('no account on the card: the Default Model\'s one of that provider, else the only enabled one, else a message; never a switched-off one', async () => {
+		const ask = async (creds: object[], providerId: string, modelId: string, def?: string) => {
+			const { s, sent } = await service(works, creds);
+			if (def) {
+				s.setDefaultModel({ providerId: def === 'gem' ? 'gemini' : 'openai', modelId: 'chat', credentialId: def });
+			}
+			const r = await s.synthesizeSpeech({ text: 'Hi', modelId, providerId });
+			return { r, key: (sent[0]?.headers?.['Authorization'] as string | undefined), sent: sent.length };
+		};
+		const second = { id: 'oai2', name: 'Work OpenAI', providerId: 'openai', isEnabled: true };
+		assert.ok((await ask(CREDS, 'openai', 'tts-1')).r.success, 'the switched-off one does not count');
+		const several = await ask([...CREDS, second], 'openai', 'tts-1');
+		assert.deepStrictEqual([several.r.error, several.sent], ['Several accounts of the provider \'openai\' are switched on: My OpenAI, Work OpenAI. Pick one of them on the card at \'AI Model\'.', 0]);
+		assert.strictEqual((await ask([...CREDS, second], 'openai', 'tts-1', 'gem')).r.success, false, 'a Default Model of another provider does not help');
+		assert.ok((await ask([...CREDS, second], 'openai', 'tts-1', 'oai')).r.success);
+		assert.match((await ask(CREDS, 'aliyun', 'qwen3-tts-flash')).r.error!, /Ali US, Ali SG/);
+		assert.match((await ask(CREDS.filter(c => c.id === 'off'), 'openai', 'tts-1')).r.error!, /no enabled account/);
+		const creds = [...CREDS, second];
+		assert.strictEqual(ttsAccountOf(creds, 'openai', { providerId: 'openai', modelId: 'chat', credentialId: 'oai2' }).account, second);
+		assert.strictEqual(ttsAccountOf(creds, 'openai', { providerId: 'openai', modelId: 'chat', credentialId: 'off' }).account, undefined);
+	});
+
+	test('a stored voice the provider does not have: a message with its voices and no request; no voice: the first one', async () => {
+		for (const [credentialId, modelId, first] of [['oai', 'tts-1', 'alloy'], ['gem', 'gemini-x-tts', 'Kore'], ['sg', 'qwen3-tts-flash', 'Cherry']]) {
+			const { s, sent } = await service(works);
+			const bad = await s.synthesizeSpeech({ text: 'Hi', modelId, credentialId, voice: 'Nobody' });
+			assert.ok(bad.error!.startsWith(`The voice 'Nobody' does not exist for the speech model '${modelId}'. Pick one of its voices: ${first}, `), bad.error);
+			assert.strictEqual(sent.length, 0);
+			assert.ok((await s.synthesizeSpeech({ text: 'Hi', modelId, credentialId })).success);
+			assert.ok(String(sent[0].data).includes(`"${first}"`));
+		}
+	});
+
+	const STANDARD = { providerId: 'aliyun', modelId: 'qwen3-tts-flash', credentialId: 'sg', voice: 'Cherry' };
 	const PICK = { providerId: 'aliyun', modelId: 'qwen3-tts-flash', credentialId: 'sg', voice: 'Serena' };
 
 	test('Speech Model setting: the last pick counts at once, survives a restart, and "Not set" stays not set', async () => {
 		const storage = newStorage(CREDS);
 		const key = accountStorageKey('workbench.agentsManager.speechModel', storage);
 		const { s } = await service(works, CREDS, storage);
-		assert.strictEqual(s.getSpeechModel(), undefined);
+		assert.deepStrictEqual([s.getSpeechModel(), getGlobalSpeechModel()], [STANDARD, STANDARD], 'never touched: the standard one');
 		s.setDefaultModel({ providerId: 'openai', modelId: 'gpt-x', credentialId: 'oai' });
 		s.setDefaultSpeechModel({ providerId: 'openai', modelId: 'tts-1', credentialId: 'oai' });
 		s.setDefaultSpeechModel(PICK);
@@ -156,6 +190,21 @@ suite('CI-298 speech: the picked model and account only', () => {
 		assert.strictEqual(s.getSpeechModel(), undefined);
 		assert.strictEqual((await service(works, CREDS, storage)).s.getSpeechModel(), undefined, 'after a restart');
 		assert.strictEqual(s.getDefaultModel()?.modelId, 'gpt-x');
+	});
+
+	test('Speech Model setting: the standard one needs exactly one Alibaba Cloud account that can speak', () => {
+		const [us, sg] = [CREDS[3], CREDS[4]];
+		const id = (creds: typeof CREDS) => standardSpeechModel(creds)?.credentialId;
+		assert.deepStrictEqual([id(CREDS), id([us]), id([]), id([us, { ...sg, isEnabled: false }]), id([sg, { ...sg, id: 'sg2' }]), id([{ ...sg, isEnabled: false }, { ...sg, id: 'sg2' }])],
+			['sg', undefined, undefined, 'sg', undefined, 'sg2']);
+	});
+
+	test('Speech Model setting: a switched-off standard account is named, and nothing is sent', async () => {
+		const creds = CREDS.map(c => c.id === 'sg' ? { ...c, isEnabled: false } : c);
+		const { s, sent } = await service(works, creds);
+		const speech = s.getSpeechModel()!;
+		const r = await s.synthesizeSpeech({ text: 'hi', modelId: speech.modelId, providerId: speech.providerId, credentialId: speech.credentialId, voice: speech.voice });
+		assert.deepStrictEqual([r.success, r.error?.startsWith('The account Ali SG is switched off.'), sent.length], [false, true, 0]);
 	});
 
 	test('Speech Model setting: an old pick on a key is moved once and removed there; "Not set" does not bring it back', async () => {

@@ -30,17 +30,19 @@ suite('CI-298 TTS card and step: own model, else the Speech Model, else stop', (
 	let module: ICustomModule;
 	let speech: object | undefined;
 	let spoken: object[];
+	let failure: string | undefined;
 
 	setup(async () => {
 		speech = undefined;
 		spoken = [];
+		failure = undefined;
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
 		await fileService.writeFile(URI.joinPath(ROOT, '.agents', 'ticket.md'), VSBuffer.fromString('# WS\n\n- **Ticket Type**: Workspace\n- **Status**: Todo\n'));
 		module = { id: 'speak', name: 'Speak', color: '#06b6d4', fields: [] };
 		const credentials = {
 			getSpeechModel: () => speech,
-			synthesizeSpeech: async (o: object) => { spoken.push(o); return { success: true, audioBuffer: new Uint8Array([1, 2, 3]), format: 'wav' }; }
+			synthesizeSpeech: async (o: object) => { spoken.push(o); return failure ? { success: false, error: failure } : { success: true, audioBuffer: new Uint8Array([1, 2, 3]), format: 'wav' }; }
 		};
 		const accessor: ServicesAccessor = {
 			get: <T>(id: unknown): T => {
@@ -62,7 +64,7 @@ suite('CI-298 TTS card and step: own model, else the Speech Model, else stop', (
 	const card = (extra: object) => ({ id: 'say', label: 'Say', type: 'tts', defaultContent: 'Hello.', ...extra }) as ICustomField;
 
 	async function inTicket(field: ICustomField) {
-		module.fields = [{ id: 'title', label: 'Title', type: 'text' } as ICustomField, field];
+		module.fields = [{ id: 'title', label: 'Title', type: 'text' } as ICustomField, field, { id: 'next', label: 'Next', type: 'tts', targetModel: 'm', targetProvider: 'openai', defaultContent: '' } as ICustomField];
 		await fileService.writeFile(URI.joinPath(TICKET, '.agents', 'ticket.md'), VSBuffer.fromString('# T-1\n\n## Overview\n\n- **Ticket ID**: T-1\n- **Ticket Type**: speak\n- **Status**: Todo\n- **Priority**: Medium\n'));
 		return runtime.runTicket({ workspaceUri: ROOT, ticketIdOrPath: TICKET.fsPath, runBy: 'User' });
 	}
@@ -113,5 +115,21 @@ suite('CI-298 TTS card and step: own model, else the Speech Model, else stop', (
 			assert.match(error ?? '', /No speech model is picked for the card 'Say'\. Pick one in Settings > AI LLM Providers > Speech Model, or on the card at 'AI Model'\./);
 		}
 		assert.strictEqual(spoken.length, 0);
+	});
+
+	test('a failed request fails the card like any other: the whole error, no output for later cards; "Ignore error" as for an AI Prompt', async () => {
+		failure = 'The account X could not make speech with the model \'m\'.\nOriginal error: HTTP 500 {"error":"boom"}';
+		const own = { targetProvider: 'openai', targetModel: 'm' };
+		const stopped = await inTicket(card(own));
+		assert.strictEqual(stopped.success, false);
+		const step = stopped.stepResults.find(r => r.fieldLabel === 'Say')!;
+		assert.deepStrictEqual([step.status, step.error, step.output], ['failed', `Text to Speech 'Say' failed: ${failure}`, undefined]);
+		assert.ok(!stopped.stepResults.some(r => r.fieldLabel === 'Next'), 'the run stopped there');
+		assert.ok(!JSON.stringify(stopped.contextVariables).includes('TTS Error'));
+		// the rule of ignoreError.ts: a failed AI Prompt or TTS request is an exception, never an ignorable error result
+		const refused = await inTicket(card({ ...own, ignoreError: true }));
+		assert.strictEqual(refused.success, false);
+		assert.strictEqual(refused.stepResults.find(r => r.fieldLabel === 'Say')?.ignoreRefused, 'Not ignored: this is an exception, not an error result');
+		assert.ok(!refused.stepResults.some(r => r.fieldLabel === 'Next'));
 	});
 });

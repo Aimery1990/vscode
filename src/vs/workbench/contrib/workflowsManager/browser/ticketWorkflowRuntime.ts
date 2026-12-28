@@ -2738,36 +2738,35 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								const credService = this.instantiationService.invokeFunction(accessor => {
 									try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
 								});
-								if (credService && credService.synthesizeSpeech) {
-									const ttsRes = await credService.synthesizeSpeech({
-										text: interpolatedText,
-										modelId: targetModel,
-										credentialId: targetCredId || undefined,
-										providerId: targetProvider,
-										format: ttsFormat,
-										voice: ttsVoice,
-										language: ttsLanguage || undefined
-									});
-									if (ttsRes.success && ttsRes.audioBuffer) {
-										const attachDir = URI.joinPath(ticketUri, 'attachments');
-										if (!(await this.fileService.exists(attachDir))) {
-											await this.fileService.createFolder(attachDir);
-										}
-										const safeKey = this._cleanKey(fieldLabel) || 'tts_audio';
-										audioFileName = `tts_${safeKey}.${ttsRes.format || ttsFormat}`;
-										audioRelativePath = `attachments/${audioFileName}`;
-										const audioUri = URI.joinPath(ticketUri, audioRelativePath);
-										const audioBytes = ttsRes.audioBuffer;
-										await withTicketAttachmentChange(this.fileService, ticketUri, 'Workflow', () => this.fileService.writeFile(audioUri, VSBuffer.wrap(audioBytes)));
-										lastGenerated = new Date().toISOString();
-										lastSynthesizedText = interpolatedText;
-										stepOutput = audioRelativePath;
-									} else {
-										stepOutput = `[TTS Error: ${ttsRes.error || 'Synthesis failed'}]`;
-									}
-								} else {
-									stepOutput = '[TTS Error: Credential service unavailable]';
+								if (!credService?.synthesizeSpeech) {
+									throw new Error(`Text to Speech '${fieldLabel}': credential service unavailable.`);
 								}
+								const ttsRes = await credService.synthesizeSpeech({
+									text: interpolatedText,
+									modelId: targetModel,
+									credentialId: targetCredId || undefined,
+									providerId: targetProvider,
+									format: ttsFormat,
+									voice: ttsVoice,
+									language: ttsLanguage || undefined
+								});
+								if (!ttsRes.success || !ttsRes.audioBuffer) {
+									// CI-298: a failed card like any other (classifyStepFailure: an exception, as a failed AI Prompt), as in a workflow node
+									throw new Error(`Text to Speech '${fieldLabel}' failed: ${ttsRes.error || 'synthesis failed'}`);
+								}
+								const attachDir = URI.joinPath(ticketUri, 'attachments');
+								if (!(await this.fileService.exists(attachDir))) {
+									await this.fileService.createFolder(attachDir);
+								}
+								const safeKey = this._cleanKey(fieldLabel) || 'tts_audio';
+								audioFileName = `tts_${safeKey}.${ttsRes.format || ttsFormat}`;
+								audioRelativePath = `attachments/${audioFileName}`;
+								const audioUri = URI.joinPath(ticketUri, audioRelativePath);
+								const audioBytes = ttsRes.audioBuffer;
+								await withTicketAttachmentChange(this.fileService, ticketUri, 'Workflow', () => this.fileService.writeFile(audioUri, VSBuffer.wrap(audioBytes)));
+								lastGenerated = new Date().toISOString();
+								lastSynthesizedText = interpolatedText;
+								stepOutput = audioRelativePath;
 							} else {
 								stepOutput = '[TTS Skipped: Empty text]';
 							}

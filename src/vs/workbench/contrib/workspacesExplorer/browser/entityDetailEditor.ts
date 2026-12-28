@@ -59,9 +59,9 @@ import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, O
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { formatWorklogHeadingForDisplay, worklogHeading } from '../common/worklogTime.js';
 import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
-import { getGlobalSpeechModel, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
-import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
+import { getGlobalDefaultModel, getGlobalSpeechModel, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsVoiceFor, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
+import { reconcileTtsSelection, ttsAccountOf, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsModelsOfAccounts, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo, withAddedGlobalStatuses } from '../common/templateStatuses.js';
@@ -14904,14 +14904,16 @@ ${rawErr}
 				const voices = ttsVoicesFor(provId);
 				// without a model of its own the voice that will speak is shown, not written into the card
 				let shownVoice: string | undefined = activeModel ? activeVoice : ttsTargetOf({ ttsVoice: activeVoice }, getGlobalSpeechModel())?.ttsVoice;
-				if (activeModel && (!activeVoice || !voices.includes(activeVoice))) {
+				if (activeModel && !activeVoice) {
 					shownVoice = activeVoice = voices[0];
 					card.setAttribute('data-voice', activeVoice);
 				}
-				voices.forEach(v => {
+				// a stored voice this provider does not have stays the card's voice until the user picks another one
+				const unknownVoice = shownVoice && !voices.includes(shownVoice) ? shownVoice : undefined;
+				(unknownVoice ? [unknownVoice, ...voices] : voices).forEach(v => {
 					const opt = document.createElement('option');
 					opt.value = v;
-					opt.textContent = v;
+					opt.textContent = v === unknownVoice ? `${v} (not available)` : v;
 					if (v === shownVoice) { opt.selected = true; }
 					voiceSelect.appendChild(opt);
 				});
@@ -14928,7 +14930,7 @@ ${rawErr}
 
 				// Only the TTS models of the selected credential's provider (documented + TTS models in its cached list)
 				const onSpeechModel = loadedCredentials.length > 0 && credSelect?.value === '';
-				const combined: Array<{ id: string; badge?: string }> = onSpeechModel ? [] : ttsModelsFor(provId, selCred);
+				const combined: Array<{ id: string; badge?: string; account?: IAgentCredential }> = onSpeechModel ? ttsModelsOfAccounts(loadedCredentials) : ttsModelsFor(provId, selCred);
 
 				const q = filterQuery.trim().toLowerCase();
 				const filtered = q ? combined.filter(m => m.id.toLowerCase().includes(q)) : combined;
@@ -14939,7 +14941,7 @@ ${rawErr}
 					const empty = document.createElement('div');
 					empty.className = 'tts-model-empty';
 					empty.style.cssText = 'padding: 6px 8px; font-size: 11px; opacity: 0.75;';
-					empty.textContent = onSpeechModel ? 'Pick an account first to give this card a model of its own.' : combined.length === 0 ? 'This credential has no text-to-speech models.' : 'No matching model.';
+					empty.textContent = combined.length ? 'No matching model.' : onSpeechModel ? 'Your accounts have no text-to-speech models.' : 'This credential has no text-to-speech models.';
 					modelListEl.appendChild(empty);
 				}
 
@@ -14968,6 +14970,15 @@ ${rawErr}
 						card.setAttribute('data-model', activeModel);
 						if (selectedModelText) { selectedModelText.textContent = activeModel; }
 						if (modelDropdown) { modelDropdown.style.display = 'none'; }
+						if (m.account) {
+							// picked from the models of all accounts: the model brings its account
+							activeCredId = m.account.id;
+							activeProvider = m.account.providerId;
+							card.setAttribute('data-cred-id', activeCredId);
+							card.setAttribute('data-provider', activeProvider);
+							if (credSelect) { credSelect.value = activeCredId; }
+							applyProviderOptions('switch');
+						}
 						updateHeaderBadge();
 						this._saveTtsDataFromCard(card, fieldKey).catch(() => { });
 					};
@@ -15042,15 +15053,15 @@ ${rawErr}
 					speechOpt.value = '';
 					speechOpt.textContent = 'Speech Model (Settings)';
 					credSelect.appendChild(speechOpt);
-					if (activeModel && !activeCredId && activeProvider === 'aliyun') {
-						// No credential picked yet for Alibaba Cloud: the one whose region has TTS (e.g. Singapore)
-						activeCredId = pickQwenTtsCredential(loadedCredentials)?.id || '';
+					if (activeModel && !activeCredId) {
+						// CI-298: no account on the card: the one a run takes (none when several fit: the user picks)
+						activeCredId = ttsAccountOf(loadedCredentials, activeProvider, getGlobalDefaultModel()).account?.id || '';
 					}
 					loadedCredentials.forEach(c => {
 						const opt = document.createElement('option');
 						opt.value = c.id;
 						opt.textContent = `${c.name} (${providerLabel(c.providerId)})`;
-						if (activeModel && (c.id === activeCredId || (!activeCredId && c.providerId === activeProvider))) {
+						if (activeModel && c.id === activeCredId) {
 							opt.selected = true;
 							activeCredId = c.id;
 							activeProvider = c.providerId;
@@ -15059,7 +15070,7 @@ ${rawErr}
 					});
 					const sel = activeModel ? loadedCredentials.find(c => c.id === activeCredId) : undefined;
 					if (activeModel && !sel) {
-						// CI-298: the card's own account is switched off or gone: it stays the card's account, no other one is taken
+						// CI-298: the card's own account is switched off, gone or still to be picked: it stays the card's account, no other one is taken
 						const off = document.createElement('option');
 						off.value = MISSING_TTS_ACCOUNT;
 						off.textContent = ttsMissingAccountLabel(allCredentials, activeCredId, activeProvider);
@@ -26891,6 +26902,8 @@ ${rawErr}
 								)
 							))
 						))),
+						// CI-298: the whole error of the last run, also while the AI section is folded
+						...(lastStepRes?.status === 'failed' && lastStepRes.error ? [$('div.tts-run-error', { role: 'alert', style: 'padding: 6px 0; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--vscode-errorForeground, #f87171);' }, textOf(lastStepRes.error))] : []),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' },
 							$('div', { style: 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 6px; background: rgba(236, 72, 153, 0.05); border: 1px solid rgba(236, 72, 153, 0.22);' },
 								$('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' },

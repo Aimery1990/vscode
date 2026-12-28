@@ -66,8 +66,8 @@ import { IWebContentExtractorService, WebContentExtractResult } from '../../../.
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
 import { renderVariableTable } from './variableTableView.js';
 import { IAgentCredentialService, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, getGlobalSpeechModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
-import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
+import { defaultTtsVoiceFor, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
+import { reconcileTtsSelection, ttsAccountOf, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsModelsOfAccounts, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsMissingAccountLabel, ttsModelLabel, ttsTargetOf } from '../common/ttsCardSettings.js';
 import { openComponentDetail } from './componentDetailEditorInput.js';
 import { ISqliteSqlLogOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -6799,11 +6799,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const voices = ttsVoicesFor(providerId);
 						// without a model of its own the voice that will speak is shown, not written into the card
 						let shownVoice = field.targetModel ? field.ttsVoice : ttsTargetOf(field, getGlobalSpeechModel())?.ttsVoice;
-						if (field.targetModel && (!field.ttsVoice || !voices.includes(field.ttsVoice))) {
+						if (field.targetModel && !field.ttsVoice) {
 							shownVoice = field.ttsVoice = voices[0];
 						}
-						voices.forEach(v => {
-							const opt = append(voiceSelect, $('option', { value: v }, v)) as HTMLOptionElement;
+						// a stored voice this provider does not have stays the card's voice until the user picks another one
+						const unknownVoice = shownVoice && !voices.includes(shownVoice) ? shownVoice : undefined;
+						(unknownVoice ? [unknownVoice, ...voices] : voices).forEach(v => {
+							const opt = append(voiceSelect, $('option', { value: v }, v === unknownVoice ? `${v} (not available)` : v)) as HTMLOptionElement;
 							if (v === shownVoice) {
 								opt.selected = true;
 							}
@@ -6831,7 +6833,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						// Only the TTS models of the selected credential's provider (documented + TTS models in its cached list)
 						const selectedCred = loadedCredentials.find(c => c.id === credSelect.value);
 						const onSpeechModel = loadedCredentials.length > 0 && !credSelect.value;
-						const combined: Array<{ id: string; badge?: string }> = onSpeechModel ? [] : ttsModelsFor(provId, selectedCred);
+						const combined: Array<{ id: string; badge?: string; account?: IAgentCredential }> = onSpeechModel ? ttsModelsOfAccounts(loadedCredentials) : ttsModelsFor(provId, selectedCred);
 
 						const q = filterText.trim().toLowerCase();
 						const filtered = q ? combined.filter(m => m.id.toLowerCase().includes(q)) : combined;
@@ -6840,7 +6842,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							filtered.unshift({ id: filterText.trim(), badge: 'Custom ID' });
 						}
 						if (filtered.length === 0) {
-							append(modelListContainer, $('div.tts-model-empty', { style: 'padding: 6px 8px; font-size: 11px; opacity: 0.75;' }, combined.length === 0 ? (loadedCredentials.length && !credSelect.value ? 'Pick an account first to give this card a model of its own.' : 'This credential has no text-to-speech models.') : 'No matching model.'));
+							append(modelListContainer, $('div.tts-model-empty', { style: 'padding: 6px 8px; font-size: 11px; opacity: 0.75;' }, combined.length ? 'No matching model.' : onSpeechModel ? 'Your accounts have no text-to-speech models.' : 'This credential has no text-to-speech models.'));
 						}
 
 						filtered.forEach(m => {
@@ -6865,6 +6867,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								field.targetModel = m.id;
 								modelBtnLabel.textContent = m.id;
 								modelDropdown.style.display = 'none';
+								if (m.account) {
+									// picked from the models of all accounts: the model brings its account
+									field.targetCredentialId = m.account.id;
+									field.targetProvider = m.account.providerId;
+									credSelect.value = m.account.id;
+									applyProviderOptions('switch');
+								}
 								this._syncDraft();
 							};
 						});
@@ -6924,12 +6933,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 						if (loadedCredentials.length > 0) {
 							const speechOpt = append(credSelect, $('option', { value: '' }, 'Speech Model (Settings)')) as HTMLOptionElement;
-							// No credential picked yet for Alibaba Cloud: the one whose region has TTS (e.g. Singapore)
-							const preferredId = field.targetCredentialId || (field.targetProvider === 'aliyun' ? pickQwenTtsCredential(loadedCredentials)?.id : undefined);
+							// CI-298: no account on the card: the one a run takes (none when several fit: the user picks)
+							const preferredId = field.targetCredentialId || ttsAccountOf(loadedCredentials, field.targetProvider || 'gemini', getGlobalDefaultModel()).account?.id;
 							let matched = false;
 							loadedCredentials.forEach(c => {
 								const opt = append(credSelect, $('option', { value: c.id }, `${c.name} (${c.providerId === 'aliyun' ? QWEN_TTS_PROVIDER_LABEL : c.providerId.toUpperCase()})`)) as HTMLOptionElement;
-								if (field.targetModel && !matched && (preferredId === c.id || (!preferredId && field.targetProvider === c.providerId))) {
+								if (field.targetModel && !matched && preferredId === c.id) {
 									opt.selected = true;
 									matched = true;
 								}
@@ -6940,7 +6949,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								return;
 							}
 							if (!matched) {
-								// CI-298: the card's own account is switched off or gone: it stays the card's account, no other one is taken
+								// CI-298: the card's own account is switched off, gone or still to be picked: it stays the card's account, no other one is taken
 								const off = append(credSelect, $('option', { value: MISSING_TTS_ACCOUNT }, ttsMissingAccountLabel(allCredentials, field.targetCredentialId, field.targetProvider))) as HTMLOptionElement;
 								off.selected = true;
 								applyProviderOptions('load');

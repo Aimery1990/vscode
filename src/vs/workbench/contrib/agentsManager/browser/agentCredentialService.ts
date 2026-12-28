@@ -20,7 +20,8 @@ import { isThinkingKnown } from '../../aiAgent/common/agentEffort.js';
 import type { AgentEffort, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
 import { levelsFromModelList } from '../../aiAgent/common/thinkingLevels.js';
 import { thinkingEndpointKey, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
-import { aliyunCredentialBaseUrl, pickQwenTtsCredential, QwenTtsHttp, qwenTtsCredentialError, speechServiceError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
+import { aliyunCredentialBaseUrl, QwenTtsHttp, qwenTtsCredentialError, speechServiceError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
+import { standardSpeechModel, ttsAccountOf, ttsVoicesFor, unknownTtsVoiceMessage } from '../common/ttsProviderOptions.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { accountSecretKey, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
@@ -185,8 +186,12 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 
 	/** Read from the storage every time: the last pick counts at once, in every window. */
 	getSpeechModel(): ISpeechModelReference | undefined {
+		const stored = this.storageService.get(this.speechModelStorageKey, StorageScope.PROFILE);
+		if (stored === undefined) {
+			return standardSpeechModel(this._credentials);
+		}
 		try {
-			const p = JSON.parse(this.storageService.get(this.speechModelStorageKey, StorageScope.PROFILE) || 'null');
+			const p = JSON.parse(stored || 'null');
 			const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
 			const providerId = text(p?.providerId), modelId = text(p?.modelId), credentialId = text(p?.credentialId), voice = text(p?.voice);
 			return providerId && modelId ? { providerId, modelId, ...(credentialId ? { credentialId } : {}), ...(voice ? { voice } : {}) } : undefined;
@@ -196,7 +201,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 	}
 
 	setDefaultSpeechModel(ref: ISpeechModelReference | undefined): void {
-		// "Not set" is stored as null, so that an old pick on a key (moveOldSpeechModel) never comes back
+		// "Not set" is stored as null, so that neither the standard one nor an old pick on a key (moveOldSpeechModel) comes back
 		this.storageService.store(this.speechModelStorageKey, JSON.stringify(ref ?? null), StorageScope.PROFILE, StorageTarget.USER);
 	}
 
@@ -1119,21 +1124,16 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				return { success: false, error: `The account ${cred.name} is switched off. Switch it on under Settings > AI LLM Providers, or pick another speech model.` };
 			}
 		} else {
-			if (options.providerId === ALIYUN_PROVIDER_ID || (!options.providerId && /^qwen.*tts/i.test(sanitizedModel))) {
-				// No credential picked: the Alibaba Cloud credential whose region has TTS (e.g. Singapore), not the first one (often US)
-				cred = pickQwenTtsCredential(this._credentials);
+			// Neither account nor provider: the provider the model's own name tells
+			const name = sanitizedModel.toLowerCase();
+			const provider = options.providerId || (name.includes('gemini') ? 'gemini' : /^qwen.*tts/.test(name) ? ALIYUN_PROVIDER_ID : name.startsWith('tts-') || name.includes('gpt') ? 'openai' : undefined);
+			const choice = provider ? ttsAccountOf(this._credentials, provider, this._defaultModel) : undefined;
+			if (choice && !choice.account && choice.enabled.length > 1) {
+				return { success: false, error: `Several accounts of the provider '${provider}' are switched on: ${choice.enabled.map(c => c.name).join(', ')}. Pick one of them on the card at 'AI Model'.` };
 			}
+			cred = choice?.account;
 			if (!cred && options.providerId) {
-				cred = this._credentials.find(c => (c.id === options.providerId || c.providerId === options.providerId || c.name.toLowerCase() === options.providerId!.toLowerCase()) && c.isEnabled !== false);
-				if (!cred) {
-					return { success: false, error: `There is no enabled account for the picked provider '${options.providerId}'. Add one or switch it on under Settings > AI LLM Providers, or pick another speech model.` };
-				}
-			}
-			if (!cred) {
-				// Neither account nor provider: the provider the model's own name tells
-				const name = sanitizedModel.toLowerCase();
-				const namedProvider = name.includes('gemini') ? 'gemini' : /^qwen.*tts/.test(name) ? ALIYUN_PROVIDER_ID : name.startsWith('tts-') || name.includes('gpt') ? 'openai' : undefined;
-				cred = namedProvider ? this._credentials.find(c => c.providerId === namedProvider && c.isEnabled !== false) : undefined;
+				return { success: false, error: `There is no enabled account for the picked provider '${options.providerId}'. Add one or switch it on under Settings > AI LLM Providers, or pick another speech model.` };
 			}
 			if (!cred) {
 				return { success: false, error: `No account is picked for the speech model '${sanitizedModel}', and no enabled account fits it. Pick an account, or add one under Settings > AI LLM Providers.` };
@@ -1145,6 +1145,14 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		if (regionError) {
 			return { success: false, error: regionError };
 		}
+
+		// CI-298: no voice: the provider's first one; a voice the provider does not have is an error (a custom endpoint has its own)
+		const voices = ttsVoicesFor(cred.providerId);
+		const knownVoice = voice ? voices.find(v => v.toLowerCase() === voice.toLowerCase()) : voices[0];
+		if (!knownVoice && ['openai', 'gemini', ALIYUN_PROVIDER_ID].includes(cred.providerId)) {
+			return { success: false, error: unknownTtsVoiceMessage(voice, sanitizedModel, voices) };
+		}
+		const selectedVoice = knownVoice ?? voice;
 
 		const apiKey = await this.getApiKey(cred.id);
 		if (!apiKey) {
@@ -1185,7 +1193,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					apiKey,
 					regionUrl: aliyunCredentialBaseUrl(cred),
 					model: sanitizedModel,
-					voice,
+					voice: selectedVoice,
 					language: options.language,
 					http
 				});
@@ -1194,8 +1202,6 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				}
 				return { success: true, audioBuffer: qwen.audio, mimeType: qwen.mimeType, format: qwen.format };
 			} else if (cred.providerId === 'gemini') {
-				const geminiVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Zephyr', 'Leda', 'Orus'];
-				const selectedGeminiVoice = geminiVoices.find(v => v.toLowerCase() === voice.toLowerCase()) || 'Kore';
 
 				const model = sanitizedModel.replace(/^models\//, '');
 				const isDedicatedTtsModel = model.toLowerCase().includes('-tts');
@@ -1211,7 +1217,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 						speechConfig: {
 							voiceConfig: {
 								prebuiltVoiceConfig: {
-									voiceName: selectedGeminiVoice
+									voiceName: selectedVoice
 								}
 							}
 						}
@@ -1254,9 +1260,6 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				const baseEndpoint = cred.providerId === 'openai' ? 'https://api.openai.com/v1' : (cred.customUrl || getDefaultBaseUrl(cred.providerId));
 				const cleanBase = baseEndpoint.replace(/\/chat\/completions\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/audio\/speech\/?$/, '').replace(/\/$/, '');
 				const speechUrl = `${cleanBase}/audio/speech`;
-
-				const openaiVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer', 'verse'];
-				const selectedVoice = openaiVoices.find(v => v.toLowerCase() === voice.toLowerCase()) || (cred.providerId === 'custom-openai' && voice ? voice : 'alloy');
 
 				const payload = {
 					model: sanitizedModel,

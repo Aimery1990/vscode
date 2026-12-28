@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	aliyunCredentialBaseUrl, concatWavFiles, IQwenTtsHttpRequest, IQwenTtsHttpResponse, mapQwenTtsError, parseWav, pickQwenTtsCredential, QWEN_TTS_US_REGION_ERROR, QwenTtsHttp,
+	aliyunCredentialBaseUrl, concatWavFiles, IQwenTtsHttpRequest, IQwenTtsHttpResponse, mapQwenTtsError, parseWav, QWEN_TTS_US_REGION_ERROR, QwenTtsHttp,
 	qwenTtsCredentialError, resolveQwenTtsEndpoint, splitTextForQwenTts, synthesizeQwenSpeech, wrapPcmInWav
 } from '../../common/qwenTts.js';
 
@@ -63,11 +63,10 @@ suite('Qwen TTS (CI-29)', () => {
 		assert.strictEqual(resolveQwenTtsEndpoint('https://ws-abc123.us-east-1.maas.aliyuncs.com/compatible-mode/v1').error, QWEN_TTS_US_REGION_ERROR);
 	});
 
-	test('credentials: no customUrl means US (the provider default); the Singapore credential is picked automatically', () => {
+	test('credentials: no customUrl means US (the provider default); only the Singapore one can speak', () => {
 		const us = { id: 'u', name: 'Aliyun', providerId: 'aliyun', customUrl: 'https://dashscope-us.aliyuncs.com/compatible-mode/v1' };
 		const usDefault = { id: 'd', name: 'Aliyun default', providerId: 'aliyun' };
 		const sg = { id: 's', name: 'Aliyun Singapore', providerId: 'aliyun', customUrl: 'https://ws-abc123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' };
-		const sgOff = { ...sg, id: 'x', isEnabled: false };
 		const gem = { id: 'g', name: 'Gemini', providerId: 'gemini' };
 		assert.strictEqual(aliyunCredentialBaseUrl(usDefault), 'https://dashscope-us.aliyuncs.com/compatible-mode/v1');
 		assert.strictEqual(qwenTtsCredentialError(us), QWEN_TTS_US_REGION_ERROR);
@@ -75,8 +74,6 @@ suite('Qwen TTS (CI-29)', () => {
 		assert.strictEqual(qwenTtsCredentialError(sg), undefined);
 		assert.strictEqual(qwenTtsCredentialError(gem), undefined);
 		assert.strictEqual(qwenTtsCredentialError(undefined), undefined);
-		assert.strictEqual(pickQwenTtsCredential([gem, us, usDefault, sgOff, sg])?.id, 's');
-		assert.strictEqual(pickQwenTtsCredential([gem, us]), undefined);
 	});
 
 	test('request: endpoint, body, auth header; the key never appears in logs; download without the key', async () => {

@@ -126,12 +126,14 @@ export function ttsModelLabel(model: string | undefined, speech: ISpeechModelRef
 	return set(model) ? model! : speech ? `Speech Model (${speech.modelId})` : 'Pick a model';
 }
 
-/** CI-298: the entry of a card's account list for its own account when that is switched off or gone. */
+/** CI-298: the entry of a card's account list for its own account when that is switched off, gone, or still to be picked. */
 export const MISSING_TTS_ACCOUNT = 'missing-tts-account';
 
-export function ttsMissingAccountLabel(credentials: ReadonlyArray<{ readonly id: string; readonly name: string }>, credentialId: string | undefined, providerId: string | undefined): string {
+export function ttsMissingAccountLabel(credentials: ReadonlyArray<{ readonly id: string; readonly name: string; readonly providerId: string; readonly isEnabled?: boolean }>, credentialId: string | undefined, providerId: string | undefined): string {
 	const cred = credentials.find(c => c.id === credentialId);
-	return cred ? `${cred.name} (switched off)` : credentialId ? 'Account not found' : `No enabled account (${(providerId || '').toUpperCase()})`;
+	const provider = (providerId || '').toUpperCase();
+	return cred ? `${cred.name} (switched off)` : credentialId ? 'Account not found'
+		: credentials.some(c => c.isEnabled !== false && c.providerId === providerId) ? `Pick an account (${provider})` : `No enabled account (${provider})`;
 }
 
 /** CI-298: why a card or step cannot speak: no model on it and no Speech Model. */

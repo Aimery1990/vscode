@@ -6,7 +6,7 @@
 // really produce, and how a stored card / node selection is corrected when it does not fit (e.g. Alibaba Cloud with a
 // Gemini model and the Kore voice). Used by the ticket card, the template designer and the workflow node editor.
 
-import { ALIYUN_PROVIDER_ID, ISpeechModelReference } from './agentsManager.js';
+import { ALIYUN_PROVIDER_ID, IAgentModelReference, ISpeechModelReference } from './agentsManager.js';
 import { QWEN_TTS_MODELS, QWEN_TTS_VOICES, qwenTtsCredentialError } from './qwenTts.js';
 
 export interface ITtsModelOption {
@@ -88,6 +88,11 @@ export function ttsModelsFor(providerId: string | undefined, cred?: ITtsCredenti
 	return out;
 }
 
+/** CI-298: the TTS models of all accounts, for a card without an account: picking one picks its account too. */
+export function ttsModelsOfAccounts<T extends ITtsCredentialLike & { readonly name: string }>(accounts: readonly T[]): (ITtsModelOption & { readonly account: T })[] {
+	return accounts.filter(a => Object.keys(CACHED_TTS_MODEL).includes(a.providerId)).flatMap(a => ttsModelsFor(a.providerId, a).map(m => ({ id: m.id, badge: a.name, account: a })));
+}
+
 export function ttsVoicesFor(providerId: string | undefined): readonly string[] {
 	const key = providerKey(providerId);
 	return key === ALIYUN_PROVIDER_ID ? QWEN_TTS_VOICES : key === 'openai' ? OPENAI_VOICES : key === 'custom-openai' ? CUSTOM_OPENAI_VOICES : GEMINI_VOICES;
@@ -118,6 +123,31 @@ export interface IReconciledTtsSelection {
 	readonly changed: ReadonlyArray<'model' | 'voice' | 'format'>;
 	/** Set when the credential cannot do TTS at all (e.g. the Alibaba Cloud US (Virginia) region). */
 	readonly unavailable?: string;
+}
+
+/**
+ * CI-298: the account for a provider when no account is picked: the one of the user's Default Model when it is of this
+ * provider, else the only one that is switched on. With several (`enabled`) none is taken: the user picks one.
+ */
+export function ttsAccountOf<T extends { readonly id: string; readonly providerId: string; readonly name: string; readonly isEnabled?: boolean }>(credentials: readonly T[], providerId: string, defaultModel: IAgentModelReference | undefined): { readonly account: T | undefined; readonly enabled: readonly T[] } {
+	const enabled = credentials.filter(c => c.isEnabled !== false && (c.id === providerId || c.providerId === providerId || c.name.toLowerCase() === providerId.toLowerCase()));
+	return { account: enabled.find(c => c.id === defaultModel?.credentialId) ?? (enabled.length === 1 ? enabled[0] : undefined), enabled };
+}
+
+export function unknownTtsVoiceMessage(voice: string, model: string, voices: readonly string[]): string {
+	return `The voice '${voice}' does not exist for the speech model '${model}'. Pick one of its voices: ${voices.join(', ')}.`;
+}
+
+/**
+ * CI-298: the Speech Model as long as the user has not touched the setting: qwen3-tts-flash with the voice Cherry, on the
+ * Alibaba Cloud account whose region can speak (also when it is switched off: speaking then names it). Without such an
+ * account, or with several to choose from: undefined, the user picks.
+ */
+export function standardSpeechModel(credentials: readonly ITtsCredentialLike[]): ISpeechModelReference | undefined {
+	const able = credentials.filter(c => c.providerId === ALIYUN_PROVIDER_ID && qwenTtsCredentialError(c) === undefined);
+	const enabled = able.filter(c => c.isEnabled !== false);
+	const from = enabled.length ? enabled : able;
+	return from.length === 1 ? { providerId: ALIYUN_PROVIDER_ID, modelId: 'qwen3-tts-flash', credentialId: from[0].id, voice: 'Cherry' } : undefined;
 }
 
 export interface ISpeechModelGroup {
@@ -158,9 +188,9 @@ export function speechModelGroups(credentials: ReadonlyArray<ITtsCredentialLike 
 }
 
 /**
- * Keeps what fits the provider / credential and resets voice and format to the first valid option. CI-298: a stored model
- * is never replaced by another one; when the user changes the account (`accountChanged`) and the model does not belong to
- * the new one, the card has no model of its own any more.
+ * Keeps what fits the provider / credential; an empty voice and a format it does not have become the first valid option.
+ * CI-298: a stored model or voice is never replaced by another one (making audio then says what is wrong); when the user changes the account (`accountChanged`) and the model does not belong to
+ * the new one, the card has no model of its own any more, and an unknown voice becomes the first one.
  */
 export function reconcileTtsSelection(providerId: string | undefined, cred: ITtsCredentialLike | undefined, sel: ITtsSelection, accountChanged = false): IReconciledTtsSelection {
 	const changed: Array<'model' | 'voice' | 'format'> = [];
@@ -179,7 +209,7 @@ export function reconcileTtsSelection(providerId: string | undefined, cred: ITts
 	const matchedVoice = voices.find(v => v.toLowerCase() === voice.toLowerCase());
 	if (matchedVoice) {
 		voice = matchedVoice;
-	} else {
+	} else if (!voice || accountChanged) {
 		voice = voices[0];
 		changed.push('voice');
 	}
