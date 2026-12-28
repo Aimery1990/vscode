@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { childrenOf, countedCases, currentAttempt, currentStep, IAsking, IJob, IJobCase, IJobStep, IJobTask, ITrying, JobEvent, JobRole, leafTasks, planSteps, taskOf, taskOfId } from './jobModel.js';
-import { isCorrecting, lookNow, oneStep, stagesInGraph } from './jobStages.js';
+import { casesFor, isCorrecting, lookNow, oneStep, stageAt, stagesInGraph, worksOnAll } from './jobStages.js';
 import { IReplyNow, RepliesNow } from './repliesNow.js';
 import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from '../codingTools.js';
 
@@ -190,6 +190,10 @@ const DOES: Readonly<Record<string, string>> = {
 const WRITES_LIST = 'write down what was asked for';
 const COMPARES_SEEN = 'compare what was seen with what was asked for';
 
+/** A list that is longer says nothing to a reader. */
+const MOST_NAMES = 4;
+const namesOf = (ids: readonly string[]) => ids.length > MOST_NAMES ? `${ids.length} requirements` : listOf(ids);
+
 /** The list of the requirements is being written: there is none yet. */
 export const isListing = (job: IJob) => !!job.oneAi && !job.requirements.length && job.asking.some(a => a.what === WRITES_LIST);
 
@@ -213,7 +217,14 @@ export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: Repli
 	if (look) {
 		const compares = job.asking.find(x => x.what === COMPARES_SEEN);
 		const began = events.findLast(e => e.e === 'checking');
-		const what = checking.length ? listOf(checking) : look === 'corrections' ? `the corrections of ${listOf(job.toCorrect)}` : wanted.length > 1 ? `all ${wanted.length} requirements` : 'the finished work';
+		const what = checking.length ? namesOf(checking) : look === 'corrections' ? `the corrections of ${namesOf(job.toCorrect)}` : wanted.length > 1 ? `all ${wanted.length} requirements` : 'the finished work';
+		const run = a.tries?.findLast(t => t.ms === undefined);
+		if (run) {
+			// (one that is for no case says nothing of the requirement before it)
+			const mine = [...casesFor(job)].filter(([, cases]) => cases.some(c => run.cases.includes(c.id))).map(([id]) => id);
+			const on = mine.length || !run.cases.length ? mine : checking;
+			return { words: `running a command${on.length ? ` to check ${namesOf(on)}` : ''}`, since: Date.parse(run.at), place: ['Check', checking.length + checked.length ? `${checked.length} of ${wanted.length} tried` : ''].filter(x => x).join(', ') };
+		}
 		const place = checking.length + checked.length ? `${checked.length} of ${wanted.length} tried` : undefined;
 		return { ...(compares ? { words: 'comparing what came out with what you asked for', since: since(compares) } : { words: `checking ${what}`, since: began && Date.parse(began.at) }), place: ['Check', place].filter(x => x).join(', ') };
 	}
@@ -222,10 +233,10 @@ export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: Repli
 	const reply = call ? undefined : replies?.of('executor', step.id);
 	const doing: IAtWork = call ? { words: DOES[call.tool] ?? `using the tool "${call.tool.replace(/^anyagent_/, '').replace(/_/g, ' ')}"`, since: began && Date.parse(began.at) }
 		: reply ? { words: replyWords(reply, true), since: reply.since } : { words: a.report ? 'finishing' : 'working' };
-	const stage = stagesInGraph(job).find(s => s.stage!.id === job.stageNow);
+	const stage = stagesInGraph(job).find(s => s.stage!.id === stageAt(job));
 	const place = [
-		isCorrecting(job) && job.toCorrect.length ? `Corrections: ${listOf(job.toCorrect)}` : '',
-		working.length ? working.length < wanted.length || wanted.length === 1 ? listOf(working) : 'all requirements' : '',
+		isCorrecting(job) && job.toCorrect.length ? `Corrections: ${namesOf(job.toCorrect)}` : '',
+		working.length && (working.length < wanted.length || wanted.length === 1) ? namesOf(working) : working.length || worksOnAll(job) ? 'all requirements' : '',
 		stage ? `${stage.id} ${stage.stage!.title}` : ''
 	].filter(x => x).join(' \u00b7 ');
 	return { ...doing, ...(place ? { place } : {}) };

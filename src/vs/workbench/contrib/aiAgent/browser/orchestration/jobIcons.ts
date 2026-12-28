@@ -120,6 +120,13 @@ export const CASE_VISUALS: Readonly<Record<CaseResult, IJobVisual>> = {
 	not_run: { icon: Codicon.circleSlash, tone: 'muted' }
 };
 
+/** UI-246: a command of the look. It came to its end: that says nothing about right or wrong. */
+export const TRY_VISUALS: Readonly<Record<'running' | 'ended' | 'not_run', IJobVisual>> = {
+	running: RUNS,
+	ended: { icon: Codicon.terminal, tone: 'muted' },
+	not_run: NEVER_TRIED
+};
+
 /** A tool call of the Executor. */
 export const ACTION_VISUALS: Readonly<Record<IJobAction['state'], IJobVisual>> = {
 	running: RUNS,

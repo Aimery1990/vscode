@@ -854,9 +854,16 @@
 /* what belongs to a requirement stands under its words, behind its icon */
 .job-req > .job-done-for,
 .job-req > .job-checks,
+.job-req > .job-try,
 .job-req > .job-last-call,
 .job-req > .job-small {
 	margin-left: 22px;
+}
+
+/* the commands of a check stand under its words */
+.job-tries-of {
+	margin-left: 36px;
+	min-width: 0;
 }
 
 /* ---------------- the graph ---------------- */

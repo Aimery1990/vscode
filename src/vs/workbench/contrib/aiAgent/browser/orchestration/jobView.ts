@@ -16,12 +16,12 @@ import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCh
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
-import { actionsFor, casesFor, IStageNow, oneStep, requirementStands, Stands, STANDS_LABELS, standsLine, stagesInGraph, stagesOf, stageWords, triedIn } from '../../common/orchestration/jobStages.js';
+import { actionsFor, casesFor, IStageNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor } from '../../common/orchestration/jobStages.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, tryRow, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -800,8 +800,9 @@ export class JobView extends Disposable {
 		const s = this.screen;
 		const actions = actionsFor(s.job);
 		const cases = casesFor(s.job);
+		const tries = triesFor(s.job, s.live);
 		return r => group(`r ${r.id}`, 'job-req', [
-			this.requirementHead(r), ...this.requirementWhy(r), ...this.doneFor(r, actions.get(r.id) ?? []), ...this.checksOf(r, cases.get(r.id) ?? [])
+			this.requirementHead(r), ...this.requirementWhy(r), ...this.doneFor(r, actions.get(r.id) ?? []), ...this.checksOf(r, cases.get(r.id) ?? [], tries)
 		], { 'data-req': r.id, 'data-state': requirementStands(s.job, r, s.live), 'data-row': requirementKey(r.id) });
 	}
 
@@ -818,29 +819,39 @@ export class JobView extends Disposable {
 	}
 
 	/** As soon as something of it was tried, or the check goes on; before that its cases are among what the AI understood. */
-	private checksOf(r: IJobRequirement, cases: readonly IJobCase[]): IKeyedPart[] {
+	private checksOf(r: IJobRequirement, cases: readonly IJobCase[], tries: ReadonlyMap<string, readonly ITryOf[]>): IKeyedPart[] {
 		const s = this.screen;
 		const step = oneStep(s.job);
 		const stands = requirementStands(s.job, r, s.live);
 		// (what came out before says nothing while it is tried again)
 		const isTried = stands === 'checking' || stands === 'tried';
 		const all = step ? cases.map(c => ({ c, a: isTried ? undefined : triedIn(step, c.id) })) : [];
-		if (!step || !all.length || !isTried && !all.some(x => x.a)) {
+		if (!step || !all.length || !isTried && !all.some(x => x.a || tries.has(x.c.id))) {
 			return [];
 		}
 		const count = (got: string) => all.filter(({ c, a }) => outcomeOf(a, c.id)?.got === got).length;
 		const [passed, failed] = [count('pass'), count('fail')];
+		// (the run ended before the look said what came out)
+		const open = all.filter(({ c, a }) => !a && tries.has(c.id)).length;
 		const words: (string | Toned)[] = [plural(all.length, 'check'), ...(isTried ? [stands === 'tried' ? 'no result yet' : 'checking'] : [
-			...(passed ? [passed === all.length ? 'all passed' : `${passed} passed`] : []), ...(failed ? [[`${failed} failed`, 'bad'] as const] : []), ...(passed + failed < all.length ? [`${all.length - passed - failed} not tried`] : [])
+			...(passed ? [passed === all.length ? 'all passed' : `${passed} passed`] : []), ...(failed ? [[`${failed} failed`, 'bad'] as const] : []), ...(open ? [`${open} without a result`] : []), ...(passed + failed + open < all.length ? [`${all.length - passed - failed - open} not tried`] : [])
 		])];
 		const task = taskOf(s.job, taskOfId(step.id))!;
+		const key = checksKey(r.id);
+		const running = new Set(s.isOpen(key) ? [] : cases.flatMap(c => tries.get(c.id) ?? []).filter(x => x.runs));
 		return [fold(s, {
-			key: checksKey(r.id), cls: 'job-checks', sig: sigOf(words), row: () => [rowWords(['How it was checked'], words)],
-			body: () => all.map(({ c, a }) => {
+			key, cls: 'job-checks', sig: sigOf(words), row: () => [rowWords(['How it was checked'], words)],
+			body: () => all.flatMap(({ c, a }) => {
 				const got = outcomeOf(a, c.id)?.got;
-				return caseRow(s, task, step, a ?? currentAttempt(step), c, { key: `k:${r.id}:${c.id}`, stands: got === 'fail' ? ['failed', 'bad'] : got === 'pass' ? 'passed' : got ? 'not tried' : stands === 'checking' ? 'checking' : 'no result yet' });
+				const under = `k:${r.id}:${c.id}`;
+				const mine = tries.get(c.id) ?? [];
+				const waits = stands === 'checking' ? 'checking' : isTried ? 'no result yet' : mine.length ? 'no result' : 'not tried';
+				return [
+					caseRow(s, task, step, a ?? currentAttempt(step), c, { key: under, stands: got === 'fail' ? ['failed', 'bad'] : got === 'pass' ? 'passed' : got ? 'not tried' : waits }),
+					...(mine.length ? [group(`tries ${c.id}`, 'job-tries-of', mine.map(x => tryRow(s, step, x, under)))] : [])
+				];
 			})
-		})];
+		}), ...[...running].map(x => tryRow(s, step, x, `${key}:now`))];
 	}
 
 	/** Everything in the order it was done, with all that belongs to no requirement: a part of its own, not of the last requirement. */
@@ -1403,7 +1414,7 @@ function placeOf(ev: JobEvent): string | undefined {
 		case 'req': case 'req_state': case 'task': case 'step': case 'step_state': return ev.id;
 		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'start_now': case 'plan': case 'artifact': case 'result': case 'question': return ev.task;
 		case 'case': case 'case_before': case 'case_out': return stepOfId(ev.id);
-		case 'attempt': case 'report': case 'changed': case 'checking': case 'trying': case 'got': case 'judge': case 'known': return ev.on;
+		case 'attempt': case 'report': case 'changed': case 'checking': case 'look_try': case 'trying': case 'got': case 'judge': case 'known': return ev.on;
 		case 'use': case 'asks': return ev.on ?? ev.task;
 		default: return undefined;
 	}

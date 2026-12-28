@@ -12,10 +12,11 @@ import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseO
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
 import { changeOf } from '../../common/orchestration/attemptChange.js';
+import { ITryOf, triesOf } from '../../common/orchestration/jobStages.js';
 import { RepliesNow } from '../../common/orchestration/repliesNow.js';
-import { inOneLine } from '../../common/orchestration/textParts.js';
+import { inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
-import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass } from './jobIcons.js';
+import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass, TRY_VISUALS } from './jobIcons.js';
 import './media/jobView.css';
 
 /*
@@ -541,6 +542,29 @@ function caseFacts(s: IJobScreen, c: IJobCase, got: ICaseOutcome | undefined): I
 	];
 }
 
+/** UI-246: a command of the look, opened: all of it. What came out is told with the check it was for. `under`: names the place of the row. */
+export function tryRow(s: IJobScreen, step: IJobStep, { a, t, runs }: ITryOf, under: string): IKeyedPart {
+	const cut = t.ms === undefined && !runs;
+	const stands = runs ? 'running' : cut ? 'stopped before it ended' : t.notRun !== undefined ? 'not run' : formatRunDuration(t.ms);
+	return fold(s, {
+		key: `y:${under}:${a.n}:${t.no}`, cls: 'job-try', attrs: { 'data-try': `${a.n}/${t.no}` }, sig: sigOf(t.command, stands, t.notRun, step.attempts.length > 1),
+		row: () => [jobIcon(TRY_VISUALS[runs ? 'running' : cut || t.notRun !== undefined ? 'not_run' : 'ended']),
+		rowWords([oneLine(t.command, 160)], [...(runs ? ['running', s.clock(Date.parse(t.at))] : said(stands)), ...said(step.attempts.length > 1 ? `attempt ${a.n}` : '')], said(t.notRun ?? ''))],
+		body: () => [boxPart(s, { key: 'command', sig: t.command, copies: 'Copy the command', read: () => t.command })]
+	});
+}
+
+/** All commands of the look, also those that are for no check. */
+function tryParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): IKeyedPart[] {
+	const all = a ? triesOf(s.job, a, s.live) : [];
+	const key = `p:${nameOf(step, a)}:tries`;
+	const words = plural(all.length, 'command');
+	return all.length ? [
+		fold(s, { key, cls: 'job-tries', sig: words, row: () => [rowWords(['What it tried'], [words])], body: () => all.map(x => tryRow(s, step, x, key)) }),
+		...(s.isOpen(key) ? [] : all.filter(x => x.runs).map(x => tryRow(s, step, x, `${key}:now`)))
+	] : [];
+}
+
 function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, f: IStepField): IKeyedPart[] {
 	const newest = a === currentAttempt(step);
 	const now = s.live && newest ? testNow(s.job, step) ?? readingNow(s.job, step) : undefined;
@@ -556,6 +580,7 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 			key: 'words', sig: sigOf(now),
 			create: () => $('div.job-text.job-at-work', undefined, ...nowParts(s, now))
 		}] : a?.checking && f.text ? [textPart('words', 'job-text', f.text)] : a?.check.length ? [] : [textPart('words', 'job-none', f.none ?? '')]),
+		...tryParts(s, step, a),
 		// (a row never changes its place: a case that failed goes to the group above the others)
 		...rows('failed', failed),
 		...rows('cases', cases.filter(c => !failed.includes(c) && !same.includes(c))),

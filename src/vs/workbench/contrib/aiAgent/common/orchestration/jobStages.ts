@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { countedCases, currentAttempt, IJob, IJobAction, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, leafTasks, outcomeOf } from './jobModel.js';
+import { countedCases, currentAttempt, IJob, IJobAction, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, IJobTry, leafTasks, outcomeOf } from './jobModel.js';
 import { oneLine } from './textParts.js';
 
 /*
@@ -59,13 +59,31 @@ export function requirementStands(job: IJob, r: IJobRequirement, live: boolean):
 	if (isWrong) {
 		return look ? 'worked_on' : 'correcting';
 	}
-	return working.includes(r.id) ? live ? 'working' : 'worked_on' : worked.includes(r.id) ? 'worked_on' : working.length + worked.length ? 'not_begun' : 'unknown';
+	return working.includes(r.id) ? live ? 'working' : 'worked_on' : worked.includes(r.id) ? 'worked_on' : working.length + worked.length && mayBeAhead(job) ? 'not_begun' : 'unknown';
 }
 
 const ORDER: readonly (readonly [Stands, string])[] = [
 	['met', 'met'], ['partly', 'partly met'], ['not_met', 'not met'], ['correcting', 'being corrected'], ['checking', 'being checked'], ['tried', 'tried'],
 	['working', 'being worked on'], ['worked_on', 'worked on'], ['not_checked', 'not checked'], ['not_begun', 'not begun'], ['unknown', 'not checked yet']
 ];
+
+/** What it does now, or did in between, is for all of the requirements: it names some with each call, and none then (`req_now`). */
+const isForAll = (a: IJobAttempt | undefined, last?: true) => {
+	const from = a?.actions.findIndex(x => x.serves) ?? -1;
+	return from >= 0 && (last ? !a!.actions.at(-1)!.serves : a!.actions.slice(from).some(x => !x.serves));
+};
+
+/** What nobody named has not begun: only as long as the work goes on, and nothing was done for all of them. */
+function mayBeAhead(job: IJob): boolean {
+	const step = oneStep(job);
+	return !currentAttempt(step)?.report && !step?.attempts.some(a => isForAll(a));
+}
+
+/** All of them are worked on at once now, by the word of the AI. */
+export const worksOnAll = (job: IJob) => !job.end && !job.reqsNow.working.length && isForAll(currentAttempt(oneStep(job)), true);
+
+/** The stage the AI works on now. It named it with a requirement: what is for all requirements is for no stage. */
+export const stageAt = (job: IJob) => job.end || worksOnAll(job) ? undefined : job.stageNow;
 
 /** "3 being worked on, 2 worked on, 9 not begun" */
 export function standsLine(job: IJob, live: boolean): string {
@@ -105,7 +123,7 @@ export function stagesOf(job: IJob, live = !job.end): readonly IStageNow[] {
 function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | undefined, live: boolean): Stands {
 	const has = (...states: readonly Stands[]) => each.some(s => states.includes(s));
 	const all = (...states: readonly Stands[]) => each.length > 0 && each.every(s => states.includes(s));
-	const isNamed = !!stage && job.stageNow === stage.id && live && !job.end;
+	const isNamed = !!stage && stageAt(job) === stage.id && live;
 	return has('correcting') ? 'correcting'
 		: has('checking') || has('tried') && !all('tried', 'met') ? 'checking'
 			: has('working') ? 'working'
@@ -115,7 +133,7 @@ function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | unde
 							: has('not_checked') ? 'not_checked'
 								: has('worked_on') || !!stage && job.stagesBegun.includes(stage.id) ? 'worked_on'
 									// (what nobody named belongs to all the work: nothing is said of it)
-									: has('not_begun') || !!stage && job.stagesBegun.length ? 'not_begun' : 'unknown';
+									: has('not_begun') || !!stage && job.stagesBegun.length && mayBeAhead(job) ? 'not_begun' : 'unknown';
 }
 
 /** `label`: not there while nobody can say how it stands. */
@@ -180,6 +198,26 @@ export function casesFor(job: IJob): ReadonlyMap<string, readonly IJobCase[]> {
 			mine.forEach(r => addTo(all, r.id, c));
 		}
 	}
+	return all;
+}
+
+export interface ITryOf {
+	readonly a: IJobAttempt;
+	readonly t: IJobTry;
+	/** It has no end, and the look goes on. */
+	readonly runs: boolean;
+}
+
+/** The commands of the look in an attempt. One without an end in a look that is over was cut off. */
+export const triesOf = (job: IJob, a: IJobAttempt, live: boolean): readonly ITryOf[] => {
+	const isLook = !!lookNow(job, live) && a === currentAttempt(oneStep(job));
+	return (a.tries ?? []).map(t => ({ a, t, runs: isLook && t.ms === undefined }));
+};
+
+/** The commands that were tried for each case, by its id. One that is for no case is in none. */
+export function triesFor(job: IJob, live: boolean): ReadonlyMap<string, readonly ITryOf[]> {
+	const all = new Map<string, ITryOf[]>();
+	oneStep(job)?.attempts.forEach(a => triesOf(job, a, live).forEach(x => x.t.cases.forEach(id => addTo(all, id, x))));
 	return all;
 }
 

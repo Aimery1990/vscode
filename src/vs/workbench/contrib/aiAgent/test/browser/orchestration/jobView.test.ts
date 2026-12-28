@@ -622,9 +622,9 @@ suite('Agent engine: the view of a job', () => {
 		v.click('.job-req[data-req="R2"] > .job-done-for > summary');
 
 		assert.deepStrictEqual(draw(call(2, 'anyagent_run_command', 'ok'), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'step_state', id: on, state: 'checking' }, { e: 'checking', on, n: 1 }, { e: 'req_now', checking: ['R1'] }), {
-			now: ['Now: checking R1 0:00 \u00b7 Check, 0 of 4 tried'], head: ['Requirements1 being checked, 1 worked on, 2 not begun', 'Work on all requirements'],
-			each: ['Checking | What the AI did for it1 action | How it was checked1 checkchecking', 'Worked on, not checked yet | What the AI did for it2 actions', 'Not begun', 'Not begun']
-		});
+			now: ['Now: checking R1 0:00 \u00b7 Check, 0 of 4 tried'], head: ['Requirements1 being checked, 1 worked on, 2 not checked yet', 'Work on all requirements'],
+			each: ['Checking | What the AI did for it1 action | How it was checked1 checkchecking', 'Worked on, not checked yet | What the AI did for it2 actions', 'Not checked yet', 'Not checked yet']
+		}, 'the work is over: nobody says any more that something has not begun');
 		const got = (n: number, is: 'pass' | 'fail' | 'not_run'): JobEventInput => ({ e: 'got', on, n: 1, id: `${on}/C${n}`, got: is, evidence: `seen ${n}` });
 		const after = draw(got(1, 'pass'), got(2, 'fail'), got(3, 'not_run'), met(1), met(4), { e: 'req_state', id: 'R2', state: 'not_met' }, { e: 'req_state', id: 'R3', state: 'open', now: 'not_checked' }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' });
 		assert.deepStrictEqual(after.each, [
@@ -634,6 +634,31 @@ suite('Agent engine: the view of a job', () => {
 		assert.ok(/seen 2/.test(textOf(v.one('.job-req[data-req="R2"] .job-checks')!.querySelector('.job-body'))) || v.one('.job-checks pre')?.textContent === 'seen 2');
 		v.click('.job-req[data-req="R2"] > .job-checks > summary');
 		assert.ok(!/\| v/.test(draw({ e: 'note', text: 'x' }).each[1]), 'the user closed it');
+	});
+
+	test('UI-246: under each check the commands that were tried for it; the running one is seen at once, one that was cut off never looks as if it ran', () => {
+		const on = 'T1/S1';
+		const s = oneAiJob(false);
+		const v = show(s.source());
+		const tried = (no: number, cases: number[], more: { ms?: number; notRun?: string } = {}): JobEventInput => ({ e: 'look_try', on, n: 1, no, command: `try number ${no}\nand more`, cases: cases.map(c => `${on}/C${c}`), ...more });
+		const rows = (at: string) => v.all(`${at} .job-try > summary`).map(el => textOf(el).replace(/\d+(?::\d\d)+$/, '0:00'));
+		s.add(1, { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'step_state', id: on, state: 'checking' }, { e: 'checking', on, n: 1 }, { e: 'req_now', checking: ['R1', 'R2'] }, tried(1, [1, 2]));
+		v.view.draw(s.source());
+		const [r1, r2, r3] = [1, 2, 3].map(n => `.job-req[data-req="R${n}"]`);
+		assert.deepStrictEqual([rows(r1), rows(r2), rows(r3), v.all('.job-checks[open]').length], [['try number 1 and morerunning0:00'], ['try number 1 and morerunning0:00'], [], 0]);
+		s.add(1, tried(1, [1, 2], { ms: 3000 }), tried(2, [1], { ms: 1, notRun: 'It is not allowed' }), tried(3, []));
+		v.view.draw(s.source());
+		assert.deepStrictEqual([rows(r1), rows(r2)], [[], []]);
+		v.click(`${r1} > .job-checks > summary`);
+		assert.deepStrictEqual([rows(r1).length, rows(r1)[1], v.one(`${r1} .codicon-terminal`) !== null], [2, 'try number 2 and morenot runIt is not allowed', true]);
+		v.click('.job-step > summary');
+		assert.deepStrictEqual(rows('.job-role[data-role="verifier"]'), ['try number 3 and morerunning0:00'], 'one that is for no check is in the block of the check');
+		s.add(1, tried(4, [2]), { e: 'end', state: 'stopped' });
+		v.view.draw(s.source(false));
+		v.click(`${r2} > .job-checks > summary`);
+		assert.deepStrictEqual([textOf(v.one(`${r2} > .job-checks > summary`)), rows(r2)[1], v.all('.codicon-modifier-spin').length], ['How it was checked1 check1 without a result', 'try number 4 and morestopped before it ended', 0]);
+		v.click(`${r2} .job-try > summary`);
+		assert.strictEqual(v.one(`${r2} .job-try pre`)!.textContent, 'try number 1\nand more');
 	});
 
 	test('UI-244: what the AI does and says is a list that only grows; the row of the step and the list stay while the words change', () => {

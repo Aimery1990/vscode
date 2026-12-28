@@ -70,6 +70,13 @@ suite('UI-236: the graph for the phone', () => {
 		assert.ok(/R2 \u00b7 Stage 2 The page/.test(line) && /1 being worked on, 1 not begun/.test(line), line);
 		const open = (await webGraphOfJob(w, { width: 360, task: 'Stage 2', open: ['f:R2', 'f:R2:7'] }, safe)).task!.parts.map(words).join(' ');
 		assert.ok(/1 action/.test(open) && /\[protected\]\/plan\.txt/.test(open) && !open.includes(SECRET), open);
+		const more = ([
+			{ e: 'req', id: 'R2', title: 'It is shown', doneWhen: ['it opens'] }, { e: 'case', id: 'T1/S1/C1', covers: 'It is shown', what: 'it opens', how: 'look', kind: 'new', by: 'verifier' },
+			{ e: 'checking', on: 'T1/S1', n: 1 }, { e: 'req_now', checking: ['R2'] }, { e: 'look_try', on: 'T1/S1', n: 1, no: 1, command: `cat ${SECRET}/plan.txt`, cases: ['T1/S1/C1'] }
+		] as JobEventInput[]).map((e): JobEvent => ({ ...e, at: AT } as JobEvent));
+		more.forEach(e => applyJobEvent(job, e));
+		const tried = (await webGraphOfJob({ ...w, events: [...events, ...more] }, { width: 360, task: 'Stage 2', open: ['q:R2'] }, safe)).task!.parts.map(words).join(' ');
+		assert.ok(/1 check/.test(tried) && /cat \[protected\]\/plan\.txt/.test(tried) && !tried.includes(SECRET), tried);
 	});
 
 	test('the tasks have the places, words, icons and lines of the graph on the computer, and it says how far the work is', async () => {

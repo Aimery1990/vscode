@@ -8,7 +8,7 @@ import { layoutJobGraph, linkLook, slowestLinks } from '../../../common/orchestr
 import { oneAiNow } from '../../../common/orchestration/atWork.js';
 import { endBoxes, endBoxId, endBoxNow } from '../../../common/orchestration/finalCheck.js';
 import { JobEvent, JobEventInput, jobOfEvents, newJob, ONE_AI } from '../../../common/orchestration/jobModel.js';
-import { actionsFor, casesFor, requirementStands, stagesOf, standsLine } from '../../../common/orchestration/jobStages.js';
+import { actionsFor, casesFor, requirementStands, stagesOf, standsLine, triesFor, triesOf } from '../../../common/orchestration/jobStages.js';
 
 const AT = '2026-12-28T06:00:00.000Z';
 const req = (n: number, stage?: string): JobEventInput => ({ e: 'req', id: `R${n}`, title: `Point ${n}`, doneWhen: [], ...(stage ? { stage } : {}) });
@@ -76,12 +76,37 @@ suite('UI-246 the requirements in stages', () => {
 		]);
 	});
 
+	test('what the engine sends: a call for all requirements names none, and then nobody says that the others have not begun', () => {
+		const action = (no: number): JobEventInput => ({ e: 'action', on, n: 1, no, tool: 'anyagent_read_file', target: 'a.txt', state: 'ok' });
+		const seen = played(
+			[action(1)], [{ e: 'req_now', working: ['R1'] }, { e: 'stage_now', id: 'S1' }, action(2)], [{ e: 'req_now', working: [] }, action(3)], [{ e: 'req_now', working: ['R3'] }, { e: 'stage_now', id: 'S2' }, action(4)]
+		).map(({ job, events }) => [standsLine(job, true), stagesOf(job).map(s => s.state).join(' '), oneAiNow(job, events)!.place]);
+		assert.deepStrictEqual(seen, [
+			['4 not checked yet', 'unknown unknown unknown', undefined],
+			['1 being worked on, 3 not begun', 'working not_begun not_begun', 'R1 \u00b7 Stage 1 The data'],
+			['1 worked on, 3 not checked yet', 'worked_on unknown unknown', 'all requirements'],
+			['1 being worked on, 1 worked on, 2 not checked yet', 'worked_on working unknown', 'R3 \u00b7 Stage 2 The page']
+		]);
+	});
+
+	test('the commands of the look: under their cases, the one that runs in the line about now, and one that was cut off does not run', () => {
+		const c = (n: number): JobEventInput => ({ e: 'case', id: `${on}/C${n}`, covers: `Point ${n}`, what: `case ${n}`, how: 'look', kind: 'new', by: 'verifier' });
+		const list = [1, 2].flatMap((n): JobEventInput[] => [{ e: 'req', id: `R${n}`, title: `Point ${n}`, doneWhen: [`case ${n}`] }, c(n)]);
+		const tried = (no: number, cases: number[], ms?: number): JobEventInput => ({ e: 'look_try', on, n: 1, no, command: `try ${no}`, cases: cases.map(x => `${on}/C${x}`), ...(ms ? { ms } : {}) });
+		const seen = played([...list, ...look, { e: 'req_now', checking: ['R1'] }, tried(1, [1])], [tried(1, [1, 2], 5), tried(2, [])], [{ e: 'end', state: 'stopped' }]).map(({ job, events }) => [
+			[...triesFor(job, !job.end)].map(([id, all]) => `${id.slice(-2)}: ${all.map(x => `${x.t.no} ${x.runs}`)}`), triesOf(job, job.tasks[0].steps[0].attempts[0], !job.end).map(x => x.runs), oneAiNow(job, events)?.words
+		]);
+		assert.deepStrictEqual(seen, [
+			[['C1: 1 true'], [true], 'running a command to check R1'], [['C1: 1 false', 'C2: 1 false'], [false, true], 'running a command'], [['C1: 1 false', 'C2: 1 false'], [false, false], undefined]
+		]);
+	});
+
 	test('a run that was cut off, or stopped, does not look as if somebody worked on it or it was right', () => {
 		const [cut, stopped, nobody] = [[{ e: 'req_now', working: ['R1'] }, ...look], [{ e: 'req_now', working: ['R1'] }, { e: 'end', state: 'stopped' }], [...look, { e: 'judge', on, n: 1, by: 'program', progress: 'progress', decision: 'continue', why: 'Nobody looked' }, { e: 'end', state: 'not_done' }]] as JobEventInput[][];
 		assert.deepStrictEqual([cut, stopped, nobody].map(more => {
 			const [{ job }] = played(more);
 			return [standsLine(job, false), endBoxNow(job, { kind: 'look', n: 0 }, false).label];
-		}), [['1 worked on, 3 not begun', 'Interrupted'], ['1 worked on, 3 not begun', 'Not run'], ['4 not checked yet', 'Not checked']]);
+		}), [['1 worked on, 3 not checked yet', 'Interrupted'], ['1 worked on, 3 not begun', 'Not run'], ['4 not checked yet', 'Not checked']]);
 	});
 
 	test('what was done and checked for a requirement: by what the record says; what is for all of them, or for none, is under none', () => {
