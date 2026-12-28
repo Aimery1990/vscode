@@ -110,6 +110,13 @@ export interface IJobRequirement {
  */
 export interface IJobStage { readonly id: string; readonly title: string; readonly needs: readonly string[] }
 
+/**
+ * UI-246: what was said of the requirements while one AI does all of the work: which ones it works on (`working`), worked on
+ * before (`worked`), which ones the look at the end tries (`checking`) and tried by now (`checked`). None of it says that
+ * something is right. All empty: nothing was said, so nobody knows.
+ */
+export interface IRequirementsNow { working: readonly string[]; worked: readonly string[]; checking: readonly string[]; checked: readonly string[] }
+
 export interface IJobNeed {
 	/** The task whose result is needed. */
 	readonly on: string;
@@ -160,6 +167,8 @@ export interface IJobAction {
 	changed?: readonly string[];
 	/** blocked: the words that say why it was not run ("Skipped (already read)"). */
 	notRun?: string;
+	/** UI-246: the requirements the AI worked on when it made it (`req_now`). Not there: none was named, or all of them were. */
+	readonly serves?: readonly string[];
 }
 
 export interface IJobFile {
@@ -415,6 +424,7 @@ export interface IJob {
 	/** The stages the AI said it works on, in the order it said so for the first time; `stageNow`: the last one it said. */
 	readonly stagesBegun: string[];
 	stageNow?: string;
+	readonly reqsNow: IRequirementsNow;
 	/** In the order they were made; a parent before its parts. */
 	readonly tasks: IJobTask[];
 	readonly use: Record<JobRole, ITokenUse>;
@@ -446,6 +456,11 @@ interface IJobEvents {
 	stage: { id: string; title: string; needs: readonly string[] };
 	/** The AI says that it works on this one now. Never found out from files or words. */
 	stage_now: { id: string };
+	/**
+	 * What is worked on or tried now, by the ids of the requirements (IRequirementsNow). A list that is not there changes nothing.
+	 * `working` and `checking` replace the ones before, which were worked on or tried then; `worked` adds to what it was.
+	 */
+	req_now: { working?: readonly string[]; worked?: readonly string[]; checking?: readonly string[] };
 	req_state: { id: string; state: RequirementState; now?: RequirementNow; why?: string; missing?: string };
 	/** A task is added or said anew (its needs come as `need` events). */
 	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[]; proofs?: readonly string[] };
@@ -541,7 +556,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
-		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], stages: [], stagesBegun: [], tasks: [],
+		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], stages: [], stagesBegun: [], reqsNow: { working: [], worked: [], checking: [], checked: [] }, tasks: [],
 		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], looks: [], asking: []
 	};
 }
@@ -671,6 +686,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.request = ev.request || job.request;
 			job.model = ev.model ?? job.model;
 			job.end = undefined;
+			restNow(job);
 			endLook(job);
 			job.phase = job.tasks.length ? 'working' : 'planning';
 			job.tasks.forEach(t => t.secondRound = undefined);
@@ -731,6 +747,8 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			}
 			job.stageNow = ev.id;
 			return true;
+		case 'req_now':
+			return sayNow(job, ev);
 		case 'req_state': {
 			const r = job.requirements.find(x => x.id === ev.id);
 			if (r) {
@@ -788,6 +806,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		case 'end':
 			job.end = { state: ev.state, why: ev.why, at: ev.at };
 			job.phase = 'ended';
+			restNow(job);
 			endLook(job);
 			endAttempts(job, ev.at);
 			return true;
@@ -847,6 +866,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 				return false;
 			}
 			endAttempt(currentAttempt(s), ev.at);
+			restNow(job);
 			s.trying = undefined;
 			s.attempts.push({ n: ev.n, start: ev.start, at: ev.at, actions: [], files: [], check: [] });
 			return true;
@@ -862,12 +882,52 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			if (s && ev.e === 'judge') {
 				s.trying = undefined;
 			}
-			return !!a && applyToAttempt(a, ev, inFull);
+			if (a && ev.e === 'checking') {
+				restNow(job);
+			}
+			return !!a && applyToAttempt(a, ev, inFull, servedNow(job));
 		}
 		default:
 			// a kind of a newer version, read from a log
 			return false;
 	}
+}
+
+const union = (a: readonly string[], b: readonly string[]) => [...a, ...b.filter(x => !a.includes(x))];
+const without = (a: readonly string[], b: readonly string[]) => a.filter(x => !b.includes(x));
+
+function sayNow(job: IJob, ev: EventOf<'req_now'>): boolean {
+	const now = job.reqsNow;
+	const known = (ids: readonly string[] | undefined) => {
+		const mine = ids?.filter(id => job.requirements.some(r => r.id === id));
+		return mine?.length || !ids?.length ? mine : undefined;
+	};
+	const [working, worked, checking] = [ev.working, ev.worked, ev.checking].map(known);
+	if (worked) {
+		now.worked = union(now.worked, worked);
+		now.working = without(now.working, worked);
+	}
+	if (working) {
+		now.worked = union(now.worked, without(now.working, working));
+		now.working = working;
+	}
+	if (checking) {
+		now.checked = without(union(now.checked, now.checking), checking);
+		now.checking = checking;
+	}
+	return !!(working || worked || checking);
+}
+
+/** The work or the look is over, or begins anew: nothing is worked on or tried until it is said again. */
+function restNow(job: IJob): void {
+	const now = job.reqsNow;
+	Object.assign(now, { worked: union(now.worked, now.working), working: [], checking: [], checked: [] } satisfies IRequirementsNow);
+}
+
+/** What is done now is for these requirements. For all of them, or nobody said for which: undefined. */
+function servedNow(job: IJob): readonly string[] | undefined {
+	const { working } = job.reqsNow;
+	return working.length && job.requirements.some(r => r.state !== 'dropped' && !working.includes(r.id)) ? working : undefined;
 }
 
 /** The look that goes on. (Its two parts say `accepting` one after the other: that is one look.) */
@@ -1016,14 +1076,14 @@ function applyToCases(s: IJobStep, ev: EventOf<'case' | 'case_before' | 'case_ou
 	return true;
 }
 
-function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'got' | 'judge'>, inFull: JobNews['inFull']): boolean {
+function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'got' | 'judge'>, inFull: JobNews['inFull'], serves: readonly string[] | undefined): boolean {
 	switch (ev.e) {
 		case 'action': {
 			const had = a.actions.find(x => x.no === ev.no);
 			if (had) {
 				Object.assign(had, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			} else {
-				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
+				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun, ...(serves ? { serves } : {}) });
 			}
 			return true;
 		}
