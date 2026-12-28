@@ -8,6 +8,7 @@ import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { AgentStopReason, describeStopReason, IAgentLoopResult } from '../../common/agentLoop.js';
 import { WrapUpLimit } from '../../common/agentLongRun.js';
+import { errorAsReason } from '../../common/writtenCalls.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
 import { withPlans } from '../../common/orchestration/howCalled.js';
 import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, isPlannedIn, limitsOfUser, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
@@ -380,7 +381,7 @@ class JobRunner extends Disposable implements IJobEngine {
 				continue;
 			}
 			if (reason) {
-				store.add({ e: 'task_state', task: t.id, state: 'cancelled', why: describeStopReason(reason, this.stopped?.error) });
+				store.add({ e: 'task_state', task: t.id, state: 'cancelled', why: describeStopReason(reason, errorAsReason(this.stopped?.error)) });
 			} else {
 				store.add({ e: 'task_state', task: t.id, state: 'failed', why: t.blocker?.what ?? t.stateWhy ?? 'It could not be finished' });
 			}
@@ -395,7 +396,7 @@ class JobRunner extends Disposable implements IJobEngine {
 		const reason = this.stopReason();
 		const open = openPoints(job);
 		const state: JobEnd = reason === 'error' ? 'error' : reason ? 'stopped' : open.length ? 'not_done' : 'done';
-		store.add({ e: 'end', state, ...(reason ? { why: describeStopReason(reason, this.stopped?.error) } : open.length ? { why: open[0] } : {}) });
+		store.add({ e: 'end', state, ...(reason ? { why: describeStopReason(reason, errorAsReason(this.stopped?.error)) } : open.length ? { why: open[0] } : {}) });
 		const only = this.single() ? job.tasks[0] : undefined;
 		const lastJudged = only && planSteps(only).at(-1)?.attempts.at(-1);
 		const use = this.budget.total();

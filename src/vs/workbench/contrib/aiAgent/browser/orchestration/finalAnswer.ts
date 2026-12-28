@@ -4,6 +4,7 @@
 
 import { AgentLoopEvent, AgentStopReason, describeStopReason } from '../../common/agentLoop.js';
 import { PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
+import { errorAsReason } from '../../common/writtenCalls.js';
 import { answerByCode, answerOfTask, NOT_READ, withDoubt, withOpenPoints } from '../../common/orchestration/answerText.js';
 import { answerLacksMessage, answerWrongMessage } from '../../common/orchestration/checkText.js';
 import { IJobRequirement, leafTasks } from '../../common/orchestration/jobModel.js';
@@ -151,7 +152,7 @@ export class FinalAnswer {
 				this.e.setAnswer(given.value);
 			}
 			// (an answer that is there is better than one put together: what the check has against it is said below it)
-			const why = stopReason === 'done' ? undefined : describeStopReason(stopReason, error);
+			const why = stopReason === 'done' ? undefined : describeStopReason(stopReason, errorAsReason(error));
 			const note = why && !written && !given ? `The answer could not be written: ${why}. It is put together from the results.`
 				: doubt ? [why ? `The answer could not be corrected: ${why}.` : '', answerTool ? `The check of the answer did not agree: ${doubt}` : ''].filter(x => x).join(' ') : '';
 			if (note) {

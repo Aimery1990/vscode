@@ -9,6 +9,7 @@ import { AGENT_CODING_COMPACTION } from '../common/codingTools.js';
 import { EXPLORE_TOOL, ExploreRepeatGuard, exploreResultText, exploreSystemPrompt, exploreUserMessage, IExploreStep, parseExploreArgs, readExploreReply } from '../common/exploreTool.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { CHAT_REACH } from '../common/modelReach.js';
+import { errorAsReason } from '../common/writtenCalls.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 
 /*
@@ -109,7 +110,7 @@ export async function runExplore(host: IExploreHost, rawArgs: Record<string, unk
 	}
 	if (result.stopReason === 'error') {
 		host.guard.record(args.question, false);
-		const error = `The helper failed.\n\nOriginal error: ${redactSecret(result.error || 'unknown error', host.provider.apiKey)}`;
+		const error = `The helper failed.\n\nOriginal error: ${redactSecret(errorAsReason(result.error) || 'unknown error', host.provider.apiKey)}`;
 		push({ step: Math.max(1, result.steps), kind: 'notice', text: error, model });
 		return { outcome: { text: exploreResultText({ error, model, steps: result.steps, toolCalls: result.toolCalls }), isError: true, ...sub }, steps };
 	}

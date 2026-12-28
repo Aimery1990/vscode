@@ -29,6 +29,7 @@ import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } fro
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
 import { RunWatch } from '../../common/sameFailure.js';
+import { errorAsReason, isWrittenCallsError } from '../../common/writtenCalls.js';
 import { acceptedMessage, acceptedText, answerFirst, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IOpenCommits, IPlannedStep, isOpenCommit, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, reportWhenDone, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
@@ -323,6 +324,12 @@ export class TaskWorker {
 	/** The loop is over: by our own decision, or by itself. */
 	private async ended(result: IAgentLoopResult, token: CancellationToken): Promise<void> {
 		if (this.over || this.leaving || token.isCancellationRequested) {
+			return;
+		}
+		if (this.closing && isWrittenCallsError(result.error)) {
+			// (the work itself is accepted: only its last words did not come)
+			this.store.add({ e: 'note', text: `The last words about "${this.task.title}" did not come: ${errorAsReason(result.error)}` });
+			await this.finish();
 			return;
 		}
 		if (result.stopReason !== 'done') {

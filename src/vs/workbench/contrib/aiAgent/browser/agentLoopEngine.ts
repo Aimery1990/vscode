@@ -11,6 +11,8 @@ import { applyDelivery } from '../common/deliveryState.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool, withGuideAfterFailure } from '../common/toolSlim.js';
+import { cutMiddle } from '../common/orchestration/textParts.js';
+import { WRITTEN_CALL_LAST, WRITTEN_CALL_NOTICE, WRITTEN_CALLS_ASKED, writtenCallIn, writtenCallMessage, writtenCallsError } from '../common/writtenCalls.js';
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
 import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
@@ -38,6 +40,8 @@ class InputTooLongError extends Error {
 	}
 }
 
+/** AI-76: so much of a reply without an answer is shown with the error. */
+const WRITTEN_SHOWN = 4000;
 /** AI-37: a wait that took so much longer than it was set to: the computer slept. */
 const ASLEEP_MS = 30_000;
 
@@ -162,6 +166,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let wentRound = false;
 	/** AI-37: after such a reply it was told once more to go on (each time replies go round again anew). */
 	let toldToGoOn = false;
+	/** AI-76: the replies in a row whose tool call came as text. Such a reply does nothing, so a run that has only a few steps gets the first ones back. */
+	let writtenCalls = 0;
+	let stepsBack = 0;
+	const stepLimit = () => callbacks.stepLimit?.(stepsBack) ?? request.maxSteps + stepsBack;
 	let stopReason: AgentStopReason | undefined;
 	let unreachable = false;
 	let error: string | undefined;
@@ -264,6 +272,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			const text = finalizeNotes(turn.text, long?.notes && long.notes.maxChars * 1.5);
 			if (!text) {
 				throw new Error('The AI model returned empty notes.');
+			}
+			if (writtenCallIn(text)) {
+				throw new Error('The AI model wrote a tool call as text instead of the notes.');
 			}
 			notes = text;
 			folds++;
@@ -628,7 +639,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stopReason = stoppedReason();
 				break;
 			}
-			const maxSteps = callbacks.stepLimit?.() ?? request.maxSteps;
+			const maxSteps = stepLimit();
 			if (steps + subSteps >= maxSteps) {
 				stopReason = 'max_steps';
 				break;
@@ -713,7 +724,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				reply.done();
 			}
 			if (cts.token.isCancellationRequested) {
-				if (turn.text) {
+				if (turn.text && !writtenCallIn(turn.text)) {
 					finalText = turn.text;
 				}
 				stopReason = stoppedReason();
@@ -752,6 +763,32 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			} else {
 				wentRound = toldToGoOn = false;
 			}
+			const written = turn.toolCalls.length ? undefined : writtenCallIn(turn.text, modelTools.map(t => t.name));
+			if (written) {
+				// AI-76: that is no answer, whatever stands around it, and nothing read out of it is run: it is asked for the call again
+				stepsBack = Math.min(stepsBack + 1, WRITTEN_CALLS_ASKED);
+				const isLast = ++writtenCalls > WRITTEN_CALLS_ASKED;
+				const limit = tokensLeft() === 0 ? 'token_budget' : steps + subSteps >= stepLimit() ? 'max_steps' : undefined;
+				emit({ kind: 'reply_dropped', step, because: isLast || limit ? WRITTEN_CALL_LAST : WRITTEN_CALL_NOTICE });
+				if (!isLast && !limit) {
+					notices.push(...notices.includes(WRITTEN_CALL_NOTICE) ? [] : [WRITTEN_CALL_NOTICE]);
+					emit({ kind: 'notice', text: WRITTEN_CALL_NOTICE });
+					addUserMessage(lang(writtenCallMessage(written, !toolsOff && modelTools.length > 0)));
+					continue;
+				}
+				if (!isLast) {
+					stopReason = limit;
+				} else if (stalled) {
+					// (its tools are off because its calls only repeated, and it still asks for them: see below)
+					stopReason = 'done';
+					endedAskingTools = true;
+				} else {
+					stopReason = 'error';
+					error = redactSecret(writtenCallsError(cutMiddle(turn.text, WRITTEN_SHOWN)), request.provider.apiKey);
+				}
+				break;
+			}
+			writtenCalls = 0;
 			const asked: { name: string; args: unknown; running?: boolean; protected?: boolean }[] = turn.toolCalls.map(c => ({ name: c.name, args: c.argsProblem ? c.argsProblem.raw : c.args, running: true }));
 			if (turn.text || turn.toolCalls.length > 0) {
 				log.push({ kind: 'assistant', text: turn.text, calls: asked });

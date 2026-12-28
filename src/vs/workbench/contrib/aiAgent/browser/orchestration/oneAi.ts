@@ -14,6 +14,7 @@ import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
 import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
+import { errorAsReason } from '../../common/writtenCalls.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
@@ -685,7 +686,7 @@ class OneAi {
 				longRun: { contextTokens: loop.longRun?.contextTokens, wrapUp: { fraction: 0.85, reserveSteps: 3, toolsOffAtStepsLeft: 1 } },
 				languageRule: 'Reply with the JSON only, as described at the start.'
 			}, {
-				stepLimit: () => LOOK_TURNS + answers * LOOK_TURNS_AGAIN,
+				stepLimit: back => LOOK_TURNS + answers * LOOK_TURNS_AGAIN + back,
 				tokenLimit: () => budget.tokenLimitFor(LOOK),
 				invokeTool: async (sent, t) => {
 					const call = own(sent);
@@ -792,7 +793,7 @@ class OneAi {
 			readStop.dispose();
 			screen.dispose();
 			this.checks([]);
-			const error = token.isCancellationRequested || verdict ? undefined : host.mask(r?.error || problem || (r ? describeStopReason(r.stopReason) : 'It could not begin'));
+			const error = token.isCancellationRequested || verdict ? undefined : host.mask(errorAsReason(r?.error) || problem || (r ? describeStopReason(r.stopReason) : 'It could not begin'));
 			store.add({ e: 'use', role: 'verifier', what, task: TASK, on: STEP, model: host.provider.model, calls: r?.steps ?? 0, input: r?.usage.input ?? 0, output: r?.usage.output ?? 0, ms: Date.now() - startedAt, ...(error ? { error } : {}) });
 			this.notLooked = verdict ? undefined : error;
 		}
@@ -930,7 +931,7 @@ class OneAi {
 			error = err instanceof Error ? err.message : String(err);
 		} finally {
 			screen.dispose();
-			error = token.isCancellationRequested ? undefined : (error ?? r?.error) || problem();
+			error = token.isCancellationRequested ? undefined : (error ?? errorAsReason(r?.error)) || problem();
 			store.add({ e: 'use', role: 'verifier', what, task: TASK, model: host.provider.model, calls: r?.steps ?? 0, input: r?.usage.input ?? 0, output: r?.usage.output ?? 0, ms: Date.now() - startedAt, ...(error ? { error: host.mask(error) } : {}) });
 		}
 	}
@@ -1247,7 +1248,7 @@ class OneAi {
 			store.add({ e: 'judge', on: STEP, n: this.attempt.n, by: 'program', progress: 'progress', decision: 'continue', why: this.notThrough });
 		}
 		if (reason || silent || this.notReached !== undefined) {
-			const why = this.notReached ?? (silent ? SILENT : describeStopReason(reason!, result.error && host.mask(result.error)));
+			const why = this.notReached ?? (silent ? SILENT : describeStopReason(reason!, result.error && host.mask(errorAsReason(result.error))));
 			if (!report && !reason) {
 				store.add({ e: 'report', on: STEP, n: this.attempt.n, by: this.notReached !== undefined ? 'blocked' : 'text', ...(this.notReached !== undefined ? { kind: 'impossible' as const } : {}), text: host.mask(why) });
 			}
@@ -1265,7 +1266,7 @@ class OneAi {
 		}
 		const open = openPoints(job);
 		const state: JobEnd = reason === 'error' ? 'error' : reason ? 'stopped' : open.length ? 'not_done' : 'done';
-		store.add({ e: 'end', state, ...(reason ? { why: describeStopReason(reason, result.error && host.mask(result.error)) } : open.length ? { why: open[0] } : {}) });
+		store.add({ e: 'end', state, ...(reason ? { why: describeStopReason(reason, result.error && host.mask(errorAsReason(result.error))) } : open.length ? { why: open[0] } : {}) });
 		const use = budget.total();
 		return {
 			finalText: oneAiAnswer(host.mask(this.text || result.finalText), job, step),

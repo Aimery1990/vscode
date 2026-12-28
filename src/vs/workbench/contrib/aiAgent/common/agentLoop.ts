@@ -426,9 +426,9 @@ export interface IAgentLoopCallbacks {
 	onAnswer?(text: string, budget: IAgentToolBudget, token: CancellationToken): string | undefined | IAgentAnswerReply | Promise<string | undefined | IAgentAnswerReply>;
 	/**
 	 * CI-167: the step limit now (checked before every step); undefined: `maxSteps`. Agent Central raises it while it
-	 * builds a workflow.
+	 * builds a workflow. `back`: the replies that did nothing (AI-76); a limit of the caller's own goes up by them, one of the user does not.
 	 */
-	stepLimit?(): number | undefined;
+	stepLimit?(back: number): number | undefined;
 	/** AI-07: the token limit now, when several loops share one (asked wherever the limit is looked at); undefined: `maxTotalTokens`. */
 	tokenLimit?(): number | undefined;
 	/** CI-247: the caller counts the calls that bring nothing new; the loop then changes the approach. */
