@@ -127,7 +127,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 		const told = () => planOf([
 			{ title: 'Write a', for: ['R1'], done_when: ['a.txt says one'], changes: ['a.txt'] }, { title: 'Name the files', for: ['R2'], output: 'answer', done_when: ['the answer names every changed file'], changes: [] }
 		], { requirements: [{ id: 'R1', title: 'It is red', quote: '', done_when: ['a.txt says one'] }, { id: 'R2', title: 'The changed files', quote: '', done_when: ['the answer names every changed file'] }] });
-		const run = async (writer: readonly string[], missing = 'ANSWER: b.txt was changed too') => {
+		const run = async (writer: readonly (string | object)[], missing = 'ANSWER: b.txt was changed too') => {
 			const b = bench({}, {
 				planner: told, cases: byLine, writer: (_u, n) => writer[Math.min(n, writer.length - 1)],
 				check: user => {
@@ -155,6 +155,10 @@ suite('AI-07 the closed loop: what the review found', () => {
 		const never = await run(['Nothing special.']);
 		assert.deepStrictEqual([end(never.r), never.b.count('writer'), never.r.job.requirements[1].state], ['no_progress', 2, 'partly']);
 		assert.ok(/Not finished:[^]*the answer names every changed file/.test(never.r.finalText), never.r.finalText);
+
+		// (AI-81: the model did not answer when it was sent back: the reason is said)
+		const refused = await run(['Nothing special.', { status: 400, error: '{"error":{"message":"I refuse to answer this"}}' }]);
+		assert.match(refused.b.story('note').join('\n'), /The answer could not be corrected: [^]*I refuse to answer this/);
 
 		// something in the files is missing: that is work, whatever kind of task the plan had for it
 		const work = await run(['a.txt and b.txt were changed.'], 'the list of the files in a.txt');

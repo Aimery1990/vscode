@@ -154,7 +154,8 @@ export class FinalAnswer {
 			// (an answer that is there is better than one put together: what the check has against it is said below it)
 			const why = stopReason === 'done' ? undefined : describeStopReason(stopReason, errorAsReason(error));
 			const note = why && !written && !given ? `The answer could not be written: ${why}. It is put together from the results.`
-				: doubt ? [why ? `The answer could not be corrected: ${why}.` : '', answerTool ? `The check of the answer did not agree: ${doubt}` : ''].filter(x => x).join(' ') : '';
+				// (what it does not say yet stays open, and the reason for that is here)
+				: doubt || error && written ? [why ? `The answer could not be corrected: ${why}.` : '', doubt && answerTool ? `The check of the answer did not agree: ${doubt}` : ''].filter(x => x).join(' ') : '';
 			if (note) {
 				store.add({ e: 'note', text: note });
 			}
