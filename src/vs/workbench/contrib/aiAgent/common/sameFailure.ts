@@ -132,7 +132,8 @@ const STRICT = /^\W*(?:FAILED|FAIL|FATAL|fatal)\b|^\s*(?:[\u2717\u2718\u2715\u27
 const LOOSE = /\b\w*(?:error|exception)s?\b|\b(?:failed|failing|failures?|fatal|panic|cannot|can't|not found|denied|refused|unexpected|expected)\b/i;
 /** The title of a failed test: which one failed makes the difference. */
 export const TEST_TITLE = /^\s*(?:\d+\)|[\u2717\u2718\u00D7\u2715\u2716\u274C\u25CF]|not ok\b|--- FAIL\b)/;
-const NOTHING_FAILED = /\b(?:0|no) (?:errors?|failures?|failed|failing|problems?)\b/i;
+/** Also "FATAL none", "error: null": what a script prints when nothing went wrong. */
+const NOTHING_FAILED = /\b(?:0|no) (?:errors?|failures?|failed|failing|problems?)\b|\b(?:errors?|fatal|exceptions?|failures?|failed)["']?\s*[:=]?\s+(?:none|null|undefined|false|nil|0|""|''|\[\]|\{\})\s*[,;.]?\s*$/i;
 const PASS_SUMMARY = /\b[1-9]\d* (?:passing|passed)\b|\ball (?:\w+ )?pass(?:ed)?\b/i;
 const FAIL_SUMMARY = /\b[1-9]\d* (?:failing|failed|errors?|failures?)\b/i;
 /** ("code: 404" is the answer of a server.) */
