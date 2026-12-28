@@ -30,6 +30,8 @@ export const ENDED_STATES: readonly TaskState[] = ['completed', 'failed', 'cance
 
 /** `partly` and `not_met` are the verdict of the acceptance or follow from the tasks; `dropped`: the user took it back. */
 export type RequirementState = 'open' | 'met' | 'partly' | 'not_met' | 'dropped';
+/** AI-66: why a requirement is `open` although somebody looked at it: it is put right just now, or not all of it could be tried. */
+export type RequirementNow = 'correcting' | 'not_checked';
 
 /**
  * data: the task uses a result (`what`) of the other one, and may start as soon as that result is there and checked;
@@ -95,6 +97,7 @@ export interface IJobRequirement {
 	quote?: string;
 	doneWhen: readonly string[];
 	state: RequirementState;
+	now?: RequirementNow;
 	why?: string;
 	missing?: string;
 }
@@ -427,7 +430,7 @@ interface IJobEvents {
 	reply: { id: string; reply: string };
 	/** A requirement is added or said anew. */
 	req: { id: string; title: string; quote?: string; doneWhen: readonly string[] };
-	req_state: { id: string; state: RequirementState; why?: string; missing?: string };
+	req_state: { id: string; state: RequirementState; now?: RequirementNow; why?: string; missing?: string };
 	/** A task is added or said anew (its needs come as `need` events). */
 	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[]; proofs?: readonly string[] };
 	task_state: { task: string; state: TaskState; why?: string };
@@ -700,7 +703,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		case 'req_state': {
 			const r = job.requirements.find(x => x.id === ev.id);
 			if (r) {
-				Object.assign(r, { state: ev.state, why: ev.why, missing: ev.missing });
+				Object.assign(r, { state: ev.state, now: ev.now, why: ev.why, missing: ev.missing });
 			}
 			return !!r;
 		}

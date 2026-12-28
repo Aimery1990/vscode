@@ -6,7 +6,7 @@ import { CREDENTIAL_MASK } from '../../../customModules/common/credentialVault.j
 import { formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import type { IRunLogLine } from '../aiAgentRunLog.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
-import { applyJobEvent, AttemptStart, BlockedKind, BlockerKind, CaseHow, CaseKind, CaseResult, currentAttempt, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, IJob, IJobAction, IJobFile, IJobStep, IJobTask, JOB_ROLES, JobEnd, JobEvent, JobEventKind, JobPhase, JudgedBy, NeedKind, NeedState, newJob, planSteps, ProgressClass, ReportBy, RequirementState, StepState, TASK_STATES, taskOf, taskOfId, TryingAs } from './jobModel.js';
+import { applyJobEvent, AttemptStart, BlockedKind, BlockerKind, CaseHow, CaseKind, CaseResult, currentAttempt, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, IJob, IJobAction, IJobFile, IJobStep, IJobTask, JOB_ROLES, JobEnd, JobEvent, JobEventKind, JobPhase, JudgedBy, NeedKind, NeedState, newJob, planSteps, ProgressClass, ReportBy, RequirementNow, RequirementState, StepState, TASK_STATES, taskOf, taskOfId, TryingAs } from './jobModel.js';
 import { ATTEMPT_LABELS, decisionWords, jobStateWords, jobSummaryLine, needWords, openPoints, planWords, questionLines, requirementWords, stepFields, stepName, taskNow, taskReason, tasksInOrder, uncheckedPoints, useLines, wholeIds, withNames } from './jobText.js';
 import { saidWith } from './saidNow.js';
 import { inOneLine } from './textParts.js';
@@ -29,11 +29,11 @@ export const JOB_LINE = 'job';
 type EventOf<K extends JobEventKind> = Extract<JobEvent, { readonly e: K }>;
 /**
  * What a field holds. id, ids: made by the program (T1/S2); a list: one of these words; causes: FailureCause[]; blocked:
- * BlockedKind; trying: TryingAs. With "?" it may be missing. (A field of jobModel.ts that is not here, or may be missing there and not here, is
+ * BlockedKind; trying: TryingAs; now: RequirementNow. With "?" it may be missing. (A field of jobModel.ts that is not here, or may be missing there and not here, is
  * a compile error.)
  */
 type Needed = 'id' | 'ids' | 'text' | 'texts' | 'number' | 'files' | readonly string[];
-type Optional = 'id?' | 'ids?' | 'text?' | 'texts?' | 'number?' | 'flag?' | 'causes?' | 'blocked?' | 'trying?';
+type Optional = 'id?' | 'ids?' | 'text?' | 'texts?' | 'number?' | 'flag?' | 'causes?' | 'blocked?' | 'trying?' | 'now?';
 type Fields<K extends JobEventKind> = { readonly [F in Exclude<keyof EventOf<K>, 'e' | 'at'>]-?: undefined extends EventOf<K>[F] ? Optional : Needed };
 
 /** All words of a type: a word that is missing is a compile error. */
@@ -42,6 +42,7 @@ const wordsOf = <T extends string>(all: Readonly<Record<T, true>>): readonly str
 const RESULTS = wordsOf<CaseResult>({ pass: true, fail: true, unclear: true, not_run: true });
 const BLOCKED = wordsOf<BlockedKind>({ user: true, dependency: true, environment: true, impossible: true });
 const TRYING = wordsOf<TryingAs>({ before: true, again: true, waits: true });
+const NOW = wordsOf<RequirementNow>({ correcting: true, not_checked: true });
 
 const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	start: { id: 'text', round: 'number', request: 'text', model: 'text?', asked: 'text?', flow: 'text?' },
@@ -51,7 +52,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	question: { id: 'id', question: 'text', assume: 'text?', task: 'id?' },
 	reply: { id: 'id', reply: 'text' },
 	req: { id: 'id', title: 'text', quote: 'text?', doneWhen: 'texts' },
-	req_state: { id: 'id', state: wordsOf<RequirementState>({ open: true, met: true, partly: true, not_met: true, dropped: true }), why: 'text?', missing: 'text?' },
+	req_state: { id: 'id', state: wordsOf<RequirementState>({ open: true, met: true, partly: true, not_met: true, dropped: true }), now: 'now?', why: 'text?', missing: 'text?' },
 	task: { id: 'id', parent: 'id?', title: 'text', why: 'text?', serves: 'ids', output: wordsOf<IJobTask['output']>({ change: true, answer: true }), doneWhen: 'texts', gives: 'texts?', changes: 'texts?', size: wordsOf<IJobTask['size']>({ small: true, large: true }), by: wordsOf<IJobTask['by']>({ plan: true, split: true, acceptance: true, repair: true }), repairs: 'id?', broke: 'ids?', proofs: 'texts?' },
 	task_state: { task: 'id', state: TASK_STATES, why: 'text?' },
 	split: { task: 'id', join: 'text?' },
@@ -136,7 +137,7 @@ export function ownJobWords(line: IRunLogLine): Record<string, unknown> {
 	for (const [name, field] of Object.entries(fields ?? {})) {
 		const kind = typeof field === 'string' ? field.replace('?', '') : field;
 		keep(nameInLine(name), v => typeof kind !== 'string' ? kind.some(w => w === v)
-			: kind === 'id' ? isId(v) : kind === 'blocked' ? BLOCKED.some(w => w === v) : kind === 'trying' ? TRYING.some(w => w === v)
+			: kind === 'id' ? isId(v) : kind === 'blocked' ? BLOCKED.some(w => w === v) : kind === 'trying' ? TRYING.some(w => w === v) : kind === 'now' ? NOW.some(w => w === v)
 				: (kind === 'ids' || kind === 'causes') && Array.isArray(v) && v.every(x => isId(x) || FAILURE_CAUSES.some(c => c === x)));
 	}
 	return own;
@@ -166,6 +167,7 @@ function valueOf(v: unknown, field: Needed | Optional): unknown {
 		case 'causes?': return Array.isArray(v) ? v.filter(x => FAILURE_CAUSES.includes(x)) : undefined;
 		case 'blocked?': return BLOCKED.some(w => w === v) ? v : undefined;
 		case 'trying?': return TRYING.some(w => w === v) ? v : undefined;
+		case 'now?': return NOW.some(w => w === v) ? v : undefined;
 		case 'files': return Array.isArray(v) ? v.filter(isFile).map((f): IJobFile => ({ path: f.path, change: f.how_changed, ...(f.author === NOT_KNOWN ? { unsure: true } : {}) })) : undefined;
 	}
 }
