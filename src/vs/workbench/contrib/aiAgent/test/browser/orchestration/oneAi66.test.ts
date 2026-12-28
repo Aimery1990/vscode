@@ -396,8 +396,8 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		}
 		const told = b.store.events.flatMap(e => e.e === 'note' && e.progress ? [e.text] : []);
 		assert.strictEqual(told.length, 1);
-		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" did not pass 4 times in a row now, 13 minutes in all/);
-		assert.ok(b.sent.some(t => /did not pass 4 times in a row[^]*First do everything else that was asked for/.test(t)), 'the one who works reads it');
+		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" did not pass 4 times in a row\. That took 13 (?:of the 13 )?minutes/);
+		assert.ok(b.sent.some(t => /did not pass 4 times in a row[^]*Judge this anew before your next call/.test(t)), 'the one who works reads it');
 	});
 
 	test('Continue: what has to be as before still has to be', async () => {
