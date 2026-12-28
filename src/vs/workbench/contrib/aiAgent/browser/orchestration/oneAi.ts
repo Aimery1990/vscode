@@ -399,6 +399,7 @@ class OneAi {
 		if (this.isListed) {
 			this.worksOn(said.points);
 		}
+		this.beginPart(said.part);
 		store.add({ ...at, state: 'running' });
 		const started = Date.now();
 		const outcome = await worker.invokeTool(call, token, budget);
@@ -469,6 +470,15 @@ class OneAi {
 		const stage = working.length ? this.stages.get(on[0].n) : undefined;
 		if (stage && stage !== store.job.stageNow) {
 			store.add({ e: 'stage_now', id: stage });
+		}
+	}
+
+	/** The part of the work that begins with this call, by its own word. The same name again is the same part. */
+	private beginPart(said: string | undefined): void {
+		const { store, store: { job: { parts, partNow } } } = this;
+		const title = said && this.host.mask(said);
+		if (title && (partNow === undefined || parts[partNow].title !== title)) {
+			store.add({ e: 'part', id: `P${parts.length + 1}`, title });
 		}
 	}
 

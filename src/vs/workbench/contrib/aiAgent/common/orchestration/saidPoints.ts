@@ -10,24 +10,35 @@ import { oneLine } from './textParts.js';
  * says so with the calls it makes anyway. That is its own word and no verdict: nothing counts as met because of it.
  */
 
-/** The program takes it out of the call: no tool ever sees it. */
+/** The program takes both out of the call: no tool ever sees them. (A tool of the user may have a "step" of its own.) */
 const FOR_POINTS = 'for_points';
+export const NEW_PART = 'new_part';
+const PART_CHARS = 80;
 
-/** These tools, each with a place for the points a call is for. */
+/** These tools, each with a place for the points a call is for, and for the part of the work that begins with it. */
 export function withPoints(tools: readonly IAgentLoopTool[]): IAgentLoopTool[] {
 	return tools.map(t => {
 		const schema = t.inputSchema as { readonly properties?: object };
-		return { ...t, inputSchema: { ...schema, properties: { ...schema.properties, [FOR_POINTS]: { type: 'array', items: { type: 'integer' }, description: 'The numbers of the points of the request this call is for' } } } };
+		return {
+			...t, inputSchema: {
+				...schema, properties: {
+					...schema.properties,
+					[FOR_POINTS]: { type: 'array', items: { type: 'integer' }, description: 'The numbers of the points of the request this call is for' },
+					[NEW_PART]: { type: 'string', description: 'Only when a new part of the work begins with this call: what the part is, in a few words' }
+				}
+			}
+		};
 	});
 }
 
-/** The call as its tool gets it, and the points it says it is for. */
-export function pointsSaid(call: IAgentToolCall): { readonly call: IAgentToolCall; readonly points: readonly number[] } {
-	if (!Object.hasOwn(call.args, FOR_POINTS)) {
+/** The call as its tool gets it, the points it says it is for, and the part of the work it begins. */
+export function pointsSaid(call: IAgentToolCall): { readonly call: IAgentToolCall; readonly points: readonly number[]; readonly part?: string } {
+	if (!Object.hasOwn(call.args, FOR_POINTS) && !Object.hasOwn(call.args, NEW_PART)) {
 		return { call, points: [] };
 	}
-	const { [FOR_POINTS]: said, ...args } = call.args;
-	return { call: { ...call, args }, points: numbersIn(JSON.stringify(said ?? '')) };
+	const { [FOR_POINTS]: said, [NEW_PART]: begins, ...args } = call.args;
+	const part = typeof begins === 'string' ? oneLine(begins, PART_CHARS) : '';
+	return { call: { ...call, args }, points: numbersIn(JSON.stringify(said ?? '')), ...(part ? { part } : {}) };
 }
 
 /** "2.1" is a case of point 2. */

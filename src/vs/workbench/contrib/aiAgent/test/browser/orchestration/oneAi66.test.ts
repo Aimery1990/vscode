@@ -373,6 +373,15 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual(checking.filter(c => c !== undefined), ['R2', 'R1', '', 'R1', '']);
 	});
 
+	test('UI-246: a part of the work begins with the call that names it; the same name again is the same part', async () => {
+		const on = (file: string, new_part?: string) => ({ name: 'write_file', args: { path: file, content: 'red', ...(new_part ? { new_part } : {}) } });
+		const b = bench({ 'a.txt': 'blue' }, { work: { T1: [act(on('a.txt', 'Paint it')), act(on('b.txt')), act(on('c.txt', 'Paint it')), act(on('d.txt', 'Clean up')), say('Done.')] } });
+		await b.run(runOneAi);
+		const now = b.store.events.flatMap(e => e.e === 'part' ? [`${e.id} ${e.title}`] : e.e === 'action' && e.state === 'running' ? [e.target] : []);
+		assert.deepStrictEqual(now, ['P1 Paint it', 'a.txt', 'b.txt', 'c.txt', 'P2 Clean up', 'd.txt']);
+		assert.ok(b.sent.some(t => /"new_part"/.test(t)));
+	});
+
 	test('Continue: what has to be as before still has to be', async () => {
 		const list = () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'], as_before: ['b.txt says blue'] }] } });
 		const one = bench({ 'a.txt': 'blue' }, { list, work: { T1: [act(write('a.txt', 'green')), () => { one.stop.cancel(); return say('It is done.'); }] } });

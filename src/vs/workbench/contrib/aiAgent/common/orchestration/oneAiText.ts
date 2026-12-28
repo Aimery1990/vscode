@@ -7,6 +7,7 @@ import { IJob, IJobCase, IJobStep } from './jobModel.js';
 import { IJobSource, partOfRequest, termsOf } from './jobPrompts.js';
 import { openPoints } from './jobText.js';
 import { roleJsonIn } from './roleJson.js';
+import { NEW_PART } from './saidPoints.js';
 import { bullets, cutMiddle, numberedPoints, oneLine, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -25,6 +26,7 @@ You do the whole job yourself in this conversation, from the first look to the a
 5. When a check fails, first find out which of the two is wrong, the work or the check. Repair that, and run again what the repair touches. A command that takes long is run again only when something it looks at has changed.
 6. What nobody asked for stays as it is: names, texts, output, files, and the data of the user. What you make up to try something, or as an example, never goes into his data. "Stays as it is" means the very same output for the same input: keep what came out before you change anything, and compare.
 7. You are done when everything that was asked for is there and you have seen it work. Then write the final answer: what is done, what you saw when you tried it, and plainly what is not done or was not tried.
+The user follows your work on a page. With the first call of each new part of the work, say in "${NEW_PART}" what that part is, in a few words. Make no call only to say it.
 After your answer somebody else tries the work against the request, once. What is wrong comes back to you once.`;
 
 /** Continue: the same work goes on in a new conversation. */

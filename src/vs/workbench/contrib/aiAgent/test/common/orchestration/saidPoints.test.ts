@@ -13,9 +13,11 @@ suite('UI-246 the points the AI says it works on', () => {
 	test('every tool gets a place for them, and no tool ever sees it', () => {
 		const [tool] = withPoints([{ name: 'write_file', description: '', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }]);
 		const schema = tool.inputSchema as { properties: object; required: string[] };
-		assert.deepStrictEqual([Object.keys(schema.properties), schema.required], [['path', 'for_points'], ['path']]);
+		assert.deepStrictEqual([Object.keys(schema.properties), schema.required], [['path', 'for_points', 'new_part'], ['path']]);
 		const said = (points: unknown) => pointsSaid(call({ path: 'a', for_points: points }));
 		assert.deepStrictEqual([said([2, 5]).call.args, said([2, 5]).points, said('3').points, said(['R4', '2.1', 2]).points, said(null).points], [{ path: 'a' }, [2, 5], [3], [4, 2], []]);
+		const { call: sent, part, points } = pointsSaid(call({ path: 'a', step: 3, new_part: ' Change\nthe page ' }));
+		assert.deepStrictEqual([sent.args, part, points, pointsSaid(call({ new_part: 5 })).part], [{ path: 'a', step: 3 }, 'Change the page', [], undefined]);
 		const plain = call({ path: 'a' });
 		assert.deepStrictEqual([pointsSaid(plain).call === plain, pointsSaid(plain).points], [true, []]);
 	});
