@@ -9,7 +9,7 @@ import { IJobHost, IJobPlace, IJobResult, RunJob } from '../../../browser/orches
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
-import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_PROMPT, ONE_AI_SUMMARY, STILL_WRONG_PROMPT } from '../../../common/orchestration/oneAiText.js';
+import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, ONE_AI_SUMMARY, READ_PROMPT, STILL_WRONG_PROMPT } from '../../../common/orchestration/oneAiText.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -52,6 +52,8 @@ export interface IScript {
 	/** AI-66: who writes down what was asked for, who looks at the finished work, who compares the two, and who says whether it is still wrong after the repair. */
 	readonly list?: RoleReply;
 	readonly compare?: RoleReply;
+	/** ... and who reads the changes for faults. */
+	readonly faults?: RoleReply;
 	readonly still?: RoleReply;
 	/** The notes that take the place of older steps. */
 	readonly summary?: RoleReply;
@@ -76,7 +78,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => t.includes(LOOK_PROMPT) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [STILL_WRONG_PROMPT]: 'still', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -93,6 +95,8 @@ export class EngineBench {
 	readonly sent: string[] = [];
 	/** What somebody else does while a command runs (`n`: the how many-th one). */
 	meanwhile: ((command: string, n: number) => void) | undefined;
+	/** No command of the Executor is allowed: this is what it reads. */
+	refuse: string | undefined;
 	readonly store: JobStore;
 	readonly stop = new CancellationTokenSource();
 	readonly events: { readonly event: AgentLoopEvent; readonly place: IJobPlace }[] = [];
@@ -208,6 +212,7 @@ export class EngineBench {
 			case 'writer': return 'Everything is done.';
 			case 'still': return { things: [] };
 			case 'compare': return { other: [] };
+			case 'faults': return { faults: [] };
 			case 'list': return act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } });
 			case 'look': return { right: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], seen: 'I saw it' })) };
 			case 'condition': return { holds: true, why: 'It says so' };
@@ -259,7 +264,7 @@ export class EngineBench {
 	}
 
 	private runCommand(line: string): { exitCode: number; output: string; timedOut?: boolean } {
-		for (const part of line.split(' && ')) {
+		for (const part of line.replace(/^(?:export [^\n]*\n)+/, '').split(' && ')) {
 			const [verb, file, ...rest] = part.trim().split(/\s+/);
 			const word = rest.join(' ');
 			const text = this.files.get(file);
@@ -307,6 +312,9 @@ export class EngineBench {
 				return { text: 'Written.', ...(same ? {} : { changedFiles: [path], made: [path], realChange: true }) };
 			}
 			case RUN_COMMAND_TOOL: {
+				if (this.refuse) {
+					return { text: this.refuse, isError: true, notRun: { by: 'no_answer', sec: 10 } };
+				}
 				// (as the card tells it: what differs after a command, and which of it was there before)
 				const before = new Set(this.files.keys());
 				const { exitCode, output, changed } = this.runCheck(String(call.args.command));

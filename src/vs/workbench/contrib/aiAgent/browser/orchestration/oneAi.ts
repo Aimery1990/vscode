@@ -14,13 +14,13 @@ import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
 import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import {
-	COMPARE_PROMPT, compareRequests, findingsMessage, goOnText, IFinding, IRan, IStillOpen, IVerdict, IWrong, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer,
-	pointsOfChanges, readCompared, readStillWrong, readVerdict, STILL_WRONG_PROMPT, stillWrongRequest, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
+	bothOutputs, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IOutput, IRan, IStillOpen, ISuspect, IVerdict, IWrong, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NO_COMMANDS, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ONLY_READ,
+	pointsOfChanges, printedOf, READ_PROMPT, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -42,10 +42,13 @@ const STEP = stepId(TASK, 1);
 const LOOK = `${TASK}-check`;
 const LIST = `${TASK}-list`;
 const COMPARE = `${TASK}-compare`;
+const READ = `${TASK}-read`;
 const STILL = `${TASK}-still-wrong`;
 const SAYS_NOTHING = 'The check says nothing about it';
 /** The model turns of the list: it may have to read what the request names. */
 const LIST_TURNS = 20;
+/** The model turns of the one who reads the changes. */
+const READ_TURNS = 16;
 /** The model turns of the look. Close to them it is told to give its verdict. */
 const LOOK_TURNS = 80;
 /** ... and so many more when its reply cannot be used, or leaves cases out. */
@@ -55,8 +58,17 @@ const DIFF_CHARS = 60_000;
 const NOTE_CHANGES_MS = 120_000;
 /** A command that took so long is not run a second time on the same files: what came out the first time counts. */
 const SLOW_MS = 10_000;
+const NO_OLD = 'Nobody saw what came out before the work, so nobody knows whether it is the same';
+const NOT_SEEN = 'It was only read, and nothing that came out shows it';
+const DISAGREE = 'One AI calls it right, another one does not';
+/** Python would keep what it made of an old file, and take it for the new one that comes back in the same second with the same length. */
+const NO_PYC = 'export PYTHONDONTWRITEBYTECODE=1\n';
 const NO_COPY = 'There is no copy of the files as they were before the work.';
+const ONLY_NOW = '(There are no old files to try it on: this is the finished work only.)\n';
 const BUILD_BEFORE = 'Not run: what a build makes would stay in the project, made from the old files. Copy the project to a temporary folder in the same command (mktemp -d), and build and run it there.';
+/** What was built stays when the old files come back. */
+const BUILT = 'what was built from the finished work was still there: when the command starts that, it is the new one both times';
+const BUILD_ASIDE = 'To see the old one, copy the project to a temporary folder in the same command (mktemp -d), and build and run it there.';
 
 export const runOneAi: RunJob = (host, store, token) => new OneAi(host, store, token).run();
 
@@ -68,7 +80,10 @@ interface ILook {
 	readonly text: string;
 }
 
-interface ITried { readonly text: string; readonly isError?: boolean; readonly result: ICheckCommandResult }
+/** `plain`: what came out, without what AnyAgent has to say about it. */
+interface ITried { readonly text: string; readonly plain: string; readonly isError?: boolean; /** What it built. */ readonly built: readonly string[] }
+/** A command that ran on the files as they were before the work. */
+interface ITriedBefore { readonly text: string; readonly plain: string; readonly but?: string; /** What it built from the old files. */ readonly built: readonly string[] }
 
 /** What came out of the slow commands on the files as they are now. */
 class SlowCommands {
@@ -95,6 +110,11 @@ class SlowCommands {
 		}
 		this.told.add(had.command);
 		return `Not run again: this command ran before (${Math.round(had.ms / 1000)} s), and no file was changed since. What came out then counts. Run it once more only when something else is different now.\n${had.output}`;
+	}
+
+	/** What came out, when it ran on these files. */
+	outputOf(command: string): string | undefined {
+		return this.all.get(command.trim())?.output;
 	}
 
 	/** Somebody else reads on: he was told nothing yet. */
@@ -139,9 +159,18 @@ class OneAi {
 	/** The newest final answer. */
 	private text = '';
 	private slow = new SlowCommands();
+	/** The files are the finished work only between two tries. */
+	private files: Promise<unknown> = Promise.resolve();
 	/** The notes of a try that were said already: a command of the look may change the same file ten times. */
 	private readonly toldTries = new Set<string>();
 	private readonly toldBeside = new Set<string>();
+	private toldNoCommands = false;
+	/** There are cases that only show when something is run, and nothing could be run. */
+	private onlyRead = false;
+	/** The requirements that are being corrected, with the verdict from before: it counts again when nobody looks any more. */
+	private readonly corrected = new Map<string, Pick<IJobRequirement, 'state' | 'missing'>>();
+	/** A command of the look built the program from the finished work. */
+	private built = false;
 	/** Nobody needs the list any more when the conversation ends without a finished work. */
 	private readonly listStop: CancellationTokenSource;
 
@@ -212,6 +241,7 @@ class OneAi {
 		store.add({ e: 'phase', phase: 'working' });
 		store.add({ e: 'task_state', task: TASK, state: 'running' });
 		this.beginAttempt(goesOn ? 'resume' : 'first');
+		this.beginCorrections();
 	}
 
 	private beginAttempt(start: AttemptStart): void {
@@ -368,6 +398,13 @@ class OneAi {
 		if (changes === 'other' && !outcome.isError && !outcome.blocked && !outcome.notRun) {
 			this.did.push(oneLine(`${call.name.replace(/^anyagent_/, '')} ${target}`, 300));
 		}
+		if (command !== undefined && !host.runCheck && (outcome.blocked || outcome.notRun)) {
+			if (!this.toldNoCommands) {
+				this.toldNoCommands = true;
+				store.add({ e: 'note', text: NO_COMMANDS });
+			}
+			return { ...outcome, text: `${outcome.text}\n\n${GO_ON_WITHOUT}` };
+		}
 		const gone = newlyGone(outcome.gone, this.toldGone);
 		if (gone.length) {
 			store.add({ e: 'note', text: host.mask(`Deleted while a command ran (${inOneLine([String(call.args.command ?? '')])}): ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`) });
@@ -460,6 +497,7 @@ class OneAi {
 		const message = findingsMessage(look.findings, look.list);
 		this.judge('retry', 'partial', `Not as it was asked for: ${inOneLine(look.findings.map(f => f.what || f.seen))}`, message);
 		this.beginAttempt('retry');
+		this.beginCorrections();
 		return message;
 	}
 
@@ -497,11 +535,24 @@ class OneAi {
 		let answers = 0;
 		let problem = '';
 		/** What its commands printed. */
-		const printed: string[] = [];
+		const outputs: IOutput[] = [];
 		const proofs = new Map<string, ICheckCommandResult | undefined>();
 		const askedProof = new Set<string>();
-		/** The cases it calls right although something else was seen, until it says something new about them. */
-		let other: ReadonlyMap<string, string> | undefined;
+		/** What somebody who did not try them says of the cases that were called right; `of`: what he read. */
+		const compared = new Map<string, { readonly of: string; readonly doubt?: IDoubt }>();
+		/** The cases called right that are not, or that nobody saw. It is told of each once, and may show that it is right all the same. */
+		let doubts: readonly IDoubt[] = [];
+		const told = new Set<string>();
+		/** What the one who reads the changes found, until the look was told. */
+		let suspects: readonly ISuspect[] = [];
+		const tellSuspects = () => {
+			const now = suspects;
+			suspects = [];
+			return now.length ? suspectsText(now, list) || undefined : undefined;
+		};
+		let mostAnswers = LOOK_ANSWERS;
+		const readStop = new CancellationTokenSource(token);
+		let reading: Promise<void> = Promise.resolve();
 		const startedAt = Date.now();
 		this.slow.forNext();
 		store.add({ e: 'asks', role: 'verifier', what, task: TASK, on: STEP });
@@ -509,10 +560,14 @@ class OneAi {
 		let r: IAgentLoopResult | undefined;
 		try {
 			const changes = await this.allChanges();
+			let hasOld = commands && changes.some(c => c.before !== undefined);
 			const diff = diffsText(changes, DIFF_CHARS);
 			const more = pointsOfChanges(changes);
 			if (more) {
 				list.add(more, []);
+			}
+			if (diff) {
+				reading = this.readChanges(diff, readStop.token).then(found => { suspects = found; });
 			}
 			const time = budget.timeLeftMs();
 			r = await runAgentLoop(host.transport, {
@@ -542,14 +597,31 @@ class OneAi {
 						const before = call.args.before === true || call.args.before === 'true';
 						const had = before ? undefined : this.slow.again(command);
 						if (had !== undefined) {
-							printed.push(had);
+							outputs.push({ text: had });
 							return { text: had };
 						}
-						const ran = await (before ? this.tryBefore(command, text, seconds, t) : this.tryOut(command, text, seconds, t));
-						if (!ran.isError) {
-							printed.push(ran.text);
+						const [old, ran] = await this.alone(async () => {
+							const old = before && hasOld ? await this.tryBefore(command, text, seconds, t) : undefined;
+							if (typeof old === 'string' || t.isCancellationRequested) {
+								return [old, undefined] as const;
+							}
+							// (a slow one that ran on the finished work before does not run there again)
+							const known = old && this.slow.outputOf(command);
+							const ran: ITried = known !== undefined ? { text: known, plain: known, built: [] } : await this.tryOut(command, text, seconds, t);
+							const left = (old?.built ?? []).filter(f => !ran.built.includes(f));
+							if (left.length) {
+								store.add({ e: 'note', text: host.mask(`A try on the files from before the work built ${someNames(left)} from them. Build the program again before you use it.`) });
+							}
+							return [old, left.length ? { ...ran, text: `${ran.text}\n(${someNames(left)} ${left.length === 1 ? 'is' : 'are'} built from the old files now. Build the finished work again before you try anything else.)` } : ran] as const;
+						});
+						if (typeof old === 'string' || !ran) {
+							hasOld &&= old !== NO_COPY;
+							return { text: typeof old === 'string' ? old : '', isError: true };
 						}
-						return { text: ran.text, ...(ran.isError ? { isError: true } : {}) };
+						if (!ran.isError) {
+							outputs.push({ text: ran.plain, ...(old ? { old: old.plain, but: old.but } : {}) });
+						}
+						return { text: old && !ran.isError ? bothOutputs(old, ran, list) : `${before && !old ? ONLY_NOW : ''}${ran.text}`, ...(ran.isError ? { isError: true } : {}) };
 					}
 					return host.readTools.some(x => x.name === call.name) ? host.read(call, t) : { text: `There is no tool ${call.name} here.`, isError: true };
 				},
@@ -560,16 +632,17 @@ class OneAi {
 					screen.onEvent(ev.kind === 'tool_call' || ev.kind === 'tool_result' || ev.kind === 'sent_back' ? { ...ev, call: own(ev.call) } : ev, place);
 				},
 				onWriting: reply => screen.onWriting?.(reply, place),
+				onTurnEnd: async () => ({ say: tellSuspects() }),
 				onAnswer: async (reply, _left, t) => {
 					answers++;
 					if (!list.size) {
 						problem = 'it wrote no list of what was asked for';
-						return answers < LOOK_ANSWERS ? LIST_FIRST : undefined;
+						return answers < mostAnswers ? LIST_FIRST : undefined;
 					}
 					const now = readVerdict(reply, list);
 					if (typeof now === 'string') {
 						problem = now;
-						return answers < LOOK_ANSWERS ? `${now} ${lookReply(commands)}` : undefined;
+						return answers < mostAnswers ? `${now} ${lookReply(commands)}` : undefined;
 					}
 					for (const { what, ...w } of now.beside) {
 						now.wrong.push({ ...w, what, id: list.also(what) });
@@ -579,19 +652,45 @@ class OneAi {
 					// (a proof is put right once. After that the finding goes back without one, and whether it is right then is not checked)
 					const noProof = findings.filter(f => f.noProof && !askedProof.has(f.id));
 					noProof.forEach(f => askedProof.add(f.id));
-					const last = answers >= LOOK_ANSWERS || t.isCancellationRequested;
-					other = other ? new Map([...other].filter(([id]) => !now.says.has(id))) : last ? undefined : await this.compare(read, list, printed, t);
-					const missing = [...withoutVerdict(read, list), ...(answers > 1 ? other?.keys() ?? [] : [])];
-					return !last && (missing.length || noProof.length || other?.size) ? verdictAgain(missing, noProof, answers > 1 ? undefined : other) : undefined;
+					const missing = withoutVerdict(read, list);
+					// (whoever reads the changes begins together with the look, and is through before it as a rule)
+					await reading;
+					const say = tellSuspects();
+					mostAnswers += say ? 1 : 0;
+					const printed = printedOf(outputs, list);
+					const of = (id: string) => JSON.stringify([read.right.get(id), printed.get(id)]);
+					const fresh = new Map([...read.right].filter(([id]) => compared.get(id)?.of !== of(id)));
+					const says = await this.compare(fresh, list, printed, changes.map(c => c.path), t);
+					says.forEach((doubt, id) => compared.set(id, { of: of(id), ...(doubt ? { doubt } : {}) }));
+					// (without commands nothing can come out: that is said once, of the whole work)
+					const all = [...read.right.keys()].flatMap(id => compared.get(id)?.doubt ?? []);
+					doubts = all.filter(d => commands || d.other !== undefined);
+					this.onlyRead = !commands && (doubts.length < all.length || read.notTried.length > 0);
+					if (answers >= mostAnswers || t.isCancellationRequested) {
+						return undefined;
+					}
+					const kind = (d: IDoubt) => `${d.id} ${d.other === undefined ? 'unseen' : 'other'}`;
+					const ask = doubts.filter(d => !told.has(kind(d)));
+					ask.forEach(d => told.add(kind(d)));
+					return say || missing.length || noProof.length || ask.length ? verdictAgain({ missing, noProof, doubts: ask, suspects: say }) : undefined;
 				}
 			}, token);
 		} finally {
+			readStop.cancel();
+			await reading;
+			readStop.dispose();
 			screen.dispose();
 			const error = token.isCancellationRequested || verdict ? undefined : host.mask(r?.error || problem || (r ? describeStopReason(r.stopReason) : 'It could not begin'));
 			store.add({ e: 'use', role: 'verifier', what, task: TASK, on: STEP, model: host.provider.model, calls: r?.steps ?? 0, input: r?.usage.input ?? 0, output: r?.usage.output ?? 0, ms: Date.now() - startedAt, ...(error ? { error } : {}) });
 			this.notLooked = verdict ? undefined : error;
 		}
-		return verdict && { list, verdict: notSeen(verdict, other), findings, text };
+		if (!verdict) {
+			return undefined;
+		}
+		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
+		const other = doubts.flatMap((d): IFinding[] => d.other === undefined ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true }]);
+		const unseen = new Map(doubts.filter(d => d.other === undefined).map(({ id }) => [id, list.caseOf(id)!.case.asBefore ? NO_OLD : NOT_SEEN]));
+		return { list, verdict: notSeen(verdict, unseen), findings: [...findings, ...other], text };
 	}
 
 	/** The documents and tickets that belong to the request. */
@@ -609,10 +708,12 @@ class OneAi {
 		const { requirements } = store.job;
 		if (requirements.length) {
 			// (Continue: the list of the run before is tried again as a whole)
-			list.add({ points: requirements.filter(r => r.state !== 'dropped').map(r => ({ from: 'request', point: r.quote ?? r.title, cases: r.doneWhen })) }, []);
+			const still = new Set(this.step.cases.filter(c => c.kind === 'still').map(c => c.what));
+			list.add({ points: requirements.filter(r => r.state !== 'dropped').map(r => ({ from: 'request', point: r.quote ?? r.title, cases: r.doneWhen.filter(c => !still.has(c)), as_before: r.doneWhen.filter(c => still.has(c)) })) }, []);
 			return;
 		}
 		let more = 1;
+		let again = 2;
 		await this.aside(LIST, 'write down what was asked for', {
 			systemPrompt: LIST_PROMPT, userMessage: listRequest({ message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [...host.readTools, ...lookTools({ commands: false })], maxSteps: LIST_TURNS
 		}, {
@@ -623,29 +724,51 @@ class OneAi {
 				const got = list.add(call.args, this.documents);
 				return got.isError ? { text: got.text, isError: true } : { text: got.text, ...(got.complete || !more-- ? { final: true } : {}) };
 			},
-			onAnswer: () => list.size ? undefined : LIST_FIRST
+			onAnswer: () => list.size || !again-- ? undefined : LIST_FIRST
 		}, () => list.size ? undefined : 'It wrote no list', this.listStop.token);
 		if (!store.job.end) {
 			this.noteList();
 		}
 	}
 
-	/** Compares what was seen with what must come out, by somebody who did not try it. Nothing when that comes to nothing. */
-	private async compare(verdict: IVerdict, list: LookList, printed: readonly string[], token: CancellationToken): Promise<ReadonlyMap<string, string>> {
-		const other = new Map<string, string>();
-		await Promise.all(compareRequests(verdict, list, printed).map((userMessage, i) => {
-			let said = false;
-			return this.aside(`${COMPARE}${i + 1}`, 'compare what was seen with what was asked for', { systemPrompt: COMPARE_PROMPT, userMessage, tools: [], maxSteps: 2 }, {
+	/** One after the other: whoever tries something has the files for himself, and whoever reads finds the finished work. */
+	private alone<T>(work: () => Promise<T>): Promise<T> {
+		const now = this.files.then(work);
+		this.files = now.catch(() => undefined);
+		return now;
+	}
+
+	/** Somebody reads the changes for faults that trying easily misses, while the look tries. Nothing when that comes to nothing. */
+	private async readChanges(diff: string, token: CancellationToken): Promise<readonly ISuspect[]> {
+		const { host } = this;
+		let found: ReturnType<typeof readSuspects>;
+		let again = 1;
+		await this.aside(READ, 'read the changes for faults', {
+			systemPrompt: READ_PROMPT, userMessage: readRequest({ message: host.userMessage, rules: host.rules, known: this.known, diff, language: host.language }), tools: host.readTools, maxSteps: READ_TURNS,
+			longRun: { wrapUp: { fraction: 0.8, reserveSteps: 2, toolsOffAtStepsLeft: 1 } }, languageRule: 'Reply with the JSON only, as described at the start.'
+		}, {
+			invokeTool: (call, t) => this.alone(() => host.read({ ...call, id: this.newId(READ, call.id) }, t)),
+			onAnswer: reply => (found = readSuspects(reply)) || !again-- ? undefined : 'Reply with the JSON only.'
+		}, () => found ? undefined : 'Its reply could not be read', token);
+		return found ?? [];
+	}
+
+	/** Compares what came out with what must come out, by somebody who did not try it: every case he read, with his doubt when he has one. */
+	private async compare(right: IVerdict['right'], list: LookList, printed: ReturnType<typeof printedOf>, changed: readonly string[], token: CancellationToken): Promise<ReadonlyMap<string, IDoubt | undefined>> {
+		const all = new Map<string, IDoubt | undefined>();
+		const { userMessage: message, rules, language } = this.host;
+		await Promise.all(compareRequests(right, list, printed, { message, rules, known: this.known, changed, language }).map(({ ids, text }, i) => {
+			let now: ReturnType<typeof readCompared>;
+			return this.aside(`${COMPARE}${i + 1}`, 'compare what was seen with what was asked for', { systemPrompt: COMPARE_PROMPT, userMessage: text, tools: [], maxSteps: 2 }, {
 				invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
 				onAnswer: reply => {
-					const now = readCompared(reply, verdict);
-					now?.forEach(o => other.set(o.id, o.why));
-					said ||= !!now;
+					now = readCompared(reply, right);
+					ids.forEach(id => now && all.set(id, now.find(d => d.id === id)));
 					return now ? undefined : 'Reply with the JSON only.';
 				}
-			}, () => said ? undefined : 'Its reply could not be read', token);
+			}, () => now ? undefined : 'Its reply could not be read', token);
 		}));
-		return other;
+		return all;
 	}
 
 	/** What nobody could show to be right after the corrections: whether it is still wrong, was dealt with, or its command cannot tell. */
@@ -654,7 +777,7 @@ class OneAi {
 		const { before } = this.attempt;
 		const corrected = before && points ? diffsText(await points.since(before, [...this.changedNow]), DIFF_CHARS) : '';
 		let said: ReturnType<typeof readStillWrong>;
-		await this.aside(STILL, 'see whether what was wrong is still wrong', { systemPrompt: STILL_WRONG_PROMPT, userMessage: stillWrongRequest(open, list, corrected, this.text), tools: [], maxSteps: 2 }, {
+		await this.aside(STILL, 'see whether what was wrong is still wrong', { systemPrompt: STILL_WRONG_PROMPT, userMessage: stillWrongRequest(open, list, corrected, this.text, { message: this.host.userMessage, rules: this.host.rules, known: this.known }), tools: [], maxSteps: 2 }, {
 			invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
 			onAnswer: reply => (said = readStillWrong(reply)) ? undefined : 'Reply with the JSON only.'
 		}, () => said ? undefined : 'Its reply could not be read', token);
@@ -662,7 +785,7 @@ class OneAi {
 	}
 
 	/** A short question to the model beside the conversation. Never throws: `problem` says what it came to, and the run goes on without it. */
-	private async aside(who: string, what: string, request: Pick<IAgentLoopRequest, 'systemPrompt' | 'userMessage' | 'tools' | 'maxSteps'>, callbacks: Pick<IAgentLoopCallbacks, 'invokeTool' | 'onAnswer'>, problem: () => string | undefined, token: CancellationToken): Promise<void> {
+	private async aside(who: string, what: string, request: Pick<IAgentLoopRequest, 'systemPrompt' | 'userMessage' | 'tools' | 'maxSteps' | 'longRun' | 'languageRule'>, callbacks: Pick<IAgentLoopCallbacks, 'invokeTool' | 'onAnswer'>, problem: () => string | undefined, token: CancellationToken): Promise<void> {
 		const { host, store, budget } = this;
 		const { loop } = host;
 		const startedAt = Date.now();
@@ -708,7 +831,7 @@ class OneAi {
 				const id = this.caseId(c.id);
 				if (!step.cases.some(x => x.id === id)) {
 					const [covers, what] = this.wordsOf(c.id);
-					store.add({ e: 'case', id, covers, what, how: f?.proof ? 'command' : 'look', kind: 'new', by: 'verifier', ...(f?.proof ? { command: mask(f.proof) } : {}) });
+					store.add({ e: 'case', id, covers, what, how: f?.proof ? 'command' : 'look', kind: c.asBefore ? 'still' : 'new', by: 'verifier', ...(f?.proof ? { command: mask(f.proof) } : {}) });
 				}
 			}
 		}
@@ -733,9 +856,9 @@ class OneAi {
 	 * `answer`: the final answer of the AI, which the command can read. What the command changes in the project goes back
 	 * right after it (loneTest.ts): every try begins with the finished work, and nothing of a try stays with the user.
 	 */
-	private async tryOut(command: string, answer: string, seconds: number, token: CancellationToken): Promise<ITried> {
+	private async tryOut(command: string, answer: string, seconds: number, token: CancellationToken, isOld?: boolean): Promise<ITried & { readonly result: ICheckCommandResult }> {
 		const { host, store } = this;
-		const result = await runTestAlone(host, (c, s, t) => host.runCheck!(/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n${c}` : c, s, t), {
+		const result = await runTestAlone(host, (c, s, t) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t), {
 			id: 'of the finished work', command, timeoutSec: seconds, allBack: true, toldBeside: this.toldBeside, toldGone: this.toldGone,
 			note: text => {
 				const kind = text.replace(/restore point \d+/g, 'a restore point');
@@ -747,26 +870,30 @@ class OneAi {
 		}, token);
 		const head = result.notRun !== undefined ? `Not run: ${result.notRun}` : result.timedOut ? `Stopped after ${result.stoppedAfter ?? seconds} seconds.` : `exit_code: ${result.exitCode}`;
 		const text = `${head}\n${result.output.trim() || '(it printed nothing)'}`;
+		const built = result.built ?? [];
+		this.built ||= !isOld && built.length > 0;
 		if (!result.changed.length && result.notRun === undefined && !result.timedOut) {
 			this.slow.add(command, text, result.ms);
 		}
-		return { result, text: `${text}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.notRun !== undefined ? { isError: true } : {}) };
+		return { result, built, plain: text, text: `${text}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.notRun !== undefined ? { isError: true } : {}) };
 	}
 
-	/** A command on the files as they were before the work: only so it is seen whether something is as before. The work comes back right after it. */
-	private async tryBefore(command: string, answer: string, seconds: number, token: CancellationToken): Promise<{ readonly text: string; readonly isError?: boolean }> {
+	/** The program was built for this work, in this run or in one before. */
+	private get isBuilt(): boolean {
+		return this.built || this.step.attempts.some(a => a.actions.some(x => x.tool === RUN_COMMAND_TOOL && x.state !== 'blocked' && buildsProgram(x.on)));
+	}
+
+	/** A command on the files as they were before the work: only so it is seen whether something is as before. The work comes back right after it. A text: why it did not run. */
+	private async tryBefore(command: string, answer: string, seconds: number, token: CancellationToken): Promise<ITriedBefore | string> {
 		const { points } = this.host;
 		const { from, paths } = this.changedSoFar();
-		if (!paths.length) {
-			const { text, isError } = await this.tryOut(command, answer, seconds, token);
-			return { text: `(No file was changed by the work, so this is how it is now.)\n${text}`, isError };
-		}
-		if (buildsProgram(command) && !/\bmktemp\b|\/tmp\/|\bTMPDIR\b/.test(command)) {
-			return { text: BUILD_BEFORE, isError: true };
+		const builds = buildsProgram(command);
+		if (builds && !/\bmktemp\b|\/tmp\/|\bTMPDIR\b/.test(command)) {
+			return BUILD_BEFORE;
 		}
 		const work = from && await points?.keep('the finished work', true);
 		if (!points || !from || !work) {
-			return { text: NO_COPY, isError: true };
+			return NO_COPY;
 		}
 		// (what no copy is kept of cannot come back: it stays where it is all the time)
 		const stays = (await points.since(work, paths)).map(f => f.path);
@@ -777,16 +904,20 @@ class OneAi {
 		try {
 			const left = await points.putBack(from, moves, true);
 			isThere = (await points.since(work, moves)).length > 0;
-			ran = isThere ? await this.slowAside(() => this.tryOut(command, answer, seconds, token)) : undefined;
+			ran = isThere ? await this.slowAside(() => this.tryOut(command, answer, seconds, token, true)) : undefined;
+			if (!ran || ran.isError) {
+				return ran?.text ?? NO_COPY;
+			}
 			const not = [stays.length ? `No copy: ${someNames(stays)}.` : '', left ?? ''].filter(x => x).join(' ');
-			return ran ? { text: `${not ? `(Not all files are as before. ${not})\n` : ''}${ran.text}${ran.result.built?.length ? `\n(It built ${someNames(ran.result.built)} from the old files. Build the finished work again now, before you try anything else.)` : ''}`, isError: ran.isError } : { text: NO_COPY, isError: true };
+			const { plain, built } = ran;
+			// (one that builds by itself starts what it built)
+			const isNew = this.isBuilt && !builds && !built.length;
+			const but = [not ? `not all files were as before: ${not}` : '', isNew ? `${BUILT}. The command: ${oneLine(command, 300)}` : ''].filter(x => x).join('; ');
+			return { plain, built, text: `${not ? `(Not all files are as before. ${not})\n` : ''}${ran.text}${isNew ? `\n(${BUILT[0].toUpperCase()}${BUILT.slice(1)}. ${BUILD_ASIDE})` : ''}`, ...(but ? { but } : {}) };
 		} finally {
 			const lost = isThere ? await points.putBack(work, moves, true) : undefined;
 			if (lost) {
 				this.store.add({ e: 'note', text: this.host.mask(`After a try on the files from before the work, not all of the work could be brought back. ${lost}`) });
-			}
-			if (ran?.result.built?.length) {
-				this.store.add({ e: 'note', text: this.host.mask(`A try on the files from before the work built ${someNames(ran.result.built)} from them. Build the program again before you use it.`) });
 			}
 			await over();
 			await (lost ? points.release(work, 'the finished work', moves) : points.release(work));
@@ -809,7 +940,7 @@ class OneAi {
 		const out: IFinding[] = [];
 		for (const w of wrong) {
 			if (w.proof && !ran.has(w.proof) && !token.isCancellationRequested) {
-				ran.set(w.proof, await this.prove(w.proof, answer, token));
+				ran.set(w.proof, await this.alone(() => this.prove(w.proof!, answer, token)));
 			}
 			const r = w.proof ? ran.get(w.proof) : undefined;
 			const isBroken = !!r && (looksBroken(r.output, r.exitCode) || unreadableCommand(r.output) !== undefined);
@@ -863,11 +994,29 @@ class OneAi {
 
 	private noteRequirements(list: LookList): void {
 		const { check } = this.attempt;
+		this.corrected.clear();
 		for (const p of list.points) {
-			const failed = p.cases.flatMap(c => check.filter(r => r.id === this.caseId(c.id) && r.got === 'fail').map(r => ({ c, r })));
-			const state = !failed.length ? 'met' : failed.length < p.cases.length ? 'partly' : 'not_met';
-			this.store.add({ e: 'req_state', id: `R${p.n}`, state, ...(failed.length ? { missing: inOneLine(failed.map(({ c, r }) => this.host.mask(r.why ? `${c.text}: ${r.why}` : c.text))) } : {}) });
+			const of = (is: (got: CaseResult) => boolean) => p.cases.flatMap(c => check.filter(r => r.id === this.caseId(c.id) && is(r.got)).map(r => this.host.mask(r.why ? `${c.text}: ${r.why}` : c.text)));
+			const [failed, unseen] = [of(got => got === 'fail'), of(got => got !== 'fail' && got !== 'pass')];
+			const state = failed.length ? failed.length < p.cases.length ? 'partly' : 'not_met' : unseen.length ? 'open' : 'met';
+			this.store.add({ e: 'req_state', id: `R${p.n}`, state, ...(failed.length ? { missing: inOneLine(failed) } : unseen.length ? { now: 'not_checked' as const, why: inOneLine(unseen) } : {}) });
 		}
+	}
+
+	/** What is not right is worked on now: it is no verdict any more. */
+	private beginCorrections(): void {
+		for (const { id, state, missing, why } of this.store.job.requirements) {
+			if (state === 'partly' || state === 'not_met') {
+				this.corrected.set(id, { state, missing });
+				this.store.add({ e: 'req_state', id, state: 'open', now: 'correcting', ...(missing || why ? { why: missing || why } : {}) });
+			}
+		}
+	}
+
+	/** The run ends before somebody looked again. */
+	private endCorrections(): void {
+		this.corrected.forEach(({ state, missing }, id) => this.store.add({ e: 'req_state', id, state, ...(missing ? { missing } : {}) }));
+		this.corrected.clear();
 	}
 
 	/** After the corrections: the proofs run once more. Nobody looks again. */
@@ -895,6 +1044,9 @@ class OneAi {
 			if (t.is === 'wrong') {
 				t.is = now?.is === 'command' ? 'open' : 'wrong';
 				t.why = now?.is === 'command' ? `the command that showed it cannot tell${now.why ? `: ${now.why}` : ''}` : undefined;
+			} else if (t.finding.isDoubt) {
+				t.is = now?.is === 'corrected' || now?.is === 'right' ? 'right' : 'open';
+				t.why = t.is === 'right' ? now?.why : DISAGREE;
 			} else if (now?.is === 'wrong' || (!now && !isChanged)) {
 				t.is = 'wrong';
 				t.why = now?.why;
@@ -908,9 +1060,9 @@ class OneAi {
 			if (wrong.length) {
 				this.got(id, 'fail', what(wrong), wrong.map(t => t.output || t.why || t.finding.seen).join('\n'));
 			} else if (open.length) {
-				this.got(id, 'not_run', `It was wrong (${what(open)}). Something was changed after that, and nobody could try whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
+				this.got(id, 'not_run', open.every(t => t.why === DISAGREE) ? `${DISAGREE}: ${what(open)}` : `It was wrong (${what(open)}). Something was changed after that, and nobody could try whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
 			} else if (mine.length) {
-				this.got(id, 'pass', undefined, mine.map(t => t.output).join('\n'));
+				this.got(id, 'pass', undefined, mine.map(t => t.output || t.why || t.finding.seen).join('\n'));
 			} else if (seen !== undefined) {
 				this.got(id, 'pass', undefined, `Before the corrections: ${seen}`);
 			} else {
@@ -932,6 +1084,7 @@ class OneAi {
 		const { store, budget, host, step, task } = this;
 		const { job } = store;
 		const { check, judgment, report } = this.attempt;
+		this.endCorrections();
 		const cancelled = this.token.isCancellationRequested;
 		// (the turn that brought the accepted answer may have been the last one the user allows)
 		const accepted = !!judgment && judgment.decision === 'continue';
@@ -951,7 +1104,8 @@ class OneAi {
 			}
 		} else {
 			const open = check.filter(r => r.got !== 'pass').length;
-			store.add({ e: 'step_state', id: STEP, state: accepted && !open ? 'accepted' : 'unproven', ...(!accepted ? { why: `${NOBODY_LOOKED}: ${this.notLooked ?? 'the check came to nothing'}` } : {}) });
+			const why = !accepted ? `${NOBODY_LOOKED}: ${this.notLooked ?? 'the check came to nothing'}` : this.onlyRead ? ONLY_READ : undefined;
+			store.add({ e: 'step_state', id: STEP, state: accepted && !open && !why ? 'accepted' : 'unproven', ...(why ? { why } : {}) });
 			const files = [...new Map(step.attempts.flatMap(a => a.files).map(f => [f.path, f])).values()];
 			store.add({ e: 'result', task: TASK, text: host.mask(this.text), files });
 			store.add({ e: 'task_state', task: TASK, state: 'completed' });
