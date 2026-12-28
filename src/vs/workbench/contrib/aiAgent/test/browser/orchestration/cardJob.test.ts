@@ -93,6 +93,8 @@ interface IWorld {
 	readonly files?: Readonly<Record<string, string>>;
 	/** The folders of the card ('/p'): a relative path begins in the first one. */
 	readonly folders?: readonly string[];
+	/** Whether the card may run commands now ("Always allow" can come in the middle). */
+	readonly mayRunCommands?: () => boolean;
 	/** What the Executor of each task says, turn by turn. */
 	readonly work: Readonly<Record<string, readonly Turn[]>>;
 	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined>>;
@@ -203,7 +205,7 @@ class CardBench extends Disposable {
 				tools: { getTool: toolData, invokeTool: async () => ({ content: [{ kind: 'text', value: '{"status":"success","templates":[]}' }] }) },
 				resolveTicketFolder: async () => undefined,
 				coding: {
-					context,
+					context, ...(w.mayRunCommands ? { mayRunCommands: w.mayRunCommands } : {}),
 					restorePoints: async (k, id) => {
 						await w.otherWindow;
 						return RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, k, id);
@@ -921,6 +923,35 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const again = await b.run({ resume: first.progress, config: { agentEffort: 'thorough' }, roles: listRed, work: { T1: [act(write('a.txt', 'red')), say('Now it is red.')] } });
 		assert.deepStrictEqual([again.output, endOf(again), again.job!.id === first.job!.id, rolesOf(b)], ['Now it is red.', { stopReason: 'done', done: '1 of 1', continues: false }, true, 'look compare']);
 		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /You began this work in an earlier run[^]*is not met/);
+	});
+
+	test('AI-66: "Always allow" in the middle of the run: the look at the end tries the work; without it, it only reads', async () => {
+		const ends = async (pressed: boolean) => {
+			let may = false;
+			const b = bench();
+			await b.run({
+				files: { 'a.txt': 'green' }, config: ONE, mayRunCommands: () => may,
+				roles: { ...listRed, look: (_read, n) => n ? tried({ right: [{ case: '1.1', seen: 'a.txt says: red' }] }) : act(['try_command', { command: 'has a.txt red' }]) },
+				work: { T1: [() => { may = pressed; return act(write('a.txt', 'red')); }, say('It is red now.')] }
+			});
+			const tools = b.transport.roleRequests.filter(x => x.role === 'look').map(x => ((x.req.body.tools ?? []) as { function: { name: string } }[]).some(t => t.function.name === 'try_command'));
+			return [tools, b.commands.filter(c => c === 'has a.txt red').length];
+		};
+		assert.deepStrictEqual([await ends(true), await ends(false)], [[[true, true], 1], [[false, false], 0]]);
+	});
+
+	test('"Always allow" in the middle of a run in tasks: the tests of the next task run', async () => {
+		let may = false;
+		const b = bench();
+		const r = await b.run({
+			files: { 'a.txt': 'green', 'b.txt': 'green' }, mayRunCommands: () => may,
+			roles: {
+				planner: () => plan({ title: 'Make a red', done_when: ['a.txt says red'] }, { title: 'Make b red', done_when: ['b.txt says red'], needs: ['T1'] }),
+				cases: read => may ? cases(['b.txt says red', 'has b.txt red']) : jsonReply({ cases: [{ covers: 'a.txt says red', what: 'a.txt says red', kind: 'new', how: 'read' }] })
+			},
+			work: { T1: [act(write('a.txt', 'red')), () => { may = true; return say('a.txt is red.'); }], T2: [act(write('b.txt', 'red')), say('b.txt is red.')] }
+		});
+		assert.deepStrictEqual([r.stopReason, b.commands.includes('has a.txt red'), b.commands.filter(c => c === 'has b.txt red').length > 0], ['done', false, true]);
 	});
 
 	test('AI-66: a job that began in tasks goes on in tasks', async () => {

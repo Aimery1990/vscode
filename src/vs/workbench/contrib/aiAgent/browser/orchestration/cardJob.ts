@@ -26,7 +26,7 @@ import { changesOf } from './callChanges.js';
 import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS, withItsOwnFiles } from './checkCommand.js';
 import { folderContents } from './folderContents.js';
 import { FolderSign, JobFolders, workInFolders } from './jobFolders.js';
-import { IJobHost, IJobResult } from './jobHost.js';
+import { IJobHost, IJobResult, IJobWorkerHost } from './jobHost.js';
 import { jobKnowledge } from './jobKnowledge.js';
 import { runJob } from './jobRunner.js';
 import { runOneAi } from './oneAi.js';
@@ -115,13 +115,12 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 		const lefts = new Map<string, () => string>();
 		const left = () => tasksLeft(store.job, lefts, earlier?.left);
 		let schemaProblem: string | undefined;
-		const made = await cardJobHost(deps, input, run, {
-			contextTokens: o.contextTokens, earlier, notGoingOn: o.before.why, onWorkerEnd: end => { schemaProblem = end.schemaProblem ?? schemaProblem; }, onProgress: (task, now) => {
+		const host = await cardJobHost(deps, input, run, {
+			contextTokens: o.contextTokens, earlier, notGoingOn: o.before.why, watch: worker => watchReplies(worker, store.job, run.changed), onWorkerEnd: end => { schemaProblem = end.schemaProblem ?? schemaProblem; }, onProgress: (task, now) => {
 				lefts.set(task, now);
 				o.saved(() => ({ steps: live.step, toolCalls: live.toolCalls, usage: { ...usage }, progress: { recent: '' }, job: jobRefOf(store, input.runLog?.name?.()), tasks: left() }));
 			}
 		});
-		const host: IJobHost = { ...made, worker: (name, role) => watchReplies(made.worker(name, role), store.job, run.changed) };
 		const result = await (inOneConversation(input.config.agentEffort, earlier?.events) ? runOneAi : runJob)(host, store, token);
 		return { store, result, schemaProblem, left };
 	} finally {
@@ -165,7 +164,7 @@ function showAsTimeline(live: IAiAgentLiveRun, store: JobStore, protectedCalls: 
 	});
 }
 
-async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, run: ICardRun, o: { readonly contextTokens?: number; readonly earlier?: IEarlierJob; readonly notGoingOn?: string; onProgress(task: string, left: () => string): void; onWorkerEnd(end: ICardWorkerEnd): void }): Promise<IJobHost> {
+async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, run: ICardRun, o: { readonly contextTokens?: number; readonly earlier?: IEarlierJob; readonly notGoingOn?: string; watch(worker: IJobWorkerHost): IJobWorkerHost; onProgress(task: string, left: () => string): void; onWorkerEnd(end: ICardWorkerEnd): void }): Promise<IJobHost> {
 	const { c, model, json, allowed, tools, routing, restore, protection, languageRule, shared } = run;
 	const coding = deps.coding;
 	const context = () => ({ ...coding!.context, protectedWaitMs: 0 });
@@ -180,7 +179,10 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 	const plainly: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && { run: async (tool, args, ctx, t) => seen(tool, args, await coding.run(tool, args, t, ctx)), context };
 	const files = c.agentTools.includes('files.read') ? plainly : undefined;
 	const byTests = new Set<string>();
-	const commands: ICheckCommandDeps | undefined = coding && (coding.mayRunCommands?.() ?? c.agentTools.includes('commands.run')) ? {
+	let commandsRun = false;
+	/** Asked each time: "Always allow" can come while the work goes on. (Taken away meanwhile, the command tool refuses.) */
+	const mayTest = () => commandsRun ||= !!coding && (coding.mayRunCommands?.() ?? c.agentTools.includes('commands.run'));
+	const commands: ICheckCommandDeps | undefined = coding && {
 		context,
 		// a test that changes files is undone by the engine: the copies are taken like for a command of the Executor
 		run: async (tool, args, ctx, t) => {
@@ -197,7 +199,8 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 				own.end();
 			}
 		}
-	} : undefined;
+	};
+	const runTest = commands && checkRunner(commands);
 	const knowledgeWith = (ctx: () => ICodingToolContext) => jobKnowledge({
 		request: input.goal, rules: input.instructions, values: input.contextCards, terms: anyAgentTermsFor(t => allowed.has(t)), files: files && { ...files, context: ctx },
 		...(allowed.has(GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => run.readQuietly({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
@@ -226,7 +229,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => o.earlier!.left[task] && withReadAgain(o.earlier!.left[task]) } : {}),
 		worker: (name, role) => {
 			const w = run.makeWorker(name, role, true);
-			return {
+			return o.watch({
 				invokeTool: async (call, t, budget) => {
 					const done = await w.invokeTool(call, t, budget);
 					if (call.name === READ_FILE_TOOL && !done.isError) {
@@ -239,14 +242,16 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 				...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
 				repeated: w.noProgress.repeated, approachChanged: w.noProgress.restart, bind: w.noProgress.bind,
 				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), textChecked: w.textChecked, dispose: () => o.onWorkerEnd(w.end())
-			};
+			});
 		},
 		changes: call => changesOf(call),
 		readTools, read: async (call, t, given) => work ? work.read(call, t, c => run.readQuietly(c, t, given)) : run.readQuietly(call, t, given),
 		folders: () => coding?.context.allowedFolders ?? [],
-		...(commands ? { runCheck: checkRunner(commands), contents: folderContents(plainly!), commandsRunIn: coding?.context.allowedFolders[0], shell: SHELL_OF_TESTS, programs: await programsHere(commands) } : {}),
+		get runCheck() { return mayTest() ? runTest : undefined; },
+		get commandsRunIn() { return mayTest() ? coding?.context.allowedFolders[0] : undefined; },
+		contents: plainly && folderContents(plainly), shell: SHELL_OF_TESTS, programs: commands && mayTest() ? await programsHere(commands) : undefined,
 		...(points ? { points: { ...points, keep: async (title, forTest) => points.keep((await protection.masker())(title), forTest), since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
-		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
+		get notCommitted() { return restore && mayTest() ? () => restore.notCommitted() : undefined; },
 		mask: text => protection.maskSeen(maskToolText(text)), maskSecrets: maskToolText,
 		onProgress: o.onProgress
 	};
