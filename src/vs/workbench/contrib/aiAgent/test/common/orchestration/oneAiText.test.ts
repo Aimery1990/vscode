@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { compareRequests, LookList, printedOf, readStillWrong, readVerdict, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
+import { bothOutputs, compareRequests, LookList, printedOf, readCompared, readStillWrong, readVerdict, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
 
 const listOf = (...points: { point: string; cases: string[] }[]) => {
 	const list = new LookList();
@@ -52,8 +52,17 @@ suite('AI-66 the list and the verdict of the look', () => {
 
 	test('what was printed for a case is found by its number at the beginning of a line', () => {
 		const list = listOf({ point: 'Red', cases: ['one', 'two', 'three'] });
-		const printed = printedOf(['exit_code: 0\n--- 1.1: {"a": 1}\n  more of it\ncase 1.2 ok\n9.9 no such case\nof nobody', '1.1 again\nversion 1.3 is no line of a case\n1.30 neither'], list);
-		assert.deepStrictEqual([...printed], [['1.1', '--- 1.1: {"a": 1}\n  more of it\n   Then again: 1.1 again\nversion 1.3 is no line of a case'], ['1.2', 'case 1.2 ok']]);
+		assert.deepStrictEqual([...printedOf([{ text: 'exit_code: 0\n--- 1.1: {"a": 1}\n  more of it\ntest 1.2 ok', old: '1.2 was so' }, { text: '1.1 again\nversion 1.3 is no line of a case\n1.30 neither' }], list)], [
+			['1.1', [{ now: '--- 1.1: {"a": 1}\n  more of it', before: '' }, { now: '1.1 again\nversion 1.3 is no line of a case\n1.30 neither' }]], ['1.2', [{ now: 'test 1.2 ok', before: '1.2 was so' }]]
+		]);
+		// an amount the program printed ends nothing; and when the cases are named as asked for, a line of the program is no case
+		assert.deepStrictEqual([...printedOf([{ text: '1.1 total:\n12.50 EUR\nend' }, { text: 'case 1.1: hours\n1.3 h Ann\n1.2 h Bo\nCase 1.2 = 7' }], list)], [['1.1', [{ now: '1.1 total:\n12.50 EUR\nend' }, { now: 'case 1.1: hours\n1.3 h Ann\n1.2 h Bo' }]], ['1.2', [{ now: 'Case 1.2 = 7' }]]]);
+		// a number alone shows nothing; but a case that is named printed nothing, or an empty list, and that may be what must come out
+		assert.deepStrictEqual([...printedOf([{ text: '1.1\n---\n1.2: 5' }], list).keys()], ['1.2']);
+		assert.deepStrictEqual([...printedOf([{ text: 'case 1.1: []\ncase 1.2:', old: 'case 1.1: []\ncase 1.2:' }], list)], [['1.1', [{ now: 'case 1.1: []', before: 'case 1.1: []' }]], ['1.2', [{ now: 'case 1.2:', before: 'case 1.2:' }]]]);
+		// of the tries on the finished work the last two count; one on the old files stays, whatever is tried after it
+		const [other, same] = [{ text: '1.1 late', old: '1.1 Ann' }, { text: '1.1 Bo', old: '1.1 Bo' }];
+		assert.deepStrictEqual(printedOf([other, { text: '1.1 a' }, same, { text: '1.1 b' }, { text: '1.1 c' }], list).get('1.1'), [{ now: '1.1 late', before: '1.1 Ann' }, { now: '1.1 Bo', before: '1.1 Bo' }, { now: '1.1 b' }, { now: '1.1 c' }]);
 	});
 
 	test('numbered points of a document that are missing are named', () => {
@@ -77,9 +86,50 @@ suite('AI-66 the list and the verdict of the look', () => {
 		const list = listOf({ point: 'Red', cases: Array.from({ length: 30 }, (_, i) => `case number ${i}`) });
 		const v = readVerdict(JSON.stringify({ right: list.ids().map(id => ({ case: id, seen: 'red' })) }), list);
 		assert.ok(typeof v !== 'string');
-		const groups = compareRequests(v, list);
-		assert.deepStrictEqual([groups.length, groups.flatMap(g => [...g.matchAll(/^(1\.\d+)$/gm)].map(m => m[1]))], [3, list.ids()]);
-		assert.deepStrictEqual(compareRequests({ ...v, right: new Map() }, list), []);
+		const groups = compareRequests(v.right, list, new Map(), { message: 'Make it red', known: [], changed: [] });
+		assert.deepStrictEqual([groups.length, groups.flatMap(g => [...g.text.matchAll(/^(1\.\d+)$/gm)].map(m => m[1])), groups.flatMap(g => g.ids)], [3, list.ids(), list.ids()]);
+		assert.deepStrictEqual(compareRequests(new Map(), list, new Map(), { message: 'Make it red', known: [], changed: [] }), []);
+	});
+
+	test('what has to be as before is marked in the list, and counts only when both outputs were seen', () => {
+		const list = new LookList();
+		list.add({ points: [{ point: 'The report stays as it is', cases: ['it has a new column'], as_before: ['the old columns'] }, { point: 'The rest', as_before: ['one', 'two'] }] }, []);
+		assert.strictEqual(list.text(), '1. (request) The report stays as it is\n   1.1 it has a new column\n   1.2 [as before] the old columns\n2. (request) The rest\n   2.1 [as before] one\n   2.2 [as before] two');
+		const v = { right: new Map([['1.1', ''], ['1.2', ''], ['2.1', '']]), wrong: [{ id: '2.2', what: 'x', seen: 'x' }], notTried: [] };
+		const printed = printedOf([{ text: '1.1: a\n2.1: c' }, { text: '1.2: b', old: '1.2: b' }], list);
+		const [{ text }] = compareRequests(v.right, list, printed, { message: 'Do what wish.md says', known: [{ kind: 'file', name: 'wish.md', text: 'The sums get two decimals.' }], changed: [], language: 'French' });
+		assert.match(text, /=== THE REQUEST[^]*wish\.md[^]*The sums get two decimals\.[^]*=== THE CHANGED FILES[^\n]*\nNone\.\n[^]*1\.1\n[^]*Must come out: it has a new column\n   Printed: 1\.1: a\n[^]*1\.2\n[^]*Must come out, the same as before: the old columns\n   Printed, the very same before the work and now: 1\.2: b\n[^]*2\.1\n[^]*   Printed: 2\.1: c\n   Then again\. Nobody ran it on the files as they were before the work\.\n[^]*in French/);
+		const out = (plain: string, note = '') => ({ plain, text: `${plain}${note}` });
+		assert.match(bothOutputs(out('1.1: a\n1.2: b'), out('1.1: c\n1.2: b'), list), /^ON THE OLD FILES:\n1\.1: a\n1\.2: b\n\nON THE FINISHED WORK:\n1\.1: c\n1\.2: b\n\nThe very same in both: 1\.2\n\nNot the same: 1\.1$/);
+		assert.match(bothOutputs(out('well'), out('well'), list), /^THE SAME CAME OUT [^]*\nwell\n\nNo line begins with "case"/);
+		// (what AnyAgent says about the try is no output)
+		assert.match(bothOutputs(out('1.2: b', '\n(It changed x.)'), out('1.2: b'), list), /\n\(It changed x\.\)[^]*The very same in both: 1\.2$/);
+	});
+
+	test('the mark is not lost: the same words in both lists, said later, or copied from the list', () => {
+		const list = new LookList();
+		list.add({ points: [{ point: 'The report', cases: ['the old report', '[as before] the footer', 'a new column'], as_before: ['The old report.'] }] }, []);
+		assert.strictEqual(list.text(), '1. (request) The report\n   1.1 [as before] the old report\n   1.2 [as before] the footer\n   1.3 a new column');
+		assert.match(list.add({ points: [{ point: 'The report', as_before: ['a new column'] }] }, []).text, /^These cases are in your list already[^]*1\.3 \[as before\] a new column$/);
+		const other = listOf({ point: 'The report', cases: ['one'] });
+		other.add({ points: [{ point: 'The report', as_before: ['1.1 one'] }] }, []);
+		assert.deepStrictEqual([other.size, other.caseOf('1.1')?.case.asBefore], [1, true]);
+	});
+
+	test('two long outputs: what is different is read, wherever it stands', () => {
+		const list = new LookList();
+		list.add({ points: [{ point: 'The report', as_before: ['all rows'] }] }, []);
+		const rows = (total: string) => `case 1.1: rows\n${Array.from({ length: 80 }, (_, i) => `row ${i} of the report: ${i === 40 ? total : i}`).join('\n')}`;
+		const printed = printedOf([{ text: rows('75 h'), old: rows('70 h') }], list);
+		const { text } = compareRequests(new Map([['1.1', '']]), list, printed, { message: 'Leave the report as it is', known: [], changed: ['report.py'] })[0];
+		assert.match(text, /Printed before the work: \.\.\. [^]*row 40 of the report: 70 h\nrow 41[^]* \.\.\.\n   Printed now: \.\.\. [^]*row 40 of the report: 75 h\nrow 41/);
+		assert.ok(text.length < 1500, String(text.length));
+	});
+
+	test('what the one who compares says: something else, or nothing seen; other texts are no answer', () => {
+		const right = new Map([['1.1', ''], ['1.2', ''], ['1.3', '']]);
+		assert.deepStrictEqual(readCompared('{"other":[{"case":"1.1","why":"blue"},{"case":"9.9","why":"x"}],"nothing_seen":["1.2",{"case":"1.1"}]}', right), [{ id: '1.1', other: 'blue' }, { id: '1.2' }]);
+		assert.deepStrictEqual([readCompared('{"nothing_seen":[]}', right), readCompared('All are right.', right)], [[], undefined]);
 	});
 
 	test('what is still wrong is read by its number', () => {
