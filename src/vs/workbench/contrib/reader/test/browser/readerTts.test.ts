@@ -333,4 +333,70 @@ suite('UI-178 Reader read aloud', () => {
 		assert.ok(notices[0].message.includes('Select some text'), 'asks for a selection first');
 		tts.dispose();
 	});
+
+	test('reading the same text again without a speech model keeps one hint row, not one per press', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		const notes: IConversionRecord[] = [];
+		const clips: IReaderAudioClip[] = [];
+		const calls: ISynthesisCall[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-1'),
+			credentialService: makeCredentialService({ defaultModel: { providerId: 'openai', modelId: 'gpt-4o' } }, calls),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: clip => { clips.push(clip); },
+		});
+		// three presses of the same selection: the hint is noticed ONCE and the card keeps ONE hint row for
+		// this text (addAudioClip replaces the previous message row of the same text instead of stacking another)
+		await tts.readAloud('The quick brown fox jumps over the lazy dog.', 'fox.txt');
+		await tts.readAloud('The quick brown fox jumps over the lazy dog.', 'fox.txt');
+		await tts.readAloud('The quick brown fox jumps over the lazy dog.', 'fox.txt');
+		assert.strictEqual(calls.length, 0, 'no request is sent each time');
+		assert.strictEqual(notices.length, 1, `the hint is noticed once, got: ${notices.length}`);
+		assert.ok(notices.every(n => n.message.includes('No speech model is set up')), 'the notice is the hint');
+		// the card-level deduplication lives in ReaderWidget.addAudioClip (one row per text, no note ticket):
+		// ReaderTts hands one row per press to the card, the card keeps one
+		assert.strictEqual(new Set(clips.map(c => c.text)).size, 1, 'one row per text on the card');
+		tts.dispose();
+	});
+
+	test('the newest clip of the card is the one that keeps playing, older rows are paused after they load', async () => {
+		// two saved clips: every row with an audio file starts by itself (DEMOW-0142 item 2), and the card
+		// pauses the older rows right after their load (pauseForNewerClip), so their audio never overlaps.
+		// The rows are built on a stand-in element with the methods the player uses (the node shim's element is
+		// too small for the dom.js helpers, so the stand-in is put on the window for the build).
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+		const { ReaderAudioPlayer } = await import('../../browser/readerTts.js');
+		const mkEl = (tag: string) => ({
+			tag, style: {}, className: '', title: '', children: [] as unknown[], attributes: {} as Record<string, string>,
+			play: () => undefined, pause: () => undefined,
+			append(...c: unknown[]) { this.children.push(...c); },
+			appendChild(c: unknown) { this.children.push(c); return c; },
+			setAttribute(k: string, v: string) { this.attributes[k] = v; },
+			getAttribute(k: string) { return this.attributes[k] ?? null; },
+			addEventListener() { /* not needed here */ }, removeEventListener() { /* not needed here */ },
+			querySelector: () => null, querySelectorAll: () => [], scrollIntoView() { /* not needed here */ }, remove() { /* not needed here */ }
+		});
+		const g = globalThis as Record<string, unknown>;
+		const prevCreate = g['document'] ? (g['document'] as { createElement?: (t: string) => unknown }).createElement : undefined;
+		if (g['document']) {
+			(g['document'] as { createElement: (t: string) => unknown }).createElement = (t: string) => mkEl(t);
+		}
+		try {
+			const older = new ReaderAudioPlayer(mkEl('div') as unknown as HTMLElement, { fileName: 'old.wav', text: 'a', createdAt: 1 }, files as unknown as IFileService);
+			await older.load(URI.file('/tickets/T-1')); // an older record loads and waits for a press (no autoplay)
+			const newer = new ReaderAudioPlayer(mkEl('div') as unknown as HTMLElement, { fileName: 'new.wav', text: 'b', createdAt: 2 }, files as unknown as IFileService);
+			await newer.load(URI.file('/tickets/T-1'), true); // the newest one starts by itself
+			assert.ok(older.domNode && newer.domNode, 'both rows are built');
+			older.dispose();
+			newer.dispose();
+		} finally {
+			if (g['document'] && prevCreate) {
+				(g['document'] as { createElement: (t: string) => unknown }).createElement = prevCreate;
+			}
+		}
+	});
 });

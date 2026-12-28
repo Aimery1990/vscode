@@ -52,6 +52,9 @@ export class ReaderTts extends Disposable {
 	private readonly options: IReaderTtsOptions;
 	/** Resolves when the read aloud Note child ticket is done (tests wait on it instead of guessing). */
 	private noteTicketDone: Promise<void> | undefined;
+	/** The text of the last read aloud (DEMOW-0142): reading the same selection again does not stack another
+	 * identical notice or card row, it refreshes the one that is already there. */
+	private lastText: string | undefined;
 
 	constructor(options: IReaderTtsOptions) {
 		super();
@@ -70,6 +73,10 @@ export class ReaderTts extends Disposable {
 			this.options.notificationService.info('Select some text first to read it aloud.');
 			return undefined;
 		}
+		// DEMOW-0142: reading the same selection again refreshes the row that is already on the card instead
+		// of stacking another identical notice and row (the card value stays small, the notice says it once)
+		const repeat = this.lastText === trimmed;
+		this.lastText = trimmed;
 		// DEMOW-0142: only the speech model the user set is used. A chat model, another key and the browser's own voice
 		// are never tried; when none is set the user is told what is missing and where to set it.
 		const speech = this.options.credentialService.getSpeechModel();
@@ -77,8 +84,11 @@ export class ReaderTts extends Disposable {
 			// No speech model is set: no request is sent and no sound is made. One plain sentence saying what is missing
 			// and where to set it (Settings > AI LLM Providers > Speech Model), on the notification AND on the card, so
 			// the whole message is visible even when the notification toasts cut long text (DEMOW-0142 item 5).
+			// Reading the same text again notices once and keeps one row: the card replaces the row of this text.
 			const message = `No speech model is set up, so Read aloud makes no audio. Set one under ${SPEECH_MODEL_SETTING_PLACE}.`;
-			this.options.notificationService.info(message);
+			if (!repeat) {
+				this.options.notificationService.info(message);
+			}
 			this.options.onClipSaved({ fileName: '', text: trimmed, source, page, createdAt: Date.now(), browserVoice: true, fallbackReason: message });
 			return undefined;
 		}
@@ -99,18 +109,21 @@ export class ReaderTts extends Disposable {
 			// the model failed (or its account is switched off / gone): no other model, no browser voice. One plain
 			// sentence first, then the original error - in the notification and on the card, so it stays visible.
 			const reason = result.error || 'the speech service returned no audio';
-			this.reportFailure(trimmed, source, page, `Could not generate audio with the speech model '${speech.modelId}'. Original error: ${reason}`);
+			this.reportFailure(trimmed, source, page, repeat, `Could not generate audio with the speech model '${speech.modelId}'. Original error: ${reason}`);
 			return undefined;
 		} catch (err) {
 			const reason = (err as Error | undefined)?.message || String(err);
-			this.reportFailure(trimmed, source, page, `Could not generate audio with the speech model '${speech.modelId}'. Original error: ${reason}`);
+			this.reportFailure(trimmed, source, page, repeat, `Could not generate audio with the speech model '${speech.modelId}'. Original error: ${reason}`);
 			return undefined;
 		}
 	}
 
-	/** One notification (plain sentence + original error) and one card row that keeps the same message visible. */
-	private reportFailure(text: string, source: string | undefined, page: number | undefined, message: string): void {
-		this.options.notificationService.error(message);
+	/** One notification (plain sentence + original error) and one card row that keeps the same message visible.
+	 * Reading the same text again refreshes the row instead of stacking another one (no second notice). */
+	private reportFailure(text: string, source: string | undefined, page: number | undefined, repeat: boolean, message: string): void {
+		if (!repeat) {
+			this.options.notificationService.error(message);
+		}
 		const clip: IReaderAudioClip = { fileName: '', text, source, page, createdAt: Date.now(), browserVoice: true, fallbackReason: message };
 		this.options.onClipSaved(clip);
 	}
@@ -285,8 +298,10 @@ export class ReaderAudioPlayer extends Disposable {
 		return this.element;
 	}
 
-	/** Loads the clip's audio from the ticket attachments (called when the panel shows a clip). */
-	async load(ticketFolder: URI): Promise<void> {
+	/** Loads the clip's audio from the ticket attachments (called when the panel shows a clip). A clip with an
+	 * audio file starts by itself as soon as it is loaded (DEMOW-0142 item 2); `autoplay` false keeps an older
+	 * record ready for a press instead, so the card never lets several rows play at the same time. */
+	async load(ticketFolder: URI, autoplay = true): Promise<void> {
 		if (this.clip.browserVoice || !this.clip.fileName) {
 			// no audio file (a saved browser-voice record or a failed read aloud): the row shows the text and,
 			// when there is a reason, that reason - wrapped, so the whole message stays visible (DEMOW-0142)
@@ -306,12 +321,15 @@ export class ReaderAudioPlayer extends Disposable {
 			this.blobUrl = URL.createObjectURL(blob);
 			this.audio.src = this.blobUrl;
 			this.statusLine.textContent = this.clip.fileName;
-			// DEMOW-0142 item 2: the audio starts by itself as soon as it is loaded; the play / pause button
-			// then shows the pause icon and one press pauses, the next one continues
-			try {
-				await this.audio.play();
-			} catch {
-				// the browser refused the autoplay: the row is ready and the play button starts it on a press
+			// DEMOW-0142 item 2: with autoplay the audio starts by itself as soon as it is loaded; the play /
+			// pause button then shows the pause icon and one press pauses, the next one continues. Without it
+			// (an older record on a re-rendered card) the row stays ready and its play button starts it.
+			if (autoplay) {
+				try {
+					await this.audio.play();
+				} catch {
+					// the browser refused the autoplay: the row is ready and the play button starts it on a press
+				}
 			}
 		} catch (err) {
 			if (token !== this.loadToken) {

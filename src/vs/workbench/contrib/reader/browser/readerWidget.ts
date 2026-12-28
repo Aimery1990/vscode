@@ -379,7 +379,15 @@ export class ReaderWidget extends Disposable {
 	}
 
 	private addAudioClip(clip: IReaderAudioClip): void {
-		const clips = [...(this.value.audioClips ?? []), clip];
+		const existing = this.value.audioClips ?? [];
+		// DEMOW-0142: a clip row without a note ticket is a message row (a "no speech model" hint or a failure);
+		// reading aloud the same text again replaces the last such row of this text instead of stacking another
+		// one, so the card keeps one hint / error row, not one per press. A clip with a note (a real reading)
+		// is always added as a new row.
+		const same = existing.findIndex(c => c.text === clip.text && !c.noteTicket);
+		const clips = same >= 0 && !clip.noteTicket
+			? [...existing.slice(0, same), clip, ...existing.slice(same + 1)]
+			: [...existing, clip];
 		this.updateValue({ audioClips: clips });
 		this.renderAudioClips();
 	}
@@ -438,10 +446,14 @@ export class ReaderWidget extends Disposable {
 		// B10: the listeners of the rows drawn now live in this store; a re-render clears it first, so the
 		// rows of a card do not stack listeners every time a clip is added.
 		this.audioDisposables.clear();
-		for (const clip of clips) {
+		// DEMOW-0142 item 2: only the newest clip of the card starts by itself; an older record on the same card
+		// is loaded ready for a press, so several rows never play at the same time
+		const newest = clips.length - 1;
+		for (let i = 0; i < clips.length; i++) {
+			const clip = clips[i];
 			const player = new ReaderAudioPlayer(this.audioHost, clip, this.options.fileService);
 			this.audioPlayers.push(player);
-			void player.load(this.options.ticketFolder);
+			void player.load(this.options.ticketFolder, i === newest);
 			// B4: the note this reading aloud made can be opened from the card, not only from the notes list
 			if (clip.noteTicket) {
 				const openBtn = append(player.domNode, $('button.reader-audio-note', { type: 'button', title: 'Open the note this reading aloud made' }));
