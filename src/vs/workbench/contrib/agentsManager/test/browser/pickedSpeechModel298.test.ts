@@ -1,0 +1,135 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
+import { Event } from '../../../../../base/common/event.js';
+import { IRequestOptions } from '../../../../../base/parts/request/common/request.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IMainProcessService } from '../../../../../platform/ipc/common/mainProcessService.js';
+import { TestSecretStorageService } from '../../../../../platform/secrets/test/common/testSecretStorageService.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
+import { accountSecretKey, accountStorageKey } from '../../../customModules/common/anyagentAccountData.js';
+import { AgentCredentialService } from '../../browser/agentCredentialService.js';
+import { wrapPcmInWav } from '../../common/qwenTts.js';
+
+/* CI-298: speech uses exactly the picked model and account; when that does not work, it stops and says so. */
+suite('CI-298 speech: the picked model and account only', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const KEY = 'sk-test/KEY+1';
+	const CREDS = [
+		{ id: 'oai', name: 'My OpenAI', providerId: 'openai', isEnabled: true },
+		{ id: 'own', name: 'Own', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1/chat/completions', isEnabled: true },
+		{ id: 'gem', name: 'My Gemini', providerId: 'gemini', isEnabled: true },
+		{ id: 'us', name: 'Ali US', providerId: 'aliyun', customUrl: 'https://dashscope-us.aliyuncs.com/compatible-mode/v1', isEnabled: true },
+		{ id: 'sg', name: 'Ali SG', providerId: 'aliyun', customUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', isEnabled: true },
+		{ id: 'off', name: 'Old OpenAI', providerId: 'openai', isEnabled: false }
+	];
+	const WAV = wrapPcmInWav(new Uint8Array([1, 2, 3, 4]));
+	type Reply = { status: number; body: string | Uint8Array };
+
+	async function service(reply: (r: IRequestOptions) => Reply, creds: object[] = CREDS) {
+		const storage = store.add(new InMemoryStorageService());
+		const secrets = new TestSecretStorageService();
+		storage.store(accountStorageKey('workbench.agentsManager.credentials', storage), JSON.stringify(creds), StorageScope.PROFILE, StorageTarget.USER);
+		for (const c of CREDS) {
+			await secrets.set(`${accountSecretKey('credential', storage)}:${c.id}`, KEY);
+		}
+		const sent: IRequestOptions[] = [];
+		const channel = {
+			call: async (_command: string, args: [IRequestOptions]) => {
+				sent.push(args[0]);
+				const r = reply(args[0]);
+				return [{ statusCode: r.status, headers: {} }, typeof r.body === 'string' ? VSBuffer.fromString(r.body) : VSBuffer.wrap(r.body)];
+			}
+		};
+		const s = store.add(new AgentCredentialService(storage, secrets,
+			{ onDidChangeIdentity: Event.None, identity: undefined } as unknown as IAnyAgentIdentityService,
+			{ getChannel: () => channel } as unknown as IMainProcessService));
+		return { s, sent };
+	}
+
+	const works = (r: IRequestOptions): Reply => r.url!.includes('google')
+		? { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: encodeBase64(VSBuffer.wrap(new Uint8Array([1, 2, 3, 4]))) } }] } }] }) }
+		: r.url!.includes('aigc') ? { status: 200, body: JSON.stringify({ output: { audio: { url: 'https://oss.example/a.wav' } } }) }
+			: { status: 200, body: WAV };
+
+	test('a working picked model sends the request from before CI-298, once', async () => {
+		// the requests as the code before CI-298 sent them, written out
+		const json = { 'Content-Type': 'application/json' };
+		const auth = { ...json, 'Authorization': `Bearer ${KEY}` };
+		const post = (url: string, headers: object, body: object, service: string) => ({ type: 'POST', url, headers, data: JSON.stringify(body), timeout: 60000, callSite: `agentCredentialService.synthesizeSpeech.${service}` });
+		const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Puck' } } };
+
+		const openai = await service(works);
+		const o = await openai.s.synthesizeSpeech({ text: ' Hi ', modelId: 'tts-1-hd', credentialId: 'oai', providerId: 'openai', format: 'opus', voice: 'Nova' });
+		assert.deepStrictEqual([o.success, o.mimeType, o.format, o.audioBuffer && [...o.audioBuffer]], [true, 'audio/opus', 'opus', [...WAV]]);
+		assert.strictEqual(JSON.stringify(openai.sent), JSON.stringify([post('https://api.openai.com/v1/audio/speech', auth, { model: 'tts-1-hd', input: 'Hi', voice: 'nova', response_format: 'opus' }, 'openai')]));
+
+		const own = await service(works);
+		assert.ok((await own.s.synthesizeSpeech({ text: 'Hi', modelId: 'kokoro', credentialId: 'own', providerId: 'custom-openai', voice: 'af_sky' })).success);
+		assert.strictEqual(JSON.stringify(own.sent), JSON.stringify([post('http://127.0.0.1:9/v1/audio/speech', auth, { model: 'kokoro', input: 'Hi', voice: 'af_sky', response_format: 'mp3' }, 'openai')]));
+
+		const gemini = await service(works);
+		const g = await gemini.s.synthesizeSpeech({ text: 'Hi', modelId: 'models/gemini-2.5-pro-preview-tts', credentialId: 'gem', providerId: 'gemini', voice: 'puck' });
+		assert.deepStrictEqual([g.success, g.mimeType, g.format, g.audioBuffer && [...g.audioBuffer]], [true, 'audio/wav', 'wav', [...WAV]]);
+		assert.strictEqual(JSON.stringify(gemini.sent), JSON.stringify([post(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro-preview-tts:generateContent?key=${KEY}`, json, { contents: [{ parts: [{ text: 'Hi' }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig } }, 'gemini')]));
+
+		// only the provider is named: the account of the region that has speech
+		const qwen = await service(works);
+		const q = await qwen.s.synthesizeSpeech({ text: 'Hi', modelId: 'qwen3-tts-flash', providerId: 'aliyun', voice: 'cherry', language: 'english' });
+		assert.deepStrictEqual([q.success, q.format, q.audioBuffer && [...q.audioBuffer]], [true, 'wav', [...WAV]]);
+		assert.strictEqual(JSON.stringify(qwen.sent), JSON.stringify([
+			post('https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation', auth, { model: 'qwen3-tts-flash', input: { text: 'Hi', voice: 'Cherry', language_type: 'English' } }, 'aliyun'),
+			{ type: 'GET', url: 'https://oss.example/a.wav', timeout: 60000, callSite: 'agentCredentialService.synthesizeSpeech.aliyun' }
+		]));
+	});
+
+	test('a picked model that fails: one request, no other model, the complete answer of the service without the key', async () => {
+		const raw = JSON.stringify({ error: { message: `no such model ${KEY} ${encodeURIComponent(KEY)} ${'x'.repeat(5000)}END` } });
+		const shown = raw.split(KEY).join('[key]').split(encodeURIComponent(KEY)).join('[key]');
+		for (const [credentialId, modelId] of [['oai', 'gpt-4o'], ['own', 'gemini-2.5-flash-preview-tts'], ['gem', 'gemini-2.0-flash'], ['gem', 'tts-1'], ['sg', 'qwen3-tts-flash'], ['sg', 'tts-1']]) {
+			const { s, sent } = await service(() => ({ status: 404, body: raw }));
+			const r = await s.synthesizeSpeech({ text: 'Hi', modelId, credentialId });
+			assert.strictEqual(r.success, false);
+			assert.strictEqual(sent.length, 1, `${credentialId} ${modelId}`);
+			assert.ok(`${sent[0].url} ${sent[0].data}`.includes(modelId), 'the picked model was asked');
+			const [sentence, ...rest] = r.error!.split('\n');
+			assert.ok(sentence.includes(modelId), sentence);
+			assert.strictEqual(rest.join('\n'), `Original error: HTTP 404 ${shown}`);
+		}
+	});
+
+	test('an answer without audio and a broken connection stop as well', async () => {
+		for (const [credentialId, modelId, body] of [['oai', 'tts-1', ''], ['gem', 'gemini-2.5-flash-preview-tts', '{"candidates":[]}'], ['gem', 'gemini-2.5-flash-preview-tts', 'not json']]) {
+			const { s, sent } = await service(() => ({ status: 200, body }));
+			const r = await s.synthesizeSpeech({ text: 'Hi', modelId, credentialId });
+			assert.deepStrictEqual([r.success, sent.length, r.error!.split('\n')[1]], [false, 1, `Original error: HTTP 200 ${body || '(empty answer)'}`]);
+		}
+		const { s, sent } = await service(r => { throw new Error(`connect ECONNREFUSED ${r.url}`); });
+		const r = await s.synthesizeSpeech({ text: 'Hi', modelId: 'gemini-2.5-flash-preview-tts', credentialId: 'gem' });
+		assert.strictEqual(sent.length, 1);
+		assert.ok(!r.success && /^The speech request to the account 'My Gemini' failed\.\nOriginal error: connect ECONNREFUSED /.test(r.error!) && !r.error!.includes(KEY), r.error);
+	});
+
+	test('a missing or disabled account, no account that fits, or no model: an error that says so and no request', async () => {
+		const { s, sent } = await service(works);
+		const error = async (o: { modelId?: string; credentialId?: string; providerId?: string }) => (await s.synthesizeSpeech({ text: 'Hi', ...o })).error;
+		assert.match((await error({ modelId: 'tts-1', credentialId: 'gone', providerId: 'openai' }))!, /'gone'\) was not found/);
+		assert.match((await error({ modelId: 'tts-1', credentialId: 'off', providerId: 'openai' }))!, /'Old OpenAI'\) is turned off/);
+		assert.match((await error({ modelId: 'tts-1', providerId: 'nobody' }))!, /no enabled account for the picked provider 'nobody'/);
+		assert.match((await error({ modelId: 'kokoro' }))!, /No account is picked for the speech model 'kokoro'/);
+		assert.match((await error({ modelId: 'qwen3-tts-flash', credentialId: 'us' }))!, /US \(Virginia\) region/);
+		for (const modelId of [undefined, '', '  ']) {
+			assert.match((await error({ modelId, credentialId: 'oai', providerId: 'openai' }))!, /^No speech model is picked\. Pick a speech model/);
+		}
+		assert.strictEqual(sent.length, 0);
+
+		const onlyOther = await service(works, [CREDS[1]]);
+		assert.ok(!(await onlyOther.s.synthesizeSpeech({ text: 'Hi', modelId: 'tts-1' })).success);
+		assert.strictEqual(onlyOther.sent.length, 0, 'not just any enabled account');
+	});
+});

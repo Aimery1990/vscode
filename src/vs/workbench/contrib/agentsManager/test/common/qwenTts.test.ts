@@ -98,12 +98,12 @@ suite('Qwen TTS (CI-29)', () => {
 		assert.ok(logs.every(l => !l.includes(KEY) && !l.includes('Bearer')), logs.join('\n'));
 	});
 
-	test('defaults: unknown voice / language / foreign model fall back to Cherry / Auto / qwen3-tts-flash', async () => {
+	test('defaults: unknown voice / language fall back to Cherry / Auto; the picked model is sent as it is (CI-298)', async () => {
 		const { http, calls } = mockHttp();
 		const r = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, model: 'tts-1', voice: 'alloy', http });
 		assert.ok(r.success);
 		assert.strictEqual(calls[0].url, INTL, 'no region on the credential: Singapore');
-		assert.deepStrictEqual(JSON.parse(calls[0].body!), { model: 'qwen3-tts-flash', input: { text: 'Hello.', voice: 'Cherry', language_type: 'Auto' } });
+		assert.deepStrictEqual(JSON.parse(calls[0].body!), { model: 'tts-1', input: { text: 'Hello.', voice: 'Cherry', language_type: 'Auto' } });
 	});
 
 	test('response: the downloaded WAV is returned as audio/wav', async () => {
@@ -193,13 +193,13 @@ suite('Qwen TTS (CI-29)', () => {
 		assert.strictEqual(calls.length, 0);
 	});
 
-	test('errors: 401 and "Model not exist" are mapped to readable messages (no raw 404, no key)', async () => {
+	test('errors: 401 and "Model not exist" are mapped to readable messages with the original answer below (no key)', async () => {
 		const e401 = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, http: mockHttp({ postStatus: 401, postBody: JSON.stringify({ code: 'InvalidApiKey', message: 'Invalid API-key provided.', request_id: 'x' }) }).http });
 		assert.ok(!e401.success && /rejected the API key \(HTTP 401\)/.test(e401.error) && /Singapore \(International\) credential/.test(e401.error) && !e401.error.includes(KEY));
 		const e404 = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, http: mockHttp({ postStatus: 404, postBody: JSON.stringify({ code: 'ModelNotFound', message: 'Model not exist.' }) }).http });
 		assert.ok(!e404.success && /Model 'qwen3-tts-flash' is not available in this Alibaba Cloud region/.test(e404.error) && /Singapore \(International\)/.test(e404.error));
 		assert.match(mapQwenTtsError(400, '{"code":"","message":"Model not exist."}', 'qwen3-tts-flash'), /not available in this Alibaba Cloud region/);
-		assert.match(mapQwenTtsError(500, '{"code":"InternalError","message":"boom"}', 'm'), /^Alibaba Cloud text-to-speech failed \(HTTP 500\): InternalError - boom$/);
+		assert.match(mapQwenTtsError(500, '{"code":"InternalError","message":"boom"}', 'm'), /^Alibaba Cloud could not make speech with the model 'm'\.\nOriginal error: HTTP 500 {"code":"InternalError","message":"boom"}$/);
 		assert.match(mapQwenTtsError(502, 'Bad Gateway', 'm'), /HTTP 502.*Bad Gateway/);
 	});
 });

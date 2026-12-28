@@ -280,7 +280,12 @@ export function concatWavFiles(files: readonly Uint8Array[]): Uint8Array {
 	return wrapPcmInWav(pcm, f0.sampleRate, f0.numChannels, f0.bitsPerSample, f0.audioFormat);
 }
 
-/** A readable message for a failed DashScope call (401 key, model not in the region, other). */
+/** CI-298: a failed speech call: one plain sentence, then the service's own answer, complete. The caller removes the key. */
+export function speechServiceError(sentence: string, status: number, body: string): string {
+	return `${sentence}\nOriginal error: HTTP ${status} ${body || '(empty answer)'}`;
+}
+
+/** The message for a failed DashScope call: what it means (401 key, model not in the region, other), then the original answer. */
 export function mapQwenTtsError(status: number, bodyText: string, model: string): string {
 	let code = '';
 	let message = '';
@@ -289,16 +294,16 @@ export function mapQwenTtsError(status: number, bodyText: string, model: string)
 		code = String(parsed?.code ?? parsed?.error?.code ?? '');
 		message = String(parsed?.message ?? parsed?.error?.message ?? '');
 	} catch {
-		message = (bodyText || '').trim().slice(0, 300);
+		message = bodyText || '';
 	}
 	const all = `${code} ${message}`;
 	if (status === 401 || /InvalidApiKey|invalid_api_key|Incorrect API key|Invalid API-key/i.test(all)) {
-		return 'Alibaba Cloud Model Studio rejected the API key (HTTP 401). A key works only in the region it was created in: text-to-speech needs a Singapore (International) credential whose key and base URL both belong to that region.';
+		return speechServiceError('Alibaba Cloud Model Studio rejected the API key (HTTP 401). A key works only in the region it was created in: text-to-speech needs a Singapore (International) credential whose key and base URL both belong to that region.', status, bodyText);
 	}
 	if (/Model not exist|ModelNotFound|model_not_found|does not exist|can not be found/i.test(all)) {
-		return `Model '${model}' is not available in this Alibaba Cloud region (HTTP ${status}). Qwen text-to-speech is offered only in Singapore (International) and China (Beijing); use a Singapore (International) credential.`;
+		return speechServiceError(`Model '${model}' is not available in this Alibaba Cloud region (HTTP ${status}). Qwen text-to-speech is offered only in Singapore (International) and China (Beijing); use a Singapore (International) credential.`, status, bodyText);
 	}
-	return `Alibaba Cloud text-to-speech failed (HTTP ${status})${code ? `: ${code}` : ''}${message ? ` - ${message}` : ''}`;
+	return speechServiceError(`Alibaba Cloud could not make speech with the model '${model}'.`, status, bodyText);
 }
 
 export interface IQwenTtsOptions {
@@ -331,12 +336,6 @@ export function normalizeQwenLanguage(language?: string): string {
 	return QWEN_TTS_LANGUAGES.find(x => x.toLowerCase() === l) || QWEN_TTS_DEFAULT_LANGUAGE;
 }
 
-/** A Qwen TTS model id, or the default when the id belongs to another provider (e.g. tts-1 left from OpenAI). */
-export function normalizeQwenModel(model?: string): string {
-	const m = (model || '').trim();
-	return /^qwen.*tts/i.test(m) ? m : QWEN_TTS_DEFAULT_MODEL;
-}
-
 /** Synthesizes text with Qwen TTS: one request per chunk, downloads each WAV, joins them. */
 export async function synthesizeQwenSpeech(o: IQwenTtsOptions): Promise<IQwenTtsResult> {
 	const endpoint = resolveQwenTtsEndpoint(o.regionUrl);
@@ -347,7 +346,8 @@ export async function synthesizeQwenSpeech(o: IQwenTtsOptions): Promise<IQwenTts
 	if (chunks.length === 0) {
 		return { success: false, error: 'Text input is empty. Please enter text to convert to speech.' };
 	}
-	const model = normalizeQwenModel(o.model);
+	// CI-298: the picked model as it is, also one Alibaba Cloud does not know (its own error says so)
+	const model = (o.model || '').trim() || QWEN_TTS_DEFAULT_MODEL;
 	const voice = normalizeQwenVoice(o.voice);
 	const language = normalizeQwenLanguage(o.language);
 	const parts: Uint8Array[] = [];
@@ -375,13 +375,13 @@ export async function synthesizeQwenSpeech(o: IQwenTtsOptions): Promise<IQwenTts
 			audioUrl = String(parsed?.output?.audio?.url || '');
 			audioData = String(parsed?.output?.audio?.data || '');
 		} catch {
-			return { success: false, error: 'Alibaba Cloud text-to-speech returned a response that is not JSON.' };
+			return { success: false, error: speechServiceError('Alibaba Cloud text-to-speech returned a response that is not JSON.', res.status, text) };
 		}
 		if (audioUrl) {
 			// The link is a signed OSS URL: fetched right away and without the API key
 			const dl = await o.http({ method: 'GET', url: audioUrl });
 			if (dl.status !== 200) {
-				return { success: false, error: `Downloading the generated audio failed (HTTP ${dl.status}).` };
+				return { success: false, error: speechServiceError('Downloading the generated audio failed.', dl.status, await dl.text()) };
 			}
 			const bytes = await dl.bytes();
 			if (bytes.byteLength === 0) {
@@ -392,7 +392,7 @@ export async function synthesizeQwenSpeech(o: IQwenTtsOptions): Promise<IQwenTts
 			const raw = decodeBase64(audioData).buffer;
 			parts.push(raw.byteLength >= 12 && String.fromCharCode(raw[0], raw[1], raw[2], raw[3]) === 'RIFF' ? raw : wrapPcmInWav(raw, 24000, 1, 16));
 		} else {
-			return { success: false, error: 'Alibaba Cloud text-to-speech response has no audio (output.audio.url is missing).' };
+			return { success: false, error: speechServiceError('Alibaba Cloud text-to-speech response has no audio (output.audio.url is missing).', res.status, text) };
 		}
 	}
 	try {

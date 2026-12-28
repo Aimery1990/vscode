@@ -124,6 +124,7 @@ export interface IAgentCredentialService {
 	 * CI-273: `thinking`: an AI Prompt card's strength; undefined / default, or a model whose levels are not known: nothing is sent.
 	 */
 	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<{ success: boolean; text?: string; error?: string }>;
+	/** CI-298: exactly the given model and account; when they do not work: an error, nothing else is tried. */
 	synthesizeSpeech(options: {
 		text: string;
 		modelId?: string;

@@ -20,7 +20,7 @@ import { isThinkingKnown } from '../../aiAgent/common/agentEffort.js';
 import type { AgentEffort, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
 import { levelsFromModelList } from '../../aiAgent/common/thinkingLevels.js';
 import { thinkingEndpointKey, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
-import { aliyunCredentialBaseUrl, pickQwenTtsCredential, QwenTtsHttp, qwenTtsCredentialError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
+import { aliyunCredentialBaseUrl, pickQwenTtsCredential, QwenTtsHttp, qwenTtsCredentialError, speechServiceError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { accountSecretKey, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
@@ -1056,7 +1056,11 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			return { success: false, error: 'Text input is empty. Please enter text to convert to speech.' };
 		}
 
-		const sanitizedModel = (options.modelId || 'tts-1').replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
+		// CI-298: exactly the picked model and account. When they do not work the caller gets the error; nothing else is tried.
+		const sanitizedModel = (options.modelId || '').replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
+		if (!sanitizedModel) {
+			return { success: false, error: 'No speech model is picked. Pick a speech model in the settings of the card or page that makes this audio.' };
+		}
 		const requestedFormat = (options.format || 'mp3').toLowerCase() as 'mp3' | 'wav' | 'opus' | 'aac';
 		const voice = (options.voice || '').trim();
 
@@ -1064,34 +1068,32 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		let cred: IAgentCredential | undefined;
 		if (options.credentialId) {
 			cred = this._credentials.find(c => c.id === options.credentialId);
-		}
-		if (!cred && (options.providerId === ALIYUN_PROVIDER_ID || (!options.providerId && /^qwen.*tts/i.test(sanitizedModel)))) {
-			// No credential picked: the Alibaba Cloud credential whose region has TTS (e.g. Singapore), not the first one (often US)
-			cred = pickQwenTtsCredential(this._credentials);
-		}
-		if (!cred && options.providerId) {
-			cred = this._credentials.find(c => (c.id === options.providerId || c.providerId === options.providerId || c.name.toLowerCase() === options.providerId!.toLowerCase()) && c.isEnabled !== false);
-		}
-		if (!cred) {
-			let inferredProvider = 'openai';
-			if (sanitizedModel.toLowerCase().includes('gemini')) {
-				inferredProvider = 'gemini';
-			} else if (/^qwen.*tts/i.test(sanitizedModel)) {
-				inferredProvider = ALIYUN_PROVIDER_ID;
-			} else if (sanitizedModel.toLowerCase().startsWith('tts-') || sanitizedModel.toLowerCase().includes('gpt')) {
-				inferredProvider = 'openai';
+			if (!cred) {
+				return { success: false, error: `The account picked for speech (id '${options.credentialId}') was not found. Pick an account that exists in Agent Central / Models.` };
 			}
-			cred = this._credentials.find(c => c.providerId === inferredProvider && c.isEnabled !== false);
-		}
-		if (!cred) {
-			cred = this._credentials.find(c => c.isEnabled !== false);
-		}
-
-		if (!cred) {
-			return {
-				success: false,
-				error: 'No configured AI credential found. Please configure an API Key in Agent Central / Models.'
-			};
+			if (cred.isEnabled === false) {
+				return { success: false, error: `The account picked for speech ('${cred.name}') is turned off. Turn it on in Agent Central / Models, or pick another account.` };
+			}
+		} else {
+			if (options.providerId === ALIYUN_PROVIDER_ID || (!options.providerId && /^qwen.*tts/i.test(sanitizedModel))) {
+				// No credential picked: the Alibaba Cloud credential whose region has TTS (e.g. Singapore), not the first one (often US)
+				cred = pickQwenTtsCredential(this._credentials);
+			}
+			if (!cred && options.providerId) {
+				cred = this._credentials.find(c => (c.id === options.providerId || c.providerId === options.providerId || c.name.toLowerCase() === options.providerId!.toLowerCase()) && c.isEnabled !== false);
+				if (!cred) {
+					return { success: false, error: `There is no enabled account for the picked provider '${options.providerId}'. Add or turn on one in Agent Central / Models, or pick another account.` };
+				}
+			}
+			if (!cred) {
+				// Neither account nor provider: the provider the model's own name tells
+				const name = sanitizedModel.toLowerCase();
+				const namedProvider = name.includes('gemini') ? 'gemini' : /^qwen.*tts/.test(name) ? ALIYUN_PROVIDER_ID : name.startsWith('tts-') || name.includes('gpt') ? 'openai' : undefined;
+				cred = namedProvider ? this._credentials.find(c => c.providerId === namedProvider && c.isEnabled !== false) : undefined;
+			}
+			if (!cred) {
+				return { success: false, error: `No account is picked for the speech model '${sanitizedModel}', and no enabled account fits it. Pick an account, or add one in Agent Central / Models.` };
+			}
 		}
 
 		// Alibaba Cloud: the region decides whether TTS exists at all (none in US (Virginia)), before any key is needed
@@ -1107,6 +1109,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				error: `API key not found for credential '${cred.name}'. Please re-enter the API key in Settings.`
 			};
 		}
+
+		const fail = (error: string) => ({ success: false, error: redactKey(redactKey(error, apiKey), encodeURIComponent(apiKey)) });
 
 		const mimeMap: Record<string, string> = {
 			mp3: 'audio/mpeg',
@@ -1142,97 +1146,66 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					http
 				});
 				if (!qwen.success) {
-					return { success: false, error: qwen.error };
+					return fail(qwen.error);
 				}
 				return { success: true, audioBuffer: qwen.audio, mimeType: qwen.mimeType, format: qwen.format };
 			} else if (cred.providerId === 'gemini') {
 				const geminiVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Zephyr', 'Leda', 'Orus'];
 				const selectedGeminiVoice = geminiVoices.find(v => v.toLowerCase() === voice.toLowerCase()) || 'Kore';
 
-				// Candidate models to try in order (selected model first if it's a TTS/2.0/2.5 model, then dedicated Gemini TTS models)
-				const candidateModels: string[] = [];
-				if (sanitizedModel && sanitizedModel.toLowerCase().includes('gemini')) {
-					candidateModels.push(sanitizedModel.replace(/^models\//, ''));
-				}
-				for (const fallbackModel of ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts']) {
-					if (!candidateModels.includes(fallbackModel)) {
-						candidateModels.push(fallbackModel);
-					}
-				}
+				const model = sanitizedModel.replace(/^models\//, '');
+				const isDedicatedTtsModel = model.toLowerCase().includes('-tts');
+				const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+				const promptText = isDedicatedTtsModel
+					? inputText
+					: `Please read the following text aloud verbatim without adding any extra commentary:\n\n${inputText}`;
 
-				let lastError = '';
-				for (const candidateModel of candidateModels) {
-					const isDedicatedTtsModel = candidateModel.toLowerCase().includes('-tts');
-					const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${apiKey}`;
-					const promptText = isDedicatedTtsModel
-						? inputText
-						: `Please read the following text aloud verbatim without adding any extra commentary:\n\n${inputText}`;
-
-					const payload = {
-						contents: [{ parts: [{ text: promptText }] }],
-						generationConfig: {
-							responseModalities: ['AUDIO'],
-							speechConfig: {
-								voiceConfig: {
-									prebuiltVoiceConfig: {
-										voiceName: selectedGeminiVoice
-									}
+				const payload = {
+					contents: [{ parts: [{ text: promptText }] }],
+					generationConfig: {
+						responseModalities: ['AUDIO'],
+						speechConfig: {
+							voiceConfig: {
+								prebuiltVoiceConfig: {
+									voiceName: selectedGeminiVoice
 								}
 							}
 						}
-					};
-
-					const response = await this.requestService.request({
-						type: 'POST',
-						url: endpoint,
-						headers: { 'Content-Type': 'application/json' },
-						data: JSON.stringify(payload),
-						timeout: 60000,
-						callSite: 'agentCredentialService.synthesizeSpeech.gemini'
-					}, CancellationToken.None);
-
-					if (response.res.statusCode === 200) {
-						const data = await asJson<IProviderGenerateResponse>(response);
-						const parts = data?.candidates?.[0]?.content?.parts || [];
-						const audioPart = parts.find(p => p.inlineData && p.inlineData.data);
-						if (audioPart && audioPart.inlineData?.data) {
-							const rawMime: string = audioPart.inlineData.mimeType || 'audio/pcm';
-							const rawBytes = decodeBase64(audioPart.inlineData.data).buffer;
-							// If Gemini returns raw L16 PCM bytes, wrap with a 44-byte WAV header so <audio> plays natively
-							if (rawMime.toLowerCase().includes('l16') || rawMime.toLowerCase().includes('pcm')) {
-								const rateMatch = rawMime.match(/rate=(\d+)/i);
-								const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
-								const wavBytes = this._wrapPcmInWavHeader(rawBytes, sampleRate, 1, 16);
-								return {
-									success: true,
-									audioBuffer: wavBytes,
-									mimeType: 'audio/wav',
-									format: 'wav'
-								};
-							}
-							return {
-								success: true,
-								audioBuffer: rawBytes,
-								mimeType: rawMime || mimeMap[requestedFormat] || 'audio/mpeg',
-								format: requestedFormat
-							};
-						}
-						lastError = 'Model response did not contain audio inlineData.';
-					} else {
-						const errText = await asText(response) || '';
-						try {
-							const parsed = JSON.parse(errText);
-							lastError = parsed.error?.message || errText;
-						} catch {
-							lastError = errText || `HTTP ${response.res.statusCode}`;
-						}
 					}
-				}
-
-				return {
-					success: false,
-					error: `Gemini TTS synthesis failed: ${lastError || 'Unable to generate audio.'}`
 				};
+
+				const response = await this.requestService.request({
+					type: 'POST',
+					url: endpoint,
+					headers: { 'Content-Type': 'application/json' },
+					data: JSON.stringify(payload),
+					timeout: 60000,
+					callSite: 'agentCredentialService.synthesizeSpeech.gemini'
+				}, CancellationToken.None);
+
+				const status = response.res.statusCode ?? 0;
+				const body = (await streamToBuffer(response.stream)).toString();
+				if (status !== 200) {
+					return fail(speechServiceError(`Google Gemini could not make speech with the model '${model}'.`, status, body));
+				}
+				let data: IProviderGenerateResponse | undefined;
+				try {
+					data = JSON.parse(body);
+				} catch { /* not JSON: no audio, the answer is shown below */ }
+				const audio = data?.candidates?.[0]?.content?.parts?.find(p => p.inlineData && p.inlineData.data)?.inlineData;
+				if (!audio?.data) {
+					return fail(speechServiceError(`Google Gemini answered without audio for the model '${model}'.`, status, body));
+				}
+				const rawMime: string = audio.mimeType || 'audio/pcm';
+				const rawBytes = decodeBase64(audio.data).buffer;
+				// If Gemini returns raw L16 PCM bytes, wrap with a 44-byte WAV header so <audio> plays natively
+				if (rawMime.toLowerCase().includes('l16') || rawMime.toLowerCase().includes('pcm')) {
+					const rateMatch = rawMime.match(/rate=(\d+)/i);
+					const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+					const wavBytes = this._wrapPcmInWavHeader(rawBytes, sampleRate, 1, 16);
+					return { success: true, audioBuffer: wavBytes, mimeType: 'audio/wav', format: 'wav' };
+				}
+				return { success: true, audioBuffer: rawBytes, mimeType: rawMime, format: requestedFormat };
 			} else if (cred.providerId === 'openai' || cred.providerId === 'custom-openai') {
 				const baseEndpoint = cred.providerId === 'openai' ? 'https://api.openai.com/v1' : (cred.customUrl || getDefaultBaseUrl(cred.providerId));
 				const cleanBase = baseEndpoint.replace(/\/chat\/completions\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/audio\/speech\/?$/, '').replace(/\/$/, '');
@@ -1241,63 +1214,38 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				const openaiVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer', 'verse'];
 				const selectedVoice = openaiVoices.find(v => v.toLowerCase() === voice.toLowerCase()) || (cred.providerId === 'custom-openai' && voice ? voice : 'alloy');
 
-				// Try the user's selected model first; if it's a chat model (like gpt-4o) that fails on /audio/speech, fallback to tts-1
-				const candidateModels: string[] = [];
-				if (sanitizedModel) {
-					candidateModels.push(sanitizedModel);
+				const payload = {
+					model: sanitizedModel,
+					input: inputText,
+					voice: selectedVoice,
+					response_format: requestedFormat
+				};
+
+				const response = await this.requestService.request({
+					type: 'POST',
+					url: speechUrl,
+					headers: {
+						'Content-Type': 'application/json',
+						'Authorization': `Bearer ${apiKey}`
+					},
+					data: JSON.stringify(payload),
+					timeout: 60000,
+					callSite: 'agentCredentialService.synthesizeSpeech.openai'
+				}, CancellationToken.None);
+
+				const status = response.res.statusCode ?? 0;
+				const body = await streamToBuffer(response.stream);
+				if (status !== 200) {
+					return fail(speechServiceError(`The account '${cred.name}' could not make speech with the model '${sanitizedModel}'.`, status, body.toString()));
 				}
-				for (const fb of ['tts-1', 'gpt-4o-mini-tts', 'tts-1-hd']) {
-					if (!candidateModels.includes(fb)) {
-						candidateModels.push(fb);
-					}
+				if (body.byteLength === 0) {
+					return fail(speechServiceError(`The account '${cred.name}' answered without audio for the model '${sanitizedModel}'.`, status, ''));
 				}
-
-				let lastError = '';
-				for (const candidateModel of candidateModels) {
-					const payload = {
-						model: candidateModel,
-						input: inputText,
-						voice: selectedVoice,
-						response_format: requestedFormat
-					};
-
-					const response = await this.requestService.request({
-						type: 'POST',
-						url: speechUrl,
-						headers: {
-							'Content-Type': 'application/json',
-							'Authorization': `Bearer ${apiKey}`
-						},
-						data: JSON.stringify(payload),
-						timeout: 60000,
-						callSite: 'agentCredentialService.synthesizeSpeech.openai'
-					}, CancellationToken.None);
-
-					if (response.res.statusCode === 200) {
-						const vsBuffer = await streamToBuffer(response.stream);
-						if (vsBuffer.byteLength > 0) {
-							return {
-								success: true,
-								audioBuffer: vsBuffer.buffer,
-								mimeType: mimeMap[requestedFormat] || 'audio/mpeg',
-								format: requestedFormat
-							};
-						}
-						lastError = 'Received empty audio stream from server.';
-					} else {
-						const errText = await asText(response) || '';
-						try {
-							const parsed = JSON.parse(errText);
-							lastError = parsed.error?.message || errText;
-						} catch {
-							lastError = errText || `HTTP ${response.res.statusCode}`;
-						}
-					}
-				}
-
 				return {
-					success: false,
-					error: `TTS synthesis failed: ${lastError}`
+					success: true,
+					audioBuffer: body.buffer,
+					mimeType: mimeMap[requestedFormat] || 'audio/mpeg',
+					format: requestedFormat
 				};
 			} else {
 				return {
@@ -1306,10 +1254,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				};
 			}
 		} catch (err) {
-			return {
-				success: false,
-				error: `Speech synthesis failed: ${err.message || String(err)}`
-			};
+			// no answer of the service, so no HTTP status
+			return fail(`The speech request to the account '${cred.name}' failed.\nOriginal error: ${err.message || String(err)}`);
 		}
 	}
 
