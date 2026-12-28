@@ -2,7 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { defaultTtsModelFor, defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
+import { getGlobalSpeechModel, ISpeechModelReference, SPEECH_MODEL_SETTING_PLACE } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
+import { ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 
 /*
  * CI-238 (ANYAG-0998): the settings of an Audio / TTS card (key, provider, model, voice, format, language, auto play,
@@ -31,6 +33,7 @@ export const TTS_RUN_VALUE_KEYS = ['audioFileName', 'audioRelativePath', 'lastGe
 export interface ITtsCardSettings {
 	readonly targetCredentialId: string;
 	readonly targetProvider: string;
+	/** CI-298: '' = the card has no model of its own (it speaks with the Speech Model, see ttsTargetOf). */
 	readonly targetModel: string;
 	readonly ttsVoice: string;
 	readonly ttsFormat: string;
@@ -85,14 +88,55 @@ function resolve(src: Readonly<Record<string, unknown>>): ITtsCardSettings {
 	return {
 		targetCredentialId: set(src.targetCredentialId) ? String(src.targetCredentialId) : '',
 		targetProvider: provider,
-		targetModel: set(src.targetModel) ? String(src.targetModel) : defaultTtsModelFor(provider),
-		ttsVoice: set(src.ttsVoice) ? String(src.ttsVoice) : defaultTtsVoiceFor(provider),
+		targetModel: set(src.targetModel) ? String(src.targetModel) : '',
+		ttsVoice: set(src.ttsVoice) ? String(src.ttsVoice) : set(src.targetModel) ? defaultTtsVoiceFor(provider) : '',
 		ttsFormat: (set(src.ttsFormat) ? String(src.ttsFormat) : 'mp3').toLowerCase(),
 		ttsLanguage: set(src.ttsLanguage) ? String(src.ttsLanguage) : '',
 		ttsAutoPlay: Boolean(src.ttsAutoPlay),
 		ttsPlaybackRate: Number.isFinite(rate) && rate >= 0.25 && rate <= 2.5 ? rate : 1.0,
 		ttsShowSpeechTextInTicket: Boolean(src.ttsShowSpeechTextInTicket)
 	};
+}
+
+/** Who speaks: the account, provider, model and voice of one synthesis. */
+export type ITtsTarget = Pick<ITtsCardSettings, 'targetCredentialId' | 'targetProvider' | 'targetModel' | 'ttsVoice'>;
+
+/**
+ * CI-298: who speaks for a card or step: its own model exactly as stored, else the user's Speech Model (its provider,
+ * account and model together; the card's voice only when that provider has it). Undefined: neither is picked, so nothing
+ * can be spoken; no other model is ever used.
+ */
+export function ttsTargetOf(own: Partial<ITtsTarget>, speech: ISpeechModelReference | undefined): ITtsTarget | undefined {
+	if (set(own.targetModel)) {
+		return { targetCredentialId: own.targetCredentialId ?? '', targetProvider: own.targetProvider ?? '', targetModel: own.targetModel!, ttsVoice: own.ttsVoice ?? '' };
+	}
+	if (!speech) {
+		return undefined;
+	}
+	const voices = ttsVoicesFor(speech.providerId);
+	const ownVoice = (own.ttsVoice ?? '').trim().toLowerCase();
+	return {
+		targetCredentialId: speech.credentialId ?? '', targetProvider: speech.providerId, targetModel: speech.modelId,
+		ttsVoice: voices.find(v => v.toLowerCase() === ownVoice) ?? speech.voice ?? voices[0]
+	};
+}
+
+/** CI-298: the model as a card shows it: its own, else the Speech Model by name, else the request to pick one. */
+export function ttsModelLabel(model: string | undefined, speech: ISpeechModelReference | undefined = getGlobalSpeechModel()): string {
+	return set(model) ? model! : speech ? `Speech Model (${speech.modelId})` : 'Pick a model';
+}
+
+/** CI-298: the entry of a card's account list for its own account when that is switched off or gone. */
+export const MISSING_TTS_ACCOUNT = 'missing-tts-account';
+
+export function ttsMissingAccountLabel(credentials: ReadonlyArray<{ readonly id: string; readonly name: string }>, credentialId: string | undefined, providerId: string | undefined): string {
+	const cred = credentials.find(c => c.id === credentialId);
+	return cred ? `${cred.name} (switched off)` : credentialId ? 'Account not found' : `No enabled account (${(providerId || '').toUpperCase()})`;
+}
+
+/** CI-298: why a card or step cannot speak: no model on it and no Speech Model. */
+export function noTtsModelMessage(cardLabel: string): string {
+	return `No speech model is picked for the card '${cardLabel}'. Pick one in ${SPEECH_MODEL_SETTING_PLACE}, or on the card at 'AI Model'.`;
 }
 
 /**

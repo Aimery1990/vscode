@@ -13,7 +13,9 @@ import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../..
 import { IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
 import { accountSecretKey, accountStorageKey } from '../../../customModules/common/anyagentAccountData.js';
 import { AgentCredentialService } from '../../browser/agentCredentialService.js';
+import { getGlobalSpeechModel } from '../../common/agentsManager.js';
 import { wrapPcmInWav } from '../../common/qwenTts.js';
+import { speechModelGroups } from '../../common/ttsProviderOptions.js';
 
 /* CI-298: speech uses exactly the picked model and account; when that does not work, it stops and says so. */
 suite('CI-298 speech: the picked model and account only', () => {
@@ -31,10 +33,13 @@ suite('CI-298 speech: the picked model and account only', () => {
 	const WAV = wrapPcmInWav(new Uint8Array([1, 2, 3, 4]));
 	type Reply = { status: number; body: string | Uint8Array };
 
-	async function service(reply: (r: IRequestOptions) => Reply, creds: object[] = CREDS) {
+	const newStorage = (creds: object[]) => {
 		const storage = store.add(new InMemoryStorageService());
-		const secrets = new TestSecretStorageService();
 		storage.store(accountStorageKey('workbench.agentsManager.credentials', storage), JSON.stringify(creds), StorageScope.PROFILE, StorageTarget.USER);
+		return storage;
+	};
+	async function service(reply: (r: IRequestOptions) => Reply, creds: object[] = CREDS, storage = newStorage(creds)) {
+		const secrets = new TestSecretStorageService();
 		for (const c of CREDS) {
 			await secrets.set(`${accountSecretKey('credential', storage)}:${c.id}`, KEY);
 		}
@@ -119,7 +124,7 @@ suite('CI-298 speech: the picked model and account only', () => {
 		const { s, sent } = await service(works);
 		const error = async (o: { modelId?: string; credentialId?: string; providerId?: string }) => (await s.synthesizeSpeech({ text: 'Hi', ...o })).error;
 		assert.match((await error({ modelId: 'tts-1', credentialId: 'gone', providerId: 'openai' }))!, /'gone'\) was not found/);
-		assert.match((await error({ modelId: 'tts-1', credentialId: 'off', providerId: 'openai' }))!, /'Old OpenAI'\) is turned off/);
+		assert.match((await error({ modelId: 'tts-1', credentialId: 'off', providerId: 'openai' }))!, /^The account Old OpenAI is switched off\. Switch it on under Settings > AI LLM Providers, or pick another speech model\.$/);
 		assert.match((await error({ modelId: 'tts-1', providerId: 'nobody' }))!, /no enabled account for the picked provider 'nobody'/);
 		assert.match((await error({ modelId: 'kokoro' }))!, /No account is picked for the speech model 'kokoro'/);
 		assert.match((await error({ modelId: 'qwen3-tts-flash', credentialId: 'us' }))!, /US \(Virginia\) region/);
@@ -131,5 +136,47 @@ suite('CI-298 speech: the picked model and account only', () => {
 		const onlyOther = await service(works, [CREDS[1]]);
 		assert.ok(!(await onlyOther.s.synthesizeSpeech({ text: 'Hi', modelId: 'tts-1' })).success);
 		assert.strictEqual(onlyOther.sent.length, 0, 'not just any enabled account');
+	});
+
+	const PICK = { providerId: 'aliyun', modelId: 'qwen3-tts-flash', credentialId: 'sg', voice: 'Serena' };
+
+	test('Speech Model setting: the last pick counts at once, survives a restart, and "Not set" stays not set', async () => {
+		const storage = newStorage(CREDS);
+		const key = accountStorageKey('workbench.agentsManager.speechModel', storage);
+		const { s } = await service(works, CREDS, storage);
+		assert.strictEqual(s.getSpeechModel(), undefined);
+		s.setDefaultModel({ providerId: 'openai', modelId: 'gpt-x', credentialId: 'oai' });
+		s.setDefaultSpeechModel({ providerId: 'openai', modelId: 'tts-1', credentialId: 'oai' });
+		s.setDefaultSpeechModel(PICK);
+		assert.deepStrictEqual([s.getSpeechModel(), getGlobalSpeechModel()], [PICK, PICK]);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), '{"providerId":"aliyun","modelId":"qwen3-tts-flash","credentialId":"sg","voice":"Serena"}');
+		assert.strictEqual(s.getDefaultModel()?.modelId, 'gpt-x', 'the Default Model is another setting');
+		assert.deepStrictEqual((await service(works, CREDS, storage)).s.getSpeechModel(), PICK, 'after a restart');
+		s.setDefaultSpeechModel(undefined);
+		assert.strictEqual(s.getSpeechModel(), undefined);
+		assert.strictEqual((await service(works, CREDS, storage)).s.getSpeechModel(), undefined, 'after a restart');
+		assert.strictEqual(s.getDefaultModel()?.modelId, 'gpt-x');
+	});
+
+	test('Speech Model setting: an old pick on a key is moved once and removed there; "Not set" does not bring it back', async () => {
+		const old = CREDS.map(c => c.id === 'gem' ? { ...c, speechModel: 'gemini-x-tts' } : c.id === 'off' ? { ...c, speechModel: 'tts-1' } : c);
+		const storage = newStorage(old);
+		const credentials = () => storage.get(accountStorageKey('workbench.agentsManager.credentials', storage), StorageScope.PROFILE)!;
+		const { s } = await service(works, old, storage);
+		assert.deepStrictEqual(s.getSpeechModel(), { providerId: 'gemini', modelId: 'gemini-x-tts', credentialId: 'gem' });
+		assert.deepStrictEqual(JSON.parse(credentials()), CREDS);
+		s.setDefaultSpeechModel(undefined);
+		// an older version of the program writes the field again
+		storage.store(accountStorageKey('workbench.agentsManager.credentials', storage), JSON.stringify(old), StorageScope.PROFILE, StorageTarget.USER);
+		assert.strictEqual((await service(works, old, storage)).s.getSpeechModel(), undefined);
+		assert.ok(!credentials().includes('speechModel'));
+	});
+
+	test('Speech Model setting: the list has all models of the enabled accounts, and always the pick', () => {
+		const creds = [{ id: 'a', name: 'A', providerId: 'custom-openai', cachedModels: ['voice-x', 'gpu-llm'] }, { id: 'b', name: 'B', providerId: 'openai', isEnabled: false, cachedModels: ['tts-1'] }];
+		const list = (current?: { providerId: string; modelId: string; credentialId?: string }) => speechModelGroups(creds, current).map(g => [g.label, g.models.map(m => (m.selected ? '*' : '') + m.label)]);
+		assert.deepStrictEqual(list(), [['A (custom-openai)', ['gpu-llm', 'voice-x']]]);
+		assert.deepStrictEqual(list({ providerId: 'custom-openai', modelId: 'voice-x', credentialId: 'a' }), [['A (custom-openai)', ['gpu-llm', '*voice-x']]]);
+		assert.deepStrictEqual(list({ providerId: 'openai', modelId: 'tts-1', credentialId: 'b' })[0], ['Picked now', ['*tts-1 (its account B is switched off)']]);
 	});
 });

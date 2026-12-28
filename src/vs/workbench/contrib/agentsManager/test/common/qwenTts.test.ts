@@ -108,7 +108,7 @@ suite('Qwen TTS (CI-29)', () => {
 
 	test('response: the downloaded WAV is returned as audio/wav', async () => {
 		const { http } = mockHttp();
-		const r = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, http });
+		const r = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, model: 'qwen3-tts-flash', http });
 		assert.ok(r.success);
 		if (r.success) {
 			assert.strictEqual(r.mimeType, 'audio/wav');
@@ -122,11 +122,11 @@ suite('Qwen TTS (CI-29)', () => {
 
 	test('response: base64 output.audio.data (raw PCM) is wrapped as WAV; missing audio is an error', async () => {
 		const b64 = btoa(String.fromCharCode(9, 9, 9, 9));
-		const ok = await synthesizeQwenSpeech({ text: 'x', apiKey: KEY, http: async () => response(200, JSON.stringify({ code: '', output: { audio: { url: '', data: b64 } } })) });
+		const ok = await synthesizeQwenSpeech({ text: 'x', apiKey: KEY, model: 'qwen3-tts-flash', http: async () => response(200, JSON.stringify({ code: '', output: { audio: { url: '', data: b64 } } })) });
 		assert.ok(ok.success && Array.from(parseWav(ok.audio).data).join() === '9,9,9,9');
-		const none = await synthesizeQwenSpeech({ text: 'x', apiKey: KEY, http: async () => response(200, JSON.stringify({ code: '', output: { audio: { url: '' } } })) });
+		const none = await synthesizeQwenSpeech({ text: 'x', apiKey: KEY, model: 'qwen3-tts-flash', http: async () => response(200, JSON.stringify({ code: '', output: { audio: { url: '' } } })) });
 		assert.ok(!none.success && /no audio/.test(none.error));
-		const badDl = await synthesizeQwenSpeech({ text: 'x', apiKey: KEY, http: async req => req.method === 'POST' ? response(200, JSON.stringify({ output: { audio: { url: 'https://x/a.wav' } } })) : response(403, 'expired') });
+		const badDl = await synthesizeQwenSpeech({ text: 'x', apiKey: KEY, model: 'qwen3-tts-flash', http: async req => req.method === 'POST' ? response(200, JSON.stringify({ output: { audio: { url: 'https://x/a.wav' } } })) : response(403, 'expired') });
 		assert.ok(!badDl.success && /HTTP 403/.test(badDl.error));
 	});
 
@@ -173,7 +173,7 @@ suite('Qwen TTS (CI-29)', () => {
 	test('long text: several requests, the WAV parts joined in order', async () => {
 		const { http, calls } = mockHttp();
 		const text = '这是一个测试句子，用来检查长文本。'.repeat(80); // 1360 chars
-		const r = await synthesizeQwenSpeech({ text, apiKey: KEY, http });
+		const r = await synthesizeQwenSpeech({ text, apiKey: KEY, model: 'qwen3-tts-flash', http });
 		assert.ok(r.success);
 		const posts = calls.filter(c => c.method === 'POST');
 		assert.strictEqual(posts.length, 3);
@@ -187,16 +187,16 @@ suite('Qwen TTS (CI-29)', () => {
 
 	test('US region: clear error and no request at all', async () => {
 		const { http, calls } = mockHttp();
-		const r = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, regionUrl: 'https://dashscope-us.aliyuncs.com/compatible-mode/v1', http });
+		const r = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, model: 'qwen3-tts-flash', regionUrl: 'https://dashscope-us.aliyuncs.com/compatible-mode/v1', http });
 		assert.ok(!r.success);
 		assert.strictEqual(!r.success && r.error, QWEN_TTS_US_REGION_ERROR);
 		assert.strictEqual(calls.length, 0);
 	});
 
 	test('errors: 401 and "Model not exist" are mapped to readable messages with the original answer below (no key)', async () => {
-		const e401 = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, http: mockHttp({ postStatus: 401, postBody: JSON.stringify({ code: 'InvalidApiKey', message: 'Invalid API-key provided.', request_id: 'x' }) }).http });
+		const e401 = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, model: 'qwen3-tts-flash', http: mockHttp({ postStatus: 401, postBody: JSON.stringify({ code: 'InvalidApiKey', message: 'Invalid API-key provided.', request_id: 'x' }) }).http });
 		assert.ok(!e401.success && /rejected the API key \(HTTP 401\)/.test(e401.error) && /Singapore \(International\) credential/.test(e401.error) && !e401.error.includes(KEY));
-		const e404 = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, http: mockHttp({ postStatus: 404, postBody: JSON.stringify({ code: 'ModelNotFound', message: 'Model not exist.' }) }).http });
+		const e404 = await synthesizeQwenSpeech({ text: 'Hello.', apiKey: KEY, model: 'qwen3-tts-flash', http: mockHttp({ postStatus: 404, postBody: JSON.stringify({ code: 'ModelNotFound', message: 'Model not exist.' }) }).http });
 		assert.ok(!e404.success && /Model 'qwen3-tts-flash' is not available in this Alibaba Cloud region/.test(e404.error) && /Singapore \(International\)/.test(e404.error));
 		assert.match(mapQwenTtsError(400, '{"code":"","message":"Model not exist."}', 'qwen3-tts-flash'), /not available in this Alibaba Cloud region/);
 		assert.match(mapQwenTtsError(500, '{"code":"InternalError","message":"boom"}', 'm'), /^Alibaba Cloud could not make speech with the model 'm'\.\nOriginal error: HTTP 500 {"code":"InternalError","message":"boom"}$/);

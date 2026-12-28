@@ -9,7 +9,7 @@ import { streamToBuffer, decodeBase64 } from '../../../../base/common/buffer.js'
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
-import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, setGlobalDefaultModel } from '../common/agentsManager.js';
+import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, ISpeechModelReference, setGlobalDefaultModel, setGlobalSpeechModelReader } from '../common/agentsManager.js';
 import { IRequestService, asJson, asText } from '../../../../platform/request/common/request.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
@@ -120,6 +120,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		this._register(this.identityService.onDidChangeIdentity(() => this.updateActiveUser()));
 		this.updateActiveUser();
 		this.initializationPromise = Promise.resolve();
+		setGlobalSpeechModelReader(() => this.getSpeechModel());
 		setCardThinkingKeys(() => this._credentials);
 		this._register(thinkingMemory.onDidPickModel(credentialId => { void this.readThinkingLevels(credentialId); }));
 	}
@@ -178,6 +179,48 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		this._applyDefaultModel(ref);
 	}
 
+	private get speechModelStorageKey(): string {
+		return accountStorageKey('workbench.agentsManager.speechModel', this.storageService);
+	}
+
+	/** Read from the storage every time: the last pick counts at once, in every window. */
+	getSpeechModel(): ISpeechModelReference | undefined {
+		try {
+			const p = JSON.parse(this.storageService.get(this.speechModelStorageKey, StorageScope.PROFILE) || 'null');
+			const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
+			const providerId = text(p?.providerId), modelId = text(p?.modelId), credentialId = text(p?.credentialId), voice = text(p?.voice);
+			return providerId && modelId ? { providerId, modelId, ...(credentialId ? { credentialId } : {}), ...(voice ? { voice } : {}) } : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	setDefaultSpeechModel(ref: ISpeechModelReference | undefined): void {
+		// "Not set" is stored as null, so that an old pick on a key (moveOldSpeechModel) never comes back
+		this.storageService.store(this.speechModelStorageKey, JSON.stringify(ref ?? null), StorageScope.PROFILE, StorageTarget.USER);
+	}
+
+	/** CI-298: an older version kept the pick as a field of a key. It is moved to the setting once and removed from the keys. */
+	private moveOldSpeechModel(): void {
+		const old = this._credentials.map(c => (c as IAgentCredential & { speechModel?: unknown }).speechModel);
+		if (old.every(m => m === undefined)) {
+			return;
+		}
+		const has = (i: number) => typeof old[i] === 'string' && !!(old[i] as string).trim();
+		const enabled = this._credentials.findIndex((c, i) => has(i) && c.isEnabled !== false);
+		const from = enabled >= 0 ? enabled : this._credentials.findIndex((_c, i) => has(i));
+		if (from >= 0 && this.storageService.get(this.speechModelStorageKey, StorageScope.PROFILE) === undefined) {
+			const cred = this._credentials[from];
+			this.setDefaultSpeechModel({ providerId: cred.providerId, modelId: (old[from] as string).trim(), credentialId: cred.id });
+		}
+		this._credentials = this._credentials.map(c => {
+			const rest: IAgentCredential & { speechModel?: unknown } = { ...c };
+			delete rest.speechModel;
+			return rest;
+		});
+		this.storageService.store(this.credentialsStorageKey, JSON.stringify(this._credentials), StorageScope.PROFILE, StorageTarget.USER);
+	}
+
 	private get credentialsStorageKey(): string {
 		return accountStorageKey('workbench.agentsManager.credentials', this.storageService); // CI-186
 	}
@@ -193,6 +236,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		if (raw) {
 			try {
 				this._credentials = JSON.parse(raw) as IAgentCredential[];
+				this.moveOldSpeechModel();
 				return;
 			} catch (e) {
 				console.error('Failed to parse stored credentials', e);
@@ -1069,10 +1113,10 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		if (options.credentialId) {
 			cred = this._credentials.find(c => c.id === options.credentialId);
 			if (!cred) {
-				return { success: false, error: `The account picked for speech (id '${options.credentialId}') was not found. Pick an account that exists in Agent Central / Models.` };
+				return { success: false, error: `The account picked for speech (id '${options.credentialId}') was not found. Add it under Settings > AI LLM Providers, or pick another speech model.` };
 			}
 			if (cred.isEnabled === false) {
-				return { success: false, error: `The account picked for speech ('${cred.name}') is turned off. Turn it on in Agent Central / Models, or pick another account.` };
+				return { success: false, error: `The account ${cred.name} is switched off. Switch it on under Settings > AI LLM Providers, or pick another speech model.` };
 			}
 		} else {
 			if (options.providerId === ALIYUN_PROVIDER_ID || (!options.providerId && /^qwen.*tts/i.test(sanitizedModel))) {
@@ -1082,7 +1126,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			if (!cred && options.providerId) {
 				cred = this._credentials.find(c => (c.id === options.providerId || c.providerId === options.providerId || c.name.toLowerCase() === options.providerId!.toLowerCase()) && c.isEnabled !== false);
 				if (!cred) {
-					return { success: false, error: `There is no enabled account for the picked provider '${options.providerId}'. Add or turn on one in Agent Central / Models, or pick another account.` };
+					return { success: false, error: `There is no enabled account for the picked provider '${options.providerId}'. Add one or switch it on under Settings > AI LLM Providers, or pick another speech model.` };
 				}
 			}
 			if (!cred) {
@@ -1092,7 +1136,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				cred = namedProvider ? this._credentials.find(c => c.providerId === namedProvider && c.isEnabled !== false) : undefined;
 			}
 			if (!cred) {
-				return { success: false, error: `No account is picked for the speech model '${sanitizedModel}', and no enabled account fits it. Pick an account, or add one in Agent Central / Models.` };
+				return { success: false, error: `No account is picked for the speech model '${sanitizedModel}', and no enabled account fits it. Pick an account, or add one under Settings > AI LLM Providers.` };
 			}
 		}
 

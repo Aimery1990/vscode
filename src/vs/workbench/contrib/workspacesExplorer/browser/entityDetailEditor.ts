@@ -59,8 +59,8 @@ import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, O
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { formatWorklogHeadingForDisplay, worklogHeading } from '../common/worklogTime.js';
 import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
-import { IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
+import { getGlobalSpeechModel, IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
@@ -162,7 +162,7 @@ import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
 import { PROMPT_FALLBACK_MODEL, promptCardSettings, promptThinkingTarget, promptValueObject } from '../../customModules/common/promptCardSettings.js';
-import { ITtsCardSettings, ttsCardSettings, ttsOwnSettings, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
+import { ITtsCardSettings, MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsCardSettings, ttsMissingAccountLabel, ttsModelLabel, ttsOwnSettings, ttsTargetOf, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
 import { pythonCodeOfValue } from '../../customModules/common/pythonCardValue.js';
 import { applyFieldPatch, cardValueObject, freestyleCardSettings, freestyleSettingKeys, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, valueFirstContentKeys, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
@@ -4162,10 +4162,10 @@ export class EntityDetailEditor extends EditorPane {
 					displayText: f.ttsDisplayText || '',
 					ttsShowSpeechTextInTicket: !!f.ttsShowSpeechTextInTicket,
 					targetProvider: f.targetProvider || 'gemini',
-					targetModel: f.targetModel || 'gemini-2.5-flash-preview-tts',
+					targetModel: f.targetModel || '',
 					targetCredentialId: f.targetCredentialId || '',
 					ttsFormat: f.ttsFormat || 'mp3',
-					ttsVoice: f.ttsVoice || 'Kore',
+					ttsVoice: f.ttsVoice || (f.targetModel ? 'Kore' : ''),
 					ttsLanguage: f.ttsLanguage || '',
 					ttsAutoPlay: !!f.ttsAutoPlay
 				});
@@ -14827,14 +14827,15 @@ ${rawErr}
 		const cards = Array.from((this._pageParts.ttsPrimitiveCards ?? [])) as HTMLElement[];
 		if (cards.length === 0) { return; }
 
+		let allCredentials: IAgentCredential[] = [];
 		let loadedCredentials: IAgentCredential[] = [];
 		try {
 			const credService = this._instantiationService.invokeFunction(accessor => {
 				try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
 			});
 			if (credService) {
-				const allCreds = await credService.getCredentials();
-				loadedCredentials = allCreds.filter(c => c.isEnabled !== false);
+				allCredentials = await credService.getCredentials();
+				loadedCredentials = allCredentials.filter(c => c.isEnabled !== false);
 			}
 		} catch { }
 
@@ -14870,9 +14871,9 @@ ${rawErr}
 
 			let activeCredId = card.getAttribute('data-cred-id') || '';
 			let activeProvider = card.getAttribute('data-provider') || 'gemini';
-			let activeModel = card.getAttribute('data-model') || defaultTtsModelFor(activeProvider);
+			let activeModel = card.getAttribute('data-model') || ''; // CI-298: '' = the Speech Model speaks
 			let activeFormat = card.getAttribute('data-format') || 'mp3';
-			let activeVoice = card.getAttribute('data-voice') || defaultTtsVoiceFor(activeProvider);
+			let activeVoice = card.getAttribute('data-voice') || (activeModel ? defaultTtsVoiceFor(activeProvider) : '');
 
 			// Language (Alibaba Cloud Qwen TTS only): language_type, Auto by default
 			const populateLanguages = (provId: string) => {
@@ -14893,7 +14894,7 @@ ${rawErr}
 
 			const updateHeaderBadge = () => {
 				if (headerModelBadge) {
-					headerModelBadge.textContent = `Model: ${activeModel} (${(activeFormat || 'mp3').toUpperCase()})`;
+					headerModelBadge.textContent = `Model: ${ttsModelLabel(activeModel)} (${(activeFormat || 'mp3').toUpperCase()})`;
 				}
 			};
 
@@ -14901,15 +14902,17 @@ ${rawErr}
 				if (!voiceSelect) { return; }
 				clearNode(voiceSelect);
 				const voices = ttsVoicesFor(provId);
-				if (!activeVoice || !voices.includes(activeVoice)) {
-					activeVoice = voices[0];
+				// without a model of its own the voice that will speak is shown, not written into the card
+				let shownVoice: string | undefined = activeModel ? activeVoice : ttsTargetOf({ ttsVoice: activeVoice }, getGlobalSpeechModel())?.ttsVoice;
+				if (activeModel && (!activeVoice || !voices.includes(activeVoice))) {
+					shownVoice = activeVoice = voices[0];
 					card.setAttribute('data-voice', activeVoice);
 				}
 				voices.forEach(v => {
 					const opt = document.createElement('option');
 					opt.value = v;
 					opt.textContent = v;
-					if (v === activeVoice) { opt.selected = true; }
+					if (v === shownVoice) { opt.selected = true; }
 					voiceSelect.appendChild(opt);
 				});
 			};
@@ -14924,18 +14927,19 @@ ${rawErr}
 				}
 
 				// Only the TTS models of the selected credential's provider (documented + TTS models in its cached list)
-				const combined: Array<{ id: string; badge?: string }> = ttsModelsFor(provId, selCred);
+				const onSpeechModel = loadedCredentials.length > 0 && credSelect?.value === '';
+				const combined: Array<{ id: string; badge?: string }> = onSpeechModel ? [] : ttsModelsFor(provId, selCred);
 
 				const q = filterQuery.trim().toLowerCase();
 				const filtered = q ? combined.filter(m => m.id.toLowerCase().includes(q)) : combined;
-				if (q && ttsAllowsCustomModelId(provId) && !filtered.some(m => m.id.toLowerCase() === q)) {
+				if (q && !onSpeechModel && ttsAllowsCustomModelId(provId) && !filtered.some(m => m.id.toLowerCase() === q)) {
 					filtered.unshift({ id: filterQuery.trim(), badge: 'Custom ID' });
 				}
 				if (filtered.length === 0) {
 					const empty = document.createElement('div');
 					empty.className = 'tts-model-empty';
 					empty.style.cssText = 'padding: 6px 8px; font-size: 11px; opacity: 0.75;';
-					empty.textContent = combined.length === 0 ? 'This credential has no text-to-speech models.' : 'No matching model.';
+					empty.textContent = onSpeechModel ? 'Pick an account first to give this card a model of its own.' : combined.length === 0 ? 'This credential has no text-to-speech models.' : 'No matching model.';
 					modelListEl.appendChild(empty);
 				}
 
@@ -14990,8 +14994,21 @@ ${rawErr}
 			 * provider's first valid option and saved. On load a one-line notice says what was corrected.
 			 */
 			const applyProviderOptions = (reason: 'load' | 'switch') => {
+				if (!activeModel && (reason === 'load' || !activeCredId)) {
+					// no model of its own: show the Speech Model and change nothing on the card
+					const speechProvider = getGlobalSpeechModel()?.providerId || activeProvider;
+					if (selectedModelText) { selectedModelText.textContent = ttsModelLabel(''); }
+					populateVoices(speechProvider);
+					populateFormats(speechProvider);
+					populateLanguages(speechProvider);
+					renderModelOptions(modelSearchInput?.value || '');
+					updateHeaderBadge();
+					if (regionWarning) { regionWarning.style.display = 'none'; }
+					if (fixNotice) { fixNotice.style.display = 'none'; }
+					return false;
+				}
 				const selCred = loadedCredentials.find(c => c.id === activeCredId);
-				const r = reconcileTtsSelection(activeProvider, selCred, { model: activeModel, voice: activeVoice, format: activeFormat });
+				const r = reconcileTtsSelection(activeProvider, selCred, { model: activeModel, voice: activeVoice, format: activeFormat }, reason === 'switch');
 				const before = { model: activeModel, voice: activeVoice, format: activeFormat };
 				activeModel = r.model;
 				activeVoice = r.voice;
@@ -14999,7 +15016,7 @@ ${rawErr}
 				card.setAttribute('data-model', activeModel);
 				card.setAttribute('data-voice', activeVoice);
 				card.setAttribute('data-format', activeFormat);
-				if (selectedModelText) { selectedModelText.textContent = activeModel; }
+				if (selectedModelText) { selectedModelText.textContent = ttsModelLabel(activeModel); }
 				populateVoices(activeProvider);
 				populateFormats(activeProvider);
 				populateLanguages(activeProvider);
@@ -15010,7 +15027,7 @@ ${rawErr}
 					regionWarning.style.display = r.unavailable ? 'block' : 'none';
 				}
 				if (fixNotice) {
-					const fixes = r.changed.map(k => k === 'model' ? `model ${before.model || '(none)'} -> ${r.model}` : k === 'voice' ? `voice ${before.voice || '(none)'} -> ${r.voice}` : `format ${(before.format || '(none)').toUpperCase()} -> ${r.format.toUpperCase()}`);
+					const fixes = r.changed.map(k => k === 'model' ? `model ${before.model || '(none)'} -> ${r.model || '(none)'}` : k === 'voice' ? `voice ${before.voice || '(none)'} -> ${r.voice}` : `format ${(before.format || '(none)').toUpperCase()} -> ${r.format.toUpperCase()}`);
 					fixNotice.textContent = reason === 'load' && fixes.length ? `Adjusted to fit ${selCred?.name || activeProvider}: ${fixes.join(', ')}.` : '';
 					fixNotice.style.display = fixNotice.textContent ? 'block' : 'none';
 				}
@@ -15021,7 +15038,11 @@ ${rawErr}
 			if (credSelect) {
 				clearNode(credSelect);
 				if (loadedCredentials.length > 0) {
-					if (!activeCredId && activeProvider === 'aliyun') {
+					const speechOpt = document.createElement('option');
+					speechOpt.value = '';
+					speechOpt.textContent = 'Speech Model (Settings)';
+					credSelect.appendChild(speechOpt);
+					if (activeModel && !activeCredId && activeProvider === 'aliyun') {
 						// No credential picked yet for Alibaba Cloud: the one whose region has TTS (e.g. Singapore)
 						activeCredId = pickQwenTtsCredential(loadedCredentials)?.id || '';
 					}
@@ -15029,14 +15050,24 @@ ${rawErr}
 						const opt = document.createElement('option');
 						opt.value = c.id;
 						opt.textContent = `${c.name} (${providerLabel(c.providerId)})`;
-						if (c.id === activeCredId || (!activeCredId && c.providerId === activeProvider)) {
+						if (activeModel && (c.id === activeCredId || (!activeCredId && c.providerId === activeProvider))) {
 							opt.selected = true;
 							activeCredId = c.id;
 							activeProvider = c.providerId;
 						}
 						credSelect.appendChild(opt);
 					});
-					const sel = loadedCredentials.find(c => c.id === credSelect.value) || loadedCredentials[0];
+					const sel = activeModel ? loadedCredentials.find(c => c.id === activeCredId) : undefined;
+					if (activeModel && !sel) {
+						// CI-298: the card's own account is switched off or gone: it stays the card's account, no other one is taken
+						const off = document.createElement('option');
+						off.value = MISSING_TTS_ACCOUNT;
+						off.textContent = ttsMissingAccountLabel(allCredentials, activeCredId, activeProvider);
+						off.selected = true;
+						credSelect.appendChild(off);
+					} else if (!activeModel) {
+						speechOpt.selected = true;
+					}
 					if (sel) {
 						activeCredId = sel.id;
 						activeProvider = sel.providerId;
@@ -15059,10 +15090,20 @@ ${rawErr}
 				}
 
 				credSelect.onchange = () => {
+					if (credSelect.value === MISSING_TTS_ACCOUNT) {
+						return;
+					}
 					const sel = loadedCredentials.find(c => c.id === credSelect.value);
 					if (sel) {
 						activeCredId = sel.id;
 						activeProvider = sel.providerId;
+					} else if (loadedCredentials.length > 0) {
+						// back to the Speech Model: no account, model and voice of its own
+						activeCredId = '';
+						activeModel = '';
+						activeVoice = '';
+						card.setAttribute('data-model', '');
+						card.setAttribute('data-voice', '');
 					} else {
 						activeCredId = '';
 						activeProvider = credSelect.value || 'gemini';
@@ -15652,14 +15693,16 @@ ${rawErr}
 
 		card.setAttribute('data-llm-text', storedLlmText);
 
+		const ownModel = card.getAttribute('data-model') || '';
 		// the settings the card shows (what its Generate and a run use)
 		const shown: ITtsCardSettings = {
 			ttsShowSpeechTextInTicket: card.getAttribute('data-show-speech-text') === 'true',
 			targetCredentialId: card.getAttribute('data-cred-id') || '',
 			targetProvider: card.getAttribute('data-provider') || 'gemini',
-			targetModel: card.getAttribute('data-model') || 'gemini-2.5-flash-preview-tts',
-			ttsFormat: formatSelect?.value || card.getAttribute('data-format') || 'mp3',
-			ttsVoice: voiceSelect?.value || card.getAttribute('data-voice') || 'Kore',
+			targetModel: ownModel,
+			// without a model of its own the lists show what the Speech Model uses: that is not a setting of this card
+			ttsFormat: (ownModel && formatSelect?.value) || card.getAttribute('data-format') || 'mp3',
+			ttsVoice: ownModel ? voiceSelect?.value || card.getAttribute('data-voice') || 'Kore' : card.getAttribute('data-voice') || '',
 			ttsLanguage: card.getAttribute('data-language') || '',
 			ttsAutoPlay: autoPlayCheckbox ? autoPlayCheckbox.checked : (card.getAttribute('data-autoplay') === 'true'),
 			ttsPlaybackRate: parseFloat(card.getAttribute('data-playback-rate') || '1') || 1.0
@@ -16788,13 +16831,21 @@ ${rawErr}
 		}
 
 		const interpolatedText = this._interpolateParameters(rawText);
-		const credId = card.getAttribute('data-cred-id') || '';
-		const providerId = card.getAttribute('data-provider') || 'gemini';
-		const modelId = card.getAttribute('data-model') || defaultTtsModelFor(providerId);
 		const formatSelect = partsOf(card).ttsFormatSelect as HTMLSelectElement | null;
 		const voiceSelect = partsOf(card).ttsVoiceSelect as HTMLSelectElement | null;
+		// CI-298: the card's own model, else the user's Speech Model, else stop
+		const target = ttsTargetOf({
+			targetCredentialId: card.getAttribute('data-cred-id') || '',
+			targetProvider: card.getAttribute('data-provider') || 'gemini',
+			targetModel: card.getAttribute('data-model') || '',
+			ttsVoice: (card.getAttribute('data-model') && voiceSelect?.value) || card.getAttribute('data-voice') || ''
+		}, getGlobalSpeechModel());
+		if (!target) {
+			this._notificationService.warn(noTtsModelMessage(fieldKey));
+			return;
+		}
+		const { targetCredentialId: credId, targetProvider: providerId, targetModel: modelId, ttsVoice: voice } = target;
 		const format = (formatSelect?.value || card.getAttribute('data-format') || 'mp3').toLowerCase();
-		const voice = voiceSelect?.value || card.getAttribute('data-voice') || '';
 
 		const sendBtn = partsOf(card).ttsSendBtn as HTMLButtonElement | null;
 		const playBtn = partsOf(card).ttsPlayBtn as HTMLButtonElement | null;
@@ -26822,7 +26873,7 @@ ${rawErr}
 								),
 								part('ttsHeaderModelBadge', $(`span.tts-header-model-badge${ttsShowSpeechTextInTicket ? `.${ACC_HIDDEN_CLASS}` : ''}`, { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(236,72,153,0.12); color: #f9a8d4; font-weight: 600;' },
 									'Model: ',
-									textOf(ttsModel),
+									textOf(ttsModelLabel(ttsModel)),
 									' (',
 									textOf(ttsFormat.toUpperCase()),
 									')'
@@ -26866,7 +26917,7 @@ ${rawErr}
 														$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: '#f472b6' },
 															$.SVG('path', { d: 'M7.5 0.5L9.2 5.5L14.2 7.2L9.2 8.9L7.5 13.9L5.8 8.9L0.8 7.2L5.8 5.5L7.5 0.5Z' })
 														),
-														part('ttsSelectedModelText', $('span.tts-selected-model-text', { style: 'font-weight: 600;' }, textOf(ttsModel)))
+														part('ttsSelectedModelText', $('span.tts-selected-model-text', { style: 'font-weight: 600;' }, textOf(ttsModelLabel(ttsModel))))
 													),
 													$.SVG('svg', { width: '10', height: '10', viewBox: '0 0 16 16', fill: 'currentColor', style: 'opacity: 0.7;' },
 														$.SVG('path', { d: 'M4 6l4 4 4-4H4z' })

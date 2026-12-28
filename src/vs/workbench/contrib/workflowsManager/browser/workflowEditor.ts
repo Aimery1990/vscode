@@ -84,6 +84,7 @@ import { IPlacedLinkLabel, isManualLabelPosition, personLabelPosition, placeLink
 import { CAPSULE_RUN_CLASSES, isEarlierValueWorthShowing, resolveCapsuleRunState } from '../common/capsuleRunState.js';
 import { effectiveWaypoints, hasManualWaypoints, LinkRouteCache, routeLinks } from '../common/workflowLinkRouting.js';
 import { resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { ttsModelLabel } from '../../customModules/common/ttsCardSettings.js';
 import {
 	WorkflowToPythonConverter,
 	PythonToWorkflowParser,
@@ -6051,7 +6052,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 				case 'tts': {
 					metadataLabel = 'Model';
-					metadataValue = (comp.targetModel || (comp.targetProvider === 'openai' ? 'tts-1' : 'gemini-2.5-flash-preview-tts')).trim();
+					metadataValue = ttsModelLabel(comp.targetModel).trim();
 					break;
 				}
 				case 'media_player': {

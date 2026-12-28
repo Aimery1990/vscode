@@ -20,7 +20,8 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccountSignInModal } from './accountSignInModal.js';
-import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
+import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, ISpeechModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
+import { speechModelGroups } from '../../agentsManager/common/ttsProviderOptions.js';
 import { isOwnServerKey, OWN_SERVER_COST_TEXT, OWN_SERVER_DEFAULT_OFF, OWN_SERVER_DEFAULT_ON, OWN_SERVER_HELP, OWN_SERVER_LABEL, ownServerDefault } from '../../agentsManager/common/ownServer.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -627,6 +628,39 @@ export class AccountManagementDialog extends Disposable {
 		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
 	}
 
+	/** CI-298: "Speech Model" picker, kept apart from the Default Model. */
+	private async renderSpeechModelCard(page: HTMLElement, container: HTMLElement, targetDocument: Document): Promise<void> {
+		const current = this.agentCredentialService.getSpeechModel();
+		const groups = speechModelGroups(await this.agentCredentialService.getCredentials(), current);
+		const row = append(append(page, $('div.aas-card.aas-speech-model-card')), $('div.aas-row'));
+		const textCol = append(row, $('div.aas-row-main'));
+		append(textCol, $('div.aas-name.aas-name-sm', undefined, 'Speech Model'));
+		append(textCol, $('div.aas-desc', undefined, 'Reads text aloud: the listening questions of a Quiz, and every Text to Speech card without a model of its own. The list shows all models of your accounts: pick one that can speak.'));
+		if (current?.voice) {
+			append(textCol, $('div.aas-desc', undefined, `Voice: ${current.voice}`));
+		}
+		if (!groups.length) {
+			append(textCol, $('div.aas-desc', undefined, 'Add a provider below and click Refresh to load its models first.'));
+		}
+		const select = $<HTMLSelectElement>('select.aas-speech-model-select', { 'aria-label': 'Speech Model' });
+		select.appendChild(option('', 'Not set (nothing is read aloud)'));
+		for (const g of groups) {
+			const group = $<HTMLOptGroupElement>('optgroup');
+			group.label = g.label;
+			for (const m of g.models) {
+				group.appendChild(option(JSON.stringify(m.ref), m.label, m.selected));
+			}
+			select.appendChild(group);
+		}
+		select.onchange = async () => {
+			const ref = select.value ? JSON.parse(select.value) as ISpeechModelReference : undefined;
+			this.agentCredentialService.setDefaultSpeechModel(ref);
+			this.notificationService.status(ref ? `Speech model set to ${ref.modelId}.` : 'Speech model cleared.', { hideAfter: 3000 });
+			await this.renderContent(container, targetDocument);
+		};
+		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
+	}
+
 	/** CI-193: the app-wide switch "Choose the model automatically by task" (default on). */
 	private renderAutoModelCard(page: HTMLElement, container: HTMLElement, targetDocument: Document): void {
 		const card = append(page, $('div.aas-card.aas-auto-model-card'));
@@ -929,6 +963,7 @@ export class AccountManagementDialog extends Disposable {
 
 		await this.loadPriceCatalog();
 		await this.renderDefaultModelCard(page, container, targetDocument);
+		await this.renderSpeechModelCard(page, container, targetDocument);
 		this.renderAutoModelCard(page, container, targetDocument);
 		this.renderTicketSummaryCard(page);
 		this.renderPriceDisclaimer(page, container, targetDocument);

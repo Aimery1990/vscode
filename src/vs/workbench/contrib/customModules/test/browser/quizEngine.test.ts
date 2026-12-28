@@ -7,7 +7,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { readDocxText, readPdf, textOfContentStream } from '../../common/quizDocuments.js';
-import { cardMaterial, generateQuizQuestions, inflateRaw, inflateZlib, IQuizEnv, regenerateQuizQuestion, scoreOpenAnswerWithAi, splitSections } from '../../browser/quizEngine.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { cardMaterial, generateQuizQuestions, inflateRaw, inflateZlib, IQuizEnv, QUIZ_NO_SPEECH_MODEL, regenerateQuizQuestion, scoreOpenAnswerWithAi, splitSections } from '../../browser/quizEngine.js';
 
 const enc = (s: string) => new Uint8Array(Array.from(s, c => c.charCodeAt(0) & 0xff));
 
@@ -142,5 +144,27 @@ suite('quizEngine (CI-220)', () => {
 		assert.match(calls[1].prompt, /Scenario questions only\./);
 		assert.match(calls[1].prompt, /shorter/);
 		assert.strictEqual(regen.aiNote, 'Kept it a scenario question.');
+	});
+
+	test('CI-298: listening questions use the Speech Model; none set: no request, one message, the questions stay', async () => {
+		const q = (n: number) => `{"type":"single","stem":"Question ${n}?","options":[{"id":"a","content":"1","correct":true},{"id":"b","content":"2"}],"source":{"material":"Pasted text","quote":"Water boils"},"tts":"Listen ${n}"}`;
+		const docs = [{ name: 'Pasted text', sections: [{ location: '', text: 'Water boils at 100 degrees.' }] }];
+		const run = async (speech: object | undefined, reply: object) => {
+			const spoken: object[] = [];
+			const env = fakeEnv([`{"questions":[${q(1)},${q(2)}]}`], []);
+			Object.assign(env.credentialService!, { getSpeechModel: () => speech, synthesizeSpeech: async (o: object) => { spoken.push(o); return reply; } });
+			const fileService = { exists: async () => false, createFolder: async () => ({}), writeFile: async (_u: URI, _b: VSBuffer) => ({}) } as unknown as IFileService;
+			const res = await generateQuizQuestions({ ...env, fileService, mediaRoot: URI.file('/t') } as IQuizEnv, { quizGenerate: { counts: { single: 2 } } }, docs, []);
+			return { spoken, res };
+		};
+		const none = await run(undefined, {});
+		assert.deepStrictEqual([none.spoken.length, none.res.problems, none.res.questions.length], [0, [QUIZ_NO_SPEECH_MODEL], 2]);
+		assert.match(QUIZ_NO_SPEECH_MODEL, /Settings > AI LLM Providers > Speech Model/);
+		const ok = await run({ providerId: 'aliyun', modelId: 'qwen-s', credentialId: 'cred-s', voice: 'Serena' }, { success: true, audioBuffer: new Uint8Array([1]), format: 'wav' });
+		assert.deepStrictEqual(ok.spoken[0], { text: 'Listen 1', providerId: 'aliyun', credentialId: 'cred-s', modelId: 'qwen-s', voice: 'Serena', format: 'wav' });
+		assert.deepStrictEqual([ok.spoken.length, ok.res.problems, ok.res.questions[0].stem[0].type], [2, [], 'audio']);
+		const wrong = await run({ providerId: 'openai', modelId: 'x' }, { success: false, error: 'no such model' });
+		assert.strictEqual(wrong.res.problems.length, 2);
+		assert.match(wrong.res.problems[0], /^Question q1: Could not make the audio\. Original error: no such model$/);
 	});
 });

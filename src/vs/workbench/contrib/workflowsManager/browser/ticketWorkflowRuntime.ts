@@ -39,7 +39,7 @@ import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customM
 import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
 import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { promptCardSettings, promptValueAfterRun, promptValueObject } from '../../customModules/common/promptCardSettings.js';
-import { ttsCardSettings, ttsValueAfterRun, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
+import { noTtsModelMessage, ttsCardSettings, ttsTargetOf, ttsValueAfterRun, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
 import { pythonCodeOfValue, pythonValueAfterRun } from '../../customModules/common/pythonCardValue.js';
 import { freestyleValueForRun, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
@@ -52,8 +52,8 @@ import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
 import { readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
 import { stripInlineVoiceAudioFromValueText } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
 import { buildPrimitivesCatalog } from '../../customModules/common/componentRegistry.js';
-import { IAgentCredentialService, IPromptHistoryMessage, getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsModelFor, defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
+import { IAgentCredentialService, IPromptHistoryMessage, ISpeechModelReference, getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
@@ -1116,9 +1116,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							ttsShowSpeechTextInTicket: Boolean(f.ttsShowSpeechTextInTicket),
 							targetCredentialId: f.targetCredentialId || '',
 							targetProvider: f.targetProvider || 'gemini',
-							targetModel: f.targetModel || 'gemini-2.5-flash-preview-tts',
+							targetModel: f.targetModel || '',
 							ttsFormat: f.ttsFormat || 'mp3',
-							ttsVoice: f.ttsVoice || 'Kore',
+							ttsVoice: f.ttsVoice || (f.targetModel ? 'Kore' : ''),
 							ttsLanguage: f.ttsLanguage || '',
 							ttsAutoPlay: Boolean(f.ttsAutoPlay),
 							audioFileName: '',
@@ -2689,11 +2689,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const ttsSettings = ttsCardSettings(field, customMetadata[fieldLabel], ttsFreestyle);
 							let rawText = field.defaultContent || '';
 							let displayText = field.ttsDisplayText || '';
-							const targetCredId = ttsSettings.targetCredentialId;
-							const targetProvider = ttsSettings.targetProvider;
-							const targetModel = ttsSettings.targetModel;
+							// CI-298: the card's own model, else the user's Speech Model, else the run stops (when audio has to be made)
+							const ttsTarget = ttsTargetOf(ttsSettings, this.speechModel());
+							const targetCredId = ttsTarget?.targetCredentialId;
+							const targetProvider = ttsTarget?.targetProvider;
+							const targetModel = ttsTarget?.targetModel;
 							const ttsFormat = ttsSettings.ttsFormat;
-							const ttsVoice = ttsSettings.ttsVoice;
+							const ttsVoice = ttsTarget?.ttsVoice;
 							const ttsLanguage = ttsSettings.ttsLanguage;
 							let audioFileName = '';
 							let audioRelativePath = '';
@@ -2730,6 +2732,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								this.logService.info(`[TicketWorkflowRuntime] Reusing existing saved TTS audio '${audioRelativePath}' without repeating LLM API call.`);
 								stepOutput = audioRelativePath;
 							} else if (interpolatedText) {
+								if (!ttsTarget) {
+									throw new Error(noTtsModelMessage(fieldLabel));
+								}
 								const credService = this.instantiationService.invokeFunction(accessor => {
 									try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
 								});
@@ -4945,16 +4950,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'tts': {
 					// Text-to-speech inside a workflow node: synthesize the (interpolated) text and save the audio under
 					// <workflow>/attachments/. Reuses the previous file when the text and voice settings are unchanged.
-					const ttsProvider = field.targetProvider || 'gemini';
-					const ttsModel = field.targetModel || defaultTtsModelFor(ttsProvider);
 					const ttsFormat = (field.ttsFormat || 'mp3').toLowerCase();
-					const ttsVoice = field.ttsVoice || defaultTtsVoiceFor(ttsProvider);
 					const ttsLanguage = field.ttsLanguage || '';
 					const sourceText = (field.defaultContent || '').trim() ? (field.defaultContent || '') : (field.ttsDisplayText || '');
 					const ttsText = this._interpolateVariables(sourceText, contextVariables).trim();
 					if (!ttsText) {
 						throw new Error(`Text to Speech '${fieldLabel}': the text is empty.`);
 					}
+					// CI-298: the step's own model, else the user's Speech Model, else the run stops
+					const ownProvider = field.targetProvider || 'gemini';
+					const ttsTarget = ttsTargetOf({ targetCredentialId: field.targetCredentialId, targetProvider: ownProvider, targetModel: field.targetModel, ttsVoice: field.ttsVoice || (field.targetModel ? defaultTtsVoiceFor(ownProvider) : '') }, this.speechModel());
+					if (!ttsTarget) {
+						throw new Error(noTtsModelMessage(fieldLabel));
+					}
+					const { targetProvider: ttsProvider, targetModel: ttsModel, ttsVoice } = ttsTarget;
 					const cacheKey = JSON.stringify(ttsLanguage ? [ttsText, ttsProvider, ttsModel, ttsVoice, ttsFormat, ttsLanguage] : [ttsText, ttsProvider, ttsModel, ttsVoice, ttsFormat]);
 					const prevPath: string = field.ttsLastAudioPath || '';
 					let audioPath = '';
@@ -4972,7 +4981,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						const ttsRes = await credService.synthesizeSpeech({
 							text: ttsText,
 							modelId: ttsModel,
-							credentialId: field.targetCredentialId || undefined,
+							credentialId: ttsTarget.targetCredentialId || undefined,
 							providerId: ttsProvider,
 							format: ttsFormat,
 							voice: ttsVoice,
@@ -6394,6 +6403,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		if (missing.length > 0) {
 			throw new Error(`AI Prompt '${promptLabel}' was not sent: no value found for ${missing.map(v => `{${v}}`).join(', ')}. Run the upstream node that produces ${missing.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
 		}
+	}
+
+	/** CI-298: the user's Speech Model, for a card or step without a model of its own. */
+	private speechModel(): ISpeechModelReference | undefined {
+		return this.instantiationService.invokeFunction(accessor => {
+			try { return accessor.get(IAgentCredentialService).getSpeechModel(); } catch { return undefined; }
+		});
 	}
 
 	/**

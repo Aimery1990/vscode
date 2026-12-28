@@ -16,7 +16,6 @@ import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl } from './agentsManager.js';
 
 export const QWEN_TTS_PROVIDER_LABEL = 'Alibaba Cloud Model Studio (Qwen)';
-export const QWEN_TTS_DEFAULT_MODEL = 'qwen3-tts-flash';
 export const QWEN_TTS_DEFAULT_VOICE = 'Cherry';
 export const QWEN_TTS_DEFAULT_LANGUAGE = 'Auto';
 /** Characters per request accepted by qwen3-tts-flash. */
@@ -311,7 +310,7 @@ export interface IQwenTtsOptions {
 	readonly apiKey: string;
 	/** The credential's region URL (customUrl). */
 	readonly regionUrl?: string;
-	readonly model?: string;
+	readonly model: string;
 	readonly voice?: string;
 	readonly language?: string;
 	readonly http: QwenTtsHttp;
@@ -347,7 +346,7 @@ export async function synthesizeQwenSpeech(o: IQwenTtsOptions): Promise<IQwenTts
 		return { success: false, error: 'Text input is empty. Please enter text to convert to speech.' };
 	}
 	// CI-298: the picked model as it is, also one Alibaba Cloud does not know (its own error says so)
-	const model = (o.model || '').trim() || QWEN_TTS_DEFAULT_MODEL;
+	const model = o.model.trim();
 	const voice = normalizeQwenVoice(o.voice);
 	const language = normalizeQwenLanguage(o.language);
 	const parts: Uint8Array[] = [];
@@ -402,11 +401,7 @@ export async function synthesizeQwenSpeech(o: IQwenTtsOptions): Promise<IQwenTts
 	}
 }
 
-/** Default TTS model / voice of a provider id (gemini, openai, custom-openai, aliyun). */
-export function defaultTtsModelFor(providerId?: string): string {
-	return providerId === ALIYUN_PROVIDER_ID ? QWEN_TTS_DEFAULT_MODEL : providerId === 'openai' ? 'tts-1' : 'gemini-2.5-flash-preview-tts';
-}
-
+/** Default TTS voice of a provider id (gemini, openai, custom-openai, aliyun). There is no default model (CI-298): the user picks it. */
 export function defaultTtsVoiceFor(providerId?: string): string {
 	return providerId === ALIYUN_PROVIDER_ID ? QWEN_TTS_DEFAULT_VOICE : providerId === 'openai' ? 'alloy' : 'Kore';
 }
