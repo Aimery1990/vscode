@@ -9,6 +9,7 @@ import { IAiAgentChange } from './aiAgentChanges.js';
 import { INotRun } from './notRun.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, IJobRecord, pickAiAgentProgress, pickJobRecord, pickTotals, progressOfRecord } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 /*
  * CI-140: settings, defaults, limits and the stored result of the AI Agent card (`ai_agent`). The template keeps the
@@ -1306,7 +1307,7 @@ export function formatStartingLine(durationMs: number): string {
 export function formatRunStatusLine(info: { step: number; maxSteps?: number; toolCalls: number; durationMs: number; tokens: number; earlierSteps?: number }): string {
 	// (UI-235: "Step 0 · 0 tool calls" says nothing to anybody)
 	const steps = info.step || info.toolCalls || info.earlierSteps ? `Step ${info.step}${info.maxSteps ? ` of ${info.maxSteps}` : ''}${allRoundsSteps(info.step, info.earlierSteps)} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'}${thisRoundCalls(info.earlierSteps)} · ` : '';
-	return `${steps}${Math.round(info.durationMs / 1000)} s${steps || info.tokens ? ` · ${formatTokens(info.tokens)} tokens` : ''}`;
+	return `${steps}${durationText(Math.round(info.durationMs / 1000) * 1000)}${steps || info.tokens ? ` · ${formatTokens(info.tokens)} tokens` : ''}`;
 }
 
 /** Text cut to `limit` characters with a note of how much was left out. */

@@ -30,7 +30,7 @@ suite('UI-174 AI Agent copy whole run', () => {
 	test('order: header, answer, notes, what changed, every step in full', () => {
 		const text = formatAiAgentLog(rec(), 'Coder');
 		const lines = text.split('\n');
-		assert.ok(lines[0].startsWith('AI Agent "Coder": Succeeded · 190 steps · 190 tool calls · 90 s · qwen-x'));
+		assert.ok(lines[0].startsWith('AI Agent "Coder": Succeeded · 190 steps · 190 tool calls · 1 min 30 s · qwen-x'));
 		assert.ok(lines[1].startsWith('Model: qwen-x · Stop reason: done'));
 		assert.ok(lines.some(l => l.startsWith('Tokens: input 50,000 (of which cached 20,000)')));
 		const at = (s: string) => text.indexOf(s);

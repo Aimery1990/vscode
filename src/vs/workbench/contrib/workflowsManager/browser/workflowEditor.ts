@@ -3564,7 +3564,7 @@ export class WorkflowEditor extends EditorPane {
 
 				const durSpan = append(botRow, $('span.history-duration'));
 				const durMs = r.durationMs ?? (r.completedAt ? r.completedAt - r.startedAt : 0);
-				durSpan.textContent = durMs > 0 ? `${(durMs / 1000).toFixed(1)}s` : (r.status === 'running' ? 'running...' : '0s');
+				durSpan.textContent = durMs > 0 ? durationText(durMs) : (r.status === 'running' ? 'running...' : '0 s');
 
 				item.onclick = () => {
 					this._selectedHistoryRunId = r.runId;
@@ -3603,7 +3603,7 @@ export class WorkflowEditor extends EditorPane {
 
 		const timeTag = append(tagsRow, $('span.history-tag'));
 		const durMs = run.durationMs ?? (run.completedAt ? run.completedAt - run.startedAt : 0);
-		timeTag.textContent = `Duration: ${(durMs / 1000).toFixed(2)}s`;
+		timeTag.textContent = `Duration: ${durationText(durMs)}`;
 
 		const startTag = append(tagsRow, $('span.history-tag'));
 		startTag.textContent = `Started: ${new Date(run.startedAt).toLocaleString()}`;
@@ -3932,7 +3932,7 @@ export class WorkflowEditor extends EditorPane {
 		tStatus.textContent = ticket.status.toUpperCase();
 		if (ticket.durationMs) {
 			const tDur = append(tRight, $('span.history-ticket-dur'));
-			tDur.textContent = `${(ticket.durationMs / 1000).toFixed(1)}s`;
+			tDur.textContent = durationText(ticket.durationMs);
 		}
 
 		// Primitive steps inside this ticket (expandable container)
@@ -4231,7 +4231,7 @@ export class WorkflowEditor extends EditorPane {
 		lines.push(`Run ID: ${run.runId}`);
 		lines.push(`Status: ${run.status.toUpperCase()}`);
 		const durMs = run.durationMs ?? (run.completedAt ? run.completedAt - run.startedAt : 0);
-		lines.push(`Duration: ${(durMs / 1000).toFixed(2)}s`);
+		lines.push(`Duration: ${durationText(durMs)}`);
 		lines.push(`Started At: ${new Date(run.startedAt).toLocaleString()}`);
 		lines.push(`Trigger: ${run.trigger || 'manual'} | Mode: ${run.mode}`);
 		lines.push(sep);
@@ -4241,7 +4241,7 @@ export class WorkflowEditor extends EditorPane {
 		if (run.executionPath && run.executionPath.length > 0) {
 			lines.push('--- CHRONOLOGICAL EXECUTION PATH & NODE TRACES ---');
 			for (const pStep of run.executionPath) {
-				const sDur = pStep.durationMs ? `${(pStep.durationMs / 1000).toFixed(2)}s` : '0s';
+				const sDur = pStep.durationMs ? durationText(pStep.durationMs) : '0 s';
 				lines.push(`\n[Step #${pStep.stepIndex}] Node: '${pStep.nodeLabel}' (${pStep.nodeType}) | Status: ${pStep.status.toUpperCase()} | Duration: ${sDur}`);
 				if (pStep.operations && pStep.operations.length > 0) {
 					for (const op of pStep.operations) {
@@ -4296,7 +4296,7 @@ export class WorkflowEditor extends EditorPane {
 		} else {
 			for (let tIdx = 0; tIdx < allTickets.length; tIdx++) {
 				const { nodeLabel, ticket } = allTickets[tIdx];
-				const tDur = ticket.durationMs ? `${(ticket.durationMs / 1000).toFixed(2)}s` : '0s';
+				const tDur = ticket.durationMs ? durationText(ticket.durationMs) : '0 s';
 				lines.push(`\n[Ticket #${tIdx + 1}] ${ticket.ticketName || ticket.ticketId} [${ticket.ticketType || 'task'}]`);
 				lines.push(`  Node: ${nodeLabel} | Status: ${ticket.status.toUpperCase()} | Duration: ${tDur}`);
 

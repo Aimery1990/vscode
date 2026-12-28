@@ -183,7 +183,7 @@ export function aiAgentUsageLines(rec: IAiAgentRunRecord): { readonly tokens?: s
 		? `Tokens: input ${fullNumber(u.input)}${u.cached ? ` (of which cached ${fullNumber(u.cached)})` : ''}, output ${fullNumber(u.output)}.${u.towardLimit !== undefined && u.cached ? ` Toward the token limit: ${fullNumber(u.towardLimit)} (cached input counts as one fifth).` : ''}${u.estimated ? ' Estimated: the provider did not report the counts.' : ''}`
 		: undefined;
 	const a = rec.allRounds;
-	const rounds = rec.round && rec.round > 1 && a ? `Round ${rec.round}. All rounds: ${a.steps} steps, ${a.toolCalls} tool calls, ${fullNumber(a.input + a.output)} tokens${a.cached ? ` (of which cached ${fullNumber(a.cached)})` : ''}, ${Math.round(a.durationMs / 1000)} s.` : undefined;
+	const rounds = rec.round && rec.round > 1 && a ? `Round ${rec.round}. All rounds: ${a.steps} steps, ${a.toolCalls} tool calls, ${fullNumber(a.input + a.output)} tokens${a.cached ? ` (of which cached ${fullNumber(a.cached)})` : ''}, ${durationText(Math.round(a.durationMs / 1000) * 1000)}.` : undefined;
 	const progress = rec.progress ? `Progress saved after ${rec.progress.rounds === 1 ? 'this run' : `round ${rec.progress.rounds}`}. Continue goes on from where it stopped with a new budget; Run starts over.` : undefined;
 	// CI-193: the tokens of each model (the selected model; the Fast model of look-ups and notes)
 	const byModel = formatUsageByModel(u?.byModel);
@@ -212,7 +212,7 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: 
 	const status = aiAgentRunStatus(rec);
 	const done = rec.stopReason === 'done';
 	const lines: string[] = [];
-	lines.push(`AI Agent${title ? ` "${title}"` : ''}: ${status.label} · ${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${Math.round(rec.durationMs / 1000)} s${rec.model ? ` · ${rec.model}` : ''}${rec.lastExecuted ? ` · Ran: ${rec.lastExecuted}` : ''}`);
+	lines.push(`AI Agent${title ? ` "${title}"` : ''}: ${status.label} · ${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${durationText(Math.round(rec.durationMs / 1000) * 1000)}${rec.model ? ` · ${rec.model}` : ''}${rec.lastExecuted ? ` · Ran: ${rec.lastExecuted}` : ''}`);
 	lines.push(runDetailsLine(rec));
 	if (note) {
 		// UI-173: a node run whose full steps are gone says that its long texts were trimmed

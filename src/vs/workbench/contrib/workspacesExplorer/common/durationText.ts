@@ -11,7 +11,7 @@ export function durationText(ms: number | undefined): string {
 		return '0 s';
 	}
 	if (ms < 9950) {
-		return `${(ms / 1000).toFixed(1)} s`;
+		return `${Math.round(ms / 100) / 10} s`;
 	}
 	const s = Math.round(ms / 1000);
 	if (s < 60) {

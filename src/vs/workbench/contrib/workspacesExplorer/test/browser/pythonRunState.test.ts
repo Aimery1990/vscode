@@ -65,8 +65,8 @@ suite('CI-68 Python card: exit code badge follows the latest run', () => {
 
 	test('status pill on render / reopen agrees with the badge', () => {
 		assert.deepStrictEqual(pythonRunStatus({}), { text: 'Ready to execute', tone: 'neutral' });
-		assert.deepStrictEqual(pythonRunStatus({ exitCode: 0, durationMs: 990, lastExecuted: '2026-12-01T07:49:07.103Z' }), { text: 'Executed: 2026-12-01T07:49 (1.0 s, exit 0)', tone: 'ok' });
-		assert.deepStrictEqual(pythonRunStatus({ exitCode: 1, durationMs: 992, lastExecuted: '2026-12-01T07:49:05.350Z' }), { text: 'Failed: 2026-12-01T07:49 (1.0 s, exit 1)', tone: 'failed' });
+		assert.deepStrictEqual(pythonRunStatus({ exitCode: 0, durationMs: 990, lastExecuted: '2026-12-01T07:49:07.103Z' }), { text: 'Executed: 2026-12-01T07:49 (1 s, exit 0)', tone: 'ok' });
+		assert.deepStrictEqual(pythonRunStatus({ exitCode: 1, durationMs: 992, lastExecuted: '2026-12-01T07:49:05.350Z' }), { text: 'Failed: 2026-12-01T07:49 (1 s, exit 1)', tone: 'failed' });
 		// older values without an exit code keep the old text
 		assert.deepStrictEqual(pythonRunStatus({ durationMs: 7, lastExecuted: '2026-12-01T07:49:05.350Z' }), { text: 'Executed: 2026-12-01T07:49 (0 s)', tone: 'neutral' });
 	});

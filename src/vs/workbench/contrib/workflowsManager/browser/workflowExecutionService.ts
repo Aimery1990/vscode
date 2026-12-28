@@ -103,6 +103,7 @@ import { applyStatusAfterWorkflowRun } from './runCompletionStatus.js';
 import { carriedOpenWork, noteOpenWork, openWorkOfRun, openWorkOfSteps } from '../common/runCompletionStatus.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite } from './workflowCanvasLockGuard.js';
 import { WorkflowLockedError, applyCanvasLock, isWorkflowLockedError, readCanvasLock } from '../common/workflowCanvasLock.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 /** A component step of a node pipeline, plus runtime-only bookkeeping the engine writes onto it. */
 type IWorkflowStepComponent = ICustomField & {
@@ -4546,7 +4547,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					run.status = 'completed';
 					this._emitLog(run, 'info', `Workflow '${run.workflowName}' executed successfully to completion in ${(run.durationMs / 1000).toFixed(1)}s!`);
 					if (!run.isSubWorkflowRun && !openWorkOfRun(run)) {
-						this.notificationService.info(`Workflow '${run.workflowName}' completed successfully (${(run.durationMs / 1000).toFixed(1)}s).`);
+						this.notificationService.info(`Workflow '${run.workflowName}' completed successfully (${durationText(run.durationMs)}).`);
 					}
 				} else {
 					this._emitLog(run, 'error', `Workflow '${run.workflowName}' stopped with errors in ${(run.durationMs / 1000).toFixed(1)}s: ${run.error || 'Execution blocked'}`);
