@@ -75,7 +75,7 @@ suite('UI-236: the graph for the phone', () => {
 		const hidden = [said(8, 'Zebrafish is the word.'), said(9, 'Now the page.')];
 		const other = newJob('J2', AT, 'request');
 		[...events, ...hidden].forEach(e => applyJobEvent(other, e));
-		const steps = (await webGraphOfJob({ ...run(), job: other, events: [...events, ...hidden], protectedCalls: new Set([8]) }, { width: 360, task: 'T1', open: [] }, safe)).task!.parts.map(words).join(' ');
+		const steps = (await webGraphOfJob({ ...run(), job: other, events: [...events, ...hidden], protectedCalls: new Set([8]) }, { width: 360, task: 'T1', open: ['n:steps'] }, safe)).task!.parts.map(words).join(' ');
 		assert.ok(/Step 2 Work on R2/.test(steps) && /Step 3 Now the page/.test(steps) && !/Zebrafish/.test(steps), steps);
 		const more = ([
 			{ e: 'req', id: 'R2', title: 'It is shown', doneWhen: ['it opens'] }, { e: 'case', id: 'T1/S1/C1', covers: 'It is shown', what: 'it opens', how: 'look', kind: 'new', by: 'verifier' },

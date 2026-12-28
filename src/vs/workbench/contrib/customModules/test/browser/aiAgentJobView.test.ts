@@ -173,6 +173,7 @@ suite('AI Agent run view: the job of a run', () => {
 		draw({ record: record(job), logFolder: folder });
 		await timeout(20);
 		assert.deepStrictEqual([parts(), el.querySelector<HTMLElement>('.job-view')!.dataset.place], [['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-all-steps'], 'node']);
+		click('.job-kind[data-kind="tasks"] > summary');
 		click('.job-task[data-task="T3"] > summary');
 		click('.job-task[data-task="T3"] .job-file .acc-link');
 		assert.deepStrictEqual(opened, ['src/days.js']);

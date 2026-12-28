@@ -14,15 +14,15 @@ import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestratio
 import { beginningNow, isFinalCheck, isListing, jobNow, oneAiNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
 import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
-import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
+import { childrenOf, countedCases, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
-import { casesFor, IStageNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor } from '../../common/orchestration/jobStages.js';
+import { casesFor, IStageNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsCounts, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor } from '../../common/orchestration/jobStages.js';
 import { IWorkStep, stepsFor, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, tryRow, wayToCall, wayToCase, wayToWork, workStepRow, workSteps } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepRow, workSteps } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -238,8 +238,15 @@ const requirementKey = (id: string) => `r:${id}`;
 /** UI-246: a stage, and how a requirement was checked: open while there is something to see in it (`isOpenAtFirst`); what the user opened or closed stays so. */
 const stageKey = (id: string) => `g:${id}`;
 const checksKey = (requirement: string) => `q:${requirement}`;
-const OPENS_ITSELF = /^[gq]:/;
+const OPENS_ITSELF = /^[gnq]:/;
 const OPEN_STAGES: readonly Stands[] = ['working', 'correcting', 'partly', 'not_met'];
+/**
+ * UI-248: a kind of what a run left behind (its requirements, checks, steps, tasks): one line that says how many and
+ * whether something is wrong. Closed until the user opens it; in a tab of its own, where there is room, it is open.
+ */
+export const kindKey = (kind: 'requirements' | 'checks' | 'steps' | 'tasks') => `n:${kind}`;
+/** While the run goes on these two stand there without such a row: when the user opened something in them, it is not taken away at the end. */
+const OPENED_IN: Readonly<Record<string, RegExp>> = { [kindKey('requirements')]: /^(?:[gq]:.* open|[fw]:.*)$/, [kindKey('tasks')]: /^t:/ };
 /** The row of a requirement with what the AI did for it. In it are the steps (`f:R2:s5`) and their calls (`f:R2:<number>`). */
 const actionsKey = (requirement: string) => `f:${requirement}`;
 
@@ -257,6 +264,9 @@ interface IWay {
 	readonly open: readonly string[];
 	readonly at?: string;
 }
+
+/** So many requirements stand there while the run goes on; of more only those it is at. */
+const FEW_REQUIREMENTS = 5;
 
 /** More steps for a requirement are counted, not named. */
 const FEW_STEPS = 4;
@@ -366,9 +376,9 @@ export class JobView extends Disposable {
 		const { t, place } = found;
 		const step = t.steps.find(x => x.id === place.on);
 		if (step && oneStep(this.screen.job)?.id === step.id) {
-			return this.goTo({ open: wayToWork(this.screen, no), at: callKey(no) });
+			return this.goTo({ open: [kindKey('steps'), ...wayToWork(this.screen, no)], at: callKey(no) });
 		}
-		return this.goTo(step ? this.wayToStep(t, step, wayToCall(step, no)) : inside(this.wayToTask(t), [ownCallsKey(t.id, place.planning), callKey(no)]));
+		return this.goTo(step ? this.wayToStep(t, step, wayToCall(step, no)) : inside(this.wayInto(t), [ownCallsKey(t.id, place.planning), callKey(no)]));
 	}
 
 	// ----- drawing -----
@@ -422,6 +432,9 @@ export class JobView extends Disposable {
 	private isOpenAtFirst(key: string): boolean {
 		const { turned } = this.state;
 		const { job, live } = this.screen;
+		if (key.startsWith('n:')) {
+			return turned.has(`${key} open`) || !turned.has(`${key} closed`) && (this.host.place === 'tab' || !!OPENED_IN[key] && [...turned].some(k => OPENED_IN[key].test(k)));
+		}
 		return turned.has(`${key} open`) || !turned.has(`${key} closed`) && (openChecks(job.requirements).includes(key)
 			// (without a word which ones are tried now, all of them are)
 			|| stagesOf(job, live).some(s => stageKey(s.id) === key && (OPEN_STAGES.includes(s.state) || s.state === 'checking' && job.reqsNow.checking.length > 0)));
@@ -480,12 +493,12 @@ export class JobView extends Disposable {
 		if (!staged && !(several && chosen === 'graph')) {
 			this.graph.clear();
 		}
+		const tasks = () => [this.progress(leaves), this.tools(leaves), ...this.notStarted(), chosen === 'graph' ? this.graphArea() : chosen === 'list' ? this.pool(leaves) : this.tree(leaves)];
 		return [
 			...this.head(leaves),
 			...openQuestions(job, true).map(q => this.question(q)),
-			...(several ? [this.progress(leaves), this.tools(leaves), ...this.notStarted()] : []),
-			...(staged ? [this.graphArea()] : []),
-			...(one ? [this.requirements(), this.allWork(leaves[0])] : several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
+			...(one ? [...(staged && this.screen.live ? [this.graphArea()] : []), this.requirements(staged), this.allWork(leaves[0])]
+				: !several ? [this.tree(leaves)] : this.screen.live ? tasks() : [this.kind('tasks', 'Tasks', this.tasksStand(leaves), tasks)]),
 			...(this.stepsRoot ? [] : this.allSteps()),
 			...this.use(),
 			...this.history()
@@ -640,6 +653,94 @@ export class JobView extends Disposable {
 		}
 	}
 
+	// ----- the kinds of what a run left behind (UI-248) -----
+
+	private kind(kind: Parameters<typeof kindKey>[0], label: string, words: readonly (string | Toned)[], body: () => readonly IKeyedPart[]): IKeyedPart {
+		return fold(this.screen, { key: kindKey(kind), cls: 'job-kind', attrs: { 'data-kind': kind }, sig: sigOf(label, words), row: () => [rowWords([label], words)], body });
+	}
+
+	/** How many requirements stand how, in colour what the user should see. */
+	private requirementsStand(): (string | Toned)[] {
+		const { job, live } = this.screen;
+		return standsCounts(job, live).map(({ stands, words }) => tonedWords(words, standsVisual(stands, live).tone));
+	}
+
+	private requirementsKind(rows: () => readonly IKeyedPart[]): IKeyedPart {
+		return this.kind('requirements', 'Requirements', this.requirementsStand(), rows);
+	}
+
+	/** The colour is that of what is worst. A requirement that is not met is told too: its tasks may all be done. */
+	private tasksStand(leaves: readonly IJobTask[]): (string | Toned)[] {
+		const { job, live } = this.screen;
+		const tones = leaves.map(t => taskVisual(job, t, live).tone);
+		const line = jobSummaryLine(job).replace(/ (running|analyzing)\b/g, ' interrupted');
+		return [tonedWords(line, TONES_TO_SEE.find(x => tones.includes(x)) ?? 'muted'), ...this.requirementsStand().flatMap(x => typeof x === 'string' ? [] : [[x[0].replace(/^(\d+)/, n => plural(Number(n), 'requirement')), x[1]] as const])];
+	}
+
+	/** What was checked, with what could not be judged or did not pass. Of several steps the results are with each of them. */
+	private checksKind(t: IJobTask): IKeyedPart[] {
+		const s = this.screen;
+		const step = oneStep(s.job);
+		const { open } = this.taskWords(t);
+		if (step && s.live) {
+			return [this.kind('checks', 'Checks', checkStands(s, step), () => [resultRow(s, t, step)])];
+		}
+		if (!step && !open) {
+			return [];
+		}
+		const all = planSteps(t).flatMap(x => {
+			const checked = x.attempts.filter(a => a.check.length).at(-1);
+			return countedCases(x).map(c => checked ? outcomeOf(checked, c.id)?.got : undefined);
+		});
+		const count = (got: string) => all.filter(x => x === got).length;
+		const [passed, failed] = [count('pass'), count('fail')];
+		const rest = open ? Math.max(0, open.length - failed) : all.length - passed - failed;
+		const words: (string | Toned)[] = [
+			...(passed ? [`${passed} passed`] : []), ...(failed ? [[`${failed} failed`, 'bad'] as const] : []),
+			...(rest ? [[`${rest} ${passed + failed || open ? 'could not be judged' : 'not checked'}`, 'warn'] as const] : [])
+		];
+		return [this.kind('checks', 'Checks', words, () => [...this.judged(t), ...(step ? [resultRow(s, t, step)] : [])])];
+	}
+
+	private stepsWords(t: IJobTask): (string | Toned)[] {
+		const { job, live } = this.screen;
+		if (oneStep(job)) {
+			const steps = stepsOfWork(job, live);
+			const actions = steps.flatMap(w => w.actions);
+			const failed = actions.filter(a => a.state === 'failed').length;
+			const notRun = actions.filter(a => a.state === 'blocked' && !/^skipped/i.test(a.notRun ?? '')).length;
+			const ms = steps.reduce((n, w) => n + (w.ms ?? 0), 0);
+			return [
+				plural(steps.length, 'step'), plural(actions.length, 'action'), ...(!live && ms ? [formatRunDuration(ms)] : []),
+				...(failed ? [`${plural(failed, 'action')} failed`] : []), ...(notRun ? [[`${plural(notRun, 'action')} not run`, 'warn'] as const] : []),
+				...(steps.at(-1)?.state === 'stopped' ? [['the last one was stopped', 'warn'] as const] : [])
+			];
+		}
+		const steps = planSteps(t);
+		const done = steps.filter(x => FINISHED_STEPS.includes(x.state)).length;
+		const failed = steps.filter(x => x.state === 'failed').length;
+		const { ms } = this.seen.time(t.id, false);
+		return [
+			done < steps.length ? `${done} of ${plural(steps.length, 'step')} done` : plural(steps.length, 'step'), ...(!live && ms ? [formatRunDuration(ms)] : []),
+			...(failed ? [[`${failed} failed`, 'bad'] as const] : [])
+		];
+	}
+
+	/** While the steps are closed, what goes on is seen all the same. */
+	private stepsNow(t: IJobTask): IKeyedPart[] {
+		const s = this.screen;
+		if (!s.live || s.isOpen(kindKey('steps'))) {
+			return [];
+		}
+		const own = this.ownCallsNow(t);
+		const step = oneStep(s.job) ? undefined : currentStep(t);
+		const steps = planSteps(t);
+		return [
+			...(own ? callsNow(s, own) : []), ...(oneStep(s.job) ? workNow(s) : step ? [stepRow(s, t, step, `Step ${steps.indexOf(step) + 1}`)] : []),
+			...(steps.length || own ? [] : [this.noSteps(t)])
+		];
+	}
+
 	// ----- how far it is -----
 
 	private progress(leaves: readonly IJobTask[]): IKeyedPart {
@@ -761,11 +862,11 @@ export class JobView extends Disposable {
 			const only = leaves[0];
 			const now = only && this.taskWords(only);
 			const why = now && !now.open && (now.detail ?? now.why);
+			const asked = () => wanted.map(r => this.requirement(r));
 			return group('tree', 'job-tree', [
-				...wanted.map(r => this.requirement(r)),
-				...(only ? this.judged(only) : []),
+				...(wanted.length && !this.screen.live ? [this.requirementsKind(asked)] : asked()),
 				...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []),
-				...(only ? this.work(only) : [])
+				...(only ? this.workKinds(only) : [])
 			]);
 		}
 		const { filter } = this.state;
@@ -794,11 +895,21 @@ export class JobView extends Disposable {
 		return { key: 'head', sig: line, create: () => $('div.job-part-head', undefined, rowWords(['Requirements'], [line])) };
 	}
 
-	/** What was asked for, in its stages, each with what was done for it and how it was checked. */
-	private requirements(): IKeyedPart {
+	/** What was asked for, in its stages, each with what was done for it and how it was checked. `staged`: when the run is over, their graph is with them. */
+	private requirements(staged = false): IKeyedPart {
 		const { job, live } = this.screen;
 		const stages = stagesOf(job, live);
 		const rows = this.requirementRows();
+		if (!live && job.requirements.length) {
+			return this.requirementsKind(() => [...(staged ? [this.graphArea()] : []), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows))]);
+		}
+		if (!stages.length && job.requirements.length > FEW_REQUIREMENTS) {
+			// (when it is all of them, the line says so)
+			const now = job.requirements.filter(r => OPEN_STAGES.includes(requirementStands(job, r, live)) || requirementStands(job, r, live) === 'checking');
+			return group('requirements', 'job-tree.job-part', [
+				this.requirementsKind(() => job.requirements.map(rows)), ...(!this.screen.isOpen(kindKey('requirements')) && now.length <= FEW_REQUIREMENTS ? now.map(rows) : [])
+			]);
+		}
 		return group('requirements', 'job-tree.job-part', job.requirements.length ? [this.requirementsHead(), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows))]
 			: live && isListing(job) ? [textPart('none', 'job-none', 'The list of what you asked for is being written.')] : []);
 	}
@@ -866,12 +977,12 @@ export class JobView extends Disposable {
 	private allWork(t: IJobTask): IKeyedPart {
 		const now = this.taskWords(t);
 		const why = !now.open && (now.detail ?? now.why);
-		return group('all work', 'job-tree.job-part', [
-			textPart('head', 'job-part-head.job-id', this.screen.job.requirements.length === 1 ? 'The work' : 'Work on all requirements'),
-			...this.judged(t),
-			...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []),
-			...this.work(t)
-		]);
+		return group('all work', 'job-tree.job-part', [...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []), ...this.workKinds(t)], { 'data-live': String(this.screen.live) });
+	}
+
+	/** The work of the only task: its checks, its steps, and what goes on now. */
+	private workKinds(t: IJobTask): IKeyedPart[] {
+		return [...this.checksKind(t), this.kind('steps', 'Steps', this.stepsWords(t), () => this.work(t)), ...this.stepsNow(t), ...this.result(t)];
 	}
 
 	private stageRow(s: IStageNow, rows: (r: IJobRequirement) => IKeyedPart): IKeyedPart {
@@ -964,13 +1075,13 @@ export class JobView extends Disposable {
 	// ----- a task, opened -----
 
 	private taskBody(t: IJobTask): IKeyedPart[] {
-		return [...this.judged(t), ...this.startButton(t), group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t)];
+		return [...this.judged(t), ...this.startButton(t), group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t), ...this.result(t)];
 	}
 
 	/** UI-229: the first thing in the details of a task that is done conditionally: how many checks passed, and what could not be judged and why. */
 	private judged(t: IJobTask): IKeyedPart[] {
 		const { open, detail } = this.taskWords(t);
-		return open ? [group('judged', 'job-judged', [linkedPart(this.screen, 'words', 'job-text', detail!), ...listPart(this.screen, 'open', open)])] : [];
+		return open ? [group('judged', 'job-judged', [linkedPart(this.screen, 'words', 'job-text', detail!), ...pointsPart(this.screen, `j:${t.id}`, open)])] : [];
 	}
 
 	// ----- a task begins now (UI-227) -----
@@ -1061,10 +1172,38 @@ export class JobView extends Disposable {
 		return since !== undefined ? { sig: `since ${since}`, create: () => this.clock(since) } : ms ? { sig: String(ms), create: () => $('span', undefined, formatRunDuration(ms)) } : undefined;
 	}
 
-	/** What was done for a task: its steps, what was tried before, its parts and its result. */
+	/** The calls of a task that belong to none of its steps. */
+	private ownCalls(t: IJobTask): readonly IPlacedCall[] {
+		const outside = this.seen.ownCalls(t.id);
+		return this.host.only?.safe(outside) ?? outside;
+	}
+
+	/** Those of them that go on now. */
+	private ownCallsNow(t: IJobTask) {
+		const own = this.ownCalls(t);
+		const last = works(t) && !currentAttempt(currentStep(t)) ? own.at(-1) : undefined;
+		return last && own.filter(c => c.planning === last.planning).map(c => c.call);
+	}
+
+	private noSteps(t: IJobTask): IKeyedPart {
+		return textPart('no plan', 'job-none', this.screen.live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet');
+	}
+
+	/** (the result of a single step is its report, which stands there already) */
+	private result(t: IJobTask): IKeyedPart[] {
+		const s = this.screen;
+		const { result } = t;
+		return result?.trim() && !(planSteps(t).length === 1 && planSteps(t)[0].attempts.at(-1)?.report?.text.trim() === result.trim()) ? [fold(s, {
+			key: `o:${t.id}`, cls: 'job-result', sig: '',
+			row: () => [rowWords(['Result'], [copyButton(s, `result ${t.id}`, 'Copy the whole result', () => t.result)])],
+			body: () => [textPart('text', 'job-text.job-result-text', result)]
+		})] : [];
+	}
+
+	/** What was done for a task: its steps, what was tried before and its parts. */
 	private work(t: IJobTask): IKeyedPart[] {
 		const s = this.screen;
-		const { job, live } = s;
+		const { job } = s;
 		const plan = currentPlan(t);
 		// (the newest first, as the attempts of a step)
 		const earlier = t.plans.filter(p => p !== plan).reverse();
@@ -1073,8 +1212,7 @@ export class JobView extends Disposable {
 		const partRows = parts.map(p => this.taskRow(p));
 		// (a task that was split works itself when its parts are done: it puts them together)
 		const partsFirst = !!plan && parts.length > 0 && Date.parse(parts[0].at) <= Date.parse(plan.at);
-		const outside = this.seen.ownCalls(t.id);
-		const own = this.host.only?.safe(outside) ?? outside;
+		const own = this.ownCalls(t);
 		const callsOf = (planning: boolean) => own.filter(c => c.planning === planning).map(c => c.call);
 		const calls = (planning: boolean, title: string) => {
 			const of = callsOf(planning);
@@ -1083,8 +1221,6 @@ export class JobView extends Disposable {
 			})] : [];
 		};
 		const last = works(t) && !currentAttempt(currentStep(t)) ? own.at(-1) : undefined;
-		// (the result of a single step is its report, which stands there already)
-		const result = t.result?.trim() && !(planSteps(t).length === 1 && planSteps(t)[0].attempts.at(-1)?.report?.text.trim() === t.result.trim()) ? t.result : '';
 		return [
 			...calls(true, 'Looked at before planning'),
 			...(last?.planning ? callsNow(s, callsOf(true)) : []),
@@ -1092,19 +1228,14 @@ export class JobView extends Disposable {
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
 				...(earlier.length ? [{ key: 'head', sig: sigOf(plan.v, differs), create: () => $('div.job-plan-head', undefined, idWords(`Plan ${plan.v}`), ...linked(s, differs && `: ${differs}`)) }] : []),
 				...planSteps(t, plan).flatMap((x, i) => oneStep(job) ? workSteps(s, t, x) : [stepRow(s, t, x, `Step ${i + 1}`)])
-			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
+			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [this.noSteps(t)]),
 			...calls(false, 'After the last step'),
 			...(last && !last.planning ? callsNow(s, callsOf(false)) : []),
 			...(earlier.length ? [fold(s, {
 				key: plansKey(t.id), cls: 'job-plans', sig: String(earlier.length), row: () => [rowWords([`Earlier plans (${earlier.length})`])],
 				body: () => earlier.map(p => this.earlierPlan(t, p))
 			})] : []),
-			...(partsFirst ? [] : partRows),
-			...(result ? [fold(s, {
-				key: `o:${t.id}`, cls: 'job-result', sig: '',
-				row: () => [rowWords(['Result'], [copyButton(s, `result ${t.id}`, 'Copy the whole result', () => t.result)])],
-				body: () => [textPart('text', 'job-text.job-result-text', result)]
-			})] : [])
+			...(partsFirst ? [] : partRows)
 		];
 	}
 
@@ -1350,14 +1481,24 @@ export class JobView extends Disposable {
 		const { job } = this.source!;
 		const r = oneStep(job) && job.requirements.find(x => x.id === id);
 		if (r) {
-			return { open: stagesOf(job).filter(s => s.requirements.includes(r)).map(s => stageKey(s.id)), at: requirementKey(id) };
+			return { open: [kindKey('requirements'), ...stagesOf(job).filter(s => s.requirements.includes(r)).map(s => stageKey(s.id))], at: requirementKey(id) };
 		}
 		if (job.requirements.length < 2 || leafTasks(job).length < 2) {
 			return { open: ['asked'], at: 'asked' };
 		}
 		chosen = 'tree';
 		this.state.filter = undefined;
-		return { open: [requirementKey(id)], at: requirementKey(id) };
+		return { open: [...this.toTasks(), requirementKey(id)], at: requirementKey(id) };
+	}
+
+	/** The row all tasks are in when the run is over. */
+	private toTasks(): string[] {
+		return this.source!.running && !this.source!.job.end ? [] : [kindKey('tasks')];
+	}
+
+	/** The way to what is inside of a task. */
+	private wayInto(t: IJobTask): IWay {
+		return leafTasks(this.source!.job).length < 2 ? { open: [kindKey('steps')] } : this.wayToTask(t);
 	}
 
 	/** Makes the task seen in the way the tasks are shown now; the tree has all of them. */
@@ -1372,10 +1513,10 @@ export class JobView extends Disposable {
 		}
 		if (chosen === 'graph' && (leaf || t.join)) {
 			this.state.selected = t.id;
-			return { open: [], at: detailKey(t.id) };
+			return { open: this.toTasks(), at: detailKey(t.id) };
 		}
 		if (chosen === 'list' && leaf) {
-			return { open: [taskKey(t.id)], at: taskKey(t.id) };
+			return { open: [...this.toTasks(), taskKey(t.id)], at: taskKey(t.id) };
 		}
 		chosen = 'tree';
 		const line = [t];
@@ -1383,18 +1524,21 @@ export class JobView extends Disposable {
 			line.unshift(up);
 		}
 		const wanted = job.requirements.find(r => line[0].serves.includes(r.id));
-		return { open: [...(wanted ? [requirementKey(wanted.id)] : []), ...line.map(x => taskKey(x.id))], at: taskKey(t.id) };
+		return { open: [...this.toTasks(), ...(wanted ? [requirementKey(wanted.id)] : []), ...line.map(x => taskKey(x.id))], at: taskKey(t.id) };
 	}
 
 	private wayToPlan(t: IJobTask, plan: IJobPlan): IWay {
 		const key = planKey(t.id, plan.v);
-		return inside(this.wayToTask(t), plan === currentPlan(t) ? [] : [plansKey(t.id), key], key);
+		return inside(this.wayInto(t), plan === currentPlan(t) ? [] : [plansKey(t.id), key], key);
 	}
 
 	/** `more`: the rows inside of the step. */
 	private wayToStep(t: IJobTask, step: IJobStep, more: readonly string[]): IWay {
+		if (oneStep(this.source!.job)?.id === step.id) {
+			return inside({ open: [kindKey('checks')] }, [stepKey(step.id), ...more]);
+		}
 		const plan = t.plans.filter(p => p.steps.includes(step.id)).at(-1);
-		return inside(plan ? this.wayToPlan(t, plan) : this.wayToTask(t), [stepKey(step.id), ...more]);
+		return inside(plan ? this.wayToPlan(t, plan) : this.wayInto(t), [stepKey(step.id), ...more]);
 	}
 }
 
@@ -1404,6 +1548,10 @@ function inside(way: IWay, open: readonly string[], at = open[open.length - 1]):
 }
 
 const drawingOf = (s: IJobViewSource) => `${objectSig(s.job)} ${s.version} ${s.running} ${chosen}${s.running ? ` ${repliesOf(s.job).version}` : ''}`;
+
+/** Of the colours of states, those the user should see, the worst first. */
+const TONES_TO_SEE: readonly JobTone[] = ['bad', 'user', 'warn'];
+const tonedWords = (words: string, tone: JobTone): string | Toned => TONES_TO_SEE.includes(tone) ? [words, tone] : words;
 
 function named<T extends HTMLElement>(cls: string, el: T): T {
 	el.classList.add(cls);

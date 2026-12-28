@@ -114,6 +114,25 @@ export function listPart(s: IJobScreen, key: string, lines: readonly string[]): 
 	return lines.length ? [{ key, sig: sigOf(lines), create: () => $('ul.job-list', undefined, ...lines.map(l => $('li', undefined, ...linked(s, l)))) }] : [];
 }
 
+/** So many points of a list stand there, the others are in a row that opens. */
+const FIRST_POINTS = 10;
+/** A point that is longer is one line until it is opened. */
+const SHORT_POINT = 90;
+
+/** UI-248: a list whose points may be whole paragraphs. All of each point is there: opened, its line shows it to its end. */
+export function pointsPart(s: IJobScreen, key: string, points: readonly string[]): IKeyedPart[] {
+	const row = (text: string, i: number): IKeyedPart => text.length <= SHORT_POINT ? linkedPart(s, `point ${i}`, 'job-point', text) : fold(s, {
+		key: `${key}:${i}`, cls: 'job-in-short.job-long-point', sig: text, row: () => [rowWords(linked(s, text))], body: () => []
+	});
+	// (a row for one more would be as long as that one)
+	const first = points.length > FIRST_POINTS + 1 ? FIRST_POINTS : points.length;
+	const more = `${points.length - first} more`;
+	return [
+		...points.slice(0, first).map(row),
+		...(first < points.length ? [fold(s, { key: `${key}:more`, cls: 'job-same', sig: more, row: () => [rowWords([more])], body: () => points.slice(first).map((p, i) => row(p, first + i)) })] : [])
+	];
+}
+
 /** A word at the left, and at the right what it says. */
 function labelled(key: string, cls: string, attrs: Record<string, string>, label: string, parts: readonly IKeyedPart[]): IKeyedPart {
 	return {
@@ -441,29 +460,38 @@ export function workStepRow(s: IJobScreen, w: IWorkStep, under?: string): IKeyed
 	});
 }
 
-/** Everything one AI did, in the order it did it: the steps of each attempt, and behind them what came out of it. */
+/** Everything one AI did, in the order it did it: the steps of each attempt, and behind an earlier one what came out of it. */
 export function workSteps(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 	const all = stepsOfWork(s.job, s.live);
 	const now = stepAtWork(all);
-	return [
-		...step.attempts.flatMap((a, i): IKeyedPart[] => {
-			const mine = all.filter(w => w.a.n === a.n);
-			const hidden = hiddenSteps(mine.length);
-			const isNewest = i === step.attempts.length - 1;
-			return [
-				...(i ? [textPart(`began ${a.n}`, 'job-small', beganAgain(a))] : []),
-				...(hidden ? [fold(s, {
-					key: earlierStepsKey(a), cls: 'job-earlier', sig: String(hidden),
-					row: () => [rowWords([`Earlier steps (${workStepName(mine[0])} to ${mine[hidden - 1].no})`])], body: () => mine.slice(0, hidden).map(w => workStepRow(s, w))
-				})] : []),
-				...mine.slice(hidden).map(w => workStepRow(s, w)),
-				...(now && isNewest && !s.isOpen(workStepKey(now.no)) ? callsNow(s, now.actions) : []),
-				...(isNewest ? [] : [earlierAttempt(s, task, step, a)])
-			];
-		}),
-		stepRow(s, task, step, RESULT_AND_CHECK, '')
-	];
+	return step.attempts.flatMap((a, i): IKeyedPart[] => {
+		const mine = all.filter(w => w.a.n === a.n);
+		const hidden = hiddenSteps(mine.length);
+		const isNewest = i === step.attempts.length - 1;
+		return [
+			...(i ? [textPart(`began ${a.n}`, 'job-small', beganAgain(a))] : []),
+			...(hidden ? [fold(s, {
+				key: earlierStepsKey(a), cls: 'job-earlier', sig: String(hidden),
+				row: () => [rowWords([`Earlier steps (${workStepName(mine[0])} to ${mine[hidden - 1].no})`])], body: () => mine.slice(0, hidden).map(w => workStepRow(s, w))
+			})] : []),
+			...mine.slice(hidden).map(w => workStepRow(s, w)),
+			...(now && isNewest && !s.isOpen(workStepKey(now.no)) ? callsNow(s, now.actions) : []),
+			...(isNewest ? [] : [earlierAttempt(s, task, step, a)])
+		];
+	});
 }
+
+/** UI-248: the step one AI is at, with what it does: seen while the list of the steps is closed. */
+export function workNow(s: IJobScreen): IKeyedPart[] {
+	const now = stepAtWork(stepsOfWork(s.job, s.live));
+	return now ? [workStepRow(s, now), ...(s.isOpen(workStepKey(now.no)) ? [] : callsNow(s, now.actions))] : [];
+}
+
+/** What came out of the work of one AI, and its last check. */
+export const resultRow = (s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart => stepRow(s, task, step, RESULT_AND_CHECK, '');
+
+/** How the check of one AI stands while the work goes on (what goes on now is told with its time elsewhere). */
+export const checkStands = (s: IJobScreen, step: IJobStep): (string | Toned)[] => standing(s, step, false).map(x => isAtWork(x) ? x.words : x);
 
 /** The rows to open for a call of one AI. */
 export function wayToWork(s: IJobScreen, no: number): string[] {

@@ -841,9 +841,26 @@
 
 /* ---------------- the work of one AI (UI-246) ---------------- */
 /* the requirements, and all of the work: two parts of the same rank */
-.job-part {
+.job-part:not([data-live='false']) {
 	padding-top: 8px;
 	border-top: 1px solid var(--acc-border);
+}
+
+/* UI-248: the kinds of what a run left behind stand like the other rows of the view */
+.job-tree > .job-kind + .job-kind,
+.job-tree > .job-small + .job-kind,
+.job-tree > .job-kind + .job-result {
+	margin-top: 6px;
+}
+
+/* a point is all in its line: nothing is under it */
+.job-long-point > .job-body {
+	display: none;
+}
+
+.job-judged > .job-point {
+	padding: 1px 4px 1px 18px;
+	white-space: pre-wrap;
 }
 
 .job-part-head {

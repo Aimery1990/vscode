@@ -16,7 +16,7 @@ import { lazyRecordTexts, PROTECTED_NOT_RECORDED } from '../../common/protectedR
 import { IWebGraph, IWebGraphPicture, IWebGraphRequest, WebPart } from '../../common/webGraph.js';
 import { boxWords, lineHeight, WIDE } from './jobGraphView.js';
 import { stepKey } from './jobStepView.js';
-import { callOfRow, JobView, openChecks } from './jobView.js';
+import { callOfRow, JobView, kindKey, openChecks } from './jobView.js';
 
 /*
  * UI-236 (ANYAG-1184): the graph of the tasks and the inside of a task for the phone. Both are what this computer shows:
@@ -72,7 +72,7 @@ function openAtFirst(job: IJob, t: IJobTask): readonly string[] {
 	const step = currentStep(t) ?? planSteps(t).at(-1);
 	const isOneAi = !!step && oneStep(job)?.id === step.id;
 	// (of one AI the steps of its work are rows of their own: this one is about the check)
-	return step && (!isOneAi || step.attempts.at(-1)?.checking || step.attempts.at(-1)?.check.length) ? [stepKey(step.id)] : [];
+	return !step ? [] : !isOneAi ? [stepKey(step.id)] : !job.end && step.attempts.at(-1)?.checking ? [kindKey('checks'), stepKey(step.id)] : [];
 }
 
 // ----- nothing protected leaves -----

@@ -85,11 +85,14 @@ export const worksOnAll = (job: IJob) => !job.end && !job.reqsNow.working.length
 /** The stage the AI works on now. It named it with a requirement: what is for all requirements is for no stage. */
 export const stageAt = (job: IJob) => job.end || worksOnAll(job) ? undefined : job.stageNow;
 
-/** "3 being worked on, 2 worked on, 9 not begun" */
-export function standsLine(job: IJob, live: boolean): string {
+/** How many requirements stand how: "2 not met". */
+export function standsCounts(job: IJob, live: boolean): readonly { readonly stands: Stands; readonly words: string }[] {
 	const all = job.requirements.map(r => requirementStands(job, r, live));
-	return ORDER.map(([s, words]) => [all.filter(x => x === s).length, words] as const).filter(([n]) => n).map(([n, words]) => `${n} ${words}`).join(', ');
+	return ORDER.map(([stands, words]) => ({ stands, words, n: all.filter(x => x === stands).length })).filter(x => x.n).map(({ stands, words, n }) => ({ stands, words: `${n} ${words}` }));
 }
+
+/** "3 being worked on, 2 worked on, 9 not begun" */
+export const standsLine = (job: IJob, live: boolean): string => standsCounts(job, live).map(x => x.words).join(', ');
 
 // ----- the stages -----
 
