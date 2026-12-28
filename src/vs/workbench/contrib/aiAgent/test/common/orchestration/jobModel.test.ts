@@ -61,6 +61,7 @@ const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
 	not_back: { e: 'not_back', on: 'T1/S1', n: 9, paths: ['a.ts'] },
 	changed: { e: 'changed', on: 'T9/S1', n: 1, files: [] },
 	checking: { e: 'checking', on: 'T1/S1', n: 9 },
+	look_try: { e: 'look_try', on: 'T1/S9', n: 1, no: 1, command: 'npm test', cases: [] },
 	trying: { e: 'trying', on: 'T1/S9', n: 1, id: 'T1/S9/C1' },
 	asks: undefined,
 	got: { e: 'got', on: 'T1/S1', n: 9, id: 'T1/S1/C1', got: 'pass' },

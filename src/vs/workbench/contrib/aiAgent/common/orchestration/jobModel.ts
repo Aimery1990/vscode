@@ -234,6 +234,9 @@ export interface IJudgment {
 	readonly at: string;
 }
 
+/** A command of the look at the finished work. `cases` (ids): those it says it is for, and those it printed something for; there may be none. */
+export interface IJobTry { readonly no: number; readonly command: string; readonly at: string; cases: readonly string[]; /** Not there: it runs. */ ms?: number; notRun?: string }
+
 export interface IJobAttempt {
 	readonly n: number;
 	readonly start: AttemptStart;
@@ -248,6 +251,8 @@ export interface IJobAttempt {
 	/** It was taken back, but these of its files are not as before it. */
 	notBack?: readonly string[];
 	check: ICaseOutcome[];
+	/** UI-246: the commands of the look at the finished work, in their order. */
+	tries?: IJobTry[];
 	/** The cases are being run now. */
 	checking?: boolean;
 	judgment?: IJudgment;
@@ -501,6 +506,8 @@ interface IJobEvents {
 	checking: { on: string; n: number };
 	/** One test begins, or waits. Without `id`: none runs any more, and the last one has no result yet. (`got`, `case_before` and `case_out` say that it is over, too.) */
 	trying: { on: string; n: number; id?: string; as?: TryingAs; for?: readonly string[]; also?: readonly string[] };
+	/** A command of the look at the finished work began, or ended (`ms`): IJobTry. */
+	look_try: { on: string; n: number; no: number; command: string; cases: readonly string[]; ms?: number; notRun?: string };
 	got: { on: string; n: number; id: string; got: CaseResult; why?: string; evidence?: string; ms?: number; worked?: boolean };
 	judge: { on: string; n: number; by: JudgedBy; progress: ProgressClass; decision: Decision; why: string; causes?: readonly FailureCause[]; evidence?: readonly string[]; next?: string; keep?: boolean; corrected?: string };
 	artifact: { task: string; name: string; from: string; text?: string };
@@ -880,7 +887,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			s.attempts.push({ n: ev.n, start: ev.start, at: ev.at, actions: [], files: [], check: [] });
 			return true;
 		}
-		case 'action': case 'report': case 'before': case 'not_back': case 'changed': case 'checking': case 'got': case 'judge': {
+		case 'action': case 'report': case 'before': case 'not_back': case 'changed': case 'checking': case 'look_try': case 'got': case 'judge': {
 			const s = stepOf(job, ev.on);
 			const a = s?.attempts.find(x => x.n === ev.n);
 			// (a test of an earlier step runs with the last one: its result is an event of that one)
@@ -1086,7 +1093,7 @@ function applyToCases(s: IJobStep, ev: EventOf<'case' | 'case_before' | 'case_ou
 	return true;
 }
 
-function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'got' | 'judge'>, inFull: JobNews['inFull'], serves: readonly string[] | undefined): boolean {
+function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'look_try' | 'got' | 'judge'>, inFull: JobNews['inFull'], serves: readonly string[] | undefined): boolean {
 	switch (ev.e) {
 		case 'action': {
 			const had = a.actions.find(x => x.no === ev.no);
@@ -1113,6 +1120,15 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 			a.checking = true;
 			a.check.length = 0;
 			return true;
+		case 'look_try': {
+			const had = a.tries?.find(x => x.no === ev.no);
+			if (had) {
+				Object.assign(had, { cases: ev.cases, ms: ev.ms, notRun: ev.notRun } satisfies Partial<IJobTry>);
+			} else {
+				(a.tries ??= []).push({ no: ev.no, command: ev.command, at: ev.at, cases: ev.cases, ms: ev.ms, notRun: ev.notRun });
+			}
+			return true;
+		}
 		case 'got': {
 			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms, ...(ev.worked ? { worked: true } : {}), ...(typeof inFull === 'object' ? { inFull } : {}) };
 			const i = a.check.findIndex(x => x.id === ev.id);

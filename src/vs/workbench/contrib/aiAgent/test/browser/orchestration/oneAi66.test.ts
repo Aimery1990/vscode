@@ -161,7 +161,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		});
 		await b.run(runOneAi);
 		assert.match(b.readBy('look', 0), /2\. \(AnyAgent\) Everything else is as before\n   2\.1 src\/sum\.py: what the request does not speak of[^\n]*\n3\. \(AnyAgent\) The data of the user is still his\n   3\.1 data\.json: everything[^\n]*(?!\n {3}3\.2)$/);
-		assert.match(b.readBy('T1', 2), /1\. The data of the user is still his \(AnyAgent\)\n   Wrong: data\.json/);
+		assert.match(b.readBy('T1', 2), /\d\. The data of the user is still his \(AnyAgent\)\n   Wrong: data\.json/);
 	});
 
 	/** `has` prints a file that does not have the word: so a line begins with the number of the case. */
@@ -332,6 +332,47 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual(staged(two), all);
 	});
 
+	test('UI-246: the points the AI names with its calls are said before the call; all of them at once say nothing of any', async () => {
+		const points = ['a is red', 'b is red', 'c stays', 'd stays', 'e stays', 'f stays'].map((point, i) => ({ from: 'request', point, cases: [`${'abcdef'[i]}.txt is right`], stage: i < 2 ? 'Red' : 'Rest' }));
+		const on = (file: string, ...for_points: number[]) => ({ name: 'write_file', args: { path: file, content: 'red', for_points } });
+		const all = { name: 'read_file', args: { path: 'a.txt', for_points: [1, 2, 3, 4, 5, 6] } };
+		const b = bench({ 'a.txt': 'blue', 'b.txt': 'blue' }, {
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points, stages: [{ title: 'Red' }, { title: 'Rest' }] } }),
+			look: () => ({ right: ['1.1', '3.1', '4.1', '5.1', '6.1'].map(c => ({ case: c, seen: 'right' })), wrong: [{ case: '2.1', what: 'It says green', seen: 'green' }] }),
+			work: { T1: [act(read('a.txt')), act(all), act(on('a.txt', 1)), act(on('b.txt', 9, 3, 2)), act(read('b.txt')), act(all), say('Both are red.'), act(on('b.txt')), say('Now it is.')] }
+		});
+		const now: string[] = [];
+		disposables.add(b.store.onDidAdd(e => {
+			if (e.e === 'req_now' || e.e === 'stage_now') {
+				now.push(e.e === 'stage_now' ? e.id : `now ${e.working?.join(',')}`);
+			} else if (e.e === 'action' && e.state === 'running') {
+				now.push(e.target);
+			}
+		}));
+		await b.run(runOneAi);
+		assert.deepStrictEqual(now, ['a.txt', 'a.txt', 'now R1', 'S1', 'a.txt', 'now R2,R3', 'b.txt', 'b.txt', 'now ', 'a.txt', 'now R2', 'S1', 'b.txt']);
+		assert.deepStrictEqual(b.store.job.tasks[0].steps[0].attempts.map(a => a.actions.map(x => x.serves?.join())), [[undefined, undefined, 'R1', 'R2,R3', 'R2,R3', undefined], ['R2']]);
+		assert.match(b.readBy('T1', 1), /1\. a is red\n2\. b is red\n3\. c stays/);
+	});
+
+	test('UI-246: each command of the look is said with the cases it is for: those it names, those it printed something for, and the one its proof is about', async () => {
+		const points = ['a is red', 'b is red'].map((point, i) => ({ from: 'request', point, cases: [`${'ab'[i]}.txt is right`] }));
+		const b = bench({ 'a.txt': 'blue', 'b.js': '1', 'out.txt': 'all\ncase 2.1: fine' }, {
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points } }),
+			look: (_user, n) => n === 0 ? act(attempt('echo case 2.1')) : n === 1 ? act(attempt('has out.txt nothing')) : { right: ['2.1', '3.1'].map(c => ({ case: c, seen: 'right' })), wrong: [{ case: '1.1', what: 'It says green', seen: 'green', proof: 'has a.txt red' }] },
+			work: { T1: [act(write('a.txt', 'green')), act(write('b.js', '2')), say('Both are red.'), act(write('a.txt', 'red')), say('Now it is.')] }
+		});
+		const checking: (string | undefined)[] = [];
+		disposables.add(b.store.onDidAdd(e => { if (e.e === 'req_now') { checking.push(e.checking?.join()); } }));
+		await b.run(runOneAi);
+		const tried = b.store.job.tasks[0].steps[0].attempts.map(a => a.tries?.map(t => [t.no, t.command, t.cases.join(), typeof t.ms, t.notRun]));
+		assert.deepStrictEqual(tried, [
+			[[1, 'echo case 2.1', 'T1/S1/C2', 'number', undefined], [2, 'has out.txt nothing', 'T1/S1/C2', 'number', undefined], [3, 'has a.txt red', 'T1/S1/C1', 'number', undefined]],
+			[[1, 'has a.txt red', 'T1/S1/C1', 'number', undefined]]
+		]);
+		assert.deepStrictEqual(checking.filter(c => c !== undefined), ['R2', 'R1', '', 'R1', '']);
+	});
+
 	test('Continue: what has to be as before still has to be', async () => {
 		const list = () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'], as_before: ['b.txt says blue'] }] } });
 		const one = bench({ 'a.txt': 'blue' }, { list, work: { T1: [act(write('a.txt', 'green')), () => { one.stop.cancel(); return say('It is done.'); }] } });
@@ -424,7 +465,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			work: { T1: [act(write('a.txt', 'red')), say('It is red now.'), act(write('b.txt', 'here')), say('It is there again.')] }
 		});
 		const r = await b.run(runOneAi);
-		assert.match(b.readBy('T1', 2), /1\. Nothing else is wrong \(AnyAgent\)\n   Wrong: [^\n]*b\.txt is gone[^]*has b\.txt here/);
+		assert.match(b.readBy('T1', 2), /\d\. Nothing else is wrong \(AnyAgent\)\n   Wrong: [^\n]*b\.txt is gone[^]*has b\.txt here/);
 		assert.deepStrictEqual([r.finalText, r.stopReason, b.story('got').slice(-2)], ['It is there again.', 'done', ['got T1/S1/C1 pass', 'got T1/S1/C2 pass']]);
 	});
 
@@ -580,7 +621,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 	test('... and when he is right it goes back, with the case it belongs to or as something beside the list', async () => {
 		const beside = bench({ 'a.js': 'blue' }, suspects('wrong'));
 		await beside.run(runOneAi);
-		assert.match(beside.readBy('T1', 2), /1\. Nothing else is wrong \(AnyAgent\)\n   Wrong: It is written\n   Seen: tried\n   This command shows it/);
+		assert.match(beside.readBy('T1', 2), /\d\. Nothing else is wrong \(AnyAgent\)\n   Wrong: It is written\n   Seen: tried\n   This command shows it/);
 		const mine = bench({ 'a.js': 'blue' }, suspects('wrong', '1.1'));
 		const r = await mine.run(runOneAi);
 		assert.match(mine.readBy('T1', 2), /1\. Make it red\n   Wrong: a\.txt says red\. It is written/);

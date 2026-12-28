@@ -337,9 +337,14 @@ export class LookList {
 		});
 	}
 
-	/** Somebody wrote down what was asked for. */
+	/** What was asked for. */
+	get asked(): readonly ILookPoint[] {
+		return this.points.filter(p => p.from !== OWN);
+	}
+
+	/** Somebody wrote it down. */
 	get isWritten(): boolean {
-		return this.points.some(p => p.from !== OWN);
+		return this.asked.length > 0;
 	}
 
 	get size(): number {
@@ -645,15 +650,15 @@ export function findingsMessage(findings: readonly IFinding[], list: LookList): 
 		const at = list.caseOf(f.id)!.point;
 		points.set(at, [...points.get(at) ?? [], f]);
 	}
-	const texts = [...points].map(([p, fs], i) => [
-		`${i + 1}. ${oneLine(p.point)}${p.from === 'request' ? '' : ` (${p.from})`}`,
+	const texts = [...points].map(([p, fs]) => [
+		`${p.n}. ${oneLine(p.point)}${p.from === 'request' ? '' : ` (${p.from})`}`,
 		...fs.flatMap(f => [
 			`   Wrong: ${saysToo(list.caseOf(f.id)!.case.text, f.what) ? '' : `${list.caseOf(f.id)!.case.text}. `}${f.what}${f.seen ? `\n   Seen: ${f.seen}` : ''}${f.isDoubt ? '\n   (The one who tried it calls it right all the same: judge by the words of the request.)' : ''}`,
 			...(f.proof ? [`   This command shows it, it has to end with 0:\n${f.proof.split('\n').map(l => `      ${l}`).join('\n')}${f.output ? `\n   Now it prints: ${cutMiddle(f.output, 600)}` : ''}`] : [])
 		]),
 		...(p.cases.length > 1 ? [`   All cases of this point: ${p.cases.map(c => c.text).join('; ')}`] : [])
 	].join('\n'));
-	return `Somebody else tried your work against the request. This is not as it was asked for:
+	return `Somebody else tried your work against the request. This is not as it was asked for, each with the number of its point:
 
 ${texts.join('\n\n')}
 

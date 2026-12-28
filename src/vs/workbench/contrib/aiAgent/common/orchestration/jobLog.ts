@@ -76,6 +76,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	not_back: { on: 'id', n: 'number', paths: 'texts' },
 	changed: { on: 'id', n: 'number', files: 'files' },
 	checking: { on: 'id', n: 'number' },
+	look_try: { on: 'id', n: 'number', no: 'number', command: 'text', cases: 'ids', ms: 'number?', notRun: 'text?' },
 	trying: { on: 'id', n: 'number', id: 'id?', as: 'trying?', for: 'ids?', also: 'ids?' },
 	got: { on: 'id', n: 'number', id: 'id', got: RESULTS, why: 'text?', evidence: 'text?', ms: 'number?', worked: 'flag?' },
 	judge: { on: 'id', n: 'number', by: wordsOf<JudgedBy>({ rule: true, judge: true, program: true }), progress: wordsOf<ProgressClass>({ progress: true, partial: true, none: true, stagnation: true, regression: true, blocked: true }), decision: DECISIONS, why: 'text', causes: 'causes?', evidence: 'texts?', next: 'text?', keep: 'flag?', corrected: 'text?' },
