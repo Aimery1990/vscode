@@ -10,7 +10,7 @@ import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { accIconButton, accInfoButton, AccInfoLine } from '../../../customModules/browser/componentCardStyles.js';
 import { endBoxNow } from '../../common/orchestration/finalCheck.js';
-import { boxesAcross, GRAPH_ARROW, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
+import { boxesAcross, GRAPH_ARROW, GRAPH_BOX, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { childrenOf, currentStep, IJob, IJobTask, NeedState, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
 import { stagesInGraph, stageWords } from '../../common/orchestration/jobStages.js';
 import { fitTasks, TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
@@ -52,6 +52,8 @@ const MAX_ZOOM = 2;
 const ZOOM_STEP = 1.2;
 /** Characters of a line about the state that a box has room for. */
 const LINE = 27;
+/** Beside the first and the last box that is seen. */
+const EDGE = 8;
 /** A scroll bar is not wider than this. */
 const SCROLL_BAR = 20;
 
@@ -92,6 +94,8 @@ export class JobGraphView extends Disposable {
 	/** The user chose the zoom, or the place: from then on it changes only by the user. */
 	private zoomed = false;
 	private moved = false;
+	/** So many columns of stages are seen, each of them whole. 0: all of them, or it is a graph of tasks. */
+	private whole = 0;
 	/** The height it had at the fitted zoom: zooming out does not pull up what is below. */
 	private height = 0;
 
@@ -213,10 +217,28 @@ export class JobGraphView extends Disposable {
 		if (!this.moved && !this.isBox(this.shown.selected)) {
 			const at = this.workAt();
 			this.at = at?.id;
-			this.scroll.scrollLeft = at ? (at.x + at.width / 2) * this.zoom - this.scroll.clientWidth / 2 : 0;
+			this.scroll.scrollLeft = !at ? 0 : this.whole ? this.leftOf(at) : (at.x + at.width / 2) * this.zoom - this.scroll.clientWidth / 2;
 			this.scroll.scrollTop = at ? (at.y + at.height / 2) * this.zoom - this.scroll.clientHeight / 2 : 0;
 		}
 		this.show(this.shown.selected);
+	}
+
+	/** Where the boxes of a row of stages begin, from left to right. */
+	private get columns(): readonly number[] {
+		return [...new Set(this.layout.boxes.map(b => b.x))].sort((a, b) => a - b);
+	}
+
+	/** From the first of `n` columns to the last one, with a little room at both sides. */
+	private widthOf(n: number): number {
+		const xs = this.columns;
+		return Math.max(...xs.slice(n - 1).map((x, i) => x - xs[i])) + GRAPH_BOX.width + 2 * EDGE;
+	}
+
+	/** Begins with the box before the one the work is at, so that whole boxes are seen. */
+	private leftOf(at: IGraphBox): number {
+		const xs = this.columns;
+		const first = Math.max(0, Math.min(xs.indexOf(at.x) - (this.whole > 1 ? 1 : 0), xs.length - this.whole));
+		return (xs[first] - EDGE) * this.zoom;
 	}
 
 	private workAt(): IGraphBox | undefined {
@@ -235,7 +257,15 @@ export class JobGraphView extends Disposable {
 			const wide = Math.min(1, this.scroll.clientWidth / width) || 1;
 			const high = Math.min(1, (this.room.height - bar) / height);
 			const all = Math.min(wide, high);
-			this.setZoom(all >= this.least ? all : Math.max(this.least, this.direction === 'down' ? wide : high));
+			this.whole = 0;
+			if (all < this.least && this.job && stagesInGraph(this.job).length) {
+				// (UI-246: a row of stages shows as many whole boxes as can be read, not halves of them at both sides)
+				const n = this.columns.findLastIndex((_, i) => this.widthOf(i + 1) * this.least <= this.scroll.clientWidth) + 1;
+				this.whole = Math.max(1, n);
+				this.setZoom(Math.max(this.least, Math.min(1, high, this.scroll.clientWidth / this.widthOf(this.whole))));
+			} else {
+				this.setZoom(all >= this.least ? all : Math.max(this.least, this.direction === 'down' ? wide : high));
+			}
 		}
 		this.height = Math.max(keepHeight ? this.height : 0, height * this.zoom);
 		this.scroll.style.minHeight = `min(${Math.round(this.height)}px, var(--job-graph-max))`;
@@ -470,7 +500,9 @@ export function boxWords(job: IJob, b: Pick<IGraphBox, 'id' | 'end'>, running: b
 	const stage = stagesInGraph(job, running).find(s => s.id === b.id);
 	if (stage) {
 		const { label, count } = stageWords(stage);
-		return { state: stage.state, title: stage.stage!.title, visual: standsVisual(stage.state, running), words: label ?? count, second: label && count, lines: label ? [label, count] : [count] };
+		// (a box has room for two short lines: the longest label is cut in two)
+		const lines = !label ? [count] : stage.state === 'worked_on' && !/ of /.test(count) ? label.split(/(?<=,) /).map(x => x.replace(/,$/, '')) : [stage.state === 'worked_on' ? 'Not checked yet' : label, count];
+		return { state: stage.state, title: stage.stage!.title, visual: standsVisual(stage.state, running), words: label ?? count, second: label && count, lines };
 	}
 	const t = taskOf(job, b.id)!;
 	const now = taskNow(job, t, running);

@@ -579,14 +579,14 @@ suite('Agent engine: the view of a job', () => {
 		const seen = () => v.all('.job-stage').map(el => `${(el as HTMLDetailsElement).open ? 'v' : '>'} ${textOf(el.querySelector('.job-title'))}: ${[...el.querySelector('.job-aside')!.children].map(x => x.textContent).join(', ')}`);
 		const draw = (...more: JobEventInput[]) => { s.add(1, ...more); v.view.draw(s.source()); return seen(); };
 		assert.deepStrictEqual([seen(), draw({ e: 'stage_now', id: 'S1' }), draw({ e: 'stage_now', id: 'S2' })], [
-			['> Stage 1 The data: 2 requirements', '> Stage 2 The page: 1 requirement', '> The whole work: 1 requirement'],
-			['v Stage 1 The data: Working on it, 2 requirements', '> Stage 2 The page: Not begun, 1 requirement', '> The whole work: 1 requirement'],
-			['> Stage 1 The data: Worked on, not checked yet, 2 requirements', 'v Stage 2 The page: Working on it, 1 requirement', '> The whole work: 1 requirement']
+			['> Stage 1 The data: 2 requirements', '> Stage 2 The page: 1 requirement', '> For all stages: 1 requirement'],
+			['v Stage 1 The data: Working on it, 2 requirements', '> Stage 2 The page: Not begun, 1 requirement', '> For all stages: 1 requirement'],
+			['> Stage 1 The data: Worked on, not checked yet, 2 requirements', 'v Stage 2 The page: Working on it, 1 requirement', '> For all stages: 1 requirement']
 		]);
 		v.click('.job-stage[data-stage="Stage 1"] > summary');
 		v.click('.job-stage[data-stage="Stage 2"] > summary');
 		assert.deepStrictEqual(draw(met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4), { e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' }), [
-			'v Stage 1 The data: Partly met, 1 of 2 met', '> Stage 2 The page: Met, 1 of 1 met', '> The whole work: Met, 1 of 1 met'
+			'v Stage 1 The data: Partly met, 1 of 2 met', '> Stage 2 The page: Met, 1 requirement', '> For all stages: Met, 1 requirement'
 		]);
 		assert.strictEqual(v.one('.job-graph')!.dataset.direction, 'right', 'the stages are a row, also in a narrow card');
 		assert.deepStrictEqual([v.all('.job-mode').length, v.all('.job-node').map(el => [textOf(el.querySelector('.job-node-title')), textOf(el.querySelector('.job-node-label'))])],
@@ -613,7 +613,7 @@ suite('Agent engine: the view of a job', () => {
 
 		draw({ e: 'req_now', working: ['R1', 'R2'] }, call(1, 'anyagent_read_file', 'ok'));
 		assert.deepStrictEqual(draw({ e: 'req_now', working: ['R2'] }, call(2, 'anyagent_run_command', 'running')), {
-			now: ['Now: Step 2 Work on R2 \u00b7 running a command 0:00'], head: ['Requirements1 being worked on, 1 worked on, 2 not begun', 'Work on all requirements'],
+			now: ['Now: Step 2 Work on R2 \u00b7 running a command for 0:00'], head: ['Requirements1 being worked on, 1 worked on, 2 not begun', 'Work on all requirements'],
 			each: ['Worked on, not checked yet | What the AI did for itStep 11 action', 'Working on it | What the AI did for itStep 1, Step 22 actions | run command a.txt0:00', 'Not begun', 'Not begun']
 		});
 		assert.strictEqual(v.all('.job-done-for .job-call').length, 0, 'nothing is drawn in a closed row');
@@ -624,7 +624,7 @@ suite('Agent engine: the view of a job', () => {
 		v.click('.job-req[data-req="R2"] > .job-done-for > summary');
 
 		assert.deepStrictEqual(draw(call(2, 'anyagent_run_command', 'ok'), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'step_state', id: on, state: 'checking' }, { e: 'checking', on, n: 1 }, { e: 'req_now', checking: ['R1'] }), {
-			now: ['Now: checking R1 0:00 \u00b7 Check, 0 of 4 tried'], head: ['Requirements1 being checked, 1 worked on, 2 not checked yet', 'Work on all requirements'],
+			now: ['Now: checking R1 for 0:00 \u00b7 Check, 0 of 4 tried'], head: ['Requirements1 being checked, 1 worked on, 2 not checked yet', 'Work on all requirements'],
 			each: ['Checking | What the AI did for itStep 11 action | How it was checked1 checkchecking', 'Worked on, not checked yet | What the AI did for itStep 1, Step 22 actions', 'Not checked yet', 'Not checked yet']
 		}, 'the work is over: nobody says any more that something has not begun');
 		const got = (n: number, is: 'pass' | 'fail' | 'not_run'): JobEventInput => ({ e: 'got', on, n: 1, id: `${on}/C${n}`, got: is, evidence: `seen ${n}` });
@@ -652,7 +652,7 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([rows(), v.texts(`${below}.job-calls-now .job-last-call .job-title`).length, v.all('.job-work-step .job-tone-ok').length], [
 			['Step 1 Look at the codedone1 action2.0 s', 'Step 2 Build itrunning 0:004 actionsnpm run build ran 3 times, 2 of them failed'], 4, 0
 		]);
-		assert.match(plain(v.one('.job-now-line')!), /^Now: Step 2 Build it \u00b7 running a command 0:00 \u00b7 R1 and R3$/);
+		assert.match(plain(v.one('.job-now-line')!), /^Now: Step 2 Build it \u00b7 running a command for 0:00 \u00b7 R1 and R3$/);
 		assert.deepStrictEqual([1, 2, 3].map(n => v.texts(`.job-req[data-req="R${n}"] > .job-done-for .job-aside`)), [['Step 24 actions'], [], ['Step 24 actions']], 'a step for all of them stands only below');
 		assert.strictEqual(plain(v.one('.job-step > summary')!), 'The result and the checknot yet');
 		// the row stays while it changes, and the choice of the user with it
@@ -662,7 +662,7 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, act(1, 5), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'retry', why: 'x' }, { e: 'attempt', on, n: 2, start: 'retry' }, act(2, 6, 'running', 'npm test'));
 		v.view.draw(s.source());
 		assert.ok(row === v.one(`${below}.job-work-step[data-work-step="2"]`) && (row as HTMLDetailsElement).open);
-		assert.deepStrictEqual(v.all('.job-plan > *').map(el => el.dataset.workStep ?? el.dataset.n ?? el.dataset.step ?? plain(el).replace(/ at .*/, '')), ['1', '2', '1', 'Attempt 2: Tried again', '3', 'run command npm test0:00', on]);
+		assert.deepStrictEqual(v.all('.job-plan > *').map(el => el.dataset.workStep ?? el.dataset.n ?? el.dataset.step ?? plain(el).replace(/, since .*/, '')), ['1', '2', '1', 'Corrections after the check', '3', 'run command npm test0:00', on]);
 		assert.match(rows()[2], /^Step 3 Corrections after the check/);
 		// a call that is looked for is found in its step
 		assert.ok(v.view.revealCall(1));

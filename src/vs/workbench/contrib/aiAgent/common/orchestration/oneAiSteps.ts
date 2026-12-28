@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CREDENTIAL_MASK } from '../../../customModules/common/credentialVault.js';
-import { RUN_COMMAND_TOOL } from '../codingTools.js';
+import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from '../codingTools.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { currentAttempt, IJob, IJobAction, IJobAttempt } from './jobModel.js';
 import { oneStep } from './jobStages.js';
@@ -38,8 +38,12 @@ export interface IRanAgain { readonly what: string; readonly times: number; /** 
 /** Fewer say nothing. */
 const OFTEN = 3;
 const MOST_TITLE = 90;
-/** What a step is called that nobody gave a name, and that is for no requirement in particular. */
-const NO_NAME = 'Not named by the AI';
+/** What a step is called that nobody gave a name, and that is for no requirement in particular: the kinds of its actions. */
+const KINDS: Readonly<Record<string, string>> = {
+	[LIST_FILES_TOOL]: 'look for files', [SEARCH_FILES_TOOL]: 'search in files', [READ_FILE_TOOL]: 'read files', [LOOK_AT_IMAGE_TOOL]: 'look at pictures',
+	[WRITE_FILE_TOOL]: 'change files', [EDIT_FILE_TOOL]: 'change files', [DELETE_FILE_TOOL]: 'delete files', [RUN_COMMAND_TOOL]: 'run commands'
+};
+const MOST_KINDS = 3;
 
 /** `live`: the job goes on now. Empty: nothing was done yet, or another kind of job. */
 export function stepsOfWork(job: IJob, live = !job.end): readonly IWorkStep[] {
@@ -103,7 +107,14 @@ function titleOf(job: IJob, a: IJobAttempt, actions: readonly IJobAction[], serv
 	const { part, said } = actions[0];
 	const words = part !== undefined ? oneLine(job.parts[part]?.title ?? '', MOST_TITLE) : firstSentence(said ?? '');
 	return words || (serves.length ? `Work on ${serves.length > 1 ? `${serves.slice(0, -1).join(', ')} and ${serves[serves.length - 1]}` : serves[0]}`
-		: isFirst && a.start === 'retry' ? 'Corrections after the check' : isFirst && a.start === 'resume' ? 'After the interruption' : NO_NAME);
+		: isFirst && a.start === 'retry' ? 'Corrections after the check' : isFirst && a.start === 'resume' ? 'After the interruption' : kindsOf(actions));
+}
+
+/** "Read files, change files" */
+function kindsOf(actions: readonly IJobAction[]): string {
+	const kinds = [...new Set(actions.map(x => KINDS[x.tool] ?? 'use other tools'))];
+	const words = [...kinds.slice(0, MOST_KINDS), ...(kinds.length > MOST_KINDS ? ['more'] : [])].join(', ');
+	return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** The first line of a text without its Markdown, up to the end of its first sentence. */

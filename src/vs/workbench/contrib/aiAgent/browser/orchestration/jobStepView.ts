@@ -416,6 +416,7 @@ function actionParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, 
 
 // ----- the steps of the work of one AI (UI-246) -----
 
+const RESULT_AND_CHECK = 'The result and the check';
 const isOneAi = (s: IJobScreen, step: IJobStep) => oneStep(s.job)?.id === step.id;
 /** Where a step stands below the requirements; under one of them it is a row of its own. */
 export const workStepKey = (no: number) => `u:${no}`;
@@ -450,7 +451,7 @@ export function workSteps(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyed
 			const hidden = hiddenSteps(mine.length);
 			const isNewest = i === step.attempts.length - 1;
 			return [
-				...(i ? [textPart(`began ${a.n}`, 'job-small', `Attempt ${a.n}: ${beganWords(a)}`)] : []),
+				...(i ? [textPart(`began ${a.n}`, 'job-small', beganAgain(a))] : []),
 				...(hidden ? [fold(s, {
 					key: earlierStepsKey(a), cls: 'job-earlier', sig: String(hidden),
 					row: () => [rowWords([`Earlier steps (${workStepName(mine[0])} to ${mine[hidden - 1].no})`])], body: () => mine.slice(0, hidden).map(w => workStepRow(s, w))
@@ -460,7 +461,7 @@ export function workSteps(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyed
 				...(isNewest ? [] : [earlierAttempt(s, task, step, a)])
 			];
 		}),
-		stepRow(s, task, step, 'The result and the check', '')
+		stepRow(s, task, step, RESULT_AND_CHECK, '')
 	];
 }
 
@@ -613,7 +614,7 @@ export function tryRow(s: IJobScreen, step: IJobStep, { a, t, runs }: ITryOf, un
 	return fold(s, {
 		key: `y:${under}:${a.n}:${t.no}`, cls: 'job-try', attrs: { 'data-try': `${a.n}/${t.no}` }, sig: sigOf(t.command, stands, t.notRun, step.attempts.length > 1),
 		row: () => [jobIcon(TRY_VISUALS[runs ? 'running' : cut || t.notRun !== undefined ? 'not_run' : 'ended']),
-		rowWords([oneLine(t.command, 160)], [...(runs ? ['running', s.clock(Date.parse(t.at))] : said(stands)), ...said(step.attempts.length > 1 ? `attempt ${a.n}` : '')], said(t.notRun ?? ''))],
+		rowWords([oneLine(t.command, 160)], [...(runs ? ['running', s.clock(Date.parse(t.at))] : said(stands)), ...said(step.attempts.length < 2 ? '' : a.start === 'retry' ? 'after the corrections' : 'first check')], said(t.notRun ?? ''))],
 		body: () => [boxPart(s, { key: 'command', sig: t.command, copies: 'Copy the command', read: () => t.command })]
 	});
 }
@@ -706,6 +707,9 @@ function judgeState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): 
 
 // ----- a step -----
 
+/** The page of one AI calls them checks everywhere. */
+const checksWords = (a: IJobAttempt | undefined) => testsWords(a).replace(/\btest/g, 'check');
+
 /** How a step stands, for the right side of its row. */
 function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Toned | IAtWork)[] {
 	const a = currentAttempt(step);
@@ -715,6 +719,16 @@ function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Tone
 	// (at the end the tests of finished steps run once more)
 	if (s.live && testNow(s.job, step) && FINISHED_STEPS.includes(step.state)) {
 		return [stepNow(s.job, step), ...said(tries)];
+	}
+	if (isOneAi(s, step)) {
+		// (what came out of a check is told all at once at its end; what is to be done then stands in the steps behind it)
+		const { checking, checked } = s.job.reqsNow;
+		const wanted = s.job.requirements.filter(r => r.state !== 'dropped').length;
+		if (a?.checking && !a.judgment) {
+			return [!s.live ? 'interrupted' : checking.length + checked.length ? `checking, ${checked.length} of ${wanted} requirements tried` : 'checking'];
+		}
+		const words = checksWords(a);
+		return FINISHED_STEPS.includes(step.state) ? said<string | Toned>(words, step.state === 'unproven' ? ['not all done', 'warn'] : words ? '' : 'done') : s.live ? ['not yet'] : said<string | Toned>(words, ['not finished', 'bad']);
 	}
 	switch (step.state) {
 		case 'running': case 'checking': return [waits ? 'not finished' : s.live ? stepNow(s.job, step, s.replies) : 'interrupted', ...said(tries)];
@@ -737,7 +751,8 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	const stands = isAhead ? ['not yet'] : standing(s, step, waits);
 	const now = stands.some(isAtWork) ? stands : undefined;
 	const open = notChecked(step);
-	const note = open.length ? `Not checked: ${inOneLine(open)}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
+	// (what one AI left open stands above its steps: JobView.judged)
+	const note = open.length && task.state === 'completed' && isOneAi(s, step) ? '' : open.length ? `Not checked: ${inOneLine(open)}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
 	return fold(s, {
 		key: stepKey(step.id), cls: 'job-step', attrs: { 'data-step': step.id, 'data-state': step.state },
 		sig: sigOf(name, title, visual.icon.id, visual.tone, now ? 'now' : stands, note), now,
@@ -771,23 +786,28 @@ function stepBody(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 
 const beganWords = (a: IJobAttempt) => `${ATTEMPT_LABELS[a.start]} at ${formatClockTime(Date.parse(a.at))}`;
 
+/** The work of one AI goes on: nothing is tried a second time from its start. */
+const beganAgain = (a: IJobAttempt) => a.start === 'retry' ? `Corrections after the check, since ${formatClockTime(Date.parse(a.at))}` : beganWords(a);
+
 /** Before the first attempt its fields say that nothing began yet. */
 function newestAttempt(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart {
 	const a = currentAttempt(step);
 	const change = a && changeOf(step, a);
 	return group('attempt', 'job-attempt', [
 		...(change ? [textPart('change', 'job-change', change.line)] : []),
-		...(a && step.attempts.length > 1 ? [textPart('began', 'job-small', `Attempt ${a.n}: ${beganWords(a)}`)] : []),
+		...(a && step.attempts.length > 1 ? [textPart('began', 'job-small', isOneAi(s, step) ? beganAgain(a) : `Attempt ${a.n}: ${beganWords(a)}`)] : []),
 		rolePanels(s, task, step, a)
 	], { 'data-n': String(a?.n ?? 0) });
 }
 
 function earlierAttempt(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt): IKeyedPart {
-	const words = said<string | Toned>(testsWords(a), decisionToned(a) || 'interrupted');
-	const change = changeOf(step, a)?.line;
+	const one = isOneAi(s, step);
+	const name = step.attempts[step.attempts.indexOf(a) + 1]?.start === 'retry' ? 'The check before the corrections' : RESULT_AND_CHECK;
+	const words = one ? said(checksWords(a) || 'interrupted') : said<string | Toned>(testsWords(a), decisionToned(a) || 'interrupted');
+	const change = one ? undefined : changeOf(step, a)?.line;
 	return fold(s, {
-		key: attemptKey(step, a), cls: 'job-attempt', attrs: { 'data-n': String(a.n) }, sig: sigOf(a.start, a.at, words, change),
-		row: () => [rowWords([idWords(`Attempt ${a.n}`), ` ${beganWords(a)}`], words, change ? [change] : [])],
+		key: attemptKey(step, a), cls: 'job-attempt', attrs: { 'data-n': String(a.n) }, sig: sigOf(a.start, a.at, name, words, change),
+		row: () => [...(one ? [jobIcon(WORK_STEP_VISUALS.over)] : []), rowWords(one ? [idWords(name)] : [idWords(`Attempt ${a.n}`), ` ${beganWords(a)}`], words, change ? [change] : [])],
 		body: () => [rolePanels(s, task, step, a)]
 	});
 }

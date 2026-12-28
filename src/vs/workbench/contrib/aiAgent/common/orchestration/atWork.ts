@@ -237,11 +237,12 @@ export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: Repli
 		: reply ? { words: replyWords(reply, true), since: reply.since } : { words: a.report ? 'finishing' : 'working' };
 	const stage = stagesInGraph(job).find(s => s.stage!.id === stageAt(job));
 	const at = stepAtWork(stepsOfWork(job, true));
+	const corrects = isCorrecting(job) ? namesOf(job.toCorrect) : '';
 	const mine = working.length && (working.length < wanted.length || wanted.length === 1) ? namesOf(working) : working.length || worksOnAll(job) ? 'all requirements' : '';
 	const place = [
-		isCorrecting(job) && job.toCorrect.length ? `Corrections: ${namesOf(job.toCorrect)}` : '',
-		// (a step without a name of its own says it)
-		at?.title === `Work on ${mine}` ? '' : mine,
+		corrects ? `Corrections: ${corrects}` : '',
+		// (a step without a name of its own says it, or the corrections do)
+		at?.title === `Work on ${mine}` || mine === corrects ? '' : mine,
 		stage ? `${stage.id} ${stage.stage!.title}` : ''
 	].filter(x => x).join(' \u00b7 ');
 	return {

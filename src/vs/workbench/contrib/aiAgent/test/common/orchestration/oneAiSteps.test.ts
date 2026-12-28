@@ -38,7 +38,7 @@ suite('UI-246 the work of one AI in steps', () => {
 		assert.deepStrictEqual(seen(played(
 			act(1), act(2), act(3, '**Now** I look at `a.ts`. Then more.\nAnd more.'), act(4), working('R1'), act(5), act(6), act(7, 'Next:'), working('R1', 'R2', 'R3'), act(8), act(9, `${'long '.repeat(40)}end`)
 		)), [
-			'1 Not named by the AI [1,2] over', '2 Now I look at a.ts [3,4] over', '3 Work on R1 [5,6] over for R1', '4 Next [7] over for R1', '5 Not named by the AI [8] over', `6 ${'long '.repeat(40).slice(0, 87)}... [9] running`
+			'1 Read files [1,2] over', '2 Now I look at a.ts [3,4] over', '3 Work on R1 [5,6] over for R1', '4 Next [7] over for R1', '5 Read files [8] over', `6 ${'long '.repeat(40).slice(0, 87)}... [9] running`
 		]);
 		assert.deepStrictEqual(stepsOfWork(played()), []);
 	});

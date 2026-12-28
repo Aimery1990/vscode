@@ -104,7 +104,8 @@ export interface IStageNow {
 	readonly each: readonly Stands[];
 }
 
-const WHOLE_WORK = 'The whole work';
+/** Not "The whole work": with a state behind it that would be read as the state of the job. */
+const FOR_ALL_STAGES = 'For all stages';
 
 /** The stages in their order, and behind them what belongs to none. Empty: the job has no stages. `live`: the job goes on now. */
 export function stagesOf(job: IJob, live = !job.end): readonly IStageNow[] {
@@ -116,7 +117,7 @@ export function stagesOf(job: IJob, live = !job.end): readonly IStageNow[] {
 	const rest = job.requirements.filter(r => !isKnown(r.stage));
 	return !job.stages.length ? [] : [
 		...job.stages.map((stage, i) => now(`Stage ${i + 1}`, stage, job.requirements.filter(r => r.stage === stage.id))),
-		...(rest.length ? [now(WHOLE_WORK, undefined, rest)] : [])
+		...(rest.length ? [now(FOR_ALL_STAGES, undefined, rest)] : [])
 	];
 }
 
@@ -136,14 +137,16 @@ function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | unde
 									: has('not_begun') || !!stage && job.stagesBegun.length && mayBeAhead(job) ? 'not_begun' : 'unknown';
 }
 
-/** `label`: not there while nobody can say how it stands. */
+/** `label`: not there while nobody can say how it stands. `count`: how many of its requirements that is true of; when it is all of them, only how many there are. */
 export function stageWords(s: IStageNow): { readonly label?: string; readonly count: string } {
 	const n = (...states: readonly Stands[]) => s.each.filter(x => states.includes(x)).length;
 	const all = s.each.length;
-	const part = (count: number, words: string) => `${count} of ${all} ${words}`;
+	const total = `${all} requirement${all === 1 ? '' : 's'}`;
+	const part = (count: number, words: string) => count === all ? total : `${count} of ${all} ${words}`;
+	const isNow = s.state === 'working' || s.state === 'checking' ? n(s.state) : 0;
 	return {
 		...(s.state !== 'unknown' ? { label: STANDS_LABELS[s.state] } : {}),
-		count: n('met', 'partly', 'not_met', 'not_checked', 'correcting') ? part(n('met'), 'met') : n('tried') ? part(n('tried'), 'tried') : n('worked_on') ? part(n('worked_on'), 'worked on') : `${all} requirement${all === 1 ? '' : 's'}`
+		count: isNow ? part(isNow, 'now') : n('met', 'partly', 'not_met', 'not_checked', 'correcting') ? part(n('met'), 'met') : n('tried') ? part(n('tried'), 'tried') : n('worked_on') ? part(n('worked_on'), 'worked on') : total
 	};
 }
 

@@ -526,7 +526,7 @@ export class JobView extends Disposable {
 		if (one) {
 			return [group('one', 'job-now', [group('line', 'job-now-line', [
 				{ key: 'icon', sig: '', create: () => jobIcon(WORKS) },
-				{ key: 'text', sig: sigOf(one), create: () => $('span.job-now-text', undefined, $('span.job-id', undefined, 'Now: '), one.step ? `${one.step} \u00b7 ` : '', one.words, ...(one.since === undefined ? [] : [' ', this.clock(one.since)]), ...(one.place ? [` \u00b7 ${one.place}`] : [])) }
+				{ key: 'text', sig: sigOf(one), create: () => $('span.job-now-text', undefined, $('span.job-id', undefined, 'Now: '), one.step ? `${one.step} \u00b7 ` : '', one.words, ...(one.since === undefined ? [] : [' for ', this.clock(one.since)]), ...(one.place ? [` \u00b7 ${one.place}`] : [])) }
 			])])];
 		}
 		const whole = !live ? undefined : beginningNow(job, events) ?? jobNow(job, events);

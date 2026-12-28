@@ -337,16 +337,20 @@
 	margin-bottom: auto;
 }
 
+/* (it stands under each requirement it is for, too: all of it is in its step) */
+.job-req > .job-last-call .job-words,
 .job-calls-now .job-words {
 	flex-wrap: nowrap;
 }
 
+.job-req > .job-last-call .job-title,
 .job-calls-now .job-title {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
 
+.job-req > .job-last-call .job-aside,
 .job-calls-now .job-aside {
 	flex: none;
 }
@@ -853,6 +857,7 @@
 
 /* what belongs to a requirement stands under its words, behind its icon */
 .job-req > .job-done-for,
+.job-req > .job-in-short,
 .job-req > .job-checks,
 .job-req > .job-try,
 .job-req > .job-last-call,
