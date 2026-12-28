@@ -90,11 +90,16 @@ const READER_THEME = {
  *  the 10px gap plus the 260px the notes list and the chat keep: 470px. */
 const READER_STACK_BELOW_WIDTH = 470;
 
-/* DEMOW-0142 (fix 1 + fix 2): the card keeps the place the page stands at. A Read aloud saves the card value,
- * and saving re-draws the ticket page; the page would jump to the bottom (the chat input) while the new audio is
- * made and starts. The page scrolls back to the place it stood at, so the reading document and the new playback
- * row stay on screen; the place is kept for 20s after the save, so a few saves in a row do not move it. */
-const READER_PAGE_KEEP_MS = 20_000;
+/* DEMOW-0142 (fix 2 + DEMOW-0146): a Read aloud saves the card value and a save re-draws the ticket page, whose
+ * scroll can jump to the bottom (the chat input) while the new audio is made and starts. The card therefore keeps
+ * the place the page stood at for a short moment after a save and puts the page back ONLY when it jumped far
+ * away on its own. A scroll the user made themselves is never fought with: a wheel step moves the page where the
+ * user wants it and the kept place follows the card, so scrolling works right away after opening the ticket and
+ * after pressing Read aloud, and stays where the user left it. */
+const READER_PAGE_KEEP_MS = 2_000;
+/** A jump of a re-draw moves the page by more than this many pixels (a wheel step is far less); only such a jump
+ *  of the page is put back to the kept place. */
+const READER_PAGE_JUMP_PX = 200;
 
 export class ReaderWidget extends Disposable {
 
@@ -252,14 +257,16 @@ export class ReaderWidget extends Disposable {
 		void this.refreshFiles();
 	}
 
-	/** DEMOW-0142 (fix 2): a scroll of the page happened (a jump of a re-draw, a focus of the docked chat): put the
-	 * card back to the place it stood at when the page was drawn anew. The user's own scrolling (wheel / touch / key)
-	 * is NOT fought with: it moves the card, so the kept place follows it (`rememberCardPlace`) and the next jump of
-	 * a re-draw lands where the user left the card. */
+	/** DEMOW-0142 (fix 2) + DEMOW-0146: a scroll of the page happened. A jump of a re-draw (the page moved far in
+	 * one step while a save is fresh) puts the page back to the place it stood at, so the reading document and the
+	 * new playback row stay on screen. A scroll the user made themselves is NOT fought with: a wheel step is small
+	 * or the place is older than READER_PAGE_KEEP_MS, and then the kept place simply follows the card
+	 * (`rememberCardPlace`), so the user can scroll right away after opening the ticket or pressing Read aloud and
+	 * the page stays where the user left it. */
 	private onCardPageScroll(): void {
 		const place = this.keepScrollPlace;
 		if (!place || Date.now() - this.keepScrollSavedAt > READER_PAGE_KEEP_MS) {
-			return; // no place kept (the card just opened) or the place is older than the keep window
+			return; // no place kept (the card just opened) or the place is older than the keep window: the user's own scroll stands
 		}
 		const page = this.element.closest('.entity-detail-editor');
 		if (!(page instanceof mainWindow.HTMLElement)) {
@@ -268,6 +275,12 @@ export class ReaderWidget extends Disposable {
 		const delta = this.element.getBoundingClientRect().top - page.getBoundingClientRect().top - (place.into ?? 0);
 		if (Math.abs(delta) <= 2) {
 			return; // the card is where it was: nothing to do
+		}
+		if (Math.abs(delta) < READER_PAGE_JUMP_PX) {
+			// a small move: the user's own wheel / touch step (a re-draw jumps by hundreds of pixels). The kept place
+			// follows the card, so the next jump of a re-draw lands where the user left the page.
+			this.rememberCardPlace();
+			return;
 		}
 		const before = page.scrollTop;
 		page.scrollTop += delta;
@@ -497,6 +510,13 @@ export class ReaderWidget extends Disposable {
 
 	/** B4: shows one playable row per audio clip (play / pause + the text it speaks). */
 	private renderAudioClips(): void {
+		// DEMOW-0142 (fix 1) + DEMOW-0147: before the rows are drawn anew, remember which clip is playing right now,
+		// so the render keeps that one playing: when its clip is only updated (the Note child ticket arrives,
+		// `replaceAudioClip`), the audio element of the playing row is handed to its new row (`takeAudio` /
+		// `adoptAudio`) and the reading keeps going from the same spot, without a restart or a stop. Every other row
+		// is drawn anew, as before.
+		const playing = this.audioPlayers.find(p => p.isPlaying);
+		const carried = playing?.takeAudio();
 		for (const player of this.audioPlayers) {
 			player.dispose();
 		}
@@ -523,23 +543,39 @@ export class ReaderWidget extends Disposable {
 		// does not start it a second time.
 		for (let i = 0; i < clips.length; i++) {
 			const clip = clips[i];
+			// DEMOW-0142 (fix 1) + DEMOW-0147: a clip that is playing right now keeps its audio: its new row takes the
+			// audio element over (`adoptAudio`) and keeps playing from the same spot, without a restart, when the Note
+			// child ticket arrives while it plays and `replaceAudioClip` draws the rows anew. The new row is built as
+			// usual (it shows the updated clip with its note), only its audio is the carried one. A clip that is NOT the
+			// playing one is loaded from the file as before, with autoplay only for the just-made clip.
 			const player = new ReaderAudioPlayer(this.audioHost, clip, this.options.fileService);
 			this.audioPlayers.push(player);
 			const autoplay = clip === this.autoplayClip && this.autoplayPlayer === undefined;
 			if (autoplay) {
 				this.autoplayPlayer = player;
 			}
-			void player.load(this.options.ticketFolder, autoplay);
-			// B4: the note this reading aloud made can be opened from the card, not only from the notes list
-			if (clip.noteTicket) {
-				const openBtn = append(player.domNode, $('button.reader-audio-note', { type: 'button', title: 'Open the note this reading aloud made' }));
-				const icon = append(openBtn, $('span'));
-				icon.className = ThemeIcon.asClassName(Codicon.note);
-				append(openBtn, $('span.reader-audio-note-label', undefined, 'Open note'));
-				const noteTicket = clip.noteTicket;
-				this.audioDisposables.add(addDisposableListener(openBtn, EventType.CLICK, () => this.openTicketPage(URI.file(noteTicket), makeNoteTitle(clip.text))));
+			if (carried && playing && playing.isPlayingClipOf(clip)) {
+				player.adoptAudio(carried);
+			} else {
+				void player.load(this.options.ticketFolder, autoplay);
 			}
+			// B4: the note this reading aloud made can be opened from the card, not only from the notes list
+			this.addNoteButton(player);
 		}
+	}
+
+	/** B4: the "Open note" button of one clip row (only for a clip that carries its note ticket). */
+	private addNoteButton(player: ReaderAudioPlayer): void {
+		const clip = player.clipValue;
+		if (!clip.noteTicket) {
+			return;
+		}
+		const openBtn = append(player.domNode, $('button.reader-audio-note', { type: 'button', title: 'Open the note this reading aloud made' }));
+		const icon = append(openBtn, $('span'));
+		icon.className = ThemeIcon.asClassName(Codicon.note);
+		append(openBtn, $('span.reader-audio-note-label', undefined, 'Open note'));
+		const noteTicket = clip.noteTicket;
+		this.audioDisposables.add(addDisposableListener(openBtn, EventType.CLICK, () => this.openTicketPage(URI.file(noteTicket), makeNoteTitle(clip.text))));
 	}
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {

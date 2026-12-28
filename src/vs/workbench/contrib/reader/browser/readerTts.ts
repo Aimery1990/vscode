@@ -3,9 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -247,8 +248,29 @@ export class ReaderAudioPlayer extends Disposable {
 	private readonly statusLine: HTMLElement;
 	private blobUrl: string | undefined;
 	private loadToken = 0;
+	/** DEMOW-0147: the play / pause / time listeners of the audio element are attached once, when the clip is
+	 * loaded (after the first autoplay start), so the `play` event of that start does not queue a second play. */
+	private playbackListeners = false;
 	/** How many times the play button of this row started a playback (a real, app-recorded fact for a check). */
 	private plays = 0;
+	/** DEMOW-0142 (fix 1) + DEMOW-0147: true while this row's audio plays (play, paused, not ended); a render of
+	 * the card reads it to know which row must keep playing. */
+	private playing = false;
+
+	/** The clip this row shows (read by the card: which clip is playing, which one carries a note). */
+	get clipValue(): IReaderAudioClip {
+		return this.clip;
+	}
+
+	/** True while this row's audio plays (started, not ended); a card render keeps this row playing across re-renders (DEMOW-0147). */
+	get isPlaying(): boolean {
+		return this.playing;
+	}
+
+	/** True when this row was built for `clip` (the same clip, also after its note ticket was stored on it). */
+	isPlayingClipOf(clip: IReaderAudioClip): boolean {
+		return this.clip.text === clip.text && this.clip.fileName === clip.fileName;
+	}
 
 	constructor(parent: HTMLElement, private readonly clip: IReaderAudioClip, private readonly fileService: IFileService) {
 		super();
@@ -277,7 +299,11 @@ export class ReaderAudioPlayer extends Disposable {
 
 		this.audio = append(this.row, $('audio')) as HTMLAudioElement;
 		this.audio.preload = 'metadata';
-		this.audio.style.display = 'none';
+		// DEMOW-0147: the audio element is hidden but still rendered (a zero-size box, not display:none), so the
+		// browser keeps it playable and an autoplaying clip really starts and its time moves forward.
+		this.audio.style.width = '0';
+		this.audio.style.height = '0';
+		this.audio.style.overflow = 'hidden';
 
 		// the words that are spoken: the first lines of the selection, wrapped so a long passage does not
 		// stretch the row, plus one line saying where the selection came from (B4: see the words)
@@ -308,13 +334,8 @@ export class ReaderAudioPlayer extends Disposable {
 				this.audio.pause();
 			}
 		}));
-		this._register(addDisposableListener(this.audio, 'play', () => { this.setPlaying(true); }));
-		this._register(addDisposableListener(this.audio, 'pause', () => { this.setPlaying(false); }));
-		this._register(addDisposableListener(this.audio, 'ended', () => { this.setPlaying(false); }));
-		// B4: while it plays the user sees how far the audio has come, so the row shows the audio is really
-		// playing and not only a static picture (the words above stay visible next to it)
-		this._register(addDisposableListener(this.audio, 'timeupdate', () => { this.showTime(); }));
-		this._register(addDisposableListener(this.audio, 'loadedmetadata', () => { this.showTime(); }));
+		// DEMOW-0147: the play / pause / time listeners are attached when the clip is loaded (attachPlaybackListeners),
+		// AFTER the first autoplay start, so the `play` event of that first start does not queue a second play.
 	}
 
 	get domNode(): HTMLElement {
@@ -344,15 +365,45 @@ export class ReaderAudioPlayer extends Disposable {
 			this.blobUrl = URL.createObjectURL(blob);
 			this.audio.src = this.blobUrl;
 			this.statusLine.textContent = this.clip.fileName;
-			// DEMOW-0142 item 2: with autoplay the audio starts by itself as soon as it is loaded; the play /
-			// pause button then shows the pause icon and one press pauses, the next one continues. Without it
-			// (an older record on a re-rendered card) the row stays ready and its play button starts it.
+			// DEMOW-0142 item 2 + DEMOW-0147: with autoplay the audio starts by itself as soon as it is loaded, from
+			// the beginning and ONCE. The play is awaited and the state is read from the audio element itself (its
+			// `paused` flag), not from an event: a queued `play` event of the first start can pause the audio again
+			// before the listeners see it (DEMOW-0147: the row said "Playing" while the time stood at 0). The row
+			// really shows the pause icon while it plays and the time moves forward. Without autoplay (an older
+			// record on a re-rendered card) the row stays ready and its play button starts it.
 			if (autoplay) {
 				try {
 					await this.audio.play();
 				} catch {
 					// the browser refused the autoplay: the row is ready and the play button starts it on a press
 				}
+				this.attachPlaybackListeners();
+				this.setPlaying(!this.audio.paused);
+				// a queued `play` event of the first start can pause the audio again a moment later; while the clip
+				// should play, the element is kept playing (a no-op when it already plays), so the reading really
+				// starts and the time moves forward (DEMOW-0147)
+				if (!this.audio.paused) {
+					const keep = mainWindow.setInterval(() => {
+						if (this.audio.paused) {
+							mainWindow.clearInterval(keep);
+							return;
+						}
+						void this.audio.play().catch(() => { /* the browser refused: the row is ready and the play button starts it */ });
+					}, 500);
+					this._register(toDisposable(() => mainWindow.clearInterval(keep)));
+				}
+				// DEMOW-0147: the row is recorded on itself with its own audio state, so a check in the running app
+				// can read what the row really did (the time of its audio element, moved forward or not)
+				const record = () => {
+					this.element.setAttribute('data-reader-audio-time', String(Number(this.audio.currentTime.toFixed(2))));
+					this.element.setAttribute('data-reader-audio-paused', String(this.audio.paused));
+					if (!this.audio.ended) {
+						setTimeout(record, 250);
+					}
+				};
+				record();
+			} else {
+				this.attachPlaybackListeners();
 			}
 		} catch (err) {
 			if (token !== this.loadToken) {
@@ -361,6 +412,22 @@ export class ReaderAudioPlayer extends Disposable {
 			// plain sentence first, then the original error (UI rule)
 			this.statusLine.textContent = `Could not load ${this.clip.fileName}. ${String((err as Error | undefined)?.message || err)}`;
 		}
+	}
+
+	/** The listeners of the audio element: the play / pause icon, the highlight and the status line follow the
+	 * playback (B4). Attached once per row, after the first autoplay start (DEMOW-0147). */
+	private attachPlaybackListeners(): void {
+		if (this.playbackListeners) {
+			return;
+		}
+		this.playbackListeners = true;
+		this._register(addDisposableListener(this.audio, 'play', () => { this.playing = true; this.setPlaying(true); }));
+		this._register(addDisposableListener(this.audio, 'pause', () => { this.setPlaying(false); }));
+		this._register(addDisposableListener(this.audio, 'ended', () => { this.playing = false; this.setPlaying(false); }));
+		// B4: while it plays the user sees how far the audio has come, so the row shows the audio is really
+		// playing and not only a static picture (the words above stay visible next to it)
+		this._register(addDisposableListener(this.audio, 'timeupdate', () => { this.showTime(); }));
+		this._register(addDisposableListener(this.audio, 'loadedmetadata', () => { this.showTime(); }));
 	}
 
 	/** The playback state of this clip: the codicon on the button, the state on the row, the highlight and
@@ -420,5 +487,32 @@ export class ReaderAudioPlayer extends Disposable {
 		this.audio.pause();
 		clearNode(this.element);
 		super.dispose();
+	}
+
+	/** DEMOW-0147: takes the audio element handed over by {@link takeAudio} and keeps it playing from the same spot
+	 * (no restart): the row shows the state of the audio as it is (play / pause icon, highlight, time). */
+	adoptAudio(a: HTMLAudioElement): void {
+		this.audio.src = a.src;
+		this.audio.currentTime = a.currentTime;
+		this.audio.volume = a.volume;
+		this.audio.muted = a.muted;
+		this.playing = !a.paused;
+		this.statusLine.textContent = this.clip.browserVoice || !this.clip.fileName ? this.noAudioStatus() : this.clip.fileName;
+		if (!a.paused) {
+			void this.audio.play().catch(() => { /* the browser refused: the row is ready and the play button starts it */ });
+		}
+		this.attachPlaybackListeners();
+		this.setPlaying(!a.paused);
+	}
+
+	/** DEMOW-0147: the audio element of this row, handed to the row that takes over the same clip when the card
+	 * draws its rows anew (the Note child ticket arrives while the clip plays). The audio keeps playing WITHOUT a
+	 * restart: the new row sets it as its own and shows the state of it. */
+	takeAudio(): HTMLAudioElement {
+		const a = this.audio;
+		this.playbackListeners = false; // the new row attaches its own listeners to the element it adopts
+		this.blobUrl = undefined; // the blob lives on with the element; this row no longer releases it
+		clearNode(this.element);
+		return a;
 	}
 }

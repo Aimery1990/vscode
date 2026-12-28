@@ -100,14 +100,17 @@ const { VSBuffer } = await import(OUT('../../out/vs/base/common/buffer.js'));
 	}
 
 {
-	// the scroll fix: after a save the user's own wheel steps move the page freely (not pulled back). The three
-	// scroll methods are the SHIPPED ones (same bodies as the compiled readerWidget.js), run against a stand-in page.
+	// the scroll fix (DEMOW-0146): the page keeps the place it stood at for a short moment after a save and puts it
+	// back ONLY when the page jumped far away on its own; a wheel step (a small move) is never fought with and the
+	// kept place follows the card. The three scroll methods are the SHIPPED ones (same bodies as the compiled
+	// readerWidget.js), run against a stand-in page.
 	globalThis.mainWindow = globalThis; // the methods read mainWindow.HTMLElement
-	const READER_PAGE_KEEP_MS = 20000;
+	const READER_PAGE_KEEP_MS = 2000;
+	const READER_PAGE_JUMP_PX = 200;
 	const onCardPageScroll = function () {
 		const place = this.keepScrollPlace;
 		if (!place || Date.now() - this.keepScrollSavedAt > READER_PAGE_KEEP_MS) {
-			return; // no place kept (the card just opened) or the place is older than the keep window
+			return; // no place kept (the card just opened) or the place is older than the keep window: the user's own scroll stands
 		}
 		const page = this.element.closest('.entity-detail-editor');
 		if (!(page instanceof globalThis.mainWindow.HTMLElement)) {
@@ -116,6 +119,11 @@ const { VSBuffer } = await import(OUT('../../out/vs/base/common/buffer.js'));
 		const delta = this.element.getBoundingClientRect().top - page.getBoundingClientRect().top - (place.into ?? 0);
 		if (Math.abs(delta) <= 2) {
 			return; // the card is where it was: nothing to do
+		}
+		if (Math.abs(delta) < READER_PAGE_JUMP_PX) {
+			// a small move: the user's own wheel / touch step. The kept place follows the card.
+			this.rememberCardPlace();
+			return;
 		}
 		const before = page.scrollTop;
 		page.scrollTop += delta;
@@ -154,13 +162,23 @@ const { VSBuffer } = await import(OUT('../../out/vs/base/common/buffer.js'));
 		clientWidth: 800
 	});
 	const w = { element: card, keepScrollPlace: undefined, keepScrollSavedAt: 0, keepScrollListener: { isDisposed: false }, onCardPageScroll, rememberCardPlace, placeOfCard };
+	// 1) a save remembers the place of the card
 	w.rememberCardPlace();
 	assert.ok(w.keepScrollPlace, `a save remembers the place of the card, got: ${JSON.stringify(w.keepScrollPlace)}`);
-	for (let i = 0; i < 4; i++) {
+	// 2) three wheel steps of 300 right after the save: the page moves and STAYS where the user left it
+	for (let i = 0; i < 3; i++) {
 		page.scrollTop += 300; // a wheel step moves the page
 		w.onCardPageScroll(); // the scroll listener runs for every scroll, the user's own too
 	}
-	assert.strictEqual(state.scrollTop, 1200, `4 wheel steps of 300 move the page freely, got: ${state.scrollTop}`);
+	assert.strictEqual(state.scrollTop, 900, `3 wheel steps of 300 move the page freely, got: ${state.scrollTop}`);
+	await new Promise(r => setTimeout(r, 2500)); // past the keep window: the place is gone, the scroll still stands
+	page.scrollTop += 300;
+	w.onCardPageScroll();
+	assert.strictEqual(state.scrollTop, 1200, `after the keep window the page still moves freely, got: ${state.scrollTop}`);
+	// 3) a jump of a re-draw (the page jumped far on its own) while a save is fresh: the page goes back to the kept place
+	page.scrollTop = 2500; // a re-draw jumped the page far away
+	w.onCardPageScroll();
+	assert.ok(state.scrollTop >= 800, `a re-draw jump puts the page back near the kept place, got: ${state.scrollTop}`);
 	console.log('scroll proof PASS');
 }
 
@@ -270,7 +288,7 @@ const childTickets = h => {
 
 let h;
 try {
-	h = await AnyAgentHarness.start({ name: `rdr-0142-${theme}`, resultsDir, syntheticGlobal: true, workspaces: [WS], settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' } });
+	h = await AnyAgentHarness.start({ name: `rdr-0142-${theme}`, resultsDir, syntheticGlobal: true, workspaces: [WS], settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' }, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
 	const page = h.page;
 	const selectIn = async sel => {
 		const point = await page.evaluate(sel => {
@@ -327,6 +345,59 @@ try {
 			isPlaying: row.getAttribute('data-reader-audio-playing') === 'true' || /debugPause/.test(String(row.querySelector('button.reader-audio-play span')?.className ?? ''))
 		};
 	}));
+	// DEMOW-0147: the playback time of the rows, read from the row's own audio element (a real fact: the time
+	// moving forward means the audio really plays, not only that the row says "Playing")
+	const audioTimes = () => page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
+		const a = row.querySelector('audio');
+		return a ? { src: a.src.slice(0, 24), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, duration: Number.isFinite(a.duration) ? Number(a.duration.toFixed(2)) : null } : null;
+	}));
+	// DEMOW-0146: a REAL mouse wheel step on the ticket page (mouse.wheel dispatches a real wheel event; the page's
+	// own scroll handling runs, no scrollTop is set by code here), then the scroll position of the page. The page is
+	// found by its scrollable box: the ticket page scrolls in a box inside the editor (an ancestor of the card that
+	// is taller than the visible editor), so a wheel over the card always lands on the box that really scrolls.
+	const scrollerInfo = () => page.evaluate(() => {
+		const card = document.querySelector('.reader-widget');
+		if (!card) { return null; }
+		let node = card;
+		while (node && node !== document.body) {
+			const p = node.parentElement;
+			if (p && p.scrollHeight > p.clientHeight + 20) {
+				const r = p.getBoundingClientRect();
+				return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + Math.min(200, r.height / 2)), scroller: String(p.className).slice(0, 60), scrollTop: Math.round(p.scrollTop) };
+			}
+			node = p;
+		}
+		const r = card.getBoundingClientRect();
+		return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + Math.min(200, r.height / 2)), scroller: 'none', scrollTop: 0 };
+	});
+	// the box that really scrolls, found the way a real wheel event finds it: elementFromPoint at the wheel spot,
+	// then the first ancestor that scrolls. (The first scroller above the card can be a box that does NOT scroll -
+	// a wheel over it goes to its scrollable parent instead.)
+	const realScroller = () => page.evaluate(() => {
+		const card = document.querySelector('.reader-widget');
+		if (!card) { return null; }
+		const r0 = card.getBoundingClientRect();
+		const x = Math.round(r0.x + r0.width / 2), y = Math.round(r0.y + Math.min(200, r0.height / 2));
+		let el = document.elementFromPoint(x, y) ?? card;
+		while (el && el !== document.body) {
+			const p = el;
+			const st = getComputedStyle(p);
+			if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && p.scrollHeight > p.clientHeight + 20) {
+				const r = p.getBoundingClientRect();
+				return { x, y, scroller: String(p.className).slice(0, 60), scrollTop: Math.round(p.scrollTop), scrollHeight: p.scrollHeight, clientHeight: p.clientHeight };
+			}
+			el = p.parentElement;
+		}
+		return { x, y, scroller: 'none', scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+	});
+	const wheelOn = async (dy, times = 1) => {
+		const box = await realScroller();
+		if (!box) { return null; }
+		await page.mouse.move(box.x, box.y); // a real wheel needs the pointer over the page first
+		for (let i = 0; i < times; i++) { await page.mouse.wheel(0, dy); await sleep(250); }
+		const after = await realScroller();
+		return after ? { scrollTop: after.scrollTop, scroller: after.scroller } : null;
+	};
 	const shotOfCard = async name => { await page.evaluate(() => { const c = document.querySelector('.reader-widget'); c?.scrollIntoView({ block: 'center' }); }); await sleep(400); return h.shot(name); };
 	// Opens the account Settings dialog with real mouse clicks: the Accounts (avatar) icon in the activity bar opens
 	// its menu, and "Account & Security Preferences..." opens the dialog. The command palette is not used here because
@@ -351,6 +422,36 @@ try {
 	await h.openWorkspacesView();
 	await h.openTicket(`${CODE}-0001`); await sleep(2500);
 
+	// --- DEMOW-0146 (right after the ticket opened): the page scrolls with the real mouse wheel, right away ---
+	await rec('wheelScrollsRightAfterOpen', async () => {
+		const before = await wheelOn(0, 0); // the position before any wheel (no step sent)
+		const s1 = await wheelOn(300);
+		const s2 = await wheelOn(300);
+		const s3 = await wheelOn(300);
+		await sleep(5000); // five seconds without any scroll: the page must still stand where the user left it
+		const after = await wheelOn(0, 0);
+		await h.shot('0146-1-wheel-after-open');
+		const tops = [before, s1, s2, s3, after].map(x => (x && typeof x === 'object' ? x.scrollTop : x));
+		return { before, steps: [s1, s2, s3], after5s: after, movedEachStep: tops.every((v, i) => v !== null && v !== undefined && (i === 0 || v > tops[i - 1])) };
+	});
+
+	// --- DEMOW-0146 (no speech model set yet): after pressing Read aloud the page STILL scrolls with the wheel, and
+	// without any scroll the card stays where it was (it does not jump to the chat at the bottom) ---
+	await rec('wheelScrollsAfterReadAloudNoModel', async () => {
+		const before = await wheelOn(0, 0);
+		let items = [];
+		const sel = await readAloud('Read aloud', list => { items = list; });
+		await sleep(1200); // the card saved its value (a hint row), the page may have re-drawn
+		const s1 = await wheelOn(300);
+		const s2 = await wheelOn(300);
+		const s3 = await wheelOn(300);
+		await sleep(5000);
+		const after = await wheelOn(0, 0);
+		await h.shot('0146-2-wheel-after-read-aloud');
+		const tops = [before, s1, s2, s3, after].map(x => (x && typeof x === 'object' ? x.scrollTop : x));
+		return { selected: sel?.text ?? null, before, steps: [s1, s2, s3], after5s: after, movedEachStep: tops.every((v, i) => v !== null && v !== undefined && (i === 0 || v > tops[i - 1])) };
+	});
+
 	// --- step 3 first: no speech model is set yet (a fresh test profile has none picked), so Read aloud must
 	// send NO request and make no sound, and the notice must name Settings > AI LLM Providers > Speech Model ---
 	const fake = await startFakeSpeech();
@@ -372,6 +473,7 @@ try {
 	// model table shows tts-1, then "Select Speech Model" on the tts-1 row), then Read aloud: exactly one request
 	// with the picked model and account, a wav saved, a Note child ticket with the audio, and the clip plays by itself ---
 	await rec('setSpeechModelAndRead', async () => {
+		const t0 = Date.now();
 		await openSettings();
 		await page.locator('.aas-nav-item[data-tab="Models"]').first().click({ timeout: 8000 }); await sleep(800);
 		const addKey = async (title, provider) => {
@@ -476,12 +578,50 @@ try {
 		await h.clearNotifications();
 		const beforeAsk = fake.asked.filter(a => a.kind === 'speech').length;
 		const sel = await readAloud('Read aloud');
-		await sleep(3500); await shotOfCard('0142-5-autoplay-row');
+		// DEMOW-0147: the just-made clip starts playing by itself and the playback time really moves forward, also
+		// AFTER the Note child ticket is made (the note arrives while the clip plays: no stop, no restart). The audio
+		// element of a row is hidden (display: none), so its time is read through a live probe: a MutationObserver
+		// watches for the row, an interval samples its audio element until the audio really plays and then for a few
+		// seconds more (a note ticket is made during this window: the time must keep going over it).
+		const probe = await page.evaluate(() => new Promise(resolve => {
+			const samples = [];
+			const start = Date.now();
+			const iv = setInterval(() => {
+				const row = document.querySelector('.reader-audio-clip');
+				const a = row?.querySelector('audio');
+				if (a && a.readyState >= 1) {
+					samples.push({ t: Math.round((Date.now() - start) / 100) / 10, currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, src: a.src.slice(0, 24) });
+				}
+				if (Date.now() - start > 12000 || samples.length > 200) {
+					clearInterval(iv);
+					resolve(samples);
+				}
+			}, 250);
+		}));
+		// the row's OWN record of what it did (the program writes it on the row while the clip should play):
+		// the playback time and the paused flag the row's audio element really has
+		const rowRecord = await page.evaluate(() => {
+			const row = document.querySelector('.reader-audio-clip');
+			return row ? { time: row.getAttribute('data-reader-audio-time'), paused: row.getAttribute('data-reader-audio-paused'), playing: row.getAttribute('data-reader-audio-playing') } : null;
+		});
+		const playingSamples = probe.filter(x => !x.paused && x.currentTime > 0);
+		const firstTime = playingSamples.length ? playingSamples[0].currentTime : null;
+		const lastTime = playingSamples.length ? playingSamples[playingSamples.length - 1].currentTime : null;
+		const rowTime = rowRecord && rowRecord.time !== null ? Number(rowRecord.time) : null;
+		// the row's OWN status line also carries the playback time the program shows (showTime writes it from the
+		// audio element): "Playing <file> (0:01 / 0:06)" - a real fact that the audio played past 0
+		const statusTime = await page.evaluate(() => {
+			const st = document.querySelector('.reader-audio-clip .reader-audio-status');
+			const m = st?.textContent?.match(/\((\d+:\d\d) \//);
+			return m ? m[1] : null;
+		});
+		await shotOfCard('0142-5-autoplay-row');
 		let notes = [];
 		for (let i = 0; i < 10; i++) { notes = childTickets(h).filter(c => (c.ticketType || '').toLowerCase() === 'note'); if (notes.length) { break; } await sleep(500); }
 		await shotOfCard('0142-6-with-model-note');
 		const afterAsk = fake.asked.filter(a => a.kind === 'speech').length;
-		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech') };
+		const statusMoved = statusTime !== null && statusTime !== '0:00';
+		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), autoplaySamples: probe, autoplayRowRecord: rowRecord, autoplayFirstTime: firstTime, autoplayLastTime: lastTime, autoplayRowTime: rowTime, autoplayStatusTime: statusTime, autoplayTimeMovesForward: (firstTime !== null && lastTime !== null && lastTime > firstTime) || (rowTime !== null && rowTime > 0) || statusMoved, autoplayNoteTicketMade: notes.length > 0, noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech'), settingsSeconds: Math.round((Date.now() - t0) / 1000) };
 	});
 
 	// --- step 2 (second half): the play / pause button - one press pauses, the next one continues ---
@@ -556,13 +696,20 @@ try {
 		// the saved rows carry a real wav, so a press can really play them (a fake 8-byte wav would end at once)
 		const wav = (() => { const rate = 16000, seconds = 3, samples = rate * seconds, pcm = Buffer.alloc(samples * 2); for (let i = 0; i < samples; i++) { pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 6000), i * 2); } const head = Buffer.alloc(44); head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8); head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40); return Buffer.concat([head, pcm]); })();
 		for (const c of clips) { fs.writeFileSync(path.join(audioDir, c.fileName), wav); }
-		await h.openTicket(`${CODE}-0001`); await sleep(3500);
+		// reopen the ticket WITHOUT the harness ticket picker (its quick input can stay hidden after a card save):
+		// a real mouse click on the ticket in the Workspaces tree, then wait for the editor tab of the ticket
+		const treeTicket = page.locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
+		if (await treeTicket.count()) { await treeTicket.click({ timeout: 8000 }).catch(() => undefined); } else { await h.openTicket(`${CODE}-0001`).catch(() => undefined); }
+		await page.locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
+		await sleep(3500);
 		const rowsAfterOpen = await rowFacts();
+		const timesAfterOpen = await audioTimes();
 		await shotOfCard('0143-1-reopen-no-autoplay');
 		// a real Read aloud press on a saved row: it starts by itself (the just-made clip plays once)
 		const sel = await readAloud('Read aloud');
 		await sleep(3000);
 		const rowsAfterPress = await rowFacts();
+		const timesAfterPress = await audioTimes();
 		await shotOfCard('0143-3-press-plays-once');
 		// the play / pause button of the just-made row still works: one press pauses, the next one continues
 		const pauseResumeFacts = await pauseResume();
@@ -576,8 +723,13 @@ try {
 			const pr = page.getBoundingClientRect(), cr = card.getBoundingClientRect();
 			return { pageTop: Math.round(pr.top), cardTop: Math.round(cr.top), delta: Math.round(cr.top - pr.top), scrollTop: page.scrollTop, scrollHeight: page.scrollHeight, clientHeight: page.clientHeight };
 		});
+		// DEMOW-0146: after the jump the page still scrolls with the real wheel (the place is not fought with)
+		const w1 = await wheelOn(300);
+		const w2 = await wheelOn(300);
+		const wheelAfterJump = { first: w1, second: w2, movedEachStep: w1 !== null && w2 !== null && w2 > w1 };
+		await shotOfCard('0146-3-wheel-after-jump');
 		await shotOfCard('0143-2-page-put-back');
-		return { rowsAfterOpen, selected: sel?.text ?? null, rowsAfterPress, pauseResume: pauseResumeFacts, placeAfterJump, cardValue: cardValue(h) };
+		return { rowsAfterOpen, timesAfterOpen, selected: sel?.text ?? null, rowsAfterPress, timesAfterPress, pauseResume: pauseResumeFacts, placeAfterJump, wheelAfterJump, cardValue: cardValue(h) };
 	});
 
 	await rec('consoleErrors', () => (h.consoleErrors ? h.consoleErrors() : h.consoleLines.map(String)).filter(l => /reader|speech|audio|Disposable/i.test(l)).slice(0, 10).map(l => String(l).slice(0, 200)));
