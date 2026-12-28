@@ -325,6 +325,8 @@ export const isLeftToTheEnd = (r: ICaseOutcome | undefined) => r?.got === 'not_r
 export const DID_NOT_PASS = ': it did not pass';
 /** AI-64: so begins the note that something was changed that nobody asked for. */
 export const UNASKED = 'Changed though nobody asked for it, and left as it is: ';
+/** These notes of this round (what an earlier one said may be put back since). */
+export const unaskedNow = (job: IJob) => job.notes.filter(n => n.at >= job.begun && n.text.startsWith(UNASKED)).map(n => n.text);
 /** AI-36: nobody could see by a test whether a file the request names is there and right. */
 export const isUpToTheRequest = (r: ICaseOutcome) => r.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST) && !r.why.startsWith(NOT_AGAIN);
 

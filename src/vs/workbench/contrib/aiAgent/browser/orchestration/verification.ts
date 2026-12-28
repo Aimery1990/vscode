@@ -23,10 +23,10 @@ import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { brokenLine, caseNamed, correctedLines, IJudgeReply, isLook, newExpected, notAgain, notNow, SKIPPED } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
-import { countedCases, currentAttempt, currentPlan, ICaseOutcome, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
+import { countedCases, currentAttempt, currentPlan, FINISHED_STEPS, ICaseOutcome, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
-import { isLeftToTheEnd, isNoFault, JUDGE_NAMED, leftToTheEnd, stillCounts } from '../../common/orchestration/jobText.js';
+import { DID_NOT_PASS, isLeftToTheEnd, isNoFault, JUDGE_NAMED, leftToTheEnd, stillCounts } from '../../common/orchestration/jobText.js';
 import { formatClockTime } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { keyOfStart } from '../../common/orchestration/sharedStart.js';
 import { isAskedFor, isNamedFor, maybeResult, upToTheRequest, withoutQuestion } from '../../common/orchestration/testResults.js';
@@ -738,6 +738,10 @@ export class Verification {
 						failed.push({ c, r: { ...r, got: 'fail', why: gone(r.why), ...(r.inFull ? { inFull: { ...r.inFull, why: gone(r.inFull.why ?? r.why) } } : {}) } });
 					} else if (r.got !== 'pass') {
 						none.push(c);
+						// (a file of results that is another one now: the Verifier is told, and says whether it was to stay)
+						if (!run.lacks && outcomeOf(currentAttempt(stepOf(this.e.store.job, stepOfId(c.id))!), c.id)?.got === 'pass') {
+							this.opens(c, r);
+						}
 					}
 					this.noteLate(c, r);
 				}
@@ -772,15 +776,29 @@ export class Verification {
 		return c.before?.got === 'pass' || !!step?.attempts.some(a => ['pass', 'fail'].includes(outcomeOf(a, c.id)?.got ?? '')) || (!!old && this.endedBefore(old));
 	}
 
-	/** What was written after the last attempt of its step has no result yet, or one from before a repair. AI-64: a step left it to the end, or was taken although it failed: what it gives now counts. */
+	/** AI-64: a test that passed at its step fails now, or gives no result any more, and nobody works on it: its step says so. False: that step is not finished. */
+	opens(c: IJobCase, r: Got): boolean {
+		const { store } = this.e;
+		const home = stepOf(store.job, stepOfId(c.id));
+		const last = home && currentAttempt(home);
+		if (!last || !FINISHED_STEPS.includes(home.state)) {
+			return false;
+		}
+		const had = outcomeOf(last, c.id);
+		store.add({ e: 'got', on: home.id, n: last.n, ...r, ...(had?.got === 'pass' || had?.worked ? { worked: true } : {}) });
+		store.add({ e: 'step_state', id: home.id, state: 'unproven', why: `Not checked: ${inOneLine([`${c.what}${r.got === 'fail' ? DID_NOT_PASS : r.why ? ` (${withoutQuestion(r.why)})` : ''}`, (home.stateWhy ?? '').replace(/^Not checked: /, '')].filter(x => x))}` });
+		return true;
+	}
+
+	/** What was written after the last attempt of its step has no result yet, or one from before a repair. AI-64: a step had no result of it, or was taken although it failed: what it gives now counts. (That it gives none now does not take a failure back.) */
 	private noteLate(c: IJobCase, r: Got): void {
 		const { store } = this.e;
 		const home = stepOf(store.job, stepOfId(c.id));
 		for (const step of taskOf(store.job, taskOfId(c.id))?.steps ?? []) {
 			const attempt = currentAttempt(step);
 			const had = outcomeOf(attempt, c.id);
-			if (attempt && (isLeftToTheEnd(had) || (had?.got !== r.got && ((step === home && c.late) || had?.got === 'fail')))) {
-				store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
+			if (attempt && (had?.got === 'fail' ? r.got === 'pass' : had?.got === 'not_run' ? r.got !== had.got || r.why !== had.why : (step === home && c.late && had?.got !== r.got))) {
+				store.add({ e: 'got', on: step.id, n: attempt.n, ...r, ...(had?.worked && r.got !== 'pass' ? { worked: true } : {}) });
 				// (nothing is open any more; that the words of its report were not read, because a test had failed, says nothing about the work)
 				const isFine = (x: ICaseOutcome) => x.got === 'pass' || isNoFault(step, attempt, x.id) || step.cases.some(o => o.id === x.id && (o.out || (o.how === 'auto' && x.got === 'not_run')));
 				if (step.state === 'unproven' && !step.stateWhy?.includes(JUDGE_NAMED) && countedCases(step).every(x => x.how === 'auto' || outcomeOf(attempt, x.id)) && attempt.check.every(isFine)) {

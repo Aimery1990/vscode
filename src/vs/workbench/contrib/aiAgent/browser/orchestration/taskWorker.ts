@@ -18,7 +18,7 @@ import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestrati
 import { FailuresAgain } from '../../common/orchestration/failuresAgain.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, ICaseOutcome, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { DID_NOT_PASS, isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
@@ -1005,8 +1005,8 @@ export class TaskWorker {
 	private async accept(step: IJobStep, attempt: IJobAttempt, report: IReported): Promise<string | undefined> {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
-		// (AI-64: a test of an earlier step fails now, and nobody puts it right any more: it is that step that is not all done, for whoever reads it)
-		const broken = later.filter(c => !c.out && outcomeOf(attempt, c.id)?.got === 'fail' && this.breaks(c, outcomeOf(attempt, c.id)!));
+		// (AI-64: a test of an earlier step fails now, or gives no result any more, and nobody puts it right: it is that step that is not all done, for whoever reads it)
+		const broken = later.filter(c => { const r = outcomeOf(attempt, c.id)!; return !c.out && (r.got === 'fail' || r.worked) && this.e.checks.opens(c, r); });
 		const unproven = [...countedCases(step), ...later.filter(c => !broken.includes(c))].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(step, attempt, c.id) : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.got === 'fail' ? DID_NOT_PASS : ''}${r?.why ? ` (${withoutQuestion(r.why)})` : ''}`);
 		// (the program took it because the Judge could not be used: nobody looked whether what the Judge had named since the look before is there now)
 		const first = attempt.judgment?.by === 'program' ? lookBefore(step, attempt) : undefined;
@@ -1027,18 +1027,6 @@ export class TaskWorker {
 			this.e.setAnswer(report.answer.value);
 		}
 		return this.close(report.by === 'text' || report.by === 'tool');
-	}
-
-	/** The result stands in the step the test belongs to. False: that one is not finished. */
-	private breaks(c: IJobCase, r: ICaseOutcome): boolean {
-		const home = this.task.steps.find(s => s.cases.includes(c));
-		const last = home && currentAttempt(home);
-		if (!last || !FINISHED_STEPS.includes(home.state)) {
-			return false;
-		}
-		this.store.add({ e: 'got', on: home.id, n: last.n, ...r, ...(outcomeOf(last, c.id)?.got === 'pass' ? { worked: true } : {}) });
-		this.store.add({ e: 'step_state', id: home.id, state: 'unproven', why: `Not checked: ${inOneLine([`${c.what}${DID_NOT_PASS}`, (home.stateWhy ?? '').replace(/^Not checked: /, '')].filter(x => x))}` });
-		return true;
 	}
 
 	/** Every step is accepted. `reported`: by the Executor itself. What it still has to do: a commit, the final answer; undefined: nothing, the task is done. */

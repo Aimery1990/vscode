@@ -184,8 +184,8 @@ suite('AI-36 a test leaves results', () => {
 			}
 		});
 		const r = await b.run();
-		assert.deepStrictEqual([r.stopReason, b.store.job.tasks[0].steps.map(s => s.state), b.files.get(SEEN), b.count('judge')], ['done', ['accepted', 'unproven'], 'red', 0], b.story().join('\n'));
-		assert.match(b.store.job.tasks[0].steps[1].stateWhy ?? '', /seen\.txt says something else than the one the test made \(.*\), so the test does not show whether it is right/);
+		assert.deepStrictEqual([r.stopReason, b.store.job.tasks[0].steps.map(s => s.state), b.files.get(SEEN), b.count('judge')], ['done', ['unproven', 'accepted'], 'red', 0], b.story().join('\n'));
+		assert.match(b.store.job.tasks[0].steps[0].stateWhy ?? '', /seen\.txt says something else than the one the test made \(.*\), so the test does not show whether it is right/);
 	});
 
 	test('the command prints that all is well: the Judge is asked all the same, and the worker who is sent back reads which file is not there, or is older than the code', async () => {

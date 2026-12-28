@@ -313,6 +313,8 @@ export interface IJobTask {
 	state: TaskState;
 	/** It was set aside, and is tried once more now that nothing else can run; it is not tried a third time in this round. */
 	secondRound?: boolean;
+	/** When the user pressed Continue the last time since it was made: how often it was sent back or planned anew counts from there. */
+	continued?: string;
 	stateWhy?: string;
 	readonly at: string;
 	startedAt?: string;
@@ -381,6 +383,8 @@ export interface IJob {
 	readonly id: string;
 	readonly at: string;
 	round: number;
+	/** When this round began: the first run, or the user pressed Continue. */
+	begun: string;
 	request: string;
 	/** The Rules of the card in this run, as the user wrote them (a run from before UI-220, and a chat: none). Only for the user to read. */
 	ownRules?: string;
@@ -512,7 +516,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
-		id, at, round: 1, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], tasks: [],
+		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], tasks: [],
 		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], looks: [], asking: []
 	};
 }
@@ -638,6 +642,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 	switch (ev.e) {
 		case 'start':
 			job.round = Math.max(job.round, ev.round);
+			job.begun = ev.at;
 			job.request = ev.request || job.request;
 			job.model = ev.model ?? job.model;
 			job.end = undefined;
@@ -646,7 +651,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.tasks.forEach(t => t.secondRound = undefined);
 			endAttempts(job, ev.at);
 			// (what the user clicked in a run that is over)
-			job.tasks.forEach(t => { t.startNow = undefined; });
+			job.tasks.forEach(t => { t.startNow = undefined; t.continued = ev.at; });
 			return true;
 		case 'own_rules':
 			job.ownRules = ev.text;

@@ -10,7 +10,7 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
 import { COMPARES, countedCases, currentAttempt, ICaseOutcome, IJobCase, IJobRequirement, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
 import { acceptRequest, IAcceptReply, quotable, readAccept } from '../../common/orchestration/jobPrompts.js';
-import { failedAtLast, isLeftToTheEnd, isNotNeeded, onlyTold, UNASKED } from '../../common/orchestration/jobText.js';
+import { failedAtLast, isNotNeeded, onlyTold, UNASKED, unaskedNow } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine, oneLine, wordsOf } from '../../common/orchestration/textParts.js';
 import { PointCheck } from './pointCheck.js';
@@ -206,9 +206,9 @@ export class Acceptance {
 	/** AI-64: nobody asked for this change. It stays, and the user hears of it. */
 	private tell({ what, was }: IReview['changed'][number]): void {
 		const { store } = this.e;
-		// (the second look says it again, in other words)
-		if (!store.job.notes.some(n => n.text.startsWith(UNASKED) && saysIt([...wordsOf(what)], wordsOf(n.text)))) {
-			store.add({ e: 'note', text: `${UNASKED}${oneLine(what)} (before the work: ${oneLine(was.replace(/^[-+]/gm, ''), 140)})` });
+		const text = `${UNASKED}${oneLine(what)} (before the work: ${oneLine(was.replace(/^[-+]/gm, ''), 140)})`;
+		if (!unaskedNow(store.job).includes(text)) {
+			store.add({ e: 'note', text });
 		}
 	}
 
@@ -220,7 +220,7 @@ export class Acceptance {
 	}
 
 	/**
-	 * Every test of the finished work, when several tasks changed files, and what a step had left for the end; the same after
+	 * Every test of the finished work, when several tasks changed files, and what gave no result at its step; all of them after
 	 * the round of rework. (Only one whose files are known, and are as they were when it passed, does not run: TestMemory.)
 	 */
 	private async runAgain(done: readonly IJobTask[]): Promise<readonly IBroken[]> {
@@ -230,9 +230,9 @@ export class Acceptance {
 		// (the last step of a task that was split into others is one of its own)
 		for (const t of [...done, ...store.job.tasks.filter(t => t.state === 'completed' && !done.includes(t))]) {
 			// (the last step of a task leaves out the tests of the steps before it as well)
-			const isLeft = (c: IJobCase) => planSteps(t).some(s => isLeftToTheEnd(outcomeOf(currentAttempt(s), c.id)));
+			const isLeft = (c: IJobCase) => planSteps(t).some(s => outcomeOf(currentAttempt(s), c.id)?.got === 'not_run');
 			for (const c of planSteps(t).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file')) {
-				if (isLeft(c) || this.isTriedAgain(t, c) || (changed.length > 1 && changed.includes(t))) {
+				if (this.round || isLeft(c) || this.isTriedAgain(t, c) || (changed.length > 1 && changed.includes(t))) {
 					of.set(c, t);
 				}
 			}

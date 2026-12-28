@@ -20,7 +20,7 @@ export const CONTROL = {
 	roundsPerStep: 3,
 	/** replan: only with fewer plan versions in a row without a finished step. (AI-64: one other plan.) */
 	plansWithoutGain: 2,
-	/** AI-64: and never more plan versions of a task than this, whatever they finished: each may finish a step and then stop at the next one. */
+	/** AI-64: and never more plan versions of a task than this since the user pressed Continue, whatever they finished: each may finish a step and then stop at the next one. */
 	plansPerTask: 4,
 	/** Who still reads after so many model turns is asked for the plan. */
 	planTurns: 40,
@@ -194,7 +194,7 @@ export function sentBack(task: IJobTask, step: IJobStep): { readonly work: numbe
 	const since = step.attempts.slice(Math.max(0, at));
 	const n = (d: Decision) => since.filter(a => a.judgment?.decision === d).length;
 	const isFirst = at < 0 && task.steps.find(s => s.v === step.v) === step;
-	const before = isFirst ? task.steps.findLast(s => s.v === step.v - 1 && s.attempts.at(-1)?.judgment?.decision === 'replan') : undefined;
+	const before = isFirst ? task.steps.findLast(s => s.v === step.v - 1 && s.attempts.some((a, i) => i === s.attempts.length - 1 && a.judgment?.decision === 'replan' && a.judgment.at >= (task.continued ?? ''))) : undefined;
 	const had = before ? sentBack(task, before) : { work: 0, tests: 0 };
 	return { work: had.work + n('retry') + n('replan'), tests: had.tests + n('revise') };
 }
@@ -394,23 +394,21 @@ export function onlyDoubts(task: IJobTask, step: IJobStep, attempt: IJobAttempt)
 
 // ----- which decisions are open -----
 
-/** The plan versions since the user pressed Continue, and those in a row, the newest included, of which no step was finished. */
-function plansOf(task: IJobTask): { readonly all: number; readonly row: number } {
-	let [all, row] = [0, 0];
+/** The plan versions in a row, the newest included, of which no step was finished. */
+function plansWithoutGain(task: IJobTask): number {
+	let row = 0;
 	for (const { v } of task.plans) {
 		const own = task.steps.filter(s => s.v === v);
 		const resumed = own.some(s => s.attempts.some(a => a.start === 'resume'));
-		all = resumed ? 1 : all + 1;
 		// (a step that was only taken because it had been sent back often enough is no gain)
 		row = own.some(s => FINISHED_STEPS.includes(s.state) && !failedAtLast(s).length) ? 0 : resumed ? 1 : row + 1;
 	}
-	return { all, row };
+	return row;
 }
 
 /** `oldBuild`: the tests tried the program as it was before the last change, so they say nothing about it. */
 export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt, oldBuild = false): Decision[] {
 	const by = attempt.report?.by;
-	const plans = plansOf(task);
 	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail').length;
 	// a checkpoint goes on while something moves; who only repeats itself (a stall) never goes on as it is
 	// (AI-37: unless everything passes: then it is told once more to finish)
@@ -422,7 +420,7 @@ export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, att
 		// (with an old program once more, not for ever: perhaps nothing had to be built)
 		retry: mayBeSentBack(task, step) && withoutGain(step, attempt, 'none') < CONTROL.attemptsWithoutGain + (oldBuild ? 1 : 0) && (oldBuild || !sameAgain(step, attempt)),
 		revise: mayBeSentBack(task, step),
-		replan: plans.row < CONTROL.plansWithoutGain && plans.all < CONTROL.plansPerTask,
+		replan: plansWithoutGain(task) < CONTROL.plansWithoutGain && task.plans.filter(p => p.at >= (task.continued ?? '')).length < CONTROL.plansPerTask,
 		block: true,
 		abort: (task.plans.length > 1 || attempt.report?.kind === 'impossible') && !onlyDoubts(task, step, attempt)
 	};

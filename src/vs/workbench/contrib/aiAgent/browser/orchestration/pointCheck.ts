@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Sequencer } from '../../../../../base/common/async.js';
-import { leafTasks } from '../../common/orchestration/jobModel.js';
+import { IJobTask, leafTasks } from '../../common/orchestration/jobModel.js';
 import { IClaim, IMaterial, IPointReply, partOfRequest, pointsAgainRequest, pointsCheckRequest, pointsRequest, readPointCheck, readPoints } from '../../common/orchestration/jobPrompts.js';
 import { POINTS_CHECK_PROMPT, POINTS_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { numberedPoints, oneLine } from '../../common/orchestration/textParts.js';
@@ -64,17 +64,21 @@ export class PointCheck {
 		return Promise.all(todo.map(async d => ({ document: d.name, faults: await this.read(d.name, d.points, d.asked, material) }))).then(all => all.filter(d => this.goesOn(d.document)));
 	}
 
-	/** The points that are still wrong and are not worked on any more. `all`: none is. */
+	/** The points that are still wrong and are not worked on any more. `all`: none is. (One whose task is done, and that nobody read again: its own test passed.) */
 	open(all: boolean): { readonly point: string; readonly why: string }[] {
 		const last = new Map(this.e.store.job.readings.map(r => [r.of, r]));
-		return [...last.values()].filter(r => all || !this.goesOn(r.of)).flatMap(r => r.wrong.map((point, i) => ({ point, why: r.why[i] }))).filter(p => !this.wasRight(p.point));
+		return [...last.values()].filter(r => all || !this.goesOn(r.of)).flatMap(r => r.wrong.map((point, i) => ({ point, why: r.why[i] })).filter(p => !this.wasRight(p.point) && !(this.goesOn(r.of) && this.taskFor(p.point)?.state === 'completed')));
 	}
 
 	/** The Judge showed with the words of the document that what had named the point wrong was wrong itself. */
 	private wasRight(point: string): boolean {
-		const task = this.e.store.job.tasks.findLast(t => t.proofs && t.doneWhen.includes(point));
+		const task = this.taskFor(point);
 		const command = task?.proofs![task.doneWhen.indexOf(point)];
 		return !!task?.steps.some(s => s.cases.some(c => c.command === command && c.out));
+	}
+
+	private taskFor(point: string): IJobTask | undefined {
+		return this.e.store.job.tasks.findLast(t => t.proofs && t.doneWhen.includes(point));
 	}
 
 	private goesOn(name: string): boolean {
