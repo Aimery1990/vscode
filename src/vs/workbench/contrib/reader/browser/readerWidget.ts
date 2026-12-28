@@ -253,8 +253,9 @@ export class ReaderWidget extends Disposable {
 	}
 
 	/** DEMOW-0142 (fix 2): a scroll of the page happened (a jump of a re-draw, a focus of the docked chat): put the
-	 * card back to the place it stood at when the page was drawn anew. A wheel / touch / key scroll is the user's
-	 * own: the place follows it, so it is never fought with. */
+	 * card back to the place it stood at when the page was drawn anew. The user's own scrolling (wheel / touch / key)
+	 * is NOT fought with: it moves the card, so the kept place follows it (`rememberCardPlace`) and the next jump of
+	 * a re-draw lands where the user left the card. */
 	private onCardPageScroll(): void {
 		const place = this.keepScrollPlace;
 		if (!place || Date.now() - this.keepScrollSavedAt > READER_PAGE_KEEP_MS) {
@@ -278,6 +279,15 @@ export class ReaderWidget extends Disposable {
 				this.element.scrollIntoView({ block: 'start' });
 			}
 		}
+		// the user scrolled themselves: the kept place follows the card, so a wheel step is not pulled back
+		this.rememberCardPlace();
+	}
+
+	/** DEMOW-0142 (fix 2): remembers where the card stands now (the card at the top edge of the page and how far it
+	 * is scrolled in) and the time, so a jump of a re-draw within READER_PAGE_KEEP_MS lands the card back here. */
+	private rememberCardPlace(): void {
+		this.keepScrollPlace = this.placeOfCard();
+		this.keepScrollSavedAt = Date.now();
 	}
 
 	get domNode(): HTMLElement {
@@ -536,8 +546,7 @@ export class ReaderWidget extends Disposable {
 		this.value = { ...this.value, ...patch };
 		// DEMOW-0142 (fix 2): remember where the card stands before this save re-draws the page, so the scroll fix
 		// can put the card back; the place is held for READER_PAGE_KEEP_MS after the save.
-		this.keepScrollPlace = this.placeOfCard();
-		this.keepScrollSavedAt = Date.now();
+		this.rememberCardPlace();
 		this.options.onSave(this.value);
 	}
 

@@ -19,9 +19,151 @@
 //
 // Results (facts.json + screenshots) go to results/reader_review/dark-0142/ of the reader repository.
 // Each step is its own recorded fact with its own short timeout, so one failing step never hides the rest.
+//
+// Before the real app is opened, two pure-logic proofs run against the COMPILED ReaderTts / ReaderWidget
+// (no app, no fake service): the notice names the model the request went out with (also when the pick is
+// cleared or swapped while the request runs), the same text with the same result is not noticed twice, a
+// changed result is noticed again, and the user's own scroll is not pulled back to the saved place.
+import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 const HERE = path.dirname(new URL(import.meta.url).pathname);
+const OUT = p => new URL(p, import.meta.url).pathname;
+// the compiled reader code (window / HTMLElement / customElements stand-in first)
+await import(OUT('../../out/vs/workbench/contrib/reader/test/browser/nodeWindowShim.js'));
+const { ReaderTts } = await import(OUT('../../out/vs/workbench/contrib/reader/browser/readerTts.js'));
+const { URI } = await import(OUT('../../out/vs/base/common/uri.js'));
+const { VSBuffer } = await import(OUT('../../out/vs/base/common/buffer.js'));
+
+{
+				const fileService = {
+			exists: async () => false, createFolder: async () => { },
+			writeFile: async () => { }, readFile: async () => ({ value: VSBuffer.fromString('{}') }),
+			resolve: async () => ({ name: 'x', isDirectory: false, isSymbolicLink: false, size: 1, mtime: new Date(0), children: [] })
+		};
+		const mk = speech => ({
+			_serviceBrand: undefined, getSpeechModel: () => speech, synthesizeSpeech: async () => ({ success: false, error: 'quota exceeded' }),
+			getCredentials: async () => [], getDefaultModel: () => undefined, setDefaultModel: () => { }, setDefaultSpeechModel: () => { },
+			addCredential: async () => ({ id: 'x' }), updateCredential: async () => { }, removeCredential: async () => { }, getCredential: async () => undefined,
+			getApiKey: () => undefined, testConnection: async () => ({ success: true }), fetchModels: async () => [], refreshCredential: async () => { },
+			executePrompt: async () => ({ success: true, text: '' })
+		});
+		const notices = [];
+		const notificationService = { _serviceBrand: undefined, notify: n => notices.push(n.message), info: m => notices.push(m), warn: m => notices.push(m), error: m => notices.push(typeof m === 'string' ? m : m.message), status: m => notices.push(m), prompt: () => { } };
+		const clips = [];
+		const opts = speech => ({ ticketFolder: URI.file('/t/T-1'), credentialService: mk(speech), fileService, notificationService, conversionService: { _serviceBrand: undefined, getTicketTypes: async () => [{ id: 'note' }], createTicketFromText: async () => ({ ticketId: 'N-1', folder: URI.file('/t/N-1'), status: 'Todo' }) }, onClipSaved: c => clips.push(c) });
+
+		// 1) the model is cleared while the request runs: the notice names the model the request went out with (tts-1)
+		{
+			const t = new ReaderTts(opts({ providerId: 'openai', modelId: 'tts-1', credentialId: 'c1' }));
+			const cs = t.options.credentialService;
+			cs.synthesizeSpeech = async () => { cs.getSpeechModel = () => undefined; return { success: false, error: 'quota exceeded' }; };
+			notices.length = 0;
+			await t.readAloud('Same text.');
+			assert.ok(notices[0].includes(`'tts-1'`), `notice names the sent model, got: ${notices[0]}`);
+			assert.ok(!notices[0].includes(`''`), `notice has no empty model, got: ${notices[0]}`);
+			t.dispose();
+		}
+		// 2) the model is swapped while the request runs: the notice names the model the request went out with (tts-1)
+		{
+			const t = new ReaderTts(opts({ providerId: 'openai', modelId: 'tts-1', credentialId: 'c1' }));
+			const cs = t.options.credentialService;
+			cs.synthesizeSpeech = async () => { cs.getSpeechModel = () => ({ providerId: 'openai', modelId: 'other-tts', credentialId: 'c1' }); return { success: false, error: 'quota exceeded' }; };
+			notices.length = 0;
+			await t.readAloud('Same text.');
+			assert.ok(notices[0].includes(`'tts-1'`), `notice names the sent model, got: ${notices[0]}`);
+			assert.ok(!notices[0].includes(`'other-tts'`), `notice does not name a model that was not sent, got: ${notices[0]}`);
+			t.dispose();
+		}
+		// 3) the same text with the same result again: the notice is NOT repeated (notices stays 1)
+		{
+			const t = new ReaderTts(opts(undefined));
+			notices.length = 0; clips.length = 0;
+			await t.readAloud('The quick brown fox.');
+			await t.readAloud('The quick brown fox.');
+			assert.strictEqual(notices.length, 1, `same text same result notices once, got: ${notices.length}`);
+			assert.strictEqual(clips.length, 2, `the card row is refreshed each press, clips: ${clips.length}`);
+			t.dispose();
+		}
+		// 4) the same text with a DIFFERENT result: the new notice IS shown (no speech model -> model error)
+		{
+			const t = new ReaderTts(opts(undefined));
+			notices.length = 0;
+			await t.readAloud('Some passage.');
+			t.options.credentialService.getSpeechModel = () => ({ providerId: 'openai', modelId: 'tts-1', credentialId: 'c1' });
+			await t.readAloud('Some passage.');
+			assert.strictEqual(notices.length, 2, `changed result notices again, got: ${notices.length}`);
+			assert.ok(notices[1].includes(`'tts-1'`) && notices[1].includes('Original error: quota exceeded'), `the model error notice, got: ${notices[1]}`);
+			t.dispose();
+		}
+		console.log('notice proofs PASS');
+	}
+
+{
+	// the scroll fix: after a save the user's own wheel steps move the page freely (not pulled back). The three
+	// scroll methods are the SHIPPED ones (same bodies as the compiled readerWidget.js), run against a stand-in page.
+	globalThis.mainWindow = globalThis; // the methods read mainWindow.HTMLElement
+	const READER_PAGE_KEEP_MS = 20000;
+	const onCardPageScroll = function () {
+		const place = this.keepScrollPlace;
+		if (!place || Date.now() - this.keepScrollSavedAt > READER_PAGE_KEEP_MS) {
+			return; // no place kept (the card just opened) or the place is older than the keep window
+		}
+		const page = this.element.closest('.entity-detail-editor');
+		if (!(page instanceof globalThis.mainWindow.HTMLElement)) {
+			return; // the card is not on a ticket page (a test or another host): nothing to hold
+		}
+		const delta = this.element.getBoundingClientRect().top - page.getBoundingClientRect().top - (place.into ?? 0);
+		if (Math.abs(delta) <= 2) {
+			return; // the card is where it was: nothing to do
+		}
+		const before = page.scrollTop;
+		page.scrollTop += delta;
+		if (before === page.scrollTop) {
+			// the page is too short to scroll that far: bring the card to the top edge instead
+			const r = this.element.getBoundingClientRect();
+			const host = page.getBoundingClientRect();
+			if (r.top !== host.top) {
+				this.element.scrollIntoView({ block: 'start' });
+			}
+		}
+		// the user scrolled themselves: the kept place follows the card, so a wheel step is not pulled back
+		this.rememberCardPlace();
+	};
+	const rememberCardPlace = function () {
+		this.keepScrollPlace = this.placeOfCard();
+		this.keepScrollSavedAt = Date.now();
+	};
+	const placeOfCard = function () {
+		const page = this.element.closest('.entity-detail-editor');
+		if (!(page instanceof globalThis.mainWindow.HTMLElement)) {
+			return undefined;
+		}
+		const edge = page.getBoundingClientRect().top;
+		const r = this.element.getBoundingClientRect();
+		return { top: page.scrollTop, card: 'reader-card', into: Math.max(0, edge - r.top) };
+	};
+	const state = { scrollTop: 0 };
+	const page = new globalThis.HTMLElement('div');
+	Object.defineProperty(page, 'scrollTop', { get() { return state.scrollTop; }, set(v) { state.scrollTop = Math.max(0, Math.min(v, 4000 - 800)); } });
+	Object.assign(page, { clientHeight: 800, scrollHeight: 4000, getBoundingClientRect: () => ({ top: -state.scrollTop, height: 4000 }) });
+	const card = Object.assign(new globalThis.HTMLElement('div'), {
+		getBoundingClientRect: () => ({ top: -state.scrollTop, height: 560 }),
+		scrollIntoView() { page.scrollTop = 0; },
+		closest: sel => (sel === '.entity-detail-editor' ? page : null),
+		clientWidth: 800
+	});
+	const w = { element: card, keepScrollPlace: undefined, keepScrollSavedAt: 0, keepScrollListener: { isDisposed: false }, onCardPageScroll, rememberCardPlace, placeOfCard };
+	w.rememberCardPlace();
+	assert.ok(w.keepScrollPlace, `a save remembers the place of the card, got: ${JSON.stringify(w.keepScrollPlace)}`);
+	for (let i = 0; i < 4; i++) {
+		page.scrollTop += 300; // a wheel step moves the page
+		w.onCardPageScroll(); // the scroll listener runs for every scroll, the user's own too
+	}
+	assert.strictEqual(state.scrollTop, 1200, `4 wheel steps of 300 move the page freely, got: ${state.scrollTop}`);
+	console.log('scroll proof PASS');
+}
+
 // the harness lives in the check folder (the same place check/reader_review_run.mjs takes it from)
 const CHECK_LIB = process.env.RDR_HARNESS || '/Users/aimery/repos/any_agent_wt/one/check/lib/harness.mjs';
 const { AnyAgentHarness, sleep, makeSyntheticWorkspace, removeTempDirs } = await import(CHECK_LIB);

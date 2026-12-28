@@ -82,9 +82,8 @@ export class ReaderTts extends Disposable {
 		}
 		// DEMOW-0142 (fix 3): reading the same selection again with the SAME result refreshes the row that is
 		// already on the card and notices nothing; a DIFFERENT result for the same text (for example no speech
-		// model first, then a model error after setting one) is noticed again. So the message of the last read is
-		// remembered here, and a press whose outcome changed is a new notice (the card replaces the row of the text).
-		const repeat = (message: string | undefined) => this.lastText === trimmed && this.lastMessage === message;
+		// model first, then a model error after setting one) is noticed again. The repeat check lives in the two
+		// places that notice (the hint below and `reportFailure`), so it compares the FINAL message.
 		// DEMOW-0142: only the speech model the user set is used. A chat model, another key and the browser's own voice
 		// are never tried; when none is set the user is told what is missing and where to set it.
 		const speech = this.options.credentialService.getSpeechModel();
@@ -94,7 +93,7 @@ export class ReaderTts extends Disposable {
 			// the whole message is visible even when the notification toasts cut long text (DEMOW-0142 item 5).
 			// Reading the same text again notices once and keeps one row: the card replaces the row of this text.
 			const message = `No speech model is set up, so Read aloud makes no audio. Set one under ${SPEECH_MODEL_SETTING_PLACE}.`;
-			if (!repeat(message)) {
+			if (!(this.lastText === trimmed && this.lastMessage === message)) {
 				this.options.notificationService.info(message);
 			}
 			this.lastText = trimmed;
@@ -122,13 +121,15 @@ export class ReaderTts extends Disposable {
 			// sentence first, then the original error - in the notification and on the card, so it stays visible.
 			// DEMOW-0142 (fix 5): the sentence and the `Original error:` marker come once; `reason` carries the
 			// error of the service word for word (an `Original error: HTTP 500 ...` line included), so the marker is
-			// only added when the service error does not bring its own.
+			// only added when the service error does not bring its own. The model in the sentence is the one the
+			// request was sent with (`speech.modelId`), not a model read again now (fix: the pick can change while
+			// the request runs).
 			const reason = result.error || 'the speech service returned no audio';
-			this.reportFailure(trimmed, source, page, repeat(reason), reason);
+			this.reportFailure(trimmed, source, page, speech.modelId, reason);
 			return undefined;
 		} catch (err) {
 			const reason = (err as Error | undefined)?.message || String(err);
-			this.reportFailure(trimmed, source, page, repeat(reason), reason);
+			this.reportFailure(trimmed, source, page, speech.modelId, reason);
 			return undefined;
 		}
 	}
@@ -136,9 +137,11 @@ export class ReaderTts extends Disposable {
 	/** One notification (plain sentence + original error) and one card row that keeps the same message visible.
 	 * Reading the same text again with the same message refreshes the row instead of stacking another one (no second
 	 * notice); a different message is noticed again (DEMOW-0142 fix 3). `reason` is the error of the service word for
-	 * word; the plain sentence and the marker are put in front of it once (fix 5). */
-	private reportFailure(text: string, source: string | undefined, page: number | undefined, repeat: boolean, reason: string): void {
-		const message = `Could not generate audio with the speech model '${this.options.credentialService.getSpeechModel()?.modelId ?? ''}'. ${/original error:/i.test(reason) ? reason : `Original error: ${reason}`}`;
+	 * word; the plain sentence (with the model the request went out with) and the marker are put in front of it once
+	 * (fix 5). The repeat check compares the FINAL message, so the same text with the same result is noticed once. */
+	private reportFailure(text: string, source: string | undefined, page: number | undefined, modelId: string, reason: string): void {
+		const message = `Could not generate audio with the speech model '${modelId}'. ${/original error:/i.test(reason) ? reason : `Original error: ${reason}`}`;
+		const repeat = this.lastText === text && this.lastMessage === message;
 		if (!repeat) {
 			this.options.notificationService.error(message);
 		}
