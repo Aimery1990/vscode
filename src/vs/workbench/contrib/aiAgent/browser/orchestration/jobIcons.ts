@@ -38,7 +38,7 @@ export const WAITS_FOR_USER: IJobVisual = { icon: Codicon.commentDiscussion, ton
 const RETRY_LATER: IJobVisual = { icon: Codicon.debugRestart, tone: 'warn' };
 const NEVER_TRIED: IJobVisual = { icon: Codicon.circleSlash, tone: 'muted' };
 /** UI-229: done, but something could not be judged: green like Done, an open circle, nothing like Retry later. */
-const CONDITIONAL: IJobVisual = { icon: Codicon.pass, tone: 'ok' };
+export const CONDITIONAL: IJobVisual = { icon: Codicon.pass, tone: 'ok' };
 
 /** AI-64: taken after enough tries, and a test of it did not pass: somebody has to look at it. */
 const NOT_ALL_DONE: IJobVisual = { icon: Codicon.dash, tone: 'warn' };
@@ -107,6 +107,7 @@ const STANDS_VISUALS: Readonly<Record<Stands, IJobVisual>> = {
 	met: REQUIREMENT_VISUALS.met,
 	partly: REQUIREMENT_VISUALS.partly,
 	not_met: REQUIREMENT_VISUALS.not_met,
+	partly_checked: { icon: Codicon.question, tone: 'muted' },
 	not_checked: { icon: Codicon.question, tone: 'muted' },
 	dropped: REQUIREMENT_VISUALS.dropped
 };

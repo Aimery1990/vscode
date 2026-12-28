@@ -706,7 +706,7 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual(v.all('.job-kind .job-toned').map(el => [textOf(el), el.classList.contains(toneClass('bad'))]), [['1 not met', true], ['1 failed', true], ['14 could not be judged', false]]);
 
 		v.kind('checks');
-		assert.deepStrictEqual([v.texts('.job-judged > .job-text').length, v.all('.job-judged > .job-point').length, v.all('.job-judged > .job-long-point').length, v.texts('.job-judged > .job-same')], [1, 1, 9, ['5 more']]);
+		assert.deepStrictEqual([v.texts('.job-judged > .job-text').length, v.all('.job-judged > .job-point').length, v.all('.job-judged > .job-long-point').length, v.texts('.job-judged > .job-same')], [0, 1, 9, ['5 more']], 'the line above says how many');
 		assert.ok(textOf(v.one('.job-long-point')).includes(long), 'all of its text is there');
 		v.click('.job-judged > .job-same > summary');
 		v.click('.job-judged > .job-same .job-long-point > summary');
@@ -721,6 +721,8 @@ suite('Agent engine: the view of a job', () => {
 
 		// a link still finds its place in a closed line
 		assert.deepStrictEqual([v.view.reveal('R2'), v.one('.job-target')?.dataset.row, v.view.reveal(`${on}/C2`), v.one('.job-target')?.dataset.row, v.view.revealCall(3), v.one('.job-target')?.dataset.row], [true, 'r:R2', true, `p:${on}:check:${on}/C2`, true, 'c:3']);
+		// one state, one word: the line of the goal has the word of the card; "things to look at" leads to the checks
+		assert.deepStrictEqual([v.texts('.job-state'), v.view.hasChecks, v.view.revealChecks(), v.one('.job-target')?.dataset.row], [['Done conditionally'], true, true, 'n:checks']);
 		// where there is room they are open, and can be closed
 		const tab = show(over().source(false), { place: 'tab' });
 		tab.kind('steps');

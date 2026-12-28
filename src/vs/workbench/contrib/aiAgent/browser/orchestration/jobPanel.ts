@@ -128,6 +128,14 @@ export class JobPanel extends Disposable {
 		return this.draw(this.now);
 	}
 
+	get hasChecks(): boolean {
+		return this.view.hasChecks;
+	}
+
+	revealChecks(): boolean {
+		return this.view.revealChecks();
+	}
+
 	revealCall(no: number): boolean {
 		return this.view.revealCall(no);
 	}

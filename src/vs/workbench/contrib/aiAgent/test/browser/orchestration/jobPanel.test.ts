@@ -88,7 +88,7 @@ suite('Agent engine: the job of a run on the screen', () => {
 		await files.writeFile(URI.joinPath(folder, ...RUN_LOG_FOLDER, `${LOG}.log.jsonl`), VSBuffer.fromString(one.text() + play(secondRound(one)).text()));
 		assert.strictEqual(v.draw({ running: false, ref, folder, at: 'two' }), 'reading');
 		await tick();
-		assert.deepStrictEqual([v.drawn, v.texts('.job-state')], [['shown', 'shown'], ['Done']]);
+		assert.deepStrictEqual([v.drawn, v.texts('.job-state')], [['shown', 'shown'], ['Done conditionally']]);
 	});
 
 	test('the log is gone, was never there, or cannot be read here', async () => {

@@ -744,6 +744,7 @@ function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Tone
 	const tries = a && step.attempts.length > 1 ? `attempt ${a.n}` : '';
 	const tests = testsWords(a);
 	const decision = decisionToned(a);
+	const unproven: string | Toned = failedAtLast(step).length ? ['not all done', 'warn'] : 'done conditionally';
 	// (at the end the tests of finished steps run once more)
 	if (s.live && testNow(s.job, step) && FINISHED_STEPS.includes(step.state)) {
 		return [stepNow(s.job, step), ...said(tries)];
@@ -756,11 +757,11 @@ function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Tone
 			return [!s.live ? 'interrupted' : checking.length + checked.length ? `checking, ${checked.length} of ${wanted} requirements tried` : 'checking'];
 		}
 		const words = checksWords(a);
-		return FINISHED_STEPS.includes(step.state) ? said<string | Toned>(words, step.state === 'unproven' ? ['not all done', 'warn'] : words ? '' : 'done') : s.live ? ['not yet'] : said<string | Toned>(words, ['not finished', 'bad']);
+		return FINISHED_STEPS.includes(step.state) ? said<string | Toned>(words, step.state === 'unproven' ? unproven : words ? '' : 'done') : s.live ? ['not yet'] : said<string | Toned>(words, ['not finished', 'bad']);
 	}
 	switch (step.state) {
 		case 'running': case 'checking': return [waits ? 'not finished' : s.live ? stepNow(s.job, step, s.replies) : 'interrupted', ...said(tries)];
-		case 'unproven': return said<string | Toned>(tests, failedAtLast(step).length ? ['not all done', 'warn'] : 'done conditionally', tries);
+		case 'unproven': return said<string | Toned>(tests, unproven, tries);
 		case 'failed': return said<string | Toned>(tests, decision || ['not finished', 'bad'], tries);
 		default: return said<string | Toned>(tests, decision, a ? tries : 'not started');
 	}

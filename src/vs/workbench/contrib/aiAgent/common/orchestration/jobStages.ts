@@ -30,12 +30,18 @@ export function lookNow(job: IJob, live: boolean): 'all' | 'corrections' | undef
  * unknown: nobody said anything about it. Before the check: `not_begun`: the AI named others, not this one; `working`: it
  * works on it; `worked_on`: it did before. In the check: `checking`, and `tried`: that is over, and the result is not told yet.
  */
-export type Stands = 'unknown' | 'not_begun' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'not_checked' | 'dropped';
+export type Stands = 'unknown' | 'not_begun' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'partly_checked' | 'not_checked' | 'dropped';
 
 export const STANDS_LABELS: Readonly<Record<Stands, string>> = {
 	unknown: 'Not checked yet', not_begun: 'Not begun', working: 'Working on it', worked_on: 'Worked on, not checked yet', checking: 'Checking', tried: 'Tried, no result yet',
-	correcting: 'Being corrected', met: 'Met', partly: 'Partly met', not_met: 'Not met', not_checked: 'Not checked', dropped: 'No longer wanted'
+	correcting: 'Being corrected', met: 'Met', partly: 'Partly met', not_met: 'Not met', partly_checked: 'Partly checked', not_checked: 'Not checked', dropped: 'No longer wanted'
 };
+
+/** Some of its checks passed, though others gave no result. */
+function hasPassed(job: IJob, r: IJobRequirement): boolean {
+	const step = oneStep(job);
+	return !!step && (casesFor(job).get(r.id) ?? []).some(c => outcomeOf(triedIn(step, c.id), c.id)?.got === 'pass');
+}
 
 export function requirementStands(job: IJob, r: IJobRequirement, live: boolean): Stands {
 	if (r.state === 'dropped') {
@@ -54,7 +60,7 @@ export function requirementStands(job: IJob, r: IJobRequirement, live: boolean):
 		}
 	}
 	if (r.state !== 'open' || r.now === 'not_checked') {
-		return r.state === 'open' ? 'not_checked' : r.state;
+		return r.state !== 'open' ? r.state : hasPassed(job, r) ? 'partly_checked' : 'not_checked';
 	}
 	if (isWrong) {
 		return look ? 'worked_on' : 'correcting';
@@ -64,7 +70,7 @@ export function requirementStands(job: IJob, r: IJobRequirement, live: boolean):
 
 const ORDER: readonly (readonly [Stands, string])[] = [
 	['met', 'met'], ['partly', 'partly met'], ['not_met', 'not met'], ['correcting', 'being corrected'], ['checking', 'being checked'], ['tried', 'tried'],
-	['working', 'being worked on'], ['worked_on', 'worked on'], ['not_checked', 'not checked'], ['not_begun', 'not begun'], ['unknown', 'not checked yet']
+	['working', 'being worked on'], ['worked_on', 'worked on'], ['partly_checked', 'partly checked'], ['not_checked', 'not checked'], ['not_begun', 'not begun'], ['unknown', 'not checked yet']
 ];
 
 /** What it does now, or did in between, is for all of the requirements: it names some with each call, and none then (`req_now`). */
@@ -134,7 +140,7 @@ function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | unde
 				: has('partly', 'not_met') ? all('not_met') ? 'not_met' : 'partly'
 					: all('met') ? 'met'
 						: has('tried') ? 'tried' : isNamed ? 'working'
-							: has('not_checked') ? 'not_checked'
+							: has('partly_checked') || has('not_checked') && has('met') ? 'partly_checked' : has('not_checked') ? 'not_checked'
 								: has('worked_on') || !!stage && job.stagesBegun.includes(stage.id) ? 'worked_on'
 									// (what nobody named belongs to all the work: nothing is said of it)
 									: has('not_begun') || !!stage && job.stagesBegun.length && mayBeAhead(job) ? 'not_begun' : 'unknown';
@@ -149,7 +155,7 @@ export function stageWords(s: IStageNow): { readonly label?: string; readonly co
 	const isNow = s.state === 'working' || s.state === 'checking' ? n(s.state) : 0;
 	return {
 		...(s.state !== 'unknown' ? { label: STANDS_LABELS[s.state] } : {}),
-		count: isNow ? part(isNow, 'now') : n('met', 'partly', 'not_met', 'not_checked', 'correcting') ? part(n('met'), 'met') : n('tried') ? part(n('tried'), 'tried') : n('worked_on') ? part(n('worked_on'), 'worked on') : total
+		count: isNow ? part(isNow, 'now') : n('met', 'partly', 'not_met', 'partly_checked', 'not_checked', 'correcting') ? part(n('met'), 'met') : n('tried') ? part(n('tried'), 'tried') : n('worked_on') ? part(n('worked_on'), 'worked on') : total
 	};
 }
 

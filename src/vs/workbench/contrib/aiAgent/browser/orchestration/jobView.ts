@@ -15,13 +15,13 @@ import { beginningNow, isFinalCheck, isListing, jobNow, oneAiNow, stepNow, testN
 import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, countedCases, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
-import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
+import { actionWords, historyLine, IHistoryLine, isDoneConditionally, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
 import { casesFor, IStageNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsCounts, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor } from '../../common/orchestration/jobStages.js';
 import { IWorkStep, stepsFor, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
-import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
+import { CONDITIONAL, endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
 import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepRow, workSteps } from './jobStepView.js';
 
 /*
@@ -347,6 +347,17 @@ export class JobView extends Disposable {
 		return !!step && (id === step.id || step.cases.some(c => c.id === id)) && this.goTo(this.wayToStep(t, step, id === step.id ? [] : wayToCase(step, id)));
 	}
 
+	/** Whether what could not be judged stands in a line of its own ("Checks"), which `revealChecks` opens. Of several tasks it is with each of them. */
+	get hasChecks(): boolean {
+		const job = this.source?.job;
+		const leaves = job ? leafTasks(job) : [];
+		return leaves.length === 1 && !!taskNow(job!, leaves[0]).open;
+	}
+
+	revealChecks(): boolean {
+		return this.hasChecks && this.goTo({ open: [kindKey('checks')], at: kindKey('checks') });
+	}
+
 	/** How many calls "All steps" has. */
 	get callCount(): number {
 		return this.seen.calls.count;
@@ -510,7 +521,7 @@ export class JobView extends Disposable {
 	private head(leaves: readonly IJobTask[]): IKeyedPart[] {
 		const { job, live } = this.screen;
 		const { label, why } = jobStateWords(job);
-		const [visual, variant]: readonly [IJobVisual, AccPillVariant] = job.end ? ENDS[job.end.state] : live ? [WORKS, 'accent'] : [INTERRUPTED, 'warning'];
+		const [visual, variant]: readonly [IJobVisual, AccPillVariant] = isDoneConditionally(job) ? [CONDITIONAL, 'success'] : job.end ? ENDS[job.end.state] : live ? [WORKS, 'accent'] : [INTERRUPTED, 'warning'];
 		const state = job.end || live ? label : NOT_LIVE;
 		const goal = job.goal || job.request;
 		const { openTab } = this.host;
@@ -699,7 +710,7 @@ export class JobView extends Disposable {
 			...(passed ? [`${passed} passed`] : []), ...(failed ? [[`${failed} failed`, 'bad'] as const] : []),
 			...(rest ? [[`${rest} ${passed + failed || open ? 'could not be judged' : 'not checked'}`, 'warn'] as const] : [])
 		];
-		return [this.kind('checks', 'Checks', words, () => [...this.judged(t), ...(step ? [resultRow(s, t, step)] : [])])];
+		return [this.kind('checks', 'Checks', words, () => [...(open ? [group('judged', 'job-judged', this.points(t, open))] : []), ...(step ? [resultRow(s, t, step)] : [])])];
 	}
 
 	private stepsWords(t: IJobTask): (string | Toned)[] {
@@ -1078,10 +1089,15 @@ export class JobView extends Disposable {
 		return [...this.judged(t), ...this.startButton(t), group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t), ...this.result(t)];
 	}
 
+	/** What could not be judged and why, one line each. */
+	private points(t: IJobTask, open: readonly string[]): IKeyedPart[] {
+		return pointsPart(this.screen, `j:${t.id}`, open);
+	}
+
 	/** UI-229: the first thing in the details of a task that is done conditionally: how many checks passed, and what could not be judged and why. */
 	private judged(t: IJobTask): IKeyedPart[] {
 		const { open, detail } = this.taskWords(t);
-		return open ? [group('judged', 'job-judged', [linkedPart(this.screen, 'words', 'job-text', detail!), ...pointsPart(this.screen, `j:${t.id}`, open)])] : [];
+		return open ? [group('judged', 'job-judged', [linkedPart(this.screen, 'words', 'job-text', detail!), ...this.points(t, open)])] : [];
 	}
 
 	// ----- a task begins now (UI-227) -----

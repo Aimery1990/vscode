@@ -27,7 +27,7 @@ import { NoteTone, noteTone } from '../../aiAgent/common/noteTone.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { FOLDER_ACCESS_EXPLAINED, folderAccessSelect } from '../../aiAgent/browser/folderAccessSelect.js';
-import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accToggle, accToggleRow } from './componentCardStyles.js';
+import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accLink, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, callOfSteps, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -1808,12 +1808,21 @@ function stepCallText(view: IRunView, intent: IIntentTimeline, index: number): s
 	return at === undefined ? undefined : at < 0 ? '' : formatAiAgentStep(trace[at]);
 }
 
-/** UI-243: beside "Done conditionally": how many things there are to look at; a click shows them under it. */
-function lookButton(view: IRunView, n: number): HTMLElement {
+/** UI-248: the same things stand in "Checks" of the job: they are not listed a second time. (A test of the project that did not run is only in the record.) */
+const looksAreInJob = (view: IRunView, rec: IAiAgentRunRecord | undefined) => view.job === 'shown' && !rec?.intent?.testsNotRun?.length && jobPanelOf(view).hasChecks;
+
+/** UI-243: beside "Done conditionally": how many things there are to look at; a click shows them under it, or opens "Checks" (`inJob`). */
+function lookButton(view: IRunView, n: number, inJob: boolean): HTMLElement {
+	const words = `${n} thing${n === 1 ? '' : 's'} to look at`;
+	if (inJob) {
+		const link = accLink(words, () => jobPanelOf(view).revealChecks(), 'Open Checks');
+		link.classList.add('ai-agent-to-look');
+		return link;
+	}
 	const { opened } = view.kept;
 	const open = opened.has('look');
 	const button = $<HTMLButtonElement>('button.ai-agent-to-look', { type: 'button', 'aria-expanded': String(open) },
-		$(`span${ThemeIcon.asCSSSelector(open ? Codicon.chevronDown : Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), `${n} thing${n === 1 ? '' : 's'} to look at`);
+		$(`span${ThemeIcon.asCSSSelector(open ? Codicon.chevronDown : Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), words);
 	button.onclick = e => {
 		e.preventDefault();
 		e.stopPropagation();
@@ -1830,9 +1839,10 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
 	const done = rec?.stopReason === 'done';
 	const toLook = rec && done && !state.running ? thingsToLookAt(rec.intent) : [];
-	const looks = view.kept.opened.has('look');
+	const inJob = toLook.length > 0 && looksAreInJob(view, rec);
+	const looks = !inJob && view.kept.opened.has('look');
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob], () => {
 		let statusPill: HTMLElement;
 		if (state.starting) {
 			statusPill = accPill('Starting', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
@@ -1852,7 +1862,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		}
 		// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
 		// Steps header only
-		return accSectionHeader(state.running && !state.starting ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill, ...(toLook.length ? [lookButton(view, toLook.length)] : [])], aside: [view.format.button] })[0];
+		return accSectionHeader(state.running && !state.starting ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill, ...(toLook.length ? [lookButton(view, toLook.length, inJob)] : [])], aside: [view.format.button] })[0];
 	})];
 	if (looks && toLook.length) {
 		parts.push(still('look', toLook, () => $('ul.ai-agent-look-list', undefined, ...toLook.map(x => $('li', undefined, x)))));

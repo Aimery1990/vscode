@@ -65,8 +65,11 @@ export interface IWords {
 
 const words = (label: string, why: string | undefined): IWords => why?.trim() ? { label, why } : { label };
 
+/** It ended by itself, and something of it could not be judged: the same words as in the head of the card (`runShortfall`). */
+export const isDoneConditionally = (job: IJob) => job.end?.state === 'done' && job.tasks.some(t => t.state === 'completed' && planSteps(t).some(s => notChecked(s).length > 0));
+
 export function jobStateWords(job: IJob): IWords {
-	return job.end ? words(END_LABELS[job.end.state], job.end.why) : { label: PHASE_LABELS[job.phase] };
+	return isDoneConditionally(job) ? words(TASK_GROUP_LABELS.conditional, job.end!.why) : job.end ? words(END_LABELS[job.end.state], job.end.why) : { label: PHASE_LABELS[job.phase] };
 }
 
 const REQUIREMENT_NOW: Readonly<Record<NonNullable<IJobRequirement['now']>, string>> = { correcting: 'Being corrected', not_checked: 'Not checked' };

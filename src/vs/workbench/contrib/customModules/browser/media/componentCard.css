@@ -435,6 +435,10 @@
 	cursor: pointer;
 	white-space: nowrap;
 }
+/* (it leads to "Checks": a link like the others) */
+.ai-agent-to-look.acc-link {
+	color: var(--acc-accent);
+}
 .ai-agent-to-look:hover {
 	text-decoration: underline;
 }
