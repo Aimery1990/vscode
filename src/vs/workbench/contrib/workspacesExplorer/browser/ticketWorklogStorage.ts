@@ -136,23 +136,29 @@ export class TicketWorklogStorage {
 	 * Resolves ticket configuration directories and ensures the Worklogs/ directory and worklog.md exist.
 	 * CI-118: no tickets.md stub (`Parent Ticket ID` / `Sub Tickets`): children are the ticket's sub-folders.
 	 */
-	public async resolveAndEnsureTicketEnvironment(entityUri: URI): Promise<ITicketStorageEnvironment> {
+	public resolveAndEnsureTicketEnvironment(entityUri: URI): Promise<ITicketStorageEnvironment> {
+		return this._resolveTicketEnvironment(entityUri, true);
+	}
+
+	/**
+	 * CI-294: `create` only for writes. Reading the work log used to create the missing folders too, so a check that
+	 * ran after a ticket was deleted brought its folder back, empty.
+	 */
+	private async _resolveTicketEnvironment(entityUri: URI, create: boolean): Promise<ITicketStorageEnvironment> {
 		let configDir: URI;
 		if (entityUri.path.endsWith('/.agents') || entityUri.path.endsWith('\\.agents')) {
 			configDir = entityUri;
 		} else {
 			const candidate = URI.joinPath(entityUri, '.agents');
-			if (await this.fileService.exists(candidate)) {
-				configDir = candidate;
-			} else {
+			if (create && !await this.fileService.exists(candidate)) {
 				// If .agents folder does not exist yet, create it under entityUri
 				await this.fileService.createFolder(candidate);
-				configDir = candidate;
 			}
+			configDir = candidate;
 		}
 
 		const worklogsDir = URI.joinPath(configDir, 'Worklogs');
-		if (!await this.fileService.exists(worklogsDir)) {
+		if (create && !await this.fileService.exists(worklogsDir)) {
 			await this.fileService.createFolder(worklogsDir);
 		}
 
@@ -197,7 +203,7 @@ export class TicketWorklogStorage {
 		}
 
 		// Ensure worklog.md exists with lightweight header if missing
-		if (!await this.fileService.exists(worklogMdUri)) {
+		if (create && !await this.fileService.exists(worklogMdUri)) {
 			const worklogHeader = `# Work Log - ${ticketId}\n\n## Overview\n\n- **Workspace ID**: ${workspaceId}\n- **Ticket ID**: ${ticketId}\n- **Ticket Type**: ${ticketType}\n- **Worklogs Directory**: [Worklogs](.agents/Worklogs)\n\n---\n\n`;
 			await this.fileService.writeFile(worklogMdUri, VSBuffer.fromString(worklogHeader));
 		}
@@ -470,7 +476,7 @@ export class TicketWorklogStorage {
 	 * Automatically performs safe backward compatibility migration from worklog.md if needed.
 	 */
 	public async listWorklogMetas(entityUri: URI): Promise<IWorklogEntryMeta[]> {
-		const env = await this.resolveAndEnsureTicketEnvironment(entityUri);
+		const env = await this._resolveTicketEnvironment(entityUri, false);
 
 		// Safe backward-compatibility migration of legacy embedded logs in worklog.md
 		await this.migrateLegacyWorklogsIfNeeded(env);
@@ -599,7 +605,7 @@ export class TicketWorklogStorage {
 	 * Reads and reconstructs a complete logical worklog entry by joining all split parts in order.
 	 */
 	public async readWorklogEntry(entityUri: URI, meta: IWorklogEntryMeta): Promise<IWorklogEntry> {
-		const env = await this.resolveAndEnsureTicketEnvironment(entityUri);
+		const env = await this._resolveTicketEnvironment(entityUri, false);
 		const chunks: string[] = [];
 
 		for (const filename of meta.partFiles) {
@@ -709,8 +715,8 @@ export class TicketWorklogStorage {
 			}
 
 			// Check if Worklogs/ already has logs
-			const dirStat = await this.fileService.resolve(env.worklogsDir);
-			if (dirStat.children && dirStat.children.some(c => !c.isDirectory && c.name.endsWith('.log'))) {
+			const dirStat = await this.fileService.exists(env.worklogsDir) ? await this.fileService.resolve(env.worklogsDir) : undefined;
+			if (dirStat?.children && dirStat.children.some(c => !c.isDirectory && c.name.endsWith('.log'))) {
 				// Already migrated or populated
 				return 0;
 			}

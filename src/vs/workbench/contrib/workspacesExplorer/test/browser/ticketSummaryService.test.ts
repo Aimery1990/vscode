@@ -159,6 +159,21 @@ suite('CI-163 ticket summary service', () => {
 		assert.strictEqual(calls.length, 1);
 	});
 
+	test('CI-294: a ticket deleted right after its last entry, or while its summary is made, stays deleted', async () => {
+		await addEntries(1);
+		await fileService.del(ticket, { recursive: true });
+		await wait(150);
+		assert.strictEqual(await fileService.exists(ticket), false, 'the automatic check does not bring the folder back');
+
+		await fileService.writeFile(URI.joinPath(agents, 'ticket.md'), VSBuffer.fromString(TICKET_MD));
+		await addEntries(1, 'E', 'Workflow');
+		const real = credentials.executePrompt;
+		(credentials as { executePrompt: unknown }).executePrompt = async () => { await fileService.del(ticket, { recursive: true }); return reply; };
+		const r = await service.refresh(ticket, 'manual').finally(() => { (credentials as { executePrompt: unknown }).executePrompt = real; });
+		assert.strictEqual(r.status, 'failed');
+		assert.strictEqual(await fileService.exists(ticket), false);
+	});
+
 	test('a status of the Done category makes a closing summary; another status does not', async () => {
 		await addEntries(2);
 		const md = URI.joinPath(agents, 'ticket.md');

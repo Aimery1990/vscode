@@ -244,6 +244,11 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 			const error = res.error || 'The model returned no text.';
 			return { status: 'failed', message: `The summary could not be made. Original error: ${error}`, error };
 		}
+		if (!await this.fileService.exists(env.ticketMdUri)) {
+			// CI-294: deleted while the model worked; writing the summary would bring its folder back
+			const error = 'The ticket no longer exists.';
+			return { status: 'failed', message: error, error };
+		}
 		const summaryText = serializeTicketSummary({
 			ticket: env.ticketId,
 			coversUntil: newer[newer.length - 1].partFiles[0],

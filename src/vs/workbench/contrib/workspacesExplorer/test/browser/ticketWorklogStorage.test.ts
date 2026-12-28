@@ -62,6 +62,19 @@ suite('TicketWorklogStorage.saveWorklog (CI-98)', () => {
 		assert.strictEqual((await entryFiles()).length, 12);
 	});
 
+	test('CI-294: reading the work log of a deleted ticket does not bring its folder back; old entries still migrate', async () => {
+		const storage = new TicketWorklogStorage(fileService);
+		await storage.saveWorklog(ticket, { raw_content: '## e\n\nbody', update_by: 'User' });
+		assert.strictEqual((await storage.listWorklogMetas(ticket)).length, 1);
+		await fileService.del(ticket, { recursive: true });
+		assert.deepStrictEqual(await storage.listWorklogMetas(ticket), []);
+		assert.strictEqual((await storage.getWorklogPage(ticket)).totalCount, 0);
+		assert.strictEqual(await fileService.exists(ticket), false);
+		// a ticket with only an old worklog.md (no Worklogs folder)
+		await fileService.writeFile(URI.joinPath(ticket, '.agents', 'worklog.md'), VSBuffer.fromString('# Work Log\n\n## 2026-12-18 17:55 Note\n\n- **Summary**: a\n'));
+		assert.strictEqual((await storage.listWorklogMetas(ticket)).length, 1);
+	});
+
 	test('UI-176: new entries are written as `YYYY-MM-DD HH:mm:ss · title`; old headings are shown converted, the file is not changed', async () => {
 		const md = URI.joinPath(ticket, '.agents', 'worklog.md');
 		const old = '# Work Log - WS-0001\n\n## Overview\n\n- **Ticket ID**: WS-0001\n\n---\n\n## 20261218 1755 - Workflow Execution\n\n- **Summary**: a\n\n## 2026-12-18 17:56:16 -05:00 · Field changes\n\n- **Summary**: b\n\n## 2026-12-18 17:57 Note\n\n- **Summary**: c\n';
