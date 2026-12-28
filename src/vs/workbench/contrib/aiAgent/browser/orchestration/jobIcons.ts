@@ -8,6 +8,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { CaseResult, Decision, IJob, IJobAction, IJobRequirement, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
 import { EndBoxState, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { Stands } from '../../common/orchestration/jobStages.js';
+import { IWorkStep } from '../../common/orchestration/oneAiSteps.js';
 import { failedAtLast, taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
 
@@ -118,6 +119,13 @@ export const CASE_VISUALS: Readonly<Record<CaseResult, IJobVisual>> = {
 	fail: { icon: Codicon.close, tone: 'bad' },
 	unclear: { icon: Codicon.question, tone: 'warn' },
 	not_run: { icon: Codicon.circleSlash, tone: 'muted' }
+};
+
+/** UI-246: a step of the work of one AI. That it is over does not say that it was right. */
+export const WORK_STEP_VISUALS: Readonly<Record<IWorkStep['state'], IJobVisual>> = {
+	running: { icon: Codicon.loading, tone: 'run', spin: true },
+	over: { icon: Codicon.circleFilled, tone: 'muted' },
+	stopped: { icon: Codicon.stopCircle, tone: 'muted' }
 };
 
 /** UI-246: a command of the look. It came to its end: that says nothing about right or wrong. */

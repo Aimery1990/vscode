@@ -14,14 +14,15 @@ import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestratio
 import { beginningNow, isFinalCheck, isListing, jobNow, oneAiNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
 import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
-import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
+import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
-import { actionsFor, casesFor, IStageNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor } from '../../common/orchestration/jobStages.js';
+import { casesFor, IStageNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor } from '../../common/orchestration/jobStages.js';
+import { IWorkStep, stepsFor, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, tryRow, wayToCall, wayToCase } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, tryRow, wayToCall, wayToCase, wayToWork, workStepRow, workSteps } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -239,7 +240,7 @@ const stageKey = (id: string) => `g:${id}`;
 const checksKey = (requirement: string) => `q:${requirement}`;
 const OPENS_ITSELF = /^[gq]:/;
 const OPEN_STAGES: readonly Stands[] = ['working', 'correcting', 'partly', 'not_met'];
-/** The rows of a requirement: what the AI did for it, and in it the call with this number. */
+/** The row of a requirement with what the AI did for it. In it are the steps (`f:R2:s5`) and their calls (`f:R2:<number>`). */
 const actionsKey = (requirement: string) => `f:${requirement}`;
 
 /** The checks of these requirements are open at first: something was found. */
@@ -256,6 +257,9 @@ interface IWay {
 	readonly open: readonly string[];
 	readonly at?: string;
 }
+
+/** More steps for a requirement are counted, not named. */
+const FEW_STEPS = 4;
 
 /** A reason of a requirement that is longer begins with its first part. */
 const SHORT_WHY = 160;
@@ -361,6 +365,9 @@ export class JobView extends Disposable {
 		}
 		const { t, place } = found;
 		const step = t.steps.find(x => x.id === place.on);
+		if (step && oneStep(this.screen.job)?.id === step.id) {
+			return this.goTo({ open: wayToWork(this.screen, no), at: callKey(no) });
+		}
 		return this.goTo(step ? this.wayToStep(t, step, wayToCall(step, no)) : inside(this.wayToTask(t), [ownCallsKey(t.id, place.planning), callKey(no)]));
 	}
 
@@ -519,7 +526,7 @@ export class JobView extends Disposable {
 		if (one) {
 			return [group('one', 'job-now', [group('line', 'job-now-line', [
 				{ key: 'icon', sig: '', create: () => jobIcon(WORKS) },
-				{ key: 'text', sig: sigOf(one), create: () => $('span.job-now-text', undefined, $('span.job-id', undefined, 'Now: '), one.words, ...(one.since === undefined ? [] : [' ', this.clock(one.since)]), ...(one.place ? [` \u00b7 ${one.place}`] : [])) }
+				{ key: 'text', sig: sigOf(one), create: () => $('span.job-now-text', undefined, $('span.job-id', undefined, 'Now: '), one.step ? `${one.step} \u00b7 ` : '', one.words, ...(one.since === undefined ? [] : [' ', this.clock(one.since)]), ...(one.place ? [` \u00b7 ${one.place}`] : [])) }
 			])])];
 		}
 		const whole = !live ? undefined : beginningNow(job, events) ?? jobNow(job, events);
@@ -798,22 +805,23 @@ export class JobView extends Disposable {
 
 	private requirementRows(): (r: IJobRequirement) => IKeyedPart {
 		const s = this.screen;
-		const actions = actionsFor(s.job);
+		const steps = stepsFor(stepsOfWork(s.job, s.live));
 		const cases = casesFor(s.job);
 		const tries = triesFor(s.job, s.live);
 		return r => group(`r ${r.id}`, 'job-req', [
-			this.requirementHead(r), ...this.requirementWhy(r), ...this.doneFor(r, actions.get(r.id) ?? []), ...this.checksOf(r, cases.get(r.id) ?? [], tries)
+			this.requirementHead(r), ...this.requirementWhy(r), ...this.doneFor(r, steps.get(r.id) ?? []), ...this.checksOf(r, cases.get(r.id) ?? [], tries)
 		], { 'data-req': r.id, 'data-state': requirementStands(s.job, r, s.live), 'data-row': requirementKey(r.id) });
 	}
 
-	/** An action for several requirements stands under each of them. The one that runs now is seen without opening anything. */
-	private doneFor(r: IJobRequirement, actions: readonly IJobAction[]): IKeyedPart[] {
+	/** A step for several requirements stands under each of them. The call that runs now is seen without opening anything. */
+	private doneFor(r: IJobRequirement, steps: readonly IWorkStep[]): IKeyedPart[] {
 		const s = this.screen;
 		const key = actionsKey(r.id);
-		const words = plural(actions.length, 'action');
-		const now = s.live && !s.isOpen(key) ? actions.findLast(a => a.state === 'running') : undefined;
-		return actions.length ? [
-			fold(s, { key, cls: 'job-done-for', sig: words, row: () => [rowWords(['What the AI did for it'], [words])], body: () => actions.map(a => callRow(s, a, { key: `${key}:${a.no}`, place: '', words: '' })) }),
+		const words = [steps.length > FEW_STEPS ? plural(steps.length, 'step') : steps.map(workStepName).join(', '), plural(steps.reduce((n, w) => n + w.actions.length, 0), 'action')];
+		const last = steps.at(-1);
+		const now = last?.state === 'running' && !s.isOpen(key) ? last.actions.findLast(a => a.state === 'running') : undefined;
+		return steps.length ? [
+			fold(s, { key, cls: 'job-done-for', sig: sigOf(words), row: () => [rowWords(['What the AI did for it'], words)], body: () => steps.map(w => workStepRow(s, w, key)) }),
 			...(now ? [callLine(s, now)] : [])
 		] : [];
 	}
@@ -1083,8 +1091,7 @@ export class JobView extends Disposable {
 			...(partsFirst ? partRows : []),
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
 				...(earlier.length ? [{ key: 'head', sig: sigOf(plan.v, differs), create: () => $('div.job-plan-head', undefined, idWords(`Plan ${plan.v}`), ...linked(s, differs && `: ${differs}`)) }] : []),
-				// (one AI never has a second step)
-				...planSteps(t, plan).map((x, i) => oneStep(job) ? stepRow(s, t, x, 'Everything that was done and checked', '') : stepRow(s, t, x, `Step ${i + 1}`))
+				...planSteps(t, plan).flatMap((x, i) => oneStep(job) ? workSteps(s, t, x) : [stepRow(s, t, x, `Step ${i + 1}`)])
 			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
 			...calls(false, 'After the last step'),
 			...(last && !last.planning ? callsNow(s, callsOf(false)) : []),
@@ -1235,9 +1242,11 @@ export class JobView extends Disposable {
 	private allSteps(): IKeyedPart[] {
 		const s = this.screen;
 		const { count } = this.seen.calls;
+		// (a step of one AI is several of them)
+		const all = oneStep(s.job) ? 'All actions' : 'All steps';
 		return count ? [fold(s, {
 			key: ALL_CALLS, cls: 'job-all-calls', sig: String(count),
-			row: () => [rowWords([`All steps (${count})`], [copyButton(s, ALL_CALLS, 'Copy all steps with their results', () => this.callsText())])],
+			row: () => [rowWords([`${all} (${count})`], [copyButton(s, ALL_CALLS, `Copy ${all.toLowerCase()} with their results`, () => this.callsText())])],
 			body: () => this.seen.calls.all().map(c => callRow(s, c.call, { key: `all:${c.call.no}`, place: c.on, words: callPlaceWords(s.job, c) }))
 		})] : [];
 	}

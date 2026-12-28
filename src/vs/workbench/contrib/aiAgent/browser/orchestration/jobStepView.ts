@@ -12,11 +12,12 @@ import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseO
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
 import { changeOf } from '../../common/orchestration/attemptChange.js';
-import { ITryOf, triesOf } from '../../common/orchestration/jobStages.js';
+import { ITryOf, oneStep, triesOf } from '../../common/orchestration/jobStages.js';
+import { IWorkStep, stepAtWork, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
 import { RepliesNow } from '../../common/orchestration/repliesNow.js';
 import { inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
-import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass, TRY_VISUALS } from './jobIcons.js';
+import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass, TRY_VISUALS, WORK_STEP_VISUALS } from './jobIcons.js';
 import './media/jobView.css';
 
 /*
@@ -395,17 +396,80 @@ function actionParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, 
 	}
 	const key = actionsKey(step, a);
 	const last = a.actions[a.actions.length - 1];
+	const before = a.before !== undefined ? [textPart('before', 'job-small', 'A copy of the files was kept before the first change.')] : [];
+	if (isOneAi(s, step)) {
+		// (they are in the steps of the work: workSteps)
+		return [textPart('words', 'job-text', f.text), ...filesPart(s, key, a.files), ...before];
+	}
 	return [
 		fold(s, {
 			key, cls: 'job-actions', sig: f.text, row: () => [rowWords([f.text!])],
 			body: () => [
 				...filesPart(s, key, a.files),
-				...(a.before !== undefined ? [textPart('before', 'job-small', 'A copy of the files was kept before the first change.')] : []),
+				...before,
 				...a.actions.map(x => callRow(s, x))
 			]
 		}),
 		...(last && !a.report && !a.endedAt && !s.isOpen(key) ? callsNow(s, a.actions) : [])
 	];
+}
+
+// ----- the steps of the work of one AI (UI-246) -----
+
+const isOneAi = (s: IJobScreen, step: IJobStep) => oneStep(s.job)?.id === step.id;
+/** Where a step stands below the requirements; under one of them it is a row of its own. */
+export const workStepKey = (no: number) => `u:${no}`;
+const earlierStepsKey = (a: IJobAttempt) => `u:earlier ${a.n}`;
+/** So many of the newest steps of an attempt always stand there, up to ten more than that; the others are in a row that opens. */
+const NEWEST_STEPS = 20;
+const hiddenSteps = (all: number) => all > NEWEST_STEPS + 10 ? Math.floor((all - NEWEST_STEPS) / 10) * 10 : 0;
+
+/** A step of the work: the same number wherever it stands. That it is over does not say that it was right. `under`: the requirement it stands under. */
+export function workStepRow(s: IJobScreen, w: IWorkStep, under?: string): IKeyedPart {
+	const visual = WORK_STEP_VISUALS[w.state];
+	const words = [plural(w.actions.length, 'action'), ...said(formatRunDuration(w.ms))];
+	const now = w.state === 'running' ? [{ words: 'running', since: w.begun }, words[0]] : undefined;
+	const stands = [w.state === 'stopped' ? 'stopped' : 'done', ...words];
+	const { what, times, failed } = w.again ?? { what: '', times: 0, failed: 0 };
+	const again = times ? `${what} ran ${times} times${failed ? `, ${failed} of them failed` : ''}` : '';
+	return fold(s, {
+		key: under === undefined ? workStepKey(w.no) : `${under}:s${w.no}`, cls: 'job-work-step', attrs: { 'data-work-step': String(w.no), 'data-state': w.state },
+		sig: sigOf(w.title, w.state, now ? 'now' : stands, again), now,
+		row: () => [jobIcon(visual), rowWords([idWords(workStepName(w)), ` ${w.title}`], now ? 'now' : stands, said(again))],
+		body: () => w.actions.map(a => callRow(s, a, under === undefined ? undefined : { key: `${under}:${a.no}`, place: '', words: '' }))
+	});
+}
+
+/** Everything one AI did, in the order it did it: the steps of each attempt, and behind them what came out of it. */
+export function workSteps(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
+	const all = stepsOfWork(s.job, s.live);
+	const now = stepAtWork(all);
+	return [
+		...step.attempts.flatMap((a, i): IKeyedPart[] => {
+			const mine = all.filter(w => w.a.n === a.n);
+			const hidden = hiddenSteps(mine.length);
+			const isNewest = i === step.attempts.length - 1;
+			return [
+				...(i ? [textPart(`began ${a.n}`, 'job-small', `Attempt ${a.n}: ${beganWords(a)}`)] : []),
+				...(hidden ? [fold(s, {
+					key: earlierStepsKey(a), cls: 'job-earlier', sig: String(hidden),
+					row: () => [rowWords([`Earlier steps (${workStepName(mine[0])} to ${mine[hidden - 1].no})`])], body: () => mine.slice(0, hidden).map(w => workStepRow(s, w))
+				})] : []),
+				...mine.slice(hidden).map(w => workStepRow(s, w)),
+				...(now && isNewest && !s.isOpen(workStepKey(now.no)) ? callsNow(s, now.actions) : []),
+				...(isNewest ? [] : [earlierAttempt(s, task, step, a)])
+			];
+		}),
+		stepRow(s, task, step, 'The result and the check', '')
+	];
+}
+
+/** The rows to open for a call of one AI. */
+export function wayToWork(s: IJobScreen, no: number): string[] {
+	const all = stepsOfWork(s.job, s.live);
+	const at = all.find(w => w.actions.some(a => a.no === no));
+	const mine = at ? all.filter(w => w.a.n === at.a.n) : [];
+	return at ? [...(mine.indexOf(at) < hiddenSteps(mine.length) ? [earlierStepsKey(at.a)] : []), workStepKey(at.no), callKey(no)] : [];
 }
 
 /** A call on one line, which nothing opens. */
@@ -666,8 +730,11 @@ export const stepKey = (id: string) => `s:${id}`;
 export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: string, title = step.title): IKeyedPart {
 	// (a task that was set aside, or waits for an answer, leaves its step where it is: nothing turns there)
 	const waits = s.live && task.state === 'blocked';
-	const visual = stepVisual(step, s.live && !waits);
-	const stands = standing(s, step, waits);
+	const a = currentAttempt(step);
+	// (what goes on is told by the steps of its work, not by the row about the check)
+	const isAhead = s.live && !waits && !!a && !a.report && !a.checking && isOneAi(s, step);
+	const visual = isAhead ? NOT_TESTED : stepVisual(step, s.live && !waits);
+	const stands = isAhead ? ['not yet'] : standing(s, step, waits);
 	const now = stands.some(isAtWork) ? stands : undefined;
 	const open = notChecked(step);
 	const note = open.length ? `Not checked: ${inOneLine(open)}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
@@ -686,6 +753,10 @@ function stepBody(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 	const [reason, title, expected] = stepFields(s.job, step);
 	const earlier = step.attempts.slice(0, -1).reverse();
 	const attempts = () => earlier.map(a => earlierAttempt(s, task, step, a));
+	if (isOneAi(s, step)) {
+		// (why it is done, and what an earlier attempt gave, stands elsewhere)
+		return [field('expected', expected, listPart(s, 'lines', expected.lines ?? [])), newestAttempt(s, task, step)];
+	}
 	return [
 		field('reason', reason, reason.text ? [linkedPart(s, 'text', 'job-text', reason.text)] : []),
 		field('step', title, [textPart('text', 'job-text', step.title), ...step.revisions.flatMap((r, i) => [

@@ -6,9 +6,10 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { layoutJobGraph, linkLook, slowestLinks } from '../../../common/orchestration/jobGraphLayout.js';
 import { oneAiNow } from '../../../common/orchestration/atWork.js';
+import { stepsFor, stepsOfWork } from '../../../common/orchestration/oneAiSteps.js';
 import { endBoxes, endBoxId, endBoxNow } from '../../../common/orchestration/finalCheck.js';
 import { JobEvent, JobEventInput, jobOfEvents, newJob, ONE_AI } from '../../../common/orchestration/jobModel.js';
-import { actionsFor, casesFor, requirementStands, stagesOf, standsLine, triesFor, triesOf } from '../../../common/orchestration/jobStages.js';
+import { casesFor, requirementStands, stagesOf, standsLine, triesFor, triesOf } from '../../../common/orchestration/jobStages.js';
 
 const AT = '2026-12-28T06:00:00.000Z';
 const req = (n: number, stage?: string): JobEventInput => ({ e: 'req', id: `R${n}`, title: `Point ${n}`, doneWhen: [], ...(stage ? { stage } : {}) });
@@ -67,7 +68,7 @@ suite('UI-246 the requirements in stages', () => {
 		assert.deepStrictEqual(seen, [
 			['unknown unknown unknown unknown', 'Check: Not started', 'working'],
 			['working not_begun not_begun not_begun', 'Check: Not started', 'working | R1 \u00b7 Stage 1 The data'],
-			['worked_on not_begun working working', 'Check: Not started', 'running a command | R3 and R4 \u00b7 Stage 1 The data'],
+			['worked_on not_begun working working', 'Check: Not started', 'running a command | Stage 1 The data'],
 			['checking checking checking checking', 'Check: Checking', 'checking all 4 requirements | Check'],
 			['tried checking worked_on worked_on', 'Check: Checking R2', 'checking R2 | Check, 1 of 4 tried'],
 			['met correcting met met', 'Check: 1 to correct, Corrections: Correcting', 'working | Corrections: R2'],
@@ -81,11 +82,12 @@ suite('UI-246 the requirements in stages', () => {
 		const seen = played(
 			[action(1)], [{ e: 'req_now', working: ['R1'] }, { e: 'stage_now', id: 'S1' }, action(2)], [{ e: 'req_now', working: [] }, action(3)], [{ e: 'req_now', working: ['R3'] }, { e: 'stage_now', id: 'S2' }, action(4)]
 		).map(({ job, events }) => [standsLine(job, true), stagesOf(job).map(s => s.state).join(' '), oneAiNow(job, events)!.place]);
+		// (the name of the step says the requirement: "Step 2 Work on R1")
 		assert.deepStrictEqual(seen, [
 			['4 not checked yet', 'unknown unknown unknown', undefined],
-			['1 being worked on, 3 not begun', 'working not_begun not_begun', 'R1 \u00b7 Stage 1 The data'],
+			['1 being worked on, 3 not begun', 'working not_begun not_begun', 'Stage 1 The data'],
 			['1 worked on, 3 not checked yet', 'worked_on unknown unknown', 'all requirements'],
-			['1 being worked on, 1 worked on, 2 not checked yet', 'worked_on working unknown', 'R3 \u00b7 Stage 2 The page']
+			['1 being worked on, 1 worked on, 2 not checked yet', 'worked_on working unknown', 'Stage 2 The page']
 		]);
 	});
 
@@ -118,7 +120,7 @@ suite('UI-246 the requirements in stages', () => {
 			c(1, 'Make it red', 'it is red'), c(2, 'Make it blue', 'it opens'), c(3, 'somebody', 'no error'), c(4, 'Make it red', 'something else'),
 			action(1), { e: 'req_now', working: ['R1', 'R2'] }, action(2), { e: 'req_now', working: ['R2'] }, action(3), { e: 'req_now', working: ['R1', 'R2', 'R3', 'R4'] }, action(4), { e: 'req_now', working: [] }, action(5)
 		]);
-		assert.deepStrictEqual([[...actionsFor(job)].map(([id, all]) => [id, ...all.map(a => a.no)]), [...casesFor(job)].map(([id, all]) => [id, ...all.map(x => x.id)])],
+		assert.deepStrictEqual([[...stepsFor(stepsOfWork(job))].map(([id, all]) => [id, ...all.flatMap(w => w.actions.map(a => a.no))]), [...casesFor(job)].map(([id, all]) => [id, ...all.map(x => x.id)])],
 			[[['R1', 2], ['R2', 2, 3]], [['R1', `${on}/C1`], ['R2', `${on}/C2`]]]);
 	});
 

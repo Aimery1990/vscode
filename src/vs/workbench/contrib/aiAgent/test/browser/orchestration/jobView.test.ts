@@ -613,27 +613,73 @@ suite('Agent engine: the view of a job', () => {
 
 		draw({ e: 'req_now', working: ['R1', 'R2'] }, call(1, 'anyagent_read_file', 'ok'));
 		assert.deepStrictEqual(draw({ e: 'req_now', working: ['R2'] }, call(2, 'anyagent_run_command', 'running')), {
-			now: ['Now: running a command 0:00 \u00b7 R2'], head: ['Requirements1 being worked on, 1 worked on, 2 not begun', 'Work on all requirements'],
-			each: ['Worked on, not checked yet | What the AI did for it1 action', 'Working on it | What the AI did for it2 actions | run command a.txt0:00', 'Not begun', 'Not begun']
+			now: ['Now: Step 2 Work on R2 \u00b7 running a command 0:00'], head: ['Requirements1 being worked on, 1 worked on, 2 not begun', 'Work on all requirements'],
+			each: ['Worked on, not checked yet | What the AI did for itStep 11 action', 'Working on it | What the AI did for itStep 1, Step 22 actions | run command a.txt0:00', 'Not begun', 'Not begun']
 		});
 		assert.strictEqual(v.all('.job-done-for .job-call').length, 0, 'nothing is drawn in a closed row');
 		v.click('.job-req[data-req="R2"] > .job-done-for > summary');
-		assert.deepStrictEqual(v.texts('.job-done-for .job-call .job-title'), ['1read file a.txt', '2run command a.txt']);
+		assert.deepStrictEqual([v.texts('.job-done-for .job-work-step .job-title'), v.all('.job-done-for .job-call').length], [['Step 1 Work on R1 and R2', 'Step 2 Work on R2'], 0]);
+		v.click('.job-req[data-req="R2"] .job-work-step[data-work-step="2"] > summary');
+		assert.deepStrictEqual(v.texts('.job-done-for .job-call .job-title'), ['2run command a.txt']);
 		v.click('.job-req[data-req="R2"] > .job-done-for > summary');
 
 		assert.deepStrictEqual(draw(call(2, 'anyagent_run_command', 'ok'), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'step_state', id: on, state: 'checking' }, { e: 'checking', on, n: 1 }, { e: 'req_now', checking: ['R1'] }), {
 			now: ['Now: checking R1 0:00 \u00b7 Check, 0 of 4 tried'], head: ['Requirements1 being checked, 1 worked on, 2 not checked yet', 'Work on all requirements'],
-			each: ['Checking | What the AI did for it1 action | How it was checked1 checkchecking', 'Worked on, not checked yet | What the AI did for it2 actions', 'Not checked yet', 'Not checked yet']
+			each: ['Checking | What the AI did for itStep 11 action | How it was checked1 checkchecking', 'Worked on, not checked yet | What the AI did for itStep 1, Step 22 actions', 'Not checked yet', 'Not checked yet']
 		}, 'the work is over: nobody says any more that something has not begun');
 		const got = (n: number, is: 'pass' | 'fail' | 'not_run'): JobEventInput => ({ e: 'got', on, n: 1, id: `${on}/C${n}`, got: is, evidence: `seen ${n}` });
 		const after = draw(got(1, 'pass'), got(2, 'fail'), got(3, 'not_run'), met(1), met(4), { e: 'req_state', id: 'R2', state: 'not_met' }, { e: 'req_state', id: 'R3', state: 'open', now: 'not_checked' }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' });
 		assert.deepStrictEqual(after.each, [
-			'Met | What the AI did for it1 action | How it was checked1 checkall passed', 'Not met | What the AI did for it2 actions | v How it was checked1 check1 failed', 'Not checked | How it was checked1 check1 not tried', 'Met'
+			'Met | What the AI did for itStep 11 action | How it was checked1 checkall passed', 'Not met | What the AI did for itStep 1, Step 22 actions | v How it was checked1 check1 failed', 'Not checked | How it was checked1 check1 not tried', 'Met'
 		]);
 		v.click('.job-req[data-req="R2"] .job-checks .job-case > summary');
 		assert.ok(/seen 2/.test(textOf(v.one('.job-req[data-req="R2"] .job-checks')!.querySelector('.job-body'))) || v.one('.job-checks pre')?.textContent === 'seen 2');
 		v.click('.job-req[data-req="R2"] > .job-checks > summary');
 		assert.ok(!/\| v/.test(draw({ e: 'note', text: 'x' }).each[1]), 'the user closed it');
+	});
+
+	test('UI-246: all of the work is steps in their order, with the same number under a requirement; the list of what goes on is under the newest one', () => {
+		const on = 'T1/S1';
+		const s = oneAiJob(false);
+		const v = show(s.source());
+		const act = (n: number, no: number, state: 'running' | 'ok' | 'failed' = 'ok', target = 'npm run build'): JobEventInput => ({ e: 'action', on, n, no, tool: 'anyagent_run_command', target, state, ...(state === 'running' ? {} : { ms: 2000 }) });
+		const part = (id: number, title: string, working?: string[]): JobEventInput => ({ e: 'part', id: `P${id}`, title, ...(working ? { working } : {}) });
+		const below = '.job-plan > ';
+		const plain = (el: Element) => textOf(el).replace(/\d+:\d\d(?::\d\d)?/, '0:00');
+		const rows = () => v.all(`${below}.job-work-step > summary`).map(plain);
+		s.add(1, part(1, 'Look at the code', ['R1', 'R2', 'R3', 'R4']), act(1, 1), part(2, 'Build it', ['R1', 'R3']), act(1, 2, 'failed'), act(1, 3, 'failed'), act(1, 4), act(1, 5, 'running'));
+		v.view.draw(s.source());
+		assert.deepStrictEqual([rows(), v.texts(`${below}.job-calls-now .job-last-call .job-title`).length, v.all('.job-work-step .job-tone-ok').length], [
+			['Step 1 Look at the codedone1 action2.0 s', 'Step 2 Build itrunning 0:004 actionsnpm run build ran 3 times, 2 of them failed'], 4, 0
+		]);
+		assert.match(plain(v.one('.job-now-line')!), /^Now: Step 2 Build it \u00b7 running a command 0:00 \u00b7 R1 and R3$/);
+		assert.deepStrictEqual([1, 2, 3].map(n => v.texts(`.job-req[data-req="R${n}"] > .job-done-for .job-aside`)), [['Step 24 actions'], [], ['Step 24 actions']], 'a step for all of them stands only below');
+		assert.strictEqual(plain(v.one('.job-step > summary')!), 'The result and the checknot yet');
+		// the row stays while it changes, and the choice of the user with it
+		const row = v.one(`${below}.job-work-step[data-work-step="2"]`);
+		v.click(`${below}.job-work-step[data-work-step="2"] > summary`);
+		assert.strictEqual(v.all(`${below}.job-calls-now`).length, 0, 'its actions are there already');
+		s.add(1, act(1, 5), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'retry', why: 'x' }, { e: 'attempt', on, n: 2, start: 'retry' }, act(2, 6, 'running', 'npm test'));
+		v.view.draw(s.source());
+		assert.ok(row === v.one(`${below}.job-work-step[data-work-step="2"]`) && (row as HTMLDetailsElement).open);
+		assert.deepStrictEqual(v.all('.job-plan > *').map(el => el.dataset.workStep ?? el.dataset.n ?? el.dataset.step ?? plain(el).replace(/ at .*/, '')), ['1', '2', '1', 'Attempt 2: Tried again', '3', 'run command npm test0:00', on]);
+		assert.match(rows()[2], /^Step 3 Corrections after the check/);
+		// a call that is looked for is found in its step
+		assert.ok(v.view.revealCall(1));
+		assert.strictEqual(v.one('.job-target')?.dataset.row, 'c:1');
+		s.add(1, { e: 'end', state: 'stopped' });
+		v.view.draw(s.source(false));
+		assert.deepStrictEqual([/stopped/.test(rows()[2]), v.all('.codicon-modifier-spin').length], [true, 0]);
+	});
+
+	test('UI-246: many steps: the newest ones stand there, the others are in one row, and a call in them is found', () => {
+		const on = 'T1/S1';
+		const s = oneAiJob(false).add(1, ...Array.from({ length: 45 }, (_, i): JobEventInput => ({ e: 'action', on, n: 1, no: i + 1, tool: 'read_file', target: 'a.txt', said: `Look ${i + 1}.`, state: 'ok', ms: 1 })));
+		const v = show(s.source());
+		const steps = () => v.all('.job-plan > .job-work-step').length;
+		assert.deepStrictEqual([v.texts('.job-plan > .job-earlier'), steps(), v.all('.job-work-step').length], [['Earlier steps (Step 1 to 20)'], 25, 25]);
+		assert.ok(v.view.revealCall(3));
+		assert.deepStrictEqual([v.one('.job-target')?.dataset.row, v.all('.job-earlier .job-work-step').length], ['c:3', 20]);
 	});
 
 	test('UI-246: under each check the commands that were tried for it; the running one is seen at once, one that was cut off never looks as if it ran', () => {

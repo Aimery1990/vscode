@@ -73,15 +73,15 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 }
 
 /** UI-234: what goes on now, a line for each step that is worked on. */
-function nowOf({ job, events, startedAt }: IWebJob, at: number): IWebNow[] {
+function nowOf({ job, events, startedAt, protectedCalls, hideOpen }: IWebJob, at: number): IWebNow[] {
 	const line = (place: string, words: string, since: number | undefined, what?: string): IWebNow => {
 		const text = place ? `${place}: ${words}` : words.charAt(0).toUpperCase() + words.slice(1);
 		return { text, ...(since === undefined ? {} : { ms: Math.max(0, at - since) }), ...(what ? { what } : {}) };
 	};
 	const replies = repliesOf(job);
-	const one = oneAiNow(job, events, replies, startedAt);
+	const one = oneAiNow(job, events, replies, startedAt, no => protectedCalls.has(no) || !!hideOpen);
 	if (one) {
-		return [line('', [one.words, one.place].filter(x => x).join(' \u00b7 '), one.since)];
+		return [line('', [one.step, one.words, one.place].filter(x => x).join(' \u00b7 '), one.since)];
 	}
 	const whole = beginningNow(job, events, startedAt) ?? jobNow(job, events);
 	const several = job.tasks.length > 1;

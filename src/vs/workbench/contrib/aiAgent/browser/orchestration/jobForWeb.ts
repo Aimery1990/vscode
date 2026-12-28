@@ -55,7 +55,7 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask:
 	if (!t && !stage && endBoxOf(w.job, request.task) === undefined) {
 		return { ...base, none: 'This task is not there any more.' };
 	}
-	const open = request.open ?? [...(t ? openAtFirst(t) : []), ...openChecks(stage?.requirements ?? (t && oneStep(w.job) ? w.job.requirements : []))];
+	const open = request.open ?? [...(t ? openAtFirst(w.job, t) : []), ...openChecks(stage?.requirements ?? (t && oneStep(w.job) ? w.job.requirements : []))];
 	const calls = new Map<number, string | undefined>();
 	for (const key of open) {
 		const no = callOfRow(key);
@@ -68,9 +68,11 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask:
 }
 
 /** The step a task is at (when it is over: the last one) is what the user comes for. */
-function openAtFirst(t: IJobTask): readonly string[] {
+function openAtFirst(job: IJob, t: IJobTask): readonly string[] {
 	const step = currentStep(t) ?? planSteps(t).at(-1);
-	return step ? [stepKey(step.id)] : [];
+	const isOneAi = !!step && oneStep(job)?.id === step.id;
+	// (of one AI the steps of its work are rows of their own: this one is about the check)
+	return step && (!isOneAi || step.attempts.at(-1)?.checking || step.attempts.at(-1)?.check.length) ? [stepKey(step.id)] : [];
 }
 
 // ----- nothing protected leaves -----
@@ -95,11 +97,13 @@ function safeRun({ job, events, protectedCalls, noReason }: IWebJob, mask: Safe)
 		return r;
 	};
 	const why = (no: number, text: string | undefined) => noReason?.has(no) ? undefined : text;
+	// (that it said something stays known: a step begins there, and its number must be the same everywhere)
+	const hidden = (said: string | undefined) => said === undefined ? undefined : '';
 	const attempt = (a: IJobAttempt): IJobAttempt => a.actions.some(c => protectedCalls.has(c.no))
-		? { ...a, actions: a.actions.map(c => protectedCalls.has(c.no) ? { ...c, on: PROTECTED_NOT_RECORDED, changed: undefined, said: undefined, why: why(c.no, c.why) } : c) } : a;
+		? { ...a, actions: a.actions.map(c => protectedCalls.has(c.no) ? { ...c, on: PROTECTED_NOT_RECORDED, changed: undefined, said: hidden(c.said), why: why(c.no, c.why) } : c) } : a;
 	const copy = lazyRecordTexts<IJob>(protectedCalls.size ? { ...job, tasks: job.tasks.map(t => ({ ...t, steps: t.steps.map(s => ({ ...s, attempts: s.attempts.map(attempt) })) })) } : { ...job }, safe);
 	shareReplies(copy, job);
-	return { job: copy, safe, events: protectedCalls.size ? events.map(e => e.e === 'action' && protectedCalls.has(e.no) ? { ...e, target: PROTECTED_NOT_RECORDED, changed: undefined, said: undefined, why: why(e.no, e.why) } : e) : events };
+	return { job: copy, safe, events: protectedCalls.size ? events.map(e => e.e === 'action' && protectedCalls.has(e.no) ? { ...e, target: PROTECTED_NOT_RECORDED, changed: undefined, said: hidden(e.said), why: why(e.no, e.why) } : e) : events };
 }
 
 // ----- the graph -----

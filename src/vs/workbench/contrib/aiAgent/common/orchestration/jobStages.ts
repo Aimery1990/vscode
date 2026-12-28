@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { countedCases, currentAttempt, IJob, IJobAction, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, IJobTry, leafTasks, outcomeOf } from './jobModel.js';
+import { countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, IJobTry, leafTasks, outcomeOf } from './jobModel.js';
 import { oneLine } from './textParts.js';
 
 /*
@@ -171,13 +171,6 @@ const addTo = <T>(map: Map<string, T[]>, key: string, value: T) => {
 		map.set(key, [value]);
 	}
 };
-
-/** What the AI did for each requirement (IJobAction.serves), by its id, in the order it was done. */
-export function actionsFor(job: IJob): ReadonlyMap<string, readonly IJobAction[]> {
-	const all = new Map<string, IJobAction[]>();
-	oneStep(job)?.attempts.forEach(a => a.actions.forEach(x => x.serves?.forEach(id => addTo(all, id, x))));
-	return all;
-}
 
 /**
  * The cases of each requirement, by its id. A case has the words of a line of `doneWhen`; when two requirements have the same

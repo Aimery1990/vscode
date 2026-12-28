@@ -67,9 +67,16 @@ suite('UI-236: the graph for the phone', () => {
 		assert.deepStrictEqual([boxes.map(b => `${b.id} ${b.title}`.trim()), inside.id, /It is shown/.test(inside.parts.map(words).join()), /It is read/.test(inside.parts.map(words).join())],
 			[['Stage 1 Read [protected]/plan.txt', 'Stage 2 The page', 'Check'], 'Stage 2', true, false]);
 		const line = head!.map(words).join(' ');
-		assert.ok(/R2 \u00b7 Stage 2 The page/.test(line) && /1 being worked on, 1 not begun/.test(line), line);
-		const open = (await webGraphOfJob(w, { width: 360, task: 'Stage 2', open: ['f:R2', 'f:R2:7'] }, safe)).task!.parts.map(words).join(' ');
+		assert.ok(/Step 1 Work on R2 \u00b7 working \u00b7 Stage 2 The page/.test(line) && /1 being worked on, 1 not begun/.test(line), line);
+		const open = (await webGraphOfJob(w, { width: 360, task: 'Stage 2', open: ['f:R2', 'f:R2:s1', 'f:R2:7'] }, safe)).task!.parts.map(words).join(' ');
 		assert.ok(/1 action/.test(open) && /\[protected\]\/plan\.txt/.test(open) && !open.includes(SECRET), open);
+		// what the AI said before a protected call is not told, but the numbers of the steps are those of the computer
+		const said = (no: number, words: string): JobEvent => ({ e: 'action', on: 'T1/S1', n: 1, no, tool: 'anyagent_read_file', target: 'b.txt', said: words, state: 'ok', at: AT });
+		const hidden = [said(8, 'Zebrafish is the word.'), said(9, 'Now the page.')];
+		const other = newJob('J2', AT, 'request');
+		[...events, ...hidden].forEach(e => applyJobEvent(other, e));
+		const steps = (await webGraphOfJob({ ...run(), job: other, events: [...events, ...hidden], protectedCalls: new Set([8]) }, { width: 360, task: 'T1', open: [] }, safe)).task!.parts.map(words).join(' ');
+		assert.ok(/Step 2 Work on R2/.test(steps) && /Step 3 Now the page/.test(steps) && !/Zebrafish/.test(steps), steps);
 		const more = ([
 			{ e: 'req', id: 'R2', title: 'It is shown', doneWhen: ['it opens'] }, { e: 'case', id: 'T1/S1/C1', covers: 'It is shown', what: 'it opens', how: 'look', kind: 'new', by: 'verifier' },
 			{ e: 'checking', on: 'T1/S1', n: 1 }, { e: 'req_now', checking: ['R2'] }, { e: 'look_try', on: 'T1/S1', n: 1, no: 1, command: `cat ${SECRET}/plan.txt`, cases: ['T1/S1/C1'] }

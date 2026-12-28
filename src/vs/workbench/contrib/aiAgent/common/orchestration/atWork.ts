@@ -4,6 +4,7 @@
 
 import { childrenOf, countedCases, currentAttempt, currentStep, IAsking, IJob, IJobCase, IJobStep, IJobTask, ITrying, JobEvent, JobRole, leafTasks, planSteps, taskOf, taskOfId } from './jobModel.js';
 import { casesFor, isCorrecting, lookNow, oneStep, stageAt, stagesInGraph, worksOnAll } from './jobStages.js';
+import { stepAtWork, stepsOfWork, workStepName } from './oneAiSteps.js';
 import { IReplyNow, RepliesNow } from './repliesNow.js';
 import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from '../codingTools.js';
 
@@ -198,10 +199,11 @@ const namesOf = (ids: readonly string[]) => ids.length > MOST_NAMES ? `${ids.len
 export const isListing = (job: IJob) => !!job.oneAi && !job.requirements.length && job.asking.some(a => a.what === WRITES_LIST);
 
 /**
- * UI-246: what goes on in a job one AI does, in one line for the page and the phone: what it does, and `place`: what for, as
- * far as the AI said it. Undefined: nothing, or it is another job. `events`: as for beginningNow().
+ * UI-246: what goes on in a job one AI does, in one line for the page and the phone: `step`: the step of the work it is in,
+ * what it does, and `place`: what for, as far as the AI said it. Undefined: nothing, or it is another job. `events`: as for
+ * beginningNow(). `hides`: what the AI said before this call must not be shown.
  */
-export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: RepliesNow, startedAt?: number): (IAtWork & { readonly place?: string }) | undefined {
+export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: RepliesNow, startedAt?: number, hides?: (no: number) => boolean): (IAtWork & { readonly step?: string; readonly place?: string }) | undefined {
 	const step = oneStep(job);
 	const a = currentAttempt(step);
 	if (!step || !a || job.end) {
@@ -234,12 +236,18 @@ export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: Repli
 	const doing: IAtWork = call ? { words: DOES[call.tool] ?? `using the tool "${call.tool.replace(/^anyagent_/, '').replace(/_/g, ' ')}"`, since: began && Date.parse(began.at) }
 		: reply ? { words: replyWords(reply, true), since: reply.since } : { words: a.report ? 'finishing' : 'working' };
 	const stage = stagesInGraph(job).find(s => s.stage!.id === stageAt(job));
+	const at = stepAtWork(stepsOfWork(job, true));
+	const mine = working.length && (working.length < wanted.length || wanted.length === 1) ? namesOf(working) : working.length || worksOnAll(job) ? 'all requirements' : '';
 	const place = [
 		isCorrecting(job) && job.toCorrect.length ? `Corrections: ${namesOf(job.toCorrect)}` : '',
-		working.length && (working.length < wanted.length || wanted.length === 1) ? namesOf(working) : working.length || worksOnAll(job) ? 'all requirements' : '',
+		// (a step without a name of its own says it)
+		at?.title === `Work on ${mine}` ? '' : mine,
 		stage ? `${stage.id} ${stage.stage!.title}` : ''
 	].filter(x => x).join(' \u00b7 ');
-	return { ...doing, ...(place ? { place } : {}) };
+	return {
+		...(at ? { step: at.actions[0].part === undefined && hides?.(at.actions[0].no) ? workStepName(at) : `${workStepName(at)} ${at.title}` } : {}),
+		...doing, ...(place ? { place } : {})
+	};
 }
 
 /** The steps something goes on in now. A finished one too: at the end its tests run again. */
