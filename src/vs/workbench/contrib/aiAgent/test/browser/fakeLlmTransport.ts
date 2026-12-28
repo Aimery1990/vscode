@@ -26,7 +26,7 @@ export interface IRecordedRequest {
 
 export type ScriptedReply =
 	| { readonly status: number; readonly error: string }
-	| { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Record<string, unknown>; readonly id?: string; readonly signature?: string; /** CI-175: the argument text exactly as sent (instead of JSON of `args`) */ readonly rawArgs?: string }[]; readonly thinking?: string; /** AI-37: the names an OpenAI compatible server gives it, else reasoning_content */ readonly thinkingAs?: readonly string[]; readonly signature?: string; readonly usage?: { input: number; output: number; /** CI-191: cached part of input */ cached?: number }; readonly delayMs?: number; /** CI-175: the output was cut off at the output limit */ readonly cutOff?: boolean };
+	| { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Record<string, unknown>; readonly id?: string; readonly signature?: string; /** CI-175: the argument text exactly as sent (instead of JSON of `args`) */ readonly rawArgs?: string }[]; readonly thinking?: string; /** AI-37: the names an OpenAI compatible server gives it, else reasoning_content */ readonly thinkingAs?: readonly string[]; readonly signature?: string; readonly usage?: { input: number; output: number; /** CI-191: cached part of input */ cached?: number }; readonly delayMs?: number; /** CI-175: the output was cut off at the output limit */ readonly cutOff?: boolean; /** AI-81: Claude refuses, after all of this was sent; the details of the refusal */ readonly refused?: object | null };
 
 const argText = (t: { readonly args: Record<string, unknown>; readonly rawArgs?: string }) => t.rawArgs ?? JSON.stringify(t.args);
 
@@ -78,7 +78,7 @@ export function anthropicBody(r: Exclude<ScriptedReply, { status: number }>): st
 		events.push({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: argText(t) } });
 		events.push({ type: 'content_block_stop', index: i++ });
 	}
-	events.push({ type: 'message_delta', delta: { stop_reason: r.cutOff ? 'max_tokens' : r.tools?.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: r.usage?.output ?? 5 } });
+	events.push({ type: 'message_delta', delta: r.refused !== undefined ? { stop_reason: 'refusal', stop_details: r.refused } : { stop_reason: r.cutOff ? 'max_tokens' : r.tools?.length ? 'tool_use' : 'end_turn' }, usage: { output_tokens: r.usage?.output ?? 5 } });
 	events.push({ type: 'message_stop' });
 	return sse(events);
 }

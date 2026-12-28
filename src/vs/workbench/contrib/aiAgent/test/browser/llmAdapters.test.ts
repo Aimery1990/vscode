@@ -110,6 +110,17 @@ suite('CI-140 provider adapters and reasoning strength', () => {
 		assert.ok(events.some(e => e.kind === 'thinking' && e.text === 'I should read the ticket.'));
 	});
 
+	test('AI-81: Claude refuses: the run ends with the reason, nothing is asked again and no call of that reply is run', async () => {
+		const model = p('anthropic', 'claude-opus-5-5'), details = { type: 'refusal', category: 'cyber', explanation: 'This request was declined because it could enable cyber harm.' };
+		const a = await run(model, 'medium', [{ refused: details }]);
+		assert.deepStrictEqual([a.transport.requests.length, a.result.stopReason, a.result.finalText, a.result.unreachable], [1, 'error', '', undefined]);
+		assert.strictEqual(a.result.error, `The model "claude-opus-5-5" refused to answer this request: This request was declined because it could enable cyber harm.\n\nOriginal error: {"stop_reason":"refusal","stop_details":${JSON.stringify(details)}}`);
+		// (it had begun, and asked for a tool)
+		const b = await run(model, 'medium', [{ text: 'First I read', tools: [{ name: 'anyagent_get_ticket_data', args: { ticket_id: 'X-1' } }], refused: null }]);
+		assert.deepStrictEqual([b.transport.requests.length, b.result.stopReason, b.result.finalText, b.result.toolCalls, b.events.some(e => e.kind === 'tool_call')], [1, 'error', '', 0, false]);
+		assert.strictEqual(b.result.error, 'The model "claude-opus-5-5" refused to answer this request.\n\nOriginal error: {"stop_reason":"refusal","stop_details":null}');
+	});
+
 	test('Gemini 2.5 flash-lite: thinkingBudget; Gemini 3: thinkingLevel (3-pro has no MEDIUM: Standard is its default HIGH); never both', async () => {
 		const a = await run(p('gemini', 'gemini-2.5-flash-lite'), 'medium', [{ text: 'ok' }]);
 		assert.deepStrictEqual((a.body().generationConfig as { thinkingConfig: object }).thinkingConfig, { thinkingBudget: 8192 });

@@ -36,6 +36,18 @@ export function bindsThinking(model: string): boolean {
 const isOfOtherConversation = (e: LlmHttpError) => e.status === 400 && /bound to a different conversation/i.test(e.message);
 const isBindingRefused = (e: LlmHttpError) => e.status === 400 && /block_binding|thinking-binding-controls/i.test(e.message);
 
+/**
+ * AI-81: Claude refused (the status is 200, the stop reason "refusal"). What came before it is incomplete, and its calls
+ * must not run. The same request is usually refused again, and which model answers is for the user to decide: so the run
+ * ends here, with the reason. https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+ */
+class RefusedError extends LlmHttpError {
+	constructor(model: string, end: { readonly stop_reason: string; readonly stop_details: { readonly explanation?: unknown } | null }) {
+		const why = end.stop_details?.explanation;
+		super(200, `The model "${model}" refused to answer this request${typeof why === 'string' && why.trim() ? `: ${why.trim()}` : '.'}\n\nOriginal error: ${JSON.stringify(end)}`);
+	}
+}
+
 interface IBlock { type: string;[key: string]: unknown }
 
 const imageBlock = (i: IAgentImage): IBlock => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } });
@@ -227,6 +239,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 		let cacheRead = 0;
 		let cacheWrite = 0;
 		let streamError: string | undefined;
+		let refused: RefusedError | undefined;
 		// CI-175: the argument text of each tool_use block (parsed after the stream, when the stop reason is known)
 		const partialJsonOf = new Map<IBlock, string>();
 		let cutOff = false;
@@ -273,8 +286,11 @@ export class AnthropicAdapter implements ILlmAdapter {
 				blocks.push(current);
 				current = undefined;
 			} else if (type === 'message_delta') {
-				if ((json.delta as { stop_reason?: string } | undefined)?.stop_reason === 'max_tokens') {
+				const delta = json.delta as { stop_reason?: string; stop_details?: { explanation?: unknown } | null } | undefined;
+				if (delta?.stop_reason === 'max_tokens') {
 					cutOff = true;
+				} else if (delta?.stop_reason === 'refusal') {
+					refused = new RefusedError(this.options.provider.model, { stop_reason: delta.stop_reason, stop_details: delta.stop_details ?? null });
 				}
 				const usage = json.usage as { output_tokens?: number; input_tokens?: number } | undefined;
 				output = usage?.output_tokens ?? output;
@@ -291,6 +307,9 @@ export class AnthropicAdapter implements ILlmAdapter {
 		parser.end();
 		if (streamError) {
 			throw new LlmHttpError(undefined, `Error from ANTHROPIC API: ${streamError}`);
+		}
+		if (refused) {
+			throw refused;
 		}
 		// CI-175: arguments that are not valid JSON are kept in the call (not run); the block is replayed with {}
 		const toolCalls: IAgentToolCall[] = blocks.filter(b => b.type === 'tool_use').map(b => {
