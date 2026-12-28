@@ -19,7 +19,7 @@ import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlain
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
-import { endBoxVisual, IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
+import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
 import { CALL_NOT_SAVED, callKey, callRow, callsNow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
@@ -734,11 +734,11 @@ export class JobView extends Disposable {
 
 	private requirementRow(r: IJobRequirement, rows: readonly IKeyedPart[]): IKeyedPart {
 		const { job } = this.screen;
-		const visual = REQUIREMENT_VISUALS[r.state];
+		const visual = requirementVisual(r, this.screen.live);
 		const mine = leafTasks(job).filter(t => t.serves.includes(r.id));
-		const stands = r.state !== 'open' || !mine.length ? requirementWords(r).label : `${mine.filter(t => t.state === 'completed').length} of ${plural(mine.length, 'task')}`;
+		const stands = r.state !== 'open' || r.now || !mine.length ? requirementWords(r).label : `${mine.filter(t => t.state === 'completed').length} of ${plural(mine.length, 'task')}`;
 		return fold(this.screen, {
-			key: requirementKey(r.id), cls: 'job-req', attrs: { 'data-req': r.id, 'data-state': r.state }, sig: sigOf(r.title, r.state, stands),
+			key: requirementKey(r.id), cls: 'job-req', attrs: { 'data-req': r.id, 'data-state': r.state }, sig: sigOf(r.title, visual, stands),
 			row: () => [jobIcon(visual), rowWords([idWords(r.id), ` ${r.title}`], [stands])],
 			body: () => [...this.requirementWhy(r), ...rows]
 		});
@@ -746,8 +746,9 @@ export class JobView extends Disposable {
 
 	private requirementHead(r: IJobRequirement): IKeyedPart {
 		const { label } = requirementWords(r);
+		const visual = requirementVisual(r, this.screen.live);
 		const name = this.screen.job.requirements.length > 1 ? [idWords(r.id), ` ${r.title}`] : [r.title];
-		return { key: 'head', sig: sigOf(name.length, r.title, r.state), create: () => $('div.job-asked-head', undefined, jobIcon(REQUIREMENT_VISUALS[r.state]), rowWords(name, [label])) };
+		return { key: 'head', sig: sigOf(name.length, r.title, visual, label), create: () => $('div.job-asked-head', undefined, jobIcon(visual), rowWords(name, [label])) };
 	}
 
 	private requirementWhy(r: IJobRequirement): IKeyedPart[] {

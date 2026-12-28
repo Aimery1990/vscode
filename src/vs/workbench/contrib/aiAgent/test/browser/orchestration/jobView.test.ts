@@ -546,6 +546,20 @@ suite('Agent engine: the view of a job', () => {
 		]);
 	});
 
+	test('UI-245: a point that is being corrected or could not be checked is no fault', () => {
+		const s = new JobScript(id(), 'Make it red').add(1, { e: 'req', id: 'R1', title: 'It is red', quote: '', doneWhen: [] }, { e: 'req', id: 'R2', title: 'It is short', quote: '', doneWhen: [] },
+			{ e: 'req_state', id: 'R1', state: 'open', now: 'correcting', why: 'It is green' }, { e: 'req_state', id: 'R2', state: 'open', now: 'not_checked', why: 'No command could run' });
+		const v = show({ ...s.source(), running: true });
+		const seen = () => v.all('.job-req').map(el => [textOf(el.querySelector('.job-aside')), [...el.querySelector('.job-icon')!.classList].filter(x => /^job-tone|^codicon-[a-z-]+$/.test(x)).join(' ')]);
+		const now = seen();
+		s.add(1, { e: 'req_state', id: 'R1', state: 'not_met', missing: 'It is green' });
+		v.view.draw({ ...s.source(), running: true });
+		assert.deepStrictEqual([now, seen()[0]], [
+			[['Being corrected', 'job-tone-run codicon-loading codicon-modifier-spin'], ['Not checked', 'job-tone-muted codicon-question']],
+			['Not met', 'job-tone-bad codicon-error']
+		]);
+	});
+
 	test('UI-244: what the AI does and says is a list that only grows; the row of the step and the list stay while the words change', () => {
 		const on = 'T1/S1';
 		const s = new JobScript(id(), 'Make it red')

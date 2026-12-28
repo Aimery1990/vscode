@@ -69,8 +69,12 @@ export function jobStateWords(job: IJob): IWords {
 	return job.end ? words(END_LABELS[job.end.state], job.end.why) : { label: PHASE_LABELS[job.phase] };
 }
 
+const REQUIREMENT_NOW: Readonly<Record<NonNullable<IJobRequirement['now']>, string>> = { correcting: 'Being corrected', not_checked: 'Not checked' };
+/** UI-245: an open one says why it is open: that is no fault of the work. */
+const requirementLabel = (r: Pick<IJobRequirement, 'state' | 'now'>) => r.state === 'open' && r.now ? REQUIREMENT_NOW[r.now] : REQUIREMENT_LABELS[r.state];
+
 export function requirementWords(r: IJobRequirement): IWords {
-	return words(REQUIREMENT_LABELS[r.state], sentences(r.why, r.missing && `Missing: ${r.missing}`));
+	return words(requirementLabel(r), sentences(r.why, r.missing && `Missing: ${r.missing}`));
 }
 
 const NOT_NEEDED = /^not needed\b[:.,\s]*/i;
@@ -542,7 +546,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 			return line('plan', `You asked for: ${ev.title} (${ev.id})`);
 		case 'req_state': {
 			const r = job.requirements.find(x => x.id === ev.id);
-			return r && ev.state !== 'open' ? line('test', `${r.id} ${r.title}: ${sentences(REQUIREMENT_LABELS[ev.state], ev.missing ? `Missing: ${ev.missing}` : ev.why)}`) : undefined;
+			return r && (ev.state !== 'open' || ev.now) ? line('test', `${r.id} ${r.title}: ${sentences(requirementLabel(ev), ev.missing ? `Missing: ${ev.missing}` : ev.why)}`) : undefined;
 		}
 		case 'task':
 			return line('plan', `Task ${ev.id}${taskOrigin(ev) && `, ${taskOrigin(ev)}`}: ${ev.title}`);
@@ -669,7 +673,7 @@ export function openPoints(job: IJob): string[] {
 	for (const r of job.requirements) {
 		if ((r.state === 'partly' || r.state === 'not_met') && (r.missing || !open.some(t => t.serves.includes(r.id)))) {
 			const why = withNames(job, r.missing || r.why || '', true);
-			out.push(sentence(`"${r.title}" is ${REQUIREMENT_LABELS[r.state].toLowerCase()}${why ? `: ${why}` : ''}`));
+			out.push(sentence(`"${r.title}" is ${requirementLabel(r).toLowerCase()}${why ? `: ${why}` : ''}`));
 		}
 	}
 	if (!job.tasks.length && job.end && job.end.state !== 'done') {

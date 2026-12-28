@@ -5,7 +5,7 @@
 import { $ } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { CaseResult, Decision, IJob, IJobAction, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
+import { CaseResult, Decision, IJob, IJobAction, IJobRequirement, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
 import { EndBoxState, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { failedAtLast, taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
@@ -86,6 +86,12 @@ export const REQUIREMENT_VISUALS: Readonly<Record<RequirementState, IJobVisual>>
 	not_met: { icon: Codicon.error, tone: 'bad' },
 	dropped: { icon: Codicon.circleSlash, tone: 'muted' }
 };
+
+/** UI-245: what is being corrected still goes on; what could not be tried is no fault. */
+export function requirementVisual(r: IJobRequirement, live: boolean): IJobVisual {
+	const now = r.state === 'open' ? r.now : undefined;
+	return now === 'correcting' && live ? { icon: Codicon.loading, tone: 'run', spin: true } : now === 'not_checked' ? { icon: Codicon.question, tone: 'muted' } : REQUIREMENT_VISUALS[r.state];
+}
 
 export const CASE_VISUALS: Readonly<Record<CaseResult, IJobVisual>> = {
 	pass: { icon: Codicon.check, tone: 'ok' },
