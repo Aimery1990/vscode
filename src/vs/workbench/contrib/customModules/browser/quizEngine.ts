@@ -6,8 +6,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
-import { defaultTtsModelFor } from '../../agentsManager/common/qwenTts.js';
+import { IAgentCredentialService, SPEECH_MODEL_SETTING_PLACE } from '../../agentsManager/common/agentsManager.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { decodeAudioTo16kMono } from '../../voiceModels/browser/subtitleExtractor.js';
 import { encodeWav16 } from '../../voiceModels/common/wavAudio.js';
@@ -497,14 +496,19 @@ export interface IQuizGenerateResult {
 	readonly notes: string[];
 }
 
-/** Makes a TTS clip for a listening question; returns the audio part. */
+/** CI-298: the one message when the listening questions cannot be spoken because no Speech Model is set. */
+export const QUIZ_NO_SPEECH_MODEL = `No Speech Model is set, so the listening questions have no audio. Pick one in ${SPEECH_MODEL_SETTING_PLACE}.`;
+
+/** Makes a TTS clip for a listening question with the user's Speech Model; returns the audio part. */
 export async function makeTtsClip(env: IQuizEnv, text: string, baseName: string): Promise<{ type: 'audio'; file: string; transcript: string }> {
 	if (!env.credentialService) {
 		throw new Error('The AI credential service is not available.');
 	}
-	const d = env.credentialService.getDefaultModel();
-	const providerId = d?.providerId;
-	const res = await env.credentialService.synthesizeSpeech({ text, providerId, credentialId: d?.credentialId, modelId: defaultTtsModelFor(providerId), format: 'wav' });
+	const speech = env.credentialService.getSpeechModel();
+	if (!speech) {
+		throw new Error(QUIZ_NO_SPEECH_MODEL);
+	}
+	const res = await env.credentialService.synthesizeSpeech({ text, providerId: speech.providerId, credentialId: speech.credentialId, modelId: speech.modelId, voice: speech.voice, format: 'wav' });
 	if (!res.success || !res.audioBuffer) {
 		throw new Error(`Could not make the audio. Original error: ${res.error || 'no audio'}`);
 	}
@@ -586,7 +590,12 @@ async function finishGenerated(env: IQuizEnv, pq: IQuizParsedQuestion, model: IQ
 			const clip = await makeTtsClip(env, pq.tts, `listening-${id}`);
 			q = { ...q, stem: [clip, ...q.stem] };
 		} catch (e) {
-			problems.push(`Question ${id}: ${(e as Error).message}`);
+			const message = (e as Error).message;
+			if (message !== QUIZ_NO_SPEECH_MODEL) {
+				problems.push(`Question ${id}: ${message}`);
+			} else if (!problems.includes(message)) {
+				problems.push(message);
+			}
 		}
 	}
 	return { ...q, check: checkQuestionSource(q, materials) };

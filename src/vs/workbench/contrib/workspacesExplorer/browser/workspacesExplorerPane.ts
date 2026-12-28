@@ -47,6 +47,7 @@ import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_I
 import { attachQuickNoteDropTarget, isQuickNoteDrag } from './quickNoteDropTarget.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { ttsModelLabel } from '../../customModules/common/ttsCardSettings.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
 import { EntityDetailEditor } from './entityDetailEditor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -6307,7 +6308,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						registerFieldControl(ttsBox);
 
 						const topRow = append(ttsBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px;' }));
-						append(topRow, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: color-mix(in srgb, #f472b6 var(--anyag-dlg-hue), var(--vscode-foreground));' }, `1. Speech Synthesis Text (Sent to AI Model Only · ${field.targetModel || 'gemini-2.5-flash-preview-tts'} · ${(field.ttsFormat || 'mp3').toUpperCase()})`));
+						append(topRow, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: color-mix(in srgb, #f472b6 var(--anyag-dlg-hue), var(--vscode-foreground));' }, `1. Speech Synthesis Text (Sent to AI Model Only · ${ttsModelLabel(field.targetModel)} · ${(field.ttsFormat || 'mp3').toUpperCase()})`));
 
 						const ttsTextarea = append(ttsBox, $('textarea.monaco-inputbox.tts-text-input', {
 							placeholder: 'Pure listening text sent to the AI model to synthesize into speech (hidden in ticket view)...',
@@ -6331,9 +6332,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 							displayText: ttsDisplayTextarea.value.trim(),
 							targetCredentialId: field.targetCredentialId || '',
 							targetProvider: field.targetProvider || 'gemini',
-							targetModel: field.targetModel || 'gemini-2.5-flash-preview-tts',
+							targetModel: field.targetModel || '',
 							ttsFormat: field.ttsFormat || 'mp3',
-							ttsVoice: field.ttsVoice || 'Kore',
+							ttsVoice: field.ttsVoice || (field.targetModel ? 'Kore' : ''),
 							ttsLanguage: field.ttsLanguage || '',
 							ttsAutoPlay: Boolean(field.ttsAutoPlay),
 							audioFileName: '',
@@ -6575,10 +6576,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 								displayText: f.ttsDisplayText || '',
 								ttsShowSpeechTextInTicket: !!f.ttsShowSpeechTextInTicket,
 								targetProvider: f.targetProvider || 'gemini',
-								targetModel: f.targetModel || 'gemini-2.5-flash-preview-tts',
+								targetModel: f.targetModel || '',
 								targetCredentialId: f.targetCredentialId || '',
 								ttsFormat: f.ttsFormat || 'mp3',
-								ttsVoice: f.ttsVoice || 'Kore',
+								ttsVoice: f.ttsVoice || (f.targetModel ? 'Kore' : ''),
 								ttsLanguage: f.ttsLanguage || '',
 								ttsAutoPlay: !!f.ttsAutoPlay
 							});

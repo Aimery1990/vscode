@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
 import { promptCardSettings, promptValueAfterRun, PROMPT_FALLBACK_MODEL } from '../../common/promptCardSettings.js';
-import { ttsCardSettings, ttsOwnSettings, ttsValueAfterRun } from '../../common/ttsCardSettings.js';
+import { ttsCardSettings, ttsModelLabel, ttsOwnSettings, ttsTargetOf, ttsValueAfterRun } from '../../common/ttsCardSettings.js';
 import { pythonCodeOfValue, pythonValueAfterRun, pythonValueObject } from '../../common/pythonCardValue.js';
 import { aiWrittenCardValue, freestyleCardSettings, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, voiceNoteContent } from '../../common/freestyleCardSettings.js';
 import { runnableCardTexts } from '../../common/selfContainedInputs.js';
@@ -112,6 +112,21 @@ suite('CI-238 one set of card settings', () => {
 	test('2. TTS Freestyle: the structure\'s settings; a value copy only fills what it lacks', () => {
 		assert.strictEqual(ttsCardSettings(ttsTemplate, { ...ttsFrozenByRun, ttsCustomized: true }, true).targetModel, 'qwen-tts');
 		assert.strictEqual(ttsCardSettings({ ttsVoice: 'Cherry' }, { ttsLanguage: 'English' }, true).ttsLanguage, 'English');
+	});
+
+	test('CI-298 TTS: the card\'s own model as stored, else the Speech Model, else nobody speaks', () => {
+		const speech = { providerId: 'aliyun', modelId: 'qwen-s', credentialId: 'cred-s', voice: 'Serena' };
+		const own = ttsCardSettings(ttsTemplate, undefined, false);
+		assert.deepStrictEqual(ttsTargetOf(own, speech), { targetCredentialId: 'cred-a', targetProvider: 'aliyun', targetModel: 'qwen-tts', ttsVoice: 'Cherry' });
+		assert.deepStrictEqual(ttsTargetOf(own, undefined), ttsTargetOf(own, speech));
+		const empty = ttsCardSettings({}, undefined, false);
+		assert.deepStrictEqual([empty.targetModel, empty.ttsVoice], ['', '']);
+		assert.deepStrictEqual(ttsTargetOf(empty, speech), { targetCredentialId: 'cred-s', targetProvider: 'aliyun', targetModel: 'qwen-s', ttsVoice: 'Serena' });
+		assert.strictEqual(ttsTargetOf({ ttsVoice: 'Kore' }, speech)?.ttsVoice, 'Serena', 'a voice of another provider does not count');
+		assert.strictEqual(ttsTargetOf({ ttsVoice: 'Ethan' }, speech)?.ttsVoice, 'Ethan');
+		assert.strictEqual(ttsTargetOf(empty, undefined), undefined);
+		assert.strictEqual(ttsOwnSettings({}, empty), undefined, 'the Speech Model is never saved into the card');
+		assert.deepStrictEqual([ttsModelLabel('m', speech), ttsModelLabel('', speech), ttsModelLabel('', undefined)], ['m', 'Speech Model (qwen-s)', 'Pick a model']);
 	});
 
 	// ---------------- 3. Python ----------------

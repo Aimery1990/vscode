@@ -294,6 +294,7 @@ export const PER_ACCOUNT_STORAGE_KEYS: readonly IPerAccountStorageKey[] = [
 	{ base: 'anyagent.centeredChat.activeModelId', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'Agent Central chosen model' },
 	{ base: 'workbench.agentsManager.credentials', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'AI keys (list; the keys themselves are secrets)' },
 	{ base: 'workbench.agentsManager.defaultModel', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'default AI model' },
+	{ base: 'workbench.agentsManager.speechModel', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'speech model' },
 	{ base: 'anyagent.credentialVault.entries', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'credentials (list; values are secrets)' },
 	{ base: 'workbench.voiceModels.models', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'voice models' },
 	{ base: 'workbench.voiceModels.activeId', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'chosen voice model' },

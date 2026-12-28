@@ -65,6 +65,25 @@ export function setGlobalDefaultModel(ref: IAgentModelReference | undefined): vo
 	globalDefaultModel = ref;
 }
 
+/** CI-298: the user's Speech Model: provider, account, model and, when one was given, the voice. */
+export interface ISpeechModelReference extends IAgentModelReference {
+	readonly voice?: string;
+}
+
+/** CI-298: where the user picks the Speech Model. */
+export const SPEECH_MODEL_SETTING_PLACE = 'Settings > AI LLM Providers > Speech Model';
+
+let globalSpeechModel: () => ISpeechModelReference | undefined = () => undefined;
+
+export function setGlobalSpeechModelReader(read: () => ISpeechModelReference | undefined): void {
+	globalSpeechModel = read;
+}
+
+/** The user's Speech Model for code without access to the service (what a card shows). Undefined: not set. */
+export function getGlobalSpeechModel(): ISpeechModelReference | undefined {
+	return globalSpeechModel();
+}
+
 /** The user's Default Model, or undefined if none is set (or its credential was removed / disabled). */
 export function getGlobalDefaultModel(): IAgentModelReference | undefined {
 	return globalDefaultModel;
@@ -111,6 +130,12 @@ export interface IAgentCredentialService {
 	/** The user's Default Model, used wherever a model can be chosen but was not. Undefined if none is set. */
 	getDefaultModel(): IAgentModelReference | undefined;
 	setDefaultModel(ref: IAgentModelReference | undefined): void;
+	/**
+	 * CI-298: the user's Speech Model (Settings > AI LLM Providers), kept apart from the Default Model. Undefined: not set.
+	 * It is what the user picked, also when its account is gone or switched off since (speaking then says so).
+	 */
+	getSpeechModel(): ISpeechModelReference | undefined;
+	setDefaultSpeechModel(ref: ISpeechModelReference | undefined): void;
 	addCredential(name: string, providerId: string, apiKey: string, customUrl?: string): Promise<IAgentCredential>;
 	updateCredential(credential: IAgentCredential): Promise<void>;
 	removeCredential(id: string): Promise<void>;
@@ -124,6 +149,7 @@ export interface IAgentCredentialService {
 	 * CI-273: `thinking`: an AI Prompt card's strength; undefined / default, or a model whose levels are not known: nothing is sent.
 	 */
 	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<{ success: boolean; text?: string; error?: string }>;
+	/** CI-298: exactly the given model and account; when they do not work: an error, nothing else is tried. */
 	synthesizeSpeech(options: {
 		text: string;
 		modelId?: string;
