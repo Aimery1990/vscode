@@ -10,13 +10,13 @@ import { endBoxOf } from '../../common/orchestration/finalCheck.js';
 import { oneAfterTheOther } from '../../common/orchestration/jobGraph.js';
 import { boxesAcross, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { currentStep, IJob, IJobAttempt, IJobTask, JobEvent, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
-import { stagesInGraph } from '../../common/orchestration/jobStages.js';
+import { oneStep, stagesInGraph } from '../../common/orchestration/jobStages.js';
 import { repliesOf, shareReplies } from '../../common/orchestration/repliesNow.js';
 import { lazyRecordTexts, PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
 import { IWebGraph, IWebGraphPicture, IWebGraphRequest, WebPart } from '../../common/webGraph.js';
 import { boxWords, lineHeight, WIDE } from './jobGraphView.js';
-import { callKey, stepKey } from './jobStepView.js';
-import { JobView } from './jobView.js';
+import { stepKey } from './jobStepView.js';
+import { callOfRow, JobView, openChecks } from './jobView.js';
 
 /*
  * UI-236 (ANYAG-1184): the graph of the tasks and the inside of a task for the phone. Both are what this computer shows:
@@ -51,22 +51,20 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask:
 		};
 	}
 	const t = taskOf(w.job, request.task);
-	if (!t && (endBoxOf(w.job, request.task) !== undefined || stagesInGraph(w.job).some(s => s.id === request.task))) {
-		return { ...base, task: { id: request.task, open: [], parts: partsOf(safeRun(w, mask), w.running, { task: request.task, turned: [] }) } };
-	}
-	if (!t) {
+	const stage = stagesInGraph(w.job).find(s => s.id === request.task);
+	if (!t && !stage && endBoxOf(w.job, request.task) === undefined) {
 		return { ...base, none: 'This task is not there any more.' };
 	}
-	const open = request.open ?? openAtFirst(t);
+	const open = request.open ?? [...(t ? openAtFirst(t) : []), ...openChecks(stage?.requirements ?? (t && oneStep(w.job) ? w.job.requirements : []))];
 	const calls = new Map<number, string | undefined>();
 	for (const key of open) {
-		const no = Number(/^c:(\d+)$/.exec(key)?.[1] ?? NaN);
-		if (key === callKey(no) && !w.protectedCalls.has(no)) {
+		const no = callOfRow(key);
+		if (no >= 0 && !w.protectedCalls.has(no)) {
 			calls.set(no, await w.callText(no));
 		}
 	}
 	const run = safeRun(w, mask);
-	return { ...base, task: { id: t.id, open, parts: partsOf(run, w.running, { task: t.id, turned: open }, no => { const text = calls.get(no); return text && run.safe(text); }) } };
+	return { ...base, task: { id: request.task, open, parts: partsOf(run, w.running, { task: request.task, turned: open }, no => { const text = calls.get(no); return text && run.safe(text); }) } };
 }
 
 /** The step a task is at (when it is over: the last one) is what the user comes for. */

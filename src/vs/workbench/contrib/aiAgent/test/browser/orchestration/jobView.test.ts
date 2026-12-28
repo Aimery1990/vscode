@@ -12,7 +12,7 @@ import { toneClass } from '../../../browser/orchestration/jobIcons.js';
 import { filesPart, IJobScreen } from '../../../browser/orchestration/jobStepView.js';
 import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
 import { startNow } from '../../../common/orchestration/jobGraph.js';
-import { applyJobEvent, IJob, IJobFile, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import { applyJobEvent, IJob, IJobFile, IJobQuestion, JobEvent, JobEventInput, newJob, ONE_AI } from '../../../common/orchestration/jobModel.js';
 import { repliesOf } from '../../../common/orchestration/repliesNow.js';
 import { stepFields, stillCounts } from '../../../common/orchestration/jobText.js';
 import * as samples from '../../common/orchestration/jobSamples.js';
@@ -22,9 +22,9 @@ export class JobScript {
 	readonly job: IJob;
 	readonly events: JobEvent[] = [];
 
-	constructor(id: string, request: string, private at = Date.UTC(2026, 11, 25, 8, 0, 0)) {
+	constructor(id: string, request: string, private at = Date.UTC(2026, 11, 25, 8, 0, 0), flow?: string) {
 		this.job = newJob(id, new Date(at).toISOString(), request);
-		this.add(0, { e: 'start', id, round: 1, request, model: 'gpu-llm' });
+		this.add(0, { e: 'start', id, round: 1, request, model: 'gpu-llm', ...(flow ? { flow } : {}) });
 	}
 
 	/** `seconds` later all of this happens. */
@@ -564,15 +564,20 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([closed, v.one('.job-in-short > .job-body')?.textContent], [['Missing: thing number 0 was tried and is wrong'], `Missing: ${long}`]);
 	});
 
-	test('UI-246: requirements in stages: what is worked on or wrong is open, the choice of the user stays, and the graph has a box for each stage', () => {
-		const s = new JobScript(id(), 'Build it').add(1,
-			{ e: 'stage', id: 'S1', title: 'The data', needs: [] }, { e: 'stage', id: 'S2', title: 'The page', needs: ['S1'] },
-			...['S1', 'S1', 'S2', undefined].map((stage, i): JobEventInput => ({ e: 'req', id: `R${i + 1}`, title: `Point ${i + 1}`, doneWhen: [], ...(stage ? { stage } : {}) })),
-			{ e: 'task', id: 'T1', title: 'All of it', serves: ['R1', 'R2', 'R3', 'R4'], output: 'change', doneWhen: [], size: 'small', by: 'plan' });
+	/** One AI does all of it: four requirements, three of them in two stages. */
+	const oneAiJob = (staged = true) => new JobScript(id(), 'Build it', undefined, ONE_AI).add(1,
+		{ e: 'task', id: 'T1', title: 'Build it', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'program' }, { e: 'step', id: 'T1/S1', title: 'Build it', expected: [] },
+		{ e: 'phase', phase: 'working' }, { e: 'task_state', task: 'T1', state: 'running' }, { e: 'step_state', id: 'T1/S1', state: 'running' }, { e: 'attempt', on: 'T1/S1', n: 1, start: 'first' },
+		...(staged ? [{ e: 'stage', id: 'S1', title: 'The data', needs: [] }, { e: 'stage', id: 'S2', title: 'The page', needs: ['S1'] }] as const : []),
+		...['S1', 'S1', 'S2', undefined].map((stage, i): JobEventInput => ({ e: 'req', id: `R${i + 1}`, title: `Point ${i + 1}`, quote: `Point ${i + 1}`, doneWhen: [`case ${i + 1}`], ...(stage && staged ? { stage } : {}) })),
+		...[1, 2, 3, 4].map((n): JobEventInput => ({ e: 'case', id: `T1/S1/C${n}`, covers: `Point ${n}`, what: `case ${n}`, how: 'look', kind: 'new', by: 'verifier' })));
+	const met = (n: number): JobEventInput => ({ e: 'req_state', id: `R${n}`, state: 'met' });
+
+	test('UI-246: requirements in stages: what is worked on or wrong is open, the choice of the user stays, and there is a box for each stage and the check', () => {
+		const s = oneAiJob();
 		const v = show(s.source());
 		const seen = () => v.all('.job-stage').map(el => `${(el as HTMLDetailsElement).open ? 'v' : '>'} ${textOf(el.querySelector('.job-title'))}: ${[...el.querySelector('.job-aside')!.children].map(x => x.textContent).join(', ')}`);
 		const draw = (...more: JobEventInput[]) => { s.add(1, ...more); v.view.draw(s.source()); return seen(); };
-		const met = (n: number): JobEventInput => ({ e: 'req_state', id: `R${n}`, state: 'met' });
 		assert.deepStrictEqual([seen(), draw({ e: 'stage_now', id: 'S1' }), draw({ e: 'stage_now', id: 'S2' })], [
 			['> Stage 1 The data: 2 requirements', '> Stage 2 The page: 1 requirement', '> The whole work: 1 requirement'],
 			['v Stage 1 The data: Working on it, 2 requirements', '> Stage 2 The page: Not begun, 1 requirement', '> The whole work: 1 requirement'],
@@ -580,17 +585,55 @@ suite('Agent engine: the view of a job', () => {
 		]);
 		v.click('.job-stage[data-stage="Stage 1"] > summary');
 		v.click('.job-stage[data-stage="Stage 2"] > summary');
-		assert.deepStrictEqual(draw(met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4)), [
-			'v Stage 1 The data: Partly met, 1 of 2 requirements', '> Stage 2 The page: Met, 1 of 1 requirement', '> The whole work: Met, 1 of 1 requirement'
+		assert.deepStrictEqual(draw(met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4), { e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' }), [
+			'v Stage 1 The data: Partly met, 1 of 2 met', '> Stage 2 The page: Met, 1 of 1 met', '> The whole work: Met, 1 of 1 met'
 		]);
-		v.click('[data-mode="graph"]');
-		try {
-			v.click('[data-stage="Stage 1"]');
-			assert.deepStrictEqual([v.all('.job-mode button').length, v.all('.job-node-title').map(textOf), v.all('.job-stage').length, v.all('.job-detail .job-req').length],
-				[2, ['Stage 1 The data', 'Stage 2 The page', 'Final check'], 0, 2]);
-		} finally {
-			v.click('[data-mode="tree"]');
-		}
+		assert.strictEqual(v.one('.job-graph')!.dataset.direction, 'right', 'the stages are a row, also in a narrow card');
+		assert.deepStrictEqual([v.all('.job-mode').length, v.all('.job-node').map(el => [textOf(el.querySelector('.job-node-title')), textOf(el.querySelector('.job-node-label'))])],
+			[0, [['Stage 1 The data', 'Partly met'], ['Stage 2 The page', 'Met'], ['Check', '1 of 4 not met']]]);
+		v.click('.job-node[data-stage="Stage 2"]');
+		v.click('.job-node[data-check="Check"]');
+		assert.deepStrictEqual([seen()[1].slice(0, 9), v.all('.job-detail [data-req]').map(el => el.dataset.req)], ['v Stage 2', ['R2']], 'a click on a stage opens it below; the check says what is wrong');
+	});
+
+	test('UI-246: one AI: the line about now, each requirement with what was done for it and how it was checked, and all of the work apart from the last one', () => {
+		const on = 'T1/S1';
+		const s = oneAiJob(false);
+		const v = show(s.source());
+		const page = () => ({
+			now: v.texts('.job-now-line').map(t => t.replace(/\d+:\d\d(?::\d\d)?/, '0:00')), head: v.texts('.job-part-head'),
+			each: v.all('.job-req').map(el => [textOf(el.querySelector('.job-asked-head .job-aside')), ...Array.from(el.children).slice(1).map(x => `${(x as HTMLDetailsElement).open ? 'v ' : ''}${textOf(x.querySelector('.job-words')).replace(/\d+:\d\d(?::\d\d)?/, '0:00')}`)].join(' | '))
+		});
+		const draw = (...more: JobEventInput[]) => { s.add(1, ...more); v.view.draw(s.source()); return page(); };
+		const call = (no: number, tool: string, state: 'running' | 'ok'): JobEventInput => ({ e: 'action', on, n: 1, no, tool, target: 'a.txt', state });
+		assert.deepStrictEqual(page(), { now: ['Now: working'], head: ['Requirements4 not checked yet', 'Work on all requirements'], each: Array(4).fill('Not checked yet') });
+		assert.ok(!/Step 1/.test(v.el.textContent!), 'nobody waits for a step 2');
+		const parts = v.all('.job-part');
+		assert.deepStrictEqual([parts.length, parts[0].contains(parts[1]), parts[1].querySelectorAll('.job-step').length, parts[0].querySelectorAll('.job-step').length], [2, false, 1, 0]);
+
+		draw({ e: 'req_now', working: ['R1', 'R2'] }, call(1, 'anyagent_read_file', 'ok'));
+		assert.deepStrictEqual(draw({ e: 'req_now', working: ['R2'] }, call(2, 'anyagent_run_command', 'running')), {
+			now: ['Now: running a command 0:00 \u00b7 R2'], head: ['Requirements1 being worked on, 1 worked on, 2 not begun', 'Work on all requirements'],
+			each: ['Worked on, not checked yet | What the AI did for it1 action', 'Working on it | What the AI did for it2 actions | run command a.txt0:00', 'Not begun', 'Not begun']
+		});
+		assert.strictEqual(v.all('.job-done-for .job-call').length, 0, 'nothing is drawn in a closed row');
+		v.click('.job-req[data-req="R2"] > .job-done-for > summary');
+		assert.deepStrictEqual(v.texts('.job-done-for .job-call .job-title'), ['1read file a.txt', '2run command a.txt']);
+		v.click('.job-req[data-req="R2"] > .job-done-for > summary');
+
+		assert.deepStrictEqual(draw(call(2, 'anyagent_run_command', 'ok'), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'step_state', id: on, state: 'checking' }, { e: 'checking', on, n: 1 }, { e: 'req_now', checking: ['R1'] }), {
+			now: ['Now: checking R1 0:00 \u00b7 Check, 0 of 4 tried'], head: ['Requirements1 being checked, 1 worked on, 2 not begun', 'Work on all requirements'],
+			each: ['Checking | What the AI did for it1 action | How it was checked1 checkchecking', 'Worked on, not checked yet | What the AI did for it2 actions', 'Not begun', 'Not begun']
+		});
+		const got = (n: number, is: 'pass' | 'fail' | 'not_run'): JobEventInput => ({ e: 'got', on, n: 1, id: `${on}/C${n}`, got: is, evidence: `seen ${n}` });
+		const after = draw(got(1, 'pass'), got(2, 'fail'), got(3, 'not_run'), met(1), met(4), { e: 'req_state', id: 'R2', state: 'not_met' }, { e: 'req_state', id: 'R3', state: 'open', now: 'not_checked' }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' });
+		assert.deepStrictEqual(after.each, [
+			'Met | What the AI did for it1 action | How it was checked1 checkall passed', 'Not met | What the AI did for it2 actions | v How it was checked1 check1 failed', 'Not checked | How it was checked1 check1 not tried', 'Met'
+		]);
+		v.click('.job-req[data-req="R2"] .job-checks .job-case > summary');
+		assert.ok(/seen 2/.test(textOf(v.one('.job-req[data-req="R2"] .job-checks')!.querySelector('.job-body'))) || v.one('.job-checks pre')?.textContent === 'seen 2');
+		v.click('.job-req[data-req="R2"] > .job-checks > summary');
+		assert.ok(!/\| v/.test(draw({ e: 'note', text: 'x' }).each[1]), 'the user closed it');
 	});
 
 	test('UI-244: what the AI does and says is a list that only grows; the row of the step and the list stay while the words change', () => {

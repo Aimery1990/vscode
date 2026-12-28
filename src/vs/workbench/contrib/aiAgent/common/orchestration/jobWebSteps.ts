@@ -6,7 +6,7 @@ import { formatRunDuration } from '../../../workflowsManager/common/ticketRunHis
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { IWebNow, IWebStepResult, IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS, WebResultState } from '../webSteps.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from './jobCalls.js';
-import { beginningNow, jobNow, replyWords, stepNow, stepsAtWork, testNow } from './atWork.js';
+import { beginningNow, jobNow, oneAiNow, replyWords, stepNow, stepsAtWork, testNow } from './atWork.js';
 import { childrenOf, IJob, IJobAttempt, IJobStep, JobEvent, stepOf, stepOfId } from './jobModel.js';
 import { repliesOf } from './repliesNow.js';
 import { changeOf } from './attemptChange.js';
@@ -78,8 +78,12 @@ function nowOf({ job, events, startedAt }: IWebJob, at: number): IWebNow[] {
 		const text = place ? `${place}: ${words}` : words.charAt(0).toUpperCase() + words.slice(1);
 		return { text, ...(since === undefined ? {} : { ms: Math.max(0, at - since) }), ...(what ? { what } : {}) };
 	};
-	const whole = beginningNow(job, events, startedAt) ?? jobNow(job, events);
 	const replies = repliesOf(job);
+	const one = oneAiNow(job, events, replies, startedAt);
+	if (one) {
+		return [line('', [one.words, one.place].filter(x => x).join(' \u00b7 '), one.since)];
+	}
+	const whole = beginningNow(job, events, startedAt) ?? jobNow(job, events);
 	const several = job.tasks.length > 1;
 	const planning = job.tasks.filter(t => t.state === 'analyzing' && !childrenOf(job, t.id).length)
 		.map(t => line(several ? t.id : '', 'planning', Date.parse(events.findLast(e => e.e === 'task_state' && e.task === t.id)?.at ?? t.at)));

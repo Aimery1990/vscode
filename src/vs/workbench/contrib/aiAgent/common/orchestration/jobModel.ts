@@ -419,9 +419,13 @@ export interface IJob {
 	commits?: boolean;
 	readonly questions: IJobQuestion[];
 	readonly requirements: IJobRequirement[];
+	/** AI-66: one AI does all of it, as one task with one step. */
+	oneAi?: true;
+	/** What the check found wrong and the attempt that goes on corrects, by the ids of the requirements. */
+	toCorrect: string[];
 	/** Empty: the request is small, or the job is one of tasks. */
 	readonly stages: IJobStage[];
-	/** The stages the AI said it works on, in the order it said so for the first time; `stageNow`: the last one it said. */
+	/** The stages the AI said it works on, in the order it said so for the first time; `stageNow`: the last one it said, until that work is over. */
 	readonly stagesBegun: string[];
 	stageNow?: string;
 	readonly reqsNow: IRequirementsNow;
@@ -556,7 +560,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
-		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], stages: [], stagesBegun: [], reqsNow: { working: [], worked: [], checking: [], checked: [] }, tasks: [],
+		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], toCorrect: [], stages: [], stagesBegun: [], reqsNow: { working: [], worked: [], checking: [], checked: [] }, tasks: [],
 		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], looks: [], asking: []
 	};
 }
@@ -686,6 +690,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.request = ev.request || job.request;
 			job.model = ev.model ?? job.model;
 			job.end = undefined;
+			job.oneAi = ev.flow === ONE_AI || job.oneAi;
 			restNow(job);
 			endLook(job);
 			job.phase = job.tasks.length ? 'working' : 'planning';
@@ -753,6 +758,9 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			const r = job.requirements.find(x => x.id === ev.id);
 			if (r) {
 				Object.assign(r, { state: ev.state, now: ev.now, why: ev.why, missing: ev.missing });
+				if (ev.now === 'correcting' && !job.toCorrect.includes(ev.id)) {
+					job.toCorrect.push(ev.id);
+				}
 			}
 			return !!r;
 		}
@@ -867,6 +875,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			}
 			endAttempt(currentAttempt(s), ev.at);
 			restNow(job);
+			job.toCorrect = [];
 			s.trying = undefined;
 			s.attempts.push({ n: ev.n, start: ev.start, at: ev.at, actions: [], files: [], check: [] });
 			return true;
@@ -921,6 +930,7 @@ function sayNow(job: IJob, ev: EventOf<'req_now'>): boolean {
 /** The work or the look is over, or begins anew: nothing is worked on or tried until it is said again. */
 function restNow(job: IJob): void {
 	const now = job.reqsNow;
+	job.stageNow = undefined;
 	Object.assign(now, { worked: union(now.worked, now.working), working: [], checking: [], checked: [] } satisfies IRequirementsNow);
 }
 

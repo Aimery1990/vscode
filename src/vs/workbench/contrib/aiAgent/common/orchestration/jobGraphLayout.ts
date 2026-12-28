@@ -18,8 +18,8 @@ import { isNotNeeded } from './jobText.js';
  * - Tasks that change the same files are worked on one after the other: a line shows it where no other one says it (UI-242).
  * - Behind the last tasks stand the tests that run again and the final check, and behind the tasks it added the next ones
  *   (finalCheck.ts).
- * - The work of one AI is one task: when its requirements have stages, the stages are the boxes, with the final check
- *   behind them (UI-246).
+ * - The work of one AI is one task: when its requirements have stages, the stages are the boxes, with the check and
+ *   the corrections behind them (UI-246).
  * - Boxes stand in rows ("down"; columns for "right"). A box is behind everything it needs; the boxes of a row do not
  *   need each other. More boxes than `across` become several rows.
  * - A line that has to pass a row does it in a lane between the boxes. Lines from the same box, or to the same box, share
@@ -299,7 +299,7 @@ export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 
 /** Everything the layout reads: the same text gives the same layout. */
 export function graphShape(job: IJob, order = oneAfterTheOther(job)): string {
 	const stages = stagesAsTasks(job);
-	return JSON.stringify(stages.length ? stages : [job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]), checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.length), order.map(p => [p.from, p.to])]);
+	return JSON.stringify(stages.length ? [stages, endBoxes(job).flat().length] : [job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]), checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.length), order.map(p => [p.from, p.to])]);
 }
 
 /**
@@ -629,8 +629,7 @@ export function layoutJobGraph(job: IJob, o: IGraphOptions, order = oneAfterTheO
 		return { width: 0, height: 0, boxes: [], edges: [], conditions: [] };
 	}
 	const size = SIZES[o.direction];
-	// (nothing but the check stands behind stages: there is only one task to test)
-	const atEnd = stages.length ? [[endBoxes(job).flat().at(-1) ?? { kind: 'check', n: 0 } as const]] : endBoxes(job);
+	const atEnd = endBoxes(job);
 	const { boxes, links } = tree.withChecks(stages.length ? [] : checksThatAdded(job).map(l => l.added), atEnd.map(e => e.map(endBoxId)), stages.length ? [] : order);
 	const { order: sequence, back } = sorted(boxes, links);
 	const rowOf = rowsOf(boxes, sequence, links.filter(l => !back.has(l)), o.across);

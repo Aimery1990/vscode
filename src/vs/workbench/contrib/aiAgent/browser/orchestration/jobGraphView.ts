@@ -15,7 +15,7 @@ import { childrenOf, currentStep, IJob, IJobTask, NeedState, planSteps, taskOf }
 import { stagesInGraph, stageWords } from '../../common/orchestration/jobStages.js';
 import { fitTasks, TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
 import { drawKeyed, IKeyedPart } from '../liveDraw.js';
-import { endBoxVisual, IJobVisual, jobIcon, stageVisual, taskVisual, toneClass } from './jobIcons.js';
+import { endBoxVisual, IJobVisual, jobIcon, standsVisual, taskVisual, toneClass } from './jobIcons.js';
 import './media/jobGraph.css';
 
 /*
@@ -75,6 +75,8 @@ export class JobGraphView extends Disposable {
 	private direction: GraphDirection = 'down';
 	/** What the layout was made of. */
 	private made = '';
+	/** The stage or the check the work was at when the graph was moved to it. */
+	private at: string | undefined;
 	private lines: { readonly edge: IGraphEdge; readonly el: SVGElement }[] = [];
 	/** How the lines looked when they were drawn the last time. */
 	private drawnLines = '';
@@ -148,6 +150,9 @@ export class JobGraphView extends Disposable {
 			this.place();
 		} else if (picked) {
 			this.show(o.selected);
+		} else if (stagesInGraph(job).length && this.workAt()?.id !== this.at) {
+			// (all stages stand in one row, and the one that is worked on now may be out of sight)
+			this.place(true);
 		}
 		this.paint(job);
 	}
@@ -176,7 +181,8 @@ export class JobGraphView extends Disposable {
 
 	/** Whether the boxes have new places. */
 	private arrange(job: IJob): boolean {
-		const direction = this.room.width >= (this.direction === 'right' ? NARROW : WIDE) ? 'right' : 'down';
+		// (UI-246: stages are a row in every width: it scrolls)
+		const direction = stagesInGraph(job).length || this.room.width >= (this.direction === 'right' ? NARROW : WIDE) ? 'right' : 'down';
 		// (as many as there is room for at 90%: the lines between them need some of it too)
 		const across = boxesAcross(direction, (direction === 'right' ? this.room.height : this.room.width) / 0.9);
 		const made = `${direction} ${across} ${graphShape(job)}`;
@@ -205,12 +211,19 @@ export class JobGraphView extends Disposable {
 			this.fit(keepHeight);
 		}
 		if (!this.moved && !this.isBox(this.shown.selected)) {
-			const at = this.layout.boxes.find(b => b.end ? endBoxNow(this.job!, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(this.job!, b.id)?.state ?? '') || stagesInGraph(this.job!).some(s => s.id === b.id && s.state === 'working'))
-				?? (this.job!.end ? this.layout.boxes.findLast(b => b.end) : undefined);
+			const at = this.workAt();
+			this.at = at?.id;
 			this.scroll.scrollLeft = at ? (at.x + at.width / 2) * this.zoom - this.scroll.clientWidth / 2 : 0;
 			this.scroll.scrollTop = at ? (at.y + at.height / 2) * this.zoom - this.scroll.clientHeight / 2 : 0;
 		}
 		this.show(this.shown.selected);
+	}
+
+	private workAt(): IGraphBox | undefined {
+		const job = this.job!;
+		const working = stagesInGraph(job).filter(s => s.state === 'working').map(s => s.id);
+		return this.layout.boxes.find(b => b.end ? endBoxNow(job, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(job, b.id)?.state ?? '') || working.includes(b.id))
+			?? (job.end ? this.layout.boxes.findLast(b => b.end) : undefined);
 	}
 
 	/** All of it; when it would be too small to be read, only as wide (or high) as the room, and the rest is a scroll away in the direction of the work. */
@@ -384,8 +397,10 @@ export class JobGraphView extends Disposable {
 		const zoom: AccInfoLine = { heading: 'Zoom and move', lines: [`${isMacintosh ? 'Cmd' : 'Ctrl'} + mouse wheel, or the keys + and -, to zoom; 0 shows the whole graph.`, 'Scroll, or drag the background, to move; the arrow keys go from box to box.'] };
 		if (this.job && stagesInGraph(this.job).length) {
 			return [
-				'A stage is a group of requirements. A line goes from a stage to the one that builds on it. Click a stage to see its requirements.',
-				'One AI does all of the work. All requirements are checked once, at the end: only then a stage can be met.',
+				'A stage is a group of requirements. A line goes from a stage to the one that builds on it. Click a stage to see its requirements below.',
+				'One AI does all of the work. Before the check a stage says what the AI said that it works on.',
+				'Check: the Verifier tries all requirements once, at the end. Only then a stage can be met.',
+				'Corrections: they are only there when the check found something wrong.',
 				zoom
 			];
 		}
@@ -452,10 +467,10 @@ export function boxWords(job: IJob, b: Pick<IGraphBox, 'id' | 'end'>, running: b
 		const { state, label, second, detail } = endBoxNow(job, b.end, running);
 		return { state, title: '', visual: endBoxVisual(b.end, state), words: label, second, more: detail, lines: [label, ...(second ? [second] : [])].map(x => fitTasks(x, LINE)) };
 	}
-	const stage = stagesInGraph(job).find(s => s.id === b.id);
+	const stage = stagesInGraph(job, running).find(s => s.id === b.id);
 	if (stage) {
-		const { label, count } = stageWords(job, stage, running);
-		return { state: stage.state, title: stage.stage!.title, visual: stageVisual(stage.state, running), words: label ?? count, second: label && count, lines: label ? [label, count] : [count] };
+		const { label, count } = stageWords(stage);
+		return { state: stage.state, title: stage.stage!.title, visual: standsVisual(stage.state, running), words: label ?? count, second: label && count, lines: label ? [label, count] : [count] };
 	}
 	const t = taskOf(job, b.id)!;
 	const now = taskNow(job, t, running);

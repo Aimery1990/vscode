@@ -11,17 +11,17 @@ import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../..
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
-import { beginningNow, isFinalCheck, jobNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
+import { beginningNow, isFinalCheck, isListing, jobNow, oneAiNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
 import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
-import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
+import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
-import { IStageNow, stagesInGraph, stagesOf, stageWords } from '../../common/orchestration/jobStages.js';
+import { actionsFor, casesFor, IStageNow, oneStep, requirementStands, Stands, STANDS_LABELS, standsLine, stagesInGraph, stagesOf, stageWords, triedIn } from '../../common/orchestration/jobStages.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
-import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, stageVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callRow, callsNow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
+import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
+import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -234,9 +234,18 @@ const works = (t: IJobTask) => t.state === 'running' || t.state === 'analyzing';
 const tokenWords = (u: ITokenUse) => `${plural(u.calls, 'call')}, ${formatTokens(u.input + u.output)} tokens`;
 const taskKey = (id: string) => `t:${id}`;
 const requirementKey = (id: string) => `r:${id}`;
-/** A stage begins open while there is something to see in it; what the user opened or closed stays so. */
+/** UI-246: a stage, and how a requirement was checked: open while there is something to see in it (`isOpenAtFirst`); what the user opened or closed stays so. */
 const stageKey = (id: string) => `g:${id}`;
-const OPEN_STAGES: readonly IStageNow['state'][] = ['working', 'correcting', 'partly', 'not_met'];
+const checksKey = (requirement: string) => `q:${requirement}`;
+const OPENS_ITSELF = /^[gq]:/;
+const OPEN_STAGES: readonly Stands[] = ['working', 'correcting', 'partly', 'not_met'];
+/** The rows of a requirement: what the AI did for it, and in it the call with this number. */
+const actionsKey = (requirement: string) => `f:${requirement}`;
+
+/** The checks of these requirements are open at first: something was found. */
+export const openChecks = (all: readonly IJobRequirement[]) => all.filter(r => r.state === 'partly' || r.state === 'not_met').map(r => checksKey(r.id));
+/** The call a row shows, in the steps or under a requirement. */
+export const callOfRow = (key: string) => Number(/^(?:c|f:[^:]+):(\d+)$/.exec(key)?.[1] ?? NaN);
 const planKey = (task: string, v: number) => `v:${task}/${v}`;
 const plansKey = (task: string) => `v:${task}`;
 const ownCallsKey = (task: string, planning: boolean) => `l:${task}:${planning ? 'planning' : 'after'}`;
@@ -285,7 +294,7 @@ export class JobView extends Disposable {
 		this._register(addDisposableListener(this.root, EventType.CONTEXT_MENU, (e: MouseEvent) => this.taskMenu(e)));
 		this.screen = {
 			job: newJob('', '', ''), live: false, budget: new DrawBudget(), host,
-			isOpen: key => key.startsWith('g:') ? this.stageIsOpen(key) : this.state.turned.has(key) !== key.startsWith('r:'),
+			isOpen: key => OPENS_ITSELF.test(key) && !host.only ? this.isOpenAtFirst(key) : this.state.turned.has(key) !== key.startsWith('r:'),
 			setOpen: (key, open) => {
 				this.turn(key, open);
 				this.paint();
@@ -403,13 +412,16 @@ export class JobView extends Disposable {
 		store.add(disposableTimeout(release, 3000));
 	}
 
-	private stageIsOpen(key: string): boolean {
+	private isOpenAtFirst(key: string): boolean {
 		const { turned } = this.state;
-		return turned.has(`${key} open`) || !turned.has(`${key} closed`) && stagesOf(this.screen.job).some(s => stageKey(s.id) === key && OPEN_STAGES.includes(s.state));
+		const { job, live } = this.screen;
+		return turned.has(`${key} open`) || !turned.has(`${key} closed`) && (openChecks(job.requirements).includes(key)
+			// (without a word which ones are tried now, all of them are)
+			|| stagesOf(job, live).some(s => stageKey(s.id) === key && (OPEN_STAGES.includes(s.state) || s.state === 'checking' && job.reqsNow.checking.length > 0)));
 	}
 
 	private turn(key: string, open: boolean): void {
-		if (key.startsWith('g:')) {
+		if (OPENS_ITSELF.test(key)) {
 			this.state.turned.delete(`${key} ${open ? 'closed' : 'open'}`);
 			this.state.turned.add(`${key} ${open ? 'open' : 'closed'}`);
 		} else if (open !== this.screen.isOpen(key) && !this.state.turned.delete(key)) {
@@ -453,19 +465,20 @@ export class JobView extends Disposable {
 			const task = this.host.only.task;
 			const t = task === undefined ? undefined : taskOf(job, task);
 			const check = endBoxOf(job, task);
-			const stage = stagesInGraph(job).find(s => s.id === task);
-			return stage ? [this.stageDetail(stage)] : t ? [group(`d ${t.id}`, 'job-detail', [this.detailHead(t), ...this.taskBody(t)])] : task !== undefined && check !== undefined ? [this.checkDetail(task, check)] : task === undefined ? [...this.whole(), ...(several ? [this.progress(leaves)] : [])] : [];
+			const stage = stagesInGraph(job, this.screen.live).find(s => s.id === task);
+			return stage ? [this.stageDetail(stage)] : t && oneStep(job) ? [this.requirements(), this.allWork(t)] : t ? [group(`d ${t.id}`, 'job-detail', [this.detailHead(t), ...this.taskBody(t)])] : task !== undefined && check !== undefined ? [this.checkDetail(task, check)] : task === undefined ? [...this.whole(), ...(several ? [this.progress(leaves)] : []), ...(oneStep(job) && job.requirements.length ? [this.requirementsHead()] : [])] : [];
 		}
-		const staged = stagesInGraph(job).length > 0;
-		if (!(several || staged) || chosen !== 'graph') {
+		const one = !!oneStep(job);
+		const staged = one && stagesInGraph(job).length > 0;
+		if (!staged && !(several && chosen === 'graph')) {
 			this.graph.clear();
 		}
 		return [
 			...this.head(leaves),
 			...openQuestions(job, true).map(q => this.question(q)),
 			...(several ? [this.progress(leaves), this.tools(leaves), ...this.notStarted()] : []),
-			...(staged ? [group('tools', 'job-tools', [this.modes(MODES.filter(([name]) => name !== 'list'), 'How the stages are shown')]), ...(chosen === 'graph' ? [this.graphArea()] : [])] : []),
-			...(several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
+			...(staged ? [this.graphArea()] : []),
+			...(one ? [this.requirements(), this.allWork(leaves[0])] : several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
 			...(this.stepsRoot ? [] : this.allSteps()),
 			...this.use(),
 			...this.history()
@@ -490,10 +503,11 @@ export class JobView extends Disposable {
 					named('job-state', accPill(state, variant)), copyButton(this.screen, 'job', 'Copy everything about this work', () => this.wholeText()))
 			},
 			...(why && job.end?.state !== 'done' && !asksOnly ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
+			...(oneStep(job) ? this.whole() : []),
 			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
 			fold(this.screen, { key: 'wrote', cls: 'job-wrote', sig: sigOf(!!job.ownRules), row: () => [rowWords([job.ownRules ? 'What you wrote: Goal and Rules' : 'What you wrote'])], body: () => this.wrote() }),
 			...(job.goal || job.tasks.length ? [fold(this.screen, { key: 'asked', cls: 'job-asked', sig: '', row: () => [rowWords(['How the AI understood it'])], body: () => this.asked(leaves) })] : []),
-			...this.whole()
+			...(oneStep(job) ? [] : this.whole())
 		];
 	}
 
@@ -501,6 +515,13 @@ export class JobView extends Disposable {
 	private whole(): IKeyedPart[] {
 		const { job, live } = this.screen;
 		const events = this.source?.events ?? [];
+		const one = live ? oneAiNow(job, events, this.screen.replies) : undefined;
+		if (one) {
+			return [group('one', 'job-now', [group('line', 'job-now-line', [
+				{ key: 'icon', sig: '', create: () => jobIcon(WORKS) },
+				{ key: 'text', sig: sigOf(one), create: () => $('span.job-now-text', undefined, $('span.job-id', undefined, 'Now: '), one.words, ...(one.since === undefined ? [] : [' ', this.clock(one.since)]), ...(one.place ? [` \u00b7 ${one.place}`] : [])) }
+			])])];
+		}
 		const whole = !live ? undefined : beginningNow(job, events) ?? jobNow(job, events);
 		return whole ? [{ key: 'whole', sig: sigOf(whole), create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, whole.words), ...(whole.since === undefined ? [] : [this.clock(whole.since)]))) }] : [];
 	}
@@ -685,7 +706,7 @@ export class JobView extends Disposable {
 			}
 		});
 		return group('tools', 'job-tools', [
-			this.modes(MODES, 'How the tasks are shown'),
+			this.modes(),
 			group('filter', 'acc-filter-row', [
 				pill(undefined, `All ${leaves.length}`),
 				...POOL.filter(state => count(state) || this.state.filter === state).map(state => pill(state, `${this.stateLabel(state)} ${count(state)}`))
@@ -693,10 +714,8 @@ export class JobView extends Disposable {
 		]);
 	}
 
-	private modes(modes: typeof MODES, label: string): IKeyedPart {
-		// (a job with stages has no list: it shows the tree instead)
-		const now = modes.some(([name]) => name === chosen) ? chosen : 'tree';
-		return group('mode', 'acc-segment.job-mode', modes.map(([name, words]): IKeyedPart => ({
+	private modes(): IKeyedPart {
+		return group('mode', 'acc-segment.job-mode', MODES.map(([name, words]): IKeyedPart => ({
 			key: name, sig: '',
 			create: () => {
 				const el = $<HTMLButtonElement>('button', { type: 'button', 'data-mode': name }, words);
@@ -706,8 +725,8 @@ export class JobView extends Disposable {
 				};
 				return el;
 			},
-			update: el => el.setAttribute('aria-pressed', String(now === name))
-		})), { role: 'group', 'aria-label': label });
+			update: el => el.setAttribute('aria-pressed', String(chosen === name))
+		})), { role: 'group', 'aria-label': 'How the tasks are shown' });
 	}
 
 	private stateLabel(state: TaskGroup): string {
@@ -736,7 +755,7 @@ export class JobView extends Disposable {
 			const now = only && this.taskWords(only);
 			const why = now && !now.open && (now.detail ?? now.why);
 			return group('tree', 'job-tree', [
-				...(!stagesInGraph(job).length ? wanted.map(r => this.requirement(r)) : chosen === 'graph' ? [] : stagesOf(job).map(s => this.stageRow(s))),
+				...wanted.map(r => this.requirement(r)),
 				...(only ? this.judged(only) : []),
 				...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []),
 				...(only ? this.work(only) : [])
@@ -760,25 +779,98 @@ export class JobView extends Disposable {
 		return group(`r ${r.id}`, 'job-req', [this.requirementHead(r), ...this.requirementWhy(r)], { 'data-req': r.id, 'data-state': r.state });
 	}
 
-	// ----- the stages (UI-246) -----
+	// ----- the work of one AI (UI-246) -----
 
-	private stageRow(s: IStageNow): IKeyedPart {
+	private requirementsHead(): IKeyedPart {
+		const { job, live } = this.screen;
+		const line = standsLine(job, live);
+		return { key: 'head', sig: line, create: () => $('div.job-part-head', undefined, rowWords(['Requirements'], [line])) };
+	}
+
+	/** What was asked for, in its stages, each with what was done for it and how it was checked. */
+	private requirements(): IKeyedPart {
+		const { job, live } = this.screen;
+		const stages = stagesOf(job, live);
+		const rows = this.requirementRows();
+		return group('requirements', 'job-tree.job-part', job.requirements.length ? [this.requirementsHead(), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows))]
+			: live && isListing(job) ? [textPart('none', 'job-none', 'The list of what you asked for is being written.')] : []);
+	}
+
+	private requirementRows(): (r: IJobRequirement) => IKeyedPart {
+		const s = this.screen;
+		const actions = actionsFor(s.job);
+		const cases = casesFor(s.job);
+		return r => group(`r ${r.id}`, 'job-req', [
+			this.requirementHead(r), ...this.requirementWhy(r), ...this.doneFor(r, actions.get(r.id) ?? []), ...this.checksOf(r, cases.get(r.id) ?? [])
+		], { 'data-req': r.id, 'data-state': requirementStands(s.job, r, s.live), 'data-row': requirementKey(r.id) });
+	}
+
+	/** An action for several requirements stands under each of them. The one that runs now is seen without opening anything. */
+	private doneFor(r: IJobRequirement, actions: readonly IJobAction[]): IKeyedPart[] {
+		const s = this.screen;
+		const key = actionsKey(r.id);
+		const words = plural(actions.length, 'action');
+		const now = s.live && !s.isOpen(key) ? actions.findLast(a => a.state === 'running') : undefined;
+		return actions.length ? [
+			fold(s, { key, cls: 'job-done-for', sig: words, row: () => [rowWords(['What the AI did for it'], [words])], body: () => actions.map(a => callRow(s, a, { key: `${key}:${a.no}`, place: '', words: '' })) }),
+			...(now ? [callLine(s, now)] : [])
+		] : [];
+	}
+
+	/** As soon as something of it was tried, or the check goes on; before that its cases are among what the AI understood. */
+	private checksOf(r: IJobRequirement, cases: readonly IJobCase[]): IKeyedPart[] {
+		const s = this.screen;
+		const step = oneStep(s.job);
+		const stands = requirementStands(s.job, r, s.live);
+		// (what came out before says nothing while it is tried again)
+		const isTried = stands === 'checking' || stands === 'tried';
+		const all = step ? cases.map(c => ({ c, a: isTried ? undefined : triedIn(step, c.id) })) : [];
+		if (!step || !all.length || !isTried && !all.some(x => x.a)) {
+			return [];
+		}
+		const count = (got: string) => all.filter(({ c, a }) => outcomeOf(a, c.id)?.got === got).length;
+		const [passed, failed] = [count('pass'), count('fail')];
+		const words: (string | Toned)[] = [plural(all.length, 'check'), ...(isTried ? [stands === 'tried' ? 'no result yet' : 'checking'] : [
+			...(passed ? [passed === all.length ? 'all passed' : `${passed} passed`] : []), ...(failed ? [[`${failed} failed`, 'bad'] as const] : []), ...(passed + failed < all.length ? [`${all.length - passed - failed} not tried`] : [])
+		])];
+		const task = taskOf(s.job, taskOfId(step.id))!;
+		return [fold(s, {
+			key: checksKey(r.id), cls: 'job-checks', sig: sigOf(words), row: () => [rowWords(['How it was checked'], words)],
+			body: () => all.map(({ c, a }) => {
+				const got = outcomeOf(a, c.id)?.got;
+				return caseRow(s, task, step, a ?? currentAttempt(step), c, { key: `k:${r.id}:${c.id}`, stands: got === 'fail' ? ['failed', 'bad'] : got === 'pass' ? 'passed' : got ? 'not tried' : stands === 'checking' ? 'checking' : 'no result yet' });
+			})
+		})];
+	}
+
+	/** Everything in the order it was done, with all that belongs to no requirement: a part of its own, not of the last requirement. */
+	private allWork(t: IJobTask): IKeyedPart {
+		const now = this.taskWords(t);
+		const why = !now.open && (now.detail ?? now.why);
+		return group('all work', 'job-tree.job-part', [
+			textPart('head', 'job-part-head.job-id', this.screen.job.requirements.length === 1 ? 'The work' : 'Work on all requirements'),
+			...this.judged(t),
+			...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []),
+			...this.work(t)
+		]);
+	}
+
+	private stageRow(s: IStageNow, rows: (r: IJobRequirement) => IKeyedPart): IKeyedPart {
 		return fold(this.screen, {
 			key: stageKey(s.id), cls: 'job-stage', attrs: { 'data-stage': s.id, 'data-state': s.state }, ...this.stageHead(s),
-			body: () => s.requirements.map(r => this.requirement(r))
+			body: () => s.requirements.map(rows)
 		});
 	}
 
 	private stageHead(s: IStageNow): { readonly sig: string; row(): HTMLElement[] } {
-		const { job, live } = this.screen;
-		const visual = stageVisual(s.state, live);
-		const { label, count } = stageWords(job, s, live);
+		const visual = standsVisual(s.state, this.screen.live);
+		const { label, count } = stageWords(s);
 		return { sig: sigOf(s.stage?.title, visual, label, count), row: () => [jobIcon(visual), rowWords([idWords(s.id), ...(s.stage ? [` ${s.stage.title}`] : [])], label ? [label, count] : [count])] };
 	}
 
 	private stageDetail(s: IStageNow): IKeyedPart {
 		const { sig, row } = this.stageHead(s);
-		return group(`d ${s.id}`, 'job-detail', [{ key: 'head', sig, create: () => $('div.job-detail-head', undefined, ...row()) }, ...s.requirements.map(r => this.requirement(r))]);
+		return group(`d ${s.id}`, 'job-detail', [{ key: 'head', sig, create: () => $('div.job-detail-head', undefined, ...row()) }, ...s.requirements.map(this.requirementRows())]);
 	}
 
 	private requirementRow(r: IJobRequirement, rows: readonly IKeyedPart[]): IKeyedPart {
@@ -794,8 +886,10 @@ export class JobView extends Disposable {
 	}
 
 	private requirementHead(r: IJobRequirement): IKeyedPart {
-		const { label } = requirementWords(r);
-		const visual = requirementVisual(r, this.screen.live);
+		const { job, live } = this.screen;
+		const stands = oneStep(job) ? requirementStands(job, r, live) : undefined;
+		const label = stands ? STANDS_LABELS[stands] : requirementWords(r).label;
+		const visual = stands ? standsVisual(stands, live) : requirementVisual(r, live);
 		const name = this.screen.job.requirements.length > 1 ? [idWords(r.id), ` ${r.title}`] : [r.title];
 		return { key: 'head', sig: sigOf(name.length, r.title, visual, label), create: () => $('div.job-asked-head', undefined, jobIcon(visual), rowWords(name, [label])) };
 	}
@@ -978,7 +1072,8 @@ export class JobView extends Disposable {
 			...(partsFirst ? partRows : []),
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
 				...(earlier.length ? [{ key: 'head', sig: sigOf(plan.v, differs), create: () => $('div.job-plan-head', undefined, idWords(`Plan ${plan.v}`), ...linked(s, differs && `: ${differs}`)) }] : []),
-				...planSteps(t, plan).map((x, i) => stepRow(s, t, x, `Step ${i + 1}`))
+				// (one AI never has a second step)
+				...planSteps(t, plan).map((x, i) => oneStep(job) ? stepRow(s, t, x, 'Everything that was done and checked', '') : stepRow(s, t, x, `Step ${i + 1}`))
 			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
 			...calls(false, 'After the last step'),
 			...(last && !last.planning ? callsNow(s, callsOf(false)) : []),
@@ -1066,7 +1161,6 @@ export class JobView extends Disposable {
 		const { selected } = this.state;
 		const picked = selected !== undefined ? taskOf(job, selected) : undefined;
 		const check = endBoxOf(job, selected);
-		const stage = stagesInGraph(job).find(s => s.id === selected);
 		return group('graph', 'job-graph-area', [
 			{
 				key: 'graph', sig: '',
@@ -1075,16 +1169,19 @@ export class JobView extends Disposable {
 					this.graph.value = new JobGraphView(el, {
 						compact: this.host.place !== 'tab',
 						onSelect: id => {
+							if (stagesInGraph(this.screen.job).some(s => s.id === id)) {
+								this.goTo({ open: [stageKey(id!)], at: stageKey(id!) });
+								return;
+							}
 							this.state.selected = id;
 							this.paint();
 						}
 					});
 					return el;
 				},
-				update: () => this.graph.value?.draw(job, { selected: picked?.id ?? (check !== undefined || stage ? selected : undefined), filter: this.state.filter, running: live })
+				update: () => this.graph.value?.draw(job, { selected: picked?.id ?? (check !== undefined ? selected : undefined), filter: oneStep(job) ? undefined : this.state.filter, running: live })
 			},
 			...(picked ? [group(`d ${picked.id}`, 'job-detail', [this.detailHead(picked), ...this.taskBody(picked)], { 'data-row': detailKey(picked.id) })] : []),
-			...(stage ? [this.stageDetail(stage)] : []),
 			...(selected !== undefined && check !== undefined ? [this.checkDetail(selected, check)] : [])
 		]);
 	}
@@ -1104,7 +1201,7 @@ export class JobView extends Disposable {
 				...fact('done', 'Asked for', listPart(this.screen, 'lines', r.doneWhen)),
 				...fact('found', 'Found', r.missing || r.why ? [linkedPart(this.screen, 'found', 'job-text', r.missing || r.why!)] : [])
 			], { 'data-req': r.id })),
-			...(fixProblems && unmet.length && !live ? [{
+			...(fixProblems && unmet.length && !live && box.kind === 'check' ? [{
 				key: 'fix', sig: '', create: () => {
 					const b = accButton('Fix these problems', 'primary', { small: true });
 					b.onclick = () => fixProblems.call(this.host, unmet.map(r => r.id));
@@ -1231,6 +1328,10 @@ export class JobView extends Disposable {
 
 	private wayToRequirement(id: string): IWay {
 		const { job } = this.source!;
+		const r = oneStep(job) && job.requirements.find(x => x.id === id);
+		if (r) {
+			return { open: stagesOf(job).filter(s => s.requirements.includes(r)).map(s => stageKey(s.id)), at: requirementKey(id) };
+		}
 		if (job.requirements.length < 2 || leafTasks(job).length < 2) {
 			return { open: ['asked'], at: 'asked' };
 		}
