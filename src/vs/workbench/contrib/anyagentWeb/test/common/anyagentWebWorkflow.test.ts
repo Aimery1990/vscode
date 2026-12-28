@@ -193,7 +193,7 @@ suite('AnyAgent Web: the workflow canvas (ANYAG-0610 / UI-116)', () => {
 		]);
 		assert.strictEqual(n.cards[0].value, 'true');
 		assert.strictEqual(n.cards[0].value_is_json, true);
-		assert.strictEqual(n.cards[0].meta, 'Ran 6:03:45 PM · 909 ms');
+		assert.strictEqual(n.cards[0].meta, 'Ran 6:03:45 PM · 0.9 s');
 		assert.strictEqual(n.cards[0].log, 'checked: ok');
 		assert.strictEqual(n.cards[1].error_sentence, 'This component failed when it last ran.');
 		assert.strictEqual(n.cards[1].original_error, maskedError);
