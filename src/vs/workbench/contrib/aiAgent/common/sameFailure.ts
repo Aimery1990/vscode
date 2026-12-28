@@ -80,7 +80,7 @@ export function readRunCommand(command: string): IRunCommand {
 	const checks: string[] = [];
 	const copies: [string, string][] = [];
 	let edits = false;
-	const outputs = [...command.matchAll(/(?:>>?|\btee(?:\s+-a)?)\s*(["']?)([^\s"';&|()<>]+)\1/g)].map(m => m[2]).filter(p => !p.startsWith('/dev/'));
+	const outputs = [...command.matchAll(/(?:(?<![=\-])>>?|\btee(?:\s+-a)?)\s*(["']?)([^\s"';&|()<>]+)\1/g)].map(m => m[2]).filter(p => !p.startsWith('/dev/'));
 	for (const s of all.segments) {
 		const text = command.slice(s.words[0]?.s ?? 0, s.end);
 		let words = s.words.map(w => w.v);
@@ -136,8 +136,8 @@ export const TEST_TITLE = /^\s*(?:\d+\)|[\u2717\u2718\u00D7\u2715\u2716\u274C\u2
 const NOTHING_FAILED = /\b(?:0|no) (?:errors?|failures?|failed|failing|problems?)\b|\b(?:errors?|fatal|exceptions?|failures?|failed)["']?\s*[:=]?\s+(?:none|null|undefined|false|nil|0|""|''|\[\]|\{\})\s*[,;.]?\s*$/i;
 const PASS_SUMMARY = /\b[1-9]\d* (?:passing|passed)\b|\ball (?:\w+ )?pass(?:ed)?\b/i;
 const FAIL_SUMMARY = /\b[1-9]\d* (?:failing|failed|errors?|failures?)\b/i;
-/** ("code: 404" is the answer of a server.) */
-const PRINTED_EXIT = /\b(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code(?=\s*[=:]\s*1?\d{1,2}\b))\s*[=:]\s*(\d{1,3})\b/i;
+/** Also "NODE_EXIT:1". ("code: 404" is the answer of a server.) */
+const PRINTED_EXIT = /(?:\b|_)(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code(?=\s*[=:]\s*1?\d{1,2}\b))\s*[=:]\s*(\d{1,3})\b/i;
 
 /** A line without what changes from run to run: times, places, ids, long numbers, folders, temporary names, the script's name. */
 export function plainErrorLine(line: string, scripts: readonly string[] = []): string {
@@ -175,6 +175,9 @@ export interface IRunOutput {
 /** "exit=1" in the output of "node check.mjs > out.txt; echo exit=$?"; 0: none that says so. */
 const printedExit = (lines: readonly string[]) => lines.map(l => Number(PRINTED_EXIT.exec(l)?.[1] ?? 0)).find(x => x > 0) ?? 0;
 
+/** Its last command ended with 0, but it says "4 failing", or the exit code of the program was printed: that is no run that passed. */
+const saysFailed = (text: string) => { const lines = text.split(/\r?\n/).filter(l => !PASS_LINE.test(l)); return !!printedExit(lines) || lines.some(l => FAIL_SUMMARY.test(l)); };
+
 /** The failure a run's output shows; undefined: none. `noise`: lines that also came with a run that passed. */
 export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise: ReadonlySet<string> = new Set()): IFailure | undefined {
 	const lines = o.text.split(/\r?\n/).filter(l => l.trim() && !PASS_LINE.test(l));
@@ -203,7 +206,8 @@ export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise:
 		return undefined;
 	}
 	// (AI-44: "FAIL the menu opens" is one in both cases. Only the line that counts them was found, and with an exit code of 1 not even that)
-	const isError = (l: string) => (STRICT.test(l) || (!!exit && LOOSE.test(l))) && !NOTHING_FAILED.test(l) && !/^\s*Traceback/.test(l);
+	const failed = !!exit || saysFailed(o.text);
+	const isError = (l: string) => (STRICT.test(l) || (failed && LOOSE.test(l))) && !NOTHING_FAILED.test(l) && !/^\s*Traceback/.test(l);
 	// an assertion says little on its own: the line before it (often the test) belongs to it
 	const errors = lines.filter((l, i) => isError(l) || TEST_TITLE.test(l) || (/assert|expected/i.test(lines[i + 1] ?? '') && isError(lines[i + 1]))).slice(0, MAX_LINES)
 		.map(l => ({ l, plain: plainErrorLine(l, scripts) })).filter(x => x.plain && !noise.has(x.plain));
@@ -351,7 +355,7 @@ export class RunWatch {
 	/** The result of a step that runs or looks at something. */
 	result(no: number, tool: string, args: Record<string, unknown>, text: string, expect?: string): IStepNews | undefined {
 		if (!/(^|_)run_command$/.test(tool)) {
-			return /(^|_)(?:run|execute)_/.test(tool) ? this.toolRun(no, tool, args, text, expect) : typeof args.path === 'string' ? this.look(no, args.path, { text: field(text, 'content') || text }, text, expect) : undefined;
+			return /(^|_)(?:run|execute)_/.test(tool) ? this.toolRun(no, tool, args, text, expect) : typeof args.path === 'string' && !/(^|_)(?:write|edit|delete)_/.test(tool) ? this.look(no, args.path, { text: field(text, 'content') || text }, text, expect) : undefined;
 		}
 		const use = measured([field(text, 'resources'), field(text, 'background_programs')].filter(Boolean).join(' '));
 		if (use) {
@@ -398,7 +402,7 @@ export class RunWatch {
 
 	/** A look at the output file of a run: the failure is that run's. */
 	private look(no: number, where: string, out: IRunOutput, _text: string, expect: string | undefined): IStepNews | undefined {
-		const run = [...this.runs].reverse().find(r => r.outputs.some(p => where.includes(p) || (baseName(p).length > 5 && baseName(where) === baseName(p))));
+		const run = [...this.runs].reverse().find(r => r.outputs.some(p => (baseName(p).length > 1 && where.includes(p)) || (baseName(p).length > 5 && baseName(where) === baseName(p))));
 		if (run && !run.background && !run.ended && out.text.trim()) {
 			// started with & : its output is all that says it ended (a check "met" decides)
 			run.ended = true;
@@ -431,7 +435,7 @@ export class RunWatch {
 		}
 		// a run in the background that only started says nothing yet
 		const unsaid = run.ended ? run.exit || printedExit(o.text.split(/\r?\n/)) : 0;
-		return unsaid ? { unsaid: { checks: run.checks, exit: unsaid } } : run.ended && !run.exit && o.text.trim() ? { passed: { no, checks: run.checks, plain: o.text.split(/\r?\n/).filter(l => LOOSE.test(l)).slice(0, MAX_LINES).map(l => plainErrorLine(l, run.checks)) } } : undefined;
+		return unsaid ? { unsaid: { checks: run.checks, exit: unsaid } } : run.ended && !run.exit && o.text.trim() && !saysFailed(o.text) ? { passed: { no, checks: run.checks, plain: o.text.split(/\r?\n/).filter(l => LOOSE.test(l)).slice(0, MAX_LINES).map(l => plainErrorLine(l, run.checks)) } } : undefined;
 	}
 }
 

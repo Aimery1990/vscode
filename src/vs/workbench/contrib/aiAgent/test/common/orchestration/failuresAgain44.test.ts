@@ -102,4 +102,28 @@ suite('AI-44 the same failure again', () => {
 		}
 		assert.deepStrictEqual(told(out), [4]);
 	});
+
+	test('AI-68: "4 failing" behind a pipe is no run that passed; the exit code is printed under many names', () => {
+		const piped = 'node check.mjs 2>&1 | tail -20';
+		const [red, green] = [{ out: '  3 passing\n  1 failing\n  1) the menu shows', exit: 0 }, { out: '  4 passing', exit: 0 }];
+		assert.deepStrictEqual(told(play([red, red, red, { out: '  3 passing\n  1 failing', exit: 0 }, red], { command: piped })), [5]);
+		assert.deepStrictEqual(told(play([red, red, red, green, red], { command: piped })), []);
+		const named = 'node check.mjs > /tmp/run.txt; echo "NODE_EXIT:$?"; tail -5 /tmp/run.txt';
+		assert.deepStrictEqual(told(play(Array.from({ length: 6 }, (_, i) => ({ out: `NODE_EXIT:1\nPage ${i}: nothing selected`, exit: 0 })), { command: named })), [6]);
+		// a test that passes may have such words in its title
+		assert.deepStrictEqual(told(play([red, red, red, { out: '\u2714 shows 2 errors\n4 passing', exit: 0 }, red], { command: piped })), []);
+	});
+
+	test('AI-68: to edit a file is no look at what a run printed, whatever stands in its command', () => {
+		const f = new FailuresAgain();
+		f.result(1, RUN, { command: `node -e "run(x => /a/.test(x))"; node check.mjs > /tmp/run.txt; echo "exit=$?"` }, said('exit=1\nPage 1: nothing selected'));
+		const out: string[] = [];
+		for (let i = 2; i < 14; i++) {
+			f.changed();
+			f.result(i, i % 2 ? 'anyagent_edit_file' : 'anyagent_read_file', { path: '/repo/src/a.ts' }, said('', 0, { content: 'const a = 1;' }));
+			f.result(i, 'anyagent_edit_file', { path: '/tmp/run.txt' }, said('', 0, { content: 'exit=1' }));
+			out.push(f.take() ?? '');
+		}
+		assert.deepStrictEqual(told(out), []);
+	});
 });
