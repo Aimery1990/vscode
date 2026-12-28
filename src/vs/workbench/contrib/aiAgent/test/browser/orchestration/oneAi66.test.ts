@@ -443,8 +443,10 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		}
 		const told = b.store.events.flatMap(e => e.e === 'note' && e.progress ? [e.text] : []);
 		assert.strictEqual(told.length, 1);
-		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" did not pass 4 times in a row\. That took 13 (?:of the 13 )?minutes/);
-		assert.ok(b.sent.some(t => /did not pass 4 times in a row[^]*Judge this anew before your next call/.test(t)), 'the one who works reads it');
+		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" ran 4 times in a row, [^.]*\. That took 13 (?:of the 13 )?minutes/);
+		assert.ok(b.sent.some(t => /ran 4 times in a row[^]*Judge this anew before your next call/.test(t)), 'the one who works reads it');
+		// (AI-83: the word about the part of a check stands beside the result, and the page has nothing of it)
+		assert.ok(b.sent.some(t => /AnyAgent note: "check\.mjs" took 3 min 20 s\. Read each value/.test(t)) && !b.store.events.some(e => /took 3 min/.test(JSON.stringify(e))));
 	});
 	test('UI-250: that the AI was told is noted when it is handed over: after all calls of that reply, before the next one, and never when the run was stopped before', async () => {
 		const run = command('has a.txt red && node check.mjs');
@@ -463,7 +465,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			const [a] = b.store.job.tasks[0].steps[0].attempts;
 			return { told: a.told?.map(t => [t.why, a.actions[t.after - 1].on, a.actions[t.after]?.on]), notes: b.store.job.notes.filter(n => /told/.test(n.text)).length };
 		};
-		assert.deepStrictEqual(await told(false), { told: [['"check.mjs" did not pass 4 times in a row', 'b.txt', 'c.txt']], notes: 0 });
+		assert.deepStrictEqual(await told(false), { told: [['"check.mjs" ran 4 times in a row, and it was not seen here that one of them passed', 'b.txt', 'c.txt']], notes: 0 });
 		assert.deepStrictEqual(await told(true), { told: undefined, notes: 0 });
 	});
 

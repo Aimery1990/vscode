@@ -22,7 +22,7 @@ import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf, tokensOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
-import { IToldAnew, IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
+import { IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
@@ -177,7 +177,7 @@ class OneAi {
 	private readonly longChecks = new LongChecks();
 	private readonly beganAt = Date.now();
 	/** What the one who works is told after this turn. */
-	private readonly toTell: IToldAnew[] = [];
+	private readonly toTell: { readonly text: string; readonly why: string }[] = [];
 	/** The files are the finished work only between two tries. */
 	private files: Promise<unknown> = Promise.resolve();
 	/** The notes of a try that were said already: a command of the look may change the same file ten times. */
@@ -430,8 +430,8 @@ class OneAi {
 		store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}), ...(outcome.notRun ? { notRun: notRunHead(outcome.notRun) } : {}) });
 		files.forEach(f => this.changedNow.add(f));
 		const again = outcome.blocked || outcome.notRun ? undefined : this.longChecks.result(no, call.name, call.args, outcome.text, Date.now() - started, changed, () => this.workNow());
-		if (again) {
-			this.toTell.push(again);
+		if (again?.why !== undefined) {
+			this.toTell.push({ text: again.text, why: again.why });
 		}
 		if (changed.length || (changes && command === undefined)) {
 			this.slow.clear();
@@ -453,7 +453,8 @@ class OneAi {
 		if (gone.length) {
 			store.add({ e: 'note', text: host.mask(`Deleted while a command ran (${inOneLine([String(call.args.command ?? '')])}): ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`) });
 		}
-		return outcome;
+		// (AI-83: only a word beside the result, nothing to stop for)
+		return again && again.why === undefined ? { ...outcome, told: [outcome.told, again.text].filter(t => t).join('\n') } : outcome;
 	}
 
 	/** What nobody has begun is known only when the calls say which points they are for. */
