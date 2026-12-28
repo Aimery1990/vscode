@@ -935,3 +935,173 @@
 	white-space: normal;
 	text-align: left;
 }
+
+/* ---------------- CI-303: matching ---------------- */
+.quiz-match {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 0 clamp(36px, 14%, 120px);
+	align-items: start;
+}
+
+.quiz-match-col {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+
+.quiz-match-item {
+	position: relative;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	min-height: 40px;
+	min-width: 0;
+	padding: 6px 8px;
+	box-sizing: border-box;
+	border: 1px solid var(--acc-border, var(--vscode-widget-border));
+	border-radius: 4px;
+	background: var(--acc-bg, var(--vscode-editorWidget-background));
+	cursor: pointer;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.quiz-match-left .quiz-match-item {
+	padding-right: 18px;
+}
+
+.quiz-match-right .quiz-match-item {
+	padding-left: 18px;
+}
+
+.quiz-match-locked .quiz-match-item {
+	cursor: default;
+}
+
+.quiz-match-item:not(.quiz-match-selected):hover {
+	border-color: var(--acc-accent, var(--vscode-textLink-foreground));
+}
+
+.quiz-match-locked .quiz-match-item:hover {
+	border-color: var(--acc-border, var(--vscode-widget-border));
+}
+
+.quiz-match-selected {
+	border-color: var(--acc-accent, var(--vscode-textLink-foreground));
+	box-shadow: 0 0 0 1px var(--acc-accent, var(--vscode-textLink-foreground));
+}
+
+.quiz-match-content {
+	flex: 1 1 60px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.quiz-match-content img {
+	max-width: 100%;
+}
+
+/* the ends of the lines, half outside their item */
+.quiz-match-dot {
+	position: absolute;
+	top: calc(50% - 11px);
+	z-index: 2;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 2px solid var(--acc-muted, var(--vscode-descriptionForeground));
+	border-radius: 50%;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-foreground);
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 18px;
+	text-align: center;
+	cursor: pointer;
+}
+
+.quiz-match-left .quiz-match-dot {
+	right: -12px;
+}
+
+.quiz-match-right .quiz-match-dot {
+	left: -12px;
+}
+
+.quiz-match-connected > .quiz-match-dot,
+.quiz-match-selected > .quiz-match-dot {
+	border-color: var(--acc-accent, var(--vscode-textLink-foreground));
+}
+
+.quiz-match-dot:disabled {
+	cursor: default;
+	opacity: 1;
+}
+
+.quiz-match-dot:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.quiz-match-lines {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	overflow: visible;
+	pointer-events: none;
+}
+
+.quiz-match-line {
+	stroke: var(--acc-accent, var(--vscode-textLink-foreground));
+	stroke-width: 2.5;
+	stroke-linecap: round;
+}
+
+.quiz-match-free-line {
+	stroke-dasharray: 4 5;
+}
+
+.quiz-match-right-line {
+	stroke: var(--acc-success, var(--vscode-testing-iconPassed));
+}
+
+/* (dashed: wrong can be told without the colour) */
+.quiz-match-wrong-line {
+	stroke: var(--acc-warning, var(--vscode-editorWarning-foreground));
+	stroke-dasharray: 7 6;
+}
+
+.quiz-match-dragging,
+.quiz-match-dragging .quiz-match-item {
+	cursor: crosshair;
+}
+
+.quiz-edit-pair {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	padding: 6px;
+	border: 1px solid var(--acc-border, var(--vscode-widget-border));
+	border-radius: 4px;
+	min-width: 0;
+}
+
+.quiz-edit-pair-sides {
+	flex: 1 1 auto;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	min-width: 0;
+}
+
+.quiz-edit-pair-sides > div {
+	flex: 1 1 180px;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}

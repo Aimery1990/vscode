@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { quizGate } from '../../../customModules/common/quizAccess.js';
 import { IQuizConfig, IQuizQuestion, scoreQuiz } from '../../../customModules/common/quizComponent.js';
-import { accessForWeb, answersShown, findQuizField, findWebQuizMedia, gatedQuizForWeb, looksLikeQuizMedia, parseWebQuizRequest, QUIZ_HIDDEN_TEXT, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, stripQuizSecrets, webQuizTokens, webSubmitInTime } from '../../common/anyagentWebQuiz.js';
+import { accessForWeb, answersShown, findQuizField, findWebQuizMedia, gatedQuizForWeb, looksLikeQuizMedia, parseWebQuizRequest, QUIZ_HIDDEN_TEXT, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, stripQuizSecrets, webQuizMedia, webQuizTokens, webSubmitInTime } from '../../common/anyagentWebQuiz.js';
 import { planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
 
 const text = (t: string) => [{ type: 'text' as const, text: t }];
@@ -102,6 +102,45 @@ suite('AnyAgent Web - Quiz (UI-214)', () => {
 		const out = stripQuizSecrets({ fields: [{ type: 'quiz', quizPassword: PW, quizAccess: { until: 'x' } }], text: `a ${JSON.stringify({ quizPassword: PW })}`, value: JSON.stringify({ quizPassword: PW, quizAttempts: 1 }) });
 		assert.deepStrictEqual(out, { fields: [{ type: 'quiz', quizAccess: { until: 'x' } }], text: QUIZ_HIDDEN_TEXT, value: '{"quizAttempts":1}' });
 		assert.strictEqual(stripQuizSecrets({ diff: '+ "salt": "SECRETsalt",' }, true).diff, QUIZ_HIDDEN_TEXT);
+	});
+
+	const MATCH: IQuizQuestion = {
+		id: 'm1', type: 'match', points: 3, stem: text('Match'),
+		pairs: [{ id: 'p1', left: text('Cat'), right: text('Meow') }, { id: 'p2', left: text('Dog'), right: [{ type: 'audio', file: 'quiz/SECRETbark.mp3', transcript: 'SECRETwoof' }] }, { id: 'p3', left: text('Cow'), right: text('Moo') }],
+		extras: [{ id: 'x1', content: text('Tweet') }], explanation: text('SECRETexplain')
+	};
+
+	test('CI-303 matching: both sides in an order of their own, nothing tells what belongs together before Submit', () => {
+		const cfg: IQuizConfig = { quizQuestions: [MATCH] };
+		const before = quizForWeb('quiz', cfg, {}, true, same);
+		const q = before.questions[0];
+		assert.deepStrictEqual([q.left?.map(x => x.id), q.right?.map(x => x.id), q.choices], [['a1', 'a2', 'a3'], ['b1', 'b2', 'b3', 'b4'], undefined]);
+		assert.ok(!/SECRET|"p\d"|"x1"|pairs|extras/.test(JSON.stringify(before)), JSON.stringify(before));
+		// the stored order and the ids change nothing of what is sent
+		const other: IQuizQuestion = { ...MATCH, pairs: [...MATCH.pairs!].reverse().map((p, i) => ({ ...p, id: `z${i}` })) };
+		assert.deepStrictEqual(quizForWeb('quiz', { quizQuestions: [other] }, {}, true, same), before);
+		const name = (list: typeof q.left, s: string) => list!.find(x => JSON.stringify(x.content).includes(s))!.id;
+		const at = (s: string) => q.left!.findIndex(x => JSON.stringify(x.content).includes(s));
+		const answer = ['', '', ''];
+		answer[at('Cat')] = name(q.right, 'Meow');
+		answer[at('Cow')] = name(q.right, 'Tweet');
+		assert.deepStrictEqual(readWebQuizAnswers([MATCH], { m1: answer }), { ok: true, answers: { m1: ['p1', '', 'x1'] } });
+		for (const bad of [['b1', 'b1', ''], ['b9'], ['a1'], ['', '', '', 'b1'], 'b1', [1]]) {
+			assert.strictEqual(readWebQuizAnswers([MATCH], { m1: bad }).ok, false, JSON.stringify(bad));
+		}
+		const r = scoreQuiz([MATCH], { m1: ['p1', '', 'x1'] }, { attempt: 1, startedAt: 0, submittedAt: 60000 });
+		const after = quizForWeb('quiz', cfg, { quizLastResult: r }, false, same).result!.answers!.m1;
+		assert.deepStrictEqual([after.answer, r.score], [answer, 1]);
+		assert.strictEqual(after.matches![at('Cat')], name(q.right, 'Meow'));
+		assert.strictEqual(after.matches![at('Cow')], name(q.right, 'Moo'));
+		assert.deepStrictEqual(Object.values(after.transcripts!), ['SECRETwoof']);
+		const hidden = JSON.stringify(quizForWeb('quiz', { ...cfg, quizShowAnswers: false }, { quizLastResult: r }, false, same));
+		assert.ok(!/SECRET|matches|"answer"/.test(hidden), hidden);
+		// its media have names the website may ask for
+		const m = webQuizMedia(MATCH)[0];
+		assert.deepStrictEqual([m.playKey, parseWebQuizRequest('quiz.media', { workspace_id: 'W-0000', ticket_id: 'W-0001', card_id: 'quiz', question_id: 'm1', media: m.token }).ok], ['m1.p2.r#0', true]);
+		for (const piece of ['+ "pairs": [', '"left": "Cat", "right": "Meow"', '{\\"left\\":[{\\"type\\":\\"text\\"}],\\"right\\":[']) { assert.strictEqual(stripQuizSecrets({ d: piece }, true).d, QUIZ_HIDDEN_TEXT, piece); }
+		assert.strictEqual(stripQuizSecrets({ d: '{"left": 4, "right": 8}' }, true).d, '{"left": 4, "right": 8}');
 	});
 
 	test('media are named by their place; reference media only after Submit', () => {

@@ -12,7 +12,7 @@
  *   audio transcripts) are only written in the "Answer key" section at the end, and only when includeAnswers is on.
  */
 
-import { contentMedia, IQuizQuestion, QUIZ_TYPE_LABELS, QuizContent, QuizContentPart, formatSeconds, questionPoints, shuffledFor } from './quizComponent.js';
+import { contentMedia, IQuizQuestion, QUIZ_TYPE_LABELS, QuizContent, QuizContentPart, formatSeconds, questionPoints, matchRightItems, shuffledFor } from './quizComponent.js';
 
 export type QuizExportFormat = 'pdf' | 'html';
 
@@ -66,7 +66,7 @@ export function quizExportFileName(title: string, format: QuizExportFormat): str
 
 /** The media parts the paper shows (answers only when they are included). */
 function paperContents(q: IQuizQuestion, includeAnswers: boolean): QuizContent[] {
-	const out: QuizContent[] = [q.stem, ...(q.options ?? []).map(o => o.content), ...(q.items ?? []).map(i => i.content)];
+	const out: QuizContent[] = [q.stem, ...(q.options ?? []).map(o => o.content), ...(q.items ?? []).map(i => i.content), ...(q.pairs ?? []).flatMap(p => [p.left, p.right]), ...(q.extras ?? []).map(x => x.content)];
 	if (includeAnswers) {
 		out.push(q.reference ?? [], q.explanation ?? []);
 	}
@@ -172,6 +172,11 @@ function questionHtml(q: IQuizQuestion, index: number, o: IQuizPaperOptions): st
 		const items = shuffledFor(q.id, q.items ?? []);
 		parts.push(`<ol class="options">${items.map((it, i) => `<li class="option"><span class="letter">${optionLetter(i)}.</span><div class="option-body">${inlineText(it.content, o)}</div></li>`).join('')}</ol>`);
 		parts.push('<div class="answer-line"><span>Your order:</span><span class="line"></span></div>');
+	} else if (q.type === 'match') {
+		parts.push(`<div class="hint">Write next to each item on the left the letter of what belongs to it.${q.extras?.length ? ' Some letters belong to nothing.' : ''}</div>`);
+		const left = (q.pairs ?? []).map((p, i) => `<li class="option"><span class="match-blank"></span><span class="letter">${i + 1}.</span><div class="option-body">${inlineText(p.left, o)}</div></li>`);
+		const right = matchRightItems(q).map((x, i) => `<li class="option"><span class="letter">${optionLetter(i)}.</span><div class="option-body">${inlineText(x.content, o)}</div></li>`);
+		parts.push(`<div class="match"><ol class="options">${left.join('')}</ol><ol class="options">${right.join('')}</ol></div>`);
 	} else if (q.type === 'open') {
 		parts.push(`<div class="answer-space">${Array.from({ length: 6 }, () => '<div class="rule"></div>').join('')}</div>`);
 	}
@@ -180,7 +185,7 @@ function questionHtml(q: IQuizQuestion, index: number, o: IQuizPaperOptions): st
 
 function transcripts(q: IQuizQuestion): string[] {
 	const out: string[] = [];
-	for (const c of [q.stem, ...(q.options ?? []).map(x => x.content), ...(q.items ?? []).map(x => x.content)]) {
+	for (const c of [q.stem, ...(q.options ?? []).map(x => x.content), ...(q.items ?? []).map(x => x.content), ...(q.pairs ?? []).flatMap(p => [p.left, p.right]), ...(q.extras ?? []).map(x => x.content)]) {
 		for (const m of contentMedia(c)) {
 			if (m.type === 'audio' && m.transcript) {
 				out.push(`${m.file}: ${m.transcript}`);
@@ -205,6 +210,10 @@ function answerHtml(q: IQuizQuestion, index: number, o: IQuizPaperOptions): stri
 		const needed = (q.items ?? []).filter(i => !i.exclude);
 		const out = (q.items ?? []).filter(i => i.exclude);
 		row('Answer', `<div><b>${needed.map(i => letterOf(i.id)).join(', ')}</b></div>${needed.map((i, n) => `<div class="key-option">${n + 1}) ${letterOf(i.id)}. ${inlineText(i.content, o)}</div>`).join('')}${out.length ? `<div class="also">Leave out: ${out.map(i => letterOf(i.id)).join(', ')}</div>` : ''}`);
+	} else if (q.type === 'match') {
+		const shown = matchRightItems(q);
+		const letterOf = (id: string) => optionLetter(shown.findIndex(x => x.id === id));
+		row('Answer', `${(q.pairs ?? []).map((p, i) => `<div class="key-option"><b>${i + 1} - ${letterOf(p.id)}</b> ${inlineText(p.right, o)}</div>`).join('')}${q.extras?.length ? `<div class="also">Belongs to nothing: ${q.extras.map(x => letterOf(x.id)).join(', ')}</div>` : ''}`);
 	} else if (q.type === 'open') {
 		if (q.reference?.length) {
 			row('Model answer', inlineText(q.reference, o));
@@ -254,6 +263,9 @@ header { border-bottom: 1px solid #bbb; margin-bottom: 18px; }
 .option .letter { font-weight: 600; min-width: 22px; }
 .option-body { flex: 1; min-width: 0; }
 .option-body .text { margin: 0; }
+.match { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+.match .options { min-width: 0; }
+.match-blank { flex: none; width: 34px; height: 1.3em; border-bottom: 1px solid #333; }
 .box, .circle { flex: none; display: inline-block; width: 13px; height: 13px; border: 1.5px solid #333; margin-top: 3px; }
 .circle { border-radius: 50%; }
 .blank { display: inline-block; min-width: 120px; border-bottom: 1px solid #333; margin: 0 4px; position: relative; height: 1.2em; vertical-align: baseline; }

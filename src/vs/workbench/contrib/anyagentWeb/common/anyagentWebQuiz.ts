@@ -112,8 +112,8 @@ export function webQuizRefusal(ticket: { readonly removed?: boolean; readonly ca
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** Options or items in the order the website shows them. It comes from their content only, never from the stored order. */
-function webOrder<T extends { readonly content: QuizContent }>(q: IQuizQuestion, list: readonly T[]): T[] {
-	return list.map(x => ({ x, k: sha(`${q.id}\n${JSON.stringify(x.content)}`) })).sort((a, b) => a.k < b.k ? -1 : a.k > b.k ? 1 : 0).map(e => e.x);
+function webOrder<T extends { readonly content: QuizContent }>(q: IQuizQuestion, list: readonly T[], salt = ''): T[] {
+	return list.map(x => ({ x, k: sha(`${q.id}\n${salt}${JSON.stringify(x.content)}`) })).sort((a, b) => a.k < b.k ? -1 : a.k > b.k ? 1 : 0).map(e => e.x);
 }
 
 interface IToken { readonly token: string; readonly id: string; readonly content: QuizContent }
@@ -122,6 +122,19 @@ interface IToken { readonly token: string; readonly id: string; readonly content
 export function webQuizTokens(q: IQuizQuestion): IToken[] {
 	const [prefix, list] = q.type === 'order' ? ['i', q.items ?? []] as const : ['o', q.options ?? []] as const;
 	return webOrder<{ readonly id: string; readonly content: QuizContent }>(q, list).map((x, i) => ({ token: `${prefix}${i + 1}`, id: x.id, content: x.content }));
+}
+
+/**
+ * CI-303: the names of a matching question's left ("a1") and right ("b1") items, each side in the order shown. The two
+ * orders do not depend on each other, so the places of two items never tell that they belong together.
+ */
+export function webMatchTokens(q: IQuizQuestion): { left: IToken[]; right: IToken[] } {
+	const named = (list: readonly { readonly id: string; readonly content: QuizContent }[], prefix: string, salt: string) => webOrder(q, list, salt).map((x, i) => ({ token: `${prefix}${i + 1}`, id: x.id, content: x.content }));
+	const pairs = q.pairs ?? [];
+	return {
+		left: named(pairs.map(p => ({ id: p.id, content: p.left })), 'a', 'left\n'),
+		right: named([...pairs.map(p => ({ id: p.id, content: p.right })), ...(q.extras ?? [])], 'b', 'right\n')
+	};
 }
 
 export interface IWebQuizMedia {
@@ -149,6 +162,9 @@ export function webQuizMedia(q: IQuizQuestion): IWebQuizMedia[] {
 	for (const t of webQuizTokens(q)) {
 		add(t.content, `${t.token}.`, `${q.id}.${t.id}`);
 	}
+	const match = webMatchTokens(q);
+	match.left.forEach(t => add(t.content, `${t.token}.`, `${q.id}.${t.id}.l`));
+	match.right.forEach(t => add(t.content, `${t.token}.`, `${q.id}.${t.id}.r`));
 	add(q.reference, 'r', `${q.id}.ref`, true);
 	add(q.explanation, 'e', `${q.id}.exp`, true);
 	return out;
@@ -180,6 +196,9 @@ export interface IWebQuizQuestion {
 	readonly points: number;
 	readonly stem: WebQuizPart[];
 	readonly choices?: IWebQuizChoice[];
+	/** matching: the two sides; the answer is one name of `right` (or '') per item of `left` */
+	readonly left?: IWebQuizChoice[];
+	readonly right?: IWebQuizChoice[];
 	readonly blanks?: number;
 	readonly play_limit?: number;
 }
@@ -191,6 +210,8 @@ export interface IWebQuizAnswers {
 	readonly right?: string[];
 	/** put in order: the right order (the rest does not belong) */
 	readonly order?: string[];
+	/** matching: the right item of every left item, in the order shown */
+	readonly matches?: string[];
 	readonly accepted?: string[][];
 	readonly reference?: WebQuizPart[];
 	readonly key_points?: string[];
@@ -284,9 +305,11 @@ function partsForWeb(content: QuizContent | undefined, token: string, playKey: s
 
 function questionForWeb(q: IQuizQuestion, plays: Readonly<Record<string, number>>, mask: Mask): IWebQuizQuestion {
 	const choices = q.type === 'single' || q.type === 'multiple' || q.type === 'order' ? webQuizTokens(q).map(t => ({ id: t.token, content: partsForWeb(t.content, `${t.token}.`, `${q.id}.${t.id}`, plays, mask) })) : undefined;
+	const match = q.type === 'match' ? webMatchTokens(q) : undefined;
+	const side = (list: readonly IToken[], key: string) => list.map(t => ({ id: t.token, content: partsForWeb(t.content, `${t.token}.`, `${q.id}.${t.id}.${key}`, plays, mask) }));
 	const shown = {
 		id: q.id, type: q.type, points: questionPoints(q), stem: partsForWeb(q.stem, 's', q.id, plays, mask),
-		...(choices ? { choices } : {}), ...(q.type === 'fill' ? { blanks: q.blanks?.length ?? 0 } : {}), ...(q.playLimit ? { play_limit: q.playLimit } : {})
+		...(choices ? { choices } : {}), ...(match ? { left: side(match.left, 'l'), right: side(match.right, 'r') } : {}), ...(q.type === 'fill' ? { blanks: q.blanks?.length ?? 0 } : {}), ...(q.playLimit ? { play_limit: q.playLimit } : {})
 	};
 	// only what the learner sees (and which media it is), never an answer: a hash of an answer could be guessed
 	const media = webQuizMedia(q).filter(m => !m.afterSubmit).map(m => m.part.file);
@@ -322,10 +345,13 @@ function answersForWeb(q: IQuizQuestion, result: IQuizResult, mask: Mask): IWebQ
 		}
 	}
 	const src = q.source;
+	const match = webMatchTokens(q);
+	const rightName = (id: string | undefined) => match.right.find(t => t.id === id)?.token ?? '';
 	return {
-		...(q.type === 'open' ? { answer: mask(typeof given === 'string' ? given : '') } : { answer: q.type === 'fill' ? list.map(mask) : names(list) }),
+		...(q.type === 'open' ? { answer: mask(typeof given === 'string' ? given : '') } : { answer: q.type === 'fill' ? list.map(mask) : q.type === 'match' ? match.left.map(t => rightName(list[(q.pairs ?? []).findIndex(p => p.id === t.id)])) : names(list) }),
 		...(q.type === 'single' || q.type === 'multiple' ? { right: names((q.options ?? []).filter(o => o.correct).map(o => o.id)) } : {}),
 		...(q.type === 'order' ? { order: names((q.items ?? []).filter(i => !i.exclude).map(i => i.id)) } : {}),
+		...(q.type === 'match' ? { matches: match.left.map(t => rightName(t.id)) } : {}),
 		...(q.type === 'fill' ? { accepted: (q.blanks ?? []).map(b => b.accepted.map(mask)) } : {}),
 		...(q.type === 'open' && q.reference ? { reference: partsForWeb(q.reference, 'r', `${q.id}.ref`, {}, mask) } : {}),
 		...(q.type === 'open' && q.keyPoints?.length ? { key_points: q.keyPoints.map(mask) } : {}),
@@ -395,6 +421,16 @@ export function readWebQuizAnswers(questions: readonly IQuizQuestion[], raw: unk
 			answers[id] = list;
 			continue;
 		}
+		if (q.type === 'match') {
+			const { left, right } = webMatchTokens(q);
+			const real = new Map(right.map(t => [t.token, t.id]));
+			const lines = (list ?? []).filter(t => t);
+			if (!list || list.length > left.length || lines.some(t => !real.has(t)) || new Set(lines).size !== lines.length) {
+				return fail(`The answer to question ${n} is not made of its items.`);
+			}
+			answers[id] = (q.pairs ?? []).map(p => real.get(list[left.findIndex(t => t.id === p.id)] ?? '') ?? '');
+			continue;
+		}
 		const ids = new Map(webQuizTokens(q).map(t => [t.token, t.id]));
 		if (q.type === 'single') {
 			const real = typeof a === 'string' ? ids.get(a) : undefined;
@@ -432,7 +468,7 @@ export type WebQuizRequest = { readonly workspaceId: string; readonly ticketId: 
 	| { readonly action: 'score'; readonly questionId: string }
 );
 
-const MEDIA_TOKEN = /^(?:s|r|e|[oi]\d{1,3}\.)\d{1,3}$/;
+const MEDIA_TOKEN = /^(?:s|r|e|[oiab]\d{1,3}\.)\d{1,3}$/;
 
 /** The request of a `quiz.*` call, or what is missing. */
 export function parseWebQuizRequest(method: string, p: Json): { ok: true; request: WebQuizRequest } | { ok: false; error: string } {
@@ -511,7 +547,7 @@ const HIDDEN_KEYS = new Set(['quizQuestions', 'quizMaterialText', 'quizMaterialS
 /** Quiz settings written as JSON inside a text (also JSON in JSON, with its quotes escaped). */
 const QUIZ_JSON = /\\*"quiz(?:Questions|MaterialText|MaterialSources|Instructions|Generate|LastResult|Password)\\*"\s*:/;
 /** A piece of a question's JSON (a history diff may show a few lines of it only). */
-const QUESTION_JSON = /\\*"(?:correct|accepted|exclude|keyPoints|explanation|reference|transcript|salt|iterations)\\*"\s*:/;
+const QUESTION_JSON = /\\*"(?:correct|accepted|exclude|pairs|extras|keyPoints|explanation|reference|transcript|salt|iterations)\\*"\s*:|\\*"left\\*"\s*:\s*(?:\[|\\*")[\s\S]{0,4000}?\\*"right\\*"\s*:\s*(?:\[|\\*")/;
 
 /**
  * A copy of `value` without the questions, material and answers of any Quiz card: in objects, and in texts that hold

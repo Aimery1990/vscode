@@ -196,7 +196,7 @@ export const COMPONENT_USER_GUIDES: Partial<Record<CustomFieldType, IComponentUs
 			'Click "Take quiz", answer, and click "Submit answers".'
 		],
 		features: [
-			'One answer, several answers, fill in the blanks, written answers, put in order (with items that do not belong).',
+			'One answer, several answers, fill in the blanks, written answers, put in order, matching with lines.',
 			'Images, audio and video in any part of a question; a play limit for listening questions.',
 			'Written answers scored by the AI against key points; AI questions show where they came from.',
 			'Tell the AI what you want in "Instructions for the AI" (type or use the mic), e.g. more scenario questions.',

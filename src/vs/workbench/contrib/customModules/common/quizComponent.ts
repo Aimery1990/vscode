@@ -19,14 +19,15 @@ export const QUIZ_MEDIA_DIR = 'quiz';
 /** Folder next to a template file that holds the template's quiz media (`<template id>.quiz-media/quiz/...`). */
 export const QUIZ_TEMPLATE_MEDIA_SUFFIX = '.quiz-media';
 
-export type QuizQuestionType = 'single' | 'multiple' | 'fill' | 'open' | 'order';
-export const QUIZ_QUESTION_TYPES: readonly QuizQuestionType[] = ['single', 'multiple', 'fill', 'open', 'order'];
+export type QuizQuestionType = 'single' | 'multiple' | 'fill' | 'open' | 'order' | 'match';
+export const QUIZ_QUESTION_TYPES: readonly QuizQuestionType[] = ['single', 'multiple', 'fill', 'open', 'order', 'match'];
 export const QUIZ_TYPE_LABELS: Readonly<Record<QuizQuestionType, string>> = {
 	single: 'One answer',
 	multiple: 'Several answers',
 	fill: 'Fill in the blanks',
 	open: 'Written answer',
-	order: 'Put in order'
+	order: 'Put in order',
+	match: 'Matching'
 };
 
 export type QuizContentPart =
@@ -40,6 +41,10 @@ export type QuizMediaKind = 'image' | 'audio' | 'video';
 export interface IQuizOption { readonly id: string; readonly content: QuizContent; readonly correct?: boolean }
 export interface IQuizBlank { readonly accepted: readonly string[] }
 export interface IQuizOrderItem { readonly id: string; readonly content: QuizContent; readonly exclude?: boolean }
+/** CI-303: one left item with the right item it belongs to. The right item is named by the pair's id too. */
+export interface IQuizPair { readonly id: string; readonly left: QuizContent; readonly right: QuizContent }
+/** CI-303: a right item that belongs to nothing. */
+export interface IQuizExtra { readonly id: string; readonly content: QuizContent }
 export interface IQuizSource { readonly material: string; readonly location?: string; readonly quote?: string }
 export type QuizSourceCheck = 'ok' | 'quote-not-found' | 'answer-not-in-source' | 'material-not-found';
 export interface IQuizGeneratedBy { readonly provider?: string; readonly model?: string; readonly at?: string }
@@ -54,6 +59,10 @@ export interface IQuizQuestion {
 	readonly blanks?: readonly IQuizBlank[];
 	/** order: the correct order; items with exclude are distractors */
 	readonly items?: readonly IQuizOrderItem[];
+	/** match: what belongs together */
+	readonly pairs?: readonly IQuizPair[];
+	/** match: right items that belong to nothing */
+	readonly extras?: readonly IQuizExtra[];
 	/** open */
 	readonly reference?: QuizContent;
 	readonly keyPoints?: readonly string[];
@@ -74,7 +83,8 @@ export interface IQuizGenerateSettings {
 	readonly language?: string;
 }
 
-/** single: option id; multiple: option ids; fill: one text per blank; open: text; order: item ids in the learner's order. */
+/** single: option id; multiple: option ids; fill: one text per blank; open: text; order: item ids in the learner's order;
+ * match: for every pair in order the id of the right item its left item is connected to, '' for no line. */
 export type QuizAnswer = string | readonly string[];
 
 export interface IQuizQuestionResult {
@@ -273,9 +283,9 @@ export function isContentEmpty(content: QuizContent | undefined): boolean {
 	return !(content ?? []).some(p => p.type !== 'text' || p.text.trim() !== '');
 }
 
-/** Every content list of a question (stem, options, items, reference, explanation). */
+/** Every content list of a question (stem, options, items, pairs, reference, explanation). */
 export function questionContents(q: IQuizQuestion): QuizContent[] {
-	return [q.stem, ...(q.options ?? []).map(o => o.content), ...(q.items ?? []).map(i => i.content), q.reference ?? [], q.explanation ?? []];
+	return [q.stem, ...(q.options ?? []).map(o => o.content), ...(q.items ?? []).map(i => i.content), ...(q.pairs ?? []).flatMap(p => [p.left, p.right]), ...(q.extras ?? []).map(x => x.content), q.reference ?? [], q.explanation ?? []];
 }
 
 /** All media file names a question set refers to, each once. */
@@ -300,6 +310,11 @@ const BLANK_RE = /_{3,}/g;
 /** The number of blanks ("___", three or more underscores) in the stem text. */
 export function countBlanks(stem: QuizContent | undefined): number {
 	return (contentText(stem).match(BLANK_RE) ?? []).length;
+}
+
+/** Equal for contents that look the same to a learner. */
+function contentKey(content: QuizContent): string {
+	return JSON.stringify(content.map(p => p.type === 'text' ? normalizeAnswerText(p.text) : [p.type, p.file, p.type === 'image' ? '' : `${p.start ?? ''}-${p.end ?? ''}`]));
 }
 
 function idOf(raw: unknown, fallback: string): string {
@@ -409,6 +424,39 @@ export function normalizeQuestion(raw: unknown, index: number): { question?: IQu
 			problems.push(`${where}: item ids must be different`);
 		}
 		base.items = items;
+	} else if (type === 'match') {
+		const pairs: IQuizPair[] = (Array.isArray(raw.pairs) ? raw.pairs : []).map((p, i) => {
+			const rec: Record<string, unknown> = isRecord(p) ? p : Array.isArray(p) ? { left: p[0], right: p[1] } : {};
+			return { id: idOf(rec.id, `p${i + 1}`), left: normalizeContent(rec.left, problems, `${where} pair ${i + 1} left`), right: normalizeContent(rec.right, problems, `${where} pair ${i + 1} right`) };
+		});
+		const extras: IQuizExtra[] = (Array.isArray(raw.extras) ? raw.extras : []).map((x, i) => {
+			const rec: Record<string, unknown> = isRecord(x) && x.type === undefined ? x : { content: x };
+			return { id: idOf(rec.id, `x${i + 1}`), content: normalizeContent(rec.content ?? rec.right ?? rec.text, problems, `${where} wrong item ${i + 1}`) };
+		});
+		if (pairs.length < 2) {
+			problems.push(`${where}: a matching question needs at least 2 pairs`);
+		}
+		if (pairs.some(p => isContentEmpty(p.left) || isContentEmpty(p.right))) {
+			problems.push(`${where}: a pair needs a left and a right side`);
+		}
+		if (extras.some(x => isContentEmpty(x.content))) {
+			problems.push(`${where}: a wrong item is empty`);
+		}
+		if (new Set([...pairs, ...extras].map(x => x.id)).size !== pairs.length + extras.length) {
+			problems.push(`${where}: the ids of pairs and wrong items must be different`);
+		}
+		// two that look the same: nobody could tell which one is meant
+		const twice = (list: readonly QuizContent[]) => { const seen = list.filter(c => !isContentEmpty(c)).map(contentKey); return new Set(seen).size !== seen.length; };
+		if (twice(pairs.map(p => p.left))) {
+			problems.push(`${where}: two left items are the same`);
+		}
+		if (twice([...pairs.map(p => p.right), ...extras.map(x => x.content)])) {
+			problems.push(`${where}: two right items are the same (also "extras"), so it is not clear which one is right`);
+		}
+		base.pairs = pairs;
+		if (extras.length) {
+			base.extras = extras;
+		}
 	} else {
 		const reference = normalizeContent(raw.reference ?? raw.answer, problems, `${where} reference`);
 		if (!isContentEmpty(reference)) {
@@ -745,6 +793,13 @@ export function scoreQuestion(q: IQuizQuestion, answer: QuizAnswer | undefined, 
 			// partial credit: the longest run in the right order, minus each distractor put in
 			return done((lcsLength(given.filter(id => !distractors.has(id)), correct) - wrongIn) / correct.length);
 		}
+		case 'match': {
+			const pairs = q.pairs ?? [];
+			const given = asList(answer);
+			// (one right item counts for one left item only)
+			const right = pairs.filter((p, i) => given[i] === p.id && given.indexOf(p.id) === i).length;
+			return done(pairs.length ? right / pairs.length : 0);
+		}
 		case 'open': {
 			if (open) {
 				const s = Math.max(0, Math.min(max, open.score));
@@ -806,7 +861,7 @@ export function quizTypeGroups(questions: readonly IQuizQuestion[]): IQuizTypeGr
 	return [...groups].map(([type, entries]) => ({ type, entries }));
 }
 
-/** The learner gave an answer (fill in the blanks: every blank has text). */
+/** The learner gave an answer (fill in the blanks: every blank has text; matching: every left item has a line). */
 export function isQuizAnswered(q: IQuizQuestion, answer: QuizAnswer | undefined): boolean {
 	if (typeof answer === 'string') {
 		return !!answer.trim();
@@ -814,7 +869,8 @@ export function isQuizAnswered(q: IQuizQuestion, answer: QuizAnswer | undefined)
 	if (!answer?.length) {
 		return false;
 	}
-	return q.type !== 'fill' || (answer.length >= (q.blanks?.length ?? 0) && Array.from(answer).every(a => !!a?.trim()));
+	const places = q.type === 'fill' ? q.blanks?.length ?? 0 : q.type === 'match' ? q.pairs?.length ?? 0 : undefined;
+	return places === undefined || (answer.length >= places && Array.from(answer).every(a => !!a?.trim()));
 }
 
 /** Something was answered at all, also a half filled question. */
@@ -858,6 +914,18 @@ export function shuffledFor<T>(seed: string, list: readonly T[]): T[] {
 		[out[i], out[j]] = [out[j], out[i]];
 	}
 	return out;
+}
+
+/** CI-303: the right items of a matching question as a learner sees them; never all of them next to their left item. */
+export function matchRightItems(q: IQuizQuestion): IQuizExtra[] {
+	const pairs = q.pairs ?? [];
+	const out = shuffledFor(q.id, [...pairs.map(p => ({ id: p.id, content: p.right })), ...(q.extras ?? [])]);
+	return out.length > 1 && pairs.every((p, i) => out[i].id === p.id) ? [...out.slice(1), out[0]] : out;
+}
+
+/** CI-303: the answer after connecting left item `left` to `rightId` ('' takes its line away). One right item has one line. */
+export function matchConnect(answer: readonly string[], left: number, rightId: string, count: number): string[] {
+	return Array.from({ length: count }, (_, i) => i === left ? rightId : answer[i] && answer[i] !== rightId ? answer[i] : '');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -972,7 +1040,8 @@ export const QUIZ_GENERATE_SYSTEM = [
 	'3. "fill": the stem marks each blank with ___ ; "blanks": [{"accepted": ["answer", "other spelling"]}] in order.',
 	'4. "open": "reference": the model answer; "keyPoints": ["point 1", ...].',
 	'5. "order": "items": [{"id":"i1","content":"..."}] in the CORRECT order, plus 1-2 wrong items with "exclude": true that do not belong.',
-	'A stem, option, item, reference or explanation may be a list of parts instead of a string: [{"type":"text","text":"..."}, {"type":"image","file":"<listed image file>"}, {"type":"audio","file":"<listed audio file>","start":30,"end":70}, {"type":"video","file":"<listed video file>","start":0,"end":20}].',
+	'6. "match": "pairs": [{"left":"...","right":"..."}, ...], 3-6 pairs that belong together (e.g. word and meaning), each right side different and fitting only its own left side; "extras": ["..."] has 1-2 more right sides that fit nothing.',
+	'A stem, option, item, left, right, reference or explanation may be a list of parts instead of a string: [{"type":"text","text":"..."}, {"type":"image","file":"<listed image file>"}, {"type":"audio","file":"<listed audio file>","start":30,"end":70}, {"type":"video","file":"<listed video file>","start":0,"end":20}].',
 	'Use only media files that are listed in the material. For a listening question you may instead put "tts": "<text to read aloud>" on the question; a voice reads it and the audio becomes the start of the stem.',
 	'Use only facts from the material. Do not invent sources.'
 ].join('\n');
@@ -1048,6 +1117,12 @@ export function questionSummary(q: IQuizQuestion): string {
 	}
 	if (q.items?.length) {
 		parts.push(`items: ${q.items.map(i => `${contentText(i.content, true)}${i.exclude ? ' (does not belong)' : ''}`).join(' | ')}`);
+	}
+	if (q.pairs?.length) {
+		parts.push(`pairs: ${q.pairs.map(p => `${contentText(p.left, true)} = ${contentText(p.right, true)}`).join(' | ')}`);
+	}
+	if (q.extras?.length) {
+		parts.push(`fits nothing: ${q.extras.map(x => contentText(x.content, true)).join(' | ')}`);
 	}
 	if (q.blanks?.length) {
 		parts.push(`blanks: ${q.blanks.map(b => b.accepted[0] ?? '').join(' | ')}`);
@@ -1216,6 +1291,8 @@ export function answerTexts(q: IQuizQuestion): string[] {
 			return (q.blanks ?? []).map(b => b.accepted[0] ?? '');
 		case 'order':
 			return (q.items ?? []).filter(i => !i.exclude).map(i => contentText(i.content));
+		case 'match':
+			return (q.pairs ?? []).flatMap(p => [contentText(p.left), contentText(p.right)]);
 		case 'open':
 			return q.keyPoints?.length ? [...q.keyPoints] : [contentText(q.reference)];
 	}

@@ -11,12 +11,13 @@ import { URI } from '../../../../base/common/uri.js';
 import {
 	applyOpenScore, contentText, formatLocalTime, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
 	IQuizResult, IQuizTicketValue, isContentEmpty, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
-	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, hasQuizAnswers, quizOwnSettings, quizTotals, quizStemLine, quizTypeGroups, isQuizAnswered, scoreQuiz, shuffledFor
+	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, hasQuizAnswers, quizOwnSettings, quizTotals, quizStemLine, quizTypeGroups, isQuizAnswered, normalizeQuestion, scoreQuiz, shuffledFor
 } from '../common/quizComponent.js';
 import {
 	canReviewQuiz, formatTimeLeft, fromLocalInput, hashQuizPassword, IQuizAccess, IQuizGate, IQuizPassword, QUIZ_LAST_MINUTES_MS, QUIZ_PASSWORD_MAX_CHARS, quizAccessProblem, quizGate,
 	quizPasswordProblem, quizShowsAnswers, quizTime, toLocalInput
 } from '../common/quizAccess.js';
+import { renderQuizMatch } from './quizMatchView.js';
 import { isQuizUnlockedHere, tryQuizPassword, unlockQuizHere } from './quizUnlock.js';
 import {
 	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
@@ -954,6 +955,12 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 					store.add(addDisposableListener(ta, 'input', () => setAnswer(q.id, ta.value)));
 				} else if (q.type === 'order') {
 					renderOrder(controls, q, given, submitted, setAnswer);
+				} else if (q.type === 'match') {
+					renderQuizMatch(controls, q, {
+						answer: Array.isArray(given) ? given : [], locked: submitted || !!options.readOnly, submitted, onChange: a => setAnswer(q.id, a),
+						renderContent: (h, content, key) => renderContent(h, content, q, key, submitted),
+						enlarge: (file, alt, from) => void mediaUrl(file).then(u => { if (u) { openImage(u, alt, from); } })
+					}, renderStore);
 				}
 				if (submitted) {
 					renderAfterSubmit(item, q, res);
@@ -1101,6 +1108,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 		if (q.type === 'order') {
 			append(after, $('div.quiz-correct-answer', undefined, `Right order: ${(q.items ?? []).filter(i => !i.exclude).map((i, n) => `${n + 1}) ${contentText(i.content, true)}`).join('   ')}`));
+		}
+		if (q.type === 'match') {
+			append(after, $('div.quiz-correct-answer.quiz-right-pairs', undefined, $('div', undefined, 'Right pairs:'), ...(q.pairs ?? []).map((p, i) => $('div', undefined, `${i + 1}) ${contentText(p.left, true)} - ${contentText(p.right, true)}`))));
 		}
 		if (q.type === 'open') {
 			if (q.reference) {
@@ -1774,6 +1784,52 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				const add = append(box, accButton('Add item', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-edit-add-item' }));
 				add.onclick = e => { e.preventDefault(); const ids = new Set(items.map(i => i.id)); let k = items.length + 1; while (ids.has(`i${k}`)) { k++; } set({ items: [...(cur.items ?? []), { id: `i${k}`, content: [{ type: 'text', text: '' }] }] }, true); };
 			}
+		} else if (q.type === 'match') {
+			const pairs = q.pairs ?? [];
+			const extras = q.extras ?? [];
+			const used = new Set([...pairs, ...extras].map(x => x.id));
+			const freeId = (letter: string) => { let k = 1; while (used.has(`${letter}${k}`)) { k++; } return `${letter}${k}`; };
+			append(box, $('div.quiz-edit-label', undefined, 'Pairs: left and what belongs to it on the right'));
+			const same = $('div.quiz-warn.quiz-match-same');
+			// two that look the same: the learner could not tell which one is meant
+			const checkSame = () => {
+				const found = normalizeQuestion(cur, index).problems.join('\n');
+				const problem = /two left items are the same/.test(found) ? 'Two left items are the same' : /two right items are the same/.test(found) ? 'Two items on the right are the same (the wrong items count too), so it is not clear which one is right' : '';
+				same.replaceChildren(...(problem ? [icon(Codicon.warning), $('span', undefined, `${problem}. Change one of them.`)] : []));
+				same.style.display = problem ? '' : 'none';
+			};
+			const setMatch = (patch: Partial<IQuizQuestion>, redraw: boolean, final: boolean) => { set(patch, redraw, final); checkSame(); };
+			checkSame();
+			pairs.forEach((p, pi) => {
+				const row = append(box, $('div.quiz-edit-pair', { 'data-pair-id': p.id }));
+				const sides = append(row, $('div.quiz-edit-pair-sides'));
+				for (const [name, label] of [['left', `Left ${pi + 1}`], ['right', `Right ${pi + 1}`]] as const) {
+					const col = append(sides, $(`div.quiz-edit-pair-${name}`, undefined, $('div.quiz-hint', undefined, label)));
+					contentEditor(col, p[name], (c, final) => setMatch({ pairs: (cur.pairs ?? []).map((x, xi) => xi === pi ? { ...x, [name]: c } : x) }, false, final), `${q.id}-pair-${p.id}-${name}`);
+				}
+				if (!ro) {
+					const rm = append(row, accIconButton(Codicon.trash, 'Remove this pair', undefined, 'quiz-edit-pair-remove'));
+					rm.onclick = e => { e.preventDefault(); set({ pairs: (cur.pairs ?? []).filter((_, xi) => xi !== pi) }, true); };
+				}
+			});
+			if (!ro) {
+				const add = append(box, accButton('Add pair', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-edit-add-pair' }));
+				add.onclick = e => { e.preventDefault(); set({ pairs: [...(cur.pairs ?? []), { id: freeId('p'), left: [{ type: 'text', text: '' }], right: [{ type: 'text', text: '' }] }] }, true); };
+			}
+			append(box, same);
+			append(box, $('div.quiz-edit-label', undefined, 'Wrong items on the right (they belong to nothing)'));
+			extras.forEach((x, xi) => {
+				const row = append(box, $('div.quiz-edit-item', { 'data-extra-id': x.id }));
+				contentEditor(row, x.content, (c, final) => setMatch({ extras: (cur.extras ?? []).map((o, oi) => oi === xi ? { ...o, content: c } : o) }, false, final), `${q.id}-extra-${x.id}`);
+				if (!ro) {
+					const rm = append(row, accIconButton(Codicon.trash, 'Remove this wrong item', undefined, 'quiz-edit-extra-remove'));
+					rm.onclick = e => { e.preventDefault(); const next = (cur.extras ?? []).filter((_, oi) => oi !== xi); set({ extras: next.length ? next : undefined }, true); };
+				}
+			});
+			if (!ro) {
+				const add = append(box, accButton('Add wrong item', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-edit-add-extra' }));
+				add.onclick = e => { e.preventDefault(); set({ extras: [...(cur.extras ?? []), { id: freeId('x'), content: [{ type: 'text', text: '' }] }] }, true); };
+			}
 		} else {
 			append(box, $('div.quiz-edit-label', undefined, 'Reference answer'));
 			contentEditor(box, q.reference ?? [], (c, final) => set({ reference: c }, false, final), `${q.id}-ref`);
@@ -1971,6 +2027,7 @@ export function newQuestion(type: QuizQuestionType, id: string): IQuizQuestion {
 		case 'multiple': return { id, type, stem, options: [{ id: 'a', content: [], correct: true }, { id: 'b', content: [], correct: true }, { id: 'c', content: [] }] };
 		case 'fill': return { id, type, stem, blanks: [{ accepted: ['Paris'] }] };
 		case 'order': return { id, type, stem, items: [{ id: 'i1', content: [] }, { id: 'i2', content: [] }, { id: 'i3', content: [], exclude: true }] };
+		case 'match': return { id, type, stem, pairs: [{ id: 'p1', left: [], right: [] }, { id: 'p2', left: [], right: [] }, { id: 'p3', left: [], right: [] }] };
 		case 'open': return { id, type, stem, keyPoints: [] };
 	}
 }
