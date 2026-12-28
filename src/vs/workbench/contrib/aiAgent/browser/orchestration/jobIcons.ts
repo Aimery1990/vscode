@@ -7,6 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { CaseResult, Decision, IJob, IJobAction, IJobRequirement, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
 import { EndBoxState, IEndBox } from '../../common/orchestration/finalCheck.js';
+import { StageState } from '../../common/orchestration/jobStages.js';
 import { failedAtLast, taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
 
@@ -92,6 +93,20 @@ export function requirementVisual(r: IJobRequirement, live: boolean): IJobVisual
 	const now = r.state === 'open' ? r.now : undefined;
 	return now === 'correcting' && live ? { icon: Codicon.loading, tone: 'run', spin: true } : now === 'not_checked' ? { icon: Codicon.question, tone: 'muted' } : REQUIREMENT_VISUALS[r.state];
 }
+
+/** UI-246 */
+const STAGE_VISUALS: Readonly<Record<StageState, IJobVisual>> = {
+	not_begun: REQUIREMENT_VISUALS.open,
+	working: RUNS,
+	worked_on: { icon: Codicon.circleFilled, tone: 'muted' },
+	correcting: RUNS,
+	met: REQUIREMENT_VISUALS.met,
+	partly: REQUIREMENT_VISUALS.partly,
+	not_met: REQUIREMENT_VISUALS.not_met,
+	not_checked: { icon: Codicon.question, tone: 'muted' }
+};
+
+export const stageVisual = (state: StageState, live: boolean): IJobVisual => stillOr(STAGE_VISUALS[state], live);
 
 export const CASE_VISUALS: Readonly<Record<CaseResult, IJobVisual>> = {
 	pass: { icon: Codicon.check, tone: 'ok' },

@@ -49,6 +49,21 @@ const all = (parts: readonly WebPart[]): Exclude<WebPart, string>[] => parts.fla
 suite('UI-236: the graph for the phone', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('UI-246: one AI does all of it: the phone sees its stages, and inside of one its requirements', async () => {
+		const events = ([
+			{ e: 'stage', id: 'S1', title: `Read ${SECRET}`, needs: [] }, { e: 'stage', id: 'S2', title: 'The page', needs: ['S1'] },
+			{ e: 'req', id: 'R1', title: 'It is read', doneWhen: [], stage: 'S1' }, { e: 'req', id: 'R2', title: 'It is shown', doneWhen: [], stage: 'S2' },
+			{ e: 'task', id: 'T1', title: 'All of it', serves: ['R1', 'R2'], output: 'change', doneWhen: [], size: 'small', by: 'plan' }
+		] as JobEventInput[]).map((e): JobEvent => ({ ...e, at: AT } as JobEvent));
+		const job = newJob('J2', AT, 'request');
+		events.forEach(e => applyJobEvent(job, e));
+		const w: IWebJob = { ...run(), job, events };
+		const { boxes } = (await webGraphOfJob(w, { width: 360 }, safe)).graph!;
+		const inside = (await webGraphOfJob(w, { width: 360, task: 'Stage 2' }, safe)).task!;
+		assert.deepStrictEqual([boxes.map(b => `${b.id} ${b.title}`.trim()), inside.id, /It is shown/.test(inside.parts.map(words).join()), /It is read/.test(inside.parts.map(words).join())],
+			[['Stage 1 Read [protected]/plan.txt', 'Stage 2 The page', 'Final check'], 'Stage 2', true, false]);
+	});
+
 	test('the tasks have the places, words, icons and lines of the graph on the computer, and it says how far the work is', async () => {
 		const g = await webGraphOfJob(run(), { width: 360 }, safe);
 		const { boxes, lines, direction, width } = g.graph!;

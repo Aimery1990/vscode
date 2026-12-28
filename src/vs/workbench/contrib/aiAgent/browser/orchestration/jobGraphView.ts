@@ -12,9 +12,10 @@ import { accIconButton, accInfoButton, AccInfoLine } from '../../../customModule
 import { endBoxNow } from '../../common/orchestration/finalCheck.js';
 import { boxesAcross, GRAPH_ARROW, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { childrenOf, currentStep, IJob, IJobTask, NeedState, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
+import { stagesInGraph, stageWords } from '../../common/orchestration/jobStages.js';
 import { fitTasks, TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
 import { drawKeyed, IKeyedPart } from '../liveDraw.js';
-import { endBoxVisual, IJobVisual, jobIcon, taskVisual, toneClass } from './jobIcons.js';
+import { endBoxVisual, IJobVisual, jobIcon, stageVisual, taskVisual, toneClass } from './jobIcons.js';
 import './media/jobGraph.css';
 
 /*
@@ -94,7 +95,7 @@ export class JobGraphView extends Disposable {
 
 	constructor(parent: HTMLElement, private readonly o: IJobGraphOptions) {
 		super();
-		this.root = append(parent, $('div.job-graph', { role: 'group', 'aria-label': 'Graph of the tasks', 'data-compact': String(o.compact) }));
+		this.root = append(parent, $('div.job-graph', { role: 'group', 'aria-label': 'Graph of the work', 'data-compact': String(o.compact) }));
 		const button = (icon: ThemeIcon, title: string, run: () => void) => {
 			const b = accIconButton(icon, title);
 			b.onclick = run;
@@ -204,7 +205,7 @@ export class JobGraphView extends Disposable {
 			this.fit(keepHeight);
 		}
 		if (!this.moved && !this.isBox(this.shown.selected)) {
-			const at = this.layout.boxes.find(b => b.end ? endBoxNow(this.job!, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(this.job!, b.id)?.state ?? ''))
+			const at = this.layout.boxes.find(b => b.end ? endBoxNow(this.job!, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(this.job!, b.id)?.state ?? '') || stagesInGraph(this.job!).some(s => s.id === b.id && s.state === 'working'))
 				?? (this.job!.end ? this.layout.boxes.findLast(b => b.end) : undefined);
 			this.scroll.scrollLeft = at ? (at.x + at.width / 2) * this.zoom - this.scroll.clientWidth / 2 : 0;
 			this.scroll.scrollTop = at ? (at.y + at.height / 2) * this.zoom - this.scroll.clientHeight / 2 : 0;
@@ -358,7 +359,7 @@ export class JobGraphView extends Disposable {
 	}
 
 	private makeBox({ id, end }: IGraphBox): HTMLElement {
-		const el = $<HTMLButtonElement>('button.job-node', { type: 'button', [end ? 'data-check' : 'data-task']: id });
+		const el = $<HTMLButtonElement>('button.job-node', { type: 'button', [end ? 'data-check' : this.job && stagesInGraph(this.job).length ? 'data-stage' : 'data-task']: id });
 		el.onclick = () => this.o.onSelect(this.shown.selected === id ? undefined : id);
 		el.onfocus = () => this.current = id;
 		return el;
@@ -380,6 +381,14 @@ export class JobGraphView extends Disposable {
 	}
 
 	private legend(): AccInfoLine[] {
+		const zoom: AccInfoLine = { heading: 'Zoom and move', lines: [`${isMacintosh ? 'Cmd' : 'Ctrl'} + mouse wheel, or the keys + and -, to zoom; 0 shows the whole graph.`, 'Scroll, or drag the background, to move; the arrow keys go from box to box.'] };
+		if (this.job && stagesInGraph(this.job).length) {
+			return [
+				'A stage is a group of requirements. A line goes from a stage to the one that builds on it. Click a stage to see its requirements.',
+				'One AI does all of the work. All requirements are checked once, at the end: only then a stage can be met.',
+				zoom
+			];
+		}
 		return [
 			'A line goes from a task to the task that needs it. Click a task to see its details; then only its own lines stay strong.',
 			`Tasks ${this.direction === 'down' ? 'beside' : 'below'} each other without a line between them can be worked on at the same time.`,
@@ -387,7 +396,7 @@ export class JobGraphView extends Disposable {
 			{ heading: 'At the end', lines: ['Run tests again: the tests of all tasks run once more, because a later task may have broken what an earlier one made.', 'Final check: the finished work is compared with your request.', 'Click them to see what came out. When the check added tasks, a line goes to them, and both stand behind them once more.'] },
 			{ heading: 'Colour of a line', lines: ['Green: what is needed is there.', 'Grey: not there yet.', 'Red: it does not come. The other task was not finished, or what stands after "if" is not true.'] },
 			{ heading: 'Thick line', lines: ['The slowest chain: the longest row of open tasks that wait for each other. It decides how long the work takes.'] },
-			{ heading: 'Zoom and move', lines: [`${isMacintosh ? 'Cmd' : 'Ctrl'} + mouse wheel, or the keys + and -, to zoom; 0 shows the whole graph.`, 'Scroll, or drag the background, to move; the arrow keys go from task to task.'] }
+			zoom
 		];
 	}
 
@@ -442,6 +451,11 @@ export function boxWords(job: IJob, b: Pick<IGraphBox, 'id' | 'end'>, running: b
 	if (b.end) {
 		const { state, label, second, detail } = endBoxNow(job, b.end, running);
 		return { state, title: '', visual: endBoxVisual(b.end, state), words: label, second, more: detail, lines: [label, ...(second ? [second] : [])].map(x => fitTasks(x, LINE)) };
+	}
+	const stage = stagesInGraph(job).find(s => s.id === b.id);
+	if (stage) {
+		const { label, count } = stageWords(job, stage, running);
+		return { state: stage.state, title: stage.stage!.title, visual: stageVisual(stage.state, running), words: label ?? count, second: label && count, lines: label ? [label, count] : [count] };
 	}
 	const t = taskOf(job, b.id)!;
 	const now = taskNow(job, t, running);

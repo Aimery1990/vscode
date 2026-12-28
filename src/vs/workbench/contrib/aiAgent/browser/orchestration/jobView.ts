@@ -16,10 +16,11 @@ import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCh
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
+import { IStageNow, stagesInGraph, stagesOf, stageWords } from '../../common/orchestration/jobStages.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
-import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
+import { endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, stageVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
 import { CALL_NOT_SAVED, callKey, callRow, callsNow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
@@ -233,6 +234,9 @@ const works = (t: IJobTask) => t.state === 'running' || t.state === 'analyzing';
 const tokenWords = (u: ITokenUse) => `${plural(u.calls, 'call')}, ${formatTokens(u.input + u.output)} tokens`;
 const taskKey = (id: string) => `t:${id}`;
 const requirementKey = (id: string) => `r:${id}`;
+/** A stage begins open while there is something to see in it; what the user opened or closed stays so. */
+const stageKey = (id: string) => `g:${id}`;
+const OPEN_STAGES: readonly IStageNow['state'][] = ['working', 'correcting', 'partly', 'not_met'];
 const planKey = (task: string, v: number) => `v:${task}/${v}`;
 const plansKey = (task: string) => `v:${task}`;
 const ownCallsKey = (task: string, planning: boolean) => `l:${task}:${planning ? 'planning' : 'after'}`;
@@ -281,7 +285,7 @@ export class JobView extends Disposable {
 		this._register(addDisposableListener(this.root, EventType.CONTEXT_MENU, (e: MouseEvent) => this.taskMenu(e)));
 		this.screen = {
 			job: newJob('', '', ''), live: false, budget: new DrawBudget(), host,
-			isOpen: key => this.state.turned.has(key) !== key.startsWith('r:'),
+			isOpen: key => key.startsWith('g:') ? this.stageIsOpen(key) : this.state.turned.has(key) !== key.startsWith('r:'),
 			setOpen: (key, open) => {
 				this.turn(key, open);
 				this.paint();
@@ -399,8 +403,16 @@ export class JobView extends Disposable {
 		store.add(disposableTimeout(release, 3000));
 	}
 
+	private stageIsOpen(key: string): boolean {
+		const { turned } = this.state;
+		return turned.has(`${key} open`) || !turned.has(`${key} closed`) && stagesOf(this.screen.job).some(s => stageKey(s.id) === key && OPEN_STAGES.includes(s.state));
+	}
+
 	private turn(key: string, open: boolean): void {
-		if (open !== this.screen.isOpen(key) && !this.state.turned.delete(key)) {
+		if (key.startsWith('g:')) {
+			this.state.turned.delete(`${key} ${open ? 'closed' : 'open'}`);
+			this.state.turned.add(`${key} ${open ? 'open' : 'closed'}`);
+		} else if (open !== this.screen.isOpen(key) && !this.state.turned.delete(key)) {
 			this.state.turned.add(key);
 		}
 	}
@@ -441,15 +453,18 @@ export class JobView extends Disposable {
 			const task = this.host.only.task;
 			const t = task === undefined ? undefined : taskOf(job, task);
 			const check = endBoxOf(job, task);
-			return t ? [group(`d ${t.id}`, 'job-detail', [this.detailHead(t), ...this.taskBody(t)])] : task !== undefined && check !== undefined ? [this.checkDetail(task, check)] : task === undefined ? [...this.whole(), ...(several ? [this.progress(leaves)] : [])] : [];
+			const stage = stagesInGraph(job).find(s => s.id === task);
+			return stage ? [this.stageDetail(stage)] : t ? [group(`d ${t.id}`, 'job-detail', [this.detailHead(t), ...this.taskBody(t)])] : task !== undefined && check !== undefined ? [this.checkDetail(task, check)] : task === undefined ? [...this.whole(), ...(several ? [this.progress(leaves)] : [])] : [];
 		}
-		if (!several || chosen !== 'graph') {
+		const staged = stagesInGraph(job).length > 0;
+		if (!(several || staged) || chosen !== 'graph') {
 			this.graph.clear();
 		}
 		return [
 			...this.head(leaves),
 			...openQuestions(job, true).map(q => this.question(q)),
 			...(several ? [this.progress(leaves), this.tools(leaves), ...this.notStarted()] : []),
+			...(staged ? [group('tools', 'job-tools', [this.modes(MODES.filter(([name]) => name !== 'list'), 'How the stages are shown')]), ...(chosen === 'graph' ? [this.graphArea()] : [])] : []),
 			...(several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
 			...(this.stepsRoot ? [] : this.allSteps()),
 			...this.use(),
@@ -670,23 +685,29 @@ export class JobView extends Disposable {
 			}
 		});
 		return group('tools', 'job-tools', [
-			group('mode', 'acc-segment.job-mode', MODES.map(([name, words]): IKeyedPart => ({
-				key: name, sig: '',
-				create: () => {
-					const el = $<HTMLButtonElement>('button', { type: 'button', 'data-mode': name }, words);
-					el.onclick = () => {
-						chosen = name;
-						this.paint();
-					};
-					return el;
-				},
-				update: el => el.setAttribute('aria-pressed', String(chosen === name))
-			})), { role: 'group', 'aria-label': 'How the tasks are shown' }),
+			this.modes(MODES, 'How the tasks are shown'),
 			group('filter', 'acc-filter-row', [
 				pill(undefined, `All ${leaves.length}`),
 				...POOL.filter(state => count(state) || this.state.filter === state).map(state => pill(state, `${this.stateLabel(state)} ${count(state)}`))
 			], { role: 'group', 'aria-label': 'Only tasks that are' })
 		]);
+	}
+
+	private modes(modes: typeof MODES, label: string): IKeyedPart {
+		// (a job with stages has no list: it shows the tree instead)
+		const now = modes.some(([name]) => name === chosen) ? chosen : 'tree';
+		return group('mode', 'acc-segment.job-mode', modes.map(([name, words]): IKeyedPart => ({
+			key: name, sig: '',
+			create: () => {
+				const el = $<HTMLButtonElement>('button', { type: 'button', 'data-mode': name }, words);
+				el.onclick = () => {
+					chosen = name;
+					this.paint();
+				};
+				return el;
+			},
+			update: el => el.setAttribute('aria-pressed', String(now === name))
+		})), { role: 'group', 'aria-label': label });
 	}
 
 	private stateLabel(state: TaskGroup): string {
@@ -715,7 +736,7 @@ export class JobView extends Disposable {
 			const now = only && this.taskWords(only);
 			const why = now && !now.open && (now.detail ?? now.why);
 			return group('tree', 'job-tree', [
-				...wanted.map(r => group(`r ${r.id}`, 'job-req', [this.requirementHead(r), ...this.requirementWhy(r)], { 'data-req': r.id, 'data-state': r.state })),
+				...(!stagesInGraph(job).length ? wanted.map(r => this.requirement(r)) : chosen === 'graph' ? [] : stagesOf(job).map(s => this.stageRow(s))),
 				...(only ? this.judged(only) : []),
 				...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []),
 				...(only ? this.work(only) : [])
@@ -733,6 +754,31 @@ export class JobView extends Disposable {
 			}),
 			...top.filter(t => !first(t)).map(t => this.taskRow(t))
 		]);
+	}
+
+	private requirement(r: IJobRequirement): IKeyedPart {
+		return group(`r ${r.id}`, 'job-req', [this.requirementHead(r), ...this.requirementWhy(r)], { 'data-req': r.id, 'data-state': r.state });
+	}
+
+	// ----- the stages (UI-246) -----
+
+	private stageRow(s: IStageNow): IKeyedPart {
+		return fold(this.screen, {
+			key: stageKey(s.id), cls: 'job-stage', attrs: { 'data-stage': s.id, 'data-state': s.state }, ...this.stageHead(s),
+			body: () => s.requirements.map(r => this.requirement(r))
+		});
+	}
+
+	private stageHead(s: IStageNow): { readonly sig: string; row(): HTMLElement[] } {
+		const { job, live } = this.screen;
+		const visual = stageVisual(s.state, live);
+		const { label, count } = stageWords(job, s, live);
+		return { sig: sigOf(s.stage?.title, visual, label, count), row: () => [jobIcon(visual), rowWords([idWords(s.id), ...(s.stage ? [` ${s.stage.title}`] : [])], label ? [label, count] : [count])] };
+	}
+
+	private stageDetail(s: IStageNow): IKeyedPart {
+		const { sig, row } = this.stageHead(s);
+		return group(`d ${s.id}`, 'job-detail', [{ key: 'head', sig, create: () => $('div.job-detail-head', undefined, ...row()) }, ...s.requirements.map(r => this.requirement(r))]);
 	}
 
 	private requirementRow(r: IJobRequirement, rows: readonly IKeyedPart[]): IKeyedPart {
@@ -1020,6 +1066,7 @@ export class JobView extends Disposable {
 		const { selected } = this.state;
 		const picked = selected !== undefined ? taskOf(job, selected) : undefined;
 		const check = endBoxOf(job, selected);
+		const stage = stagesInGraph(job).find(s => s.id === selected);
 		return group('graph', 'job-graph-area', [
 			{
 				key: 'graph', sig: '',
@@ -1034,9 +1081,10 @@ export class JobView extends Disposable {
 					});
 					return el;
 				},
-				update: () => this.graph.value?.draw(job, { selected: picked?.id ?? (check !== undefined ? selected : undefined), filter: this.state.filter, running: live })
+				update: () => this.graph.value?.draw(job, { selected: picked?.id ?? (check !== undefined || stage ? selected : undefined), filter: this.state.filter, running: live })
 			},
 			...(picked ? [group(`d ${picked.id}`, 'job-detail', [this.detailHead(picked), ...this.taskBody(picked)], { 'data-row': detailKey(picked.id) })] : []),
+			...(stage ? [this.stageDetail(stage)] : []),
 			...(selected !== undefined && check !== undefined ? [this.checkDetail(selected, check)] : [])
 		]);
 	}

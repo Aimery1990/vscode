@@ -10,6 +10,7 @@ import { endBoxOf } from '../../common/orchestration/finalCheck.js';
 import { oneAfterTheOther } from '../../common/orchestration/jobGraph.js';
 import { boxesAcross, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { currentStep, IJob, IJobAttempt, IJobTask, JobEvent, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
+import { stagesInGraph } from '../../common/orchestration/jobStages.js';
 import { repliesOf, shareReplies } from '../../common/orchestration/repliesNow.js';
 import { lazyRecordTexts, PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
 import { IWebGraph, IWebGraphPicture, IWebGraphRequest, WebPart } from '../../common/webGraph.js';
@@ -50,7 +51,7 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask:
 		};
 	}
 	const t = taskOf(w.job, request.task);
-	if (!t && endBoxOf(w.job, request.task) !== undefined) {
+	if (!t && (endBoxOf(w.job, request.task) !== undefined || stagesInGraph(w.job).some(s => s.id === request.task))) {
 		return { ...base, task: { id: request.task, open: [], parts: partsOf(safeRun(w, mask), w.running, { task: request.task, turned: [] }) } };
 	}
 	if (!t) {

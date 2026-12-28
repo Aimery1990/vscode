@@ -564,6 +564,35 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([closed, v.one('.job-in-short > .job-body')?.textContent], [['Missing: thing number 0 was tried and is wrong'], `Missing: ${long}`]);
 	});
 
+	test('UI-246: requirements in stages: what is worked on or wrong is open, the choice of the user stays, and the graph has a box for each stage', () => {
+		const s = new JobScript(id(), 'Build it').add(1,
+			{ e: 'stage', id: 'S1', title: 'The data', needs: [] }, { e: 'stage', id: 'S2', title: 'The page', needs: ['S1'] },
+			...['S1', 'S1', 'S2', undefined].map((stage, i): JobEventInput => ({ e: 'req', id: `R${i + 1}`, title: `Point ${i + 1}`, doneWhen: [], ...(stage ? { stage } : {}) })),
+			{ e: 'task', id: 'T1', title: 'All of it', serves: ['R1', 'R2', 'R3', 'R4'], output: 'change', doneWhen: [], size: 'small', by: 'plan' });
+		const v = show(s.source());
+		const seen = () => v.all('.job-stage').map(el => `${(el as HTMLDetailsElement).open ? 'v' : '>'} ${textOf(el.querySelector('.job-title'))}: ${[...el.querySelector('.job-aside')!.children].map(x => x.textContent).join(', ')}`);
+		const draw = (...more: JobEventInput[]) => { s.add(1, ...more); v.view.draw(s.source()); return seen(); };
+		const met = (n: number): JobEventInput => ({ e: 'req_state', id: `R${n}`, state: 'met' });
+		assert.deepStrictEqual([seen(), draw({ e: 'stage_now', id: 'S1' }), draw({ e: 'stage_now', id: 'S2' })], [
+			['> Stage 1 The data: 2 requirements', '> Stage 2 The page: 1 requirement', '> The whole work: 1 requirement'],
+			['v Stage 1 The data: Working on it, 2 requirements', '> Stage 2 The page: Not begun, 1 requirement', '> The whole work: 1 requirement'],
+			['> Stage 1 The data: Worked on, not checked yet, 2 requirements', 'v Stage 2 The page: Working on it, 1 requirement', '> The whole work: 1 requirement']
+		]);
+		v.click('.job-stage[data-stage="Stage 1"] > summary');
+		v.click('.job-stage[data-stage="Stage 2"] > summary');
+		assert.deepStrictEqual(draw(met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4)), [
+			'v Stage 1 The data: Partly met, 1 of 2 requirements', '> Stage 2 The page: Met, 1 of 1 requirement', '> The whole work: Met, 1 of 1 requirement'
+		]);
+		v.click('[data-mode="graph"]');
+		try {
+			v.click('[data-stage="Stage 1"]');
+			assert.deepStrictEqual([v.all('.job-mode button').length, v.all('.job-node-title').map(textOf), v.all('.job-stage').length, v.all('.job-detail .job-req').length],
+				[2, ['Stage 1 The data', 'Stage 2 The page', 'Final check'], 0, 2]);
+		} finally {
+			v.click('[data-mode="tree"]');
+		}
+	});
+
 	test('UI-244: what the AI does and says is a list that only grows; the row of the step and the list stay while the words change', () => {
 		const on = 'T1/S1';
 		const s = new JobScript(id(), 'Make it red')

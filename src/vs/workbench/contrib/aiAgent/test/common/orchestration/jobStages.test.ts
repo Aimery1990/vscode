@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { layoutJobGraph, linkLook, slowestLinks } from '../../../common/orchestration/jobGraphLayout.js';
 import { JobEventInput, jobOfEvents, newJob } from '../../../common/orchestration/jobModel.js';
 import { stagesOf } from '../../../common/orchestration/jobStages.js';
 
@@ -32,6 +33,16 @@ suite('UI-246 the requirements in stages', () => {
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S2' }, { e: 'stage_now', id: 'S1' }), ['working', 'worked_on', 'not_begun']);
 		// (stopped: nobody works on anything)
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'end', state: 'stopped' }), ['worked_on', 'not_begun', 'not_begun']);
+	});
+
+	test('the graph has the stages, what they build on and the final check; green is only what was checked', () => {
+		const look = (...more: JobEventInput[]) => {
+			const job = jobOfEvents([...LIST, ...more].map(e => ({ ...e, at: AT })))!;
+			const l = layoutJobGraph(job, { direction: 'down', across: 3 });
+			return [l.boxes.map(b => b.id).join(', '), ...l.edges.map(e => `${e.from} > ${e.to}: ${linkLook(job, e).state}`), slowestLinks(job, l).size];
+		};
+		assert.deepStrictEqual(look(), ['Stage 1, Stage 2, Stage 3, Final check', 'Stage 1 > Stage 2: open', 'Stage 1 > Stage 3: open', 'Stage 2 > Stage 3: open', 'Stage 3 > Final check: open', 0]);
+		assert.deepStrictEqual(look({ e: 'req_state', id: 'R1', state: 'met' }, { e: 'req_state', id: 'R2', state: 'met' }).slice(1, 4), ['Stage 1 > Stage 2: met', 'Stage 1 > Stage 3: met', 'Stage 2 > Stage 3: open']);
 	});
 
 	test('after the check: as the requirements are, and those that belong to no stage stand behind', () => {
