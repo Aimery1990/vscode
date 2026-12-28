@@ -52,9 +52,16 @@ export class ReaderTts extends Disposable {
 	private readonly options: IReaderTtsOptions;
 	/** Resolves when the read aloud Note child ticket is done (tests wait on it instead of guessing). */
 	private noteTicketDone: Promise<void> | undefined;
-	/** The text of the last read aloud (DEMOW-0142): reading the same selection again does not stack another
-	 * identical notice or card row, it refreshes the one that is already there. */
+	/**
+	 * DEMOW-0142 (fix 1 + fix 3): the card decides which autoplay row is the just-made one (only that one starts by
+	 * itself) and whether a hint / failure message was already noticed for this text. `lastText` is the text of the
+	 * last read aloud, `lastMessage` the message it carried (undefined: a reading with audio, no message).
+	 * Reading the SAME text again with the SAME result refreshes the one row already on the card and notices
+	 * nothing; a DIFFERENT result for the same text (no speech model first, a model error after setting one) is
+	 * noticed again and replaces the row of this text.
+	 */
 	private lastText: string | undefined;
+	private lastMessage: string | undefined;
 
 	constructor(options: IReaderTtsOptions) {
 		super();
@@ -63,9 +70,9 @@ export class ReaderTts extends Disposable {
 
 	/**
 	 * Synthesizes `text` with the user's speech model and saves the audio under the ticket's attachments. Resolves to the
-	 * saved clip (it starts playing by itself), or undefined when it failed (the user is told, in plain words + the
-	 * original error; no other model and no browser voice is tried). A Note child ticket carrying the text and the
-	 * audio is made as well (B4).
+	 * saved clip (the card starts THIS clip by itself, once, from the beginning), or undefined when it failed (the
+	 * user is told, in plain words + the original error; no other model and no browser voice is tried). A Note child
+	 * ticket carrying the text and the audio is made as well (B4).
 	 */
 	async readAloud(text: string, source?: string, page?: number): Promise<IReaderAudioClip | undefined> {
 		const trimmed = (text ?? '').trim();
@@ -73,10 +80,11 @@ export class ReaderTts extends Disposable {
 			this.options.notificationService.info('Select some text first to read it aloud.');
 			return undefined;
 		}
-		// DEMOW-0142: reading the same selection again refreshes the row that is already on the card instead
-		// of stacking another identical notice and row (the card value stays small, the notice says it once)
-		const repeat = this.lastText === trimmed;
-		this.lastText = trimmed;
+		// DEMOW-0142 (fix 3): reading the same selection again with the SAME result refreshes the row that is
+		// already on the card and notices nothing; a DIFFERENT result for the same text (for example no speech
+		// model first, then a model error after setting one) is noticed again. So the message of the last read is
+		// remembered here, and a press whose outcome changed is a new notice (the card replaces the row of the text).
+		const repeat = (message: string | undefined) => this.lastText === trimmed && this.lastMessage === message;
 		// DEMOW-0142: only the speech model the user set is used. A chat model, another key and the browser's own voice
 		// are never tried; when none is set the user is told what is missing and where to set it.
 		const speech = this.options.credentialService.getSpeechModel();
@@ -86,9 +94,11 @@ export class ReaderTts extends Disposable {
 			// the whole message is visible even when the notification toasts cut long text (DEMOW-0142 item 5).
 			// Reading the same text again notices once and keeps one row: the card replaces the row of this text.
 			const message = `No speech model is set up, so Read aloud makes no audio. Set one under ${SPEECH_MODEL_SETTING_PLACE}.`;
-			if (!repeat) {
+			if (!repeat(message)) {
 				this.options.notificationService.info(message);
 			}
+			this.lastText = trimmed;
+			this.lastMessage = message;
 			this.options.onClipSaved({ fileName: '', text: trimmed, source, page, createdAt: Date.now(), browserVoice: true, fallbackReason: message });
 			return undefined;
 		}
@@ -104,26 +114,36 @@ export class ReaderTts extends Disposable {
 				format: 'wav'
 			});
 			if (result.success && result.audioBuffer) {
+				this.lastText = trimmed;
+				this.lastMessage = undefined; // a reading with audio: no message to compare with next time
 				return await this.saveClip(trimmed, source, page, result.audioBuffer);
 			}
 			// the model failed (or its account is switched off / gone): no other model, no browser voice. One plain
 			// sentence first, then the original error - in the notification and on the card, so it stays visible.
+			// DEMOW-0142 (fix 5): the sentence and the `Original error:` marker come once; `reason` carries the
+			// error of the service word for word (an `Original error: HTTP 500 ...` line included), so the marker is
+			// only added when the service error does not bring its own.
 			const reason = result.error || 'the speech service returned no audio';
-			this.reportFailure(trimmed, source, page, repeat, `Could not generate audio with the speech model '${speech.modelId}'. Original error: ${reason}`);
+			this.reportFailure(trimmed, source, page, repeat(reason), reason);
 			return undefined;
 		} catch (err) {
 			const reason = (err as Error | undefined)?.message || String(err);
-			this.reportFailure(trimmed, source, page, repeat, `Could not generate audio with the speech model '${speech.modelId}'. Original error: ${reason}`);
+			this.reportFailure(trimmed, source, page, repeat(reason), reason);
 			return undefined;
 		}
 	}
 
 	/** One notification (plain sentence + original error) and one card row that keeps the same message visible.
-	 * Reading the same text again refreshes the row instead of stacking another one (no second notice). */
-	private reportFailure(text: string, source: string | undefined, page: number | undefined, repeat: boolean, message: string): void {
+	 * Reading the same text again with the same message refreshes the row instead of stacking another one (no second
+	 * notice); a different message is noticed again (DEMOW-0142 fix 3). `reason` is the error of the service word for
+	 * word; the plain sentence and the marker are put in front of it once (fix 5). */
+	private reportFailure(text: string, source: string | undefined, page: number | undefined, repeat: boolean, reason: string): void {
+		const message = `Could not generate audio with the speech model '${this.options.credentialService.getSpeechModel()?.modelId ?? ''}'. ${/original error:/i.test(reason) ? reason : `Original error: ${reason}`}`;
 		if (!repeat) {
 			this.options.notificationService.error(message);
 		}
+		this.lastText = text;
+		this.lastMessage = message;
 		const clip: IReaderAudioClip = { fileName: '', text, source, page, createdAt: Date.now(), browserVoice: true, fallbackReason: message };
 		this.options.onClipSaved(clip);
 	}

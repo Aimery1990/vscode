@@ -90,6 +90,12 @@ const READER_THEME = {
  *  the 10px gap plus the 260px the notes list and the chat keep: 470px. */
 const READER_STACK_BELOW_WIDTH = 470;
 
+/* DEMOW-0142 (fix 1 + fix 2): the card keeps the place the page stands at. A Read aloud saves the card value,
+ * and saving re-draws the ticket page; the page would jump to the bottom (the chat input) while the new audio is
+ * made and starts. The page scrolls back to the place it stood at, so the reading document and the new playback
+ * row stay on screen; the place is kept for 20s after the save, so a few saves in a row do not move it. */
+const READER_PAGE_KEEP_MS = 20_000;
+
 export class ReaderWidget extends Disposable {
 
 
@@ -112,11 +118,19 @@ export class ReaderWidget extends Disposable {
 	private audioPlayers: ReaderAudioPlayer[] = [];
 	/** The listeners of the rows drawn by the LAST renderAudioClips (B10); cleared before a new render. */
 	private readonly audioDisposables = new DisposableStore();
-	/** The last read aloud message the card shows in full (DEMOW-0142): a plain sentence + the original error,
-	 * wrapped so it is never cut off, also when the window is narrow. */
-	private lastAudioMessage: string | undefined;
-	/** The DOM node of the message box above the audio rows (built with the first message). */
-	private audioMessageBox: HTMLElement | undefined;
+	/**
+	 * DEMOW-0142 (fix 1): the clip row that was just made by a REAL Read aloud press and that starts from the
+	 * beginning by itself. It is kept in memory only (never in the stored card value), so a card that opens, a
+	 * tab switch back or a program restart shows every saved row ready for a press and makes no sound by itself.
+	 */
+	private autoplayClip: IReaderAudioClip | undefined;
+	/** DEMOW-0142 (fix 1): the row built for the autoplay clip, so a later render keeps the autoplay once. */
+	private autoplayPlayer: ReaderAudioPlayer | undefined;
+	/** DEMOW-0142 (fix 2): the place of the card before the last card-value save re-drew the page (the card at the
+	 * top edge of the page and how far it is scrolled in) and the time the place was saved (it is kept for
+	 * READER_PAGE_KEEP_MS after it, until the user scrolls themselves). */
+	private keepScrollPlace: { top: number; card?: string; into?: number } | undefined;
+	private keepScrollSavedAt = 0;
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
@@ -201,7 +215,10 @@ export class ReaderWidget extends Disposable {
 			notificationService: options.notificationService,
 			conversionService: options.conversionService,
 			ticketFolder: options.ticketFolder,
-			onClipSaved: clip => { if (clip.fallbackReason) { this.lastAudioMessage = clip.fallbackReason; } this.addAudioClip(clip); },
+			// DEMOW-0142 (fix 3): the card decides whether this message is the same one it already showed, so the
+			// same text can notice a DIFFERENT message again (no speech model first, a model error after setting one)
+			// and never shows the same one twice (the row below carries it once, the box above would repeat it).
+			onClipSaved: clip => { this.addAudioClip(clip); },
 			// B4 / B5: the read aloud Note child ticket shows up right away and its folder is stored on the
 			// clip, so a re-opened card can still open the note this reading aloud made (DEMOW-0123)
 			onNoteMade: clip => { this.replaceAudioClip(clip); void this.notesView.refresh(); }
@@ -225,7 +242,42 @@ export class ReaderWidget extends Disposable {
 		layoutObserver?.observe(this.element);
 		this._register(toDisposable(() => layoutObserver?.disconnect()));
 
+		// DEMOW-0142 (fix 2): a Read aloud saves the card value and the save re-draws the ticket page, whose
+		// scroll would jump to the bottom (the chat input). While the card is on the page and the page was drawn
+		// anew within READER_PAGE_KEEP_MS, a scroll of the page (a jump of the re-draw, a focus of the docked
+		// chat) puts the card back to the place it stood at, so the reading document and the new playback row
+		// stay on screen. The place follows the user's own scrolling, so it is never fought with.
+		this._register(addDisposableListener(mainWindow, 'scroll', () => { this.onCardPageScroll(); }, true));
+
 		void this.refreshFiles();
+	}
+
+	/** DEMOW-0142 (fix 2): a scroll of the page happened (a jump of a re-draw, a focus of the docked chat): put the
+	 * card back to the place it stood at when the page was drawn anew. A wheel / touch / key scroll is the user's
+	 * own: the place follows it, so it is never fought with. */
+	private onCardPageScroll(): void {
+		const place = this.keepScrollPlace;
+		if (!place || Date.now() - this.keepScrollSavedAt > READER_PAGE_KEEP_MS) {
+			return; // no place kept (the card just opened) or the place is older than the keep window
+		}
+		const page = this.element.closest('.entity-detail-editor');
+		if (!(page instanceof mainWindow.HTMLElement)) {
+			return; // the card is not on a ticket page (a test or another host): nothing to hold
+		}
+		const delta = this.element.getBoundingClientRect().top - page.getBoundingClientRect().top - (place.into ?? 0);
+		if (Math.abs(delta) <= 2) {
+			return; // the card is where it was: nothing to do
+		}
+		const before = page.scrollTop;
+		page.scrollTop += delta;
+		if (before === page.scrollTop) {
+			// the page is too short to scroll that far: bring the card to the top edge instead
+			const r = this.element.getBoundingClientRect();
+			const host = page.getBoundingClientRect();
+			if (r.top !== host.top) {
+				this.element.scrollIntoView({ block: 'start' });
+			}
+		}
 	}
 
 	get domNode(): HTMLElement {
@@ -380,10 +432,25 @@ export class ReaderWidget extends Disposable {
 
 	private addAudioClip(clip: IReaderAudioClip): void {
 		const existing = this.value.audioClips ?? [];
+		// DEMOW-0142 (fix 3): a message row (a hint or a failure, no note ticket) whose text is ALREADY on the card
+		// and carries the SAME message is not stored again: the same selection clicked again neither adds a second
+		// row nor re-notices it. A DIFFERENT message for the same text replaces the row of that text (so the new
+		// error is seen), and a real reading (with a note) is always a new row.
+		if (clip.fallbackReason) {
+			const same = existing.findIndex(c => c.text === clip.text && !c.noteTicket);
+			if (same >= 0 && existing[same].fallbackReason === clip.fallbackReason) {
+				return; // this message is already on the card: nothing to add, nothing to notice again
+			}
+		}
+		// DEMOW-0142 (fix 1): only a clip the user just had made by a real Read aloud press starts by itself, and
+		// only this one; every saved row is loaded ready for a press (see renderAudioClips).
+		if (clip.fileName) {
+			this.autoplayClip = clip;
+			this.autoplayPlayer = undefined; // the row of the next render is the one that starts by itself
+		}
 		// DEMOW-0142: a clip row without a note ticket is a message row (a "no speech model" hint or a failure);
-		// reading aloud the same text again replaces the last such row of this text instead of stacking another
-		// one, so the card keeps one hint / error row, not one per press. A clip with a note (a real reading)
-		// is always added as a new row.
+		// a message row of this text replaces the last one instead of stacking another one, so the card keeps one
+		// hint / error row, not one per press. A clip with a note (a real reading) is always added as a new row.
 		const same = existing.findIndex(c => c.text === clip.text && !c.noteTicket);
 		const clips = same >= 0 && !clip.noteTicket
 			? [...existing.slice(0, same), clip, ...existing.slice(same + 1)]
@@ -425,9 +492,8 @@ export class ReaderWidget extends Disposable {
 		}
 		this.audioPlayers = [];
 		clearNode(this.audioHost);
-		this.audioMessageBox = undefined;
 		const clips = this.value.audioClips ?? [];
-		if (!clips.length && !this.lastAudioMessage) {
+		if (!clips.length) {
 			// show / hide from base/browser/dom.js: the same visibility the card's other boxes use
 			// (display '' + aria-hidden removed vs display none + aria-hidden set)
 			hide(this.audioHost);
@@ -436,24 +502,24 @@ export class ReaderWidget extends Disposable {
 		show(this.audioHost);
 		const title = append(this.audioHost, $('div.reader-audio-title', undefined, 'Read aloud'));
 		title.style.fontSize = '11px';
-		// DEMOW-0142: the last read aloud message (a plain sentence + the original error, or the "no speech model"
-		// hint) is shown here in full: wrapped, never cut off, also when the window is narrow. The notification
-		// toasts cut long text, so the card keeps the whole message visible.
-		if (this.lastAudioMessage) {
-			this.audioMessageBox = append(this.audioHost, $('div.reader-audio-message'));
-			this.audioMessageBox.textContent = this.lastAudioMessage;
-		}
 		// B10: the listeners of the rows drawn now live in this store; a re-render clears it first, so the
 		// rows of a card do not stack listeners every time a clip is added.
 		this.audioDisposables.clear();
-		// DEMOW-0142 item 2: only the newest clip of the card starts by itself; an older record on the same card
-		// is loaded ready for a press, so several rows never play at the same time
-		const newest = clips.length - 1;
+		// DEMOW-0142 (fix 4): the message of a failed / hint row is written ONCE, in its own row (the status
+		// line of it), wrapped so it is fully visible also when the window is narrow; no second box repeats it.
+		// DEMOW-0142 (fix 1): a card that OPENS (a saved card value) autoplays nothing: every row is loaded
+		// ready for a press. Only the row of the clip a real Read aloud press just made starts by itself, from
+		// the beginning, once (autoplayClip); a re-render keeps that once, so the note refresh of the same clip
+		// does not start it a second time.
 		for (let i = 0; i < clips.length; i++) {
 			const clip = clips[i];
 			const player = new ReaderAudioPlayer(this.audioHost, clip, this.options.fileService);
 			this.audioPlayers.push(player);
-			void player.load(this.options.ticketFolder, i === newest);
+			const autoplay = clip === this.autoplayClip && this.autoplayPlayer === undefined;
+			if (autoplay) {
+				this.autoplayPlayer = player;
+			}
+			void player.load(this.options.ticketFolder, autoplay);
 			// B4: the note this reading aloud made can be opened from the card, not only from the notes list
 			if (clip.noteTicket) {
 				const openBtn = append(player.domNode, $('button.reader-audio-note', { type: 'button', title: 'Open the note this reading aloud made' }));
@@ -468,6 +534,22 @@ export class ReaderWidget extends Disposable {
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {
 		this.value = { ...this.value, ...patch };
+		// DEMOW-0142 (fix 2): remember where the card stands before this save re-draws the page, so the scroll fix
+		// can put the card back; the place is held for READER_PAGE_KEEP_MS after the save.
+		this.keepScrollPlace = this.placeOfCard();
+		this.keepScrollSavedAt = Date.now();
 		this.options.onSave(this.value);
+	}
+
+	/** DEMOW-0142 (fix 2): the card at the top edge of the page and how far it is scrolled in, the same shape the
+	 * ticket page keeps for itself (pagePlace.ts); undefined when the card is not on a page it can be placed on. */
+	private placeOfCard(): { top: number; card?: string; into?: number } | undefined {
+		const page = this.element.closest('.entity-detail-editor');
+		if (!(page instanceof mainWindow.HTMLElement)) {
+			return undefined;
+		}
+		const edge = page.getBoundingClientRect().top;
+		const r = this.element.getBoundingClientRect();
+		return { top: page.scrollTop, card: 'reader-card', into: Math.max(0, edge - r.top) };
 	}
 }

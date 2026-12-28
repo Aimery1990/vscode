@@ -144,8 +144,9 @@
 	font-weight: 600;
 }
 
-/* DEMOW-0142 item 5: the last read aloud message (a plain sentence + the original error, or the "no speech
- * model" hint) is shown in full on the card: wrapped, never cut off, also when the window is narrow */
+/* DEMOW-0142 (fix 4): the message of a failed / hint row is written ONCE, in the status line of its own row
+ * (`.reader-audio-status`, wrapped below), so no second message box repeats it. The class stays for a message that
+ * is shown on its own (a note of the card outside a row): wrapped, never cut off, also when the window is narrow */
 .reader-audio-message {
 	color: var(--vscode-editor-foreground);
 	font-size: 11px;

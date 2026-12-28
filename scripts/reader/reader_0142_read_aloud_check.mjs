@@ -130,17 +130,24 @@ let h;
 try {
 	h = await AnyAgentHarness.start({ name: `rdr-0142-${theme}`, resultsDir, syntheticGlobal: true, workspaces: [WS], settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' } });
 	const page = h.page;
-	const selectIn = sel => page.evaluate(sel => {
-		const e = document.querySelector(sel); if (!e) { return null; }
-		e.scrollIntoView({ block: 'center' });
-		const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
-		let n = w.nextNode(); while (n && !n.textContent.trim()) { n = w.nextNode(); }
-		if (!n) { return null; }
-		const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, Math.min(32, n.textContent.length));
-		const s = getSelection(); s.removeAllRanges(); s.addRange(r);
-		const b = r.getClientRects()[0]; if (!b) { return null; }
-		return { x: b.x + 8, y: b.y + b.height / 2, text: s.toString() };
-	}, sel);
+	const selectIn = async sel => {
+		const point = await page.evaluate(sel => {
+			const e = document.querySelector(sel); if (!e) { return null; }
+			e.scrollIntoView({ block: 'center' });
+			const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+			let n = w.nextNode(); while (n && !n.textContent.trim()) { n = w.nextNode(); }
+			if (!n) { return null; }
+			const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, Math.min(32, n.textContent.length));
+			const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+			const b = r.getClientRects()[0]; if (!b) { return null; }
+			return { x: b.x + 8, y: b.y + b.height / 2, text: s.toString() };
+		}, sel);
+		if (!point) { return null; }
+		// a REAL right-click on the selected words: the Reader menu opens on the selection the script made
+		await page.mouse.click(point.x, point.y, { button: 'right' });
+		await sleep(900);
+		return point;
+	};
 	const menuItems = () => page.evaluate(() => {
 		const roots = [document, ...[...document.querySelectorAll('*')].filter(e => e.shadowRoot).map(e => e.shadowRoot)];
 		return roots.flatMap(r => [...r.querySelectorAll('.monaco-menu .action-item .action-label')]).map(e => e.textContent.trim()).filter(Boolean);
@@ -150,7 +157,22 @@ try {
 		await loc.waitFor({ state: 'visible', timeout: Math.min(timeout, 5000) });
 		await loc.click({ timeout: Math.min(timeout, 4000) });
 	};
-	const openMenu = async sel => { const p = await selectIn(sel); if (!p) { throw new Error(`no text node in ${sel}`); } await page.mouse.click(p.x, p.y, { button: 'right' }); await sleep(900); return p; };
+	const openMenu = async sel => { const p = await selectIn(sel); if (!p) { throw new Error(`no text node in ${sel}`); } return p; };
+	// opens the Reader menu on the document text and presses one item, retrying while the menu did not open
+	// (the first right-click after a re-open can land before the card is laid out). A step that needs the menu
+	// items reads them while the menu is open (onMenuOpen), so a late read is still recorded.
+	const readAloud = async (item, onMenuOpen) => {
+		for (let i = 0; i < 3; i++) {
+			const sel = await openMenu('.reader-doc-text').catch(() => undefined);
+			if (sel) {
+				if (onMenuOpen) { onMenuOpen(await menuItems()); }
+				const clicked = await clickMenuItem(item).then(() => true).catch(() => false);
+				if (clicked) { return sel; }
+			}
+			await sleep(1500);
+		}
+		return undefined;
+	};
 	const rowFacts = () => page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 		const status = row.querySelector('.reader-audio-status');
 		const sb = status?.getBoundingClientRect();
@@ -193,10 +215,10 @@ try {
 	await rec('noSpeechModelNotice', async () => {
 		await h.clearNotifications();
 		const beforeAsk = fake.asked.filter(a => a.kind === 'speech').length;
-		const sel = await openMenu('.reader-doc-text');
+		let items = [];
+		const sel = await readAloud('Read aloud', list => { items = list; });
 		await h.shot('0142-1-menu-no-speech');
-		const items = await menuItems();
-		await clickMenuItem('Read aloud'); await sleep(2500);
+		await sleep(2500);
 		const afterAsk = fake.asked.filter(a => a.kind === 'speech').length;
 		await shotOfCard('0142-2-no-speech-notice');
 		const notices = await h.notifications();
@@ -311,9 +333,8 @@ try {
 		await h.openTicket(`${CODE}-0001`); await sleep(3000); await h.shot('0142-4-back-to-ticket');
 		await h.clearNotifications();
 		const beforeAsk = fake.asked.filter(a => a.kind === 'speech').length;
-		let sel = await openMenu('.reader-doc-text').catch(() => undefined);
-		if (!sel) { await sleep(2500); sel = await openMenu('.reader-doc-text'); }
-		await clickMenuItem('Read aloud'); await sleep(3500); await shotOfCard('0142-5-autoplay-row');
+		const sel = await readAloud('Read aloud');
+		await sleep(3500); await shotOfCard('0142-5-autoplay-row');
 		let notes = [];
 		for (let i = 0; i < 10; i++) { notes = childTickets(h).filter(c => (c.ticketType || '').toLowerCase() === 'note'); if (notes.length) { break; } await sleep(500); }
 		await shotOfCard('0142-6-with-model-note');
@@ -322,7 +343,7 @@ try {
 	});
 
 	// --- step 2 (second half): the play / pause button - one press pauses, the next one continues ---
-	await rec('pauseResume', async () => {
+	const pauseResume = async () => {
 		const btn = page.locator('.reader-audio-clip button.reader-audio-play').first();
 		await btn.waitFor({ state: 'visible', timeout: 8000 });
 		const before = await rowFacts();
@@ -333,7 +354,8 @@ try {
 		const resumed = await rowFacts();
 		await h.shot('0142-8-resumed');
 		return { beforePlaying: before.map(r => r.isPlaying), afterFirstPress: paused.map(r => r.isPlaying), afterSecondPress: resumed.map(r => r.isPlaying), beforeIcon: before.map(r => r.iconClass), pausedIcon: paused.map(r => r.iconClass), resumedIcon: resumed.map(r => r.iconClass) };
-	});
+	};
+	await rec('pauseResume', pauseResume);
 
 	// --- step 4: the speech model fails (the fake service answers 500 once): one plain sentence + the original
 	// error, on the notification and on the card row; no second request, no browser voice ---
@@ -341,17 +363,8 @@ try {
 		await h.clearNotifications();
 		fake.failNextSpeech();
 		const beforeAsk = fake.asked.filter(a => a.kind === 'speech').length;
-		// a real mouse press on "Read aloud", retried once when the menu did not open the first time
-		let sel;
-		for (let i = 0; i < 3 && !sel; i++) {
-			sel = await openMenu('.reader-doc-text').catch(() => undefined);
-			if (sel) {
-				const clicked = await clickMenuItem('Read aloud').then(() => true).catch(() => false);
-				if (!clicked) { sel = undefined; await sleep(1500); }
-			} else {
-				await sleep(2000);
-			}
-		}
+		// a real mouse press on "Read aloud", retried while the menu did not open (readAloud does it)
+		const sel = await readAloud('Read aloud');
 		await sleep(3000);
 		const afterAsk = fake.asked.filter(a => a.kind === 'speech').length;
 		await shotOfCard('0142-9-model-error');
@@ -382,6 +395,47 @@ try {
 		await shotOfCard('0142-12-old-record');
 		const errs = (h.consoleErrors ? h.consoleErrors() : h.consoleLines.map(String)).filter(l => /reader|audio|Disposable/i.test(l)).slice(0, 10).map(l => String(l).slice(0, 200));
 		return { cardValue: cardValue(h), rows: await rowFacts(), consoleErrors: errs };
+	});
+
+	// --- step 7 (DEMOW-0142 fix 1): the ticket is opened again with saved clips: NOTHING plays by itself, every row
+	// is ready for a press. The card value is written by the check (saved clips of a real reading), the page is
+	// re-opened with a real mouse click on the ticket in the Workspaces tree, and the rows are read after 3s. ---
+	await rec('reopenPlaysNothingByItself', async () => {
+		const p = path.join(h.mainWs, `${CODE}-0001`, '.agents', 'ticket.md');
+		let text = read(p) ?? '';
+		const clips = [
+			{ fileName: 'old-one.wav', text: 'An older saved reading from an earlier run.', source: 'a.txt', createdAt: Date.now() - 5000 },
+			{ fileName: 'old-two.wav', text: 'The newest saved reading from an earlier run.', source: 'a.txt', createdAt: Date.now() }
+		];
+		const line = text.split(/\r?\n/).find(l => /\*\*Reader 1\*\*:/.test(l));
+		if (line) { text = text.replace(line, `  - **Reader 1**: ${JSON.stringify({ fileName: 'a.txt', audioClips: clips })}`); fs.writeFileSync(p, text); }
+		const audioDir = path.join(h.mainWs, `${CODE}-0001`, 'attachments', 'reader-audio');
+		fs.mkdirSync(audioDir, { recursive: true });
+		// the saved rows carry a real wav, so a press can really play them (a fake 8-byte wav would end at once)
+		const wav = (() => { const rate = 16000, seconds = 3, samples = rate * seconds, pcm = Buffer.alloc(samples * 2); for (let i = 0; i < samples; i++) { pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 6000), i * 2); } const head = Buffer.alloc(44); head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8); head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40); return Buffer.concat([head, pcm]); })();
+		for (const c of clips) { fs.writeFileSync(path.join(audioDir, c.fileName), wav); }
+		await h.openTicket(`${CODE}-0001`); await sleep(3500);
+		const rowsAfterOpen = await rowFacts();
+		await shotOfCard('0143-1-reopen-no-autoplay');
+		// a real Read aloud press on a saved row: it starts by itself (the just-made clip plays once)
+		const sel = await readAloud('Read aloud');
+		await sleep(3000);
+		const rowsAfterPress = await rowFacts();
+		await shotOfCard('0143-3-press-plays-once');
+		// the play / pause button of the just-made row still works: one press pauses, the next one continues
+		const pauseResumeFacts = await pauseResume();
+		// the page is scrolled to the bottom by something (a jump): the card puts itself back within the keep window
+		await page.evaluate(() => { const c = document.querySelector('.entity-detail-editor'); if (c) { c.scrollTop = c.scrollHeight; } });
+		await sleep(800);
+		const placeAfterJump = await page.evaluate(() => {
+			const page = document.querySelector('.entity-detail-editor');
+			const card = document.querySelector('.reader-widget');
+			if (!page || !card) { return null; }
+			const pr = page.getBoundingClientRect(), cr = card.getBoundingClientRect();
+			return { pageTop: Math.round(pr.top), cardTop: Math.round(cr.top), delta: Math.round(cr.top - pr.top), scrollTop: page.scrollTop, scrollHeight: page.scrollHeight, clientHeight: page.clientHeight };
+		});
+		await shotOfCard('0143-2-page-put-back');
+		return { rowsAfterOpen, selected: sel?.text ?? null, rowsAfterPress, pauseResume: pauseResumeFacts, placeAfterJump, cardValue: cardValue(h) };
 	});
 
 	await rec('consoleErrors', () => (h.consoleErrors ? h.consoleErrors() : h.consoleLines.map(String)).filter(l => /reader|speech|audio|Disposable/i.test(l)).slice(0, 10).map(l => String(l).slice(0, 200)));
