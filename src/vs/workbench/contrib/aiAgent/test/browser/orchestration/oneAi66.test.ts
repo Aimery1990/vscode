@@ -382,6 +382,24 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.ok(b.sent.some(t => /"new_part"/.test(t)));
 	});
 
+	test('AI-68: a check that takes minutes fails again and again: it is told once what to do first, and the page has it', async () => {
+		const run = command('has a.txt red && node check.mjs');
+		const { now } = Date;
+		let late = 0;
+		const b = bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'green')), ...Array.from({ length: 5 }, (_, i) => act({ ...run, args: { command: `${run.args.command} ${i}` } })), say('It is green.')] } });
+		Date.now = () => now() + late;
+		b.meanwhile = () => { late += 200_000; };
+		try {
+			await b.run(runOneAi);
+		} finally {
+			Date.now = now;
+		}
+		const told = b.store.events.flatMap(e => e.e === 'note' && e.progress ? [e.text] : []);
+		assert.strictEqual(told.length, 1);
+		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" did not pass 4 times in a row now, 13 minutes in all/);
+		assert.ok(b.sent.some(t => /did not pass 4 times in a row[^]*First do everything else that was asked for/.test(t)), 'the one who works reads it');
+	});
+
 	test('Continue: what has to be as before still has to be', async () => {
 		const list = () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'], as_before: ['b.txt says blue'] }] } });
 		const one = bench({ 'a.txt': 'blue' }, { list, work: { T1: [act(write('a.txt', 'green')), () => { one.stop.cancel(); return say('It is done.'); }] } });

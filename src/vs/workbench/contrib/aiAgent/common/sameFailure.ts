@@ -215,6 +215,48 @@ export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise:
 	return { kind: 'message', key: plain.join('\n').slice(0, 1500), line: shownLine(main.l) };
 }
 
+/** What stands behind the name of a test is what was measured this time: "FAIL the page grows - widths 234 -> 327". */
+const MEASURED = /\s+(?:\u2014|\u2013|--?|::|=>|->)\s.*$/;
+/** "3 failed, 2 passed" says how many, not what. */
+const HOW_MANY = /(?:^|[^\w.])(\d+) (?:failing|failed|failures?|errors?)\b|(?:^|\s)# fail (\d+)/gi;
+/** Only a part of what a run printed is shown. */
+const SHOWS_PART = /\b(?:tail|head|grep|egrep|rg|awk|cut)\b|\bsed\s+-n\b/;
+
+/**
+ * AI-68: the places a run failed at, by the names its output gives them, whatever was said about each this time: "opens
+ * "ERROR Timeout 8000ms"" and "opens "ERROR the window is closed"" are one. `count`: how many there are; undefined: only a part
+ * of the output is shown, or nothing.
+ */
+export function failingPlaces(command: string, text: string, scripts: readonly string[] = []): { readonly places: readonly string[]; readonly count: number | undefined } {
+	const shown = shownOf(text);
+	const places = new Set<string>();
+	for (const line of shown.split(/\r?\n/)) {
+		if (PASS_LINE.test(line) || /[\u2713\u2714\u221A]/.test(line) || NOTHING_FAILED.test(line) || !(STRICT.test(line) || TEST_TITLE.test(line) || ERROR_WORD.test(line)) || line.replace(HOW_MANY, '') !== line) {
+			continue;
+		}
+		const at = /\b\w*(?:error|exception|fatal|panic)\b/i.exec(line)?.index ?? 0;
+		const head = plainErrorLine(line.slice(0, at), scripts).replace(/[\W_]+$/, '');
+		// (a place in a file is no name: there each error counts for itself)
+		const place = /[a-z]{3}/.test(head) && !/:#/.test(plainErrorLine(line.slice(0, at), scripts)) ? head : plainErrorLine(line, scripts).replace(MEASURED, '');
+		if (place) {
+			places.add(place);
+		}
+	}
+	const said = [...shown.matchAll(HOW_MANY)].map(m => Number(m[1] ?? m[2])).filter(n => n > 0);
+	const isPart = SHOWS_PART.test(command) || /the middle of long output is left out/.test(text);
+	return { places: [...places].slice(0, MAX_LINES), count: said.length ? said.at(-1) : places.size && !isPart ? places.size : undefined };
+}
+
+/** Everything a run printed, as far as its result has it. */
+function shownOf(text: string): string {
+	try {
+		const { stdout, stderr, output_in_files: files } = JSON.parse(text) as Record<string, unknown>;
+		return [stdout, stderr, ...Object.values(files ?? {})].filter(t => typeof t === 'string').join('\n');
+	} catch {
+		return `${field(text, 'stdout')}\n${field(text, 'stderr')}`;
+	}
+}
+
 // ----- what the step expected -----
 
 /** Whether the step said that this failure is what it wants to see. A part with a "no", "if" or "whether" says nothing. */
