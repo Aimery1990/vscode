@@ -9,6 +9,7 @@ import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
 import { PLAN_SYSTEM_PROMPT, REPLAN_SYSTEM_PROMPT } from '../../common/intentPlan.js';
 import { STEP_CHECK_SYSTEM_PROMPT } from '../../common/stepCheck.js';
 import { REQUEST_WORDS_SYSTEM_PROMPT } from '../../common/requestWords.js';
+import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_PROMPT, STILL_WRONG_PROMPT } from '../../common/orchestration/oneAiText.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
 
 /*
@@ -132,9 +133,10 @@ export const DEFAULT_REPLAN_REPLY: ScriptedReply = { text: '{"decision":"new_app
 // ----- AI-07: the roles of the agent engine beside the Executor -----
 
 const ROLE_PROMPTS = {
-	planner: INTAKE_PROMPT, cases: CASES_PROMPT, again: CASES_AGAIN_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, scope: POINTS_PROMPT, points: POINTS_CHECK_PROMPT, writer: WRITER_PROMPT
+	planner: INTAKE_PROMPT, cases: CASES_PROMPT, again: CASES_AGAIN_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, scope: POINTS_PROMPT, points: POINTS_CHECK_PROMPT, writer: WRITER_PROMPT,
+	list: LIST_PROMPT, look: LOOK_PROMPT, compare: COMPARE_PROMPT, still: STILL_WRONG_PROMPT
 };
-/** Who is asked: the Planner, the Verifier (it writes the test cases, checks the work, accepts the whole, reads it point by point), the Judge (it decides, says whether a condition holds) or the Writer. */
+/** Who is asked: the Planner, the Verifier (it writes the test cases, checks the work, accepts the whole, reads it point by point), the Judge (it decides, says whether a condition holds) or the Writer. AI-66: who writes the list, tries the finished work, compares what was seen, says what is still wrong. */
 export type FakeRole = keyof typeof ROLE_PROMPTS;
 const ROLES = Object.keys(ROLE_PROMPTS) as FakeRole[];
 
@@ -149,8 +151,10 @@ function textsIn(value: unknown): string[] {
 /** Which role a request is for (the first line of its prompt), and what that role gets to read. Undefined: an Executor, or a run without the engine. */
 export function roleOf(req: IRecordedRequest): { readonly role: FakeRole; readonly read: string } | undefined {
 	const texts = textsIn(req.body);
-	const role = ROLES.find(r => texts.some(t => t.startsWith(ROLE_PROMPTS[r].split('\n')[0])));
-	return role && { role, read: texts.filter(t => !t.startsWith(ROLE_PROMPTS[role].split('\n')[0])).join('\n') };
+	// (the look reads what the card is told as well, and its own prompt behind that)
+	const isOf = (r: FakeRole, t: string) => r === 'look' ? t.includes(LOOK_PROMPT.split('\n')[0]) : t.startsWith(ROLE_PROMPTS[r].split('\n')[0]);
+	const role = ROLES.find(r => texts.some(t => isOf(r, t)));
+	return role && { role, read: texts.filter(t => !isOf(role, t)).join('\n') };
 }
 
 const sectionOf = (read: string, title: string) => read.split(`=== ${title}`)[1]?.split('\n\n=== ')[0].replace(/^.*\n/, '') ?? '';
@@ -188,6 +192,10 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 		case 'scope': return jsonReply({ points: 'all', why: 'All of it was asked for' });
 		case 'points': return jsonReply({ points: idsIn(sectionOf(read, 'YOUR POINTS'), /^\[(\d+)\]/gm).map(n => ({ n: Number(n), state: 'right', why: 'It does it' })) });
 		case 'writer': return { text: 'Everything is done.', usage: { input: 100, output: 10 } };
+		case 'list': return { tools: [{ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'The request', cases: ['it is answered'] }] }, id: 'list' }], usage: { input: 100, output: 10 } };
+		case 'look': return jsonReply({ right: idsIn(sectionOf(read, 'THE LIST'), /^ {3}(\d+\.\d+) /gm).map(n => ({ case: n, seen: 'It is so' })) });
+		case 'compare': return jsonReply({ other: [] });
+		case 'still': return jsonReply({ cases: [] });
 	}
 }
 

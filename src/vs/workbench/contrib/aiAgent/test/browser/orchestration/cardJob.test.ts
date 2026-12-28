@@ -212,7 +212,7 @@ class CardBench extends Disposable {
 				},
 				...(w.answer ? { askPermission: async r => { this.asked.push(r); return w.answer!(r); } } : {})
 			}, {
-				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, ...w.config }),
+				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, agentEffort: 'thorough', ...w.config }),
 				cardLabel: 'Builder', cardKey: key,
 				ticket: { id: 'T-1', title: 'T', path: '/T-1', folder: ticket }, workspace: { folder: '/ws', code: 'T' },
 				goal: w.goal ?? 'Make it red.', instructions: w.instructions ?? '', ...(w.instructionFiles ? { instructionFiles: w.instructionFiles } : {}), contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
@@ -881,5 +881,81 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const half = await gone.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
 		const again = await gone.run({ resume: { ...half.progress!, job: { ...half.progress!.job!, log: 'gone' } }, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
 		assert.deepStrictEqual([endOf(again).done, again.notices.filter(n => /^The log of the run before could not be read, so Continue made a new plan/.test(n)).length], ['1 of 1', 1]);
+	});
+
+	// ----- AI-66: every mode but Thorough -----
+
+	const ONE: IAiAgentConfig = { agentEffort: 'medium' };
+	const listRed: IFakeLlmOptions['roles'] = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] }]) };
+	const tried = (o: Args): ScriptedReply => jsonReply(o);
+	const isWrong = (proof: string) => tried({ wrong: [{ case: '1.1', what: 'It is blue', seen: 'a.txt says: blue', proof }] });
+
+	test('AI-66: one AI does all of it in one conversation, somebody else tries it once, and what is wrong goes back once', async () => {
+		const b = bench();
+		const r = await b.run({
+			files: { 'a.txt': 'green' }, config: ONE, roles: { ...listRed, look: () => isWrong('has a.txt red') },
+			work: { T1: [act(write('a.txt', 'blue')), say('It is red now.'), act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look', 'red']);
+		assert.match(readBy(b, 'T1', 2), /Somebody else tried your work[^]*It is blue[^]*has a\.txt red/);
+		assert.deepStrictEqual(b.commands.slice(1).filter(c => !c.startsWith('git rev-parse ')), ['has a.txt red', 'has a.txt red'], 'the proof, before and after the repair');
+		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
+		assert.deepStrictEqual(r.intent!.items.map(x => [x.state, x.made?.changes]), [['done', ['a.txt']]]);
+		// (each of the two roles reports 110 tokens, as every turn of the AI)
+		assert.strictEqual(r.usage.total, 660);
+		const events = await b.eventsOf(r);
+		assert.deepStrictEqual(events.saved, events.live);
+		const tools = b.transport.roleRequests.flatMap(x => ((x.req.body.tools ?? []) as { function: { name: string } }[]).map(t => t.function.name));
+		assert.deepStrictEqual(tools.filter(t => /write_|edit_|delete_|anyagent_run_/.test(t)), [], 'whoever only looks has no tool that changes something');
+		assert.doesNotMatch(r.whatWasDone ?? '', /list_points|try_command/);
+	});
+
+	test('AI-66: still wrong after the repair is not done, and Continue goes on the same way, also in another mode', async () => {
+		const b = bench();
+		const first = await b.run({
+			files: { 'a.txt': 'green' }, config: ONE, roles: { ...listRed, look: () => isWrong('has a.txt red') },
+			work: { T1: [act(write('a.txt', 'blue')), say('It is red now.'), act(write('a.txt', 'dark blue')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([first.stopReason, !!first.progress?.job], ['no_progress', true]);
+		assert.match(String(first.output), /^It is red\.\n\nNot finished:\n- "Make it red" is not met/);
+		const again = await b.run({ resume: first.progress, config: { agentEffort: 'thorough' }, roles: listRed, work: { T1: [act(write('a.txt', 'red')), say('Now it is red.')] } });
+		assert.deepStrictEqual([again.output, endOf(again), again.job!.id === first.job!.id, rolesOf(b)], ['Now it is red.', { stopReason: 'done', done: '1 of 1', continues: false }, true, 'look compare']);
+		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /You began this work in an earlier run[^]*is not met/);
+	});
+
+	test('AI-66: a job that began in tasks goes on in tasks', async () => {
+		const b = bench();
+		const stopped = await b.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
+		const r = await b.run({ resume: stopped.progress, config: ONE, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.deepStrictEqual([endOf(r).done, r.job!.id === stopped.job!.id, rolesOf(b).includes('look')], ['1 of 1', true, false]);
+	});
+
+	test('AI-66: a question, a JSON answer, the step limit and a goal that cannot be reached', async () => {
+		const asks = bench();
+		const q = await asks.run({ goal: 'Which color is in a.txt?', config: ONE, files: green, work: { T1: [act(read('a.txt')), say('It is green.')] } });
+		assert.deepStrictEqual([q.output, endOf(q), rolesOf(asks)], ['It is green.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look compare']);
+
+		const json: IAiAgentConfig = { ...ONE, agentAnswerFormat: 'json', agentAnswerSchema: '{"type":"object","required":["color"],"properties":{"color":{"type":"string"}}}' };
+		const formed = bench();
+		const f = await formed.run({ goal: 'Which color is in a.txt?', config: json, files: green, work: { T1: [act(['submit_final_answer', { answer: { colour: 'green' } }]), act(['submit_final_answer', { answer: { color: 'green' } }])] } });
+		assert.deepStrictEqual([f.output, endOf(f)], [{ color: 'green' }, { stopReason: 'done', done: '1 of 1', continues: false }]);
+
+		const limited = bench();
+		const l = await limited.run({ files: green, config: { ...ONE, agentMaxSteps: 1 }, work: { T1: [act(write('a.txt', 'red'))] } });
+		assert.deepStrictEqual([l.stopReason, endOf(l).done, !!l.progress?.job, await limited.text('a.txt')], ['max_steps', '0 of 1', true, 'red']);
+
+		const cannot = bench();
+		const c = await cannot.run({ files: green, config: ONE, work: { T1: [act(['report_goal_not_reached', { reason: 'There is no red here.' }])] } });
+		assert.deepStrictEqual([c.goalNotReached, rolesOf(cannot)], [true, 'list']);
+	});
+
+	test('AI-66: secrets are in nothing that whoever looks reads, and in no record', async () => {
+		const TOKEN = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX';
+		const b = bench();
+		await b.run({
+			files: { 'a.txt': `green "x?token=${TOKEN}"` }, config: ONE, roles: { ...listRed, look: () => isWrong('has a.txt red') },
+			work: { T1: [act(write('a.txt', `blue ${TOKEN}`)), say(`It is red. ${TOKEN}`), act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([b.transport.roleRequests.filter(x => x.read.includes(TOKEN)).map(x => x.role), (await b.logText()).includes(TOKEN), JSON.stringify(b.now().job!.events).includes(TOKEN)], [[], false, false]);
 	});
 });

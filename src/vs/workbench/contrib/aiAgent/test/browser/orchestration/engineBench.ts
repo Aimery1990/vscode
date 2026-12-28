@@ -9,7 +9,7 @@ import { IJobHost, IJobPlace, IJobResult, RunJob } from '../../../browser/orches
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
-import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_PROMPT, STILL_WRONG_PROMPT } from '../../../common/orchestration/oneAiText.js';
+import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_PROMPT, ONE_AI_SUMMARY, STILL_WRONG_PROMPT } from '../../../common/orchestration/oneAiText.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -53,6 +53,8 @@ export interface IScript {
 	readonly list?: RoleReply;
 	readonly compare?: RoleReply;
 	readonly still?: RoleReply;
+	/** The notes that take the place of older steps. */
+	readonly summary?: RoleReply;
 	readonly look?: RoleReply;
 	/** The turns of the Executor of each task, over all its conversations. */
 	readonly work: Readonly<Record<string, readonly WorkTurn[]>>;
@@ -74,7 +76,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => t.includes(LOOK_PROMPT) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [STILL_WRONG_PROMPT]: 'still', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => t.includes(LOOK_PROMPT) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [STILL_WRONG_PROMPT]: 'still', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -87,6 +89,8 @@ export class EngineBench {
 	/** What each role (and each task's Executor) read, in the order of the calls. */
 	readonly asked: { readonly by: string; readonly text: string }[] = [];
 	readonly commands: string[] = [];
+	/** Every request as a whole. */
+	readonly sent: string[] = [];
 	/** What somebody else does while a command runs (`n`: the how many-th one). */
 	meanwhile: ((command: string, n: number) => void) | undefined;
 	readonly store: JobStore;
@@ -220,6 +224,7 @@ export class EngineBench {
 			this.now--;
 			const body = JSON.parse(options.data as string) as { messages: { role: string; content: string | IPart[] }[] };
 			const [system, ...messages] = body.messages;
+			this.sent.push(options.data as string);
 			const textOf = (content: string | IPart[] | null) => Array.isArray(content) ? content.map(p => p.text ?? `[picture ${p.image_url?.url}]`).join('\n') : content ?? '';
 			const by = nameOf(textOf(system.content));
 			const said = this.reply(by ? textOf(system.content) : '', messages.map(m => ({ role: m.role, content: textOf(m.content) })));

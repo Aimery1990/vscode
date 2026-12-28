@@ -8,7 +8,7 @@ import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
 import { isOneAi, JobEvent } from '../../../common/orchestration/jobModel.js';
 import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
-import { act, EngineBench, IScript, read, say, write } from './engineBench.js';
+import { act, EngineBench, IScript, read, say, tool, write } from './engineBench.js';
 
 const attempt = (command: string, before?: boolean) => ({ name: TRY_COMMAND_TOOL, args: { command, ...(before ? { before } : {}) } });
 const wrong = (proof?: string, more = {}) => ({ wrong: [{ case: '1.1', what: 'It says green', seen: 'a.txt says: green', ...(proof ? { proof } : {}) }], ...more });
@@ -214,6 +214,18 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const r = await two.run(runOneAi);
 		assert.match(two.readBy('T1', 0), /You began this work in an earlier run[^]*Open since then:\n- "Make it red" is not met/);
 		assert.deepStrictEqual([r.stopReason, r.open, two.count('list'), two.count('look'), two.story('end')], ['done', [], 0, 1, ['end not_done', 'end done']]);
+	});
+
+	test('a long conversation: the older steps become a summary with fixed parts, and the work goes on with it', async () => {
+		const steps = Array.from({ length: 12 }, (_, i) => act(write(`f${i}.txt`, `${i} `.repeat(400))));
+		const b = bench({ 'a.txt': 'blue' }, {
+			summary: () => 'GOAL: make it red\nDONE: twelve files\nNEXT: a.txt', work: { T1: [...steps, act(write('a.txt', 'red')), say('It is red now.')] }
+		}, { loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: [tool('read_file'), tool('write_file')], longRun: { foldAtChars: 5000 } } });
+		const r = await b.run(runOneAi);
+		assert.ok(b.count('summary') > 0);
+		assert.match(b.readBy('summary', 0), /Make it red[^]*f0\.txt/);
+		assert.ok(b.sent.some(t => t.includes('NEXT: a.txt') && !t.includes('f0.txt')), 'the worker reads the summary and not the first steps');
+		assert.deepStrictEqual([r.stopReason, r.finalText, b.files.get('a.txt')], ['done', 'It is red now.', 'red']);
 	});
 
 	test('a server that says nothing: an error, no answer that sounds finished', async () => {

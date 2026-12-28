@@ -406,7 +406,7 @@ export class Card extends Disposable {
 					}
 				} : {})
 			}, {
-				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, ...w.config }),
+				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, agentEffort: 'thorough', ...w.config }),
 				cardLabel: 'Builder', cardKey: key,
 				ticket: { id: 'T-1', title: 'T', path: '/T-1', folder: ticket }, workspace: { folder: '/ws', code: 'T' },
 				goal: w.goal ?? 'Do it.', instructions: w.instructions ?? '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
