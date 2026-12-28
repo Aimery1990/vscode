@@ -825,3 +825,113 @@
 .quiz-group > .quiz-fold-head > .quiz-fold-toggle {
 	row-gap: 2px;
 }
+
+/* ---------------- CI-302 / CI-305: times, password, answers ---------------- */
+.quiz-gate {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+}
+
+.quiz-gate-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 600;
+}
+
+.quiz-gate-score {
+	font-weight: 600;
+}
+
+.quiz-notice,
+.quiz-time-left {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	padding: 6px 8px;
+	font-size: 12px;
+	line-height: 1.5;
+	border-left: 2px solid var(--acc-accent, var(--vscode-textLink-foreground));
+	background: var(--acc-hover, rgba(128, 128, 128, 0.12));
+	font-variant-numeric: tabular-nums;
+}
+
+.quiz-notice > .codicon,
+.quiz-time-left > .codicon {
+	flex: none;
+	margin-top: 1px;
+}
+
+.quiz-time-left.quiz-time-short {
+	border-left-width: 4px;
+	border-left-color: var(--acc-warning, var(--vscode-editorWarning-foreground));
+	color: var(--acc-warning, var(--vscode-editorWarning-foreground));
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.quiz-password-row,
+.quiz-access-times {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.quiz-access-times > .acc-icon-btn {
+	margin-left: -6px;
+	margin-right: 10px;
+}
+
+.quiz-access-password {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.quiz-password-state {
+	font-size: 12px;
+	flex: 0 1 auto;
+	min-width: 0;
+}
+
+.quiz-gate .quiz-status:empty,
+.quiz-access-section .quiz-status:empty {
+	display: none;
+}
+
+.quiz-card input[type="password"],
+.quiz-card input[type="datetime-local"] {
+	padding: 3px 6px;
+	border: 1px solid var(--acc-field-border, var(--vscode-input-border));
+	border-radius: var(--acc-radius-sm, 4px);
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	font-size: 12px;
+	min-width: 0;
+}
+
+.quiz-card .quiz-password-input,
+.quiz-card .quiz-password-new {
+	flex: 0 1 220px;
+}
+
+.monaco-workbench.vs-dark .quiz-date-input,
+.monaco-workbench.hc-black .quiz-date-input {
+	color-scheme: dark;
+}
+
+/* the summary of this section is long: it goes on in a second line */
+.quiz-access-section > .quiz-fold-head > .quiz-fold-toggle {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+
+.quiz-access-section > .quiz-fold-head .quiz-fold-info {
+	min-width: 0;
+	white-space: normal;
+	text-align: left;
+}

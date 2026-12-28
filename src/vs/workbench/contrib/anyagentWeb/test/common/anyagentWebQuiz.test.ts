@@ -4,8 +4,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IQuizQuestion, scoreQuiz } from '../../../customModules/common/quizComponent.js';
-import { answersShown, findQuizField, findWebQuizMedia, looksLikeQuizMedia, parseWebQuizRequest, QUIZ_HIDDEN_TEXT, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, stripQuizSecrets, webQuizTokens } from '../../common/anyagentWebQuiz.js';
+import { quizGate } from '../../../customModules/common/quizAccess.js';
+import { IQuizConfig, IQuizQuestion, scoreQuiz } from '../../../customModules/common/quizComponent.js';
+import { accessForWeb, answersShown, findQuizField, findWebQuizMedia, gatedQuizForWeb, looksLikeQuizMedia, parseWebQuizRequest, QUIZ_HIDDEN_TEXT, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, stripQuizSecrets, webQuizTokens, webSubmitInTime } from '../../common/anyagentWebQuiz.js';
 import { planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
 
 const text = (t: string) => [{ type: 'text' as const, text: t }];
@@ -57,6 +58,50 @@ suite('AnyAgent Web - Quiz (UI-214)', () => {
 		assert.ok(!JSON.stringify(again).includes('SECRET'));
 		const newer: IQuizQuestion = { ...QUESTIONS[0], generatedBy: { at: new Date(90000).toISOString() } };
 		assert.deepStrictEqual([answersShown(newer, result), answersShown(QUESTIONS[0], result), answersShown({ ...QUESTIONS[0], id: 'q9' }, result), answersShown(QUESTIONS[0], undefined)], [false, true, false, false]);
+	});
+
+	const PW = { salt: 'SECRETsalt', hash: 'SECREThash', iterations: 1000 };
+	const limited: IQuizConfig = { ...config, quizAccess: { from: new Date(100000).toISOString(), until: new Date(200000).toISOString() }, quizPassword: PW };
+	const accessAt = (c: IQuizConfig, unlocked: boolean, now: number, submitted = false) => accessForWeb(quizGate(c, unlocked, now), c, submitted ? { quizLastResult: result } : {}, now);
+
+	test('CI-302: not open or locked: the state and the times, nothing of the quiz', () => {
+		const sent = (c: IQuizConfig, unlocked: boolean, now: number, submitted: boolean) => gatedQuizForWeb('quiz', accessAt(c, unlocked, now, submitted), submitted ? { quizLastResult: result, quizAttempts: 1, quizPlays: { 'q4#0': 1 } } : {});
+		assert.deepStrictEqual(sent(limited, false, 50000, true), { card_id: 'quiz', rev: '', attempts: 0, questions: [], access: { state: 'not-open-yet', now: 50000, opens_at: 100000, closes_at: 200000 } });
+		assert.deepStrictEqual(sent(limited, false, 100000, true), { card_id: 'quiz', rev: '', attempts: 0, questions: [], access: { state: 'password', now: 100000, opens_at: 100000, closes_at: 200000, needs_password: true } });
+		// closed: the total only; the password only when there is something to see with it
+		assert.deepStrictEqual(sent(limited, false, 200000, true), { card_id: 'quiz', rev: '', attempts: 0, questions: [], access: { state: 'closed', now: 200000, opens_at: 100000, closes_at: 200000, needs_password: true }, result: { attempt: 1, line: 'Score 4.5 / 6 (attempt 1, 1:00) - 1 written answer not scored yet', submitted: quizForWeb('quiz', config, { quizLastResult: result }, true, same).result!.submitted, scores: [] } });
+		assert.deepStrictEqual([accessAt(limited, false, 200000).needs_password, accessAt({ ...limited, quizShowAnswers: false }, false, 200000, true).needs_password], [undefined, undefined]);
+		assert.deepStrictEqual([accessAt(limited, true, 150000).state, accessAt(limited, true, 200000, true).state, accessAt({ ...limited, quizShowAnswers: false }, true, 200000, true).state, accessAt({ quizAccess: { from: 'x' } }, true, 0).state], ['open', 'review', 'closed', 'invalid']);
+		for (const now of [50000, 150000, 250000]) {
+			assert.ok(!/SECRET|quiz\/|Which|Sort/.test(JSON.stringify(sent(limited, false, now, true))));
+		}
+	});
+
+	test('CI-302: answers count until one minute after closing time', () => {
+		const inTime = (now: number, unlocked = true) => webSubmitInTime(quizGate(limited, unlocked, now), now);
+		assert.deepStrictEqual([inTime(99999), inTime(100000), inTime(199999), inTime(200000), inTime(260000), inTime(260001), inTime(150000, false), inTime(230000, false)], [false, true, true, true, true, false, false, false]);
+	});
+
+	test('CI-305: answers not shown: only the total and what is not scored, after Submit, when answering again and in media', () => {
+		const hidden: IQuizConfig = { ...config, quizShowAnswers: false };
+		const scored = { ...result, questions: result.questions.map(q => q.id === 'q4' ? { ...q, feedback: 'SECRETfeedback' } : q) };
+		for (const answering of [false, true]) {
+			const q = quizForWeb('quiz', hidden, { quizLastResult: scored, quizAttempts: 1 }, answering, same);
+			assert.deepStrictEqual(Object.keys(q.result!), ['attempt', 'line', 'submitted', 'scores']);
+			assert.deepStrictEqual([q.result!.scores, q.answers_hidden, q.to_score], [[], true, answering ? undefined : ['q4']]);
+			const json = JSON.stringify(q);
+			assert.ok(!json.includes('SECRET') && !/"(correct|right|order|accepted|answers|feedback|transcripts|explanation|key_points|score)":/.test(json), json);
+		}
+		assert.strictEqual(findWebQuizMedia(hidden, result, 'q4', 'r0'), undefined);
+		assert.strictEqual(findWebQuizMedia(hidden, result, 'q4', 's0')?.part.file, 'quiz/a.mp3');
+		// switched on later: the same attempt shows its answers
+		assert.ok(quizForWeb('quiz', { ...hidden, quizShowAnswers: true }, { quizLastResult: scored }, false, same).result!.answers!.q1.right);
+	});
+
+	test('CI-302: the password hash is in no other answer to the website', () => {
+		const out = stripQuizSecrets({ fields: [{ type: 'quiz', quizPassword: PW, quizAccess: { until: 'x' } }], text: `a ${JSON.stringify({ quizPassword: PW })}`, value: JSON.stringify({ quizPassword: PW, quizAttempts: 1 }) });
+		assert.deepStrictEqual(out, { fields: [{ type: 'quiz', quizAccess: { until: 'x' } }], text: QUIZ_HIDDEN_TEXT, value: '{"quizAttempts":1}' });
+		assert.strictEqual(stripQuizSecrets({ diff: '+ "salt": "SECRETsalt",' }, true).diff, QUIZ_HIDDEN_TEXT);
 	});
 
 	test('media are named by their place; reference media only after Submit', () => {
@@ -114,8 +159,11 @@ suite('AnyAgent Web - Quiz (UI-214)', () => {
 		const action = (m: string, p: Record<string, unknown>) => { const r = parseWebQuizRequest(m, { ...of, ...p }); return r.ok ? r.request.action : r.error; };
 		assert.deepStrictEqual([
 			action('quiz.get', {}), action('quiz.submit', { rev: 'x', attempt: 1, answers: {} }), action('quiz.submit', { rev: 'x', attempt: '1' }), action('quiz.media', { question_id: 'q1', media: '../x' }),
-			action('quiz.media', { question_id: 'q1', media: 'o2.0', offset: -1 }), action('quiz.media', { question_id: 'q1', media: 'o2.0' }), action('quiz.play', { question_id: 'q1', media: 's0' }), action('quiz.again', {}), action('quiz.score', {})
-		], ['get', 'submit', 'attempt is missing.', 'media is missing.', 'offset must be a whole number.', 'media', 'play_id is missing.', 'attempt is missing.', 'question_id is missing.']);
+			action('quiz.media', { question_id: 'q1', media: 'o2.0', offset: -1 }), action('quiz.media', { question_id: 'q1', media: 'o2.0' }), action('quiz.play', { question_id: 'q1', media: 's0' }), action('quiz.again', {}), action('quiz.score', {}),
+			action('quiz.unlock', { password: ' pass word ' }), action('quiz.unlock', { password: '' }), action('quiz.unlock', { password: 'x'.repeat(201) }), action('quiz.unlock', { password: 5 })
+		], ['get', 'submit', 'attempt is missing.', 'media is missing.', 'offset must be a whole number.', 'media', 'play_id is missing.', 'attempt is missing.', 'question_id is missing.', 'unlock', 'password is missing.', 'password is missing.', 'password is missing.']);
+		const unlock = parseWebQuizRequest('quiz.unlock', { ...of, password: ' pass word ', access: 'abc' });
+		assert.ok(unlock.ok && unlock.request.action === 'unlock' && unlock.request.password === ' pass word ' && unlock.request.access === 'abc');
 		const long = parseWebQuizRequest('quiz.submit', { ...of, rev: 'x', attempt: 1, elapsed_ms: 1e15 });
 		assert.ok(long.ok && long.request.action === 'submit' && long.request.elapsedMs === 7 * 86400000);
 		assert.strictEqual(planAnyAgentWebRequest('quiz.get', of).kind, 'quiz');

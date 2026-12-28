@@ -43,8 +43,8 @@
  * UI-211 (ANYAG-1057): `agent.runs` lists the runs of an AI Agent card (a ticket's, or a workflow node's) and `agent.runLog`
  * reads the record of one of them in parts, by its ID in that list (read only).
  * UI-214 (ANYAG-1069): the `quiz.*` methods take a ticket's Quiz card: its questions (without the answers before Submit),
- * submit, play counts, try again, media and the AI's score of a written answer; no question or setting can be changed
- * (see anyagentWebQuiz.ts).
+ * its password (CI-302: `quiz.unlock`, only compared, never logged), submit, play counts, try again, media and the AI's
+ * score of a written answer; no question or setting can be changed (see anyagentWebQuiz.ts).
  */
 import { AgentCentralThinking, parseThinking } from '../../centeredChat/common/agentCentralThinking.js';
 import { IWebGraphRequest, readWebGraphRequest } from '../../aiAgent/common/webGraph.js';
@@ -63,7 +63,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps', 'agent.graph', 'agent.runs', 'agent.runLog', 'quiz.get', 'quiz.submit', 'quiz.play', 'quiz.again', 'quiz.media', 'quiz.score'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps', 'agent.graph', 'agent.runs', 'agent.runLog', 'quiz.get', 'quiz.unlock', 'quiz.submit', 'quiz.play', 'quiz.again', 'quiz.media', 'quiz.score'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -541,6 +541,7 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			return { kind: 'ttsAudio', workspaceId, ticketId, audio: audio.value, offset: offset.value };
 		}
 		case 'quiz.get':
+		case 'quiz.unlock':
 		case 'quiz.submit':
 		case 'quiz.play':
 		case 'quiz.again':

@@ -12,11 +12,15 @@
  * - `quiz.submit` checks the answers (known questions, the type of each answer, sizes) and scores them here with
  *   `scoreQuiz`; `quiz.play` / `quiz.again` keep the plays of the attempt; `quiz.media` reads one piece of one media file
  *   of a question; `quiz.score` has the AI score a written answer. None of them can change a question or a setting.
+ * - CI-302: `quiz.unlock` takes the password; the answer is a random access name that the other calls carry. A quiz that is
+ *   not open, or locked, sends its state and times only ({@link gatedQuizForWeb}): no question, count, media or answer.
+ * - CI-305: with "Show answers after submitting" off, only the total score is sent, never what was right or wrong.
  * - {@link stripQuizSecrets} takes the quiz settings and answers out of every other answer sent to the website.
  * Pure module: no I/O.
  */
 
 import { StringSHA1 } from '../../../../base/common/hash.js';
+import { canReviewQuiz, IQuizGate, QUIZ_PASSWORD_MAX_CHARS, QUIZ_SUBMIT_GRACE_MS, quizShowsAnswers } from '../../customModules/common/quizAccess.js';
 import {
 	describeQuizResult, effectiveQuizConfig, formatLocalTime, IQuizConfig, IQuizQuestion, IQuizResult, IQuizTicketValue, normalizeQuizTicketValue, pickQuizConfig,
 	QUIZ_COMPONENT_TYPE, questionPoints, QuizAnswer, QuizContent, QuizContentPart, QuizMediaKind, QuizQuestionType
@@ -154,7 +158,7 @@ export function webQuizMedia(q: IQuizQuestion): IWebQuizMedia[] {
 export function findWebQuizMedia(config: IQuizConfig, result: IQuizResult | undefined, questionId: string, token: string): IWebQuizMedia | undefined {
 	const q = (config.quizQuestions ?? []).find(x => x.id === questionId);
 	const m = q && webQuizMedia(q).find(x => x.token === token);
-	return m && (!m.afterSubmit || answersShown(q, result)) ? m : undefined;
+	return m && (!m.afterSubmit || (quizShowsAnswers(config) && answersShown(q, result))) ? m : undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -216,6 +220,49 @@ export interface IWebQuiz {
 	readonly attempts: number;
 	readonly questions: IWebQuizQuestion[];
 	readonly result?: IWebQuizResult;
+	/** CI-302: only when the card has times or a password. */
+	readonly access?: IWebQuizAccess;
+	/** CI-305: the learner may not see what was right: `result` then has no scores and answers. */
+	readonly answers_hidden?: boolean;
+	/** With answers_hidden, after Submit: the written answers that are not scored yet. */
+	readonly to_score?: string[];
+}
+
+/** CI-302: whether the questions may be seen now, and what the learner needs to know about it. Times: ms since 1970. */
+export interface IWebQuizAccess {
+	/** 'review': closed, the submitted attempt can be looked at. */
+	readonly state: 'open' | 'not-open-yet' | 'password' | 'closed' | 'review' | 'invalid';
+	/** This computer's clock when this was sent: the phone counts from it, not from its own. */
+	readonly now: number;
+	readonly opens_at?: number;
+	readonly closes_at?: number;
+	/** The password can be given now. */
+	readonly needs_password?: boolean;
+	readonly problem?: string;
+	/** The last attempt was submitted by itself at closing time. */
+	readonly auto?: boolean;
+}
+
+export function accessForWeb(gate: IQuizGate, config: IQuizConfig, state: IQuizTicketValue, now: number): IWebQuizAccess {
+	const review = canReviewQuiz(gate, config, !!state.quizLastResult);
+	const canUnlock = gate.locked && (gate.state === 'password' || canReviewQuiz({ ...gate, locked: false }, config, !!state.quizLastResult));
+	return {
+		state: review ? 'review' : gate.state, now,
+		...(gate.from !== undefined ? { opens_at: gate.from } : {}), ...(gate.until !== undefined ? { closes_at: gate.until } : {}),
+		...(canUnlock ? { needs_password: true } : {}), ...(gate.problem ? { problem: gate.problem } : {}),
+		...(gate.state === 'closed' && state.quizLastResult?.auto ? { auto: true } : {})
+	};
+}
+
+/** What is sent of a quiz whose questions may not be seen now: its state, and after closing time the last total. */
+export function gatedQuizForWeb(cardId: string, access: IWebQuizAccess, state: IQuizTicketValue): IWebQuiz {
+	const r = access.state === 'closed' ? state.quizLastResult : undefined;
+	return { card_id: cardId, rev: '', attempts: 0, questions: [], access, ...(r ? { result: { attempt: r.attempt, line: describeQuizResult(r), submitted: formatLocalTime(r.submittedAt), scores: [] } } : {}) };
+}
+
+/** Answers of the website count until {@link QUIZ_SUBMIT_GRACE_MS} after closing time: its own submit may be on its way. */
+export function webSubmitInTime(gate: IQuizGate, now: number): boolean {
+	return gate.state === 'open' || (gate.state === 'closed' && !gate.locked && gate.until !== undefined && now <= gate.until + QUIZ_SUBMIT_GRACE_MS);
 }
 
 function partsForWeb(content: QuizContent | undefined, token: string, playKey: string, plays: Readonly<Record<string, number>>, mask: Mask): WebQuizPart[] {
@@ -294,13 +341,16 @@ export function quizForWeb(cardId: string, config: IQuizConfig, state: IQuizTick
 	const all = config.quizQuestions ?? [];
 	const questions = all.map(q => questionForWeb(q, state.quizPlays ?? {}, mask));
 	const r = state.quizLastResult;
+	const hidden = !quizShowsAnswers(config);
+	const toScore = hidden && r && !answering ? r.questions.filter(x => x.pending && all.some(q => q.id === x.id)).map(x => x.id) : [];
 	return {
 		card_id: cardId, rev: webQuizRev(questions), attempts: quizAttempts(state), questions,
+		...(hidden ? { answers_hidden: true } : {}), ...(toScore.length ? { to_score: toScore } : {}),
 		...(r ? {
 			result: {
 				attempt: r.attempt, line: describeQuizResult(r), submitted: formatLocalTime(r.submittedAt),
-				scores: r.questions.map(x => ({ id: x.id, type: x.type, score: x.score, max: x.max, ...(x.correct !== undefined ? { correct: x.correct } : {}), ...(x.pending ? { pending: true } : {}) })),
-				...(answering ? {} : { answers: Object.fromEntries(all.filter(q => answersShown(q, r)).map(q => [q.id, answersForWeb(q, r, mask)])) })
+				scores: hidden ? [] : r.questions.map(x => ({ id: x.id, type: x.type, score: x.score, max: x.max, ...(x.correct !== undefined ? { correct: x.correct } : {}), ...(x.pending ? { pending: true } : {}) })),
+				...(answering || hidden ? {} : { answers: Object.fromEntries(all.filter(q => answersShown(q, r)).map(q => [q.id, answersForWeb(q, r, mask)])) })
 			}
 		} : {})
 	};
@@ -371,7 +421,9 @@ export function sameQuizAnswers(questions: readonly IQuizQuestion[], a: Readonly
 	return questions.every(q => plain(q, a[q.id]) === plain(q, b[q.id]));
 }
 
-export type WebQuizRequest = { readonly workspaceId: string; readonly ticketId: string; readonly cardId: string } & (
+/** `access`: the name quiz.unlock gave (CI-302). */
+export type WebQuizRequest = { readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly access?: string } & (
+	| { readonly action: 'unlock'; readonly password: string }
 	| { readonly action: 'get'; readonly answering: boolean }
 	| { readonly action: 'submit'; readonly rev: string; readonly attempt: number; readonly elapsedMs: number; readonly answers: unknown }
 	| { readonly action: 'play'; readonly questionId: string; readonly media: string; readonly playId: string }
@@ -393,12 +445,15 @@ export function parseWebQuizRequest(method: string, p: Json): { ok: true; reques
 	if (!workspaceId || !ticketId || !cardId) {
 		return fail(`${!workspaceId ? 'workspace_id' : !ticketId ? 'ticket_id' : 'card_id'} is missing.`);
 	}
-	const of = { workspaceId, ticketId, cardId };
+	const access = text('access', 100);
+	const of = { workspaceId, ticketId, cardId, ...(access ? { access } : {}) };
 	const questionId = typeof p.question_id === 'string' && p.question_id.length <= 200 ? p.question_id : undefined;
 	const media = typeof p.media === 'string' && MEDIA_TOKEN.test(p.media) ? p.media : undefined;
 	switch (method) {
 		case 'quiz.get':
 			return { ok: true, request: { ...of, action: 'get', answering: p.answering === true } };
+		case 'quiz.unlock':
+			return typeof p.password === 'string' && p.password && p.password.length <= QUIZ_PASSWORD_MAX_CHARS ? { ok: true, request: { ...of, action: 'unlock', password: p.password } } : fail('password is missing.');
 		case 'quiz.submit': {
 			const rev = text('rev', 40);
 			const attempt = count('attempt');
@@ -452,11 +507,11 @@ export function looksLikeQuizMedia(kind: QuizMediaKind, head: Uint8Array): boole
 // ---------------------------------------------------------------------------------------------------------------------
 
 export const QUIZ_HIDDEN_TEXT = 'Quiz questions and answers are shown in the Quiz card.';
-const HIDDEN_KEYS = new Set(['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizInstructions', 'quizGenerate']);
+const HIDDEN_KEYS = new Set(['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizInstructions', 'quizGenerate', 'quizPassword']);
 /** Quiz settings written as JSON inside a text (also JSON in JSON, with its quotes escaped). */
-const QUIZ_JSON = /\\*"quiz(?:Questions|MaterialText|MaterialSources|Instructions|Generate|LastResult)\\*"\s*:/;
+const QUIZ_JSON = /\\*"quiz(?:Questions|MaterialText|MaterialSources|Instructions|Generate|LastResult|Password)\\*"\s*:/;
 /** A piece of a question's JSON (a history diff may show a few lines of it only). */
-const QUESTION_JSON = /\\*"(?:correct|accepted|exclude|keyPoints|explanation|reference|transcript)\\*"\s*:/;
+const QUESTION_JSON = /\\*"(?:correct|accepted|exclude|keyPoints|explanation|reference|transcript|salt|iterations)\\*"\s*:/;
 
 /**
  * A copy of `value` without the questions, material and answers of any Quiz card: in objects, and in texts that hold

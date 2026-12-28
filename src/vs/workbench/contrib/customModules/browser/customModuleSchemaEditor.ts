@@ -4476,6 +4476,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							field.quizGenerate = value.quizGenerate;
 							field.quizGenerateOnRun = value.quizGenerateOnRun === true ? true : undefined;
 							field.quizInstructions = value.quizInstructions?.trim() ? value.quizInstructions : undefined; // CI-229
+							// CI-302 / CI-305: times, password and whether answers are shown
+							field.quizAccess = value.quizAccess;
+							field.quizPassword = value.quizPassword ?? undefined;
+							field.quizShowAnswers = value.quizShowAnswers === false ? false : undefined;
 							field.targetModel = value.targetModel;
 							field.targetProvider = value.targetProvider;
 							field.targetCredentialId = value.targetCredentialId;

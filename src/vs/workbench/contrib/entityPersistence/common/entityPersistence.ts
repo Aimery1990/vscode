@@ -9,6 +9,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import type { IQuizAccess, IQuizPassword } from '../../customModules/common/quizAccess.js';
 import type { IQuizGenerateSettings, IQuizQuestion, IQuizResult } from '../../customModules/common/quizComponent.js';
 
 export type EntityType = 'workspace' | 'job' | 'project' | 'task' | 'workflow' | 'case' | 'agent' | 'issue' | 'analysis' | 'folder' | 'file' | string;
@@ -754,6 +755,10 @@ export interface ICustomField {
 	quizGenerateOnRun?: boolean;
 	/** Quiz (CI-229): "Instructions for the AI", sent with the material when the AI makes questions; a template value is the default of new tickets. */
 	quizInstructions?: string;
+	/** Quiz (CI-302 / CI-305): open from / until, the hash of its password (null: none), whether answers are shown after submitting. */
+	quizAccess?: IQuizAccess;
+	quizPassword?: IQuizPassword | null;
+	quizShowAnswers?: boolean;
 	/** Quiz (ticket value): the last submitted attempt, the number of attempts, the plays used per clip. */
 	quizLastResult?: IQuizResult;
 	quizAttempts?: number;

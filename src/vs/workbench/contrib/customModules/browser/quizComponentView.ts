@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/quiz.css';
-import { $, addDisposableListener, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, getWindow, disposableWindowInterval } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore, MutableDisposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -11,8 +11,13 @@ import { URI } from '../../../../base/common/uri.js';
 import {
 	applyOpenScore, contentText, formatLocalTime, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
 	IQuizResult, IQuizTicketValue, isContentEmpty, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
-	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, quizOwnSettings, quizStemLine, quizTypeGroups, isQuizAnswered, scoreQuiz, shuffledFor
+	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, hasQuizAnswers, quizOwnSettings, quizTotals, quizStemLine, quizTypeGroups, isQuizAnswered, scoreQuiz, shuffledFor
 } from '../common/quizComponent.js';
+import {
+	canReviewQuiz, formatTimeLeft, fromLocalInput, hashQuizPassword, IQuizAccess, IQuizGate, IQuizPassword, QUIZ_LAST_MINUTES_MS, QUIZ_PASSWORD_MAX_CHARS, quizAccessProblem, quizGate,
+	quizPasswordProblem, quizShowsAnswers, quizTime, toLocalInput
+} from '../common/quizAccess.js';
+import { isQuizUnlockedHere, tryQuizPassword, unlockQuizHere } from './quizUnlock.js';
 import {
 	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
 	readQuizMedia, regenerateQuizQuestion, saveQuizMedia, scoreOpenAnswerWithAi
@@ -27,6 +32,8 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
  * picks the material, adds media). The same view is used on the ticket page (Take first, "Edit questions" for the
  * admin) and in the template designer (Edit only). Media are files under the ticket's attachments/ folder, shown from
  * blob URLs; the card is folded and opens level by level (UI-213: type, question, whole question); images enlarge on click; audio / video have their own play buttons so a Play limit can be kept.
+ * Opening and closing time, password and "Show answers after submitting" (CI-302, CI-305): what may be seen now is decided by
+ * `quizGate` (common/quizAccess.ts) each time the card is drawn and once a second.
  */
 
 export interface IQuizCardOptions {
@@ -187,6 +194,17 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 	}
 	let view = session.view;
+	// ---------------- who may see it, and when (CI-302) ----------------
+	const cardKey = options.sessionKey ?? `card-${foldIds++}`;
+	const gateNow = (): IQuizGate => quizGate(config, isQuizUnlockedHere(config.quizPassword), now());
+	const gateName = (g: IQuizGate) => `${g.state}|${g.locked}`;
+	/** What the card was drawn for. */
+	let gate = gateNow();
+	/** The questions are on the card now (Take), or may be changed (Edit). */
+	const contentShown = () => view === 'edit' ? !gate.locked : gate.state === 'open' || canReviewQuiz(gate, config, !!lastResult);
+	/** What was right may be seen: always for the author (Edit). */
+	const answersVisible = () => contentShown() && (view === 'edit' || quizShowsAnswers(config));
+	let clocks: (() => void)[] = [];
 	// plays not saved yet are kept over a redraw; a count changed elsewhere (UI-214) wins
 	if (session.plays && now() - (session.closedAt ?? 0) < 3000 && session.playsSeen?.includes(playsKey(own))) {
 		plays = session.plays;
@@ -227,7 +245,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const viewFolds = () => [...folds].filter(([k]) => k.startsWith(view === 'take' ? 't:' : 'e:')).map(([, f]) => f);
 	const updateExpandBtn = () => {
 		if (expandBtn) {
-			const allOpen = viewFolds().every(f => f.isOpen());
+			const all = viewFolds();
+			const allOpen = all.every(f => f.isOpen());
+			expandBtn.style.display = all.length ? '' : 'none';
 			clearNode(expandBtn);
 			append(expandBtn, icon(allOpen ? Codicon.collapseAll : Codicon.expandAll), $('span', undefined, allOpen ? 'Collapse all' : 'Expand all'));
 		}
@@ -559,9 +579,16 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		expandBtn = undefined;
 		clearNode(top);
 		clearNode(body);
-		const qs = config.quizQuestions ?? [];
+		clocks = [];
+		gate = gateNow();
+		const visible = contentShown();
+		if (view === 'take' && gate.state === 'closed' && visible) {
+			// closed: only the submitted attempt can be looked at
+			shown = lastResult;
+		}
+		const qs = visible ? config.quizQuestions ?? [] : [];
 		const total = qs.reduce((s, q) => s + questionPoints(q), 0);
-		append(top, $('span.quiz-summary', undefined, qs.length ? `${qs.length} question${qs.length === 1 ? '' : 's'}, ${total} point${total === 1 ? '' : 's'}` : 'No questions yet'));
+		append(top, $('span.quiz-summary', undefined, !visible ? gateTitle(gate) : qs.length ? `${qs.length} question${qs.length === 1 ? '' : 's'}, ${total} point${total === 1 ? '' : 's'}` : 'No questions yet'));
 		const topActions = append(top, $('div.quiz-top-actions'));
 		if (qs.length) {
 			const btn = expandBtn = append(topActions, accButton('Expand all', 'secondary', { small: true, className: 'quiz-expand-btn' }));
@@ -577,7 +604,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			append(topActions, toggle);
 		}
 		renderDownload(qs);
-		if (view === 'take') {
+		if (!visible) {
+			renderGate(body);
+		} else if (view === 'take') {
 			renderTake(body);
 		} else {
 			renderEdit(body);
@@ -594,9 +623,11 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	};
 	const renderDownload = (qs: readonly IQuizQuestion[]) => {
 		clearNode(downloadHost);
-		if (!download.open || !qs.length) {
+		if (!download.open || !qs.length || !contentShown()) {
 			return;
 		}
+		// CI-305: the learner's file has no answers when they may not be seen
+		const mayHaveAnswers = answersVisible();
 		const panel = append(downloadHost, $('div.quiz-download-panel.acc-panel', { role: 'group', 'aria-label': 'Download the questions' }));
 		append(panel, $('div.quiz-download-title', undefined, 'Download the questions as a printable file'));
 		const formats = append(panel, $('div.quiz-download-row', { role: 'radiogroup', 'aria-label': 'File type' }));
@@ -610,12 +641,14 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			append(lab, $('span', undefined, label));
 			store.add(addDisposableListener(r, 'change', () => { if (r.checked) { download.format = f; } }));
 		}
-		const ansLab = append(panel, $('label.quiz-download-opt.quiz-download-answers'));
-		const ans = append(ansLab, $<HTMLInputElement>('input.quiz-download-answers-input', { type: 'checkbox' }));
-		ans.checked = download.answers;
-		ans.disabled = download.busy;
-		append(ansLab, $('span', undefined, 'Include answers (an "Answer key" section at the end)'));
-		store.add(addDisposableListener(ans, 'change', () => { download.answers = ans.checked; }));
+		if (mayHaveAnswers) {
+			const ansLab = append(panel, $('label.quiz-download-opt.quiz-download-answers'));
+			const ans = append(ansLab, $<HTMLInputElement>('input.quiz-download-answers-input', { type: 'checkbox' }));
+			ans.checked = download.answers;
+			ans.disabled = download.busy;
+			append(ansLab, $('span', undefined, 'Include answers (an "Answer key" section at the end)'));
+			store.add(addDisposableListener(ans, 'change', () => { download.answers = ans.checked; }));
+		}
 		const actions = append(panel, $('div.quiz-download-row'));
 		const saveBtn = append(actions, accButton(download.busy ? 'Saving...' : 'Save file', 'primary', { icon: download.busy ? ThemeIcon.modify(Codicon.loading, 'spin') : Codicon.save, small: true, className: 'quiz-download-save', attrs: { title: 'Choose where to save the file' } }));
 		saveBtn.disabled = download.busy;
@@ -634,11 +667,192 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			download.busy = true;
 			download.message = undefined;
 			renderDownload(qs);
-			void downloadQuiz(options.env, { title: options.title || 'Quiz', format: download.format, includeAnswers: download.answers, questions: qs })
+			void downloadQuiz(options.env, { title: options.title || 'Quiz', format: download.format, includeAnswers: mayHaveAnswers && download.answers, questions: qs })
 				.then(uri => { download.message = uri ? { saved: uri.fsPath } : undefined; })
 				.catch(err => { download.message = splitError(err, 'Could not save the file.'); })
 				.finally(() => { download.busy = false; if (!store.isDisposed) { renderDownload(config.quizQuestions ?? []); } });
 		};
+	};
+
+	// ---------------- not open yet, password, closed (CI-302) ----------------
+	const gateTitle = (g: IQuizGate) => view === 'edit' || g.state === 'password' ? 'Password needed' : g.state === 'not-open-yet' ? 'Not open yet' : g.state === 'closed' ? 'Closed' : 'Not available';
+	const timeText = (t: number) => formatLocalTime(new Date(t).toISOString()).slice(0, 16);
+	const AUTO_SUBMITTED = 'Time was up, so the answers given until then were submitted automatically.';
+
+	/** What the card shows in place of the questions. */
+	const renderGate = (host: HTMLElement) => {
+		const panel = append(host, $('div.quiz-gate.acc-panel', { 'data-gate': view === 'edit' ? 'password' : gate.state }));
+		const title = (i: ThemeIcon, text: string) => append(panel, $('div.quiz-gate-title', { role: 'status' }, icon(i), $('span', undefined, text)));
+		if (view === 'edit') {
+			title(Codicon.lock, 'This quiz has a password');
+			if (gate.problem && !config.quizPassword?.hash) {
+				append(panel, errorBox(gate.problem));
+				return;
+			}
+			renderPassword(panel, 'Enter it to change the questions and settings.');
+		} else if (gate.state === 'invalid') {
+			append(panel, errorBox(gate.problem ?? ''));
+		} else if (gate.state === 'not-open-yet') {
+			title(Codicon.watch, `This quiz opens at ${timeText(gate.from!)}`);
+			const left = append(panel, $('div.quiz-hint.quiz-gate-left'));
+			const update = () => { left.textContent = `It opens here by itself in ${formatTimeLeft(gate.from! - now())}.`; };
+			clocks.push(update);
+			update();
+		} else if (gate.state === 'closed') {
+			title(Codicon.watch, `This quiz closed at ${timeText(gate.until!)}`);
+			append(panel, $('div.quiz-gate-score', undefined, lastResult ? describeQuizResult(lastResult) : 'It was not taken.'));
+			if (lastResult?.auto) {
+				append(panel, $('div.quiz-hint', undefined, AUTO_SUBMITTED));
+			}
+			if (gate.locked && lastResult && quizShowsAnswers(config)) {
+				renderPassword(panel, 'Enter the password to see your answers.');
+			}
+		} else {
+			title(Codicon.lock, 'This quiz has a password');
+			renderPassword(panel, 'Enter it to see the questions.');
+			if (gate.until !== undefined) {
+				append(panel, $('div.quiz-hint', undefined, `The quiz closes at ${timeText(gate.until)}.`));
+			}
+		}
+	};
+
+	/** The password box. What is typed is only compared here; it is not kept, saved or logged. */
+	const renderPassword = (host: HTMLElement, hint: string) => {
+		append(host, $('div.quiz-hint', undefined, hint));
+		const row = append(host, $('div.quiz-password-row'));
+		const input = append(row, $<HTMLInputElement>('input.quiz-password-input', { type: 'password', autocomplete: 'off', spellcheck: 'false', maxlength: String(QUIZ_PASSWORD_MAX_CHARS), placeholder: 'Password', 'aria-label': 'Password of this quiz' }));
+		const btn = append(row, accButton('Open', 'primary', { icon: Codicon.unlock, small: true, className: 'quiz-password-open' }));
+		const status = append(host, $('div.quiz-status.quiz-password-status', { 'aria-live': 'polite' }));
+		let busy = false;
+		const waiting = (until: number) => {
+			const update = () => {
+				const left = until - now();
+				btn.disabled = left > 0;
+				status.replaceChildren(...(left > 0 ? [errorBox(`Too many wrong passwords. Try again in ${formatTimeLeft(left)}.`)] : []));
+				if (left <= 0) {
+					clocks = clocks.filter(c => c !== update);
+				}
+			};
+			clocks.push(update);
+			update();
+		};
+		const open = async () => {
+			const password = config.quizPassword;
+			if (busy || btn.disabled || !password || !input.value) {
+				return;
+			}
+			busy = btn.disabled = true;
+			const r = await tryQuizPassword(cardKey, password, input.value, now);
+			busy = btn.disabled = false;
+			if (store.isDisposed || !input.isConnected) {
+				return;
+			}
+			if (r.ok) {
+				unlockQuizHere(password);
+				if (!hasQuizAnswers(config.quizQuestions ?? [], answers)) {
+					startedAt = now();
+				}
+				render();
+				return;
+			}
+			input.value = '';
+			input.focus();
+			if (r.waitMs > 0) {
+				waiting(now() + r.waitMs);
+			} else {
+				status.replaceChildren(errorBox('That password is not right.'));
+			}
+		};
+		renderStore.add(addDisposableListener(input, 'keydown', (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); void open(); } }));
+		btn.onclick = e => { e.preventDefault(); e.stopPropagation(); void open(); };
+	};
+
+	/** CI-302: opens, closes and submits by itself. */
+	const tick = () => {
+		const next = gateNow();
+		if (next.state === 'closed' && answering()) {
+			submitQuiz(next.until);
+		} else if (gateName(next) !== gateName(gate)) {
+			if (view === 'take') {
+				if (next.state === 'open' && !hasQuizAnswers(config.quizQuestions ?? [], answers)) {
+					startedAt = now();
+				}
+				render();
+			} else {
+				gate = next;
+			}
+		}
+		clocks.forEach(c => c());
+	};
+	/** Answers are being given and were not submitted yet. */
+	const answering = () => options.mode === 'ticket' && !options.readOnly && !shown && hasQuizAnswers(config.quizQuestions ?? [], answers);
+
+	/** CI-305: after submitting, when the answers may not be seen. */
+	const renderScoreOnly = (host: HTMLElement) => {
+		const panel = append(host, $('div.quiz-gate.acc-panel', { 'data-gate': 'submitted' }));
+		append(panel, $('div.quiz-gate-title', { role: 'status' }, icon(Codicon.check), $('span', undefined, 'Your answers were submitted')));
+		append(panel, $('div.quiz-gate-score.quiz-score-line', undefined, describeQuizResult(shown)));
+		append(panel, $('div.quiz-hint', undefined, 'The right answers of this quiz are not shown.'));
+		if (!options.readOnly) {
+			const actions = append(host, $('div.quiz-actions'));
+			append(actions, againButton());
+			if (shown?.pending) {
+				renderScorePending(host, actions);
+			}
+		}
+	};
+
+	/** The AI scores every written answer that is not scored yet; only the total changes on the card. */
+	const renderScorePending = (host: HTMLElement, actions: HTMLElement) => {
+		const btn = append(actions, accButton('Score written answers with AI', 'secondary', { icon: Codicon.sparkle, className: 'quiz-ai-score-all-btn', attrs: { title: 'The AI compares the written answers with the key points and adds their points to the score' } }));
+		const status = append(host, $('div.quiz-status'));
+		btn.onclick = async e => {
+			e.preventDefault();
+			e.stopPropagation();
+			btn.disabled = true;
+			status.textContent = 'Scoring with AI...';
+			const of = lastResult;
+			try {
+				for (const row of of?.questions.filter(q => q.pending) ?? []) {
+					const q = (config.quizQuestions ?? []).find(x => x.id === row.id);
+					const answer = of?.answers[row.id];
+					if (!q) {
+						continue;
+					}
+					const r = await scoreOpenAnswerWithAi(options.env, config, q, typeof answer === 'string' ? answer : '');
+					if (!lastResult || lastResult.attempt !== of?.attempt || lastResult.submittedAt !== of.submittedAt) {
+						return; // submitted again meanwhile: this score is not its
+					}
+					lastResult = applyOpenScore(lastResult, q, r);
+					if (shown) {
+						shown = lastResult;
+					}
+					save();
+				}
+				if (lastResult && !store.isDisposed) {
+					options.onSubmitted?.(lastResult);
+					render();
+				}
+			} catch (err) {
+				btn.disabled = false;
+				const se = splitError(err, 'Could not score the written answers with AI.');
+				status.replaceChildren(errorBox(se.sentence, se.raw));
+			}
+		};
+	};
+
+	const againButton = () => {
+		const again = accButton('Try again', 'secondary', { icon: Codicon.debugRestart, className: 'quiz-again-btn', attrs: { title: 'Answer the questions again (the last result stays until you submit)' } });
+		again.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			if (gateNow().state !== 'open') {
+				tick();
+				return;
+			}
+			answers = {}; shown = undefined; plays = {}; foldAway('t:'); startedAt = now(); render(); saveNow();
+		};
+		return again;
 	};
 
 	// ---------------- Take ----------------
@@ -649,6 +863,24 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			return;
 		}
 		const submitted = !!shown;
+		if (submitted && !quizShowsAnswers(config)) {
+			renderScoreOnly(host);
+			return;
+		}
+		if (gate.state === 'closed') {
+			append(host, $('div.quiz-notice', { role: 'status' }, icon(Codicon.watch), $('span', undefined, `This quiz closed at ${timeText(gate.until!)}. You can look at your answers.${shown?.auto ? ` ${AUTO_SUBMITTED}` : ''}`)));
+		} else if (gate.until !== undefined && !submitted) {
+			const until = gate.until;
+			const text = $('span');
+			const line = append(host, $('div.quiz-time-left', undefined, icon(Codicon.watch), text));
+			const update = () => {
+				const left = until - now();
+				text.textContent = `Closes in ${formatTimeLeft(left)} (at ${timeText(until)}). Your answers are submitted by themselves then.`;
+				line.classList.toggle('quiz-time-short', left <= QUIZ_LAST_MINUTES_MS);
+			};
+			clocks.push(update);
+			update();
+		}
 		const groups = quizTypeGroups(qs);
 		const flow = groups.flatMap(g => g.entries.map(e => ({ group: `t:g:${g.type}`, key: `t:q:${e.q.id}` })));
 		const wrap = append(host, $('div.quiz-groups'));
@@ -755,9 +987,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				const update = () => { answered.textContent = `${qs.filter(q => isQuizAnswered(q, answers[q.id])).length} of ${qs.length} answered`; };
 				refreshers.push(update);
 				update();
-			} else {
-				const again = append(actions, accButton('Try again', 'secondary', { icon: Codicon.debugRestart, className: 'quiz-again-btn', attrs: { title: 'Answer the questions again (the last result stays until you submit)' } }));
-				again.onclick = e => { e.preventDefault(); e.stopPropagation(); answers = {}; shown = undefined; plays = {}; foldAway('t:'); startedAt = now(); render(); saveNow(); };
+			} else if (gate.state === 'open') {
+				append(actions, againButton());
 			}
 		}
 		if (shown) {
@@ -920,36 +1151,55 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 	};
 
-	const submitQuiz = () => {
+	/** `closedAt`: closing time, when the card submits by itself. */
+	const submitQuiz = (closedAt?: number) => {
+		if (closedAt === undefined && gateNow().state !== 'open') {
+			tick();
+			return;
+		}
 		const qs = config.quizQuestions ?? [];
 		attempts += 1;
-		const result = scoreQuiz(qs, answers, { attempt: attempts, startedAt, submittedAt: now() });
+		const submittedAt = closedAt === undefined ? now() : Math.min(closedAt, now());
+		const result = scoreQuiz(qs, answers, { attempt: attempts, startedAt: Math.min(startedAt, submittedAt), submittedAt, ...(closedAt !== undefined ? { auto: true } : {}) });
 		lastResult = result;
 		shown = result;
 		foldAway('t:');
 		save();
 		options.onSubmitted?.(result);
-		render();
+		if (closedAt !== undefined && view === 'edit') {
+			// (someone changes questions: the box they are in stays)
+			gate = gateNow();
+			remember();
+			renderOutput();
+		} else {
+			render();
+		}
 	};
 
 	// ---------------- Output ----------------
 	const renderOutput = () => {
 		clearNode(outputHost);
 		const copy = accIconButton(Codicon.copy, 'Copy output', undefined, 'acc-output-copy quiz-output-copy');
-		copy.onclick = e => { e.preventDefault(); e.stopPropagation(); options.copyText?.(lastResult ? JSON.stringify(lastResult, null, 2) : 'Not taken yet.'); };
+		copy.onclick = e => { e.preventDefault(); e.stopPropagation(); options.copyText?.(lastResult ? JSON.stringify(answersVisible() ? lastResult : quizTotals(lastResult), null, 2) : 'Not taken yet.'); };
 		const box = $('div.acc-output.quiz-output');
 		if (!lastResult) {
 			append(box, $('span.acc-output-empty', undefined, 'Not taken yet. Answer the questions and click Submit answers.'));
 		} else {
 			append(box, $('div.quiz-output-line', undefined, describeQuizResult(lastResult)));
-			append(box, $('div.quiz-output-when', undefined, `Submitted: ${formatLocalTime(lastResult.submittedAt)}`));
+			append(box, $('div.quiz-output-when', undefined, `Submitted: ${formatLocalTime(lastResult.submittedAt)}${lastResult.auto ? ' (automatically at closing time)' : ''}`));
+		}
+		if (lastResult && answersVisible()) {
 			const rowsBox = append(box, $('div.quiz-output-detail'));
 			const tbl = append(fold(rowsBox, 'o:rows', [$('span', undefined, 'Score of each question')]).body, $('div.quiz-output-rows'));
 			lastResult.questions.forEach((r, i) => {
 				append(tbl, $('div.quiz-output-row', { 'data-question-id': r.id }, $('span', undefined, `${i + 1}. ${QUIZ_TYPE_LABELS[r.type]}`), $('span', undefined, r.pending ? 'not scored yet' : `${r.score} / ${r.max}`)));
 			});
 		}
-		append(outputHost, accSection('acc-output-section quiz-output-section', ...accSectionHeader('Output', { aside: [copy] }), box));
+		const section = append(outputHost, accSection('acc-output-section quiz-output-section', ...accSectionHeader('Output', { aside: [copy] }), box));
+		if (view === 'edit' && !gate.locked && !quizShowsAnswers(config) && lastResult?.pending && options.mode === 'ticket' && !options.readOnly) {
+			// (the learner has no button for it after closing time)
+			renderScorePending(section, append(section, $('div.quiz-actions')));
+		}
 	};
 
 	// ---------------- Edit ----------------
@@ -1115,6 +1365,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			}
 		};
 
+		renderAccess(host, has);
+
 		// Questions
 		const qs = config.quizQuestions ?? [];
 		const qSec = fold(append(host, accSection('quiz-questions-section')), 'e:questions', [$('span.quiz-group-title', undefined, 'Questions'), $('span.quiz-fold-info', undefined, String(qs.length))], !has).body;
@@ -1141,6 +1393,145 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				render();
 			};
 		}
+	};
+
+	// ---------------- Edit: times, password and answers (CI-302, CI-305) ----------------
+	const renderAccess = (host: HTMLElement, folded: boolean) => {
+		const ro = !!options.readOnly;
+		const info = $('span.quiz-fold-info');
+		const problem = quizAccessProblem(config.quizAccess);
+		const sec = fold(append(host, accSection('quiz-access-section')), 'e:access', [$('span.quiz-group-title', undefined, 'Times, password and answers'), info], !folded || !!problem).body;
+		const showInfo = () => {
+			const from = quizTime(config.quizAccess?.from);
+			const until = quizTime(config.quizAccess?.until);
+			info.textContent = [
+				quizAccessProblem(config.quizAccess) ? 'times cannot be used' : from === undefined && until === undefined ? 'always open' : [from !== undefined ? `opens ${timeText(from)}` : '', until !== undefined ? `closes ${timeText(until)}` : ''].filter(Boolean).join(', '),
+				config.quizPassword ? 'password set' : 'no password', quizShowsAnswers(config) ? 'answers shown' : 'answers not shown'
+			].join('; ');
+		};
+		/** On a ticket, "none" is said when the template has one. */
+		const keepAccess = (a: IQuizAccess) => { config.quizAccess = a.from || a.until || (options.mode === 'ticket' && template.quizAccess) ? a : undefined; };
+
+		append(sec, $('div.quiz-hint', undefined, 'Outside these times nobody can see or answer the questions, here and on the phone. Empty: no limit. The time of this computer counts.'));
+		const times = append(sec, $('div.quiz-access-times'));
+		const status = append(sec, $('div.quiz-status.quiz-access-status', { 'aria-live': 'polite' }));
+		if (problem) {
+			append(status, errorBox(problem));
+		}
+		const boxes = ([['from', 'Opens at', 'quiz-opens-at'], ['until', 'Closes at', 'quiz-closes-at']] as const).map(([key, label, cls]) => {
+			const lab = append(times, $('label.quiz-gen-opt', undefined, $('span', undefined, label)));
+			const input = append(lab, $<HTMLInputElement>(`input.quiz-date-input.${cls}`, { type: 'datetime-local', max: '9999-12-31T23:59', 'aria-label': label }));
+			input.value = toLocalInput(config.quizAccess?.[key]);
+			input.disabled = ro;
+			const clear = accIconButton(Codicon.close, `Clear "${label}"`, undefined, `${cls}-clear`);
+			clear.style.visibility = input.value ? '' : 'hidden';
+			if (!ro) {
+				append(times, clear);
+			}
+			return { key, input, clear };
+		});
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const commit = () => {
+			if (timer) { clearTimeout(timer); timer = undefined; }
+			if (store.isDisposed || boxes.some(b => b.input.validity.badInput)) {
+				return; // a date that is only half typed
+			}
+			const next: { from?: string; until?: string } = {};
+			for (const { key, input, clear } of boxes) {
+				clear.style.visibility = input.value ? '' : 'hidden';
+				// (seconds of a time set by a tool stay while its minute stays)
+				const kept = config.quizAccess?.[key];
+				const iso = input.value === toLocalInput(kept) ? (quizTime(kept) !== undefined ? kept : undefined) : fromLocalInput(input.value);
+				if (iso) { next[key] = iso; }
+			}
+			if (next.from && next.until && quizTime(next.until)! <= quizTime(next.from)!) {
+				status.replaceChildren(errorBox('"Closes at" must be later than "Opens at". This change is not saved.'));
+				return;
+			}
+			clearNode(status);
+			if (next.from !== config.quizAccess?.from || next.until !== config.quizAccess?.until) {
+				keepAccess(next);
+				gate = gateNow();
+				showInfo();
+				saveNow();
+			}
+		};
+		for (const { input, clear } of boxes) {
+			renderStore.add(addDisposableListener(input, 'change', () => { if (timer) { clearTimeout(timer); } timer = setTimeout(commit, 900); }));
+			renderStore.add(addDisposableListener(input, 'blur', commit));
+			clear.onclick = e => { e.preventDefault(); e.stopPropagation(); input.value = ''; commit(); };
+		}
+		renderStore.add(toDisposable(() => { if (timer) { clearTimeout(timer); } }));
+
+		const pw = append(sec, $('div.quiz-access-password'));
+		const drawPassword = (asking: boolean): HTMLInputElement | undefined => {
+			clearNode(pw);
+			const row = append(pw, $('div.quiz-password-row'));
+			append(row, icon(config.quizPassword ? Codicon.lock : Codicon.unlock), $('span.quiz-password-state', undefined, config.quizPassword ? 'A password is needed to see the questions.' : 'No password: everybody who opens the ticket can see the questions.'));
+			if (ro) {
+				return undefined;
+			}
+			if (!asking) {
+				const set = append(row, accButton(config.quizPassword ? 'Change password' : 'Set password', 'secondary', { icon: Codicon.key, small: true, className: 'quiz-password-set' }));
+				set.onclick = e => { e.preventDefault(); e.stopPropagation(); drawPassword(true)?.focus(); };
+				if (config.quizPassword) {
+					const rm = append(row, accButton('Remove password', 'secondary', { icon: Codicon.trash, small: true, className: 'quiz-password-remove' }));
+					rm.onclick = e => { e.preventDefault(); e.stopPropagation(); keepPassword(undefined); };
+				}
+				return undefined;
+			}
+			const form = append(pw, $('div.quiz-password-row'));
+			const input = append(form, $<HTMLInputElement>('input.quiz-password-new', { type: 'password', autocomplete: 'new-password', spellcheck: 'false', maxlength: String(QUIZ_PASSWORD_MAX_CHARS), placeholder: 'New password', 'aria-label': 'New password of this quiz' }));
+			const show = append(form, $('label.quiz-gen-opt'));
+			const showBox = append(show, $<HTMLInputElement>('input.quiz-password-show', { type: 'checkbox' }));
+			append(show, $('span', undefined, 'Show'));
+			renderStore.add(addDisposableListener(showBox, 'change', () => { input.type = showBox.checked ? 'text' : 'password'; }));
+			const ok = append(form, accButton('Save password', 'primary', { icon: Codicon.save, small: true, className: 'quiz-password-save' }));
+			const cancel = append(form, accButton('Cancel', 'secondary', { small: true, className: 'quiz-password-cancel' }));
+			append(pw, $('div.quiz-hint', undefined, 'Tell it to the learners yourself: it is not kept as text and cannot be shown again.'));
+			const note = append(pw, $('div.quiz-status'));
+			const savePassword = async () => {
+				const problem = quizPasswordProblem(input.value);
+				if (problem) {
+					note.replaceChildren(errorBox(problem));
+					return;
+				}
+				ok.disabled = cancel.disabled = true;
+				const next = await hashQuizPassword(input.value);
+				input.value = '';
+				if (!store.isDisposed) {
+					unlockQuizHere(next);
+					keepPassword(next);
+				}
+			};
+			ok.onclick = e => { e.preventDefault(); e.stopPropagation(); void savePassword(); };
+			cancel.onclick = e => { e.preventDefault(); e.stopPropagation(); drawPassword(false); };
+			renderStore.add(addDisposableListener(input, 'keydown', (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (!ok.disabled) { void savePassword(); } } }));
+			return input;
+		};
+		const keepPassword = (next: IQuizPassword | undefined) => {
+			config.quizPassword = next ?? (options.mode === 'ticket' && template.quizPassword ? null : undefined);
+			gate = gateNow();
+			showInfo();
+			saveNow();
+			if (pw.isConnected) {
+				drawPassword(false);
+			}
+		};
+		drawPassword(false);
+
+		const ansRow = append(sec, $('label.quiz-on-run'));
+		const ans = append(ansRow, $<HTMLInputElement>('input.quiz-show-answers-input', { type: 'checkbox' }));
+		ans.checked = quizShowsAnswers(config);
+		ans.disabled = ro;
+		append(ansRow, $('span', undefined, 'Show answers after submitting (off: the learner sees only the total score)'));
+		renderStore.add(addDisposableListener(ans, 'change', () => {
+			config.quizShowAnswers = ans.checked ? (options.mode === 'ticket' && template.quizShowAnswers === false ? true : undefined) : false;
+			showInfo();
+			saveNow();
+			renderOutput();
+		}));
+		showInfo();
 	};
 
 	// ---------------- Regenerate one question (CI-226) ----------------
@@ -1558,7 +1949,13 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}));
 	};
 
-	render();
+	if (gate.state === 'closed' && answering()) {
+		// the time ran out while the ticket was not on screen
+		submitQuiz(gate.until);
+	} else {
+		render();
+	}
+	store.add(disposableWindowInterval(getWindow(parent), () => { if (config.quizAccess || clocks.length) { tick(); } }, 1000));
 	return {
 		element: root,
 		setView: v => { view = v; render(); },

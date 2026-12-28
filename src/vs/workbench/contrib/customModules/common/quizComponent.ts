@@ -11,6 +11,8 @@
  * (e.g. "quiz/map.png", "lecture.mp3").
  */
 
+import { IQuizAccess, IQuizPassword, normalizeQuizAccess, normalizeQuizPassword, quizShowsAnswers, quizTime } from './quizAccess.js';
+
 export const QUIZ_COMPONENT_TYPE = 'quiz';
 /** Folder (under the ticket's attachments/) where the card stores the media it adds. */
 export const QUIZ_MEDIA_DIR = 'quiz';
@@ -99,6 +101,8 @@ export interface IQuizResult {
 	readonly maxScore: number;
 	/** Open questions not scored yet. */
 	readonly pending: number;
+	/** CI-302: submitted by itself at closing time. */
+	readonly auto?: boolean;
 }
 
 /** The quiz settings of a template field or a ticket value. */
@@ -113,6 +117,12 @@ export interface IQuizConfig {
 	 * contract clauses"). Sent with the material when the AI makes or regenerates questions; empty: not sent.
 	 */
 	quizInstructions?: string;
+	/** CI-302: from when until when the quiz can be opened (not set: always). */
+	quizAccess?: IQuizAccess;
+	/** CI-302: the hash of the password; `null`: none on this ticket although its template has one. */
+	quizPassword?: IQuizPassword | null;
+	/** CI-305: "Show answers after submitting"; only `false` turns it off. */
+	quizShowAnswers?: boolean;
 	targetProvider?: string;
 	targetModel?: string;
 	targetCredentialId?: string;
@@ -126,7 +136,7 @@ export interface IQuizTicketValue extends IQuizConfig {
 	quizPlays?: Record<string, number>;
 }
 
-export const QUIZ_CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'quizInstructions', 'targetProvider', 'targetModel', 'targetCredentialId'];
+export const QUIZ_CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'quizInstructions', 'quizAccess', 'quizPassword', 'quizShowAnswers', 'targetProvider', 'targetModel', 'targetCredentialId'];
 
 // ---------------------------------------------------------------------------------------------
 // Small helpers
@@ -456,6 +466,23 @@ export function quizConfigProblems(config: Readonly<Record<string, unknown>>): {
 	if (config.quizInstructions !== undefined && typeof config.quizInstructions !== 'string') {
 		out.push({ prop: 'quizInstructions', message: 'must be text (the instructions for the AI, e.g. "Make 3 of the questions about the contract clauses")' });
 	}
+	if (config.quizAccess !== undefined && config.quizAccess !== null) {
+		const a = parseMaybeJson(config.quizAccess);
+		if (!isRecord(a)) {
+			out.push({ prop: 'quizAccess', message: 'must be an object: {from?, until?}, each a date and time like "2026-12-28T15:00:00-05:00"' });
+		} else {
+			const extra = Object.keys(a).filter(k => k !== 'from' && k !== 'until');
+			if (extra.length) {
+				out.push({ prop: 'quizAccess', message: `takes only from and until (got ${extra.join(', ')}). A password is set by a person on the card` });
+			}
+			const bad = ['from', 'until'].filter(k => a[k] !== undefined && a[k] !== null && a[k] !== '' && quizTime(str(a[k])) === undefined);
+			if (bad.length) {
+				out.push({ prop: 'quizAccess', message: `${bad.join(' and ')} must be a date and time like "2026-12-28T15:00:00-05:00" (without the last part: this computer's time)` });
+			} else if (a.from && a.until && quizTime(str(a.until))! <= quizTime(str(a.from))!) {
+				out.push({ prop: 'quizAccess', message: 'until must be after from' });
+			}
+		}
+	}
 	if (config.quizGenerate !== undefined) {
 		const g = config.quizGenerate;
 		if (!isRecord(g)) {
@@ -533,6 +560,17 @@ export function pickQuizConfig(field: unknown): IQuizConfig {
 	if (typeof field.quizInstructions === 'string') {
 		out.quizInstructions = field.quizInstructions;
 	}
+	const access = normalizeQuizAccess(field.quizAccess);
+	if (access) {
+		out.quizAccess = access;
+	}
+	const password = normalizeQuizPassword(field.quizPassword);
+	if (password !== undefined) {
+		out.quizPassword = password;
+	}
+	if (typeof field.quizShowAnswers === 'boolean') {
+		out.quizShowAnswers = field.quizShowAnswers;
+	}
 	for (const k of ['targetProvider', 'targetModel', 'targetCredentialId'] as const) {
 		const v = str(field[k]).trim();
 		if (v) {
@@ -562,7 +600,8 @@ function normalizeResult(raw: unknown): IQuizResult | undefined {
 	}
 	return {
 		attempt: num(raw.attempt) ?? 1, startedAt: str(raw.startedAt), submittedAt: str(raw.submittedAt), durationMs: num(raw.durationMs) ?? 0,
-		answers, questions, score: num(raw.score) ?? 0, maxScore: num(raw.maxScore) ?? 0, pending: num(raw.pending) ?? 0
+		answers, questions, score: num(raw.score) ?? 0, maxScore: num(raw.maxScore) ?? 0, pending: num(raw.pending) ?? 0,
+		...(raw.auto === true ? { auto: true } : {})
 	};
 }
 
@@ -722,7 +761,7 @@ export function withTotals<T extends { questions: readonly IQuizQuestionResult[]
 }
 
 /** Scores a submitted attempt. */
-export function scoreQuiz(questions: readonly IQuizQuestion[], answers: Readonly<Record<string, QuizAnswer>>, meta: { attempt: number; startedAt: number; submittedAt: number }): IQuizResult {
+export function scoreQuiz(questions: readonly IQuizQuestion[], answers: Readonly<Record<string, QuizAnswer>>, meta: { attempt: number; startedAt: number; submittedAt: number; auto?: boolean }): IQuizResult {
 	return withTotals({
 		attempt: meta.attempt,
 		startedAt: new Date(meta.startedAt).toISOString(),
@@ -730,7 +769,8 @@ export function scoreQuiz(questions: readonly IQuizQuestion[], answers: Readonly
 		durationMs: Math.max(0, meta.submittedAt - meta.startedAt),
 		answers: { ...answers },
 		questions: questions.map(q => scoreQuestion(q, answers[q.id])),
-		score: 0, maxScore: 0, pending: 0
+		score: 0, maxScore: 0, pending: 0,
+		...(meta.auto ? { auto: true } : {})
 	});
 }
 
@@ -777,18 +817,31 @@ export function isQuizAnswered(q: IQuizQuestion, answer: QuizAnswer | undefined)
 	return q.type !== 'fill' || (answer.length >= (q.blanks?.length ?? 0) && Array.from(answer).every(a => !!a?.trim()));
 }
 
+/** Something was answered at all, also a half filled question. */
+export function hasQuizAnswers(questions: readonly IQuizQuestion[], answers: Readonly<Record<string, QuizAnswer>>): boolean {
+	return questions.some(q => { const a = answers[q.id]; return typeof a === 'string' ? !!a.trim() : !!a?.some(x => x?.trim()); });
+}
+
+/** CI-305: a result without anything that tells which answers were right: what a learner sees who may not see them. */
+export function quizTotals(r: IQuizResult): Pick<IQuizResult, 'attempt' | 'submittedAt' | 'durationMs' | 'score' | 'maxScore' | 'pending'> {
+	return { attempt: r.attempt, submittedAt: r.submittedAt, durationMs: r.durationMs, score: r.score, maxScore: r.maxScore, pending: r.pending };
+}
+
 /** A question as one line of text; a question with media only names its files. */
 export function quizStemLine(content: QuizContent | undefined): string {
 	return (contentText(content) || contentText(content, true)).replace(/\s+/g, ' ').trim() || 'No text yet';
 }
 
-/** What the card publishes in a run: the last result with its sentence, or the question count. */
+/**
+ * What the card publishes in a run: the last result with its sentence, or the question count. The scores of the single
+ * questions are left out when the learner may not see the answers (CI-305).
+ */
 export function quizMainOutput(config: IQuizConfig, value: IQuizTicketValue | undefined): Record<string, unknown> {
 	const r = value?.quizLastResult;
 	return {
 		summary: r ? describeQuizResult(r) : `${(config.quizQuestions ?? []).length} question(s), not taken yet.`,
 		questions: (config.quizQuestions ?? []).length,
-		...(r ? { score: r.score, maxScore: r.maxScore, attempt: r.attempt, durationMs: r.durationMs, pending: r.pending, submittedAt: r.submittedAt, results: r.questions } : {})
+		...(r ? { score: r.score, maxScore: r.maxScore, attempt: r.attempt, durationMs: r.durationMs, pending: r.pending, submittedAt: r.submittedAt, ...(quizShowsAnswers(config) ? { results: r.questions } : {}) } : {})
 	};
 }
 

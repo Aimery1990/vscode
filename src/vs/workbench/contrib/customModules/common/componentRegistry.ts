@@ -1002,6 +1002,9 @@ export const COMPONENT_SPECS = {
 			{ name: 'quizGenerate', kind: 'object', ticketValue: true, description: 'AI questions to make: {counts: {single, multiple, fill, open, order}, difficulty: easy | medium | hard, language?}.' },
 			{ name: 'quizGenerateOnRun', kind: 'boolean', default: false, ticketValue: true, description: 'true: when the ticket runs and the card has no questions, make them with AI.' },
 			{ name: 'quizInstructions', kind: 'string', ticketValue: true, description: 'Shown on the card as "Instructions for the AI (optional)": what the author wants from the AI questions, e.g. "More scenario questions. Questions 3-5 about the contract clauses." Sent with the material for Make questions, Regenerate and a ticket run; the AI does these first and decides the rest within quizGenerate. If they conflict with quizGenerate, the AI follows the instructions and shows a one-sentence note. Set on a template: the default of new tickets.' },
+			{ name: 'quizAccess', kind: 'object', ticketValue: true, description: 'Shown on the card as "Opens at" and "Closes at": {from?, until?}, each a date and time like "2026-12-28T15:00:00-05:00". The questions can only be seen and answered between them; at "until" the answers given so far are submitted by themselves. Not set or {}: always open.' },
+			{ name: 'quizShowAnswers', kind: 'boolean', default: true, ticketValue: true, description: 'Shown on the card as "Show answers after submitting". false: after submitting, the learner sees only the total score, not what was right, wrong or the right answers.' },
+			{ name: 'quizPassword', kind: 'object', role: 'editor', ticketValue: true, description: 'The hash of the quiz password. Only a person sets, changes or removes the password, on the card under "Edit questions"; tools cannot.' },
 			{ name: 'targetProvider', kind: 'string', ticketValue: true, description: 'Provider of the model for making / scoring questions (empty: the Default Model).' },
 			{ name: 'targetModel', kind: 'string', ticketValue: true, description: 'Model for making / scoring questions (empty: the Default Model).' },
 			{ name: 'targetCredentialId', kind: 'string', role: 'editor', ticketValue: true, description: 'Credential of that model (empty: matched by provider).' },
@@ -1025,6 +1028,7 @@ export const COMPONENT_SPECS = {
 		notes: [
 			'Not available in workflow nodes.',
 			'To make questions with AI from a tool: add the card with quizMaterialText (or attach files to the ticket), quizGenerate, optional quizInstructions and quizGenerateOnRun true, then run the ticket (only this card).',
+			'Times (quizAccess) and quizShowAnswers can be set from a tool; the password only by a person on the card.',
 			'Media files must exist under the ticket\'s attachments/ folder; the card copies the template\'s media into a new ticket.'
 		],
 		help: {
@@ -1033,7 +1037,8 @@ export const COMPONENT_SPECS = {
 			designerConfig: [
 				{ name: 'Material', desc: 'Pasted text, plus the files and cards of the ticket (ticked in a list).' },
 				{ name: 'Make questions with AI', desc: 'How many of each type, difficulty, language, model, and "Instructions for the AI (optional)" (what you want, e.g. more scenario questions; typed or spoken with the mic). Each question cites its source; ones whose source is not found are marked.' },
-				{ name: 'Questions', desc: 'Change, delete or reorder questions; add an image, audio or video to any part; set points and a Play limit.' }
+				{ name: 'Questions', desc: 'Change, delete or reorder questions; add an image, audio or video to any part; set points and a Play limit.' },
+				{ name: 'Times, password and answers', desc: 'From when until when the quiz is open, a password needed to see it, and whether the learner sees the answers after submitting.' }
 			],
 			headline: 'How a Quiz Card Works in a Run',
 			steps: [
@@ -1043,7 +1048,7 @@ export const COMPONENT_SPECS = {
 			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
 			downstreamPassing: 'Later cards read the score, e.g. a Check on {quiz} or Python on TICKET_CONTEXT["Quiz"]["score"].',
 			syntaxExamples: ['{quiz}', 'TICKET_CONTEXT["Quiz"]'],
-			tips: ['The learner sees the transcript of a listening clip only after submitting.', 'Set Play limit to 2 for an exam-style listening question.']
+			tips: ['The learner sees the transcript of a listening clip only after submitting.', 'Set Play limit to 2 for an exam-style listening question.', 'For an exam: set "Opens at", "Closes at" and a password, and turn off "Show answers after submitting".']
 		},
 		templatePalette: { defaultName: 'Quiz' }
 	},
