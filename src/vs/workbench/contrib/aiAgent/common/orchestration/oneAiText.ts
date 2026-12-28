@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAgentLoopTool } from '../agentLoop.js';
+import { isTemporary } from './builtProgram.js';
 import { IJob, IJobCase, IJobStep } from './jobModel.js';
 import { IJobSource, partOfRequest, termsOf } from './jobPrompts.js';
 import { openPoints } from './jobText.js';
@@ -70,7 +71,8 @@ export const LIST_PROMPT = `You write down what has to be true when a request is
 - A point is only what is right or wrong when the work is finished. How something is started, what a script does, where a document is, what can be looked up: that is information, and no point. Of the way to work only that counts which has to be there at the end.
 - Under every point stand the cases its words name or imply. "Whoever is late, ill or absent" is three cases. "A stage that has not been ridden" is two: one that comes later and one that does not exist. "Everywhere" is one case for each place there is. Look at the words for: each thing in a list, one and many, none, the limit itself and just beside it, old data, wrong input, two of the new things together.
 - A case is a small example: what is there, what is done, and exactly what must come out ("three bookings of 1.5 h in March, one of them taken out: the sum for March is 3 h").
-- What the request itself says has to stay as it is ("the old report stays exactly as it is", "change nothing else there") goes into "as_before" and not into "cases". Later the same is run on the old files and on the new ones, and the very same has to come out, also when the new things are used. What is wrong today, what is new, that something goes on working and that all tests pass are ordinary cases.
+- What the request itself says has to stay as it is ("the old report stays exactly as it is", "change nothing else there") goes into "as_before" and not into "cases". Later the same is run on the old files and on the new ones, and the very same has to come out, also when the new things are used. So it is something the program gives, never a rule for the work. What is wrong today, what is new, that something goes on working and that all tests pass are ordinary cases.
+- A rule for the work or the code ("do not push", "change only this folder", "no fixed colors") is an ordinary case when the finished files or the history of git show whether it was kept. A rule that leaves nothing to see ("give long commands a time limit", "do not read the keys") is no case.
 - No case without words for it. Where the request leaves open what happens, there is no case. Two cases that would find the same fault are one.
 - Tests or a description that are asked for are one case each: they are there for the new things, and all tests pass. There is no case for what else they could cover or say.
 - With six points or more, also give "stages": 2 to 6 parts of the work a reader would see it in, each with a short title and the ones it builds on, and with each point the title of its stage. They are only for the reader, and nothing in them is a requirement.`;
@@ -124,7 +126,7 @@ export function lookTools(o: { readonly commands: boolean; /** Of the one who wr
 							from: { type: 'string', description: 'Where it is said: "request", or the name of the document.' },
 							point: { type: 'string', description: 'The words that ask for it, copied exactly, with their number when they have one.' },
 							cases: { type: 'array', items: { type: 'string' }, description: 'Every case the point names or implies, but for those in "as_before": what is there, what is done, and exactly what must come out.' },
-							as_before: { type: 'array', items: { type: 'string' }, description: 'The cases in which, by the words of the request, exactly the same has to come out as before the work: what is there, what is done, and what stays the same.' },
+							as_before: { type: 'array', items: { type: 'string' }, description: 'The cases in which, by the words of the request, the program has to give exactly the same as before the work: what is there, what is done, and what stays the same. No rules for the work or the code.' },
 							...(o.stages ? { stage: { type: 'string', description: 'The title of its stage, when there are stages.' } } : {})
 						},
 						required: ['from', 'point']
@@ -376,7 +378,7 @@ export class LookList {
 const DATA_FILE = /\.(?:jsonl?|ndjson|csv|tsv|xml|ya?ml|db|sqlite3?|xlsx?)$/i;
 const NO_DATA = /(?:^|[/\\])(?:package|tsconfig|composer|manifest)[^/\\]*\.json$|\.config\.\w+$|\block\b/i;
 /** Tests, texts and settings: nobody calls them. */
-const NO_CODE = /(?:^|[/\\])(?:tests?|__tests__|specs?|docs?)[/\\]|(?:^|[/\\])test_[^/\\]*$|[._-](?:test|spec)s?\.\w+$|\.(?:md|txt|rst|adoc|lock|jsonl?|ya?ml|toml|ini|cfg)$/i;
+const NO_CODE = /(?:^|[/\\])(?:tests?|__tests__|specs?|docs?)[/\\]|(?:^|[/\\])test_[^/\\]*$|[._-](?:test|spec)s?\.\w+$|\.(?:md|txt|rst|adoc|log|lock|jsonl?|ya?ml|toml|ini|cfg)$/i;
 
 /** Somebody calls it, or it runs. */
 export const isCode = (path: string) => !(DATA_FILE.test(path) && !NO_DATA.test(path)) && !NO_CODE.test(path);
@@ -389,7 +391,8 @@ const upTo = (most: number, files: readonly string[]) => files.length > most ? [
  * everything else as before, and nothing made up is in the data of the user.
  */
 export function pointsOfChanges(changed: readonly { readonly path: string; readonly before?: string; readonly after?: string }[]): Record<string, unknown> | undefined {
-	const files = changed.filter(f => f.before !== undefined && f.after !== undefined).map(f => f.path);
+	// (what lies in a temporary folder is there to try something)
+	const files = changed.filter(f => f.before !== undefined && f.after !== undefined && !isTemporary(f.path)).map(f => f.path);
 	const data = files.filter(f => DATA_FILE.test(f) && !NO_DATA.test(f));
 	const code = files.filter(isCode);
 	const points = [
