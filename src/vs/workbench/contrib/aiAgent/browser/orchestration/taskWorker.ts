@@ -18,7 +18,7 @@ import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestrati
 import { FailuresAgain } from '../../common/orchestration/failuresAgain.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState, tokensOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { DID_NOT_PASS, isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
@@ -391,7 +391,7 @@ export class TaskWorker {
 			case 'usage': {
 				this.e.budget.addTokens(ev.usage, this.loop, ev.model);
 				const { role, step } = this.place();
-				this.store.add({ e: 'use', role, what: role === 'planner' ? 'plan' : 'work', task: this.task.id, on: step, model: ev.model, calls: ev.calls ?? 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - this.turnStart });
+				this.store.add({ e: 'use', role, what: role === 'planner' ? 'plan' : 'work', task: this.task.id, on: step, model: ev.model, calls: ev.calls ?? 1, ...tokensOf(ev.usage), ms: Date.now() - this.turnStart });
 				break;
 			}
 			case 'tool_call': case 'tool_result': case 'sent_back': {

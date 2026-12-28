@@ -79,8 +79,8 @@ suite('AI-07 RoleCalls', () => {
 			assert.strictEqual(s.transport.requests.length, 1);
 			assert.deepStrictEqual(messages(s.transport, 0), [{ role: 'system', content: 'YOU DECIDE' }, { role: 'user', content: 'THE CASE' }]);
 			assert.deepStrictEqual(toolNames(s.transport, 0), []);
-			assert.deepStrictEqual(uses(s.store), [{ e: 'use', role: 'judge', what: 'decision', task: 'T1', on: undefined, model: 'gpt-5.5', calls: 1, input: 120, output: 8 }]);
-			assert.deepStrictEqual([s.store.job.use.judge.calls, s.store.job.use.judge.input], [1, 120]);
+			assert.deepStrictEqual(uses(s.store), [{ e: 'use', role: 'judge', what: 'decision', task: 'T1', on: undefined, model: 'gpt-5.5', calls: 1, input: 120, output: 8, cached: 100 }]);
+			assert.deepStrictEqual([s.store.job.use.judge.calls, s.store.job.use.judge.input, s.store.job.use.judge.cached], [1, 120, 100]);
 			// 20 + 20% of 100 + 8 tokens, and no turn
 			assert.deepStrictEqual([s.budget.tokenLimitFor('T1'), s.budget.stepLimitFor('T1')], [952, 5]);
 		});

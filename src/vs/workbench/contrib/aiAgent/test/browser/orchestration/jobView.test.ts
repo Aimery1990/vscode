@@ -276,6 +276,15 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual(v.all('details[open]').map(d => d.dataset.req), ['R1', 'R2', 'R3'], 'nothing else is open');
 	});
 
+	test('AI-80: what the model read from the cache of the provider is said, for the whole job and per role', () => {
+		const v = show(new JobScript(id(), 'Make it red')
+			.add(1, { e: 'use', role: 'executor', what: 'work', model: 'claude', calls: 2, input: 128000, cached: 126000, output: 900, ms: 5000 })
+			.add(1, { e: 'use', role: 'verifier', what: 'look at the work', model: 'claude', calls: 1, input: 4000, output: 100, ms: 5000 }).source());
+		assert.deepStrictEqual(v.texts('.job-use > summary'), ['Model use3 calls, 133k tokens (126k cached)']);
+		v.openAll();
+		assert.deepStrictEqual(v.all('.job-use-table tbody tr').map(tr => tr.children[3].textContent), ['128k (126k cached)', '4.0k', '132k (126k cached)']);
+	});
+
 	test('a small job is short: no tree, no progress, no choice of the way it is shown', () => {
 		const v = show(smallJob(undefined, id()).source(false));
 		assert.deepStrictEqual(v.texts('.job-parts > *'), ['Goal: Give the button on the start page a blue backgroundDone', 'What you wrote', 'How the AI understood it', 'Steps1 step23 s', 'All steps (2)', 'Model use6 calls, 40.8k tokens', 'History14 entries']);

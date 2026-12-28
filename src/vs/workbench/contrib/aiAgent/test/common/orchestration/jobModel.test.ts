@@ -398,6 +398,10 @@ suite('AI-07 jobModel: events make the job', () => {
 		assert.deepStrictEqual(job.tasks[0].use, { calls: 4, input: 120, output: 12, ms: 6 });
 		assert.deepStrictEqual(job.use.executor, { calls: 3, input: 100, output: 10, ms: 5 });
 		assert.deepStrictEqual(totalUse(job), { calls: 6, input: 130, output: 14, ms: 8 });
+		// AI-80: what came from the cache of the provider, where it says so
+		apply(job, { e: 'use', role: 'executor', what: 'work', task: 'T1', calls: 1, input: 50, output: 1, cached: 40, ms: 1 });
+		apply(job, { e: 'use', role: 'judge', what: 'decide', calls: 1, input: 10, output: 1, cached: 8, ms: 1 });
+		assert.deepStrictEqual([job.tasks[0].use.cached, job.use.executor.cached, job.use.planner.cached, totalUse(job).cached], [40, 40, undefined, 48]);
 		const before = copy(job);
 		assert.strictEqual(apply(job, { e: 'use', role: 'painter', what: 'x', task: 'T1', calls: 1, input: 1, output: 1, ms: 1 } as unknown as JobEventInput), false, 'a role of a newer version');
 		assert.deepStrictEqual(copy(job), before);

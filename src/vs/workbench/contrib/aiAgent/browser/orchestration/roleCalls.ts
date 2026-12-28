@@ -7,7 +7,7 @@ import { describeStopReason, IAgentImage, IAgentLoopResult, IAgentLoopTool, IAge
 import { errorAsReason, isWrittenCallsError } from '../../common/writtenCalls.js';
 import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { pathOfPicture, PICTURE_REFUSED_NOTICE, pictureRefused } from '../../common/pictures.js';
-import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
+import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED, tokensOf } from '../../common/orchestration/jobModel.js';
 import { roleJsonIn } from '../../common/orchestration/roleJson.js';
 import { cutMiddle } from '../../common/orchestration/textParts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -211,7 +211,7 @@ export class RoleCalls {
 		this.noImages ||= NO_PICTURES.some(n => r.notices.includes(n));
 
 		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : this.host.mask(errorAsReason(whyNoValue(r, problem)));
-		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error, ...(problem !== undefined && text ? { said: cutMiddle(host.mask(text), SAID_CHARS) } : {}) } : {}) });
+		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, ...tokensOf(r.usage), ms: Date.now() - startedAt, ...(error !== undefined ? { error, ...(problem !== undefined && text ? { said: cutMiddle(host.mask(text), SAID_CHARS) } : {}) } : {}) });
 		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(pictures.length && !this.noImages ? { pictures } : {}), ...(error !== undefined && r.stopReason === 'error' && !isWrittenCallsError(r.error) ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
 	}
 

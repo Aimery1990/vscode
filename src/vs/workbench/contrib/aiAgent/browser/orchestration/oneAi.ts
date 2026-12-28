@@ -19,7 +19,7 @@ import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
 import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf, tokensOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
 import { IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
@@ -342,7 +342,7 @@ class OneAi {
 				break;
 			case 'usage':
 				this.budget.addTokens(ev.usage, TASK, ev.model);
-				store.add({ e: 'use', role: 'executor', what: 'work', task: TASK, on: STEP, model: ev.model, calls: ev.calls ?? 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - this.turnStart });
+				store.add({ e: 'use', role: 'executor', what: 'work', task: TASK, on: STEP, model: ev.model, calls: ev.calls ?? 1, ...tokensOf(ev.usage), ms: Date.now() - this.turnStart });
 				break;
 			case 'tool_call': case 'tool_result': case 'sent_back': {
 				const { id, no, said } = this.numbered(ev.call);
@@ -794,7 +794,7 @@ class OneAi {
 			screen.dispose();
 			this.checks([]);
 			const error = token.isCancellationRequested || verdict ? undefined : host.mask(errorAsReason(r?.error) || problem || (r ? describeStopReason(r.stopReason) : 'It could not begin'));
-			store.add({ e: 'use', role: 'verifier', what, task: TASK, on: STEP, model: host.provider.model, calls: r?.steps ?? 0, input: r?.usage.input ?? 0, output: r?.usage.output ?? 0, ms: Date.now() - startedAt, ...(error ? { error } : {}) });
+			store.add({ e: 'use', role: 'verifier', what, task: TASK, on: STEP, model: host.provider.model, calls: r?.steps ?? 0, ...tokensOf(r?.usage), ms: Date.now() - startedAt, ...(error ? { error } : {}) });
 			this.notLooked = verdict ? undefined : error;
 		}
 		if (!verdict) {
@@ -932,7 +932,7 @@ class OneAi {
 		} finally {
 			screen.dispose();
 			error = token.isCancellationRequested ? undefined : (error ?? errorAsReason(r?.error)) || problem();
-			store.add({ e: 'use', role: 'verifier', what, task: TASK, model: host.provider.model, calls: r?.steps ?? 0, input: r?.usage.input ?? 0, output: r?.usage.output ?? 0, ms: Date.now() - startedAt, ...(error ? { error: host.mask(error) } : {}) });
+			store.add({ e: 'use', role: 'verifier', what, task: TASK, model: host.provider.model, calls: r?.steps ?? 0, ...tokensOf(r?.usage), ms: Date.now() - startedAt, ...(error ? { error: host.mask(error) } : {}) });
 		}
 	}
 

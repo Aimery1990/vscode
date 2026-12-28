@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
 import { errorAsReason } from '../../common/writtenCalls.js';
 import { answerByCode, answerOfTask, NOT_READ, withDoubt, withOpenPoints } from '../../common/orchestration/answerText.js';
 import { answerLacksMessage, answerWrongMessage } from '../../common/orchestration/checkText.js';
-import { IJobRequirement, leafTasks } from '../../common/orchestration/jobModel.js';
+import { IJobRequirement, leafTasks, tokensOf } from '../../common/orchestration/jobModel.js';
 import { writerRequest } from '../../common/orchestration/jobPrompts.js';
 import { WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine, listed } from '../../common/orchestration/textParts.js';
@@ -131,7 +131,7 @@ export class FinalAnswer {
 						}
 					} else if (ev.kind === 'usage') {
 						budget.addTokens(ev.usage, WRITER, ev.model);
-						store.add({ e: 'use', role: 'writer', what: 'write the answer', model: ev.model, calls: 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - started });
+						store.add({ e: 'use', role: 'writer', what: 'write the answer', model: ev.model, calls: 1, ...tokensOf(ev.usage), ms: Date.now() - started });
 					}
 					worker.onEvent(ev, { role: 'writer', answers: true });
 				}

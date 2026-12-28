@@ -87,6 +87,8 @@ export interface ITokenUse {
 	calls: number;
 	input: number;
 	output: number;
+	/** AI-80: the part of `input` the provider read from its prompt cache (it costs much less). Not there: none was reported. */
+	cached?: number;
 	ms: number;
 }
 
@@ -528,7 +530,7 @@ interface IJobEvents {
 	/** A model call of a role begins; its `use` event says that it is over. (Not of the Executor: its turns follow one another.) */
 	asks: { role: JobRole; what: string; task?: string; on?: string };
 	/** The tokens of model calls. */
-	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; ms: number; error?: string; /** The last reply, when it could not be used. */ said?: string };
+	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; cached?: number; ms: number; error?: string; /** The last reply, when it could not be used. */ said?: string };
 	/** The finished work was read against the numbered points of a document (IJobReading). */
 	reading: { of: string; points: number; wrong: readonly string[]; why: readonly string[] };
 	/** `progress`: it only says how far the work is. The history shows it, the end of the run does not. */
@@ -689,8 +691,15 @@ function addUse(to: ITokenUse, u: Partial<ITokenUse>): ITokenUse {
 	to.input += u.input ?? 0;
 	to.output += u.output ?? 0;
 	to.ms += u.ms ?? 0;
+	if (u.cached) {
+		to.cached = (to.cached ?? 0) + u.cached;
+	}
 	return to;
 }
+
+/** The tokens of model calls as an event `use` has them (undefined: there was no call). */
+export const tokensOf = (u: Partial<ITokenUse> | undefined): Pick<ITokenUse, 'input' | 'output' | 'cached'> =>
+	({ input: u?.input ?? 0, output: u?.output ?? 0, ...(u?.cached ? { cached: u.cached } : {}) });
 
 /** Why a task that was set aside is taken up again (also in the logs of before). */
 export const SECOND_ROUND = 'The other tasks are finished: it is tried once more';

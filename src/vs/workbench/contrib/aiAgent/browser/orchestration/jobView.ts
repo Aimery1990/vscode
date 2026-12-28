@@ -234,7 +234,8 @@ const HISTORY_VISUALS: Readonly<Record<IHistoryLine['kind'], IJobVisual>> = {
 };
 
 const works = (t: IJobTask) => t.state === 'running' || t.state === 'analyzing';
-const tokenWords = (u: ITokenUse) => `${plural(u.calls, 'call')}, ${formatTokens(u.input + u.output)} tokens`;
+const cachedWords = (u: ITokenUse) => u.cached ? ` (${formatTokens(u.cached)} cached)` : '';
+const tokenWords = (u: ITokenUse) => `${plural(u.calls, 'call')}, ${formatTokens(u.input + u.output)} tokens${cachedWords(u)}`;
 const taskKey = (id: string) => `t:${id}`;
 const requirementKey = (id: string) => `r:${id}`;
 /** UI-246: a stage, and how a requirement was checked: open while there is something to see in it (`isOpenAtFirst`); what the user opened or closed stays so. */
@@ -1440,7 +1441,7 @@ export class JobView extends Disposable {
 				create: () => $('table.job-use-table', undefined,
 					$('thead', undefined, $('tr', undefined, ...['Role', 'Model', 'Calls', 'Tokens in', 'Tokens out', 'Time'].map(h => $('th', { scope: 'col' }, h)))),
 					$('tbody', undefined, ...lines.map(([role, model, u]) => $('tr', undefined, $('th', { scope: 'row' }, role), $('td', undefined, model),
-						...[String(u.calls), formatTokens(u.input), formatTokens(u.output), formatRunDuration(u.ms)].map(v => $('td.job-number', undefined, v))))))
+						...[String(u.calls), `${formatTokens(u.input)}${cachedWords(u)}`, formatTokens(u.output), formatRunDuration(u.ms)].map(v => $('td.job-number', undefined, v))))))
 			}]
 		})];
 	}

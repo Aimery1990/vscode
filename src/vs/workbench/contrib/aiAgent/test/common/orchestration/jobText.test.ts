@@ -460,6 +460,14 @@ suite('Agent engine: the words about a job', () => {
 		assert.deepStrictEqual(useLines(second), ['Planner: 1 call, 2,100 tokens in, 800 out, 1.5 s', 'Verifier: 1 call, 3,000 tokens in, 500 out, 1.5 s', 'Judge: 1 call, 1,800 tokens in, 200 out, 1.5 s', 'Writer: 1 call, 2,500 tokens in, 600 out, 1.5 s', 'Together: 4 calls, 9,400 tokens in, 2,100 out, 6.0 s']);
 	});
 
+	test('AI-80: the use of the models says how much of it came from the cache of the provider', () => {
+		const job = store.add(new PlayedJob('Make it red'));
+		const use = { model: 'claude', calls: 1, output: 10, ms: 0 };
+		job.add({ e: 'use', role: 'executor', what: 'work', input: 5000, cached: 4500, ...use });
+		job.add({ e: 'use', role: 'verifier', what: 'look at the work', input: 1000, ...use });
+		assert.deepStrictEqual(useLines(job.job), ['Executor: 1 call, 5,000 tokens in (of which cached 4,500), 10 out', 'Verifier: 1 call, 1,000 tokens in, 10 out', 'Together: 2 calls, 6,000 tokens in (of which cached 4,500), 20 out']);
+	});
+
 	test('open points: a task that was stopped, a part of a split task, a result that is missing although every task is done', () => {
 		const j = begun(3, 2);
 		const none = newJob('j', '', 'Do it');

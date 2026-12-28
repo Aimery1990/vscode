@@ -4,7 +4,7 @@
 
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { someNames } from '../restorePoints.js';
-import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, ITokenUse, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
 import { casesToRun, decidingNow, listOf, readingNow, testNow } from './atWork.js';
 import { changeOf } from './attemptChange.js';
 import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
@@ -763,8 +763,8 @@ function taskText(job: IJob, t: IJobTask): string[] {
 	];
 }
 
-const useWords = (u: { readonly calls: number; readonly input: number; readonly output: number; readonly ms: number }) =>
-	`${plural(u.calls, 'call')}, ${u.input.toLocaleString('en-US')} tokens in, ${u.output.toLocaleString('en-US')} out${u.ms ? `, ${formatRunDuration(u.ms)}` : ''}`;
+const useWords = (u: ITokenUse) =>
+	`${plural(u.calls, 'call')}, ${u.input.toLocaleString('en-US')} tokens in${u.cached ? ` (of which cached ${u.cached.toLocaleString('en-US')})` : ''}, ${u.output.toLocaleString('en-US')} out${u.ms ? `, ${formatRunDuration(u.ms)}` : ''}`;
 
 /** The tokens per role, the last line all of them (empty: no model was called). */
 export function useLines(job: IJob): string[] {

@@ -15,7 +15,7 @@ import { anyAgentTermsFor, RUN_COMPONENT_TOOL } from '../../common/componentTool
 import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
 import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
-import { askedKey, isOneAi, JobEvent, JobStore } from '../../common/orchestration/jobModel.js';
+import { askedKey, isOneAi, JobEvent, JobStore, tokensOf } from '../../common/orchestration/jobModel.js';
 import { timelineOfJob, withProtected } from '../../common/orchestration/jobTimeline.js';
 import { withReadAgain } from '../../common/protectedRecord.js';
 import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun, ICardWorkerEnd } from '../aiAgentCardRunner.js';
@@ -103,11 +103,10 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 		live.job = store;
 		live.protectedCalls = run.protectedCalls;
 		showAsTimeline(live, store, run.protectedCalls);
-		const usage = { input: 0, output: 0 };
+		let usage: IAgentUsage = tokensOf(undefined);
 		disposables.add(store.onDidAdd(ev => {
 			if (ev.e === 'use') {
-				usage.input += ev.input;
-				usage.output += ev.output;
+				usage = tokensOf({ input: usage.input + ev.input, output: usage.output + ev.output, cached: (usage.cached ?? 0) + (ev.cached ?? 0) });
 			}
 			run.log(r => r.job(ev));
 			run.changed();
@@ -118,7 +117,7 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 		const host = await cardJobHost(deps, input, run, {
 			contextTokens: o.contextTokens, earlier, notGoingOn: o.before.why, watch: worker => watchReplies(worker, store.job, run.changed), onWorkerEnd: end => { schemaProblem = end.schemaProblem ?? schemaProblem; }, onProgress: (task, now) => {
 				lefts.set(task, now);
-				o.saved(() => ({ steps: live.step, toolCalls: live.toolCalls, usage: { ...usage }, progress: { recent: '' }, job: jobRefOf(store, input.runLog?.name?.()), tasks: left() }));
+				o.saved(() => ({ steps: live.step, toolCalls: live.toolCalls, usage, progress: { recent: '' }, job: jobRefOf(store, input.runLog?.name?.()), tasks: left() }));
 			}
 		});
 		const result = await (inOneConversation(input.config.agentEffort, earlier?.events) ? runOneAi : runJob)(host, store, token);

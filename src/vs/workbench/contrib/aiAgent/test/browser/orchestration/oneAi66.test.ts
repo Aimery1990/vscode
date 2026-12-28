@@ -72,6 +72,19 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual([r.finalText, r.stopReason, b.count('look'), b.commands], ['It is red now.', 'done', 1, ['has a.txt red', 'has a.txt red']]);
 	});
 
+	test('AI-80: every record of a model call says what came from the cache of the provider, and together they are the use of the job', async () => {
+		const b = bench({ 'a.txt': 'blue' }, {
+			look: () => wrong('has a.txt red'),
+			work: { T1: [act(write('a.txt', 'green')), say('It is done.'), act(write('a.txt', 'dark green')), say('All is well.')] }
+		});
+		b.cached = 90;
+		const r = await b.run(runOneAi);
+		const uses = b.store.events.flatMap(e => e.e === 'use' ? [e] : []);
+		assert.ok(new Set(uses.map(u => u.what)).size > 2, uses.map(u => u.what).join());
+		assert.deepStrictEqual(uses.map(u => [u.input, u.cached]), uses.map(u => [100 * u.calls, 90 * u.calls]));
+		assert.strictEqual(uses.reduce((n, u) => n + (u.cached ?? 0), 0), r.usage.cached);
+	});
+
 	test('still wrong after the repair: it is not done, and the answer says what is open', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			look: () => wrong('has a.txt red'),
