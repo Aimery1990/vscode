@@ -14,6 +14,7 @@ import {
 	defaultShellType, formatShellEnvRows, getShellConfirmationKey, isShellConfigConfirmed, looksLikeSecretEnvName, parseShellEnvRows, shellEnvRowProblems,
 	shellMainOutput, shellTypeOf
 } from '../common/shellComponent.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 /*
  * DOM of the shell component (CI-55), shared by the template / node designer and the ticket card:
@@ -282,7 +283,7 @@ export function renderShellResultView(parent: HTMLElement, result: IShellRunResu
 		title: result.error ?? ''
 	}, $(`span.codicon.codicon-${ok ? 'check' : 'error'}`, { style: 'font-size: 11px; margin-right: 4px;' }), ok ? 'Done' : 'Failed'));
 	append(header, $('span', { style: 'opacity: 0.8;' }, `exit ${result.exitCode}`));
-	append(header, $('span', { style: 'opacity: 0.8;' }, `${result.durationMs} ms`));
+	append(header, $('span', { style: 'opacity: 0.8;' }, durationText(result.durationMs)));
 	if (result.timedOut) {
 		append(header, $('span', { style: 'color: #ef4444;' }, 'timed out'));
 	}

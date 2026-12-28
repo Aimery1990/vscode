@@ -55,10 +55,10 @@ suite('CI-66 card run marks are rebuilt from what is saved', () => {
 	});
 
 	test('SSH status badge text from the latest run', () => {
-		assert.deepStrictEqual(sshRunStatus({ exitCode: 0, durationMs: 40 }), { text: 'Exit code: 0 (40ms)', ok: true });
-		assert.deepStrictEqual(sshRunStatus({ exitCode: 2, durationMs: 40 }), { text: 'Exit code: 2 (40ms)', ok: false });
-		assert.deepStrictEqual(sshRunStatus({ error: 'Permission denied', durationMs: 40 }), { text: 'Failed (40ms)', ok: false });
-		assert.deepStrictEqual(sshRunStatus({ durationMs: 40 }), { text: '40ms', ok: true });
+		assert.deepStrictEqual(sshRunStatus({ exitCode: 0, durationMs: 400 }), { text: 'Exit code: 0 (0.4 s)', ok: true });
+		assert.deepStrictEqual(sshRunStatus({ exitCode: 2, durationMs: 400 }), { text: 'Exit code: 2 (0.4 s)', ok: false });
+		assert.deepStrictEqual(sshRunStatus({ error: 'Permission denied', durationMs: 400 }), { text: 'Failed (0.4 s)', ok: false });
+		assert.deepStrictEqual(sshRunStatus({ durationMs: 400 }), { text: '0.4 s', ok: true });
 		assert.strictEqual(sshRunStatus({}), undefined);
 	});
 });

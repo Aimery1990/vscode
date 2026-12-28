@@ -108,6 +108,7 @@ import {
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 import { attachInputSuggestions, IInputSuggestion } from '../../customModules/browser/modelPickerField.js';
 import { overlayHostOf } from '../../../browser/overlayHost.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 export interface INodeVariable {
 	name: string;
@@ -3783,7 +3784,7 @@ export class WorkflowEditor extends EditorPane {
 
 		if (pStep.durationMs !== undefined && pStep.durationMs > 0) {
 			const durSpan = append(right, $('span.history-ticket-dur'));
-			durSpan.textContent = pStep.durationMs >= 1000 ? `${(pStep.durationMs / 1000).toFixed(2)}s` : `${pStep.durationMs}ms`;
+			durSpan.textContent = durationText(pStep.durationMs);
 		}
 
 		const body = append(stepCard, $('.history-path-step-body'));
@@ -3845,7 +3846,7 @@ export class WorkflowEditor extends EditorPane {
 					const opRight = append(opHeader, $('div', { style: 'display: flex; align-items: center; gap: 6px; margin-left: auto;' }));
 					if (op.durationMs !== undefined && op.durationMs > 0) {
 						const durSpan = append(opRight, $('span.history-ticket-dur'));
-						durSpan.textContent = op.durationMs >= 1000 ? `${(op.durationMs / 1000).toFixed(2)}s` : `${op.durationMs}ms`;
+						durSpan.textContent = durationText(op.durationMs);
 					}
 
 					const opBody = append(opCard, $('.history-op-body'));
@@ -3978,7 +3979,7 @@ export class WorkflowEditor extends EditorPane {
 
 		if (step.durationMs !== undefined && step.durationMs > 0) {
 			const durSpan = append(right, $('span.workflow-trace-dur'));
-			durSpan.textContent = `${step.durationMs}ms`;
+			durSpan.textContent = durationText(step.durationMs);
 		}
 
 		const body = append(card, $('.workflow-trace-body'));
@@ -4305,7 +4306,7 @@ export class WorkflowEditor extends EditorPane {
 				} else {
 					for (let sIdx = 0; sIdx < steps.length; sIdx++) {
 						const step = steps[sIdx];
-						const sDur = step.durationMs ? `${step.durationMs}ms` : '0ms';
+						const sDur = durationText(step.durationMs || 0);
 						lines.push(`  • Step #${sIdx + 1}: ${step.fieldLabel} [${componentTypeTag(step.fieldType)}] (${step.status.toUpperCase()}, ${sDur})`);
 
 						const d = step.details || {};

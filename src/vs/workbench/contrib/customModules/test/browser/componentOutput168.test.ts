@@ -23,7 +23,7 @@ suite('CI-168 component Output area', () => {
 		assert.deepStrictEqual(formatOutputValue({ a: [1] }), { text: '{\n  "a": [\n    1\n  ]\n}', json: true });
 		assert.deepStrictEqual(formatOutputValue(true), { text: 'true', json: true });
 		assert.deepStrictEqual(formatOutputValue(undefined), { text: '', json: false });
-		assert.strictEqual(formatDuration(850), '850 ms');
+		assert.strictEqual(formatDuration(850), '0.9 s');
 		assert.strictEqual(formatDuration(1234), '1.2 s');
 		assert.strictEqual(formatDuration(125000), '2 min 5 s');
 	});

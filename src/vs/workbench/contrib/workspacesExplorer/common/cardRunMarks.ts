@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { durationText } from './durationText.js';
+
 /**
  * CI-66: the run mark of a component card on the ticket page (green / red / amber border and the "Done (N ms)",
  * "Failed (N ms)", "Failed (ignored)", "Skipped" badge in its title) shows the card's LATEST run, also after the
@@ -167,12 +169,12 @@ export function restoreCardRunMarks<T extends IRunStepLike>(cards: readonly ICar
  * "Failed (N ms)" when the run could not connect / threw (red). An older value without an exit code keeps "N ms".
  */
 export function sshRunStatus(run: { readonly exitCode?: number; readonly error?: string; readonly durationMs?: number }): { readonly text: string; readonly ok: boolean } | undefined {
-	const ms = run.durationMs !== undefined && Number.isFinite(run.durationMs) ? ` (${run.durationMs}ms)` : '';
+	const ms = run.durationMs !== undefined && Number.isFinite(run.durationMs) ? ` (${durationText(run.durationMs)})` : '';
 	if (run.error) {
 		return { text: `Failed${ms}`, ok: false };
 	}
 	if (run.exitCode === undefined) {
-		return run.durationMs !== undefined && Number.isFinite(run.durationMs) ? { text: `${run.durationMs}ms`, ok: true } : undefined;
+		return run.durationMs !== undefined && Number.isFinite(run.durationMs) ? { text: durationText(run.durationMs), ok: true } : undefined;
 	}
 	return { text: `Exit code: ${run.exitCode}${ms}`, ok: run.exitCode === 0 };
 }

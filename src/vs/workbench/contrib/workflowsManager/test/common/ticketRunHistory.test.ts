@@ -190,7 +190,7 @@ suite('UI-51 run history grouping and words', () => {
 		assert.strictEqual(describeRunRecordChecks({}), undefined, 'no Check result for a ticket without Checks');
 		assert.strictEqual(describeRunRecordChecks({ checksPassed: 2, checksTotal: 2 }), 'Checks passed (2/2)');
 		assert.strictEqual(describeRunRecordChecks({ checksPassed: 0, checksTotal: 1, checkFailed: 'Result Is Pass' }), 'Check failed: Result Is Pass');
-		assert.strictEqual(formatRunDuration(850), '850 ms');
+		assert.strictEqual(formatRunDuration(850), '0.9 s');
 		assert.strictEqual(formatRunDuration(5234), '5.2 s');
 		assert.strictEqual(formatRunDuration(65000), '1 min 5 s');
 		assert.strictEqual(formatRelativeRunTime(iso(now - 5 * 60000), now), '5 min ago');

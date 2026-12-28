@@ -62,14 +62,14 @@ export function jsonTextAsValue(value: unknown): unknown {
 	}
 }
 
-/** "850 ms", "1.2 s", "2 min 5 s". */
+/** "0.9 s", "1.2 s", "2 min 5 s". */
 export function formatDuration(ms: unknown): string {
 	const n = Number(ms);
 	if (!Number.isFinite(n) || n < 0) {
 		return '';
 	}
 	if (n < 1000) {
-		return `${Math.round(n)} ms`;
+		return `${Math.round(n / 100) / 10} s`;
 	}
 	if (n < 60000) {
 		return `${(n / 1000).toFixed(n < 10000 ? 1 : 0)} s`;

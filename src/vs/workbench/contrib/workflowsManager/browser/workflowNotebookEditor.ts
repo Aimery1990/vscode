@@ -40,6 +40,7 @@ import {
 } from './workflowPythonSync.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 import { parseCanvasFileText, WorkflowCanvasFileError } from '../common/workflowCanvasFile.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 interface IIpynbCell {
 	cell_type: 'markdown' | 'code';
@@ -1281,7 +1282,7 @@ export class WorkflowNotebookEditor extends EditorPane {
 		// Header meta row inside output
 		const outMeta = append(outBody, $('div.nb-output-meta-bar'));
 		const statusSpan = append(outMeta, $(`span.nb-output-status.${res.ok ? 'ok' : 'err'}`));
-		statusSpan.textContent = res.ok ? `✓ Executed in ${res.durationMs}ms` : `\u2715 Error (${res.durationMs}ms)`;
+		statusSpan.textContent = res.ok ? `✓ Executed in ${durationText(res.durationMs)}` : `\u2715 Error (${durationText(res.durationMs)})`;
 
 		const outActions = append(outMeta, $('div.nb-output-actions'));
 		const clearBtn = append(outActions, $('button.nb-output-action-btn', {}, '\u2715'));

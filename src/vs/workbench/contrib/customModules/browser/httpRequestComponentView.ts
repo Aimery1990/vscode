@@ -5,6 +5,7 @@
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import { ICredentialPickerHandle } from './shellComponentView.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 /*
  * UI-71: the HTTP Request editor of a ticket card (method, URL, Send; Params / Headers / Auth / Body / Response).
@@ -218,7 +219,7 @@ export function renderHttpRequestEditor(parent: HTMLElement, initial: HttpReques
 			} else {
 				const ok = lastResponse.status >= 200 && lastResponse.status < 300;
 				append(box, $('div', { style: `font-size: 11px; font-weight: 700; color: ${ok ? '#10b981' : '#ef4444'};` },
-					`${lastResponse.status || 'Error'} ${lastResponse.statusText || ''}${lastResponse.durationMs !== undefined ? ` · ${lastResponse.durationMs} ms` : ''}${lastResponse.at ? ` · ${lastResponse.at}` : ''}`));
+					`${lastResponse.status || 'Error'} ${lastResponse.statusText || ''}${lastResponse.durationMs !== undefined ? ` · ${durationText(lastResponse.durationMs)}` : ''}${lastResponse.at ? ` · ${lastResponse.at}` : ''}`));
 				if (lastResponse.error) {
 					append(box, $('div', { style: 'font-size: 11px; color: var(--vscode-errorForeground, #f87171); white-space: pre-wrap;' }, lastResponse.error));
 				}

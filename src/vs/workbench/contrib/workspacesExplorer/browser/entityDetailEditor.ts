@@ -222,6 +222,7 @@ import { ATTACHMENT_DOWNLOAD_LABEL, ATTACHMENT_DOWNLOAD_TOOLTIP, ATTACHMENT_OPEN
 import { IMediaSubtitleStore, readMediaSubtitleDocument, writeMediaSubtitleDocument } from '../../voiceModels/browser/mediaSubtitleJob.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { overlayHostOf } from '../../../browser/overlayHost.js';
+import { durationText } from '../common/durationText.js';
 
 const ttPolicy = createTrustedTypesPolicy('entityDetailEditor', { createHTML: (value: string) => value })
 	|| createTrustedTypesPolicy('htmlToMarkdown', { createHTML: (value: string) => value });
@@ -1675,7 +1676,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._stepMarks = [...(this._stepMarks ?? []).filter(r => !same(r)), step];
 		card.classList.remove('ticket-step-running', 'ticket-step-success', 'ticket-step-failed', 'ticket-step-ignored', 'ticket-step-skipped');
 		card.classList.add(ok ? 'ticket-step-success' : 'ticket-step-failed');
-		const d = durationMs !== undefined && durationMs > 0 ? ` (${durationMs}ms)` : '';
+		const d = durationMs !== undefined && durationMs > 0 ? ` (${durationText(durationMs)})` : '';
 		this._updateCardStatusBadge(card, ok ? 'success' : 'failed', ok ? `Done${d}` : `Failed${d}`, error);
 		partsOf(card).ignoredFailureNote?.remove();
 		if (record && fieldLabel) {
@@ -8466,11 +8467,11 @@ export class EntityDetailEditor extends EditorPane {
 	private _showOpenWork(cardEl: HTMLElement, openWork: string, durationMs: number | undefined): void {
 		if (openWork === DONE_CONDITIONALLY) {
 			// UI-243: it is done; the few things to look at stand beside its answer
-			this._updateCardStatusBadge(cardEl, 'conditional', durationMs ? `${openWork} (${durationMs}ms)` : openWork, 'Everything is done. A few things could not be checked: see beside the answer');
+			this._updateCardStatusBadge(cardEl, 'conditional', durationMs ? `${openWork} (${durationText(durationMs)})` : openWork, 'Everything is done. A few things could not be checked: see beside the answer');
 			return;
 		}
 		cardEl.classList.remove('ticket-step-success');
-		this._updateCardStatusBadge(cardEl, 'open', durationMs ? `${openWork} (${durationMs}ms)` : openWork, 'The card ran, but not all of the work is done or checked: see its answer');
+		this._updateCardStatusBadge(cardEl, 'open', durationMs ? `${openWork} (${durationText(durationMs)})` : openWork, 'The card ran, but not all of the work is done or checked: see its answer');
 	}
 
 	/** CI-71: the ignored-failure / not-ignored note under the title of a card during a run. */
@@ -8500,7 +8501,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			const statusTextEl = partsOf(cardEl).pythonStatusText;
 			if (statusTextEl) {
-				statusTextEl.textContent = stepRes.status === 'skipped' ? skippedBadgeText(stepSkipReason(stepRes)) : stepRes.status === 'success' ? `Done (${stepRes.durationMs}ms)` : 'Failed';
+				statusTextEl.textContent = stepRes.status === 'skipped' ? skippedBadgeText(stepSkipReason(stepRes)) : stepRes.status === 'success' ? `Done (${durationText(stepRes.durationMs)})` : 'Failed';
 				statusTextEl.style.color = stepRes.status === 'skipped' ? '#94a3b8' : stepRes.status === 'success' ? '#4ade80' : '#f87171';
 			}
 
@@ -8706,7 +8707,7 @@ export class EntityDetailEditor extends EditorPane {
 						if (stepRes.failureIgnored) {
 							// CI-71: failed, "Ignore error" on: amber badge, the run went on
 							cardEl.classList.add('ticket-step-ignored');
-							this._updateCardStatusBadge(cardEl, 'ignored', `${FAILED_IGNORED_BADGE} (${stepRes.durationMs}ms)`, stepRes.error);
+							this._updateCardStatusBadge(cardEl, 'ignored', `${FAILED_IGNORED_BADGE} (${durationText(stepRes.durationMs)})`, stepRes.error);
 						} else if (stepRes.status === 'skipped') {
 							// CI-78: a disabled card did not run: neutral "Skipped (disabled)", never "Done"
 							cardEl.classList.add('ticket-step-skipped');
@@ -8715,10 +8716,10 @@ export class EntityDetailEditor extends EditorPane {
 							this._showOpenWork(cardEl, stepRes.details.openWork, stepRes.durationMs);
 						} else if (stepRes.status === 'success') {
 							cardEl.classList.add('ticket-step-success');
-							this._updateCardStatusBadge(cardEl, 'success', `Done (${stepRes.durationMs}ms)`);
+							this._updateCardStatusBadge(cardEl, 'success', `Done (${durationText(stepRes.durationMs)})`);
 						} else {
 							cardEl.classList.add('ticket-step-failed');
-							this._updateCardStatusBadge(cardEl, 'failed', `Failed (${stepRes.durationMs}ms)`, stepRes.error);
+							this._updateCardStatusBadge(cardEl, 'failed', `Failed (${durationText(stepRes.durationMs)})`, stepRes.error);
 						}
 						this._updateCardExecutionFeedback(cardEl, stepRes);
 						this._showIgnoreErrorNote(cardEl, stepRes);
@@ -20544,7 +20545,7 @@ ${rawErr}
 			const outputSummary = $('div.acc-note.acc-text-muted.http-card-output-summary');
 			const syncSummary = () => {
 				const r = responseOf();
-				outputSummary.textContent = r ? `${r.status} ${r.statusText ?? ''}`.trim() + (r.durationMs !== undefined ? ` · ${r.durationMs} ms` : '') + (r.at ? ` · ${r.at}` : '') + ' — see the Response tab' : 'No response yet. Click Send, or run the ticket.';
+				outputSummary.textContent = r ? `${r.status} ${r.statusText ?? ''}`.trim() + (r.durationMs !== undefined ? ` · ${durationText(r.durationMs)}` : '') + (r.at ? ` · ${r.at}` : '') + ' — see the Response tab' : 'No response yet. Click Send, or run the ticket.';
 			};
 			append(mount, accDivider());
 			append(mount, this._accOutputSection(outputSummary, () => {
@@ -22199,7 +22200,7 @@ ${rawErr}
 						setConnStatus('Connection failed', 'failed', `Connection failed · ${interpolatedHost}:${interpolatedPort}`);
 						this._notificationService.error(errMsg);
 					} else {
-						setConnStatus(`Connected (${batchRes.durationMs}ms)`, 'ok', `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)} (${batchRes.durationMs}ms)`);
+						setConnStatus(`Connected (${durationText(batchRes.durationMs)})`, 'ok', `Connected · ${sshTargetLabel(interpolatedUser, interpolatedHost, interpolatedPort)} (${durationText(batchRes.durationMs)})`);
 					}
 					persistState(true);
 				} catch (err) {
@@ -22338,7 +22339,7 @@ ${rawErr}
 						this._notificationService.error(connErrMsg);
 					} else {
 						const runState = sshRunStatus({ exitCode: lastExitCode, durationMs: lastDurationMs });
-						sshOutStatusBadge.textContent = runState?.text ?? `${batchRes.durationMs}ms`;
+						sshOutStatusBadge.textContent = runState?.text ?? durationText(batchRes.durationMs);
 						paintOutStatus(runState && !runState.ok ? 'failed' : 'ok');
 						setConnStatus(undefined);
 					}
@@ -23422,8 +23423,8 @@ ${rawErr}
 
 			if (statusText) {
 				statusText.textContent = res.success
-					? `Completed in ${res.durationMs}ms (exit 0)`
-					: `Failed with exit code ${res.exitCode} (${res.durationMs}ms)`;
+					? `Completed in ${durationText(res.durationMs)} (exit 0)`
+					: `Failed with exit code ${res.exitCode} (${durationText(res.durationMs)})`;
 				statusText.style.color = res.success ? '#4ade80' : '#f87171';
 			}
 

@@ -333,7 +333,7 @@ suite('Agent engine: the view of a job', () => {
 		const v = show(bigJob(undefined, id()).source());
 		const target = (no: number) => v.view.revealCall(no) && v.texts('.job-target > summary');
 		assert.deepStrictEqual([target(13), target(8), target(4), target(99), v.view.hasCall(4), v.view.hasCall(99)], [
-			['read file src/start/index.html40 ms'], ['run command npm ls express-sessionfailed900 msIs the library there?'], ['list folder src40 msWhat is there already?'], false, true, false
+			['read file src/start/index.html0 s'], ['run command npm ls express-sessionfailed0.9 sIs the library there?'], ['list folder src0 sWhat is there already?'], false, true, false
 		]);
 		assert.deepStrictEqual(v.texts('.job-own-calls > summary'), ['Looked at before planning (2)']);
 	});
@@ -343,12 +343,12 @@ suite('Agent engine: the view of a job', () => {
 		assert.strictEqual(v.all('.job-call').length, 0, 'nothing is made before it is opened');
 		v.click('.job-all-calls > summary');
 		assert.deepStrictEqual(v.texts('.job-all-calls .job-call').slice(7, 10), [
-			'8run command npm ls express-sessionT3, step 2 of plan 1failed900 msIs the library there?', '9write file server/routes/login.jsT3, step 2 of plan 140 ms', '10run command npm install express-sessionT3, step 2 of plan 1not run3 ms'
+			'8run command npm ls express-sessionT3, step 2 of plan 1failed0.9 sIs the library there?', '9write file server/routes/login.jsT3, step 2 of plan 10 s', '10run command npm install express-sessionT3, step 2 of plan 1not run0 s'
 		]);
 		v.click('.job-all-calls > summary .job-copy');
 		await timeout(0);
 		const lines = v.copied[0].split('\n');
-		assert.deepStrictEqual([lines[0], lines[1], lines.filter(l => l.startsWith('the text of call')).length], ['1. list folder db (T1, done, 40 ms)', 'the text of call 1', 16]);
+		assert.deepStrictEqual([lines[0], lines[1], lines.filter(l => l.startsWith('the text of call')).length], ['1. list folder db (T1, done, 0 s)', 'the text of call 1', 16]);
 		v.click('.job-head .job-copy');
 		await timeout(0);
 		assert.ok(v.copied[1].startsWith('Goal: Add a login page') && v.copied[1].endsWith(v.copied[0]), 'the whole work, with every call');

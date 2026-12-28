@@ -7,6 +7,7 @@ import { shortenForDisplay } from '../common/fullCopyText.js';
 import { accShortenedHint } from './componentCardStyles.js';
 import { IGitRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { GIT_COMMANDS, GIT_COMMAND_INFO, GIT_PARAM_INFO, GitConfigKey, IGitComponentConfig, gitCommandOf, gitLegacyAddAllNotice, gitMainOutput } from '../common/gitComponent.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 /*
  * DOM of the git component (CI-24), shared by the template designer and the ticket card:
@@ -163,7 +164,7 @@ export function renderGitResultView(parent: HTMLElement, result: IGitRunResult |
 		title: result.error ?? ''
 	}, $(`span.codicon.codicon-${ok ? 'check' : 'error'}`, { style: 'font-size: 11px; margin-right: 4px;' }), ok ? 'Done' : 'Failed'));
 	append(header, $('span', { style: 'opacity: 0.8;' }, `exit ${result.exitCode}`));
-	append(header, $('span', { style: 'opacity: 0.8;' }, `${result.durationMs} ms`));
+	append(header, $('span', { style: 'opacity: 0.8;' }, durationText(result.durationMs)));
 	if (result.timedOut) {
 		append(header, $('span', { style: 'color: #ef4444;' }, 'timed out'));
 	}

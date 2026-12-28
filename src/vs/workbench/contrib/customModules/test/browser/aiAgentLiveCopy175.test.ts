@@ -54,7 +54,7 @@ suite('UI-175 AI Agent copy while running (view)', () => {
 			assert.ok(text.includes('\nAnswer so far:\nhalf an answer\n'));
 			assert.ok(text.includes('Step 1 · Thinking:\n  plan it'));
 			assert.ok(text.includes('Step 1 · Said:\n  I will look first.'));
-			assert.ok(text.includes(`Step 1 · Used tool: tool_a (5 ms)\n  Arguments: {"q":1}\n  Result:\n  ${LONG}`), 'the full long result');
+			assert.ok(text.includes(`Step 1 · Used tool: tool_a (0 s)\n  Arguments: {"q":1}\n  Result:\n  ${LONG}`), 'the full long result');
 			assert.ok(text.endsWith('Step 2 · Used tool: tool_b (failed)\n  Arguments: {}\n  Error:\n  failed hard'), 'the step made after the drawing');
 			assert.ok(all.querySelector('.codicon-check'), 'the check icon');
 			// drawn again within 2 s: the new button still shows the check

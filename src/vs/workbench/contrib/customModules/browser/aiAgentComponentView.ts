@@ -53,6 +53,7 @@ import { JobPanel, JobPanelState, shownPathOf } from '../../aiAgent/browser/orch
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
 import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -2033,7 +2034,7 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 			append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
 		}
 		if (t.text) {
-			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK || t.sub?.tool === DELIVERY_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? `Result${t.durationMs !== undefined ? ` (${durationText(t.durationMs)})` : ''}` : t.sub?.tool === COMPLETION_CHECK || t.sub?.tool === DELIVERY_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${durationText(t.durationMs)})` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${durationText(t.durationMs)})` : ''}` : 'Text'));
 			const reason = t.kind === 'blocked' ? notRunReason(notRunOf(t)) : undefined;
 			if (reason) {
 				// CI-246: who or what stopped it: the user, no answer, a setting, a protected location, or a skipped repeat

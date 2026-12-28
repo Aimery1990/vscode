@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { durationText } from '../common/durationText.js';
+
 /**
  * CI-68: the last run of a Python card on the ticket page, and what the card shows about it.
  *
@@ -82,7 +84,7 @@ export function pythonRunStatus(info: IPythonRunInfo): { readonly text: string; 
 		return { text: 'Ready to execute', tone: 'neutral' };
 	}
 	const at = info.lastExecuted.substring(0, 16);
-	const ms = info.durationMs !== undefined ? `${info.durationMs}ms` : '';
+	const ms = info.durationMs !== undefined ? durationText(info.durationMs) : '';
 	if (info.exitCode === undefined) {
 		return { text: `Executed: ${at} (${ms || 'ok'})`, tone: 'neutral' };
 	}

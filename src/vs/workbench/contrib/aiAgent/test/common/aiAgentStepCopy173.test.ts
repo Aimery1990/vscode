@@ -31,7 +31,7 @@ suite('UI-173 AI Agent step copy', () => {
 
 	test('one step: heading, arguments and the full result / error / reason / text', () => {
 		const tool = formatAiAgentStep(trace[1]);
-		assert.strictEqual(tool, `Step 1 · Used tool: anyagent_read_file (12 ms)\nArguments: {"path":"big.txt"}\nResult:\n${LONG}`);
+		assert.strictEqual(tool, `Step 1 · Used tool: anyagent_read_file (0 s)\nArguments: {"path":"big.txt"}\nResult:\n${LONG}`);
 		assert.ok(tool.endsWith('END-OF-LONG-RESULT'), 'never the shortened text');
 		assert.strictEqual(formatAiAgentStep(trace[2]), 'Step 2 · Used tool: anyagent_run_command (failed)\nArguments: {"command":"false"}\nError:\nexit 1 RAW-ERROR');
 		assert.strictEqual(formatAiAgentStep(trace[3]), 'Step 3 · Not allowed: anyagent_delete_ticket\nArguments: {"ticket_id":"A-1"}\nWhy the call was not run:\nNot run: anyagent_delete_ticket is not allowed');
@@ -45,7 +45,7 @@ suite('UI-173 AI Agent step copy', () => {
 		const lines = all.split('\n');
 		assert.strictEqual(lines[0], 'AI Agent "Reader": Succeeded · 4 steps · 3 tool calls · 4 s · qwen-x · Ran: 2026-12-18T10:00:00.000Z');
 		assert.strictEqual(lines[1], 'Model: qwen-x (custom-openai) · Stop reason: done · Tokens: 1200 input, 80 output, 1280 total');
-		for (const head of ['Step 1 · Thinking:', 'Step 1 · Used tool: anyagent_read_file (12 ms)', 'Step 2 · Used tool: anyagent_run_command (failed)', 'Step 3 · Not allowed: anyagent_delete_ticket', 'Step 4 · Said:', 'Note:']) {
+		for (const head of ['Step 1 · Thinking:', 'Step 1 · Used tool: anyagent_read_file (0 s)', 'Step 2 · Used tool: anyagent_run_command (failed)', 'Step 3 · Not allowed: anyagent_delete_ticket', 'Step 4 · Said:', 'Note:']) {
 			assert.ok(lines.includes(head), head);
 		}
 		assert.ok(all.includes(`  ${LONG}`), 'the long result in full');

@@ -135,6 +135,7 @@ import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { overlayHostOf } from '../../../browser/overlayHost.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 
 /**
@@ -4275,10 +4276,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						statusBadge.style.display = 'inline-block';
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							statusBadge.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							statusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							statusBadge.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							statusBadge.textContent = `Failed (${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms)${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							statusBadge.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							statusBadge.style.color = '#f87171';
 						} else if (st === 'skipped') {
 							statusBadge.textContent = 'Skipped (Disabled)';
@@ -5115,10 +5116,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const updateParamExecStatus = () => {
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							paramExecStatus.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							paramExecStatus.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							paramExecStatus.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							paramExecStatus.textContent = `Failed (${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms)${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							paramExecStatus.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							paramExecStatus.style.color = '#f87171';
 						} else if (st === 'skipped') {
 							paramExecStatus.textContent = 'Skipped (Disabled)';
@@ -6531,10 +6532,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (field.debugPromptOutput) {
 						this._showPromptOutput(promptOutputDisplay, promptOutputHint, pickFullText(field.debugPromptOutput, (field as IRuntimeCustomField).lastExecutionOutput));
 						if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
-							promptStatusBadge.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							promptStatusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							promptStatusBadge.style.color = '#4ade80';
 						} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'failed') {
-							promptStatusBadge.textContent = `Failed (${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms)${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							promptStatusBadge.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							promptStatusBadge.style.color = '#f87171';
 						} else {
 							promptStatusBadge.textContent = 'Saved Preview';
@@ -9744,10 +9745,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const updateOutExecStatus = () => {
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							outExecStatus.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							outExecStatus.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							outExecStatus.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							outExecStatus.textContent = `Failed (${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms)${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							outExecStatus.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							outExecStatus.style.color = '#f87171';
 						} else {
 							outExecStatus.textContent = '[Ready to execute]';
@@ -10672,10 +10673,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const copyLogsCardBtn = append(logsHeaderRight, copyIconButton('acc-icon-btn acc-icon-btn-small', 'Copy the console logs'));
 					copyLogsCardBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 2px 5px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.06); color: #cbd5e1; cursor: pointer;';
 					if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
-						logsStatusBadge.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms (exit ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 0})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+						logsStatusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)} (exit ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 0})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 						logsStatusBadge.style.color = '#4ade80';
 					} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'failed') {
-						logsStatusBadge.textContent = `Failed (Exit code: ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 1} | ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms)${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+						logsStatusBadge.textContent = `Failed (Exit code: ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 1} | ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 						logsStatusBadge.style.color = '#f87171';
 					} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'skipped') {
 						logsStatusBadge.textContent = 'Skipped (Disabled)';
@@ -10879,7 +10880,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 							const extScripts = Array.isArray(field.externalScripts) ? [...field.externalScripts] : [];
 							const res = await runtime.executePythonScript(wsUri, wsUri, interpInput.value.trim(), scriptCode, schemaContext, extScripts, undefined, { timeLimitSec: field.pythonTimeoutSec });
-							const durationStr = `${res.durationMs}ms`;
+							const durationStr = durationText(res.durationMs);
 							const exitCodeStr = `Exit code: ${res.exitCode}`;
 
 							const nowStr = new Date().toLocaleTimeString();
@@ -11062,7 +11063,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (field.httpResponseStatus !== undefined && field.httpResponseStatus > 0) {
 							statusPill.style.display = 'inline-block';
 							const ok = field.httpResponseStatus >= 200 && field.httpResponseStatus < 300;
-							statusPill.textContent = `${field.httpResponseStatus} ${field.httpResponseStatusText || ''}${field.httpLastDurationMs ? ` · ${field.httpLastDurationMs}ms` : ''}`;
+							statusPill.textContent = `${field.httpResponseStatus} ${field.httpResponseStatusText || ''}${field.httpLastDurationMs ? ` · ${durationText(field.httpLastDurationMs)}` : ''}`;
 							statusPill.style.color = ok ? '#10b981' : (field.httpResponseStatus >= 400 && field.httpResponseStatus < 500 ? '#f59e0b' : '#ef4444');
 							statusPill.style.background = ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)';
 							statusPill.style.borderColor = ok ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)';
@@ -11561,7 +11562,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}, `${field.httpResponseStatus} ${field.httpResponseStatusText || ''}`));
 
 						if (field.httpLastDurationMs) {
-							append(respHeaderLeft, $('span', { style: 'font-size: 10.5px; opacity: 0.7;' }, `${field.httpLastDurationMs}ms`));
+							append(respHeaderLeft, $('span', { style: 'font-size: 10.5px; opacity: 0.7;' }, durationText(field.httpLastDurationMs)));
 						}
 						if (field.httpLastExecutionTime) {
 							append(respHeaderLeft, $('span', { style: 'font-size: 10px; opacity: 0.5;' }, `${field.httpLastExecutionTime}`));
@@ -11737,9 +11738,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							await this._persistCurrentModule();
 
 							if (res.ok) {
-								this.notificationService.status(`HTTP Request Success: ${res.status} ${res.statusText} (${res.durationMs}ms)`, { hideAfter: 3000 });
+								this.notificationService.status(`HTTP Request Success: ${res.status} ${res.statusText} (${durationText(res.durationMs)})`, { hideAfter: 3000 });
 							} else {
-								this.notificationService.warn(`HTTP Request: ${res.status || 'Error'} ${res.statusText || res.error || ''} (${res.durationMs}ms)`);
+								this.notificationService.warn(`HTTP Request: ${res.status || 'Error'} ${res.statusText || res.error || ''} (${durationText(res.durationMs)})`);
 							}
 						} catch (err) {
 							this.notificationService.error(`HTTP Request Failed: ${(err as Error | undefined)?.message || String(err)}`);
@@ -14180,10 +14181,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (savedSqlPreviewOutput.trim()) {
 						sqlStatusBadge.style.display = 'inline-block';
 						if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
-							sqlStatusBadge.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							sqlStatusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							sqlStatusBadge.style.color = '#10b981';
 						} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'failed') {
-							sqlStatusBadge.textContent = `Failed (${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms)${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							sqlStatusBadge.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							sqlStatusBadge.style.color = '#f87171';
 						} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'skipped') {
 							sqlStatusBadge.textContent = 'Skipped (Disabled)';
@@ -16220,10 +16221,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const updateWfExecStatus = () => {
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							wfExecStatus.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							wfExecStatus.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							wfExecStatus.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							wfExecStatus.textContent = `Failed (${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms)${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							wfExecStatus.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 							wfExecStatus.style.color = '#f87171';
 						} else if (st === 'skipped') {
 							wfExecStatus.textContent = 'Skipped (Disabled)';

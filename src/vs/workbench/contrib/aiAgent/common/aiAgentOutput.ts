@@ -14,6 +14,7 @@ import { DONE_CONDITIONALLY, runShortfall } from './deliveryState.js';
 import { REFERENCE_CHECK } from './referenceCheck.js';
 import { ANSWER_CHECK } from './answerAccuracy.js';
 import { notRunHead, notRunOf, notRunReason } from './notRun.js';
+import { durationText } from '../../workspacesExplorer/common/durationText.js';
 
 /*
  * CI-168: what the AI Agent card's Output area shows, the same on the ticket page, in a workflow node's component
@@ -123,12 +124,12 @@ function traceLine(t: IAiAgentTraceEntry): string {
 		// CI-193: nested under the calling step, labelled with the model that made it
 		const head = `Step ${t.step} · ${subStepLabel(t.sub)} · `;
 		if (t.sub.tool === COMPLETION_CHECK || t.sub.tool === DELIVERY_CHECK || t.sub.tool === REFERENCE_CHECK || t.sub.tool === ANSWER_CHECK) {
-			return `Step ${t.step} · ${subStepLabel(t.sub)}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
+			return `Step ${t.step} · ${subStepLabel(t.sub)}${t.durationMs !== undefined ? ` (${durationText(t.durationMs)})` : ''}`;
 		}
-		return t.kind === 'tool' ? `${head}Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'notice' ? `${head}Note:` : `${head}Said:`;
+		return t.kind === 'tool' ? `${head}Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${durationText(t.durationMs)})` : ''}` : t.kind === 'notice' ? `${head}Note:` : `${head}Said:`;
 	}
 	switch (t.kind) {
-		case 'tool': return `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
+		case 'tool': return `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${durationText(t.durationMs)})` : ''}`;
 		case 'blocked': return `Step ${t.step} · ${notRunHead(notRunOf(t))}: ${t.tool}`;
 		case 'thinking': return `Step ${t.step} · Thinking:`;
 		case 'notice': return 'Note:';

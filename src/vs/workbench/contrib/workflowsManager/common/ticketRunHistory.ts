@@ -850,13 +850,13 @@ export function describeRunRecordBy(r: Pick<ITicketRunRecord, 'runBy' | 'runByNa
 	return r.runByName ? `${r.runBy} (${r.runByName})` : r.runBy;
 }
 
-/** "850 ms", "4.2 s", "1 min 5 s", "1 h 2 min". */
+/** "0.9 s", "4.2 s", "1 min 5 s", "1 h 2 min". */
 export function formatRunDuration(ms: number | undefined): string {
 	if (ms === undefined || !Number.isFinite(ms) || ms < 0) {
 		return '';
 	}
 	if (ms < 1000) {
-		return `${Math.round(ms)} ms`;
+		return `${Math.round(ms / 100) / 10} s`;
 	}
 	const s = ms / 1000;
 	if (s < 60) {
