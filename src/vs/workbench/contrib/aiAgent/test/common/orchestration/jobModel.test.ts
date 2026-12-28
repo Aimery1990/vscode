@@ -38,6 +38,7 @@ const WORK: readonly JobEventInput[] = [
 const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
 	start: undefined, own_rules: undefined, phase: undefined, goal: undefined, question: undefined, req: undefined, task: undefined, use: undefined, reading: undefined, note: undefined, end: undefined, stage: undefined,
 	stage_now: { e: 'stage_now', id: 'S9' },
+	req_now: { e: 'req_now', working: ['R9'] },
 	reply: { e: 'reply', id: 'Q9', reply: 'yes' },
 	req_state: { e: 'req_state', id: 'R9', state: 'met' },
 	task_state: { e: 'task_state', task: 'T9', state: 'running' },
@@ -82,6 +83,35 @@ suite('AI-07 jobModel: events make the job', () => {
 		// the lines of an older file come later
 		apply(job, { e: 'start', id: 'job1', round: 1, request: 'Make two pages', model: 'm2' });
 		assert.deepStrictEqual([job.round, job.request, job.model], [2, 'Make two pages', 'm2']);
+	});
+
+	test('UI-246: which requirements are worked on or tried now: only what was said, and what is done then is for them', () => {
+		const on = 'T1/S1';
+		const job = jobOf(...WORK, { e: 'req', id: 'R2', title: 'Blue', doneWhen: [] }, { e: 'req', id: 'R3', title: 'Fast', doneWhen: [] });
+		let no = 0;
+		const says = (ev: Omit<JobEventInput & { e: 'req_now' }, 'e'>) => {
+			assert.ok(apply(job, { e: 'req_now', ...ev }));
+			return copy(job.reqsNow);
+		};
+		const serves = () => {
+			apply(job, { e: 'action', on, n: 1, no: ++no, tool: 'read_file', target: 'a.txt', state: 'running' });
+			apply(job, { e: 'action', on, n: 1, no, tool: 'read_file', target: 'a.txt', state: 'ok' });
+			return currentAttempt(job.tasks[0].steps[0])!.actions.at(-1)!.serves;
+		};
+		const none = { working: [], worked: [], checking: [], checked: [] };
+		assert.deepStrictEqual([copy(job.reqsNow), serves()], [none, undefined]);
+		assert.deepStrictEqual([says({ working: ['R1', 'R2'] }), serves()], [{ ...none, working: ['R1', 'R2'] }, ['R1', 'R2']]);
+		// (one that is not named any more was worked on; one nobody knows is left out)
+		assert.deepStrictEqual([says({ working: ['R3', 'R9'] }), serves()], [{ ...none, working: ['R3'], worked: ['R1', 'R2'] }, ['R3']]);
+		assert.deepStrictEqual([says({ worked: ['R3'] }), serves()], [{ ...none, worked: ['R1', 'R2', 'R3'] }, undefined]);
+		assert.deepStrictEqual([says({ working: ['R1', 'R2', 'R3'] }).working, serves()], [['R1', 'R2', 'R3'], undefined], 'for all of them: for none in particular');
+		apply(job, { e: 'checking', on, n: 1 });
+		assert.deepStrictEqual(copy(job.reqsNow), { ...none, worked: ['R1', 'R2', 'R3'] });
+		says({ checking: ['R1'] });
+		assert.deepStrictEqual(says({ checking: ['R2', 'R3'] }), { working: [], worked: ['R1', 'R2', 'R3'], checking: ['R2', 'R3'], checked: ['R1'] });
+		assert.deepStrictEqual(job.requirements.map(r => r.state), ['open', 'open', 'open'], 'nothing of it is a verdict');
+		apply(job, { e: 'end', state: 'stopped' });
+		assert.deepStrictEqual(copy(job.reqsNow), { ...none, worked: ['R1', 'R2', 'R3'] });
 	});
 
 	test('phase, goal and notes', () => {

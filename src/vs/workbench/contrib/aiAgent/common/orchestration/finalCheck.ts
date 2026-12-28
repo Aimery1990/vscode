@@ -4,16 +4,18 @@
 
 import { NOT_REVIEWED } from './answerText.js';
 import { listOf, placeOfAll } from './atWork.js';
-import { countedCases, IJob, IJobLook, IJobRequirement, leafTasks, planSteps, taskOf, taskOfId } from './jobModel.js';
+import { countedCases, currentAttempt, IJob, IJobLook, IJobRequirement, leafTasks, planSteps, taskOf, taskOfId } from './jobModel.js';
+import { isCorrecting, lookNow, oneStep } from './jobStages.js';
 import { caseOf, isNotNeeded, onlyTold } from './jobText.js';
 
 /*
  * UI-242: the end of a job as the graph shows it (Acceptance does it), from the moment the plan is made: the tests of all
  * tasks run again, then the work is compared with the request. The two boxes are only shown: they are no tasks, and nothing
  * counts them. A run whose check added tasks has two more behind these tasks, for then all of it was done once more.
+ * UI-246: the work of one AI is looked at once, and then what was wrong is corrected: the boxes `look` and `corrections`.
  */
 
-const NAMES = { tests: 'Run tests again', check: 'Final check' } as const;
+const NAMES = { tests: 'Run tests again', check: 'Final check', look: 'Check', corrections: 'Corrections' } as const;
 
 /** A box of the end: `n` counts the rounds, from 0. */
 export interface IEndBox {
@@ -44,6 +46,9 @@ const mayRunAgain = (job: IJob) => {
 export function endBoxes(job: IJob): readonly (readonly IEndBox[])[] {
 	if (!job.tasks.length) {
 		return [];
+	}
+	if (oneStep(job)) {
+		return [[{ kind: 'look', n: 0 }, ...(isCorrecting(job) ? [{ kind: 'corrections', n: 0 } as const] : [])]];
 	}
 	return Array.from({ length: checksThatAdded(job).length + 1 }, (_, n) => {
 		const look = lookOf(job, n);
@@ -80,7 +85,53 @@ const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const testing = (look: IJobLook | undefined) => !!look?.again && !look.over && !look.compared;
 
 /** `live`: the job goes on now. */
-export const endBoxNow = (job: IJob, { kind, n }: IEndBox, live: boolean): IEndBoxNow => kind === 'tests' ? testsNow(job, n, live) : finalCheckNow(job, n, live);
+export const endBoxNow = (job: IJob, { kind, n }: IEndBox, live: boolean): IEndBoxNow => kind === 'tests' ? testsNow(job, n, live) : kind === 'look' ? oneLookNow(job, live) : kind === 'corrections' ? correctionsNow(job, live) : finalCheckNow(job, n, live);
+
+/** The verdict on these requirements; `good`: what is said when all of them are met. */
+function verdictOn(wanted: readonly IJobRequirement[], good: string): IEndBoxNow {
+	const unmet = wanted.filter(r => r.state === 'partly' || r.state === 'not_met');
+	const open = wanted.filter(r => r.state === 'open');
+	const all = count(wanted.length, 'requirement');
+	const notTried = open.length ? `${open.length} of ${all} could not be checked: ${listOf(open.map(r => r.id))}.` : '';
+	return unmet.length ? { state: 'problems', label: `${unmet.length} of ${wanted.length} not met`, ...(open.length ? { second: `${open.length} not checked` } : {}), detail: [`${unmet.length} of ${all} ${unmet.length === 1 ? 'is' : 'are'} not met, or only partly.`, notTried].filter(x => x).join(' '), unmet }
+		: open.length ? { state: 'unsure', label: `${open.length} of ${wanted.length} not checked`, detail: notTried }
+			: { state: 'passed', label: good, second: all, detail: 'It found nothing that is missing or broken.' };
+}
+
+const stoppedEarly = (live: boolean, detail: string): IEndBoxNow => ({ state: 'stopped', label: live ? 'Not finished' : 'Interrupted', detail });
+
+/** UI-246: the look at the work of one AI. */
+function oneLookNow(job: IJob, live: boolean): IEndBoxNow {
+	const wanted = job.requirements.filter(r => r.state !== 'dropped');
+	const a = currentAttempt(oneStep(job));
+	if (isCorrecting(job)) {
+		const n = job.toCorrect.length;
+		return { state: 'repaired', label: `${n} to correct`, second: `of ${count(wanted.length, 'requirement')}`, detail: `It found something wrong with ${listOf(job.toCorrect)}. The AI got that back to correct it.` };
+	}
+	if (lookNow(job, live)) {
+		const { checking, checked } = job.reqsNow;
+		return { state: 'checking', label: checking.length ? `Checking ${listOf(checking)}` : 'Checking', second: checking.length + checked.length ? `${checked.length} of ${wanted.length} tried` : count(wanted.length, 'requirement'), detail: 'The Verifier tries whether the finished work does everything you asked for.' };
+	}
+	// (Continue: what was found in the run before says nothing about this one)
+	if (a?.judgment && a.at >= job.begun) {
+		return a.judgment.by === 'program' ? { state: 'not_run', label: 'Not checked', detail: a.judgment.why } : verdictOn(wanted, 'Passed');
+	}
+	return a?.checking ? stoppedEarly(!!job.end, 'The run ended before the work was checked.')
+		: job.end ? { state: 'not_run', label: 'Not run', second: 'The run ended before it', detail: 'The run ended before this check began.' }
+			: { state: 'waiting', label: 'Not started', detail: 'It comes last: the Verifier tries whether the finished work does everything you asked for.' };
+}
+
+/** UI-246: what the look found wrong is put right, and tried again. */
+function correctionsNow(job: IJob, live: boolean): IEndBoxNow {
+	const a = currentAttempt(oneStep(job));
+	const names = listOf(job.toCorrect);
+	if (a?.judgment) {
+		return verdictOn(job.requirements.filter(r => job.toCorrect.includes(r.id)), 'All put right');
+	}
+	return !live || job.end ? stoppedEarly(!!job.end, `The run ended before ${names} ${job.toCorrect.length === 1 ? 'was' : 'were'} corrected and tried again.`)
+		: a?.checking ? { state: 'checking', label: 'Checking again', second: names, detail: `The Verifier tries ${names} once more.` }
+			: { state: 'checking', label: 'Correcting', second: names, detail: `The AI corrects what the check found wrong with ${names}.` };
+}
 
 function testsNow(job: IJob, n: number, live: boolean): IEndBoxNow {
 	const look = lookOf(job, n);

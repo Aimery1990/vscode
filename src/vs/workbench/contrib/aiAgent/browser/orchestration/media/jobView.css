@@ -835,6 +835,30 @@
 	flex: 1 0 100%;
 }
 
+/* ---------------- the work of one AI (UI-246) ---------------- */
+/* the requirements, and all of the work: two parts of the same rank */
+.job-part {
+	padding-top: 8px;
+	border-top: 1px solid var(--acc-border);
+}
+
+.job-part-head {
+	min-width: 0;
+	padding: 0 4px 2px 0;
+}
+
+.job-part-head > .job-words > .job-title {
+	font-weight: 600;
+}
+
+/* what belongs to a requirement stands under its words, behind its icon */
+.job-req > .job-done-for,
+.job-req > .job-checks,
+.job-req > .job-last-call,
+.job-req > .job-small {
+	margin-left: 22px;
+}
+
 /* ---------------- the graph ---------------- */
 .job-graph-area {
 	display: flex;

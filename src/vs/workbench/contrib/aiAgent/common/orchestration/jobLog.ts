@@ -54,6 +54,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	req: { id: 'id', title: 'text', quote: 'text?', doneWhen: 'texts', stage: 'id?' },
 	stage: { id: 'id', title: 'text', needs: 'ids' },
 	stage_now: { id: 'id' },
+	req_now: { working: 'ids?', worked: 'ids?', checking: 'ids?' },
 	req_state: { id: 'id', state: wordsOf<RequirementState>({ open: true, met: true, partly: true, not_met: true, dropped: true }), now: 'now?', why: 'text?', missing: 'text?' },
 	task: { id: 'id', parent: 'id?', title: 'text', why: 'text?', serves: 'ids', output: wordsOf<IJobTask['output']>({ change: true, answer: true }), doneWhen: 'texts', gives: 'texts?', changes: 'texts?', size: wordsOf<IJobTask['size']>({ small: true, large: true }), by: wordsOf<IJobTask['by']>({ plan: true, split: true, acceptance: true, repair: true }), repairs: 'id?', broke: 'ids?', proofs: 'texts?' },
 	task_state: { task: 'id', state: TASK_STATES, why: 'text?' },

@@ -4,13 +4,18 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { JobEventInput, jobOfEvents, newJob } from '../../../common/orchestration/jobModel.js';
-import { stagesOf } from '../../../common/orchestration/jobStages.js';
+import { layoutJobGraph, linkLook, slowestLinks } from '../../../common/orchestration/jobGraphLayout.js';
+import { oneAiNow } from '../../../common/orchestration/atWork.js';
+import { endBoxes, endBoxId, endBoxNow } from '../../../common/orchestration/finalCheck.js';
+import { JobEvent, JobEventInput, jobOfEvents, newJob, ONE_AI } from '../../../common/orchestration/jobModel.js';
+import { actionsFor, casesFor, requirementStands, stagesOf, standsLine } from '../../../common/orchestration/jobStages.js';
 
 const AT = '2026-12-28T06:00:00.000Z';
 const req = (n: number, stage?: string): JobEventInput => ({ e: 'req', id: `R${n}`, title: `Point ${n}`, doneWhen: [], ...(stage ? { stage } : {}) });
 const LIST: readonly JobEventInput[] = [
-	{ e: 'start', id: 'j', round: 1, request: 'Do it' },
+	{ e: 'start', id: 'j', round: 1, request: 'Do it', flow: ONE_AI },
+	{ e: 'task', id: 'T1', title: 'Do it', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'program' }, { e: 'step', id: 'T1/S1', title: 'Do it', expected: [] },
+	{ e: 'phase', phase: 'working' }, { e: 'attempt', on: 'T1/S1', n: 1, start: 'first' },
 	{ e: 'stage', id: 'S1', title: 'The data', needs: [] }, { e: 'stage', id: 'S2', title: 'The page', needs: ['S1'] }, { e: 'stage', id: 'S3', title: 'The help', needs: ['S1', 'S2'] },
 	req(1, 'S1'), req(2, 'S1'), req(3, 'S2'), req(4, 'S3')
 ];
@@ -25,13 +30,81 @@ suite('UI-246 the requirements in stages', () => {
 	});
 
 	test('before the check: only what the AI said it works on, and nothing is called finished', () => {
-		assert.deepStrictEqual(now(), ['The data (R1, R2): not_begun', 'The page (R3): not_begun', 'The help (R4): not_begun']);
+		assert.deepStrictEqual(now(), ['The data (R1, R2): unknown', 'The page (R3): unknown', 'The help (R4): unknown']);
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }), ['working', 'not_begun', 'not_begun']);
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S3' }), ['worked_on', 'not_begun', 'working']);
 		// (back to an earlier one)
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S2' }, { e: 'stage_now', id: 'S1' }), ['working', 'worked_on', 'not_begun']);
 		// (stopped: nobody works on anything)
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'end', state: 'stopped' }), ['worked_on', 'not_begun', 'not_begun']);
+	});
+
+	/** The job after each of these groups of events. */
+	const played = (...groups: readonly (readonly JobEventInput[])[]) => groups.map((_, i) => {
+		const events = [...LIST, ...groups.slice(0, i + 1).flat()].map((e): JobEvent => ({ ...e, at: AT }));
+		return { job: jobOfEvents(events)!, events };
+	});
+	const on = 'T1/S1';
+	const look: JobEventInput[] = [{ e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }];
+	const wrong: JobEventInput[] = [
+		...[1, 3, 4].map((n): JobEventInput => ({ e: 'req_state', id: `R${n}`, state: 'met' })), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' },
+		{ e: 'judge', on, n: 1, by: 'rule', progress: 'partial', decision: 'retry', why: 'x' }, { e: 'attempt', on, n: 2, start: 'retry' }, { e: 'req_state', id: 'R2', state: 'open', now: 'correcting', why: 'x' }
+	];
+	const end: JobEventInput[] = [{ e: 'req_state', id: 'R2', state: 'met' }, { e: 'judge', on, n: 2, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' }, { e: 'end', state: 'done' }];
+
+	test('each requirement in every phase, the boxes at the end, and the line about now', () => {
+		const seen = played(
+			[], [{ e: 'req_now', working: ['R1'] }, { e: 'stage_now', id: 'S1' }], [{ e: 'req_now', working: ['R3', 'R4'] }, { e: 'action', on, n: 1, no: 1, tool: 'anyagent_run_command', target: 'npm test', state: 'running' }],
+			look, [{ e: 'req_now', checking: ['R1'] }, { e: 'req_now', checking: ['R2'] }], wrong, [{ e: 'checking', on, n: 2 }], end
+		).map(({ job, events }) => {
+			const now = oneAiNow(job, events);
+			return [
+				job.requirements.map(r => requirementStands(job, r, !job.end)).join(' '),
+				endBoxes(job).flat().map(b => `${endBoxId(b)}: ${endBoxNow(job, b, !job.end).label}`).join(', '),
+				now && [now.words, now.place].filter(x => x).join(' | ')
+			];
+		});
+		assert.deepStrictEqual(seen, [
+			['unknown unknown unknown unknown', 'Check: Not started', 'working'],
+			['working not_begun not_begun not_begun', 'Check: Not started', 'working | R1 \u00b7 Stage 1 The data'],
+			['worked_on not_begun working working', 'Check: Not started', 'running a command | R3 and R4 \u00b7 Stage 1 The data'],
+			['checking checking checking checking', 'Check: Checking', 'checking all 4 requirements | Check'],
+			['tried checking worked_on worked_on', 'Check: Checking R2', 'checking R2 | Check, 1 of 4 tried'],
+			['met correcting met met', 'Check: 1 to correct, Corrections: Correcting', 'working | Corrections: R2'],
+			['met checking met met', 'Check: 1 to correct, Corrections: Checking again', 'checking the corrections of R2 | Check'],
+			['met met met met', 'Check: 1 to correct, Corrections: All put right', undefined]
+		]);
+	});
+
+	test('a run that was cut off, or stopped, does not look as if somebody worked on it or it was right', () => {
+		const [cut, stopped, nobody] = [[{ e: 'req_now', working: ['R1'] }, ...look], [{ e: 'req_now', working: ['R1'] }, { e: 'end', state: 'stopped' }], [...look, { e: 'judge', on, n: 1, by: 'program', progress: 'progress', decision: 'continue', why: 'Nobody looked' }, { e: 'end', state: 'not_done' }]] as JobEventInput[][];
+		assert.deepStrictEqual([cut, stopped, nobody].map(more => {
+			const [{ job }] = played(more);
+			return [standsLine(job, false), endBoxNow(job, { kind: 'look', n: 0 }, false).label];
+		}), [['1 worked on, 3 not begun', 'Interrupted'], ['1 worked on, 3 not begun', 'Not run'], ['4 not checked yet', 'Not checked']]);
+	});
+
+	test('what was done and checked for a requirement: by what the record says; what is for all of them, or for none, is under none', () => {
+		const action = (no: number): JobEventInput => ({ e: 'action', on, n: 1, no, tool: 'read_file', target: 'a.txt', state: 'ok' });
+		const c = (n: number, covers: string, what: string): JobEventInput => ({ e: 'case', id: `${on}/C${n}`, covers, what, how: 'look', kind: 'new', by: 'verifier' });
+		const [{ job }] = played([
+			{ e: 'req', id: 'R1', title: 'Red', quote: 'Make it red', doneWhen: ['it is red', 'it opens', 'no error'] }, { e: 'req', id: 'R2', title: 'Blue', quote: 'Make it blue', doneWhen: ['it opens', 'no error'] },
+			{ e: 'req', id: 'R3', title: 'Fast', doneWhen: ['no error'] }, { e: 'req', id: 'R4', title: 'Small', doneWhen: ['no error'] },
+			c(1, 'Make it red', 'it is red'), c(2, 'Make it blue', 'it opens'), c(3, 'somebody', 'no error'), c(4, 'Make it red', 'something else'),
+			action(1), { e: 'req_now', working: ['R1', 'R2'] }, action(2), { e: 'req_now', working: ['R2'] }, action(3), { e: 'req_now', working: ['R1', 'R2', 'R3', 'R4'] }, action(4), { e: 'req_now', working: [] }, action(5)
+		]);
+		assert.deepStrictEqual([[...actionsFor(job)].map(([id, all]) => [id, ...all.map(a => a.no)]), [...casesFor(job)].map(([id, all]) => [id, ...all.map(x => x.id)])],
+			[[['R1', 2], ['R2', 2, 3]], [['R1', `${on}/C1`], ['R2', `${on}/C2`]]]);
+	});
+
+	test('the graph has the stages, what they build on and the check; green is only what was checked', () => {
+		const look = (...more: JobEventInput[]) => {
+			const job = jobOfEvents([...LIST, ...more].map(e => ({ ...e, at: AT })))!;
+			const l = layoutJobGraph(job, { direction: 'down', across: 3 });
+			return [l.boxes.map(b => b.id).join(', '), ...l.edges.map(e => `${e.from} > ${e.to}: ${linkLook(job, e).state}`), slowestLinks(job, l).size];
+		};
+		assert.deepStrictEqual(look(), ['Stage 1, Stage 2, Stage 3, Check', 'Stage 1 > Stage 2: open', 'Stage 1 > Stage 3: open', 'Stage 2 > Stage 3: open', 'Stage 3 > Check: open', 0]);
+		assert.deepStrictEqual(look({ e: 'req_state', id: 'R1', state: 'met' }, { e: 'req_state', id: 'R2', state: 'met' }).slice(1, 4), ['Stage 1 > Stage 2: met', 'Stage 1 > Stage 3: met', 'Stage 2 > Stage 3: open']);
 	});
 
 	test('after the check: as the requirements are, and those that belong to no stage stand behind', () => {

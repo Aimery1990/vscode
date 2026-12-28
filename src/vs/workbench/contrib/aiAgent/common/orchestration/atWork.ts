@@ -3,7 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { childrenOf, countedCases, currentAttempt, currentStep, IAsking, IJob, IJobCase, IJobStep, IJobTask, ITrying, JobEvent, JobRole, leafTasks, planSteps, taskOf, taskOfId } from './jobModel.js';
+import { isCorrecting, lookNow, oneStep, stagesInGraph } from './jobStages.js';
 import { IReplyNow, RepliesNow } from './repliesNow.js';
+import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from '../codingTools.js';
 
 /*
  * UI-234: what is being done at this moment, and since when: the same words in the card, in the full view and on the phone,
@@ -177,6 +179,56 @@ export function jobNow(job: IJob, events: readonly JobEvent[]): IAtWork | undefi
 	}
 	const words: Partial<Record<JobRole, string>> = { planner: 'Planning the work', verifier: job.phase === 'writing' ? 'Checking the answer' : 'Checking the finished work', judge: 'Deciding what to do next', writer: 'Writing the answer' };
 	return a && { words: words[a.role] ?? 'Working', since: since(a) };
+}
+
+const DOES: Readonly<Record<string, string>> = {
+	[RUN_COMMAND_TOOL]: 'running a command', [READ_FILE_TOOL]: 'reading a file', [LOOK_AT_IMAGE_TOOL]: 'looking at a picture', [LIST_FILES_TOOL]: 'looking for files', [SEARCH_FILES_TOOL]: 'searching in the files',
+	[WRITE_FILE_TOOL]: 'writing a file', [EDIT_FILE_TOOL]: 'changing a file', [DELETE_FILE_TOOL]: 'deleting a file'
+};
+
+/** What the calls beside the conversation are for, as oneAi.ts says it (`asks`). */
+const WRITES_LIST = 'write down what was asked for';
+const COMPARES_SEEN = 'compare what was seen with what was asked for';
+
+/** The list of the requirements is being written: there is none yet. */
+export const isListing = (job: IJob) => !!job.oneAi && !job.requirements.length && job.asking.some(a => a.what === WRITES_LIST);
+
+/**
+ * UI-246: what goes on in a job one AI does, in one line for the page and the phone: what it does, and `place`: what for, as
+ * far as the AI said it. Undefined: nothing, or it is another job. `events`: as for beginningNow().
+ */
+export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: RepliesNow, startedAt?: number): (IAtWork & { readonly place?: string }) | undefined {
+	const step = oneStep(job);
+	const a = currentAttempt(step);
+	if (!step || !a || job.end) {
+		return undefined;
+	}
+	const begins = beginningNow(job, events, startedAt);
+	if (begins) {
+		return begins;
+	}
+	const wanted = job.requirements.filter(r => r.state !== 'dropped');
+	const { working, checking, checked } = job.reqsNow;
+	const look = lookNow(job, true);
+	if (look) {
+		const compares = job.asking.find(x => x.what === COMPARES_SEEN);
+		const began = events.findLast(e => e.e === 'checking');
+		const what = checking.length ? listOf(checking) : look === 'corrections' ? `the corrections of ${listOf(job.toCorrect)}` : wanted.length > 1 ? `all ${wanted.length} requirements` : 'the finished work';
+		const place = checking.length + checked.length ? `${checked.length} of ${wanted.length} tried` : undefined;
+		return { ...(compares ? { words: 'comparing what came out with what you asked for', since: since(compares) } : { words: `checking ${what}`, since: began && Date.parse(began.at) }), place: ['Check', place].filter(x => x).join(', ') };
+	}
+	const call = a.actions.findLast(x => x.state === 'running');
+	const began = call && events.findLast(e => e.e === 'action' && e.no === call.no);
+	const reply = call ? undefined : replies?.of('executor', step.id);
+	const doing: IAtWork = call ? { words: DOES[call.tool] ?? `using the tool "${call.tool.replace(/^anyagent_/, '').replace(/_/g, ' ')}"`, since: began && Date.parse(began.at) }
+		: reply ? { words: replyWords(reply, true), since: reply.since } : { words: a.report ? 'finishing' : 'working' };
+	const stage = stagesInGraph(job).find(s => s.stage!.id === job.stageNow);
+	const place = [
+		isCorrecting(job) && job.toCorrect.length ? `Corrections: ${listOf(job.toCorrect)}` : '',
+		working.length ? working.length < wanted.length || wanted.length === 1 ? listOf(working) : 'all requirements' : '',
+		stage ? `${stage.id} ${stage.stage!.title}` : ''
+	].filter(x => x).join(' \u00b7 ');
+	return { ...doing, ...(place ? { place } : {}) };
 }
 
 /** The steps something goes on in now. A finished one too: at the end its tests run again. */

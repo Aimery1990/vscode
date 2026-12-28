@@ -7,6 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { CaseResult, Decision, IJob, IJobAction, IJobRequirement, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
 import { EndBoxState, IEndBox } from '../../common/orchestration/finalCheck.js';
+import { Stands } from '../../common/orchestration/jobStages.js';
 import { failedAtLast, taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
 
@@ -63,7 +64,7 @@ export const STEP_VISUALS: Readonly<Record<StepState, IJobVisual>> = {
 	replaced: { icon: Codicon.circleSlash, tone: 'muted' }
 };
 
-/** UI-242: the two boxes at the end of the graph. Red is only what nobody repairs. */
+/** UI-242, UI-246: the boxes at the end of the graph. Red is only what nobody repairs. */
 const END_BOX_VISUALS: Readonly<Record<EndBoxState, IJobVisual>> = {
 	waiting: { icon: Codicon.checklist, tone: 'muted' },
 	checking: RUNS,
@@ -92,6 +93,25 @@ export function requirementVisual(r: IJobRequirement, live: boolean): IJobVisual
 	const now = r.state === 'open' ? r.now : undefined;
 	return now === 'correcting' && live ? { icon: Codicon.loading, tone: 'run', spin: true } : now === 'not_checked' ? { icon: Codicon.question, tone: 'muted' } : REQUIREMENT_VISUALS[r.state];
 }
+
+/** UI-246: green is only what was checked. */
+const STANDS_VISUALS: Readonly<Record<Stands, IJobVisual>> = {
+	unknown: REQUIREMENT_VISUALS.open,
+	not_begun: REQUIREMENT_VISUALS.open,
+	working: RUNS,
+	worked_on: { icon: Codicon.circleFilled, tone: 'muted' },
+	checking: RUNS,
+	tried: { icon: Codicon.circleFilled, tone: 'muted' },
+	correcting: RUNS,
+	met: REQUIREMENT_VISUALS.met,
+	partly: REQUIREMENT_VISUALS.partly,
+	not_met: REQUIREMENT_VISUALS.not_met,
+	not_checked: { icon: Codicon.question, tone: 'muted' },
+	dropped: REQUIREMENT_VISUALS.dropped
+};
+
+/** Of a requirement or a stage. */
+export const standsVisual = (state: Stands, live: boolean): IJobVisual => stillOr(STANDS_VISUALS[state], live);
 
 export const CASE_VISUALS: Readonly<Record<CaseResult, IJobVisual>> = {
 	pass: { icon: Codicon.check, tone: 'ok' },

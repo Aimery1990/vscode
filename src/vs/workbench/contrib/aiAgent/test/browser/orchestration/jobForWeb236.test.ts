@@ -10,7 +10,7 @@ import { webGraphOfJob } from '../../../browser/orchestration/jobForWeb.js';
 import { CALL_NOT_ENDED } from '../../../browser/orchestration/savedJob.js';
 import { GRAPH_BOX } from '../../../common/orchestration/jobGraphLayout.js';
 import { IWebJob } from '../../../common/orchestration/jobWebSteps.js';
-import { applyJobEvent, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import { applyJobEvent, JobEvent, JobEventInput, newJob, ONE_AI } from '../../../common/orchestration/jobModel.js';
 import { repliesOf } from '../../../common/orchestration/repliesNow.js';
 import { lazyRecordTexts, mapRecordTexts, PROTECTED_NOT_RECORDED } from '../../../common/protectedRecord.js';
 import { WebPart } from '../../../common/webGraph.js';
@@ -48,6 +48,29 @@ const all = (parts: readonly WebPart[]): Exclude<WebPart, string>[] => parts.fla
 
 suite('UI-236: the graph for the phone', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('UI-246: one AI does all of it: the phone sees its stages, and inside of one its requirements', async () => {
+		const events = ([
+			{ e: 'start', id: 'J2', round: 1, request: 'request', flow: ONE_AI },
+			{ e: 'stage', id: 'S1', title: `Read ${SECRET}`, needs: [] }, { e: 'stage', id: 'S2', title: 'The page', needs: ['S1'] },
+			{ e: 'req', id: 'R1', title: 'It is read', doneWhen: [], stage: 'S1' }, { e: 'req', id: 'R2', title: 'It is shown', doneWhen: [], stage: 'S2' },
+			{ e: 'task', id: 'T1', title: 'All of it', serves: ['R1', 'R2'], output: 'change', doneWhen: [], size: 'small', by: 'plan' },
+			{ e: 'plan', task: 'T1', v: 1, by: 'program' }, { e: 'step', id: 'T1/S1', title: 'All of it', expected: [] }, { e: 'phase', phase: 'working' }, { e: 'attempt', on: 'T1/S1', n: 1, start: 'first' },
+			{ e: 'req_now', working: ['R2'] }, { e: 'stage_now', id: 'S2' }, { e: 'action', on: 'T1/S1', n: 1, no: 7, tool: 'anyagent_read_file', target: `${SECRET}/plan.txt`, state: 'ok' }
+		] as JobEventInput[]).map((e): JobEvent => ({ ...e, at: AT } as JobEvent));
+		const job = newJob('J2', AT, 'request');
+		events.forEach(e => applyJobEvent(job, e));
+		const w: IWebJob = { ...run(), job, events };
+		const { head, graph } = await webGraphOfJob(w, { width: 360 }, safe);
+		const { boxes } = graph!;
+		const inside = (await webGraphOfJob(w, { width: 360, task: 'Stage 2' }, safe)).task!;
+		assert.deepStrictEqual([boxes.map(b => `${b.id} ${b.title}`.trim()), inside.id, /It is shown/.test(inside.parts.map(words).join()), /It is read/.test(inside.parts.map(words).join())],
+			[['Stage 1 Read [protected]/plan.txt', 'Stage 2 The page', 'Check'], 'Stage 2', true, false]);
+		const line = head!.map(words).join(' ');
+		assert.ok(/R2 \u00b7 Stage 2 The page/.test(line) && /1 being worked on, 1 not begun/.test(line), line);
+		const open = (await webGraphOfJob(w, { width: 360, task: 'Stage 2', open: ['f:R2', 'f:R2:7'] }, safe)).task!.parts.map(words).join(' ');
+		assert.ok(/1 action/.test(open) && /\[protected\]\/plan\.txt/.test(open) && !open.includes(SECRET), open);
+	});
 
 	test('the tasks have the places, words, icons and lines of the graph on the computer, and it says how far the work is', async () => {
 		const g = await webGraphOfJob(run(), { width: 360 }, safe);

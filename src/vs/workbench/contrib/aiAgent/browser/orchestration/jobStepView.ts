@@ -407,6 +407,10 @@ function actionParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, 
 	];
 }
 
+/** A call on one line, which nothing opens. */
+export const callLine = (s: IJobScreen, a: IJobAction, since = s.callSince(a.no)): IKeyedPart =>
+	({ key: String(a.no), sig: sigOf(callSig(s, a), since), create: () => $('div.job-last-call', undefined, callIcon(s, a), rowWords(callWords(a), since === undefined ? said(callStateWords(s, a)) : [s.clock(since)])) });
+
 /** So many of the newest calls (all of them are in the row that opens). */
 const NOW_CALLS = 200;
 const NOW_CALLS_SHORT = 30;
@@ -426,7 +430,7 @@ export function callsNow(s: IJobScreen, calls: readonly IJobAction[]): IKeyedPar
 			return [
 				...(a.said ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
 				...(words ? [{ key: `why ${a.no}`, sig: words, create: () => $('div.job-small', undefined, words) }] : []),
-				{ key: String(a.no), sig: sigOf(callSig(s, a), since), create: () => $('div.job-last-call', undefined, callIcon(s, a), rowWords(callWords(a), since === undefined ? said(callStateWords(s, a)) : [s.clock(since)])) }
+				callLine(s, a, since)
 			];
 		}))
 	}] : [];
@@ -489,18 +493,20 @@ function sameWords(a: IJobAttempt, same: readonly IJobCase[]): string {
 	return `${same.length} same as before${passed === same.length ? '' : `: ${passed ? `${passed} passed, ` : ''}${same.length - passed} not judged`}`;
 }
 
-function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase): IKeyedPart {
+/** `under`: the row stands under a requirement, with a name of its own there, and says how it stands. */
+export function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase, under?: { readonly key: string; readonly stands: string | Toned }): IKeyedPart {
 	const got = outcomeOf(a, c.id);
 	const now = testAt(s, step, a, c, !!got);
 	const from = stepOfId(c.id) === step.id ? 0 : planSteps(task).findIndex(x => x.id === stepOfId(c.id)) + 1;
 	const words = said(from ? `from step ${from}` : '', c.out && a !== currentAttempt(step) ? 'taken out later' : '', isStillCounting(got) ? 'not run again' : '', HOW_WORDS[c.how]);
+	const stands = under ? [under.stands] : [];
 	const old = c.replaces ? caseIn(task, c.replaces) : undefined;
 	// (a reason may name another test)
 	const reason = (text: string) => wholeIds(task, step.id, text);
 	const late = !c.late ? '' : old ? `Added later instead of "${old.what}"${old.out ? `: ${reason(old.out.why)}` : ''}` : 'Added later: the work had begun already';
 	return fold(s, {
-		key: caseKey(step, a, c.id), cls: 'job-case', attrs: { 'data-case': c.id, 'data-got': got?.got ?? '' }, sig: sigOf(c.what, got?.got, words, late, now),
-		row: () => [jobIcon(now ? now.waits ? WAITS : TESTED_NOW : got ? CASE_VISUALS[got.got] : NOT_TESTED), rowWords([c.what], [...(now ? nowParts(s, now) : []), ...words], linked(s, late))],
+		key: under?.key ?? caseKey(step, a, c.id), cls: 'job-case', attrs: { 'data-case': c.id, 'data-got': got?.got ?? '' }, sig: sigOf(c.what, got?.got, stands, words, late, now),
+		row: () => [jobIcon(now ? now.waits ? WAITS : TESTED_NOW : got ? CASE_VISUALS[got.got] : NOT_TESTED), rowWords([c.what], [...(now ? nowParts(s, now) : []), ...stands, ...words], linked(s, late))],
 		body: () => caseFacts(s, c, got && { ...got, why: got.why && reason(got.why) })
 	});
 }
@@ -631,8 +637,8 @@ function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Tone
 
 export const stepKey = (id: string) => `s:${id}`;
 
-/** `name`: "Step 2", its place in the plan it is shown in. */
-export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: string): IKeyedPart {
+/** `name`: "Step 2", its place in the plan it is shown in. `title`: what stands behind it. */
+export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: string, title = step.title): IKeyedPart {
 	// (a task that was set aside, or waits for an answer, leaves its step where it is: nothing turns there)
 	const waits = s.live && task.state === 'blocked';
 	const visual = stepVisual(step, s.live && !waits);
@@ -642,8 +648,8 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	const note = open.length ? `Not checked: ${inOneLine(open)}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
 	return fold(s, {
 		key: stepKey(step.id), cls: 'job-step', attrs: { 'data-step': step.id, 'data-state': step.state },
-		sig: sigOf(name, step.title, visual.icon.id, visual.tone, now ? 'now' : stands, note), now,
-		row: () => [jobIcon(visual), rowWords([idWords(name), ` ${step.title}`], now ? 'now' : stands.filter((x): x is string | Toned => !isAtWork(x)), linked(s, note))],
+		sig: sigOf(name, title, visual.icon.id, visual.tone, now ? 'now' : stands, note), now,
+		row: () => [jobIcon(visual), rowWords([idWords(name), ...(title ? [` ${title}`] : [])], now ? 'now' : stands.filter((x): x is string | Toned => !isAtWork(x)), linked(s, note))],
 		body: () => stepBody(s, task, step)
 	});
 }

@@ -5,6 +5,7 @@
 import { checksThatAdded, endBoxes, endBoxId, endBoxNow, endBoxOf, IEndBox } from './finalCheck.js';
 import { IOneAfterTheOther, oneAfterTheOther } from './jobGraph.js';
 import { IJob, IJobNeed, IJobTask, isEnded, NeedKind, NeedState, taskOf } from './jobModel.js';
+import { stagesAsTasks, stagesInGraph } from './jobStages.js';
 import { isNotNeeded } from './jobText.js';
 
 /*
@@ -17,6 +18,8 @@ import { isNotNeeded } from './jobText.js';
  * - Tasks that change the same files are worked on one after the other: a line shows it where no other one says it (UI-242).
  * - Behind the last tasks stand the tests that run again and the final check, and behind the tasks it added the next ones
  *   (finalCheck.ts).
+ * - The work of one AI is one task: when its requirements have stages, the stages are the boxes, with the check and
+ *   the corrections behind them (UI-246).
  * - Boxes stand in rows ("down"; columns for "right"). A box is behind everything it needs; the boxes of a row do not
  *   need each other. More boxes than `across` become several rows.
  * - A line that has to pass a row does it in a lane between the boxes. Lines from the same box, or to the same box, share
@@ -100,15 +103,17 @@ export function boxesAcross(direction: GraphDirection, room: number): number {
 
 // ----- the boxes and what they need -----
 
+type TreeTask = Pick<IJobTask, 'id' | 'needs'> & Partial<Pick<IJobTask, 'parent' | 'join'>>;
+
 /** The tasks of a job as a tree, with the boxes that stand for each of them. */
 class TaskTree {
-	private readonly tasks = new Map<string, IJobTask>();
+	private readonly tasks = new Map<string, TreeTask>();
 	private readonly parents = new Map<string, string>();
-	private readonly parts = new Map<string, IJobTask[]>();
+	private readonly parts = new Map<string, TreeTask[]>();
 	readonly boxes: readonly string[];
 
-	constructor(job: IJob) {
-		for (const t of job.tasks) {
+	constructor(tasks: readonly TreeTask[]) {
+		for (const t of tasks) {
 			// (a parent stands before its parts; one that comes later is a damaged record: so the tree cannot have a circle)
 			const parent = t.parent !== undefined ? this.tasks.get(t.parent) : undefined;
 			if (parent) {
@@ -120,11 +125,11 @@ class TaskTree {
 		this.boxes = [...this.tasks.values()].filter(t => this.isBox(t)).map(t => t.id);
 	}
 
-	private partsOf(t: IJobTask): readonly IJobTask[] {
+	private partsOf(t: TreeTask): readonly TreeTask[] {
 		return this.parts.get(t.id) ?? [];
 	}
 
-	private isBox(t: IJobTask): boolean {
+	private isBox(t: TreeTask): boolean {
 		return !this.parts.has(t.id) || !!t.join?.trim();
 	}
 
@@ -150,18 +155,18 @@ class TaskTree {
 	}
 
 	/** The boxes where the work on a task begins: a part that waits for another one inside the same task is none. */
-	private first(t: IJobTask): string[] {
+	private first(t: TreeTask): string[] {
 		const parts = this.partsOf(t);
 		const free = parts.filter(p => !p.needs.some(n => this.holds(t.id, n.on) && !this.related(p.id, n.on)));
 		return parts.length ? orAll(free, parts).flatMap(p => this.first(p)) : [t.id];
 	}
 
 	/** The boxes that have to end before a task is finished. */
-	private last(t: IJobTask): string[] {
+	private last(t: TreeTask): string[] {
 		return this.isBox(t) ? [t.id] : this.lastParts(t);
 	}
 
-	private lastParts(t: IJobTask): string[] {
+	private lastParts(t: TreeTask): string[] {
 		const parts = this.partsOf(t);
 		const needed = new Set(parts.flatMap(p => p.needs.filter(n => n.on !== p.id).map(n => n.on)));
 		return orAll(parts.filter(p => !needed.has(p.id)), parts).flatMap(p => this.last(p));
@@ -264,6 +269,11 @@ function needsOf(job: IJob, l: IGraphLink): IJobNeed[] {
 
 /** What a line says now. `parts`: the later task puts together what the earlier one, its part, made. */
 export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 'parts'; readonly state: NeedState } {
+	const stage = stagesInGraph(job).find(s => s.id === l.from);
+	if (stage) {
+		// (no stage waits for another one: green when the work it stands for was checked)
+		return { kind: l.by === 'check' ? 'completion' : 'data', state: stage.state === 'met' ? 'met' : 'open' };
+	}
 	const needs = needsOf(job, l);
 	const from = taskOf(job, l.from);
 	if (l.by === 'files') {
@@ -288,7 +298,8 @@ export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 
 
 /** Everything the layout reads: the same text gives the same layout. */
 export function graphShape(job: IJob, order = oneAfterTheOther(job)): string {
-	return JSON.stringify([job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]), checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.length), order.map(p => [p.from, p.to])]);
+	const stages = stagesAsTasks(job);
+	return JSON.stringify(stages.length ? [stages, endBoxes(job).flat().length] : [job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]), checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.length), order.map(p => [p.from, p.to])]);
 }
 
 /**
@@ -612,12 +623,14 @@ function conditionsOf(job: IJob, links: readonly IGraphLink[]): Map<string, Set<
 
 /** `order`: of the job itself, when `job` is a copy without protected words. */
 export function layoutJobGraph(job: IJob, o: IGraphOptions, order = oneAfterTheOther(job)): IJobGraphLayout {
-	const tree = new TaskTree(job);
+	const stages = stagesAsTasks(job);
+	const tree = new TaskTree(stages.length ? stages : job.tasks);
 	if (!tree.boxes.length) {
 		return { width: 0, height: 0, boxes: [], edges: [], conditions: [] };
 	}
 	const size = SIZES[o.direction];
-	const { boxes, links } = tree.withChecks(checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.map(endBoxId)), order);
+	const atEnd = endBoxes(job);
+	const { boxes, links } = tree.withChecks(stages.length ? [] : checksThatAdded(job).map(l => l.added), atEnd.map(e => e.map(endBoxId)), stages.length ? [] : order);
 	const { order: sequence, back } = sorted(boxes, links);
 	const rowOf = rowsOf(boxes, sequence, links.filter(l => !back.has(l)), o.across);
 	const { rows, ways } = nodesOf(boxes, rowOf, links.map(l => back.has(l) ? { top: l.to, bottom: l.from } : { top: l.from, bottom: l.to }));
@@ -656,7 +669,7 @@ export function layoutJobGraph(job: IJob, o: IGraphOptions, order = oneAfterTheO
 				}), point)
 		};
 	});
-	const ends = new Map(endBoxes(job).flat().map(e => [endBoxId(e), e]));
+	const ends = new Map(atEnd.flat().map(e => [endBoxId(e), e]));
 	const boxOf = new Map(rows.flat().filter(n => n.box).map(n => [n.box!, n]));
 	return {
 		width: o.direction === 'down' ? across : along,
