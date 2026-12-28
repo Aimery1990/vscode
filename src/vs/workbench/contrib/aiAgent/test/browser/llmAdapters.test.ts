@@ -83,7 +83,7 @@ suite('CI-140 provider adapters and reasoning strength', () => {
 
 	test('Anthropic newer models: thinking adaptive + output_config.effort; older: thinking budget below max_tokens; claude-3-5: nothing', async () => {
 		const a = await run(p('anthropic', 'claude-opus-5-5'), 'low', [{ text: 'ok' }]);
-		assert.deepStrictEqual(a.body().thinking, { type: 'adaptive' });
+		assert.deepStrictEqual(a.body().thinking, { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } });
 		assert.deepStrictEqual(a.body().output_config, { effort: 'low' });
 		assert.strictEqual(a.transport.requests[0].headers['x-api-key'], KEY);
 		const b = await run(p('anthropic', 'claude-haiku-4-5-20251001'), 'high', [{ text: 'ok' }]);

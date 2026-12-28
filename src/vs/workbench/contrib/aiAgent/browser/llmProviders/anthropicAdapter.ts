@@ -19,6 +19,23 @@ export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_VERSION = '2023-06-01';
 const DEFAULT_MAX_TOKENS = 16384;
 
+/*
+ * CI-301: the newer models bind a thinking block to all that stood before it (tools, system prompt, messages). A long run
+ * shortens old tool results and changes its tools, and then the next request was refused (400). With this setting the
+ * server leaves such a block out instead. https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+ */
+const BINDING_BETA = 'thinking-binding-controls-2026-08-01';
+const BINDING = { prefix_mismatch_behavior: 'drop_block' };
+
+/** The models that check it: Opus, Sonnet and Haiku from 5.5, Fable and Mythos from 5.1. All of them think adaptively. */
+export function bindsThinking(model: string): boolean {
+	const [, name, major, minor] = /claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(model.toLowerCase()) ?? [];
+	return !!name && Number(major) * 100 + Number(minor ?? 0) >= (name === 'fable' || name === 'mythos' ? 501 : 505);
+}
+
+const isOfOtherConversation = (e: LlmHttpError) => e.status === 400 && /bound to a different conversation/i.test(e.message);
+const isBindingRefused = (e: LlmHttpError) => e.status === 400 && /block_binding|thinking-binding-controls/i.test(e.message);
+
 interface IBlock { type: string;[key: string]: unknown }
 
 const imageBlock = (i: IAgentImage): IBlock => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } });
@@ -60,6 +77,8 @@ export class AnthropicAdapter implements ILlmAdapter {
 	private readonly thinking: ThinkingSession;
 	/** CI-273: a model with a smaller output limit than a high strength asks for */
 	private smallLimit = false;
+	/** CI-301: the setting for changed conversations is sent. */
+	private binding: boolean;
 	/** UI-145: the images of the current user message (emptied when the model refuses them). */
 	private images: readonly IAgentImage[];
 	private readonly current: { role: 'user' | 'assistant'; content: string | IBlock[] };
@@ -78,6 +97,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 		if (this.images.length) {
 			this.current.content = [...this.images.map(imageBlock), { type: 'text', text: this.currentText }];
 		}
+		this.binding = bindsThinking(options.provider.model);
 		this.thinking = new ThinkingSession({ ...options.provider, providerId: 'anthropic' }, options.effort, 'chat');
 	}
 
@@ -124,9 +144,23 @@ export class AnthropicAdapter implements ILlmAdapter {
 			...(this.options.tools.length > 0 ? { tools: this.options.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) } : {}),
 			// UI-185: text only (the tools stay defined: the conversation has tool calls)
 			...(this.toolsOff && this.options.tools.length > 0 ? { tool_choice: { type: 'none' } } : {}),
-			...(thinking ? { thinking: thinking.thinking } : {}),
+			...(this.binding ? { thinking: { ...(thinking?.thinking ?? { type: 'adaptive' }), block_binding: BINDING } } : thinking ? { thinking: thinking.thinking } : {}),
 			...(thinking?.output_config ? { output_config: thinking.output_config } : {})
 		};
+	}
+
+	/** CI-301: the thinking of all earlier turns is left out (all or none: the server checks them together). False: there was none. */
+	private leaveOutThinking(): boolean {
+		let any = false;
+		for (const m of this.messages) {
+			if (m.role === 'assistant' && Array.isArray(m.content)) {
+				const rest = m.content.filter(b => b.type !== 'thinking' && b.type !== 'redacted_thinking');
+				any ||= rest.length < m.content.length;
+				// (a turn that was only thinking has nothing left, and an empty one is refused)
+				m.content = rest.length ? rest : [{ type: 'text', text: '(no text)' }];
+			}
+		}
+		return any;
 	}
 
 	/** UI-185: the model may only write text now */
@@ -145,8 +179,8 @@ export class AnthropicAdapter implements ILlmAdapter {
 	}
 
 	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
-		const headers = { 'Content-Type': 'application/json', 'x-api-key': this.options.provider.apiKey, 'anthropic-version': ANTHROPIC_VERSION };
-		const send = (callSite: string) => postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers, this.body(), ctx.token, 'ANTHROPIC API', callSite);
+		const headers = () => ({ 'Content-Type': 'application/json', 'x-api-key': this.options.provider.apiKey, 'anthropic-version': ANTHROPIC_VERSION, ...(this.binding ? { 'anthropic-beta': BINDING_BETA } : {}) });
+		const send = (callSite: string) => postJson(this.options.transport, ANTHROPIC_MESSAGES_URL, headers(), this.body(), ctx.token, 'ANTHROPIC API', callSite);
 		let response: IRequestContext | undefined;
 		for (let callSite = 'aiAgent.anthropic'; !response;) {
 			try {
@@ -155,7 +189,12 @@ export class AnthropicAdapter implements ILlmAdapter {
 				if (!(err instanceof LlmHttpError)) {
 					throw err;
 				}
-				if (isImageRejection(err.status, err.message) && this.pictures.refuse(err.message, this.images.length, t => ctx.onNotice(t))) {
+				if (isOfOtherConversation(err) && this.leaveOutThinking()) {
+					callSite = 'aiAgent.anthropic.withoutOldThinking';
+				} else if (this.binding && isBindingRefused(err)) {
+					this.binding = false;
+					callSite = 'aiAgent.anthropic.noBinding';
+				} else if (isImageRejection(err.status, err.message) && this.pictures.refuse(err.message, this.images.length, t => ctx.onNotice(t))) {
 					callSite = 'aiAgent.anthropic.fewerPictures';
 				} else if (this.images.length && isImageRejection(err.status, err.message)) {
 					// UI-145: the model takes no images: the message once more without them, with a visible notice
