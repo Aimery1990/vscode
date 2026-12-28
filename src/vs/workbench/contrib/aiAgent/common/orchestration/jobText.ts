@@ -49,7 +49,7 @@ const PROGRESS_LABELS: Readonly<Record<ProgressClass, string>> = {
 	progress: 'Good progress', partial: 'Some progress', none: 'No progress', stagnation: 'No progress, again', regression: 'Something that worked is broken now', blocked: 'Cannot go on'
 };
 const PHASE_LABELS: Readonly<Record<JobPhase, string>> = { planning: 'Planning', working: 'Working', accepting: 'Final check', writing: 'Writing the answer', ended: 'Ended' };
-const END_LABELS: Readonly<Record<JobEnd, string>> = { done: 'Done', not_done: 'Not finished', stopped: 'Stopped', error: 'Failed' };
+const END_LABELS: Readonly<Record<JobEnd, string>> = { done: 'Done', not_done: 'Goal not reached', stopped: 'Stopped', error: 'Failed' };
 
 const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim();
 const clip = (t: string, max: number) => t.length > max ? `${t.slice(0, max - 3)}...` : t;

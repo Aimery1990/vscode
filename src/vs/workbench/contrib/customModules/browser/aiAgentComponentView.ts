@@ -20,7 +20,7 @@ import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { thingsToLookAt } from '../../aiAgent/common/deliveryState.js';
 import { NoteTone, noteTone } from '../../aiAgent/common/noteTone.js';
@@ -1079,8 +1079,8 @@ const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
 	command: ''
 };
 
-/** UI-223: a record at the bottom of the card, closed until the user opens it; what is in it is made only then. Looks like the rows of the job. `tone`: the colour of its title. */
-function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, body: () => readonly IKeyedPart[], budget: DrawBudget | undefined, copy?: () => HTMLElement, tone?: NoteTone): IKeyedPart {
+/** UI-223: a record at the bottom of the card, closed until the user opens it; what is in it is made only then (`isSmall`: at once). Looks like the rows of the job. `tone`: the colour of its title. */
+function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, body: () => readonly IKeyedPart[], budget: DrawBudget | undefined, copy?: () => HTMLElement, tone?: NoteTone, isSmall?: boolean): IKeyedPart {
 	const { opened } = view.kept;
 	const set = (open: boolean) => {
 		if (opened.has(key) !== open) {
@@ -1098,7 +1098,7 @@ function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, 
 			const el = $<HTMLDetailsElement>(`details.job-fold.job-record.${cls}`);
 			// (opened by something else than a click, for example a search in the page)
 			el.ontoggle = () => {
-				if (el.parentElement === view.root) {
+				if (view.root.contains(el)) {
 					set(el.open);
 				}
 			};
@@ -1129,7 +1129,7 @@ function recordPart(view: IRunView, key: RecordKey, cls: string, title: string, 
 						}
 					}
 				},
-				...(open ? [{ key: 'body', sig: '', create: () => $('div.job-body'), update: (box: HTMLElement) => drawKeyed(box, body(), budget) }] : [])
+				...(open || isSmall ? [{ key: 'body', sig: '', create: () => $('div.job-body'), update: (box: HTMLElement) => drawKeyed(box, body(), budget) }] : [])
 			]);
 		}
 	};
@@ -1394,26 +1394,37 @@ function formatRunTime(iso: string): string {
 }
 
 /** "Original error:" and the error as it came. */
-function appendOriginalError(box: HTMLElement, original: string): void {
-	append(box, $('div.ai-agent-error-original-label', { style: HINT_STYLE }, 'Original error:'));
-	append(box, $('pre.ai-agent-error-original', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, maskSecretsInTextForWeb(original)));
+function appendOriginalError(box: HTMLElement, original: string, copy?: ICopyContext): void {
+	const text = maskSecretsInTextForWeb(original);
+	const points = pointsOfError(text);
+	append(box, $('div.ai-agent-error-original-label', { style: HINT_STYLE }, $('span', undefined, 'Original error:'),
+		...(copy ? [copyIconButton(copy, 'error', 'Copy the original error', 'Copy the original error', 'ai-agent-copy-error', true, () => text)] : [])));
+	append(box, points ? $('div.ai-agent-error-original.ai-agent-error-points', undefined, ...points.map(errorPoint))
+		: $('pre.ai-agent-error-original', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, text));
+}
+
+/** UI-249: a requirement that is open: one line, all of its text when it is opened. */
+function errorPoint({ title, state, text }: IErrorPoint): HTMLElement {
+	return $('details.ai-agent-error-point', undefined,
+		$('summary', { title }, $(`span${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), $('span.ai-agent-error-point-title', undefined, title), $('span.ai-agent-error-point-state', undefined, state)),
+		$('div.ai-agent-error-point-text', undefined, text));
 }
 
 /**
  * CI-152: a failed / stopped run's error: one plain sentence first, then "Original error:" with the error as it came
  * (secrets masked), never left out.
  */
-function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord): void {
+function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord, copy: ICopyContext): void {
 	const { sentence, original } = explainAiAgentError(rec.stopReason, rec.error);
-	renderErrorBox(parent, sentence, original);
+	renderErrorBox(parent, sentence, original, copy);
 }
 
-function renderErrorBox(parent: HTMLElement, sentence: string, original: string | undefined): void {
+function renderErrorBox(parent: HTMLElement, sentence: string, original: string | undefined, copy?: ICopyContext): void {
 	const box = append(parent, $('div.ai-agent-error', { role: 'alert', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px;' }));
 	append(box, $('div.ai-agent-error-sentence', { style: 'display: flex; gap: 6px; align-items: flex-start; color: var(--vscode-errorForeground);' },
 		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px;' }), $('span', undefined, sentence)));
 	if (original) {
-		appendOriginalError(box, original);
+		appendOriginalError(box, original, copy);
 	}
 }
 
@@ -1605,6 +1616,7 @@ function drawJob(view: IRunView): JobPanelState | undefined {
 	if (store || ref) {
 		return jobPanelOf(view).draw({
 			running: state.running, store, ref, folder: logFolderOf(state), at: (state.interrupted?.progress.savedAt ?? state.record?.lastExecuted),
+			isWhySaid: !state.running && !!state.record && state.record.stopReason !== 'done',
 			logs: state.runList instanceof AiAgentRunHistory ? state.runList.place.base : undefined
 		});
 	}
@@ -1881,13 +1893,11 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 				return statusRow;
 			}, update: row => setText(row.lastElementChild ?? row, statusText)
 		});
-		// CI-191: tokens with the cached part, the rounds of a continued task and the saved progress
+		// CI-191: the rounds of a continued task and the saved progress
 		parts.push(stillBy('usage', [state.round, state.cached], host => renderUsageAndProgress(host, state, rec)));
 		// CI-168: the tools the run used
 		const tools = state.running ? toolsUsedOfTrace(state.trace) : (rec!.trace.length ? toolsUsedOfTrace(rec!.trace) : (state.toolsUsed ?? []));
-		if (tools.length) {
-			parts.push(still('tools', tools, () => $('div.ai-agent-tools-used', { style: `${HINT_STYLE} word-break: break-word;` }, `Tools used: ${tools.join(', ')}`)));
-		}
+		parts.push(...usePart(view, rec, tools));
 	}
 	if (state.openLog) {
 		parts.push(still('log', state.runList?.key, () => {
@@ -1917,7 +1927,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		});
 	}
 	if (rec && !done) {
-		parts.push(stillBy('error', '', host => renderRunError(host, rec)));
+		parts.push(stillBy('error', '', host => renderRunError(host, rec, view.copy)));
 	}
 	if (state.running && state.permissionRequest) {
 		// CI-202: the run waits for the user's answer (the same request view as Agent Central). CI-248: made once per
@@ -2062,7 +2072,7 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 	return item;
 }
 
-type RecordKey = 'notes' | 'changes' | 'steps' | 'look';
+type RecordKey = 'notes' | 'changes' | 'steps' | 'look' | 'use';
 
 /** UI-175: what the user opened in a running card (the step list, step rows, "Show all N" lists), kept across re-renders. */
 interface IOpenState {
@@ -2154,6 +2164,17 @@ function fullNumber(n: number): string {
  * CI-191: under the status line: the tokens of the run with the cached part and what counted toward the limit; for a
  * continued task the round and the totals of all rounds; when the run saved its progress, what Continue does.
  */
+/** UI-249: the tokens (CI-191: with the cached part), those of each model (CI-193) and the tools: one line, closed until the user opens it. */
+function usePart(view: IRunView, rec: IAiAgentRunRecord | undefined, tools: readonly string[]): IKeyedPart[] {
+	const { tokens, models } = rec ? aiAgentUsageLines(rec) : {};
+	const line = (key: string, cls: string, text: string | undefined, attrs?: Record<string, string>) => text ? [still(key, text, () => $(`div.${cls}`, { style: `${HINT_STYLE} overflow-wrap: anywhere;`, ...attrs }, text))] : [];
+	const lines = [
+		...line('tokens', 'ai-agent-usage-line', tokens, { 'data-cached': String(rec?.usage.cached ?? 0) }), ...line('models', 'ai-agent-usage-models', models),
+		...line('tools', 'ai-agent-tools-used', tools.length ? `Tools used: ${tools.join(', ')}` : undefined)
+	];
+	return lines.length ? [recordPart(view, 'use', 'ai-agent-use', !tools.length ? 'Tokens' : tokens ? `Tokens and tools used (${tools.length})` : `Tools used (${tools.length})`, () => lines, undefined, undefined, 'info', true)] : [];
+}
+
 function renderUsageAndProgress(section: HTMLElement, state: IAiAgentRunViewState, rec: IAiAgentRunRecord | undefined): void {
 	const lines = append(section, $('div.ai-agent-usage', { style: `${HINT_STYLE} display: flex; flex-direction: column; gap: 2px;` }));
 	if (state.running) {
@@ -2166,13 +2187,6 @@ function renderUsageAndProgress(section: HTMLElement, state: IAiAgentRunViewStat
 		return;
 	}
 	const usage = aiAgentUsageLines(rec);
-	if (usage.tokens) {
-		append(lines, $('div.ai-agent-usage-line', { 'data-cached': String(rec.usage.cached ?? 0) }, usage.tokens));
-	}
-	if (usage.models) {
-		// CI-193: the tokens of each model (the selected model; the Fast model of look-ups and notes)
-		append(lines, $('div.ai-agent-usage-models', { style: 'overflow-wrap: anywhere;' }, usage.models));
-	}
 	if (usage.rounds) {
 		append(lines, $('div.ai-agent-rounds-line', { 'data-round': String(rec.round) }, usage.rounds));
 	}

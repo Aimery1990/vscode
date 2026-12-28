@@ -16,7 +16,7 @@ import { lazyRecordTexts, PROTECTED_NOT_RECORDED } from '../../common/protectedR
 import { IWebGraph, IWebGraphPicture, IWebGraphRequest, WebPart } from '../../common/webGraph.js';
 import { boxWords, lineHeight, WIDE } from './jobGraphView.js';
 import { stepKey } from './jobStepView.js';
-import { callOfRow, JobView, kindKey, openChecks } from './jobView.js';
+import { callOfRow, JobView, kindKey } from './jobView.js';
 
 /*
  * UI-236 (ANYAG-1184): the graph of the tasks and the inside of a task for the phone. Both are what this computer shows:
@@ -55,7 +55,7 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask:
 	if (!t && !stage && endBoxOf(w.job, request.task) === undefined) {
 		return { ...base, none: 'This task is not there any more.' };
 	}
-	const open = request.open ?? [...(t ? openAtFirst(w.job, t) : []), ...openChecks(stage?.requirements ?? (t && oneStep(w.job) ? w.job.requirements : []))];
+	const open = request.open ?? (t ? openAtFirst(w.job, t) : []);
 	const calls = new Map<number, string | undefined>();
 	for (const key of open) {
 		const no = callOfRow(key);

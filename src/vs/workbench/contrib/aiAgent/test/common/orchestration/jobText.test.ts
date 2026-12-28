@@ -62,7 +62,7 @@ suite('Agent engine: the words about a job', () => {
 		const job = newJob('j', '', 'Do it');
 		const phases: Record<JobPhase, string> = { planning: 'Planning', working: 'Working', accepting: 'Final check', writing: 'Writing the answer', ended: 'Ended' };
 		assert.deepStrictEqual(each(phases, phase => jobStateWords({ ...job, phase }).label), phases);
-		const ends: Record<JobEnd, string> = { done: 'Done', not_done: 'Not finished', stopped: 'Stopped', error: 'Failed' };
+		const ends: Record<JobEnd, string> = { done: 'Done', not_done: 'Goal not reached', stopped: 'Stopped', error: 'Failed' };
 		assert.deepStrictEqual(each(ends, state => jobStateWords({ ...job, end: { state, at: '', why: 'So' } })), each(ends, s => ({ label: ends[s], why: 'So' })));
 	});
 
@@ -429,7 +429,7 @@ suite('Agent engine: the words about a job', () => {
 				[{ e: 'reading', of: 'rules.md', points: 0, wrong: [], why: [] }, undefined]
 			],
 			note: [[{ e: 'note', text: 'So\nit is.' }, 'note: So it is'], [{ e: 'note', text: 'x'.repeat(900) }, `note: ${'x'.repeat(497)}...`]],
-			end: [[{ e: 'end', state: 'not_done', why: 'No key' }, 'state: The work ended: Not finished. No key.']]
+			end: [[{ e: 'end', state: 'not_done', why: 'No key' }, 'state: The work ended: Goal not reached. No key.']]
 		};
 		for (const [e, cases] of Object.entries(lines)) {
 			const got = cases.map(([ev]) => historyLine(j.job, { ...ev, at: '2027-01-01T00:00:00.000Z' } as JobEvent));

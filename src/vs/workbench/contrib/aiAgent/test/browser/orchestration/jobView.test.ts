@@ -637,8 +637,10 @@ suite('Agent engine: the view of a job', () => {
 		const got = (n: number, is: 'pass' | 'fail' | 'not_run'): JobEventInput => ({ e: 'got', on, n: 1, id: `${on}/C${n}`, got: is, evidence: `seen ${n}` });
 		const after = draw(got(1, 'pass'), got(2, 'fail'), got(3, 'not_run'), met(1), met(4), { e: 'req_state', id: 'R2', state: 'not_met' }, { e: 'req_state', id: 'R3', state: 'open', now: 'not_checked' }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' });
 		assert.deepStrictEqual(after.each, [
-			'Met | What the AI did for itStep 11 action | How it was checked1 checkall passed', 'Not met | What the AI did for itStep 1, Step 22 actions | v How it was checked1 check1 failed', 'Not checked | How it was checked1 check1 not tried', 'Met'
+			'Met | What the AI did for itStep 11 action | How it was checked1 checkall passed', 'Not met | What the AI did for itStep 1, Step 22 actions | How it was checked1 check1 failed', 'Not checked | How it was checked1 check1 not tried', 'Met'
 		]);
+		// (UI-249: also what failed is closed: the line "Missing" says it)
+		v.click('.job-req[data-req="R2"] > .job-checks > summary');
 		v.click('.job-req[data-req="R2"] .job-checks .job-case > summary');
 		assert.ok(/seen 2/.test(textOf(v.one('.job-req[data-req="R2"] .job-checks')!.querySelector('.job-body'))) || v.one('.job-checks pre')?.textContent === 'seen 2');
 		v.click('.job-req[data-req="R2"] > .job-checks > summary');
@@ -877,7 +879,7 @@ suite('Agent engine: the view of a job', () => {
 	test('a job that ended with a question: only the box asks it; the words of the states are those of the tasks; the attempt before is one click away', () => {
 		const v = show(played(samples.bigJob()));
 		v.kind('tasks');
-		assert.deepStrictEqual([v.texts('.job-state'), v.all('.job-question').length, v.all('.job-end-why').length, v.texts('.job-filter')], [['Not finished'], 1, 0, ['All 7', 'Waiting 2', 'Done conditionally 1', 'Done 3', 'Not needed 1']]);
+		assert.deepStrictEqual([v.texts('.job-state'), v.all('.job-question').length, v.all('.job-end-why').length, v.texts('.job-filter')], [['Goal not reached'], 1, 0, ['All 7', 'Waiting 2', 'Done conditionally 1', 'Done 3', 'Not needed 1']]);
 		v.view.reveal('T1/S1');
 		assert.deepStrictEqual(v.texts('.job-target > .job-body > .job-attempt > summary').map(t => t.replace(/ at [\d:]{8}/, ' ')), ['Attempt 1 First try 1 of 2 tests passedTry again']);
 	});

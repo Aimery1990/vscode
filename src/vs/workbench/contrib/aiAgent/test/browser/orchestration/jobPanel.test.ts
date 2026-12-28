@@ -73,7 +73,7 @@ suite('Agent engine: the job of a run on the screen', () => {
 		const first = panel(files);
 		assert.deepStrictEqual([first.draw(now), first.draw(now), first.p.job], ['reading', 'reading', undefined]);
 		await tick();
-		assert.deepStrictEqual([first.drawn, first.texts('.job-state, .job-kind')], [['shown'], ['Not finished', 'Tasks4 of 7 tasks done, 1 conditionally, 2 waiting, 1 not needed1 requirement partly met1 requirement not met']]);
+		assert.deepStrictEqual([first.drawn, first.texts('.job-state, .job-kind')], [['shown'], ['Goal not reached', 'Tasks4 of 7 tasks done, 1 conditionally, 2 waiting, 1 not needed1 requirement partly met1 requirement not met']]);
 		assert.strictEqual(panel(files).draw(now), 'shown');
 	});
 

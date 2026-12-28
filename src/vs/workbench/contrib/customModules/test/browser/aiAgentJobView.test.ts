@@ -88,7 +88,9 @@ suite('AI Agent run view: the job of a run', () => {
 		draw({ record: record(job), viewKey: key });
 		assert.deepStrictEqual([parts(), texts('.ai-agent-job-note')], [['ai-agent-answer-box', 'ai-agent-job-note'], ['Reading the run log...']]);
 		await timeout(20);
-		assert.deepStrictEqual([parts(), texts('.job-state'), texts('.ai-agent-job-note'), el.querySelectorAll('.ai-agent-intent, .ai-agent-steps').length], [['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-all-steps'], ['Not finished'], [], 0]);
+		assert.deepStrictEqual([parts(), texts('.job-state'), texts('.ai-agent-job-note'), el.querySelectorAll('.ai-agent-intent, .ai-agent-steps').length], [['ai-agent-answer-box', 'ai-agent-job', 'ai-agent-notes', 'ai-agent-changes', 'ai-agent-all-steps'], ['Goal not reached'], [], 0]);
+		// UI-249: the error above says why
+		assert.deepStrictEqual([el.querySelectorAll('.ai-agent-error').length, el.querySelectorAll('.job-end-why').length], [1, 0]);
 		click('.ai-agent-notes > summary');
 		click('.ai-agent-notice .intent-step-link');
 		assert.deepStrictEqual(Array.from(el.querySelectorAll<HTMLElement>('.job-target')).map(t => t.dataset.no), ['2']);

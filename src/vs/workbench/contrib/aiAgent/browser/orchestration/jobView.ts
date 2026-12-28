@@ -43,6 +43,8 @@ export interface IJobViewSource {
 	readonly version: number;
 	/** The run goes on now. */
 	readonly running: boolean;
+	/** UI-249: the error of the run stands above the job and says why it is open: it is not said again. */
+	readonly isWhySaid?: boolean;
 }
 
 export interface IJobViewHost extends IJobStepHost {
@@ -238,7 +240,7 @@ const requirementKey = (id: string) => `r:${id}`;
 /** UI-246: a stage, and how a requirement was checked: open while there is something to see in it (`isOpenAtFirst`); what the user opened or closed stays so. */
 const stageKey = (id: string) => `g:${id}`;
 const checksKey = (requirement: string) => `q:${requirement}`;
-const OPENS_ITSELF = /^[gnq]:/;
+const OPENS_ITSELF = /^[gn]:/;
 const OPEN_STAGES: readonly Stands[] = ['working', 'correcting', 'partly', 'not_met'];
 /**
  * UI-248: a kind of what a run left behind (its requirements, checks, steps, tasks): one line that says how many and
@@ -246,12 +248,10 @@ const OPEN_STAGES: readonly Stands[] = ['working', 'correcting', 'partly', 'not_
  */
 export const kindKey = (kind: 'requirements' | 'checks' | 'steps' | 'tasks') => `n:${kind}`;
 /** While the run goes on these two stand there without such a row: when the user opened something in them, it is not taken away at the end. */
-const OPENED_IN: Readonly<Record<string, RegExp>> = { [kindKey('requirements')]: /^(?:[gq]:.* open|[fw]:.*)$/, [kindKey('tasks')]: /^t:/ };
+const OPENED_IN: Readonly<Record<string, RegExp>> = { [kindKey('requirements')]: /^(?:g:.* open|[fqw]:.*)$/, [kindKey('tasks')]: /^t:/ };
 /** The row of a requirement with what the AI did for it. In it are the steps (`f:R2:s5`) and their calls (`f:R2:<number>`). */
 const actionsKey = (requirement: string) => `f:${requirement}`;
 
-/** The checks of these requirements are open at first: something was found. */
-export const openChecks = (all: readonly IJobRequirement[]) => all.filter(r => r.state === 'partly' || r.state === 'not_met').map(r => checksKey(r.id));
 /** The call a row shows, in the steps or under a requirement. */
 export const callOfRow = (key: string) => Number(/^(?:c|f:[^:]+):(\d+)$/.exec(key)?.[1] ?? NaN);
 const planKey = (task: string, v: number) => `v:${task}/${v}`;
@@ -446,9 +446,9 @@ export class JobView extends Disposable {
 		if (key.startsWith('n:')) {
 			return turned.has(`${key} open`) || !turned.has(`${key} closed`) && (this.host.place === 'tab' || !!OPENED_IN[key] && [...turned].some(k => OPENED_IN[key].test(k)));
 		}
-		return turned.has(`${key} open`) || !turned.has(`${key} closed`) && (openChecks(job.requirements).includes(key)
+		return turned.has(`${key} open`) || !turned.has(`${key} closed`)
 			// (without a word which ones are tried now, all of them are)
-			|| stagesOf(job, live).some(s => stageKey(s.id) === key && (OPEN_STAGES.includes(s.state) || s.state === 'checking' && job.reqsNow.checking.length > 0)));
+			&& stagesOf(job, live).some(s => stageKey(s.id) === key && (OPEN_STAGES.includes(s.state) || s.state === 'checking' && job.reqsNow.checking.length > 0));
 	}
 
 	private turn(key: string, open: boolean): void {
@@ -533,7 +533,7 @@ export class JobView extends Disposable {
 				create: () => $('div.job-head', undefined, jobIcon(visual), $(job.goal ? 'div.job-goal' : 'div.job-goal.job-goal-request', undefined, `Goal: ${goal}`),
 					named('job-state', accPill(state, variant)), copyButton(this.screen, 'job', 'Copy everything about this work', () => this.wholeText()))
 			},
-			...(why && job.end?.state !== 'done' && !asksOnly ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
+			...(why && job.end?.state !== 'done' && !asksOnly && !this.source?.isWhySaid ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
 			...(oneStep(job) ? this.whole() : []),
 			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
 			fold(this.screen, { key: 'wrote', cls: 'job-wrote', sig: sigOf(!!job.ownRules), row: () => [rowWords([job.ownRules ? 'What you wrote: Goal and Rules' : 'What you wrote'])], body: () => this.wrote() }),

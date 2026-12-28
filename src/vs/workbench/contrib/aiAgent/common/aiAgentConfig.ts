@@ -1410,6 +1410,27 @@ export function explainAiAgentError(stopReason: AgentStopReason, error: string |
 	return plain ? { sentence: raw } : { sentence: 'The run failed. The original error below says why.', original: raw };
 }
 
+export interface IErrorPoint {
+	readonly title: string;
+	readonly state: string;
+	/** All that was written about it. */
+	readonly text: string;
+}
+
+const OPEN_STATES = 'is not finished|is not met|is partly met|was not started|waits for';
+const OPEN_POINT = `"(?:(?!; ")[^])*?" (?:${OPEN_STATES})\\b`;
+
+/** UI-249: "Not finished: "A" is not met: ...; "B" is partly met: ..." (openPoints in jobText.ts) as its points; undefined: another error, it is shown as it came. */
+export function pointsOfError(original: string): readonly IErrorPoint[] | undefined {
+	const list = /^Not finished: (?=")([^]+)$/.exec(original)?.[1];
+	const points = list?.split(new RegExp(`; (?=${OPEN_POINT})`)).map((text): IErrorPoint | undefined => {
+		const [, title, state] = new RegExp(`^"([^]*?)" (${OPEN_STATES})\\b`).exec(text) ?? [];
+		const words = state?.replace(/^(?:is|was) | for$/g, '');
+		return words ? { title, state: `${words[0].toUpperCase()}${words.slice(1)}`, text } : undefined;
+	});
+	return points?.every((p): p is IErrorPoint => !!p) ? points : undefined;
+}
+
 /**
  * CI-276: the folder settings of a card after "Always allow" for `added`: they can be changed from now on. CI-281: `looks`:
  * the user allowed only looking at files there, so new folders are "Read only"; folders on the list stay as they are.

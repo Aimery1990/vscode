@@ -1435,6 +1435,8 @@ export class EntityDetailEditor extends EditorPane {
 	private _lastExecutionRunAt?: string;
 	/** CI-66: the run mark of every card (its latest run), rebuilt on each load from what is saved; see cardRunMarks.ts. */
 	private _stepMarks?: IPrimitiveExecutionStepResult[];
+	/** UI-249: writes the state of an AI Agent card's last run into its corner, by the element of the card. */
+	private readonly _aiAgentStateWords = new WeakMap<HTMLElement, () => void>();
 	/** CI-66: the steps of a run history record, by the last run's `at` (reloads do not read the history again). */
 	private _historyStepsCache?: { readonly at: string; readonly steps: IPrimitiveExecutionStepResult[] | undefined };
 
@@ -1678,6 +1680,7 @@ export class EntityDetailEditor extends EditorPane {
 		card.classList.add(ok ? 'ticket-step-success' : 'ticket-step-failed');
 		const d = durationMs !== undefined && durationMs > 0 ? ` (${durationText(durationMs)})` : '';
 		this._updateCardStatusBadge(card, ok ? 'success' : 'failed', ok ? `Done${d}` : `Failed${d}`, error);
+		this._aiAgentStateWords.get(card)?.();
 		partsOf(card).ignoredFailureNote?.remove();
 		if (record && fieldLabel) {
 			void this._recordCardOwnRun({ id: fieldId, label: fieldLabel, type: fieldType }, ok, durationMs, error).catch(err => console.warn('[CardRun] Could not record the card run:', err));
@@ -8720,6 +8723,7 @@ export class EntityDetailEditor extends EditorPane {
 						} else {
 							cardEl.classList.add('ticket-step-failed');
 							this._updateCardStatusBadge(cardEl, 'failed', `Failed (${durationText(stepRes.durationMs)})`, stepRes.error);
+							this._aiAgentStateWords.get(cardEl)?.();
 						}
 						this._updateCardExecutionFeedback(cardEl, stepRes);
 						this._showIgnoreErrorNote(cardEl, stepRes);
@@ -20874,11 +20878,19 @@ ${rawErr}
 				stopBtn.style.display = state.running && !state.starting ? '' : 'none';
 				showCorner(state);
 				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
+				sayState();
+			};
+			/** The corner has the words of the answer below it: "Done conditionally", and (UI-249) "Goal not reached" in place of "Failed". */
+			const sayState = () => {
+				const state = runViewState();
 				const status = !state.running && record ? aiAgentRunStatus(record) : undefined;
 				if (status?.partial && card.classList.contains('ticket-step-success')) {
 					this._showOpenWork(card, status.label, record?.durationMs);
+				} else if (status?.state === 'goal_not_reached' && card.classList.contains('ticket-step-failed')) {
+					this._updateCardStatusBadge(card, 'failed', record?.durationMs ? `${status.label} (${durationText(record.durationMs)})` : status.label, record?.error);
 				}
 			};
+			this._aiAgentStateWords.set(card, sayState);
 			showRun();
 			if (key && ticketFolder && runList) {
 				const offerRuns = async () => {

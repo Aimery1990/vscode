@@ -35,6 +35,8 @@ export interface IJobPlaceNow {
 	readonly logs?: string;
 	/** When the run ended: the next round of the same job ends later, so its log is read again. */
 	readonly at?: string;
+	/** UI-249: the error of the run stands above it, with the reason why it is open. */
+	readonly isWhySaid?: boolean;
 }
 
 export interface IJobPanelHost {
@@ -143,9 +145,9 @@ export class JobPanel extends Disposable {
 	private source(): IJobViewSource | undefined {
 		if (this.store) {
 			const { job, events, version } = this.store;
-			return { job, events, version, running: this.now.running };
+			return { job, events, version, running: this.now.running, isWhySaid: this.now.isWhySaid };
 		}
-		return this.saved && { job: this.saved.job, events: this.saved.events, version: this.saved.events.length, running: false };
+		return this.saved && { job: this.saved.job, events: this.saved.events, version: this.saved.events.length, running: false, isWhySaid: this.now.isWhySaid };
 	}
 
 	/** Begins to read the log the record names, once. */

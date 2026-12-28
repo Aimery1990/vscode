@@ -420,6 +420,55 @@
 	text-decoration: underline;
 }
 
+/* UI-249: the original error: one line for each requirement that is open, its text when it is opened */
+.ai-agent-error-original-label {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.ai-agent-error-points {
+	max-height: 260px;
+	overflow: auto;
+	font-size: 12px;
+	line-height: 1.5;
+}
+.ai-agent-error-point > summary {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	cursor: pointer;
+	list-style: none;
+}
+.ai-agent-error-point > summary > .codicon {
+	flex: none;
+	font-size: 12px;
+	color: var(--acc-muted);
+}
+.ai-agent-error-point[open] > summary > .codicon {
+	transform: rotate(90deg);
+}
+.ai-agent-error-point-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ai-agent-error-point[open] .ai-agent-error-point-title {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.ai-agent-error-point-state {
+	flex: none;
+	color: var(--acc-warning);
+}
+.ai-agent-error-point-text {
+	padding: 2px 0 4px 16px;
+	color: var(--acc-muted);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
 /* UI-243: beside "Done conditionally", and the things to look at under it, as plain text */
 .ai-agent-to-look {
 	display: inline-flex;

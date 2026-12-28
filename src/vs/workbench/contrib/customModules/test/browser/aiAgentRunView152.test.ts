@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { failedAiAgentRunRecord, IAiAgentRunRecord } from '../../../aiAgent/common/aiAgentConfig.js';
+import { failedAiAgentRunRecord, IAiAgentRunRecord, pointsOfError } from '../../../aiAgent/common/aiAgentConfig.js';
 import { renderAiAgentRunView } from '../../browser/aiAgentComponentView.js';
 
 /*
@@ -78,6 +78,30 @@ suite('CI-152 AI Agent run view', () => {
 		assert.ok(original.startsWith('HTTP 401 Error from OpenAI: Incorrect API key provided.'), original);
 		assert.ok(!original.includes('abcdefghijklmnop'), original);
 		assert.ok(/No answer: the run did not finish/.test(el.querySelector('.ai-agent-answer')?.textContent || ''));
+	});
+
+	test('UI-249: a goal that was not reached: one line for each open requirement, closed; the copy button has the whole original error', () => {
+		const error = 'Not finished: "Read "aloud"; then stop" is partly met: it says 0:00; "Play" was grey.; "Say it once" is not met: seen twice.; "Clean up" is not finished: Stopped.';
+		const rec: IAiAgentRunRecord = { ...doneRecord('half'), stopReason: 'no_progress', goalNotReached: true, error };
+		const { el, copied } = render({ running: false, maxSteps: 20, trace: [], notices: [], record: rec });
+		const texts = (selector: string) => Array.from(el.querySelectorAll(selector)).map(e => e.textContent);
+		assert.deepStrictEqual([texts('.ai-agent-error-point-title'), texts('.ai-agent-error-point-state'), el.querySelectorAll('.ai-agent-error-point[open]').length], [['Read "aloud"; then stop', 'Say it once', 'Clean up'], ['Partly met', 'Not met', 'Not finished'], 0]);
+		assert.strictEqual(`Not finished: ${texts('.ai-agent-error-point-text').join('; ')}`, error);
+		el.querySelector<HTMLElement>('.ai-agent-copy-error')!.click();
+		assert.deepStrictEqual(copied, [error]);
+		// (another error stays as it came)
+		assert.deepStrictEqual(['Stopped by you', 'Not finished: the disk is full', 'Not finished: "a" and "b"'].map(pointsOfError), [undefined, undefined, undefined]);
+	});
+
+	test('UI-249: tokens and tools are one closed line that stays open once it was opened', () => {
+		const state = { running: false, maxSteps: 20, trace: [], notices: [], record: doneRecord('x') };
+		const { el } = render(state);
+		const row = () => el.querySelector<HTMLDetailsElement>('.ai-agent-answer-box > .ai-agent-use')!;
+		assert.deepStrictEqual([row().open, row().querySelector('summary')?.textContent, row().querySelector('.ai-agent-tools-used')?.textContent], [false, 'Tokens and tools used (1)', 'Tools used: anyagent_get_ticket_data']);
+		row().querySelector('summary')!.click();
+		assert.strictEqual(row().open, true);
+		renderAiAgentRunView(el, state, () => { });
+		assert.strictEqual(row().open, true);
 	});
 
 	test('stopped with a partial answer: "Partial answer", the answer kept', () => {
