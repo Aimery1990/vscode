@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isTrue } from './codingTools.js';
 import { isSameFile } from './fileProgress.js';
 import { deliveryFinal, itemShortfall } from './deliveryState.js';
 import { addCause, approachesText, approachLines, causeMissingMessage, causeWantedText, countStep, failureToExplain, findCauseMessage, goalLimitReached, gotNearer, IGoalRecord, mapGoals, MAX_CAUSE_REFUSALS, MAX_DIAGNOSE_CHANGES, newGoal, readGoals, spentText, takeApproaches } from './goalProgress.js';
@@ -857,12 +858,12 @@ const fieldNames = (updates: unknown): string[] => updates && typeof updates ===
 
 /** UI-190: whether a tool changes something (write / edit / create / delete / update ...; running is not a change). */
 export function isChangeTool(tool: string): boolean {
-	return /(^|_)(write|edit|update|create|delete|move|save|generate|toggle|manage|add|remove|rename|set|operate)(_|$)/.test(shortTool(tool));
+	return /(^|_)(write|edit|copy|update|create|delete|move|save|generate|toggle|manage|add|remove|rename|set|operate)(_|$)/.test(shortTool(tool));
 }
 
 /** UI-190: what a change call changes, as "<kind>:<name>" (the same target twice means the same thing changed). */
 export function changeTarget(tool: string, args: Record<string, unknown>): string | undefined {
-	const p = args.path ?? args.file_path ?? args.file;
+	const p = args.path ?? args.file_path ?? args.file ?? args.to_path;
 	if (typeof p === 'string' && p.trim()) {
 		return `file:${p.trim()}`;
 	}
@@ -909,6 +910,7 @@ export function actionText(tool: string, args: Record<string, unknown>): string 
 		case 'list_files': return `Listed the files in ${baseName(a.folder) || 'the folder'}`;
 		case 'write_file': return `Wrote ${f}`;
 		case 'edit_file': return `Edited ${f}`;
+		case 'copy_lines': return `${isTrue(a.move) ? 'Moved' : 'Copied'} lines ${Number(a.from_line)}-${Number(a.to_line)} of ${baseName(a.from_path)}${a.from_path === a.to_path ? '' : ` to ${baseName(a.to_path)}`}`;
 		case 'delete_file': return `Deleted ${f}`;
 		case 'file_outline': return `Read the outline of ${f}`;
 		case 'find_symbol': return `Looked up ${q(a.name ?? a.symbol ?? a.query)}`;

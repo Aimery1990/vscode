@@ -26,7 +26,7 @@ import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCe
 import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/common/toolSlim.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
-import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, DELETE_FILE_TOOL, EDIT_FILE_TOOL, ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, WRITE_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
+import { AGENT_CODING_COMPACTION, changesWholeFile, codingGuidance, codingToolsFor, filesChangedBy, ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../aiAgent/common/codingTools.js';
 import { withBlockClosed } from '../../aiAgent/common/codeBlock.js';
 import { WATCHED_FILES_MAX } from '../../aiAgent/common/fileProgress.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
@@ -49,7 +49,7 @@ import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain, withAiRunLimit } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
-import { ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
+import { ICodingToolRun, ICodingToolsService, requestForAsk, writtenBy } from '../../aiAgent/browser/codingToolsService.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { IAiRunLimit, limitsOfToolCalls, runNoting } from '../../aiAgent/common/aiRunLimit.js';
 import { CENTRAL_CODING_FOLDERS_SETTING } from '../../aiAgent/common/agentCentralSettings.js';
@@ -7584,11 +7584,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const shared = caller?.files;
 		const worker = caller?.worker ?? '';
 		const path = typeof args.path === 'string' ? args.path : undefined;
+		const files = filesChangedBy(toolId, args);
 		const readFrom = shared?.now;
 		const own = shared?.start(worker, mayWriteFiles(toolId, args));
 		let r: Partial<ICodingToolRun> & IAskingRun;
 		try {
-			const turn = shared && path !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(toolId) ? await shared.change(worker, [path], toolId !== EDIT_FILE_TOOL, runIt, token) : await runIt();
+			const turn = shared && files ? await shared.change(worker, files, changesWholeFile(toolId), runIt, token) : await runIt();
 			const { refused } = turn as { readonly refused?: string };
 			if (refused !== undefined) {
 				ask?.onNotRun?.(notRunOfRefused(refused));
@@ -7596,7 +7597,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 			const ran = turn as Partial<ICodingToolRun> & IAskingRun;
 			r = ran.commandFiles && own ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
-			shared?.noteChanged(worker, [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.file ? [r.file] : [])].map(f => f.path));
+			shared?.noteChanged(worker, [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...writtenBy(r)].map(f => f.path));
 			shared?.noteBackground(worker, args, r.text ?? '');
 		} finally {
 			own?.end();
@@ -7609,7 +7610,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		ask?.onNotRun?.(r.notRun);
 		if (!r.isError) {
-			const changedFiles = [...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])].filter(f => f.before !== f.after).map(f => f.path);
+			const changedFiles = [...writtenBy(r), ...(r.commandFiles ?? [])].filter(f => f.before !== f.after).map(f => f.path);
 			const overwritten = (r.commandFiles ?? []).filter(f => f.before !== undefined && f.before !== f.after).map(f => f.path);
 			ask?.onMade?.({ ...(changedFiles.length ? { changedFiles } : {}), ...(overwritten.length ? own?.met(r.beside).length ? { overwrittenBeside: overwritten } : { overwritten } : {}), ...(r.gone ? { gone: r.gone } : {}), ...(r.commits?.length ? { commits: r.commits } : {}), ...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {}) });
 		}

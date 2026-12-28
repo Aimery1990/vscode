@@ -39,6 +39,8 @@ interface ISeen {
 }
 
 interface IKnown extends ISeen {
+	/** CI-297: the lines it was shown with the numbers they have now. */
+	readonly numbered: Lines;
 	/** Undefined: it is not there. */
 	readonly stamp: string | undefined;
 	/** The contents it knew, this one too: the stamp of each, and what it had seen of it. */
@@ -64,19 +66,20 @@ export class KnownFiles {
 	/** What it was last told to look at first: the content that was there then, whether it was about to replace it, and whether it knows that a line was cut. */
 	private readonly told = new Map<string, { readonly stamp: string; readonly toWrite: boolean; readonly cut: boolean }>();
 
-	private set(path: string, stamp: string | undefined, seen: ISeen): void {
+	private set(path: string, stamp: string | undefined, seen: ISeen, numbered: Lines = []): void {
 		const contents = this.files.get(path)?.contents ?? new Map<string, ISeen>();
 		if (stamp !== undefined) {
 			putLast(contents, stamp, seen, MAX_CONTENTS);
 		}
-		putLast(this.files, path, { stamp, unseen: seen.unseen, cut: seen.cut, contents }, MAX_FILES);
+		putLast(this.files, path, { stamp, unseen: seen.unseen, cut: seen.cut, contents, numbered }, MAX_FILES);
 	}
 
 	/** It read these lines. Lines of an earlier content do not count any more: what was changed may be in any of them. */
 	read(path: string, now: IFileNow, lines: ILinesRead): void {
-		const before = this.files.get(path)?.contents.get(now.stamp) ?? { unseen: [[1, lines.total] as const], cut: false };
+		const known = this.files.get(path);
+		const before = known?.contents.get(now.stamp) ?? { unseen: [[1, lines.total] as const], cut: false };
 		const unseen = now.huge ? [] : before.unseen.flatMap(([a, b]): (readonly [number, number])[] => [[a, Math.min(b, lines.from - 1)], [Math.max(a, lines.to + 1), b]]).filter(([a, b]) => a <= b);
-		this.set(path, now.stamp, { unseen, cut: before.cut || !!lines.cut });
+		this.set(path, now.stamp, { unseen, cut: before.cut || !!lines.cut }, [...known?.stamp === now.stamp ? known.numbered : [], [lines.from, lines.to]]);
 	}
 
 	/** It wrote all of it. */
@@ -84,14 +87,25 @@ export class KnownFiles {
 		this.set(path, stamp, ALL);
 	}
 
-	/** It changed a part. `same`: how many lines at the start are as before. A change of somebody else it has not seen stays one. */
-	edited(path: string, before: string, after: string, same: number, total: number): void {
+	/** It changed a part. `same`: how many lines at the start are as before; `moved`: the lines below have other numbers now. A change of somebody else it has not seen stays one. */
+	edited(path: string, before: string, after: string, same: number, total: number, moved = true): void {
 		const known = this.files.get(path);
 		if (known?.stamp === before) {
 			// (the lines below have other numbers now: what was not seen may be any of them)
 			const above = known.unseen.map(([a, b]) => [a, Math.min(b, same)] as const);
-			this.set(path, after, { unseen: known.unseen.length ? [...above, [same + 1, total] as const].filter(([a, b]) => a <= b) : [], cut: known.cut });
+			this.set(path, after, { unseen: known.unseen.length ? [...above, [same + 1, total] as const].filter(([a, b]) => a <= b) : [], cut: known.cut },
+				moved ? known.numbered.map(([a, b]) => [a, Math.min(b, same)] as const).filter(([a, b]) => a <= b) : known.numbered);
 		}
+	}
+
+	/** CI-297: whether it was shown these lines as they are now, with these numbers. */
+	knowsLines(path: string, stamp: string, from: number, to: number): boolean {
+		const known = this.files.get(path);
+		let next = from;
+		for (const [a, b] of known?.stamp === stamp ? [...known.numbered].sort((x, y) => x[0] - y[0]) : []) {
+			next = a <= next ? Math.max(next, b + 1) : next;
+		}
+		return next > to;
 	}
 
 	/** It deleted the file, or was told that it is not there. */

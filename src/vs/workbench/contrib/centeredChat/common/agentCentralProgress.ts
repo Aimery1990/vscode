@@ -64,6 +64,7 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	anyagent_save_project_note: 'Saving a project note',
 	anyagent_write_file: 'Writing a file',
 	anyagent_edit_file: 'Changing a file',
+	anyagent_copy_lines: 'Copying lines',
 	anyagent_delete_file: 'Deleting a file',
 	anyagent_run_command: 'Running a command',
 	anyagent_list_components: 'Listing the components',

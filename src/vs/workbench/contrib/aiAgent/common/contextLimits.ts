@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentLogItem, IStubOlderToolResults, ITranscriptOptions, NOTES_TRANSCRIPT, toolLabel } from './agentLongRun.js';
-import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, READ_FILE_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
+import { filesChangedBy, READ_FILE_TOOL } from './codingTools.js';
 import { RESTORE_POINTS_TOOL } from './restorePoints.js';
 import { readRangeOf } from './repeatFileReads.js';
 
@@ -57,9 +57,11 @@ export function keptReadsBudget(foldAtChars: number, fixedChars: number): number
 
 type ToolLogItem = Extract<AgentLogItem, { kind: 'tool' }>;
 
+const plain = (path: string) => path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+
 function pathOf(args: unknown): string {
 	const p = args && typeof args === 'object' ? (args as { path?: unknown }).path : undefined;
-	return typeof p === 'string' ? p.trim().replace(/\\/g, '/').replace(/^\.\//, '') : '';
+	return typeof p === 'string' ? plain(p) : '';
 }
 
 /** The newest file reads that fit in `maxChars`, oldest first. Not: a file changed since, a range inside a kept one. */
@@ -76,8 +78,9 @@ export function readsToKeep(log: readonly AgentLogItem[], maxChars: number): Too
 			break; // CI-259: files were put back: what was read before may be old
 		}
 		const path = pathOf(item.args);
-		if (item.name === WRITE_FILE_TOOL || item.name === EDIT_FILE_TOOL || item.name === DELETE_FILE_TOOL) {
-			changed.add(path);
+		const changes = filesChangedBy(item.name, item.args && typeof item.args === 'object' ? item.args as Record<string, unknown> : {});
+		if (changes) {
+			changes.forEach(p => changed.add(plain(p)));
 			continue;
 		}
 		const range = item.name === READ_FILE_TOOL && path && !changed.has(path) ? readRangeOf(item.text) : undefined;

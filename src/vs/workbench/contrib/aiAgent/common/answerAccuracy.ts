@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { COPY_LINES_TOOL, filesChangedBy } from './codingTools.js';
 import { SeenInToolResults } from './referenceCheck.js';
 
 /*
@@ -76,7 +77,7 @@ const LIST_OR_ROW = /^\s*(?:\||[-*+]\s|\d+[.)]\s)/;
 const LISTING_COMMAND = /\bgit\s+(?:show|log|diff|status|commit|whatchanged|ls-files|ls-tree|diff-tree|cherry-pick|merge)\b|(?:^|[\s;&|])(?:ls|find|tree)\b/;
 /** A tool result that looks like a commit / diff / change list, whichever tool gave it. */
 const LISTING_TEXT = /diff --git |^\s*\S+\s+\|\s+\d+\s*[+-]*\s*$|\b\d+ files? changed\b|\bcreate mode \d+|^commit [0-9a-f]{7,40}\b/m;
-const FILE_CHANGE_TOOLS = new Set(['anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file']);
+const FILE_CHANGE_TOOLS = new Set(['anyagent_write_file', 'anyagent_edit_file', COPY_LINES_TOOL, 'anyagent_delete_file']);
 const FILE_LIST_TOOLS = new Set(['anyagent_list_files']);
 
 /** One tool result that lists changes: what was called, and the file names it showed. */
@@ -134,11 +135,8 @@ export class ChangeEvidence {
 		let label: string | undefined;
 		const files: string[] = [];
 		if (FILE_CHANGE_TOOLS.has(tool)) {
-			const p = typeof a.path === 'string' ? a.path : typeof a.file_path === 'string' ? a.file_path : '';
-			if (p) {
-				files.push(p);
-			}
-			label = `${tool} ${p}`.trim();
+			files.push(...filesChangedBy(tool, a) ?? (typeof a.file_path === 'string' ? [a.file_path] : []));
+			label = `${tool} ${files.join(' ')}`.trim();
 		} else if (FILE_LIST_TOOLS.has(tool)) {
 			label = `${tool}${typeof a.path === 'string' ? ` ${a.path}` : ''}`;
 		} else if (command && LISTING_COMMAND.test(command)) {

@@ -4,6 +4,7 @@
 
 import { IAccessRefusal, outermostFolders } from './aiAgentAccessRefusal.js';
 import { permissionById } from './aiAgentToolGroups.js';
+import { COPY_LINES_TOOL, isTrue } from './codingTools.js';
 import { componentReadsFilesOnly, RUN_COMPONENT_TOOL } from './componentTools.js';
 import { IToolApprovalNeed } from './toolApproval.js';
 import { ICommandPath, RISK_KIND_WORDS, RiskKind } from './commandKind.js';
@@ -217,6 +218,7 @@ export function permissionActionText(tool: string, args: Readonly<Record<string,
 		case 'anyagent_search_files': return `Search files for "${cut(str(args.query), 80)}"${path ? ` in ${path}` : ''}`;
 		case 'anyagent_write_file': return `Write the file ${path || '(no path)'}`;
 		case 'anyagent_edit_file': return `Change the file ${path || '(no path)'}`;
+		case COPY_LINES_TOOL: return `${isTrue(args.move) ? 'Move' : 'Copy'} lines ${Number(args.from_line)} to ${Number(args.to_line)} of the file ${str(args.from_path) || '(no path)'} into ${args.from_path === args.to_path ? 'the same file' : `the file ${str(args.to_path) || '(no path)'}`}`;
 		case 'anyagent_delete_file': return `Delete ${path || '(no path)'}`;
 		case 'anyagent_run_command': return `Run the command: ${cut(str(args.command), 160)}`;
 		case 'anyagent_run_component': {

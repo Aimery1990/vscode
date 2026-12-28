@@ -23,13 +23,13 @@ import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply,
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentLimitsSetByCard, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, IAiAgentChange, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { CODING_TOOL_DEFS, codingGuidance, DELETE_FILE_TOOL, ICodingToolContext, EDIT_FILE_TOOL, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff, WRITE_FILE_TOOL } from '../common/codingTools.js';
+import { changesWholeFile, CODING_TOOL_DEFS, codingGuidance, EDIT_FILE_TOOL, filesChangedBy, ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, IJobRef, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
-import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
+import { ICodingToolRun, requestForAsk, writtenBy } from './codingToolsService.js';
 import { limitsOfToolCalls, runNoting } from '../common/aiRunLimit.js';
 import { fillRequestWords } from './requestWordsRunner.js';
 import { maskToolText, RunLogProtection } from './runLogProtection.js';
@@ -1071,16 +1071,16 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					}
 				}
 			}) : coding.run(call.name, call.args, token, codingContext());
-			const file = typeof call.args.path === 'string' ? call.args.path : undefined;
+			const files = filesChangedBy(call.name, call.args);
 			const readFrom = shared.now;
-			const turnTaken = file !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(call.name) ? await shared.change(name, [file], call.name !== EDIT_FILE_TOOL, runIt, token) : await runIt();
+			const turnTaken = files ? await shared.change(name, files, changesWholeFile(call.name), runIt, token) : await runIt();
 			const { refused } = turnTaken as { readonly refused?: string };
 			if (refused !== undefined) {
 				return { text: JSON.stringify({ success: false, error: refused }), isError: true, notRun: notRunOfRefused(refused) };
 			}
 			const ran = turnTaken as Partial<ICodingToolRun> & IAskingRun;
 			const r = ran.commandFiles ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
-			const changedNow = [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.restored?.files ?? []), ...(r.file ? [r.file] : [])].map(f => f.path);
+			const changedNow = [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.restored?.files ?? []), ...writtenBy(r)].map(f => f.path);
 			shared.noteChanged(name, changedNow);
 			changedNow.forEach(f => changedBy.set(f, name));
 			if (r.leftOut?.length && ask) {
@@ -1101,11 +1101,11 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				}
 			}
 			const touched = await judge(call, call.args, maskToolText(r.text), !!r.notRun || !!r.ask);
-			for (const file of r.file ? [r.file] : r.restored?.files ?? []) {
+			for (const file of r.file ? writtenBy(r) : r.restored?.files ?? []) {
 				wrote.add(file.path);
 				await fileChanged(file, call.name, !!r.restored, change);
 			}
-			await kept?.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			await kept?.after([...writtenBy(r), ...(r.commandFiles ?? [])]);
 			shared.noteBackground(name, call.args, r.text);
 			if (r.commandFiles?.length) {
 				// (a command of another task ran at the same time: these files may be its work, so nobody takes them back alone)
@@ -1126,8 +1126,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				const first = commandChanged.get(f.path) ?? (filesBefore.has(f.path) ? { before: filesBefore.get(f.path) } : f);
 				commandChanged.set(f.path, { path: f.path, ...(first.before !== undefined ? { before: first.before } : {}), ...(f.after !== undefined ? { after: f.after } : {}) });
 			}
-			if (r.file && commandChanged.has(r.file.path)) {
-				commandChanged.set(r.file.path, { ...commandChanged.get(r.file.path)!, after: r.file.after });
+			for (const f of writtenBy(r).filter(f => commandChanged.has(f.path))) {
+				commandChanged.set(f.path, { ...commandChanged.get(f.path)!, after: f.after });
 			}
 			const commits = (r.commits ?? []).map(x => ({ id: x.id, title: maskToolText(x.title) }));
 			if (r.command) {
@@ -1142,12 +1142,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 			// CI-246: the step says who or what stopped a refused call (no window to ask: a protected location, or a setting)
 			const notRun = r.notRun ?? (!ask && r.ask?.kind === 'protected' ? { by: 'protected' as const } : undefined);
-			const changedFiles = [...(r.file && r.file.before !== r.file.after ? [r.file.path] : []), ...commandFiles.map(f => f.path), ...(r.restored?.files ?? []).map(f => f.path)];
+			const changedFiles = [...writtenBy(r).filter(f => f.before !== f.after).map(f => f.path), ...commandFiles.map(f => f.path), ...(r.restored?.files ?? []).map(f => f.path)];
 			// CI-249: a command that passed counts, unless all it can do is read
 			const passed = r.command?.exitCode === 0 && classifyCommand(r.command.command, isWindows).kind !== 'read' ? maskToolText(r.command.command) : undefined;
 			return {
 				text: maskToolText(r.text), isError: r.isError, ...(r.images ? { images: r.images } : {}), ...(input.protection ? { protected: touched } : {}), ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
-					...producedBy([...(r.file ? [r.file] : []), ...commandFiles, ...(r.restored?.files ?? []), ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
+					...producedBy([...writtenBy(r), ...commandFiles, ...(r.restored?.files ?? []), ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
 					...(changedFiles.length ? { changedFiles } : {}),
 					...(overwritten.length ? own.met(r.beside).length ? { overwrittenBeside: overwritten } : { overwritten } : {}),
 					...(r.gone ? { gone: r.gone } : {}),

@@ -12,7 +12,7 @@ import { editLoosely } from './looseMatch.js';
 import type { IRestoreWatch } from './restorePoints.js';
 
 /*
- * CI-188 (ANYAG-0829): the seven file and command tools an AI can write code with. ONE implementation, shared by the
+ * CI-188 (ANYAG-0829): the file and command tools an AI can write code with. ONE implementation, shared by the
  * AI Agent card (its "Files" / "Commands" permissions) and Agent Central (its "Files and commands" setting); both
  * give the same allowed folders and get the same results (browser/codingToolsService.ts runs them). This file holds the
  * pure parts: the tool definitions, the path guard (inside an allowed folder after realpath, never a likely-secret
@@ -27,6 +27,8 @@ export const LOOK_AT_IMAGE_TOOL = 'anyagent_look_at_image';
 export const WRITE_FILE_TOOL = 'anyagent_write_file';
 export const EDIT_FILE_TOOL = 'anyagent_edit_file';
 export const DELETE_FILE_TOOL = 'anyagent_delete_file';
+/** CI-297: lines copied or moved by their numbers. */
+export const COPY_LINES_TOOL = 'anyagent_copy_lines';
 export const RUN_COMMAND_TOOL = 'anyagent_run_command';
 /** AI-07: among the commands that ran beside one (ICodingToolRun.beside): one of another card or chat. */
 export const ANOTHER_RUN = 'another run';
@@ -39,7 +41,7 @@ export type CodingPermission = 'files.read' | 'files.create' | 'files.change' | 
 export interface ICodingToolDef {
 	readonly id: string;
 	readonly displayName: string;
-	/** The permission of the AI Agent card that gives it (write_file needs files.create or files.change: see writePermissionFor). */
+	/** The permission of the AI Agent card that gives it (write_file and copy_lines need files.create or files.change: see writePermissionFor). */
 	readonly permissions: readonly CodingPermission[];
 	/** Plain words on what the code does (the model's tool description; keep it short). */
 	readonly description: string;
@@ -177,6 +179,25 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 		}
 	},
 	{
+		id: COPY_LINES_TOOL, displayName: 'Copy Lines', permissions: ['files.change', 'files.create'], changes: true,
+		description: 'Copies whole lines by their numbers to another place, in the same file or another one, without writing them again; move: true takes them out of the old place. The source of a copy is not changed. Read the lines first: the numbers must be the ones they have now. Example: lines 10 to 25 of a.ts after line 3 of b.ts: {"from_path": "a.ts", "from_line": 10, "to_line": 25, "to_path": "b.ts", "after_line": 3}.',
+		use: 'Copy or move whole lines by their numbers, within a file or to another file.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				from_path: { type: 'string', description: `The file with the lines. ${PATH_DESC}` },
+				from_line: { type: 'integer', description: 'The first line to copy.' },
+				to_line: { type: 'integer', description: 'The last line to copy (this one too).' },
+				to_path: { type: 'string', description: 'The file they go to (the same one, another one, or a new one).' },
+				after_line: { type: 'integer', description: 'Put them after this line of to_path (0: at the start). Not needed for a new file.' },
+				replace_from: { type: 'integer', description: 'Instead of after_line: put them in place of the lines replace_from to replace_to.' },
+				replace_to: { type: 'integer', description: 'The last line that is replaced (this one too).' },
+				move: { type: 'boolean', description: 'true: move them, not copy. Default false.' }
+			},
+			required: ['from_path', 'from_line', 'to_line', 'to_path']
+		}
+	},
+	{
 		id: DELETE_FILE_TOOL, displayName: 'Delete File', permissions: ['files.delete'], changes: true,
 		description: 'Deletes one file, or one empty folder. A folder that is not empty is refused.',
 		use: 'Delete a file or an empty folder.',
@@ -218,6 +239,22 @@ export function codingToolDef(id: string): ICodingToolDef | undefined {
 /** The tools of `permissions` (write_file with Create or Change files). */
 export function codingToolsFor(permissions: readonly string[]): string[] {
 	return CODING_TOOL_DEFS.filter(t => t.permissions.some(p => permissions.includes(p))).map(t => t.id);
+}
+
+/** CI-297: the files a call of a file tool changes, as it names them; undefined: another tool, or it names none. */
+export function filesChangedBy(toolId: string, args: Readonly<Record<string, unknown>>): string[] | undefined {
+	const named = toolId === COPY_LINES_TOOL ? [args.to_path, ...(isTrue(args.move) ? [args.from_path] : [])] : [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(toolId) ? [args.path] : [];
+	const paths = named.filter((p): p is string => typeof p === 'string');
+	return paths.length ? [...new Set(paths)] : undefined;
+}
+
+/** Whether a file tool replaces or deletes the whole file (the others change a part of what is there now). */
+export function changesWholeFile(toolId: string): boolean {
+	return toolId === WRITE_FILE_TOOL || toolId === DELETE_FILE_TOOL;
+}
+
+export function isTrue(v: unknown): boolean {
+	return v === true || v === 'true';
 }
 
 /** Which permission a write_file call needs: create (the file does not exist) or change. */

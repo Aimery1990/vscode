@@ -95,6 +95,10 @@ export function callWords(call: Pick<IAgentToolCall, 'args'>): string {
 		const where = first('folder') || path;
 		return `"${query}"${where ? ` in ${where}` : ''}`;
 	}
+	const source = first('from_path');
+	if (source) {
+		return `${source} lines ${first('from_line')}-${first('to_line')} to ${first('to_path')}`;
+	}
 	if (path) {
 		const from = first('start_line');
 		const to = first('end_line');
