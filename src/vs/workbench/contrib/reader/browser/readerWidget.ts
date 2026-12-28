@@ -112,6 +112,11 @@ export class ReaderWidget extends Disposable {
 	private audioPlayers: ReaderAudioPlayer[] = [];
 	/** The listeners of the rows drawn by the LAST renderAudioClips (B10); cleared before a new render. */
 	private readonly audioDisposables = new DisposableStore();
+	/** The last read aloud message the card shows in full (DEMOW-0142): a plain sentence + the original error,
+	 * wrapped so it is never cut off, also when the window is narrow. */
+	private lastAudioMessage: string | undefined;
+	/** The DOM node of the message box above the audio rows (built with the first message). */
+	private audioMessageBox: HTMLElement | undefined;
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
@@ -196,7 +201,7 @@ export class ReaderWidget extends Disposable {
 			notificationService: options.notificationService,
 			conversionService: options.conversionService,
 			ticketFolder: options.ticketFolder,
-			onClipSaved: clip => this.addAudioClip(clip),
+			onClipSaved: clip => { if (clip.fallbackReason) { this.lastAudioMessage = clip.fallbackReason; } this.addAudioClip(clip); },
 			// B4 / B5: the read aloud Note child ticket shows up right away and its folder is stored on the
 			// clip, so a re-opened card can still open the note this reading aloud made (DEMOW-0123)
 			onNoteMade: clip => { this.replaceAudioClip(clip); void this.notesView.refresh(); }
@@ -412,8 +417,9 @@ export class ReaderWidget extends Disposable {
 		}
 		this.audioPlayers = [];
 		clearNode(this.audioHost);
+		this.audioMessageBox = undefined;
 		const clips = this.value.audioClips ?? [];
-		if (!clips.length) {
+		if (!clips.length && !this.lastAudioMessage) {
 			// show / hide from base/browser/dom.js: the same visibility the card's other boxes use
 			// (display '' + aria-hidden removed vs display none + aria-hidden set)
 			hide(this.audioHost);
@@ -422,6 +428,13 @@ export class ReaderWidget extends Disposable {
 		show(this.audioHost);
 		const title = append(this.audioHost, $('div.reader-audio-title', undefined, 'Read aloud'));
 		title.style.fontSize = '11px';
+		// DEMOW-0142: the last read aloud message (a plain sentence + the original error, or the "no speech model"
+		// hint) is shown here in full: wrapped, never cut off, also when the window is narrow. The notification
+		// toasts cut long text, so the card keeps the whole message visible.
+		if (this.lastAudioMessage) {
+			this.audioMessageBox = append(this.audioHost, $('div.reader-audio-message'));
+			this.audioMessageBox.textContent = this.lastAudioMessage;
+		}
 		// B10: the listeners of the rows drawn now live in this store; a re-render clears it first, so the
 		// rows of a card do not stack listeners every time a clip is added.
 		this.audioDisposables.clear();

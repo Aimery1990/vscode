@@ -126,14 +126,13 @@
 	height: 360px;
 }
 
-/* DEMOW-0139: the read aloud box keeps a small share of the right column (about a quarter) and scrolls
- * inside it, so it never takes the room the notes and the chat need (the chat needs about 300px: its
- * header 40 + the messages at least 80 + the input area about 234 with the Send button and the model
- * picker). */
+/* DEMOW-0139: the read aloud box keeps a share of the right column and scrolls inside it, so it never takes the
+ * room the notes and the chat need. DEMOW-0142: a fixed 200px, so a wrapped read aloud message (a plain sentence +
+ * the original error) and the rows are fully visible, also when the window is narrow; the box scrolls inside it. */
 .reader-audio-host {
-	flex: 1 1 25%;
+	flex: 0 0 200px;
 	min-height: 0;
-	max-height: 25%;
+	max-height: 200px;
 	overflow-y: auto;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
@@ -143,6 +142,21 @@
 .reader-audio-title {
 	color: var(--vscode-descriptionForeground);
 	font-weight: 600;
+}
+
+/* DEMOW-0142 item 5: the last read aloud message (a plain sentence + the original error, or the "no speech
+ * model" hint) is shown in full on the card: wrapped, never cut off, also when the window is narrow */
+.reader-audio-message {
+	color: var(--vscode-editor-foreground);
+	font-size: 11px;
+	line-height: 1.4;
+	margin: 4px 0 6px;
+	white-space: normal;
+	overflow-wrap: break-word;
+	word-break: break-word;
+	/* DEMOW-0142 item 5: the message keeps its own height, so the host's flex shrink cannot squeeze it */
+	flex-shrink: 0;
+	min-height: fit-content;
 }
 
 /* --- B4: one read aloud clip = one row: the codicon play button on the left, the words it speaks and
@@ -161,6 +175,9 @@
 	display: flex;
 	align-items: flex-start;
 	gap: 6px;
+	/* DEMOW-0142 item 5: a row keeps its own height, so the host's flex shrink cannot squeeze the text */
+	flex-shrink: 0;
+	min-height: fit-content;
 }
 
 .reader-audio-play {
@@ -204,6 +221,11 @@
 	color: var(--vscode-descriptionForeground);
 	font-size: 10px;
 	margin-top: 2px;
+	/* DEMOW-0142 item 5: a long status line (a failed read aloud: plain sentence + original error)
+	 * wraps in full and is never cut off, also when the window is narrow */
+	white-space: normal;
+	overflow-wrap: break-word;
+	word-break: break-word;
 }
 
 /* the "Open note" button of a clip that made a note, theme colours like the other card buttons */
