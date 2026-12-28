@@ -8,6 +8,7 @@ import type { IRunLogLine } from '../aiAgentRunLog.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { applyJobEvent, AttemptStart, BlockedKind, BlockerKind, CaseHow, CaseKind, CaseResult, currentAttempt, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, IJob, IJobAction, IJobFile, IJobStep, IJobTask, JOB_ROLES, JobEnd, JobEvent, JobEventKind, JobPhase, JudgedBy, NeedKind, NeedState, newJob, planSteps, ProgressClass, ReportBy, RequirementState, StepState, TASK_STATES, taskOf, taskOfId, TryingAs } from './jobModel.js';
 import { ATTEMPT_LABELS, decisionWords, jobStateWords, jobSummaryLine, needWords, openPoints, planWords, questionLines, requirementWords, stepFields, stepName, taskNow, taskReason, tasksInOrder, uncheckedPoints, useLines, wholeIds, withNames } from './jobText.js';
+import { saidWith } from './saidNow.js';
 import { inOneLine } from './textParts.js';
 
 /*
@@ -214,6 +215,8 @@ export class JobLogReader {
 	/** After a write that failed half way, the same lines are written again: each has its time and number. */
 	private readonly seen = new Set<string>();
 	private readonly running = new Map<number, EventOf<'action'>>();
+	/** UI-244: what the AI said and thought before its call of this number. */
+	private before: { readonly no: number; text?: string; thinking?: string } | undefined;
 
 	get events(): readonly JobEvent[] {
 		return this.list;
@@ -226,6 +229,13 @@ export class JobLogReader {
 
 	/** Returns the events of this line (most lines have one or none). */
 	add(l: IRunLogLine): readonly JobEvent[] {
+		if (l.t === 'text' || l.t === 'thinking') {
+			const no = num(l.no);
+			if (no !== undefined) {
+				this.before = { ...(this.before?.no === no ? this.before : { no }), [l.t]: str(l.text) };
+			}
+			return [];
+		}
 		const events = l.t === JOB_LINE ? this.jobLine(l) : l.t === 'step_started' || l.t === 'step' ? this.call(l) : ROUND_LINES.includes(l.t) ? this.notFinished(l.at) : [];
 		for (const ev of events) {
 			if (ev.e === 'start') {
@@ -269,9 +279,10 @@ export class JobLogReader {
 		const had = this.running.get(no);
 		const state = l.t === 'step_started' ? 'running' : ACTION_STATES.includes(l.status) ? l.status as IJobAction['state'] : 'ok';
 		const why = str(l.why) ?? had?.why;
+		const said = had?.said ?? (this.before?.no === no ? saidWith(this.before.text, this.before.thinking) : undefined);
 		const ms = num(l.duration_ms);
 		const ev: EventOf<'action'> = {
-			e: 'action', at: l.at, on, n, no, tool: str(l.tool) ?? had?.tool ?? '', target: str(l.target) ?? had?.target ?? '', ...(why !== undefined ? { why } : {}), state,
+			e: 'action', at: l.at, on, n, no, tool: str(l.tool) ?? had?.tool ?? '', target: str(l.target) ?? had?.target ?? '', ...(why !== undefined ? { why } : {}), ...(said ? { said } : {}), state,
 			...(ms !== undefined ? { ms } : {}), ...(str(l.not_run) ? { notRun: str(l.not_run)!.split(': ')[0] } : {}), ...(Array.isArray(l.changed) ? { changed: l.changed.filter((x): x is string => typeof x === 'string') } : {})
 		};
 		if (state === 'running') {

@@ -289,6 +289,76 @@
 	flex: 1 0 100%;
 }
 
+/* UI-244: what goes on now changes all the time: it has one line of its own, so neither the title nor what is below moves */
+.job-live {
+	flex: 1 0 100%;
+	flex-wrap: nowrap;
+	overflow: hidden;
+	min-height: 17px;
+	line-height: 17px;
+}
+
+.job-live > * {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* (what goes on is read before the name of the model) */
+.job-live > .job-live-now,
+.job-role-head .job-live > :last-child {
+	flex-shrink: 0.1;
+}
+
+/* the list of what it does: one height, at its end unless it is scrolled up */
+.job-calls-now {
+	display: flex;
+	flex-direction: column-reverse;
+	box-sizing: border-box;
+	height: 190px;
+	min-width: 0;
+	padding: 4px 6px;
+	overflow-x: hidden;
+	overflow-y: auto;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+}
+
+.job-calls-now:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: -1px;
+}
+
+.job-calls-now-list {
+	flex: none;
+	min-width: 0;
+	margin-bottom: auto;
+}
+
+.job-calls-now .job-words {
+	flex-wrap: nowrap;
+}
+
+.job-calls-now .job-title {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.job-calls-now .job-aside {
+	flex: none;
+}
+
+.job-said {
+	display: block;
+	padding: 3px 0 2px;
+	color: var(--acc-fg);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 .job-body {
 	display: flex;
 	flex-direction: column;
@@ -626,8 +696,11 @@
 
 .job-at-work {
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	column-gap: 8px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 .job-tools {

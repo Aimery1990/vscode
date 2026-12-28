@@ -261,7 +261,7 @@ suite('Agent engine: the view of a job', () => {
 		}, {
 			head: ['Goal: Add a login page to the shop, connect it to the server, show wrong passwords in Chinese, and explain it to the team', 'Working'],
 			question: ['T4 Reset e-mail waits for your answerWhich e-mail provider should send the reset mails? (For example the one that sends the invoices.)'],
-			progress: ['1 of 6 tasks done, 2 running, 3 waiting', 'T3 Server route: step 2 of 3, Sign a cookie with crypto (testing, 1 of 2 done)', 'T2.1 The form: step 2 of 4, Write the form with its messages (working)'],
+			progress: ['1 of 6 tasks done, 2 running, 3 waiting', 'T3 Server route: step 2 of 3, Sign a cookie with crypto testing, 1 of 2 done', 'T2.1 The form: step 2 of 4, Write the form with its messages working'],
 			filters: ['All 6', 'Running 2', 'Waiting 3', 'Done 1'],
 			tree: [
 				'R1 The user can log in1 of 3 tasks', 'T1 User tableDone', 'T2 Login pageRunning0 of 2 parts done', 'T4 Reset e-mailWaiting for your answer',
@@ -490,7 +490,7 @@ suite('Agent engine: the view of a job', () => {
 		// a reply of the Executor of the other task
 		repliesOf(s.job).writing({}, { step: 1, part: 'arguments', chars: 2100, since: Date.now() - 71_000 }, { role: 'executor', task: 'T2.1', step: 'T2.1/S2' });
 		v.view.draw(s.source());
-		assert.ok(v.texts('.job-role-head').some(t => t.includes('writing a tool call, 2k characters1:11')), v.texts('.job-role-head').join('\n'));
+		assert.ok(v.texts('.job-role-head').some(t => t.includes('writing a tool call, 2k characters 1:11')), v.texts('.job-role-head').join('\n'));
 		// cut off: nothing looks as if it went on
 		v.view.draw(s.source(false));
 		assert.deepStrictEqual([v.all('.codicon-modifier-spin').length, v.all('.job-at-work').length, v.texts('.job-role-head').some(t => /deciding|writing/.test(t))], [0, 0, false]);
@@ -501,7 +501,7 @@ suite('Agent engine: the view of a job', () => {
 		const v = show(s.source(), {}, true);
 		const steps = s.job.tasks.find(t => t.id === 'T3')!.steps;
 		v.view.draw(s.add(1, ...steps.map((x): JobEventInput => ({ e: 'step_state', id: x.id, state: 'accepted' }))).source());
-		assert.ok(/\(finishing\)/.test(textOf(v.one('.job-now-line[data-task="T3"]')!)), textOf(v.one('.job-now-line[data-task="T3"]')!));
+		assert.ok(/Server route finishing/.test(textOf(v.one('.job-now-line[data-task="T3"]')!)), textOf(v.one('.job-now-line[data-task="T3"]')!));
 	});
 
 	test('a task that was split: its parts come first, then the step that puts them together', () => {
@@ -544,6 +544,29 @@ suite('Agent engine: the view of a job', () => {
 				['1', 'Given up: No session library may be added.', '']
 			]
 		]);
+	});
+
+	test('UI-244: what the AI does and says is a list that only grows; the row of the step and the list stay while the words change', () => {
+		const on = 'T1/S1';
+		const s = new JobScript(id(), 'Make it red')
+			.add(1, { e: 'task', id: 'T1', title: 'Make it red', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'program' }, { e: 'step', id: on, title: 'Make it red', expected: [], files: [] },
+				{ e: 'step_state', id: on, state: 'running' }, { e: 'attempt', on, n: 1, start: 'first' }, { e: 'action', on, n: 1, no: 1, tool: 'read_file', target: 'a.txt', said: 'First I look at the file.', state: 'ok', ms: 5 });
+		const v = show(s.source());
+		v.view.reveal(on);
+		const kept = () => ['.job-step > summary > .job-row', '.job-calls-now', '.job-last-call', '.job-said', '.job-role-head'].map(x => v.one(x));
+		const before = kept();
+		assert.ok(before.every(x => x), before.map(String).join());
+		const words = () => textOf(v.one('.job-step > summary .job-live'));
+		const seen = [words()];
+		const place = { role: 'executor' as const, task: 'T1', step: on };
+		const replies = repliesOf(s.source().job);
+		replies.event(s, { kind: 'step_start', step: 2 }, place, Date.now());
+		s.add(1, { e: 'action', on, n: 1, no: 2, tool: 'edit_file', target: 'a.txt', said: 'It is blue. I make it red.', state: 'failed', ms: 5 });
+		v.view.draw(s.source());
+		seen.push(words());
+		assert.deepStrictEqual(seen.map(x => x.replace(/ ?\d+:\d\d$/, '')), ['working', 'waiting for the model']);
+		assert.deepStrictEqual(kept().map((x, i) => x === before[i]), [true, true, true, true, true]);
+		assert.deepStrictEqual(v.all('.job-calls-now-list > *').map(textOf), ['First I look at the file.', 'read file a.txt', 'It is blue. I make it red.', 'edit file a.txtfailed']);
 	});
 
 	test('the attempts of a step stand from the newest to the oldest, also in the row of many; what is open stays with its attempt', () => {
@@ -710,7 +733,7 @@ suite('Agent engine: the view of a job', () => {
 		}
 		const v = show(s.source());
 		const elements = v.all('*').length;
-		assert.ok(elements < 200 * 16, `${elements} elements for 200 closed tasks`);
+		assert.ok(elements < 200 * 18, `${elements} elements for 200 closed tasks`);
 		v.view.reveal('T100/S3');
 		const times: number[] = [];
 		for (let i = 0; i < 20; i++) {

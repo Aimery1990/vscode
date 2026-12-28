@@ -21,6 +21,7 @@ import { checkSplit, isPlannedIn, mayWaitFor, nextStepId, nextTaskId, splitEvent
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, leafTasks, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { DID_NOT_PASS, isNoFault, JUDGE_NAMED } from '../../common/orchestration/jobText.js';
+import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
 import { withoutQuestion } from '../../common/orchestration/testResults.js';
 import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
@@ -137,7 +138,8 @@ export class TaskWorker {
 	private readonly store: JobStore;
 	private readonly worker: IJobWorkerHost;
 	/** The id and number of each call (the loop gives the same object to its events and to invokeTool). */
-	private readonly calls = new WeakMap<IAgentToolCall, { readonly id: string; readonly no: number; readonly on: string; readonly n: number }>();
+	private readonly calls = new WeakMap<IAgentToolCall, { readonly id: string; readonly no: number; readonly on: string; readonly n: number; readonly said?: string }>();
+	private readonly saying = new SaidNow();
 	/** The calls the job has an `action` event of. */
 	private readonly listed = new Set<number>();
 	private readonly usedIds = new Set<string>();
@@ -357,7 +359,7 @@ export class TaskWorker {
 	}
 
 	/** The number of a call, and the attempt it was sent in (its result can come when the next step has begun). */
-	private numbered(call: IAgentToolCall): { readonly id: string; readonly no: number; readonly on: string; readonly n: number } {
+	private numbered(call: IAgentToolCall): { readonly id: string; readonly no: number; readonly on: string; readonly n: number; readonly said?: string } {
 		let n = this.calls.get(call);
 		if (!n) {
 			let id = `${this.task.id}/${call.id}`;
@@ -365,13 +367,14 @@ export class TaskWorker {
 				id = `${this.task.id}/${call.id}#${i}`;
 			}
 			this.usedIds.add(id);
-			n = { id, no: this.e.nextCall(), on: this.step?.id ?? this.task.id, n: currentAttempt(this.step)?.n ?? 0 };
+			n = { id, no: this.e.nextCall(), on: this.step?.id ?? this.task.id, n: currentAttempt(this.step)?.n ?? 0, ...this.saying.take(t => this.host.mask(t)) };
 			this.calls.set(call, n);
 		}
 		return n;
 	}
 
 	private onEvent(ev: AgentLoopEvent): void {
+		this.saying.event(ev);
 		switch (ev.kind) {
 			case 'step_start':
 				this.turns++;
@@ -385,13 +388,13 @@ export class TaskWorker {
 				break;
 			}
 			case 'tool_call': case 'tool_result': case 'sent_back': {
-				const { id, no, on, n } = this.numbered(ev.call);
+				const { id, no, on, n, said } = this.numbered(ev.call);
 				if (ev.kind === 'tool_result' && !this.listed.has(no)) {
 					// a call of the engine itself (a plan, a report), or one that was never run: the list of all calls has them too
 					this.listed.add(no);
 					const { outcome } = ev;
 					const notRun = ev.call.argsProblem ? 'Not run: its arguments were not valid JSON' : outcome.notRun && notRunHead(outcome.notRun);
-					this.store.add({ e: 'action', on, n, no, tool: ev.call.name, target: this.host.mask(callWords(ev.call)), state: notRun ? 'blocked' : outcome.isError ? 'failed' : 'ok', ms: ev.durationMs, ...(notRun ? { notRun } : {}) });
+					this.store.add({ e: 'action', on, n, no, tool: ev.call.name, target: this.host.mask(callWords(ev.call)), ...(said ? { said } : {}), state: notRun ? 'blocked' : outcome.isError ? 'failed' : 'ok', ms: ev.durationMs, ...(notRun ? { notRun } : {}) });
 				}
 				this.worker.onEvent({ ...ev, call: withAim({ ...ev.call, id }) }, { ...this.place(no), ...(ev.kind === 'tool_call' ? { target: this.host.mask(callWords(ev.call)) } : {}) });
 				return;
@@ -511,7 +514,7 @@ export class TaskWorker {
 	// ----- the tools -----
 
 	private async invoke(sent: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> {
-		const { id, no } = this.numbered(sent);
+		const { id, no, said } = this.numbered(sent);
 		const call = withAim({ ...sent, id });
 		if (this.over || this.leaving) {
 			return { text: 'Not run: this task has ended.', final: true, notRun: { by: 'skipped' } };
@@ -548,7 +551,7 @@ export class TaskWorker {
 			}
 		}
 		const target = this.host.mask(callWords(call));
-		const at = { e: 'action' as const, on: step?.id ?? this.task.id, n: attempt?.n ?? 0, no, tool: call.name, target, ...(call.why ? { why: this.host.mask(call.why) } : {}) };
+		const at = { e: 'action' as const, on: step?.id ?? this.task.id, n: attempt?.n ?? 0, no, tool: call.name, target, ...(call.why ? { why: this.host.mask(call.why) } : {}), ...(said ? { said } : {}) };
 		this.listed.add(no);
 		this.store.add({ ...at, state: 'running' });
 		const started = Date.now();

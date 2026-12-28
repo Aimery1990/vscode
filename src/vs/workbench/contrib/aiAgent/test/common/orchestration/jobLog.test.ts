@@ -248,6 +248,16 @@ suite('Agent engine: the job in the log of its run', () => {
 		], [[undefined, undefined], ['', ['a', 'b']], ['B', ['b']], ['A', ['a', 'b']]]);
 	});
 
+	test('UI-244: what the AI said stands with the call that followed it: its words, else what it thought', () => {
+		const line = { step: 1, task: 'T1', on: 'T1/S1', n: 1, tool: 'read_file', target: 'a.txt' };
+		const lines: IRunLogLine[] = [
+			{ t: 'thinking', at: AT, no: 1, text: 'Hm.' }, { t: 'text', at: AT, no: 1, text: ' I look at it. ' }, { t: 'step_started', at: AT, no: 1, ...line }, { t: 'step', at: AT, no: 1, ...line, status: 'ok' },
+			{ t: 'step_started', at: AT, no: 2, ...line }, { t: 'step', at: AT, no: 2, ...line, status: 'ok' },
+			{ t: 'thinking', at: AT, no: 3, text: 'x'.repeat(1200) }, { t: 'step_started', at: AT, no: 3, ...line }
+		];
+		assert.deepStrictEqual(jobEventsOf(lines).map(e => e.e === 'action' && e.said), ['I look at it.', 'I look at it.', undefined, undefined, `${'x'.repeat(1000)}...`]);
+	});
+
 	test('a tool call that was still running when the program was closed is over; calls of the other roles are no actions', () => {
 		const line = { step: 1, no: 4, task: 'T1', on: 'T1/S1', n: 2, tool: 'anyagent_run_command', target: 'npm test', why: 'see it' };
 		const running = { e: 'action', at: AT, on: 'T1/S1', n: 2, no: 4, tool: 'anyagent_run_command', target: 'npm test', why: 'see it', state: 'running' };

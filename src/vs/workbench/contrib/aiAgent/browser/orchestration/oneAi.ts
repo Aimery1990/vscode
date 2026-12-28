@@ -17,6 +17,7 @@ import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
+import { SaidNow } from '../../common/orchestration/saidNow.js';
 import {
 	COMPARE_PROMPT, compareRequests, findingsMessage, goOnText, IFinding, IRan, IStillOpen, IVerdict, IWrong, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer,
 	pointsOfChanges, readCompared, readStillWrong, readVerdict, STILL_WRONG_PROMPT, stillWrongRequest, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
@@ -114,7 +115,8 @@ class OneAi {
 	private readonly callsBefore: number;
 	private readonly notesBefore: number;
 	private readonly loopNotices = new Set<string>();
-	private readonly numbers = new WeakMap<IAgentToolCall, { readonly id: string; readonly no: number }>();
+	private readonly numbers = new WeakMap<IAgentToolCall, { readonly id: string; readonly no: number; readonly said?: string }>();
+	private readonly saying = new SaidNow();
 	private readonly listed = new Set<number>();
 	private readonly usedIds = new Set<string>();
 	private readonly toldGone = new Set<string>();
@@ -261,10 +263,10 @@ class OneAi {
 		return { role: 'executor', task: TASK, step: STEP, attempt: this.attempt.n, ...(no !== undefined ? { no } : {}), answers: true };
 	}
 
-	private numbered(call: IAgentToolCall): { readonly id: string; readonly no: number } {
+	private numbered(call: IAgentToolCall): { readonly id: string; readonly no: number; readonly said?: string } {
 		let n = this.numbers.get(call);
 		if (!n) {
-			this.numbers.set(call, n = { id: this.newId(TASK, call.id), no: ++this.calls });
+			this.numbers.set(call, n = { id: this.newId(TASK, call.id), no: ++this.calls, ...this.saying.take(t => this.host.mask(t)) });
 		}
 		return n;
 	}
@@ -281,6 +283,7 @@ class OneAi {
 
 	private onEvent(ev: AgentLoopEvent): void {
 		const { store, host, worker } = this;
+		this.saying.event(ev);
 		switch (ev.kind) {
 			case 'step_start':
 				this.turnStart = Date.now();
@@ -291,14 +294,14 @@ class OneAi {
 				store.add({ e: 'use', role: 'executor', what: 'work', task: TASK, on: STEP, model: ev.model, calls: ev.calls ?? 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - this.turnStart });
 				break;
 			case 'tool_call': case 'tool_result': case 'sent_back': {
-				const { id, no } = this.numbered(ev.call);
+				const { id, no, said } = this.numbered(ev.call);
 				const target = host.mask(callWords(ev.call));
 				if (ev.kind === 'tool_result' && !this.listed.has(no)) {
 					// (one that was never run: the list of all calls has it too)
 					this.listed.add(no);
 					const { outcome } = ev;
 					const notRun = ev.call.argsProblem ? 'Not run: its arguments were not valid JSON' : outcome.notRun && notRunHead(outcome.notRun);
-					store.add({ e: 'action', on: STEP, n: this.attempt.n, no, tool: ev.call.name, target, state: notRun ? 'blocked' : outcome.isError ? 'failed' : 'ok', ms: ev.durationMs, ...(notRun ? { notRun } : {}) });
+					store.add({ e: 'action', on: STEP, n: this.attempt.n, no, tool: ev.call.name, target, ...(said ? { said } : {}), state: notRun ? 'blocked' : outcome.isError ? 'failed' : 'ok', ms: ev.durationMs, ...(notRun ? { notRun } : {}) });
 				}
 				worker.onEvent({ ...ev, call: { ...ev.call, id } }, { ...this.place(no), ...(ev.kind === 'tool_call' ? { target } : {}) });
 				return;
@@ -312,7 +315,7 @@ class OneAi {
 	private async invoke(sent: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> {
 		const { host, store, worker } = this;
 		const { options } = host;
-		const { id, no } = this.numbered(sent);
+		const { id, no, said } = this.numbered(sent);
 		const call = { ...sent, id };
 		if (options.cannotTool && call.name === options.cannotTool) {
 			this.notReached = host.mask(String(call.args.reason ?? '').trim()) || 'No reason was given.';
@@ -340,7 +343,7 @@ class OneAi {
 			}
 		}
 		const target = host.mask(callWords(call));
-		const at = { e: 'action' as const, on: STEP, n: attempt.n, no, tool: call.name, target, ...(call.why ? { why: host.mask(call.why) } : {}) };
+		const at = { e: 'action' as const, on: STEP, n: attempt.n, no, tool: call.name, target, ...(call.why ? { why: host.mask(call.why) } : {}), ...(said ? { said } : {}) };
 		const command = this.commandOf(call);
 		const had = command === undefined ? undefined : this.slow.again(command);
 		if (had !== undefined) {
