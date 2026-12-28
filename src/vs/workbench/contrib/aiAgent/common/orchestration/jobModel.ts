@@ -414,8 +414,8 @@ export interface IJobReading { readonly of: string; readonly points: number; rea
 // ----- the events -----
 
 interface IJobEvents {
-	/** A new job, or the next round of one (Continue: round 2 and up). `asked`: IJobHost.asked. */
-	start: { id: string; round: number; request: string; model?: string; asked?: string };
+	/** A new job, or the next round of one (Continue: round 2 and up). `asked`: IJobHost.asked. `flow`: ONE_AI, when one AI does all of it (AI-66). */
+	start: { id: string; round: number; request: string; model?: string; asked?: string; flow?: string };
 	/** IJob.ownRules. (Not in `start`: a line of the log has room for only one long text.) */
 	own_rules: { text: string };
 	phase: { phase: JobPhase };
@@ -476,6 +476,10 @@ interface IJobEvents {
 	note: { text: string; progress?: boolean };
 	end: { state: JobEnd; why?: string };
 }
+
+/** AI-66: `flow` of a job one AI does in one conversation (oneAi.ts); Continue goes on with a job the way it began. */
+export const ONE_AI = 'one_ai';
+export const isOneAi = (events: readonly JobEvent[]) => events.some(ev => ev.e === 'start' && ev.flow === ONE_AI);
 
 export type JobEventKind = keyof IJobEvents;
 /** One thing that happened: `e` says what, `at` when (ISO time). */

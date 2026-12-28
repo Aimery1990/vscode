@@ -250,17 +250,18 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		// CI-247: a late fold is a long one: the model whose context size is known writes its notes itself
 		const notesProvider = contextTokens ? request.provider : systemProvider;
 		const transcript = renderTranscript(items, notesTranscriptFor(foldAtChars()));
+		const notesPrompt = long?.notes?.prompt ?? AGENT_NOTES_SYSTEM_PROMPT;
 		try {
-			const writer = createLlmAdapter({ transport, provider: notesProvider, systemPrompt: AGENT_NOTES_SYSTEM_PROMPT, userMessage: buildNotesRequest(base, notes, transcript), tools: [], effort: 'default' });
+			const writer = createLlmAdapter({ transport, provider: notesProvider, systemPrompt: notesPrompt, userMessage: buildNotesRequest(base, notes, transcript), tools: [], effort: 'default' });
 			const turn = await writer.runTurn({ token: cts.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } });
-			const usage: IAgentUsage = turn.usage ? { input: turn.usage.input, output: turn.usage.output, ...(turn.usage.cached ? { cached: turn.usage.cached } : {}) } : { input: estimateTokens(AGENT_NOTES_SYSTEM_PROMPT) + estimateTokens(transcript), output: estimateTokens(turn.text), estimated: true };
+			const usage: IAgentUsage = turn.usage ? { input: turn.usage.input, output: turn.usage.output, ...(turn.usage.cached ? { cached: turn.usage.cached } : {}) } : { input: estimateTokens(notesPrompt) + estimateTokens(transcript), output: estimateTokens(turn.text), estimated: true };
 			input += usage.input;
 			output += usage.output;
 			cached += usage.cached ?? 0;
 			estimated = estimated || !!usage.estimated;
 			countFor(notesProvider.model, usage);
 			emit({ kind: 'usage', step: steps, usage, total: total(), model: notesProvider.model, byModel: { ...byModel } });
-			const text = finalizeNotes(turn.text);
+			const text = finalizeNotes(turn.text, long?.notes && long.notes.maxChars * 1.5);
 			if (!text) {
 				throw new Error('The AI model returned empty notes.');
 			}

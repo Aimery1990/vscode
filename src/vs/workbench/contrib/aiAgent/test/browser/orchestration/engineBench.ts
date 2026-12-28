@@ -5,10 +5,11 @@
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { runJob } from '../../../browser/orchestration/jobRunner.js';
-import { IJobHost, IJobPlace, IJobResult } from '../../../browser/orchestration/jobHost.js';
+import { IJobHost, IJobPlace, IJobResult, RunJob } from '../../../browser/orchestration/jobHost.js';
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
+import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_PROMPT, STILL_WRONG_PROMPT } from '../../../common/orchestration/oneAiText.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -48,6 +49,11 @@ export interface IScript {
 	readonly scope?: RoleReply;
 	readonly points?: RoleReply;
 	readonly writer?: RoleReply;
+	/** AI-66: who writes down what was asked for, who looks at the finished work, who compares the two, and who says whether it is still wrong after the repair. */
+	readonly list?: RoleReply;
+	readonly compare?: RoleReply;
+	readonly still?: RoleReply;
+	readonly look?: RoleReply;
 	/** The turns of the Executor of each task, over all its conversations. */
 	readonly work: Readonly<Record<string, readonly WorkTurn[]>>;
 }
@@ -68,7 +74,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => t.includes(LOOK_PROMPT) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [STILL_WRONG_PROMPT]: 'still', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -114,8 +120,8 @@ export class EngineBench {
 		}
 	}
 
-	run(): Promise<IJobResult> {
-		return runJob(this.host(), this.store, this.stop.token);
+	run(flow: RunJob = runJob): Promise<IJobResult> {
+		return flow(this.host(), this.store, this.stop.token);
 	}
 
 	/** What a role read, all calls together or the n-th. */
@@ -196,6 +202,10 @@ export class EngineBench {
 			case 'scope': return { points: 'all', why: 'All of it was asked for' };
 			case 'points': return { points: pointsOf(user).map(n => ({ n, state: 'right', why: 'It does it' })) };
 			case 'writer': return 'Everything is done.';
+			case 'still': return { cases: [] };
+			case 'compare': return { other: [] };
+			case 'list': return act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } });
+			case 'look': return { right: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], seen: 'I saw it' })) };
 			case 'condition': return { holds: true, why: 'It says so' };
 		}
 		throw new Error(`Nobody expected a call of the ${role}: ${user.slice(-1500)}`);
