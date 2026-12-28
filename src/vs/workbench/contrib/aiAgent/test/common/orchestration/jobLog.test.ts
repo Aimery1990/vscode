@@ -27,7 +27,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	question: { has: { id: 'Q1', question: 'Which one?' }, may: { assume: 'the first', task: 'T2' } },
 	reply: { has: { id: 'Q1', reply: 'The second' }, may: {} },
 	req: { has: { id: 'R1', title: 'It works', doneWhen: [] }, may: { quote: 'make it work' } },
-	req_state: { has: { id: 'R1', state: 'not_met' }, may: { why: 'T1 was not finished', missing: 'the page' } },
+	req_state: { has: { id: 'R1', state: 'not_met' }, may: { now: 'correcting', why: 'T1 was not finished', missing: 'the page' } },
 	task: { has: { id: 'T2.1', title: 'Write', serves: ['R1', 'R2'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'repair' }, may: { parent: 'T2', why: 'It is needed', gives: ['page'], changes: ['src/a.ts'], repairs: 'T1', broke: ['T1/S1/C1'], proofs: ['node a.js | grep x', ''] } },
 	task_state: { has: { task: 'T1', state: 'queued' }, may: { why: 'Waits for its turn' } },
 	split: { has: { task: 'T2' }, may: { join: 'put together' } },
