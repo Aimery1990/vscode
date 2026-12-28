@@ -121,6 +121,15 @@ suite('CI-140 provider adapters and reasoning strength', () => {
 		assert.strictEqual(b.result.error, 'The model "claude-opus-5-5" refused to answer this request.\n\nOriginal error: {"stop_reason":"refusal","stop_details":null}');
 	});
 
+	test('AI-81: what Claude wrote until it refused is paid for, so it counts; also a first try without an answer', async () => {
+		const model = p('anthropic', 'claude-opus-4-8'), read = { tools: [{ name: 'anyagent_get_ticket_data', args: { ticket_id: 'X-1' } }] };
+		const a = await run(model, 'high', [{ ...read, usage: { input: 1000, output: 20, cached: 900 } }, { text: 'Now', refused: null, usage: { input: 1500, output: 400, cached: 1400 } }]);
+		assert.deepStrictEqual([a.result.usage, a.events.filter(e => e.kind === 'usage').map(e => e.usage.input)], [{ input: 2500, output: 420, cached: 2300 }, [1000, 1500]]);
+		assert.deepStrictEqual(a.result.usageByModel, { 'claude-opus-4-8': a.result.usage });
+		const b = await run(model, 'high', [{ thinking: 'long', cutOff: true, usage: { input: 1000, output: 5000 } }, { refused: null, usage: { input: 1000, output: 1, cached: 900 } }]);
+		assert.deepStrictEqual([b.transport.requests.length, b.result.stopReason, b.result.usage], [2, 'error', { input: 2000, output: 5001, cached: 900 }]);
+	});
+
 	test('Gemini 2.5 flash-lite: thinkingBudget; Gemini 3: thinkingLevel (3-pro has no MEDIUM: Standard is its default HIGH); never both', async () => {
 		const a = await run(p('gemini', 'gemini-2.5-flash-lite'), 'medium', [{ text: 'ok' }]);
 		assert.deepStrictEqual((a.body().generationConfig as { thinkingConfig: object }).thinkingConfig, { thinkingBudget: 8192 });

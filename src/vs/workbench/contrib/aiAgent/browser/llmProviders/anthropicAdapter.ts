@@ -7,7 +7,7 @@ import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentT
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -38,14 +38,12 @@ const isBindingRefused = (e: LlmHttpError) => e.status === 400 && /block_binding
 
 /**
  * AI-81: Claude refused (the status is 200, the stop reason "refusal"). What came before it is incomplete, and its calls
- * must not run. The same request is usually refused again, and which model answers is for the user to decide: so the run
- * ends here, with the reason. https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+ * must not run. Which model answers is for the user to decide: so the run ends here, with the reason. What was written
+ * until then is billed. https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
  */
-class RefusedError extends LlmHttpError {
-	constructor(model: string, end: { readonly stop_reason: string; readonly stop_details: { readonly explanation?: unknown } | null }) {
-		const why = end.stop_details?.explanation;
-		super(200, `The model "${model}" refused to answer this request${typeof why === 'string' && why.trim() ? `: ${why.trim()}` : '.'}\n\nOriginal error: ${JSON.stringify(end)}`);
-	}
+function refusedError(model: string, end: { readonly stop_reason: string; readonly stop_details: { readonly explanation?: unknown } | null }, usage: IModelTurn['usage']): RefusedError {
+	const why = end.stop_details?.explanation;
+	return new RefusedError(200, `The model "${model}" refused to answer this request${typeof why === 'string' && why.trim() ? `: ${why.trim()}` : '.'}\n\nOriginal error: ${JSON.stringify(end)}`, usage);
 }
 
 interface IBlock { type: string;[key: string]: unknown }
@@ -239,7 +237,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 		let cacheRead = 0;
 		let cacheWrite = 0;
 		let streamError: string | undefined;
-		let refused: RefusedError | undefined;
+		let refused: Parameters<typeof refusedError>[1] | undefined;
 		// CI-175: the argument text of each tool_use block (parsed after the stream, when the stop reason is known)
 		const partialJsonOf = new Map<IBlock, string>();
 		let cutOff = false;
@@ -290,7 +288,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 				if (delta?.stop_reason === 'max_tokens') {
 					cutOff = true;
 				} else if (delta?.stop_reason === 'refusal') {
-					refused = new RefusedError(this.options.provider.model, { stop_reason: delta.stop_reason, stop_details: delta.stop_details ?? null });
+					refused = { stop_reason: delta.stop_reason, stop_details: delta.stop_details ?? null };
 				}
 				const usage = json.usage as { output_tokens?: number; input_tokens?: number } | undefined;
 				output = usage?.output_tokens ?? output;
@@ -308,8 +306,9 @@ export class AnthropicAdapter implements ILlmAdapter {
 		if (streamError) {
 			throw new LlmHttpError(undefined, `Error from ANTHROPIC API: ${streamError}`);
 		}
+		const usage = input || output || cacheRead ? { input: input + cacheRead + cacheWrite, output, ...(cacheRead ? { cached: cacheRead } : {}) } : undefined;
 		if (refused) {
-			throw refused;
+			throw refusedError(this.options.provider.model, refused, usage);
 		}
 		// CI-175: arguments that are not valid JSON are kept in the call (not run); the block is replayed with {}
 		const toolCalls: IAgentToolCall[] = blocks.filter(b => b.type === 'tool_use').map(b => {
@@ -321,7 +320,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 			// every block exactly as the model sent it (thinking / redacted_thinking with their signatures)
 			this.messages.push({ role: 'assistant', content: blocks });
 		}
-		return { text, toolCalls, ...(cutOff ? { cutOff } : {}), usage: input || output || cacheRead ? { input: input + cacheRead + cacheWrite, output, ...(cacheRead ? { cached: cacheRead } : {}) } : undefined };
+		return { text, toolCalls, ...(cutOff ? { cutOff } : {}), usage };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {

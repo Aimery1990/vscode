@@ -22,7 +22,7 @@ import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } 
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, SilentModelError, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
 import { createLlmAdapter } from './llmProviders/createLlmAdapter.js';
-import { ILlmAdapter, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError } from './llmProviders/llmHttp.js';
+import { ILlmAdapter, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError, RefusedError } from './llmProviders/llmHttp.js';
 
 /*
  * CI-140: the one "think -> call tools -> read results -> decide" loop of AnyAgent. Agent Central and the AI Agent card
@@ -224,6 +224,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel }, ...(calls > 1 ? { calls } : {}) });
 		}
 	};
+	/** AI-81: what the provider counts for a call that failed (Claude refused in the middle of its reply). */
+	const countFailed = (err: unknown, model: string) => {
+		if (err instanceof LlmHttpError && err.usage) {
+			addSubUsage({ [model]: err.usage }, steps);
+		}
+	};
 	/** CI-249: whether the run has a tool that can change something (else a reminder to write is useless). */
 	const canChange = request.tools.some(t => isChangeTool(t.name) || /run_command$/.test(t.name));
 	const schemaOf = new Map(request.tools.map(t => [t.name, t.inputSchema]));
@@ -300,7 +306,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			if (cts.token.isCancellationRequested) {
 				throw err;
 			}
-			foldBlockedUntil = steps + 10;
+			countFailed(err, notesProvider.model);
+			// (who refuses it once refuses it again)
+			foldBlockedUntil = err instanceof RefusedError ? Infinity : steps + 10;
 			notice(`Could not summarize the earlier steps into notes, so the run goes on with the shortened steps.\n\nOriginal error: ${redactSecret(redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey), notesProvider.apiKey)}`);
 			return false;
 		}
@@ -342,6 +350,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				isThere();
 				return turn;
 			} catch (err) {
+				countFailed(err, request.provider.model);
 				const silent = err instanceof SilentModelError;
 				const status = err instanceof LlmHttpError ? err.status : silent ? 0 : undefined;
 				if (!request.reach || cts.token.isCancellationRequested || !silent && !isModelUnreachable(err instanceof Error ? err.message : String(err), status)) {

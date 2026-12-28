@@ -34,10 +34,14 @@ export interface ILlmTransport {
 
 /** An HTTP error of a provider (status and the provider's message). */
 export class LlmHttpError extends Error {
-	constructor(readonly status: number | undefined, message: string) {
+	/** `usage`: what the provider counts for it all the same. */
+	constructor(readonly status: number | undefined, message: string, public usage?: IModelTurn['usage']) {
 		super(message);
 	}
 }
+
+/** AI-81: the model refused to answer. The same request is usually refused again. */
+export class RefusedError extends LlmHttpError { }
 
 /** Reads a whole response body; `onChunk` gets each piece as it arrives. Resolves (with what came) when cancelled. */
 export function readBody(response: IRequestContext, token: CancellationToken, onChunk?: (text: string) => void): Promise<string> {
@@ -250,9 +254,19 @@ export async function withRoomForAnswer(run: () => Promise<IModelTurn>, lower: (
 		return turn;
 	}
 	onNotice(THINKING_USED_LIMIT_NOTICE);
-	const again = await run();
-	const cached = (turn.usage?.cached ?? 0) + (again.usage?.cached ?? 0);
-	return turn.usage && again.usage ? { ...again, usage: { input: turn.usage.input + again.usage.input, output: turn.usage.output + again.usage.output, ...(cached ? { cached } : {}) } } : again;
+	const both = (a: IModelTurn['usage'], b: IModelTurn['usage']): IModelTurn['usage'] => {
+		const cached = (a?.cached ?? 0) + (b?.cached ?? 0);
+		return a && b ? { input: a.input + b.input, output: a.output + b.output, ...(cached ? { cached } : {}) } : undefined;
+	};
+	try {
+		const again = await run();
+		return { ...again, usage: both(turn.usage, again.usage) ?? again.usage };
+	} catch (err) {
+		if (err instanceof LlmHttpError) {
+			err.usage = both(turn.usage, err.usage) ?? err.usage ?? turn.usage;
+		}
+		throw err;
+	}
 }
 
 /** A provider conversation: sends it, remembers the model's answers (with what the provider needs replayed). */

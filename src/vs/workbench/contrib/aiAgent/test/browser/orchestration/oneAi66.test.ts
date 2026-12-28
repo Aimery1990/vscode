@@ -142,6 +142,13 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.match(r.finalText, /Not checked:\n- a\.txt says red/);
 	});
 
+	test('AI-81: the look ends in an error after its first verdict: the case it did not come to is not checked for that reason', async () => {
+		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? { status: 400, error: '{"error":{"message":"I refuse to answer this"}}' } : { right: [] }, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
+		const r = await b.run(runOneAi);
+		assert.match(r.finalText, /Not checked:\n- a\.txt says red: The check ended before it came to this: [^\n]*I refuse to answer this/);
+		assert.match(b.store.events.flatMap(e => e.e === 'use' && e.role === 'verifier' && e.error ? [e.error] : []).join(), /I refuse to answer this/);
+	});
+
 	test('called right, but something else was seen: somebody who only compares the two says so, and it is tried once more', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			look: (_user, n) => n ? wrong('lacks a.txt green') : { right: [{ case: '1.1', seen: 'red, and green is still there so old readers can use it' }] },

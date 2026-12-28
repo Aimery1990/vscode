@@ -194,9 +194,15 @@ export class EngineBench {
 			if (!now) {
 				throw new Error(`The script of ${by} has no turn ${n + 1}. It read: ${last.slice(0, 600)}`);
 			}
+			if (typeof (now as { status?: number }).status === 'number') {
+				return now as unknown as ScriptedReply;
+			}
 			return { text: now.text, tools: now.tools?.map((t, i) => ({ ...t, id: `c${n}_${i}` })), usage };
 		}
 		const said = await this.script[role]?.(last, n) ?? this.usual(role, last);
+		if (typeof (said as { status?: number }).status === 'number') {
+			return said as ScriptedReply;
+		}
 		const calls = (said as IWorkTurn).tools;
 		return calls ? { tools: calls.map((t, i) => ({ ...t, id: `r${n}_${i}` })), usage } : { text: typeof said === 'string' ? said : JSON.stringify(said), usage };
 	}
