@@ -4,6 +4,7 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { describeStopReason, IAgentImage, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE, endlessReplyNotice } from '../../common/agentLoop.js';
+import { errorAsReason, isWrittenCallsError } from '../../common/writtenCalls.js';
 import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { pathOfPicture, PICTURE_REFUSED_NOTICE, pictureRefused } from '../../common/pictures.js';
 import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
@@ -161,7 +162,7 @@ export class RoleCalls {
 				languageRule: JSON_ONLY
 			}, {
 				// one more turn for the corrected answer (two when it was no JSON: that is only a slip of the pen); then it is over
-				stepLimit: () => refused < most ? maxTurns + refused + more : 0,
+				stepLimit: back => refused < most ? maxTurns + refused + more + back : 0,
 				tokenLimit: () => budget.tokenLimitFor(inBudget),
 				invokeTool: async (call, tk) => {
 					if (!tools.some(t => t.name === call.name)) {
@@ -209,9 +210,9 @@ export class RoleCalls {
 		}
 		this.noImages ||= NO_PICTURES.some(n => r.notices.includes(n));
 
-		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : this.host.mask(whyNoValue(r, problem));
+		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : this.host.mask(errorAsReason(whyNoValue(r, problem)));
 		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error, ...(problem !== undefined && text ? { said: cutMiddle(host.mask(text), SAID_CHARS) } : {}) } : {}) });
-		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(pictures.length && !this.noImages ? { pictures } : {}), ...(error !== undefined && r.stopReason === 'error' ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
+		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(pictures.length && !this.noImages ? { pictures } : {}), ...(error !== undefined && r.stopReason === 'error' && !isWrittenCallsError(r.error) ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
 	}
 
 	/** `<worker>/<id of the model>`; with a counter when the job had it already. */
