@@ -18,7 +18,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
 import { readTicketMdIdentity, readTicketTitle } from '../common/ticketIdentity.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
-import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITemplateStatusSource, ITemplateStatusUnion, ITicketStatusInfo } from '../common/templateStatuses.js';
+import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITemplateStatusSource, ITemplateStatusUnion, ITicketStatusInfo, withAddedGlobalStatuses } from '../common/templateStatuses.js';
 import { templateSourceOf } from '../../customModules/common/templateVersions.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
@@ -113,7 +113,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	/** CI-95: a Freestyle ticket's own lifecycle (its structure's statuses), per ticket folder. */
 	private readonly _freestyleStatusCache = new Map<string, { at: number; info: Promise<ITicketStatusInfo> }>();
 	/** CI-95: the lifecycle built from a template object (templates are replaced, never mutated, when reloaded). */
-	private _templateStatusInfos = new WeakMap<object, ITicketStatusInfo>();
+	private _templateStatusInfos = new WeakMap<object, { readonly global: ICustomModule | undefined; readonly info: ITicketStatusInfo }>();
 	/** CI-95: the union of all templates' statuses (the status filter). */
 	private _allTemplateStatuses: { at: number; union: Promise<ITemplateStatusUnion> } | undefined;
 
@@ -1805,12 +1805,14 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 	private static readonly TEMPLATE_CACHE_TTL = 30000;
 
-	private _statusInfoOfTemplate(template: ICustomModule): ITicketStatusInfo {
-		let info = this._templateStatusInfos.get(template);
-		if (!info) {
-			info = buildTicketStatusInfo(template.statuses);
-			this._templateStatusInfos.set(template, info);
+	/** CI-293: `global` is the global template of the same type (a workspace's version also offers the statuses added there). */
+	private _statusInfoOfTemplate(template: ICustomModule, global: ICustomModule | undefined): ITicketStatusInfo {
+		const cached = this._templateStatusInfos.get(template);
+		if (cached && cached.global === global) {
+			return cached.info;
 		}
+		const info = buildTicketStatusInfo(withAddedGlobalStatuses(template.statuses, global?.statuses));
+		this._templateStatusInfos.set(template, { global, info });
 		return info;
 	}
 
@@ -1838,13 +1840,13 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		} catch {
 			root = folder;
 		}
-		const templates = await this._templatesOfRoot(root);
+		const [templates, globalTemplates] = await Promise.all([this._templatesOfRoot(root), this._templatesOfRoot(root, true)]);
 		return async (type, ticketUri) => {
 			if (isFreestyleTicketType(type)) {
 				return this._freestyleStatusInfo(ticketUri);
 			}
 			const template = findTemplateForType(templates, type);
-			return template ? this._statusInfoOfTemplate(template) : DEFAULT_TICKET_STATUS_INFO;
+			return template ? this._statusInfoOfTemplate(template, findTemplateForType(globalTemplates, type)) : DEFAULT_TICKET_STATUS_INFO;
 		};
 	}
 

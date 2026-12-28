@@ -64,7 +64,7 @@ import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspacesExplorerService } from '../common/workspacesExplorer.js';
-import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../common/templateStatuses.js';
+import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo, withAddedGlobalStatuses } from '../common/templateStatuses.js';
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_MENU_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries } from '../common/ticketDependencies.js';
@@ -4477,7 +4477,7 @@ export class EntityDetailEditor extends EditorPane {
 					// CI-84: sealed tickets (terminal status) get no hint
 					try {
 						const md = (await this._fileService.readFile(ticketMdUriOf(this._entityUri), { length: 16384 })).value.toString();
-						this._ticketSealed = isSealedTicketStatus(ticketStatusOf(md), live?.statuses);
+						this._ticketSealed = isSealedTicketStatus(ticketStatusOf(md), this._pageStatuses(live?.statuses));
 					} catch { /* no ticket.md: not sealed */ }
 					this._removedComponentValues = await readRemovedValues(this._fileService, this._entityUri);
 					// Legacy cards are shown (read-only, see templateCompare.ts); runs never see them
@@ -7689,6 +7689,14 @@ export class EntityDetailEditor extends EditorPane {
 	 * Ticket page sidebar: the Status badge, clickable to pick a status of the ticket's effective lifecycle (template
 	 * statuses, else the ticket's lifecycle), grouped by category (UI-18). Agents / workspaces / preview: plain badge.
 	 */
+	/** CI-293: the statuses of the page's template, with the ones added to the global template since the workspace saved its version. */
+	private _pageStatuses(statuses: readonly ITemplateStatusLike[] | undefined): readonly ITemplateStatusLike[] | undefined {
+		if (this._statusInfo.source !== 'template' || isFreestyleTicketType(this._entityType)) {
+			return statuses;
+		}
+		return withAddedGlobalStatuses(statuses, this._statusInfo.templateStatuses);
+	}
+
 	private _buildStatusBadge(status: string, colors: { text: string; bg: string; border: string }, templateStatuses: readonly ITemplateStatusLike[] | undefined, editable: boolean): HTMLElement {
 		// UI-50: while this ticket runs, the slot shows the Running chip instead of the status badge (live state only)
 		const badge = this._buildStatusBadgeInner(status, colors, templateStatuses, editable);
@@ -25136,8 +25144,9 @@ ${rawErr}
 			statusBorder = 'rgba(148, 163, 184, 0.35)';
 		}
 
-		if (customModule && Array.isArray(customModule.statuses)) {
-			const customDef = customModule.statuses.find(s =>
+		const pageStatuses = this._pageStatuses(customModule?.statuses);
+		if (pageStatuses) {
+			const customDef = pageStatuses.find(s =>
 				(s.label && s.label.toLowerCase() === status.toLowerCase()) ||
 				(s.id && s.id.toLowerCase() === status.toLowerCase())
 			);
@@ -28112,7 +28121,7 @@ ${rawErr}
 							))])
 						),
 						$('div', { style: 'padding: 2px 0;' },
-							this._buildStatusBadge(status, { text: statusColor, bg: statusBg, border: statusBorder }, customModule?.statuses, canEditStatusPriority)
+							this._buildStatusBadge(status, { text: statusColor, bg: statusBg, border: statusBorder }, pageStatuses, canEditStatusPriority)
 						),
 						part('statusLifecyclePopover', $('div#status-lifecycle-popover.status-lifecycle-popover', { style: 'display: none; position: absolute; top: calc(100% + 6px); right: 0; width: 330px; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.06); z-index: 1000; padding: 14px; box-sizing: border-box; flex-direction: column; gap: 10px;' },
 							$('div', { style: 'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 8px;' },
@@ -28139,7 +28148,7 @@ ${rawErr}
 							$('div', { style: 'display: flex; flex-direction: column; gap: 6px;' },
 								...((): HTMLElement[] => {
 									// CI-95: the lifecycle of the ticket's template (none: the system default it borrows)
-									const lifecycleOfPage = customModule?.statuses && customModule.statuses.length > 0 ? buildTicketStatusInfo(customModule.statuses) : this._statusInfo;
+									const lifecycleOfPage = pageStatuses && pageStatuses.length > 0 ? buildTicketStatusInfo(pageStatuses) : this._statusInfo;
 									const mappingObj: { [key: string]: string } = {};
 									for (const option of lifecycleOfPage.options) {
 										mappingObj[option.status] = option.category;

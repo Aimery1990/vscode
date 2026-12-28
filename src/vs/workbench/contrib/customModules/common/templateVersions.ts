@@ -6,7 +6,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule, IStatusDefinition } from '../../entityPersistence/common/entityPersistence.js';
+import { DEFAULT_STATUS_DEFINITIONS, ICustomField, ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
 import {
 	applyTemplateDecisions, findTemplateLocations, globalTemplateHistoryDir, hashTemplateFields,
 	hasUnsavedChanges, IKnownTemplateVersion, isLegacyComponent, ITemplateSnapshot, ITemplateUpdateStep,
@@ -104,7 +104,7 @@ const SEALED_STATUS_NAMES = new Set(['done', 'removed', 'archived', 'closed', 'c
  * CI-84: a ticket is sealed when its status is terminal: a status of the template whose category is Done, Archived (CI-88) or Removed,
  * or (statuses not defined) Done / Removed / Archived / Closed / Completed / Cancelled.
  */
-export function isSealedTicketStatus(status: string | undefined, statuses: readonly IStatusDefinition[] | undefined): boolean {
+export function isSealedTicketStatus(status: string | undefined, statuses: readonly { readonly id?: string; readonly label?: string; readonly color?: string; readonly category?: string }[] | undefined): boolean {
 	const s = (status || '').trim().toLowerCase();
 	if (!s) {
 		return false;
