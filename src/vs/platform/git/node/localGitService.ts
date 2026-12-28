@@ -13,7 +13,7 @@ import { IRunningGitCommand, startGitCommand } from './gitCommandRunner.js';
 import { ILimitedProgram, LimitedPrograms } from './limitedPrograms.js';
 import { processReader } from './processSnapshot.js';
 import { startShellCommand } from './shellCommandRunner.js';
-import { StartedProcesses } from './startedProcesses.js';
+import { IFollowedCommand, StartedProcesses } from './startedProcesses.js';
 import { ILogService } from '../../log/common/log.js';
 
 export class LocalGitService implements ILocalGitService {
@@ -23,6 +23,7 @@ export class LocalGitService implements ILocalGitService {
 	private _runningCommands = new Map<string, IRunningGitCommand>();
 	/** CI-276: those with a limit. */
 	private readonly _limitedCommands = new Map<string, ILimitedProgram>();
+	private readonly _followedCommands = new Map<string, IFollowedCommand>();
 	/** CI-189: operations cancelled before they started (the cancel overtook the start): killed as soon as they start. */
 	private _cancelledEarly = new Set<string>();
 
@@ -211,6 +212,9 @@ export class LocalGitService implements ILocalGitService {
 		const followed = request.follow ? this._started?.follow(followId, generateUuid(), request.script, { cwd: request.cwd, stop: () => running.kill() }) : undefined;
 		const running = startShellCommand(followed ? { ...request, env: { ...request.env, ...followed.env } } : request, followed, limited);
 		this._runningCommands.set(operationId, running);
+		if (followed) {
+			this._followedCommands.set(operationId, followed);
+		}
 		if (limited) {
 			this._limitedCommands.set(operationId, limited);
 		}
@@ -233,6 +237,7 @@ export class LocalGitService implements ILocalGitService {
 			} finally {
 				this._runningCommands.delete(operationId);
 				this._limitedCommands.delete(operationId);
+				this._followedCommands.delete(operationId);
 				if (followed && !runId && !request.follow?.keepId) {
 					this._started?.forget(followId);
 				}
@@ -251,7 +256,9 @@ export class LocalGitService implements ILocalGitService {
 	}
 
 	async commandOutput(operationId: string): Promise<ICommandOutputSoFar | undefined> {
-		return this._runningCommands.get(operationId)?.output?.();
+		const output = this._runningCommands.get(operationId)?.output?.();
+		const idle = output && this._followedCommands.get(operationId)?.idle();
+		return idle ? { ...output, idle } : output;
 	}
 
 	async commandBlocked(operationId: string): Promise<readonly IBlockedAction[]> {

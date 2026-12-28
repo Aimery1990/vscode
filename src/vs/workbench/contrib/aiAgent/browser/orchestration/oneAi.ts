@@ -423,6 +423,7 @@ class OneAi {
 		if (changed.length || (changes && command === undefined)) {
 			this.slow.clear();
 		} else if (command !== undefined && !outcome.isError && !outcome.blocked && !outcome.notRun && backgroundIdOf(call.args, outcome.text) === undefined) {
+			// (one that goes on in the background has no result yet)
 			this.slow.add(command, outcome.text, Date.now() - started);
 		}
 		if (changes === 'other' && !outcome.isError && !outcome.blocked && !outcome.notRun) {

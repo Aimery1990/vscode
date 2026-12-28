@@ -129,7 +129,10 @@ export interface IProgramNews {
 }
 
 /** CI-260: a command that is still running: what it printed so far ({@link ILocalGitService.commandOutput}). */
-export type ICommandOutputSoFar = Pick<IGitExecResult, 'stdout' | 'stderr' | 'stdoutBytes' | 'stderrBytes' | 'durationMs' | 'lastOutputMs'>;
+export type ICommandOutputSoFar = Pick<IGitExecResult, 'stdout' | 'stderr' | 'stdoutBytes' | 'stderrBytes' | 'durationMs' | 'lastOutputMs'> & {
+	/** AI-60 (follow): its programs used almost no CPU for the last minute: the ones that run now (at most 3). Undefined: they work, or it is not known. */
+	readonly idle?: readonly IProgramUse[];
+};
 
 /** CI-257: a process a command started (the topmost one of an app and its helpers). */
 export interface IStartedProcess {
