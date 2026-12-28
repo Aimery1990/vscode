@@ -25604,7 +25604,7 @@ ${rawErr}
 						part('codicon', $('span', { class: `codicon codicon-${stepIgnored ? 'debug-continue' : stepSkipped ? 'circle-slash' : lastStepRes.status === 'success' ? 'check' : 'error'}`, style: 'font-size: 11px;' })),
 						' ',
 						$('span', undefined,
-							...(stepIgnored ? [`${FAILED_IGNORED_BADGE} (`, String(lastStepRes.durationMs), 'ms)'] : stepSkipped ? [skippedBadgeText(stepSkipReason(lastStepRes))] : lastStepRes.status === 'success' ? (lastStepRes.durationMs > 0 ? ['Done (', String(lastStepRes.durationMs), 'ms)'] : ['Done']) : (lastStepRes.durationMs > 0 ? ['Failed (', String(lastStepRes.durationMs), 'ms)'] : ['Failed']))
+							...(stepIgnored ? [`${FAILED_IGNORED_BADGE} (`, durationText(lastStepRes.durationMs), ')'] : stepSkipped ? [skippedBadgeText(stepSkipReason(lastStepRes))] : lastStepRes.status === 'success' ? (lastStepRes.durationMs > 0 ? ['Done (', durationText(lastStepRes.durationMs), ')'] : ['Done']) : (lastStepRes.durationMs > 0 ? ['Failed (', durationText(lastStepRes.durationMs), ')'] : ['Failed']))
 						),
 						' '
 					)
