@@ -431,6 +431,11 @@ export class AgentCentralProgress {
 				break;
 			}
 			case 'usage': {
+				if (e.failed) {
+					// (paid for, but the step has no reply)
+					this.countTokens(e);
+					break;
+				}
 				this.modelIsBack();
 				this.countTokens(e);
 				const row = this.modelRow(e.step);

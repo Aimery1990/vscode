@@ -7,7 +7,7 @@ import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentT
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, postJson, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -38,13 +38,17 @@ const isBindingRefused = (e: LlmHttpError) => e.status === 400 && /block_binding
 
 /**
  * AI-81: Claude refused (the status is 200, the stop reason "refusal"). What came before it is incomplete, and its calls
- * must not run. Which model answers is for the user to decide: so the run ends here, with the reason. What was written
- * until then is billed. https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+ * must not run. Which model answers is for the user to decide: so the run ends here, with the reason.
+ * https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+ *
+ * The tokens are always told. Paid for are they when something was written already, else only in some categories (.../pricing).
  */
-function refusedError(model: string, end: { readonly stop_reason: string; readonly stop_details: { readonly explanation?: unknown } | null }, usage: IModelTurn['usage']): RefusedError {
-	const why = end.stop_details?.explanation;
-	return new RefusedError(200, `The model "${model}" refused to answer this request${typeof why === 'string' && why.trim() ? `: ${why.trim()}` : '.'}\n\nOriginal error: ${JSON.stringify(end)}`, usage);
+function refusedError(model: string, end: { readonly stop_reason: string; readonly stop_details: { readonly explanation?: unknown; readonly category?: unknown } | null }, usage: IModelTurn['usage'], hadBegun: boolean): RefusedError {
+	const { explanation: why, category } = end.stop_details ?? {};
+	const error = new RefusedError(200, `The model "${model}" refused to answer this request${typeof why === 'string' && why.trim() ? `: ${why.trim()}` : '.'}\n\nOriginal error: ${JSON.stringify(end)}`);
+	return hadBegun || PAID_WHEN_REFUSED.includes(String(category)) ? notePaid(error, usage) : error;
 }
+const PAID_WHEN_REFUSED = ['bio', 'frontier_llm', 'reasoning_extraction'];
 
 interface IBlock { type: string;[key: string]: unknown }
 
@@ -308,7 +312,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 		}
 		const usage = input || output || cacheRead ? { input: input + cacheRead + cacheWrite, output, ...(cacheRead ? { cached: cacheRead } : {}) } : undefined;
 		if (refused) {
-			throw refusedError(this.options.provider.model, refused, usage);
+			throw refusedError(this.options.provider.model, refused, usage, blocks.length > 0 || current !== undefined);
 		}
 		// CI-175: arguments that are not valid JSON are kept in the call (not run); the block is replayed with {}
 		const toolCalls: IAgentToolCall[] = blocks.filter(b => b.type === 'tool_use').map(b => {

@@ -147,6 +147,9 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const r = await b.run(runOneAi);
 		assert.match(r.finalText, /Not checked:\n- a\.txt says red: The check ended before it came to this: [^\n]*I refuse to answer this/);
 		assert.match(b.store.events.flatMap(e => e.e === 'use' && e.role === 'verifier' && e.error ? [e.error] : []).join(), /I refuse to answer this/);
+		// (... or all its turns are used up)
+		const c = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? act(attempt(`has a.txt ${n}`)) : { right: [] }, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
+		assert.match((await c.run(runOneAi)).finalText, /Not checked:\n- a\.txt says red: The check ended before it came to this: (?!The check says nothing)[^\n]*(?:steps?|limit)/);
 	});
 
 	test('called right, but something else was seen: somebody who only compares the two says so, and it is tried once more', async () => {

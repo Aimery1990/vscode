@@ -44,7 +44,7 @@ export class RepliesNow {
 			this.set(of, { ...had, place, part: e.kind === 'thinking' ? 'thinking' : 'text', chars: 0, since: now });
 		} else if (e.kind === 'reply_dropped' && !e.because) {
 			this.set(of, { place, chars: 0, since: now, again: now });
-		} else if (e.kind === 'tool_call' || e.kind === 'usage' || e.kind === 'reply_dropped') {
+		} else if (e.kind === 'tool_call' || e.kind === 'usage' && !e.failed || e.kind === 'reply_dropped') {
 			this.over(of);
 		}
 	}

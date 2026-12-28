@@ -111,18 +111,18 @@ suite('CI-191 long agent runs', () => {
 		assert.ok(result.usage.input >= 500);
 	});
 
-	test('AI-81: Claude refuses to write the notes: it is not asked again every ten steps, and what it cost counts', async () => {
+	test('AI-81: Claude refuses to write the notes: it is asked less and less often, and what it cost counts', async () => {
 		let n = 0;
 		let asked = 0;
 		const transport = new FakeLlmTransport(r => {
 			if (JSON.stringify(r.body.system).includes(JSON.stringify(AGENT_NOTES_SYSTEM_PROMPT).slice(1, 60))) {
 				asked++;
-				return { refused: null, usage: { input: 60000, output: 900 } };
+				return { text: 'The', refused: null, usage: { input: 60000, output: 900 } };
 			}
-			return n < 25 ? { ...readCall(n), usage: { input: 100, output: 10 } } : { text: 'final', usage: { input: 100, output: 10 } };
+			return n < 60 ? { ...readCall(n), usage: { input: 100, output: 10 } } : { text: 'final', usage: { input: 100, output: 10 } };
 		});
-		const result = await runAgentLoop(transport, req({ provider: { providerId: 'anthropic', model: 'claude-opus-4-8', apiKey: KEY }, longRun: { foldAtChars: 12000 } }), { invokeTool: async () => ({ text: longText(n++) }) }, CancellationToken.None);
-		assert.deepStrictEqual([result.stopReason, asked, result.usage], ['done', 1, { input: 62600, output: 1160 }]);
+		const result = await runAgentLoop(transport, req({ provider: { providerId: 'anthropic', model: 'claude-opus-4-8', apiKey: KEY }, maxSteps: 100, longRun: { foldAtChars: 12000 } }), { invokeTool: async () => ({ text: longText(n++) }) }, CancellationToken.None);
+		assert.deepStrictEqual([result.stopReason, asked, result.usage], ['done', 3, { input: 186100, output: 3310 }]);
 		assert.ok(result.notices.some(t => /Could not summarize the earlier steps[^]*refused to answer this request/.test(t)), result.notices.join('\n'));
 	});
 

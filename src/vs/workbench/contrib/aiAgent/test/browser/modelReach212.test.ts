@@ -242,6 +242,17 @@ suite('UI-212 a model that cannot be reached', () => {
 		assert.strictEqual(modelAddress({ providerId: 'custom-openai', baseUrl: 'http://me:secret@box:8000/v1/?key=abc' }), 'http://box:8000/v1');
 	});
 
+	test('AI-81: what a call that failed cost counts in Agent Central, but its step has no reply yet', () => {
+		const p = new AgentCentralProgress(10, () => 1000);
+		const used = (failed?: true): AgentLoopEvent => ({ kind: 'usage', step: 1, usage: { input: 100, output: 10 }, total: { input: 100, output: 10 }, ...(failed ? { failed } : {}) });
+		const state = () => p.toWeb().rows.map(r => r.state);
+		p.handle({ kind: 'step_start', step: 1 });
+		p.handle(used(true));
+		assert.deepStrictEqual(state(), ['running']);
+		p.handle(used());
+		assert.deepStrictEqual(state(), ['ok']);
+	});
+
 	test('the status line and the step row of a chat answer, on the computer and the website', () => {
 		let now = 1000;
 		const p = new AgentCentralProgress(10, () => now);

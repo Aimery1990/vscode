@@ -125,9 +125,15 @@ suite('CI-140 provider adapters and reasoning strength', () => {
 		const model = p('anthropic', 'claude-opus-4-8'), read = { tools: [{ name: 'anyagent_get_ticket_data', args: { ticket_id: 'X-1' } }] };
 		const a = await run(model, 'high', [{ ...read, usage: { input: 1000, output: 20, cached: 900 } }, { text: 'Now', refused: null, usage: { input: 1500, output: 400, cached: 1400 } }]);
 		assert.deepStrictEqual([a.result.usage, a.events.filter(e => e.kind === 'usage').map(e => e.usage.input)], [{ input: 2500, output: 420, cached: 2300 }, [1000, 1500]]);
+		assert.deepStrictEqual(a.events.flatMap(e => e.kind === 'usage' ? [e.failed] : []), [undefined, true]);
 		assert.deepStrictEqual(a.result.usageByModel, { 'claude-opus-4-8': a.result.usage });
-		const b = await run(model, 'high', [{ thinking: 'long', cutOff: true, usage: { input: 1000, output: 5000 } }, { refused: null, usage: { input: 1000, output: 1, cached: 900 } }]);
+		const b = await run(model, 'high', [{ thinking: 'long', cutOff: true, usage: { input: 1000, output: 5000 } }, { text: 'Now', refused: null, usage: { input: 1000, output: 1, cached: 900 } }]);
 		assert.deepStrictEqual([b.transport.requests.length, b.result.stopReason, b.result.usage], [2, 'error', { input: 2000, output: 5001, cached: 900 }]);
+		const c = await run(model, 'high', [{ thinking: 'long', cutOff: true, usage: { input: 1000, output: 5000 } }, { status: 400, error: 'bad' }]);
+		assert.deepStrictEqual([c.result.stopReason, c.result.usage], ['error', { input: 1000, output: 5000 }]);
+		// (before the first word only some of them are paid for; the tokens are told all the same)
+		const early = async (category: string | null) => (await run(model, 'high', [{ refused: { type: 'refusal', category }, usage: { input: 1000, output: 0 } }])).result.usage.input;
+		assert.deepStrictEqual([await early('cyber'), await early(null), await early('reasoning_extraction')], [0, 0, 1000]);
 	});
 
 	test('Gemini 2.5 flash-lite: thinkingBudget; Gemini 3: thinkingLevel (3-pro has no MEDIUM: Standard is its default HIGH); never both', async () => {

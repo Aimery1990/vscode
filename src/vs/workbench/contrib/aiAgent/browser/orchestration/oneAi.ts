@@ -794,7 +794,7 @@ class OneAi {
 			screen.dispose();
 			this.checks([]);
 			// (it may also end in the middle of what it was asked once more)
-			const error = token.isCancellationRequested || verdict && !r?.error ? undefined : host.mask(errorAsReason(r?.error) || problem || (r ? describeStopReason(r.stopReason) : 'It could not begin'));
+			const error = token.isCancellationRequested || verdict && r?.stopReason === 'done' ? undefined : host.mask(errorAsReason(r?.error) || (verdict ? '' : problem) || (r ? describeStopReason(r.stopReason) : 'It could not begin'));
 			store.add({ e: 'use', role: 'verifier', what, task: TASK, on: STEP, model: host.provider.model, calls: r?.steps ?? 0, ...tokensOf(r?.usage), ms: Date.now() - startedAt, ...(error ? { error } : {}) });
 			this.notLooked = verdict ? undefined : error;
 			if (verdict && error) {

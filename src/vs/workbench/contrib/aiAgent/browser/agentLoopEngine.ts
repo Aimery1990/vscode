@@ -22,7 +22,7 @@ import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } 
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, SilentModelError, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
 import { createLlmAdapter } from './llmProviders/createLlmAdapter.js';
-import { ILlmAdapter, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError, RefusedError } from './llmProviders/llmHttp.js';
+import { ILlmAdapter, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError, paidFor, RefusedError } from './llmProviders/llmHttp.js';
 
 /*
  * CI-140: the one "think -> call tools -> read results -> decide" loop of AnyAgent. Agent Central and the AI Agent card
@@ -135,6 +135,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let notes = long?.priorNotes?.trim() || undefined;
 	let folds = 0;
 	let foldBlockedUntil = 0;
+	let refusedNotes = 0;
 	let wrappedUp: WrapUpLimit | undefined;
 	let wrapUpText: string | undefined;
 	// UI-185: the model may only write text now (toolsOffDue)
@@ -212,7 +213,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		return report;
 	};
 	/** CI-193 / CI-196: tokens of model calls made inside a tool call or an answer check count toward the run. */
-	const addSubUsage = (sub: Readonly<Record<string, IAgentUsage>> | undefined, step: number, requests = 1) => {
+	const addSubUsage = (sub: Readonly<Record<string, IAgentUsage>> | undefined, step: number, requests = 1, failed = false) => {
 		for (const [i, [model, usage]] of Object.entries(sub ?? {}).entries()) {
 			input += usage.input;
 			output += usage.output;
@@ -221,13 +222,14 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			countFor(model, usage);
 			// (which model made how many is not known: every one has at least one)
 			const calls = i ? 1 : Math.max(1, requests - Object.keys(sub!).length + 1);
-			emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel }, ...(calls > 1 ? { calls } : {}) });
+			emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel }, ...(calls > 1 ? { calls } : {}), ...(failed ? { failed } : {}) });
 		}
 	};
 	/** AI-81: what the provider counts for a call that failed (Claude refused in the middle of its reply). */
 	const countFailed = (err: unknown, model: string) => {
-		if (err instanceof LlmHttpError && err.usage) {
-			addSubUsage({ [model]: err.usage }, steps);
+		const usage = paidFor(err);
+		if (usage) {
+			addSubUsage({ [model]: usage }, steps, 1, true);
 		}
 	};
 	/** CI-249: whether the run has a tool that can change something (else a reminder to write is useless). */
@@ -307,8 +309,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				throw err;
 			}
 			countFailed(err, notesProvider.model);
-			// (who refuses it once refuses it again)
-			foldBlockedUntil = err instanceof RefusedError ? Infinity : steps + 10;
+			// (what is refused is usually refused again, but later the steps are other ones: it is asked less and less often)
+			foldBlockedUntil = steps + (err instanceof RefusedError ? 10 * 2 ** refusedNotes++ : 10);
 			notice(`Could not summarize the earlier steps into notes, so the run goes on with the shortened steps.\n\nOriginal error: ${redactSecret(redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey), notesProvider.apiKey)}`);
 			return false;
 		}

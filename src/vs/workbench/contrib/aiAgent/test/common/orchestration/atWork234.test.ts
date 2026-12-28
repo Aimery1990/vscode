@@ -137,6 +137,10 @@ suite('UI-234: what is being done now, and since when', () => {
 		replies.event(a, { kind: 'step_start', step: 1 }, place, 100);
 		replies.event(b, { kind: 'step_start', step: 1 }, { role: 'verifier', task: 'T1', step: on }, 200);
 		assert.deepStrictEqual(words(), ['waiting for the model', 100]);
+		// (AI-81: what a call that failed cost is no reply)
+		const none = { input: 1, output: 1 };
+		replies.event(a, { kind: 'usage', step: 1, usage: none, total: none, failed: true }, place, 150);
+		assert.deepStrictEqual(words(), ['waiting for the model', 100]);
 		replies.writing(a, { step: 1, part: 'thinking', chars: 40, since: 300 }, place);
 		assert.deepStrictEqual(words(), ['thinking', 300]);
 		replies.writing(a, { step: 1, part: 'arguments', chars: 12_900, since: 300 }, place);

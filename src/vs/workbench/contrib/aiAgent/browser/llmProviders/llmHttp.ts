@@ -34,14 +34,28 @@ export interface ILlmTransport {
 
 /** An HTTP error of a provider (status and the provider's message). */
 export class LlmHttpError extends Error {
-	/** `usage`: what the provider counts for it all the same. */
-	constructor(readonly status: number | undefined, message: string, public usage?: IModelTurn['usage']) {
+	constructor(readonly status: number | undefined, message: string) {
 		super(message);
 	}
 }
 
 /** AI-81: the model refused to answer. The same request is usually refused again. */
 export class RefusedError extends LlmHttpError { }
+
+/** AI-81: what is paid for a call that came to nothing (a refusal in the middle of a reply, a first try without an answer): it stays with its error. */
+const paid = new WeakMap<Error, NonNullable<IModelTurn['usage']>>();
+export const paidFor = (err: unknown): IModelTurn['usage'] => err instanceof Error ? paid.get(err) : undefined;
+export function notePaid<T>(err: T, usage: IModelTurn['usage']): T {
+	if (err instanceof Error && usage) {
+		paid.set(err, bothUsed(usage, paid.get(err)) ?? usage);
+	}
+	return err;
+}
+
+function bothUsed(a: IModelTurn['usage'], b: IModelTurn['usage']): IModelTurn['usage'] {
+	const cached = (a?.cached ?? 0) + (b?.cached ?? 0);
+	return a && b ? { input: a.input + b.input, output: a.output + b.output, ...(cached ? { cached } : {}) } : undefined;
+}
 
 /** Reads a whole response body; `onChunk` gets each piece as it arrives. Resolves (with what came) when cancelled. */
 export function readBody(response: IRequestContext, token: CancellationToken, onChunk?: (text: string) => void): Promise<string> {
@@ -254,18 +268,11 @@ export async function withRoomForAnswer(run: () => Promise<IModelTurn>, lower: (
 		return turn;
 	}
 	onNotice(THINKING_USED_LIMIT_NOTICE);
-	const both = (a: IModelTurn['usage'], b: IModelTurn['usage']): IModelTurn['usage'] => {
-		const cached = (a?.cached ?? 0) + (b?.cached ?? 0);
-		return a && b ? { input: a.input + b.input, output: a.output + b.output, ...(cached ? { cached } : {}) } : undefined;
-	};
 	try {
 		const again = await run();
-		return { ...again, usage: both(turn.usage, again.usage) ?? again.usage };
+		return { ...again, usage: bothUsed(turn.usage, again.usage) ?? again.usage };
 	} catch (err) {
-		if (err instanceof LlmHttpError) {
-			err.usage = both(turn.usage, err.usage) ?? err.usage ?? turn.usage;
-		}
-		throw err;
+		throw notePaid(err, turn.usage);
 	}
 }
 
