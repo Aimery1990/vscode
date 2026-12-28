@@ -82,6 +82,7 @@ import { withAiAgentTemplatePermission } from '../../workflowsManager/common/wor
 import { IJob, JobEvent, openQuestions } from '../common/orchestration/jobModel.js';
 import { timelineOfJob, withProtected } from '../common/orchestration/jobTimeline.js';
 import { NOTE_TOOL } from '../common/orchestration/aims.js';
+import { finishedWithout } from '../common/orchestration/finishedWithout.js';
 import { REPORT_BLOCKED_TOOL, SPLIT_TASK_TOOL, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL } from '../common/orchestration/workerText.js';
 import { AskQueue } from './orchestration/askQueue.js';
 import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
@@ -213,6 +214,9 @@ export const STALLED_NOTICE = 'Stopped: its last calls brought nothing new. Its 
 
 /** CI-284: nobody answered a request, so it was not allowed. */
 export const NOT_ALLOWED_NOTICE = 'Some requests were not allowed because nobody answered. The progress was saved: allow what the AI may do, then press Continue.';
+
+/** CI-300: ... and the work was finished another way: there is nothing to go on with. */
+export const FINISHED_WITHOUT_NOTICE = 'Some requests were not allowed because nobody answered. The AI finished the work without them.';
 
 /** CI-247: the notice of a run that ended by itself while an item of its plan is not finished. */
 export const ITEMS_LEFT_NOTICE = 'Not every item of the plan is finished. The progress was saved: press Continue to go on with what is left, or Run to start over.';
@@ -703,6 +707,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	/** CI-284: what was decided when nobody answered, and what of it was not allowed (the end of the run lists it). */
 	const decidedAlone: string[] = [];
 	const notAllowed: string[] = [];
+	/** CI-300: when each of them was decided. */
+	const notAllowedAt: string[] = [];
 	/** The calls that have their "Allow access…" already. */
 	const offered = new Set<string>();
 	const pushRules = deps.askPermission ? deps.coding?.ownPush : undefined;
@@ -751,6 +757,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			return;
 		}
 		notAllowed.push(request.neutral?.action ?? request.action);
+		notAllowedAt.push(new Date().toISOString());
 		const key = registerNotAllowed({
 			request,
 			allow: async () => {
@@ -760,7 +767,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				if (grant) {
 					guardCtx = withGuardGrant(guardCtx, grant);
 				}
-				return live.result ? 'Allowed. Press Continue to go on, or Run to start over.' : 'Allowed for the next time the AI asks for it.';
+				return live.result ? live.result.progress ? 'Allowed. Press Continue to go on, or Run to start over.' : 'Allowed for the next run.' : 'Allowed for the next time the AI asks for it.';
 			}
 		});
 		if (key) {
@@ -1914,7 +1921,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	};
 	return {
 		c, model, json, allowed, tools, toolGroups, routing, restore, withPoints, systemPrompt, baseUserMessage, userMessage, cardLanguage, languageRule, round, startLine,
-		protection, trace, changed, firstFolder, outsideReads, decidedAlone, notAllowed, wordsUsage, checkNotices, touchedIds, log, lastThinking, makeWorker,
+		protection, trace, changed, firstFolder, outsideReads, decidedAlone, notAllowed, notAllowedAt, wordsUsage, checkNotices, touchedIds, log, lastThinking, makeWorker,
 		shared, refusedInJob, watchedFiles, readQuietly, filesPutBack, protectedCalls, onlyReads: (tool: string) => readOnlyTools.has(tool)
 	};
 }
@@ -1951,7 +1958,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		}
 		const {
 			c, model, json, allowed, tools, toolGroups, routing, restore, withPoints, systemPrompt, baseUserMessage, userMessage, cardLanguage, languageRule, round, startLine,
-			protection, trace, changed, firstFolder, outsideReads, decidedAlone, notAllowed, wordsUsage, checkNotices, touchedIds, protectedCalls
+			protection, trace, changed, firstFolder, outsideReads, decidedAlone, notAllowed, notAllowedAt, wordsUsage, checkNotices, touchedIds, protectedCalls
 		} = run;
 		logged = run.log;
 		lastThinking = run.lastThinking;
@@ -2215,6 +2222,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// (a job whose tasks are all done has nothing left to take up: Continue plans what is missing with what was done)
 			progress = buildAiAgentProgress({ loop: lastSteps, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...(stopReason === 'done' ? {} : jobLeft()) });
 			notices.push(goalNotReached ? WRAPPED_UP_NOT_REACHED_NOTICE : WRAPPED_UP_NOTICE);
+		} else if (notRun.length && job && stopReason === 'done' && !goalNotReached && !job.result.open.length && finishedWithout(job.store.events, notAllowedAt)) {
+			notices.push(FINISHED_WITHOUT_NOTICE);
 		} else if (notRun.length && input.ticket && !accessStopped && (stopReason === 'done' || goalNotReached)) {
 			// CI-284: the user can allow it now and go on (with a new plan when this one is finished)
 			doneSummary = whatThisRunDid();

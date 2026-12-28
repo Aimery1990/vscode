@@ -7,6 +7,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../../customModules/common/anyagentAccountData.js';
+import { FINISHED_WITHOUT_NOTICE } from '../../../browser/aiAgentCardRunner.js';
 import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
 import { isOneAi } from '../../../common/orchestration/jobModel.js';
 import { jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
@@ -72,6 +73,20 @@ suite('AI-66 a card with One AI on the computer', () => {
 			});
 			assert.deepStrictEqual([r.stopReason, card.asked.map(q => q.missing), await on.text('/work/out/x.txt'), await on.text('/work/out/look.txt'), await on.text('a.txt')], ['done', ['/work/out'], answer === 'once' ? 'red' : undefined, undefined, 'red']);
 			assert.deepStrictEqual(on.ran.filter(x => !x.limit), [], 'every program has the limit');
+		}
+	});
+
+	test('CI-300: nobody answers a request and the work is done without it: nothing to go on with; something is not done: Continue', async () => {
+		for (const isDone of [true, false]) {
+			const { card } = await begin();
+			const wrong = jsonReply({ wrong: [{ case: '1.1', what: 'It is green', seen: 'a.txt says: green', proof: 'has a.txt red' }] });
+			const r = await card.run({
+				config: ONE, goal: 'Make it red.', answer: () => ({ answer: 'timeout', waitedSec: 10 }), roles: isDone ? looks(act(attempt('has a.txt red'))) : { ...list, look: () => wrong },
+				work: { T1: [act(command('put /work/out/x.txt red')), ...(isDone ? [act(...rewrite('a.txt', 'red'))] : []), say('It is red.'), say('It is red.')] }
+			});
+			const said = r.notices.filter(n => /because nobody answered/.test(n));
+			assert.deepStrictEqual([!!r.progress, said.includes(FINISHED_WITHOUT_NOTICE)], [!isDone, isDone], JSON.stringify([r.stopReason, r.notices]));
+			assert.ok(r.notices.some(n => /^Decided without you/.test(n)), 'what was not allowed is still said');
 		}
 	});
 
