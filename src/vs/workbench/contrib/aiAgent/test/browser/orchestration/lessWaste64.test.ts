@@ -41,6 +41,25 @@ suite('AI-64 less waste', () => {
 		assert.deepStrictEqual([l.stopReason, l.job.tasks.length], ['no_progress', 4], later.story().join('\n'));
 	});
 
+	test('the look after the round judges again what was open, also when no task was for it; what it finds missing then is said, and nobody is sent for it', async () => {
+		const requirements = ['The word', 'The tests', 'The notes'].map((title, i) => ({ id: `R${i + 1}`, title, quote: '', done_when: [`${title} are there`] }));
+		const run = async (...looks: readonly object[][]) => {
+			const b = bench({
+				planner: () => planOf(['a', 'b'].map((n, i) => ({ title: `Write ${n}`, for: i ? ['R2', 'R3'] : ['R1'], done_when: [`${n}.txt says red`], changes: [`${n}.txt`] })), { requirements }), cases: redIn, check: allGood,
+				accept: (_u, n) => ({ requirements: looks[Math.min(n, looks.length - 1)].map((r, i) => ({ id: `R${i + 1}`, state: 'met', why: '', missing: '', quote: '', untested: '', ...r })), left_out: [] }),
+				work: { T1: [act(write('a.txt', 'red')), say('Red.')], T2: [act(write('b.txt', 'red')), say('Red.')], T3: [act(write('a.txt', 'red 2')), say('Red.')] }
+			});
+			const r = await b.run();
+			return { b, all: [r.stopReason, r.job.tasks.length, states(r.job)], answer: r.finalText };
+		};
+		const lacks = { state: 'partly', missing: 'the second word', quote: 'Make it red' };
+		const again = await run([lacks, { state: 'partly' }, {}], [lacks, { state: 'partly' }, {}], [{}, {}, {}]);
+		assert.deepStrictEqual(again.all, ['done', 3, ['met', 'met', 'met']], again.b.story().join('\n'));
+
+		const later = await run([lacks, {}, {}], [{}, { state: 'partly' }, { state: 'partly', missing: 'the notes still say blue' }], [{}, {}, { state: 'partly', missing: 'the notes still say blue' }]);
+		assert.deepStrictEqual([later.all, later.answer.includes('the notes still say blue')], [['no_progress', 3, ['met', 'met', 'partly']], true], `${later.b.story().join('\n')}\n${later.answer}`);
+	});
+
 	test('a step is sent back twice, a new plan is one of the two, then it is taken with what is open: nobody is sent for a test that never passed, and nothing is called done', async () => {
 		const b = bench({
 			planner: () => words(['a', 'b']), cases: redIn, judge: (_u, n) => judged('retry', { next: `Write it, way ${n}` }),
@@ -106,26 +125,74 @@ suite('AI-64 less waste', () => {
 	}
 
 	test('a test that is stopped at a step runs with more time at the end, and the step is as good as it says then', async () => {
-		const { b, r, ran } = await slow(120_000, n => n ? 'pass' : 'stopped', { judge: () => judged('retry', { next: 'Finish it' }) });
+		const { b, r, ran } = await slow(120_000, n => n ? 'pass' : 'stopped', { judge: (_u, n) => judged(n ? 'continue' : 'retry', { next: 'Finish it' }) });
 		const step = planSteps(r.job.tasks[0])[0];
 		assert.deepStrictEqual([r.stopReason, step.state, states(r.job), ran.filter(x => x.includes('a.txt'))], ['done', 'accepted', ['met'], ['step a.txt 120 stopped', 'end a.txt 300 pass']], b.story().join('\n'));
 		assert.ok(b.store.events.some(e => e.e === 'got' && isLeftToTheEnd(e)), 'it was said that it did not run at the step');
 
 		// (what it shows there counts, also when it fails)
-		const bad = await slow(120_000, n => n ? 'fail' : 'stopped', { judge: () => judged('retry', { next: 'Finish it' }) });
+		const bad = await slow(120_000, n => n ? 'fail' : 'stopped', { judge: (_u, n) => judged(n ? 'continue' : 'retry', { next: 'Finish it' }) });
 		assert.deepStrictEqual([bad.r.stopReason === 'done', states(bad.r.job), planSteps(bad.r.job.tasks[0])[0].state], [false, ['partly'], 'unproven'], bad.b.story().join('\n'));
 	});
 
-	test('after the round of repairs a slow test they have nothing to do with does not run again, and that is said', async () => {
+	test('after the round of repairs the slow tests run once more', async () => {
 		let n = 0;
 		const accept = () => ({ requirements: [{ id: 'R1', state: n++ ? 'met' : 'partly', why: '', missing: n > 1 ? '' : 'the second line of b', quote: n > 1 ? '' : 'Make it red', untested: '' }], left_out: [] });
-		const { b, r, ran } = await slow(30_000, () => 'pass', { accept });
-		assert.deepStrictEqual([r.stopReason, r.job.tasks.length, ran.filter(x => x.includes('a.txt'))], ['done', 4, ['step a.txt 120 pass', 'end a.txt 120 pass']], b.story().join('\n'));
-		assert.ok(b.story('note').includes('note: One slow test is not run again after the last repairs: it passed before, and the repairs changed nothing that belongs to it.'), b.story('note').join('\n'));
+		const { b, r, ran } = await slow(30_000, k => k < 2 ? 'pass' : 'fail', { accept });
+		assert.deepStrictEqual([r.stopReason === 'done', r.job.tasks.length, states(r.job), ran.filter(x => x.includes('a.txt'))], [false, 4, ['partly'], ['step a.txt 120 pass', 'end a.txt 120 pass', 'end a.txt 120 fail']], b.story().join('\n'));
+	});
 
-		n = 0;
-		const fast = await slow(1_000, () => 'pass', { accept });
-		assert.deepStrictEqual(fast.ran.filter(x => x.includes('a.txt')).length, 3, fast.b.story().join('\n'));
+	test('a test that is stopped again at the end: that is what is said, no longer that it runs at the end', async () => {
+		const { b, r } = await slow(120_000, () => 'stopped', { judge: (_u, n) => judged(n ? 'continue' : 'retry', { next: 'Finish it' }) });
+		const said = uncheckedPoints(r.job).join('\n');
+		assert.ok(/It was stopped after 300 seconds/.test(said) && !/runs with all other tests/.test(said), `${said}\n${b.story().join('\n')}`);
+	});
+
+	const plan = (...lines: readonly string[]) => act({ name: 'submit_plan', args: { steps: lines.map(l => ({ title: l, why: 'It is needed', files: ['a.txt'], expected: [l], gives: [] })) } });
+	const byLine = (user: string) => ({ cases: [...(/Expected:\n((?:- .*\n?)+)/.exec(user)?.[1] ?? '').matchAll(/- ((\w\.\w+) says (\w+))/g)].map(m => proof(m[1], `has ${m[2]} ${m[3]}`)) });
+
+	test('the last step breaks what an earlier one had made, and is taken after two corrections: that earlier step is not all done, the task after it hears of it, and the answer says it', async () => {
+		const b = bench({
+			planner: () => planOf([{ title: 'Paint', done_when: ['a.txt says red', 'a.txt says big'], changes: ['a.txt'], size: 'large' }, { title: 'Write b', done_when: ['b.txt says red'], changes: ['b.txt'], needs: [{ on: 'T1', what: 'the paint', kind: 'data' }] }]),
+			cases: byLine, check: allGood, judge: (_u, n) => judged('retry', { next: `Both words, way ${n}` }),
+			work: { T1: [plan('a.txt says red', 'a.txt says big'), act(write('a.txt', 'red')), say('red'), ...[1, 2, 3].flatMap(i => [act(write('a.txt', `big ${i}`)), say('big')])], T2: [act(write('b.txt', 'red')), say('red')], T3: [4, 5, 6].flatMap(i => [act(write('a.txt', `big ${i}`)), say('red')]) }
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason === 'done', planSteps(r.job.tasks[0]).map(s => s.state), taskNow(r.job, r.job.tasks[0]).label, states(r.job)], [false, ['unproven', 'accepted'], 'Not all done', ['partly']], b.story().join('\n'));
+		assert.ok(/a\.txt says red[^\n]*it did not pass/.test(r.finalText), r.finalText);
+		assert.ok(/Not all of it is done: a\.txt says red[^\n]*it did not pass/.test(b.readBy('T2')), b.readBy('T2'));
+	});
+
+	test('what was left out belongs to a requirement: the run is not done when it is still not there after the round', async () => {
+		const b = bench({
+			planner: () => words(['a', 'b']), cases: redIn,
+			accept: () => ({ requirements: [{ id: 'R1', state: 'met', why: '', missing: '', quote: '', untested: '' }], left_out: [{ what: 'The red word in c.txt', quote: 'Make it red' }] }),
+			judge: (_u, n) => judged('abort', { why: `No, ${n}` }),
+			work: { T1: [act(write('a.txt', 'red')), say('Red.')], T2: [act(write('b.txt', 'red')), say('Red.')], T3: [act(write('b.txt', 'blue')), say('Red.')] }
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.job.tasks.length, r.job.tasks[2]?.serves, r.stopReason === 'done'], [3, ['R1'], false], b.story().join('\n'));
+	});
+
+	test('the slow test of the last step of a task that was split runs at the end as well', async () => {
+		const ran: string[] = [];
+		const part = (n: string) => ({ title: `Write ${n}`, why: 'Half of it', done_when: [`${n}.txt says red`], changes: [`${n}.txt`], gives: [], needs: [] });
+		const b: EngineBench = bench({
+			planner: () => planOf([{ title: 'Both files', done_when: ['c.txt says red'], size: 'large' }]), cases: byLine, check: allGood, judge: (_u, n) => judged(n ? 'continue' : 'retry', { next: 'Once more' }),
+			work: {
+				T1: [act({ name: 'split_task', args: { why: 'They have nothing to do with each other', parts: [part('a'), part('b')], join: 'Write c' } }), act(write('c.txt', 'red')), say('Red.'), act(write('c.txt', 'red 2')), say('Red.')],
+				'T1.1': [act(write('a.txt', 'red')), say('Red.')], 'T1.2': [act(write('b.txt', 'red')), say('Red.')]
+			}
+		}, {
+			options: { maxWorkers: 1, verifyAnswersByReading: false },
+			runCheck: async command => {
+				const has = !!b.files.get(command.split(' ')[1])?.includes('red');
+				const stopped = has && command.includes('c.txt') && ran.push(b.store.job.phase) === 1;
+				return { exitCode: stopped ? 124 : has ? 0 : 1, output: '', changed: [], ms: command.includes('c.txt') ? 60_000 : 1, ...(stopped ? { timedOut: true } : {}) };
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([ran.at(-1), r.stopReason, planSteps(r.job.tasks[0]).map(s => s.state)], ['accepting', 'done', ['accepted']], b.story().join('\n'));
 	});
 
 	test('what the run changed though nobody asked for it stands under the answer, also when the answer keeps silent about it', async () => {

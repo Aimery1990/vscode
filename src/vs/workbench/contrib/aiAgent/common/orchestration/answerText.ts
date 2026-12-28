@@ -62,7 +62,7 @@ export function withOpenPoints(text: string, job: IJob, below = ''): string {
 		...(unreviewed.length ? [`${NOT_REVIEWED}${unreviewed.length < job.requirements.length ? `: ${unreviewed.map(r => `"${r.title}"`).join(', ')}` : ''}.`] : []),
 		...(unread.length ? [`${NOT_READ}: ${unread.map(r => `"${r.title}"`).join(', ')}.`] : [])
 	];
-	const unasked = job.requirements.filter(r => r.why?.startsWith(UNASKED)).map(r => r.why!.slice(UNASKED.length)).filter(isNew);
+	const unasked = job.notes.filter(n => n.text.startsWith(UNASKED)).map(n => n.text.slice(UNASKED.length)).filter(isNew);
 	const doubts = wrongPoints(job).filter(isNew);
 	return [
 		text.trim(), open.length ? `Not finished:\n${points(open)}` : '', unchecked.length ? `Not checked:\n${points(unchecked)}` : '', unasked.length ? `${UNASKED.trim()}\n${points(unasked)}` : '',

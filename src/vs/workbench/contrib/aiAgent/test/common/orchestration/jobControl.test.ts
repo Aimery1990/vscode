@@ -479,7 +479,7 @@ suite('AI-07 jobControl: which decisions are open', () => {
 		assert.deepStrictEqual([
 			plans(), plans(...replaced(2, 'b')), plans(...replaced(2, 'b'), ...replaced(3, 'c')), plans(...replaced(2, 'b', true), ...replaced(3, 'c')),
 			plans(...replaced(2, 'b'), ...replaced(3, 'c', true), ...replaced(4, 'd'), ...replaced(5, 'e'), ...replaced(6, 'f')), plans(...replaced(2, 'b'), ...replaced(3, 'c', true), ...replaced(4, 'd')), plans(...replaced(2, 'b'), ...replaced(3, 'c'), resumed)
-		], [true, false, false, true, false, true, true]);
+		], [true, false, false, true, false, false, true], 'AI-64: a fifth plan of a task is one too many, also when the third one finished a step');
 	});
 
 	test('at a look at the work: it goes on while something moves, a stall never as it is', () => {

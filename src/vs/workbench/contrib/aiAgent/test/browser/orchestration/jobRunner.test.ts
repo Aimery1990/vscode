@@ -470,7 +470,7 @@ suite('AI-07 the closed loop', () => {
 		const r = await b.run();
 		assert.deepStrictEqual(b.story('task', 'req_state', 'end'), ['task T1 by plan: Write a', 'task T2 by plan: Write c', 'R1 met', 'end done']);
 		const said = 'Changed though nobody asked for it, and left as it is: A page has fifty lines (before the work: ten a page)';
-		assert.deepStrictEqual([r.stopReason, b.files.get('b.txt'), r.job.requirements[0].why, b.count('accept')], ['done', 'one\nfifty a page\ntwo', said, 1]);
+		assert.deepStrictEqual([r.stopReason, b.files.get('b.txt'), b.story('note').includes(`note: ${said}`), b.count('accept')], ['done', 'one\nfifty a page\ntwo', true, 1]);
 		assert.ok(b.readBy('writer').includes(said), 'the final answer hears of it');
 	});
 

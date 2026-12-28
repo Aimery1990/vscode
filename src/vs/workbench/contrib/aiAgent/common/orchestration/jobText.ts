@@ -323,7 +323,7 @@ export const leftToTheEnd = (why: string) => `${NOT_AGAIN} at this step: ${why}.
 export const isLeftToTheEnd = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(`${NOT_AGAIN} at this step`);
 /** AI-64: said behind a test of a step that was taken although it failed. */
 export const DID_NOT_PASS = ': it did not pass';
-/** AI-64: so begins what is said with a requirement when something was changed that nobody asked for. */
+/** AI-64: so begins the note that something was changed that nobody asked for. */
 export const UNASKED = 'Changed though nobody asked for it, and left as it is: ';
 /** AI-36: nobody could see by a test whether a file the request names is there and right. */
 export const isUpToTheRequest = (r: ICaseOutcome) => r.got === 'not_run' && !!r.why?.includes(UP_TO_THE_REQUEST) && !r.why.startsWith(NOT_AGAIN);
@@ -347,6 +347,12 @@ export function isNoFault(step: Pick<IJobStep, 'attempts'>, attempt: IJobAttempt
 export function failedAtLast(s: IJobStep): IJobCase[] {
 	const checked = s.state === 'unproven' ? s.attempts.filter(a => a.check.length).at(-1) : undefined;
 	return !checked ? [] : countedCases(s).filter(c => outcomeOf(checked, c.id)?.got === 'fail' && !isNoFault(s, checked, c.id) && (c.how === 'command' || c.how === 'file' || checked.judgment?.by !== 'judge'));
+}
+
+/** AI-64: what the next worker, who builds on it, has to know of a task or a step that was taken although a test of it failed; empty: nothing. */
+export function notAllDone(steps: readonly IJobStep[]): string {
+	const failed = steps.flatMap(failedAtLast);
+	return failed.length ? `Not all of it is done: ${inOneLine(failed.map(c => oneLine(c.what) + DID_NOT_PASS))}` : '';
 }
 
 /** What of a finished step could not be checked, or did not pass, each in a few words (empty: everything passed). */

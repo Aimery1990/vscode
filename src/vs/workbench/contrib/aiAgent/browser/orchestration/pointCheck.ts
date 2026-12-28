@@ -64,10 +64,10 @@ export class PointCheck {
 		return Promise.all(todo.map(async d => ({ document: d.name, faults: await this.read(d.name, d.points, d.asked, material) }))).then(all => all.filter(d => this.goesOn(d.document)));
 	}
 
-	/** The points that are still wrong and are not worked on any more. */
-	open(): { readonly point: string; readonly why: string }[] {
+	/** The points that are still wrong and are not worked on any more. `all`: none is. */
+	open(all: boolean): { readonly point: string; readonly why: string }[] {
 		const last = new Map(this.e.store.job.readings.map(r => [r.of, r]));
-		return [...last.values()].filter(r => !this.goesOn(r.of)).flatMap(r => r.wrong.map((point, i) => ({ point, why: r.why[i] })));
+		return [...last.values()].filter(r => all || !this.goesOn(r.of)).flatMap(r => r.wrong.map((point, i) => ({ point, why: r.why[i] }))).filter(p => !this.wasRight(p.point));
 	}
 
 	/** The Judge showed with the words of the document that what had named the point wrong was wrong itself. */

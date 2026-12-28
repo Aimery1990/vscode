@@ -84,7 +84,7 @@ suite('AI-43 a file somebody else may have changed', () => {
 		test(`${what}: it is the work of the run, and the user is told that nobody asked for it`, async () => {
 			const b = bench({ work: { T1: [...work], T2: [act(write('c.txt', 'red')), say('c.txt is red.')] } }, {}, `has a.txt red && has ${LIB} start`);
 			const r = await b.run();
-			assert.deepStrictEqual([r.stopReason, b.files.get(LIB) !== OLD, b.story('task').length, r.job.requirements[0].why, notes(b)], ['done', true, 2, 'Changed though nobody asked for it, and left as it is: start() takes one more value (before the work: start(a, b))', []], b.story().join('\n'));
+			assert.deepStrictEqual([r.stopReason, b.files.get(LIB) !== OLD, b.story('task').length, b.story('note').filter(n => n.startsWith('note: Changed')), notes(b)], ['done', true, 2, ['note: Changed though nobody asked for it, and left as it is: start() takes one more value (before the work: start(a, b))'], []], b.story().join('\n'));
 		});
 	}
 

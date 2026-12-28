@@ -27,8 +27,6 @@ import { countedCases, currentAttempt, currentPlan, ICaseOutcome, IJobAttempt, I
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { isLeftToTheEnd, isNoFault, JUDGE_NAMED, leftToTheEnd, stillCounts } from '../../common/orchestration/jobText.js';
-import { IFactsMark } from '../../common/orchestration/jobFacts.js';
-import { asksGit, leavesAllElse, programsOfTests } from '../../common/orchestration/seenByTest.js';
 import { formatClockTime } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { keyOfStart } from '../../common/orchestration/sharedStart.js';
 import { isAskedFor, isNamedFor, maybeResult, upToTheRequest, withoutQuestion } from '../../common/orchestration/testResults.js';
@@ -159,8 +157,8 @@ export class Verification {
 	/** The second looks of the steps that were not tested yet. */
 	private readonly looks = new Map<string, ILook>();
 
-	/** AI-64: how each command of a test ended the last time in this run. `isMix`: with a program that may be part old, part new. */
-	private readonly last = new Map<string, { readonly run: Run; readonly ms: number; readonly at: number; readonly mark: IFactsMark; readonly isMix: boolean }>();
+	/** AI-64: how each command of a test ended the last time in this run. */
+	private readonly last = new Map<string, { readonly run: Run; readonly ms: number; readonly at: number }>();
 
 	constructor(private readonly e: IJobEngine) {
 		this.memory = new TestMemory(e.host, e.facts);
@@ -486,29 +484,13 @@ export class Verification {
 
 	/** AI-45: what this test gave the last time, when nothing it can see has changed since. `orFailed`: also that it failed (before the work that is no news; after it a test that failed runs again). */
 	private async knownRun(c: IJobCase, token: CancellationToken, orFailed = false): Promise<Run | undefined> {
-		const known = c.how === 'command' ? await this.memory.known(c.command!, token) ?? this.nothingSince(c.command!) : undefined;
+		const known = c.how === 'command' ? await this.memory.known(c.command!, token) : undefined;
 		if (!known || (known.run.r.got !== 'pass' && !(orFailed && known.run.r.got === 'fail'))) {
 			return undefined;
 		}
 		const { ms: _ms, inFull, ...r } = known.run.r;
 		const why = (said: string | undefined) => [said, stillCounts(r.got === 'pass', known.at)].filter(x => x).join('. ');
 		return { ...known.run, r: { ...r, id: c.id, why: why(r.why), ...(inFull ? { inFull: { ...inFull, why: why(inFull.why ?? r.why) } } : {}) } };
-	}
-
-	/** AI-64: a slow test passed, and since then the run changed nothing at all. (TestMemory also knows it when something else changed, but only of tests of which it can tell what they look at.) */
-	private nothingSince(command: string): { readonly run: Run; readonly at: number } | undefined {
-		const had = this.last.get(command);
-		if (!had || had.isMix || had.ms < SLOW_MS || had.run.r.got !== 'pass') {
-			return undefined;
-		}
-		const { files, names, commands, built, ran } = this.e.facts.since(had.mark);
-		const tests = programsOfTests(this.last.keys());
-		return files.length || names.length || built || ran || commands.some(c => !leavesAllElse(c, tests) || (asksGit(c) && asksGit(command))) ? undefined : had;
-	}
-
-	/** AI-64: it takes long, as far as it ran in this run. */
-	isSlow(c: IJobCase): boolean {
-		return !!c.command && (this.last.get(c.command)?.ms ?? 0) >= SLOW_MS;
 	}
 
 	/** AI-64: why a report of a step does not run this test; undefined: it runs. A slow one runs until it passed; then once with all others, when the tasks are done. */
@@ -780,7 +762,7 @@ export class Verification {
 	}
 
 	private passedOnce(c: IJobCase): boolean {
-		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass');
+		return !!stepOf(this.e.store.job, stepOfId(c.id))?.attempts.some(a => { const r = outcomeOf(a, c.id); return r?.got === 'pass' || !!r?.worked; });
 	}
 
 	/** Whether the test, or the one it takes the place of, passed or failed at any time: it is known to end by itself. (One that failed before the work may have ended at once, for there was nothing yet.) */
@@ -797,7 +779,7 @@ export class Verification {
 		for (const step of taskOf(store.job, taskOfId(c.id))?.steps ?? []) {
 			const attempt = currentAttempt(step);
 			const had = outcomeOf(attempt, c.id);
-			if (attempt && had?.got !== r.got && ((step === home && c.late) || isLeftToTheEnd(had) || had?.got === 'fail')) {
+			if (attempt && (isLeftToTheEnd(had) || (had?.got !== r.got && ((step === home && c.late) || had?.got === 'fail')))) {
 				store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
 				// (nothing is open any more; that the words of its report were not read, because a test had failed, says nothing about the work)
 				const isFine = (x: ICaseOutcome) => x.got === 'pass' || isNoFault(step, attempt, x.id) || step.cases.some(o => o.id === x.id && (o.out || (o.how === 'auto' && x.got === 'not_run')));
@@ -912,7 +894,6 @@ export class Verification {
 		// (asked for once: Agent Central gives none any more when the right is taken back while the test waits, and then the command itself says so)
 		const { runCheck: runIt } = host;
 		let began = Date.now();
-		let mark = this.e.facts.mark();
 		if (c.how === 'file') {
 			return { r: { id: c.id, ...fileCaseResult(await host.readFile(c.file!, token), c) }, broken: false, began };
 		}
@@ -927,7 +908,6 @@ export class Verification {
 				sights.push(await this.memory.begins(command, token, as === 'before'));
 			}
 			began = Date.now();
-			mark = this.e.facts.mark();
 			const also = cases.slice(1).map(x => x.id);
 			this.tell(c.id, as, { also });
 			let runs = 0;
@@ -982,7 +962,7 @@ export class Verification {
 		});
 		const [own, ...more] = ran.map(x => {
 			const run = this.runOf(x, began, mixed, timeoutSec);
-			this.last.set(x.c.command!, { run, ms: x.r.ms, at: Date.now(), mark, isMix: !!mixed });
+			this.last.set(x.c.command!, { run, ms: x.r.ms, at: Date.now() });
 			return run;
 		});
 		more.forEach((run, i) => others!.shared.set(ran[i + 1].c.command!, { run, again: others!.again }));

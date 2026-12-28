@@ -19,8 +19,6 @@ const ONLY_SAYS: readonly RegExp[] = [
 	// it went on in another way (approachChange.ts, finalAnswer.ts)
 	/^The last calls brought nothing new, so the AI was told to change its approach and go on /,
 	/^The answer was written again\. /,
-	// what the last look leaves out (acceptance.ts)
-	/^(?:One slow test is|\d+ slow tests are) not run again after the last repairs: /,
 	// an exact copy in place of a retyped text (aiAgentCardRunner.ts)
 	/^(?:Copied|Replaced a retyped text at) /,
 	// the user answered it (permissionRequest.ts)

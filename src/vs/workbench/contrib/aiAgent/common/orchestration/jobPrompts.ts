@@ -12,7 +12,7 @@ import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, lookBefore, noResu
 import { IUnsure, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
-import { answeredAgain, isNotNeeded, isUpToTheRequest, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
+import { answeredAgain, isNotNeeded, notAllDone, isUpToTheRequest, onlyTold, openPoints, UNASKED, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
 import { othersWork, readingsOf } from './workerText.js';
 
@@ -479,7 +479,7 @@ function oldBuild(facts: JobFacts, task: string): string {
 function needLine(job: IJob, n: IJobNeed): string {
 	const on = taskOf(job, n.on);
 	const text = allOf(on?.artifacts.find(x => x.name === n.what)) ?? on?.resultInFull ?? on?.result ?? '';
-	return on ? `It uses the result of ${on.id} "${n.what || on.title}" (${on.state}): ${oneLine(text, 400)}` : '';
+	return on ? `It uses the result of ${on.id} "${n.what || on.title}" (${on.state}): ${[notAllDone(planSteps(on)), oneLine(text, 400)].filter(x => x).join('\n')}` : '';
 }
 
 function claimOf(r: IJobReport | undefined): string {
@@ -780,6 +780,11 @@ export function readAccept(json: Record<string, unknown>, job: IJob, mayLack = f
 	if (lacks.length && !mayLack) {
 		return `"requirements" needs one entry with "state": "met", "partly" or "not_met" for each of ${lacks.join(', ')}.`;
 	}
+	// (AI-64: only one round of work comes after this, and nobody can do what was not named)
+	const blank = requirements.filter(r => r.state !== 'met' && !r.missing).map(r => r.id);
+	if (blank.length && !mayLack) {
+		return `${blank.join(', ')} ${blank.length > 1 ? 'need' : 'needs'} "missing": what of it is not there or is wrong now. When nothing is, the state is "met".`;
+	}
 	const unsaid = requirements.filter(r => r.state !== 'met' && r.missing && !r.quote).map(r => r.id);
 	if (unsaid.length && !mayLack) {
 		return `${unsaid.join(', ')} ${unsaid.length > 1 ? 'need' : 'needs'} "quote": the words of the request, the rules or a document that ask for what is missing, copied exactly.`;
@@ -823,7 +828,7 @@ export function writerRequest(job: IJob, o: { readonly rules?: string; readonly 
 	const back = tasks.filter(t => t.state !== 'completed').flatMap(t => t.steps.flatMap(s => s.attempts)).filter(a => a.judgment?.keep === false).flatMap(a => a.files.map(f => f.path));
 	return ask([
 		theRequest(job), section('THE RULES', cutMiddle(o.rules ?? '', LIMITS.rules)),
-		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets(others.requirements.map(r => `${r.title}: ${STANDS[r.state]}${[r.missing, r.state === 'met' ? r.why : ''].filter(x => x).map(x => ` (${x})`).join('')}`))),
+		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets([...others.requirements.map(r => `${r.title}: ${STANDS[r.state]}${[r.missing, r.state === 'met' ? r.why : ''].filter(x => x).map(x => ` (${x})`).join('')}`), ...job.notes.map(n => n.text).filter(n => n.startsWith(UNASKED))])),
 		section('WHAT WAS DONE', done), done.includes(PROTECTED_NOT_RECORDED) ? NOT_SAVED : '',
 		section('YOUR ANSWER ITSELF HAS TO SAY THIS', bullets(owed.map(r => `${r.doneWhen.join('; ') || r.title}${r.missing ? ` (the check of the results found: ${r.missing})` : ''}`))),
 		section('NOT DONE', bullets(openPoints(others))), section('COULD NOT BE TESTED', bullets(uncheckedPoints(job))),

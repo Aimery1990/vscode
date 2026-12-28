@@ -178,7 +178,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 				work: { ...pagesWork, T3: [act(write('a.txt', 'one x')), say('In the right order.')] }
 			});
 			const r = await b.run();
-			return [end(r), r.job.tasks.slice(2).map(t => t.title), r.job.requirements.map(q => q.why).filter(x => x)];
+			return [end(r), r.job.tasks.slice(2).map(t => t.title), r.job.notes.map(q => q.text).filter(x => x.startsWith('Changed'))];
 		};
 		assert.deepStrictEqual([await look('the names stand in the order of the numbers now')(), await look('nobody can print the page any more')()],
 			[['done', ['Put right: Make it red'], []], ['done', ['Put right: Make it red'], ['Changed though nobody asked for it, and left as it is: nobody can print the page any more (before the work: old line)']]]);
@@ -251,7 +251,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 			work: { ...pagesWork, T3: [act(write('a.txt', 'one x')), say('There is a legend.')], T4: [blocked('impossible')] }
 		});
 		const r = await b.run();
-		assert.deepStrictEqual([end(r), r.job.requirements.map(q => q.state)], ['no_progress', ['partly', 'met']], 'the second look is only for what the round touched');
+		assert.deepStrictEqual([end(r), r.job.requirements.map(q => q.state)], ['no_progress', ['partly', 'partly']]);
 
 		const stopped: EngineBench = bench({}, { planner: pages, cases: byLine, accept: () => { stopped.stop.cancel(); return both('not_met', 'c.txt'); }, work: pagesWork });
 		const s = await stopped.run();

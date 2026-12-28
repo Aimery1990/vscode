@@ -11,7 +11,7 @@ import { allPassed, sameApproach, triedApproaches } from './jobControl.js';
 import type { IOldBuild } from './jobFacts.js';
 import { plain, UNKNOWN } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, planSteps, taskOf, whole } from './jobModel.js';
-import { howChanged, isUpToTheRequest } from './jobText.js';
+import { howChanged, isUpToTheRequest, notAllDone } from './jobText.js';
 import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
@@ -236,11 +236,11 @@ function gifts(job: IJob, t: IJobTask): string {
 	const children = childrenOf(job, t.id);
 	const from = children.length ? children : t.needs.filter(n => n.state === 'met').map(n => taskOf(job, n.on)).filter((x): x is IJobTask => !!x);
 	const text = [...new Set(from)].filter(x => x.result || x.artifacts.length || x.known).map(x => [
-		`${x.id} ${x.title}`,
+		`${x.id} ${x.title}`, notAllDone(planSteps(x)),
 		x.result ? cut(x.resultInFull ?? x.result, LIMITS.result) : x.artifacts.map(a => `${a.name}: ${cut(allOf(a) ?? '', LIMITS.artifact)}`).join('\n'),
 		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${howChanged(f)})`).join(', ')}` : '', x.known ? `Known there at the end:\n${findingsText(x.known)}` : ''
 	].filter(l => l).join('\n')).join('\n\n');
-	return section(children.length ? 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', withReadAgain(text));
+	return section(children.length ? children.some(x => notAllDone(planSteps(x))) ? 'THE PARTS, EACH TESTED ON ITS OWN' : 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', withReadAgain(text));
 }
 
 /** The ways that were given up, the steps that are done, and where the work was left. */
@@ -256,7 +256,7 @@ function earlierWork(job: IJob, t: IJobTask, left: string | undefined, gone: { r
 			return `Way ${p.v}: ${planSteps(t, p).map(s => s.title).join('; ')}${why ? `\n  Given up because: ${why}` : ''}`;
 		}),
 		now?.differs || gone?.next ? `The new way: ${now?.differs || gone?.next}` : '',
-		done.length ? `These steps are done and stay:\n${bullets(done.map(s => s.title))}` : '',
+		done.length ? `These steps are done and stay:\n${bullets(done.map(s => [s.title, notAllDone([s])].filter(x => x).join('. ')))}` : '',
 		open ? failedNow(t, open) : '',
 		left ? `Where the work was left:\n${left}` : ''
 	].filter(x => x).join('\n');
@@ -294,7 +294,8 @@ export const isOpenCommit = (c: IOpenCommits) => c.own.length + c.perhaps.length
 
 export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, notCommitted: IOpenCommits): string {
 	const n = planSteps(t).indexOf(step) + 1;
-	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, isOpenCommit(notCommitted) ? commitReminder(notCommitted.own, notCommitted.perhaps) : '', stepMessage(t, next));
+	const open = notAllDone([step]);
+	return paragraphs(open ? `STEP ${n} IS TAKEN AS IT IS. ${open}` : `STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, isOpenCommit(notCommitted) ? commitReminder(notCommitted.own, notCommitted.perhaps) : '', stepMessage(t, next));
 }
 
 /** What the tests gave that still count: the Judge can have taken a wrong one out. */
