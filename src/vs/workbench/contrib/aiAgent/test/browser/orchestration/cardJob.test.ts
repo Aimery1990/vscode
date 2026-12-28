@@ -212,7 +212,7 @@ class CardBench extends Disposable {
 				},
 				...(w.answer ? { askPermission: async r => { this.asked.push(r); return w.answer!(r); } } : {})
 			}, {
-				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, agentEffort: 'thorough', ...w.config }),
+				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, ...w.config }),
 				cardLabel: 'Builder', cardKey: key,
 				ticket: { id: 'T-1', title: 'T', path: '/T-1', folder: ticket }, workspace: { folder: '/ws', code: 'T' },
 				goal: w.goal ?? 'Make it red.', instructions: w.instructions ?? '', ...(w.instructionFiles ? { instructionFiles: w.instructionFiles } : {}), contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
@@ -883,9 +883,9 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([endOf(again).done, again.notices.filter(n => /^The log of the run before could not be read, so Continue made a new plan/.test(n)).length], ['1 of 1', 1]);
 	});
 
-	// ----- AI-66: every mode but Thorough -----
+	// ----- AI-66: One AI (Beta) -----
 
-	const ONE: IAiAgentConfig = { agentEffort: 'medium' };
+	const ONE: IAiAgentConfig = { agentEffort: 'one' };
 	const listRed: IFakeLlmOptions['roles'] = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] }]) };
 	const tried = (o: Args): ScriptedReply => jsonReply(o);
 	const isWrong = (proof: string) => tried({ wrong: [{ case: '1.1', what: 'It is blue', seen: 'a.txt says: blue', proof }] });

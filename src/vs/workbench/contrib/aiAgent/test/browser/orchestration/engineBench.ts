@@ -206,7 +206,7 @@ export class EngineBench {
 			case 'scope': return { points: 'all', why: 'All of it was asked for' };
 			case 'points': return { points: pointsOf(user).map(n => ({ n, state: 'right', why: 'It does it' })) };
 			case 'writer': return 'Everything is done.';
-			case 'still': return { cases: [] };
+			case 'still': return { things: [] };
 			case 'compare': return { other: [] };
 			case 'list': return act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } });
 			case 'look': return { right: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], seen: 'I saw it' })) };
@@ -238,6 +238,10 @@ export class EngineBench {
 
 	// ----- the files and the commands -----
 
+	/** Files no copy is kept of (too large, a database ...). */
+	readonly noCopy = new Set<string>();
+	/** Files that changed while a command ran that does not name them: nobody knows who wrote that. */
+	private readonly unsure = new Set<string>();
 	/** How many times a `found` ran. */
 	starts = 0;
 
@@ -249,7 +253,9 @@ export class EngineBench {
 		const before = new Map(this.files);
 		const r = this.runCommand(line);
 		this.meanwhile?.(line, this.commands.length);
-		return { ...r, changed: [...new Set([...before.keys(), ...this.files.keys()])].filter(p => before.get(p) !== this.files.get(p)) };
+		const changed = [...new Set([...before.keys(), ...this.files.keys()])].filter(p => before.get(p) !== this.files.get(p));
+		changed.filter(p => !line.includes(p)).forEach(p => this.unsure.add(p));
+		return { ...r, changed };
 	}
 
 	private runCommand(line: string): { exitCode: number; output: string; timedOut?: boolean } {
@@ -330,16 +336,20 @@ export class EngineBench {
 			readFile: async path => files.get(path),
 			testsOf: async () => ({ files: [], commands: [] }),
 			shell: 'bash',
-			runCheck: async command => ({ ...this.runCheck(command), ms: 1 }),
+			runCheck: async command => {
+				const started = Date.now();
+				return { ...this.runCheck(command), ms: Date.now() - started };
+			},
 			readTools: [tool('read_file')],
 			read: async (call, _token, given) => given ? { text: given.toString() } : this.invoke(call),
 			points: {
 				keep: async () => String(kept.push(new Map(files))),
 				// (a point of a round before is not known here, as when the oldest ones were deleted)
 				contentOf: async (point, path) => { const text = kept[Number(point) - 1]?.get(path); return text === undefined ? undefined : VSBuffer.fromString(text); },
-				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
-				putBack: async (point, paths) => {
-					for (const p of paths) {
+				since: async (point, paths) => paths.map(path => ({ path, before: this.noCopy.has(path) ? 'no copy of it was kept' : kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
+				putBack: async (point, paths, proven) => {
+					const left = paths.filter(p => this.noCopy.has(p) || !kept[Number(point) - 1] || !proven && this.unsure.has(p) && files.has(p));
+					for (const p of paths.filter(p => !left.includes(p))) {
 						const was = kept[Number(point) - 1]?.get(p);
 						if (was === undefined) {
 							files.delete(p);
@@ -347,7 +357,7 @@ export class EngineBench {
 							files.set(p, was);
 						}
 					}
-					return undefined;
+					return left.length ? `Not put back: ${left.join(', ')}.` : undefined;
 				},
 				release: async point => Number(point),
 				tryOut: async () => async () => { }

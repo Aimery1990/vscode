@@ -6,7 +6,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentUsage, SUBMIT_FINAL_ANSWER_TOOL } from '../../common/agentLoop.js';
-import { CardEffort, strengthOf, THOROUGH } from '../../common/thinkingLevels.js';
+import { CardEffort, ONE_AI_MODE, strengthOf } from '../../common/thinkingLevels.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT } from '../../common/aiAgentConfig.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
@@ -130,12 +130,13 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 }
 
 /**
- * AI-66: which flow does the work. The mode Thorough splits it into tasks and checks each one (jobRunner.ts); in every other
- * mode one AI does all of it, and another one looks at the end (oneAi.ts). Continue goes on the way the job began.
+ * AI-66: which flow does the work: the values of the card with which one AI does all of it, and another one looks at the end
+ * (oneAi.ts). With every other one it is split into tasks, and each is checked (jobRunner.ts). Continue goes on the way the
+ * job began.
  */
-const ONE_AI_FLOW = true;
+const ONE_AI_FOR: ReadonlySet<CardEffort | undefined> = new Set([ONE_AI_MODE]);
 function inOneConversation(effort: CardEffort | undefined, earlier: readonly JobEvent[] | undefined): boolean {
-	return earlier?.length ? isOneAi(earlier) : ONE_AI_FLOW && effort !== THOROUGH;
+	return earlier?.length ? isOneAi(earlier) : ONE_AI_FOR.has(effort);
 }
 
 /** The state of a run that goes on, as it is saved (Continue after a crash). */

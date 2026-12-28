@@ -991,7 +991,7 @@ function limitsWords(s: Pick<IAiAgentRunSettings, 'maxSteps' | 'timeLimitSec' | 
 	return [one('agentMaxSteps', s.maxSteps), one('agentTimeLimitSec', s.timeLimitSec), one('agentMaxTokens', s.maxTokens)].join(', ');
 }
 
-/** CI-273: a stored strength as the card shows it ("Quick", "Standard", "Deep", "Thorough", "Model default"). */
+/** CI-273: a stored strength as the card shows it ("Quick", "Standard", "Deep", "Thorough", "One AI (Beta)", "Model default"). */
 function thinkingWord(effort: string): string {
 	const known = parseCardEffort(effort);
 	return known ? cardEffortLabel(known) : effort;

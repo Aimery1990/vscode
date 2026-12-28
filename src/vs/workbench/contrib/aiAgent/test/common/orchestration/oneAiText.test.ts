@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { compareRequests, LookList, readStillWrong, readVerdict, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
+import { compareRequests, LookList, printedOf, readStillWrong, readVerdict, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
 
 const listOf = (...points: { point: string; cases: string[] }[]) => {
 	const list = new LookList();
@@ -36,6 +36,26 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.deepStrictEqual(list.ids().map(id => [id, list.caseOf(id)!.case.text]), [['1.1', 'one is red'], ['1.2', 'none'], ['2.1', 'As before']]);
 	});
 
+	test('a case that is in the list with its number is not written a second time, also in other words', () => {
+		const list = listOf({ point: 'Red', cases: ['every entry is red or blue, another color is refused', 'none'] });
+		const again = list.add({ points: [{ point: 'Red ... or blue', cases: ['1.1 Every entry is red or blue; an entry with another color (green) is refused.'] }] }, []);
+		assert.deepStrictEqual([list.size, again.isError, /in your list already/.test(again.text)], [2, undefined, true]);
+		// a number of an amount, or of another case, is a new one
+		list.add({ points: [{ point: 'Hours', cases: ['1.1 h booked: 1.1 h shown'] }] }, []);
+		assert.deepStrictEqual(list.caseOf('2.1')?.case.text, '1.1 h booked: 1.1 h shown');
+	});
+
+	test('a fault beside the list gets one number, however often it is said', () => {
+		const list = listOf({ point: 'Red', cases: ['one'] });
+		assert.deepStrictEqual([list.also('b.txt is gone'), list.also('b.txt is gone.'), list.also('c.txt is gone'), list.points[1].point], ['2.1', '2.1', '2.2', 'Nothing else is wrong']);
+	});
+
+	test('what was printed for a case is found by its number at the beginning of a line', () => {
+		const list = listOf({ point: 'Red', cases: ['one', 'two', 'three'] });
+		const printed = printedOf(['exit_code: 0\n--- 1.1: {"a": 1}\n  more of it\ncase 1.2 ok\n9.9 no such case\nof nobody', '1.1 again\nversion 1.3 is no line of a case\n1.30 neither'], list);
+		assert.deepStrictEqual([...printed], [['1.1', '--- 1.1: {"a": 1}\n  more of it\n   Then again: 1.1 again\nversion 1.3 is no line of a case'], ['1.2', 'case 1.2 ok']]);
+	});
+
 	test('numbered points of a document that are missing are named', () => {
 		const documents = [{ name: 'spec.md', text: '1. It is red.\n2. It is round.\n3. It is small.' }];
 		const list = new LookList();
@@ -62,8 +82,8 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.deepStrictEqual(compareRequests({ ...v, right: new Map() }, list), []);
 	});
 
-	test('a command that cannot tell is only one that was called so', () => {
-		assert.deepStrictEqual([...readStillWrong('{"cases":[{"case":"1.1","is":"wrong","why":"x"},{"case":"1.2","is":"command","why":"another file"},{"case":"1.3","is":"not sure"}]}')!], [['1.2', 'another file']]);
+	test('what is still wrong is read by its number', () => {
+		assert.deepStrictEqual([...readStillWrong('{"things":[{"n":1,"is":"wrong","why":"x"},{"n":"2","is":"Command","why":"another file"}]}')!], [[1, { is: 'wrong', why: 'x' }], [2, { is: 'command', why: 'another file' }]]);
 		assert.strictEqual(readStillWrong('All is well.'), undefined);
 	});
 });

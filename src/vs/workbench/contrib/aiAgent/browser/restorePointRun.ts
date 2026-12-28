@@ -995,6 +995,8 @@ export class RestorePointRun {
 					continue;
 				}
 				if (to === null) {
+					// (it may come back, and then it has to be a program again)
+					this.index.files[path].program ||= (await this.host.files.stat(URI.file(path))).executable || undefined;
 					await this.host.files.del(URI.file(path), { recursive: false, useTrash: false });
 				} else {
 					await this.host.files.writeFile(URI.file(path), bytes!);

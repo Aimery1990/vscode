@@ -114,6 +114,11 @@ export interface ILoneTest {
 	/** AI-34: whether a file is part of the work all the same, though it looks like the test's own, or like the output of a build. */
 	readonly isWork?: (path: string, as: 'own' | 'built') => boolean;
 	readonly results?: ITestResults;
+	/**
+	 * AI-66: nothing a try changed may stay with the user. What was written in both runs goes back also when it was another
+	 * text each time, and so does what changed when the run was stopped in the middle. A copy of it stays, and is named.
+	 */
+	readonly allBack?: boolean;
 }
 
 export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: NonNullable<IJobHost['runCheck']>, test: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
@@ -136,7 +141,7 @@ export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: Non
 	}
 }
 
-async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, toldGone, isWork = () => false, results }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
+async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, toldGone, isWork = () => false, results, allBack }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
 	const before = await keep(`before the test ${id}`);
 	const run = async () => {
 		const done = await runCheck(command, timeoutSec, token);
@@ -187,6 +192,14 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		}
 		return { ...one, ...await withoutResults(points, results, { before, after, there: first, files: one.changed, vary: p => results.written.vary?.get(p)?.places }) };
 	}
+	if (token.isCancellationRequested && allBack) {
+		const problem = await points.putBack(before, one.changed, true);
+		const copies = await named(points, id, [[after, 'after it ran', one.changed.filter(p => !filesOfCommand(command)(p))]]);
+		if (problem || copies) {
+			note(`${someNames(one.changed)} changed while the test ${id} ran, and then the run was stopped. ${problem ?? BACK}${copies}`);
+		}
+		return one;
+	}
 	if (token.isCancellationRequested) {
 		// (a file that is gone holds nobody's work: it comes back)
 		const gone = one.changed.filter(p => first.has(p) && first.get(p)!.after === undefined);
@@ -208,7 +221,7 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 	const tryOut = async (point: string, paths: readonly string[]) => { over.push(await points.tryOut(before, point, paths)); };
 	try {
 		await tryOut(after, there);
-		return await onceMore(points, { keep, tryOut, run }, { id, command, note, results, before, after, one, first }, token);
+		return await onceMore(points, { keep, tryOut, run }, { id, command, note, results, allBack, before, after, one, first }, token);
 	} catch (err) {
 		await points.putBack(after, there, true);
 		throw err;
@@ -326,7 +339,7 @@ function lackOf(results: ITestResults, { path, before, after }: IFileBeforeAfter
 	};
 }
 
-interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note' | 'results'> {
+interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note' | 'results' | 'allBack'> {
 	/** The points before the test and after its first run. */
 	readonly before: string;
 	readonly after: string;
@@ -342,7 +355,7 @@ interface IOnceMoreSteps {
 	readonly run: () => Promise<ICheckCommandResult>;
 }
 
-async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreSteps, { id, command, note, results, before, after, one, first }: IOnceMore, token: CancellationToken): Promise<ILoneResult> {
+async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreSteps, { id, command, note, results, allBack, before, after, one, first }: IOnceMore, token: CancellationToken): Promise<ILoneResult> {
 	const notBack = await points.putBack(before, one.changed, true);
 	const stayed = byPath(await points.since(before, one.changed));
 	// (somebody saved it since the first run, and the second one may write over it)
@@ -394,7 +407,7 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	// logs so is a file that was there before (a server writes its state there), unless the test surely writes in this folder.
 	const isLog = (p: string) => isLonger(first.get(p)?.before, first.get(p)?.after) || isLonger(again.get(p)?.before, again.get(p)?.after);
 	const inFolder = new Set([...ofTest, ...unclear.filter(p => first.get(p)?.before === undefined || !isInLogs(p))].filter(p => results?.isResult(p) && !isLog(p)).map(folderOf));
-	unclear.splice(0).forEach(p => (results?.isResult(p) && !isLog(p) && inFolder.has(folderOf(p)) ? ofTest : unclear).push(p));
+	unclear.splice(0).forEach(p => (allBack || results?.isResult(p) && !isLog(p) && inFolder.has(folderOf(p)) ? ofTest : unclear).push(p));
 
 	const copies = (...of: readonly [point: string | undefined, when: string, files: readonly string[]][]) => named(points, id, of);
 	const lost = others.length ? await points.putBack(after, others, true) : undefined;

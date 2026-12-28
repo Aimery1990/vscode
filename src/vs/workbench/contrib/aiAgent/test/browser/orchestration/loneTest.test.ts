@@ -29,7 +29,7 @@ suite('AI-07 a test must not touch the work', () => {
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
 	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[]; timedOut?: boolean } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly ms?: number; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; /** Ignored by git, and gone after it. */ readonly gone?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly ms?: number; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** Names of files that are the test's own, or made by the build in it. */ readonly own?: readonly string[]; readonly built?: readonly string[]; /** Ignored by git, and gone after it. */ readonly gone?: readonly string[]; readonly isWork?: (path: string, as: 'own' | 'built') => boolean; /** AI-36: files of results are known; `asked`: the work has to bring these, `old`: it changed its code after it wrote these. */ readonly allBack?: boolean; readonly results?: { readonly asked?: readonly string[]; /** Asked for by its name (undefined: each of `asked`). */ readonly named?: readonly string[]; readonly old?: readonly string[] }; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
@@ -85,7 +85,7 @@ suite('AI-07 a test must not touch the work', () => {
 		const [toldBeside, toldGone] = [new Set<string>(), new Set<string>()];
 		const [asked, named, old] = [o.results?.asked, o.results?.named ?? o.results?.asked, o.results?.old].map(names => (p: string) => !!names?.includes(p.replace('/p/', '')));
 		const results: ITestResults | undefined = o.results && { isResult: p => maybeResult(p, ['/p']), written: { paths: new Set(), shapes: new Map() }, isAskedFor: asked, isNamed: named, isOld: old };
-		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, toldGone, ...(o.isWork ? { isWork: o.isWork } : {}), results }, stop.token);
+		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside, toldGone, ...(o.isWork ? { isWork: o.isWork } : {}), ...(o.allBack ? { allBack: true } : {}), results }, stop.token);
 		const index = async () => parseRestoreIndex((await read(`/points/${restore.id}/index.json`))!)!;
 		return { id: restore.id, host, index, write: (name: string, text: string) => write(`/p/${name}`, text), run, change, points, stop, notes, disk: all, runs: () => runs, changed: (r: ICheckCommandResult) => r.changed.map(p => p.replace('/p/', '')) };
 	}
@@ -656,6 +656,23 @@ suite('AI-07 a test must not touch the work', () => {
 		const t = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['a.txt'] = n === 1 ? 'a of the user' : disk['a.txt']; }, { onRun: n => { if (n === 2) { t.stop.cancel(); } } });
 		await t.run();
 		assert.deepStrictEqual([await t.disk(), t.notes], [{ 'a.txt': 'a of the user' }, ['a.txt changed while the test C1 ran, and then the run was stopped. Nobody can tell who wrote that, so it was left as it is.']]);
+	});
+
+	test('AI-66: nothing a try changed stays, also when the run is stopped after the first time or while it runs once more; what the command does not name is kept as a copy, and named', async () => {
+		for (const at of [1, 2]) {
+			const t = await lone({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' }, disk => { disk['a.txt'] = 'x'; disk['b.txt'] = undefined; disk['c.txt'] = 'y'; disk['new.txt'] = 'z'; }, { command: 'node try.js a.txt', allBack: true, onRun: n => { if (n === at) { t.stop.cancel(); } } });
+			await t.run();
+			assert.deepStrictEqual([t.runs(), await t.disk()], [at, { 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' }], t.notes.join('\n'));
+			assert.match(t.notes.join('\n'), /c\.txt.*restore point \d/, String(at));
+		}
+	});
+
+	test('AI-66: nothing a try changed stays, also a file that gets another text each time: its texts are in points that are named', async () => {
+		const words = ['one of them', 'quite another'];
+		const t = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['a.txt'] = words[n - 1]; }, { allBack: true });
+		await t.run();
+		assert.deepStrictEqual([t.runs(), await t.disk()], [2, { 'a.txt': 'a' }]);
+		assert.match(t.notes.join('\n'), /a\.txt.*restore point \d/);
 	});
 
 	test('beside a program in the background a file is gone: that is what it says, not that the file changed', async () => {
