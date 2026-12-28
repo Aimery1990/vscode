@@ -5,10 +5,11 @@
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { runJob } from '../../../browser/orchestration/jobRunner.js';
-import { IJobHost, IJobPlace, IJobResult } from '../../../browser/orchestration/jobHost.js';
+import { IJobHost, IJobPlace, IJobResult, RunJob } from '../../../browser/orchestration/jobHost.js';
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
+import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_PROMPT, ONE_AI_SUMMARY, STILL_WRONG_PROMPT } from '../../../common/orchestration/oneAiText.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -48,6 +49,13 @@ export interface IScript {
 	readonly scope?: RoleReply;
 	readonly points?: RoleReply;
 	readonly writer?: RoleReply;
+	/** AI-66: who writes down what was asked for, who looks at the finished work, who compares the two, and who says whether it is still wrong after the repair. */
+	readonly list?: RoleReply;
+	readonly compare?: RoleReply;
+	readonly still?: RoleReply;
+	/** The notes that take the place of older steps. */
+	readonly summary?: RoleReply;
+	readonly look?: RoleReply;
 	/** The turns of the Executor of each task, over all its conversations. */
 	readonly work: Readonly<Record<string, readonly WorkTurn[]>>;
 }
@@ -68,7 +76,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => t.includes(LOOK_PROMPT) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [STILL_WRONG_PROMPT]: 'still', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -81,6 +89,8 @@ export class EngineBench {
 	/** What each role (and each task's Executor) read, in the order of the calls. */
 	readonly asked: { readonly by: string; readonly text: string }[] = [];
 	readonly commands: string[] = [];
+	/** Every request as a whole. */
+	readonly sent: string[] = [];
 	/** What somebody else does while a command runs (`n`: the how many-th one). */
 	meanwhile: ((command: string, n: number) => void) | undefined;
 	readonly store: JobStore;
@@ -114,8 +124,8 @@ export class EngineBench {
 		}
 	}
 
-	run(): Promise<IJobResult> {
-		return runJob(this.host(), this.store, this.stop.token);
+	run(flow: RunJob = runJob): Promise<IJobResult> {
+		return flow(this.host(), this.store, this.stop.token);
 	}
 
 	/** What a role read, all calls together or the n-th. */
@@ -196,6 +206,10 @@ export class EngineBench {
 			case 'scope': return { points: 'all', why: 'All of it was asked for' };
 			case 'points': return { points: pointsOf(user).map(n => ({ n, state: 'right', why: 'It does it' })) };
 			case 'writer': return 'Everything is done.';
+			case 'still': return { things: [] };
+			case 'compare': return { other: [] };
+			case 'list': return act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } });
+			case 'look': return { right: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], seen: 'I saw it' })) };
 			case 'condition': return { holds: true, why: 'It says so' };
 		}
 		throw new Error(`Nobody expected a call of the ${role}: ${user.slice(-1500)}`);
@@ -210,6 +224,7 @@ export class EngineBench {
 			this.now--;
 			const body = JSON.parse(options.data as string) as { messages: { role: string; content: string | IPart[] }[] };
 			const [system, ...messages] = body.messages;
+			this.sent.push(options.data as string);
 			const textOf = (content: string | IPart[] | null) => Array.isArray(content) ? content.map(p => p.text ?? `[picture ${p.image_url?.url}]`).join('\n') : content ?? '';
 			const by = nameOf(textOf(system.content));
 			const said = this.reply(by ? textOf(system.content) : '', messages.map(m => ({ role: m.role, content: textOf(m.content) })));
@@ -223,6 +238,10 @@ export class EngineBench {
 
 	// ----- the files and the commands -----
 
+	/** Files no copy is kept of (too large, a database ...). */
+	readonly noCopy = new Set<string>();
+	/** Files that changed while a command ran that does not name them: nobody knows who wrote that. */
+	private readonly unsure = new Set<string>();
 	/** How many times a `found` ran. */
 	starts = 0;
 
@@ -234,7 +253,9 @@ export class EngineBench {
 		const before = new Map(this.files);
 		const r = this.runCommand(line);
 		this.meanwhile?.(line, this.commands.length);
-		return { ...r, changed: [...new Set([...before.keys(), ...this.files.keys()])].filter(p => before.get(p) !== this.files.get(p)) };
+		const changed = [...new Set([...before.keys(), ...this.files.keys()])].filter(p => before.get(p) !== this.files.get(p));
+		changed.filter(p => !line.includes(p)).forEach(p => this.unsure.add(p));
+		return { ...r, changed };
 	}
 
 	private runCommand(line: string): { exitCode: number; output: string; timedOut?: boolean } {
@@ -315,16 +336,20 @@ export class EngineBench {
 			readFile: async path => files.get(path),
 			testsOf: async () => ({ files: [], commands: [] }),
 			shell: 'bash',
-			runCheck: async command => ({ ...this.runCheck(command), ms: 1 }),
+			runCheck: async command => {
+				const started = Date.now();
+				return { ...this.runCheck(command), ms: Date.now() - started };
+			},
 			readTools: [tool('read_file')],
 			read: async (call, _token, given) => given ? { text: given.toString() } : this.invoke(call),
 			points: {
 				keep: async () => String(kept.push(new Map(files))),
 				// (a point of a round before is not known here, as when the oldest ones were deleted)
 				contentOf: async (point, path) => { const text = kept[Number(point) - 1]?.get(path); return text === undefined ? undefined : VSBuffer.fromString(text); },
-				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
-				putBack: async (point, paths) => {
-					for (const p of paths) {
+				since: async (point, paths) => paths.map(path => ({ path, before: this.noCopy.has(path) ? 'no copy of it was kept' : kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
+				putBack: async (point, paths, proven) => {
+					const left = paths.filter(p => this.noCopy.has(p) || !kept[Number(point) - 1] || !proven && this.unsure.has(p) && files.has(p));
+					for (const p of paths.filter(p => !left.includes(p))) {
 						const was = kept[Number(point) - 1]?.get(p);
 						if (was === undefined) {
 							files.delete(p);
@@ -332,7 +357,7 @@ export class EngineBench {
 							files.set(p, was);
 						}
 					}
-					return undefined;
+					return left.length ? `Not put back: ${left.join(', ')}.` : undefined;
 				},
 				release: async point => Number(point),
 				tryOut: async () => async () => { }

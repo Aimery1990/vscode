@@ -221,9 +221,9 @@ export function buildNotesRequest(goal: string, oldNotes: string | undefined, tr
 }
 
 /** The reply of the notes call as notes: without a thinking block, trimmed and cut. */
-export function finalizeNotes(reply: string): string {
+export function finalizeNotes(reply: string, keep = AGENT_NOTES_KEEP_CHARS): string {
 	const text = String(reply ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-	return text.length > AGENT_NOTES_KEEP_CHARS ? `${text.slice(0, AGENT_NOTES_KEEP_CHARS)}\n[... notes cut here ...]` : text;
+	return text.length > keep ? `${text.slice(0, keep)}\n[... notes cut here ...]` : text;
 }
 
 /** The first user message after a fold: the task, then the notes (and the newest steps word for word). */

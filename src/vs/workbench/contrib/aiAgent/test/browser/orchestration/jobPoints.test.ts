@@ -8,7 +8,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { createFileSystemProviderError, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType } from '../../../../../../platform/files/common/files.js';
+import { createFileSystemProviderError, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FilePermission, FileType } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { filesOfCommand } from '../../../common/commandFiles.js';
@@ -36,6 +36,8 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		override get capabilities() { return super.capabilities | FileSystemProviderCapabilities.FileRealpath; }
 		/** Links: the path and where it leads. */
 		readonly links = new Map<string, string>();
+		/** Files that can be run. */
+		readonly programs = new Set<string>();
 		/** Runs once, right after the record was saved the next time. */
 		onSaved: (() => Promise<unknown>) | undefined;
 		override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
@@ -59,7 +61,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		}
 		override async stat(resource: URI) {
 			const s = await super.stat(this.follow(resource));
-			return this.links.has(resource.path) ? { ...s, type: s.type | FileType.SymbolicLink } : s;
+			return this.links.has(resource.path) ? { ...s, type: s.type | FileType.SymbolicLink } : this.programs.has(resource.path) ? { ...s, permissions: FilePermission.Executable } : s;
 		}
 		override async readFile(resource: URI): Promise<Uint8Array> {
 			resource = this.follow(resource);
@@ -571,6 +573,20 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		await drop();
 		assert.strictEqual(await points.putBack('1', [A, B]), 'Not put back: a.ts: it is back, but it cannot be run as a program now.');
 		assert.deepStrictEqual([made, await d.read(A), await d.read(B)], [[A, A], 'run', 'text']);
+	});
+
+	test('AI-66: a program that going back takes away is one again when the work comes back', async () => {
+		const d = await disk({ [A]: 'a0' });
+		const made: string[] = [];
+		const { run, points } = await open(d, { makeProgram: async p => { made.push(p); return true; } });
+		await change(d, run, A, 'a1');
+		await change(d, run, B, 'run');
+		const before = (await points.keep('before', true))!;
+		d.provider.programs.add(B);
+		assert.strictEqual(await points.putBack('1', [A, B], true), undefined);
+		assert.strictEqual(await d.read(B), undefined);
+		assert.strictEqual(await points.putBack(before, [A, B], true), undefined);
+		assert.deepStrictEqual([made, await d.read(A), await d.read(B)], [[B], 'a1', 'run']);
 	});
 
 	test('putBack: a file the run may not change now without asking stays (the user allowed one call, or the folder is read only by now); the tool asks by itself', async () => {

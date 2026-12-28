@@ -19,7 +19,7 @@ suite('CI-292 the mode Thorough of the AI Agent card', () => {
 		let value = saved;
 		const box = $('select') as HTMLSelectElement;
 		const hint = $('div');
-		bindThinkingSelect(box, hint, { value: () => value, target: () => ({ providerId: 'anthropic', model }), withTools: true, thorough, set: v => { value = v; } });
+		bindThinkingSelect(box, hint, { value: () => value, target: () => ({ providerId: 'anthropic', model }), withTools: true, modes: thorough, set: v => { value = v; } });
 		const pick = (v: string) => { box.value = v; box.onchange!(new Event('change')); };
 		return { box, hint, pick, value: () => value, labels: () => [...box.options].map(o => o.text) };
 	};
@@ -33,7 +33,7 @@ suite('CI-292 the mode Thorough of the AI Agent card', () => {
 
 	test('the AI Agent card offers it beside the three others and keeps what was picked', () => {
 		const s = bind('claude-opus-5-6', 'medium', true);
-		assert.deepStrictEqual([s.labels(), s.box.value], [['Quick', 'Standard', 'Deep', 'Thorough'], 'medium']);
+		assert.deepStrictEqual([s.labels(), s.box.value], [['Quick', 'Standard', 'Deep', 'Thorough', 'One AI (Beta)'], 'medium']);
 		s.pick('thorough');
 		assert.deepStrictEqual([s.value(), s.box.value], ['thorough', 'thorough']);
 		assert.ok(/tasks/.test(s.hint.textContent ?? ''));
@@ -43,9 +43,19 @@ suite('CI-292 the mode Thorough of the AI Agent card', () => {
 
 	test('a model whose levels are not known: Thorough can be picked and left again', () => {
 		const s = bind('no-such-model', 'medium', true);
-		assert.deepStrictEqual([s.labels(), s.box.value, s.box.disabled], [['Model default', 'Thorough'], 'default', false]);
+		assert.deepStrictEqual([s.labels(), s.box.value, s.box.disabled], [['Model default', 'Thorough', 'One AI (Beta)'], 'default', false]);
 		s.pick('thorough');
 		assert.deepStrictEqual([s.value(), s.box.value], ['thorough', 'thorough']);
+		s.pick('default');
+		assert.deepStrictEqual([s.value(), s.box.value], ['medium', 'default']);
+	});
+
+	test('AI-66: One AI (Beta) is stored as one, thinks like Standard and can be left again', () => {
+		assert.deepStrictEqual(['one', 'One AI (Beta)', 'ONE'].map(parseCardEffort), ['one', 'one', 'one']);
+		assert.deepStrictEqual([strengthOf('one'), cardEffortLabel('one'), parseThinkingStrength('one'), pickAiAgentConfig({ agentEffort: 'one' }).agentEffort], ['medium', 'One AI (Beta)', undefined, 'one']);
+		const s = bind('no-such-model', 'medium', true);
+		s.pick('one');
+		assert.deepStrictEqual([s.value(), s.box.value, /One AI does the whole job/.test(s.hint.textContent ?? '')], ['one', 'one', true]);
 		s.pick('default');
 		assert.deepStrictEqual([s.value(), s.box.value], ['medium', 'default']);
 	});

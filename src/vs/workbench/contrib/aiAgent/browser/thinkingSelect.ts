@@ -5,7 +5,7 @@
 import { $, reset } from '../../../../base/browser/dom.js';
 import { markAsSingleton } from '../../../../base/common/lifecycle.js';
 import { isThinkingKnown, thinkingApiOf, thinkingHint, thinkingHints } from '../common/agentEffort.js';
-import { CardEffort, cardEffortLabel, parseCardEffort, strengthOf, THINKING_STRENGTHS, ThinkingStrength, THOROUGH } from '../common/thinkingLevels.js';
+import { CARD_MODES, CardEffort, cardEffortLabel, CardMode, isCardMode, ONE_AI_MODE, parseCardEffort, strengthOf, THINKING_STRENGTHS, ThinkingStrength, THOROUGH } from '../common/thinkingLevels.js';
 import { IThinkingTarget, thinkingMemory } from '../common/thinkingMemory.js';
 
 /*
@@ -22,9 +22,9 @@ export interface IThinkingSelectHost {
 	/** The card sends tools with the request (AI Agent). */
 	readonly withTools: boolean;
 	readonly readOnly?: boolean;
-	/** CI-292: the card also has the mode Thorough (AI Agent), for every model: it is a way of working. */
-	readonly thorough?: boolean;
-	set(value: ThinkingStrength | typeof THOROUGH): void;
+	/** CI-292: the card also has the modes (AI Agent), for every model: they are ways of working. */
+	readonly modes?: boolean;
+	set(value: ThinkingStrength | CardMode): void;
 }
 
 export interface IThinkingSelect {
@@ -55,34 +55,37 @@ function refreshWhenLevelsChange(select: HTMLSelectElement, refresh: () => void)
 	shown.add(new WeakRef(select));
 }
 
-const THOROUGH_HINT = 'Splits the work into tasks, checks each one and the whole at the end. Slow, can take hours.';
+const MODE_HINTS: Readonly<Record<CardMode, string>> = {
+	[THOROUGH]: 'Splits the work into tasks, checks each one and the whole at the end. Slow, can take hours.',
+	[ONE_AI_MODE]: 'One AI does the whole job, and another AI tries the result once at the end. New, for trying it out.'
+};
 
 export function bindThinkingSelect(select: HTMLSelectElement, hint: HTMLElement, host: IThinkingSelectHost): IThinkingSelect {
 	const refresh = () => {
 		const target = host.target();
 		const api = thinkingApiOf(target?.providerId, host.withTools);
 		const read = parseCardEffort(host.value()) ?? 'default';
-		const saved: CardEffort = host.thorough ? read : strengthOf(read);
+		const saved: CardEffort = host.modes ? read : strengthOf(read);
 		const known = isThinkingKnown(target, api);
-		const shownNow: CardEffort = known || saved === THOROUGH ? saved : 'default';
+		const shownNow: CardEffort = known || isCardMode(saved) ? saved : 'default';
 		// "Model default" is only there while it is the value of an older card, or for a model that is not known
 		reset(select,
 			...(shownNow === 'default' || !known ? [$('option', { value: 'default' }, cardEffortLabel('default'))] : []),
 			...(known ? THINKING_STRENGTHS.map(s => $('option', { value: s, title: thinkingHint(target, s, api) ?? '' }, cardEffortLabel(s))) : []),
-			...(host.thorough ? [$('option', { value: THOROUGH, title: THOROUGH_HINT }, cardEffortLabel(THOROUGH))] : []));
-		const usable = known || !!host.thorough;
+			...(host.modes ? CARD_MODES.map(m => $('option', { value: m, title: MODE_HINTS[m] }, cardEffortLabel(m))) : []));
+		const usable = known || !!host.modes;
 		select.value = shownNow;
 		select.disabled = !usable || !!host.readOnly;
 		select.setAttribute('data-thinking-known', String(known));
 		select.style.cursor = select.disabled ? 'default' : 'pointer';
 		select.style.opacity = usable ? '' : '0.5';
 		select.title = known ? thinkingHints(target, api) ?? '' : '';
-		hint.textContent = shownNow === THOROUGH ? THOROUGH_HINT : !known ? '' : shownNow === 'default' ? 'The model decides how long it thinks.' : thinkingHint(target, shownNow, api) ?? '';
+		hint.textContent = isCardMode(shownNow) ? MODE_HINTS[shownNow] : !known ? '' : shownNow === 'default' ? 'The model decides how long it thinks.' : thinkingHint(target, shownNow, api) ?? '';
 		hint.style.display = hint.textContent ? '' : 'none';
 	};
 	select.onchange = () => {
-		// (a model whose levels are not known has only "Model default" beside Thorough: the usual mode is stored for it)
-		const value = select.value === 'default' && parseCardEffort(host.value()) === THOROUGH ? 'medium' : parseCardEffort(select.value);
+		// (a model whose levels are not known has only "Model default" beside the modes: the usual strength is stored for it)
+		const value = select.value === 'default' && isCardMode(parseCardEffort(host.value()) ?? 'default') ? 'medium' : parseCardEffort(select.value);
 		if (value && value !== 'default' && !host.readOnly) {
 			host.set(value);
 			refresh();

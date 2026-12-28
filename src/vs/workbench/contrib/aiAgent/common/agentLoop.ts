@@ -264,6 +264,8 @@ export interface IAgentLongRunOptions {
 	readonly wrapUp?: IWrapUpOptions;
 	/** The task without earlier progress (the first message after a fold is this plus the notes). Undefined: userMessage. */
 	readonly baseUserMessage?: string;
+	/** AI-66: what the notes are to have in them, when not what AGENT_NOTES_SYSTEM_PROMPT says, and how long they may be. */
+	readonly notes?: { readonly prompt: string; readonly maxChars: number };
 	/** Notes of earlier rounds (Continue): the first fold merges them. */
 	readonly priorNotes?: string;
 	/** UI-185: how much of the steps `progress.recent` keeps. Undefined: PROGRESS_TRANSCRIPT. */

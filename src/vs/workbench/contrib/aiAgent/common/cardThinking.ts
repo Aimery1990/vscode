@@ -21,7 +21,7 @@ export function setCardThinkingKeys(get: () => readonly IPromptThinkingKey[]): v
 
 export interface ICardThinkingState {
 	readonly card: string;
-	/** The stored value: low / medium / high, or thorough (AI Agent). */
+	/** The stored value: low / medium / high, or a mode (AI Agent). */
 	readonly saved: string;
 	/** What a run uses: `Deep: "xhigh"`, or `Model default`. */
 	readonly used: string;

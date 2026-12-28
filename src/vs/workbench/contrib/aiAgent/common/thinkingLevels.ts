@@ -33,21 +33,36 @@ export function parseThinkingStrength(value: unknown): ThinkingStrength | 'defau
  * one is checked, and the whole is checked at the end. It thinks as long as Deep. AI Prompt cards do not have it.
  */
 export const THOROUGH = 'thorough';
-export const THOROUGH_LABEL = 'Thorough';
-export type CardEffort = ThinkingStrength | 'default' | typeof THOROUGH;
+/**
+ * AI-66: another way of working, offered beside the others to try it out: one AI does the whole job in one conversation,
+ * and another one tries the result once at the end. It thinks as long as Standard.
+ */
+export const ONE_AI_MODE = 'one';
+export type CardMode = typeof THOROUGH | typeof ONE_AI_MODE;
+/** In the order of the card. */
+export const CARD_MODES: readonly CardMode[] = [THOROUGH, ONE_AI_MODE];
+const MODES: Readonly<Record<CardMode, { readonly label: string; readonly strength: ThinkingStrength }>> = {
+	[THOROUGH]: { label: 'Thorough', strength: 'high' },
+	[ONE_AI_MODE]: { label: 'One AI (Beta)', strength: 'medium' }
+};
+export type CardEffort = ThinkingStrength | 'default' | CardMode;
 
-/** The stored value of an AI Agent card for a written one: `thorough`, or as {@link parseThinkingStrength}. */
+/** A way of working that a card has beside the three strengths. */
+export const isCardMode = (value: CardEffort): value is CardMode => value === THOROUGH || value === ONE_AI_MODE;
+
+/** The stored value of an AI Agent card for a written one: a mode by its value or its name, or as {@link parseThinkingStrength}. */
 export function parseCardEffort(value: unknown): CardEffort | undefined {
-	return typeof value === 'string' && value.trim().toLowerCase() === THOROUGH ? THOROUGH : parseThinkingStrength(value);
+	const written = typeof value === 'string' ? value.trim().toLowerCase() : '';
+	return CARD_MODES.find(m => written === m || written === MODES[m].label.toLowerCase()) ?? parseThinkingStrength(value);
 }
 
 /** How long the model thinks in a mode. */
 export function strengthOf(effort: CardEffort): ThinkingStrength | 'default' {
-	return effort === THOROUGH ? 'high' : effort;
+	return isCardMode(effort) ? MODES[effort].strength : effort;
 }
 
 export function cardEffortLabel(effort: CardEffort): string {
-	return effort === THOROUGH ? THOROUGH_LABEL : THINKING_STRENGTH_LABELS[effort];
+	return isCardMode(effort) ? MODES[effort].label : THINKING_STRENGTH_LABELS[effort];
 }
 
 /** A model's own levels from low to high. */
