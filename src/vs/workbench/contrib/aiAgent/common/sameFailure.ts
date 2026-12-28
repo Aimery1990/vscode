@@ -80,7 +80,7 @@ export function readRunCommand(command: string): IRunCommand {
 	const checks: string[] = [];
 	const copies: [string, string][] = [];
 	let edits = false;
-	const outputs = [...command.matchAll(/(?:>>?|\btee(?:\s+-a)?)\s*(["']?)([^\s"';&|()<>]+)\1/g)].map(m => m[2]).filter(p => !p.startsWith('/dev/'));
+	const outputs = [...command.matchAll(/(?:(?<![=\-])>>?|\btee(?:\s+-a)?)\s*(["']?)([^\s"';&|()<>]+)\1/g)].map(m => m[2]).filter(p => !p.startsWith('/dev/'));
 	for (const s of all.segments) {
 		const text = command.slice(s.words[0]?.s ?? 0, s.end);
 		let words = s.words.map(w => w.v);
@@ -132,11 +132,12 @@ const STRICT = /^\W*(?:FAILED|FAIL|FATAL|fatal)\b|^\s*(?:[\u2717\u2718\u2715\u27
 const LOOSE = /\b\w*(?:error|exception)s?\b|\b(?:failed|failing|failures?|fatal|panic|cannot|can't|not found|denied|refused|unexpected|expected)\b/i;
 /** The title of a failed test: which one failed makes the difference. */
 export const TEST_TITLE = /^\s*(?:\d+\)|[\u2717\u2718\u00D7\u2715\u2716\u274C\u25CF]|not ok\b|--- FAIL\b)/;
-const NOTHING_FAILED = /\b(?:0|no) (?:errors?|failures?|failed|failing|problems?)\b/i;
+/** Also "FATAL none", "error: null": what a script prints when nothing went wrong. */
+const NOTHING_FAILED = /\b(?:0|no) (?:errors?|failures?|failed|failing|problems?)\b|\b(?:errors?|fatal|exceptions?|failures?|failed)["']?\s*[:=]?\s+(?:none|null|undefined|false|nil|0|""|''|\[\]|\{\})\s*[,;.]?\s*$/i;
 const PASS_SUMMARY = /\b[1-9]\d* (?:passing|passed)\b|\ball (?:\w+ )?pass(?:ed)?\b/i;
 const FAIL_SUMMARY = /\b[1-9]\d* (?:failing|failed|errors?|failures?)\b/i;
-/** ("code: 404" is the answer of a server.) */
-const PRINTED_EXIT = /\b(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code(?=\s*[=:]\s*1?\d{1,2}\b))\s*[=:]\s*(\d{1,3})\b/i;
+/** Also "NODE_EXIT:1". ("code: 404" is the answer of a server.) */
+const PRINTED_EXIT = /(?:\b|_)(?:exit|exit[_ ]?code|exit[_ ]?status|rc|code(?=\s*[=:]\s*1?\d{1,2}\b))\s*[=:]\s*(\d{1,3})\b/i;
 
 /** A line without what changes from run to run: times, places, ids, long numbers, folders, temporary names, the script's name. */
 export function plainErrorLine(line: string, scripts: readonly string[] = []): string {
@@ -174,6 +175,9 @@ export interface IRunOutput {
 /** "exit=1" in the output of "node check.mjs > out.txt; echo exit=$?"; 0: none that says so. */
 const printedExit = (lines: readonly string[]) => lines.map(l => Number(PRINTED_EXIT.exec(l)?.[1] ?? 0)).find(x => x > 0) ?? 0;
 
+/** Its last command ended with 0, but it says "4 failing", or the exit code of the program was printed: that is no run that passed. */
+const saysFailed = (text: string) => { const lines = text.split(/\r?\n/).filter(l => !PASS_LINE.test(l)); return !!printedExit(lines) || lines.some(l => FAIL_SUMMARY.test(l)); };
+
 /** The failure a run's output shows; undefined: none. `noise`: lines that also came with a run that passed. */
 export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise: ReadonlySet<string> = new Set()): IFailure | undefined {
 	const lines = o.text.split(/\r?\n/).filter(l => l.trim() && !PASS_LINE.test(l));
@@ -202,7 +206,8 @@ export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise:
 		return undefined;
 	}
 	// (AI-44: "FAIL the menu opens" is one in both cases. Only the line that counts them was found, and with an exit code of 1 not even that)
-	const isError = (l: string) => (STRICT.test(l) || (!!exit && LOOSE.test(l))) && !NOTHING_FAILED.test(l) && !/^\s*Traceback/.test(l);
+	const failed = !!exit || saysFailed(o.text);
+	const isError = (l: string) => (STRICT.test(l) || (failed && LOOSE.test(l))) && !NOTHING_FAILED.test(l) && !/^\s*Traceback/.test(l);
 	// an assertion says little on its own: the line before it (often the test) belongs to it
 	const errors = lines.filter((l, i) => isError(l) || TEST_TITLE.test(l) || (/assert|expected/i.test(lines[i + 1] ?? '') && isError(lines[i + 1]))).slice(0, MAX_LINES)
 		.map(l => ({ l, plain: plainErrorLine(l, scripts) })).filter(x => x.plain && !noise.has(x.plain));
@@ -212,6 +217,48 @@ export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise:
 	}
 	const plain = [...new Set(errors.map(x => x.plain))].sort();
 	return { kind: 'message', key: plain.join('\n').slice(0, 1500), line: shownLine(main.l) };
+}
+
+/** What stands behind the name of a test is what was measured this time: "FAIL the page grows - widths 234 -> 327". */
+const MEASURED = /\s+(?:\u2014|\u2013|--?|::|=>|->)\s.*$/;
+/** "3 failed, 2 passed" says how many, not what. */
+const HOW_MANY = /(?:^|[^\w.])(\d+) (?:failing|failed|failures?|errors?)\b|(?:^|\s)# fail (\d+)/gi;
+/** Only a part of what a run printed is shown. */
+const SHOWS_PART = /\b(?:tail|head|grep|egrep|rg|awk|cut)\b|\bsed\s+-n\b/;
+
+/**
+ * AI-68: the places a run failed at, by the names its output gives them, whatever was said about each this time: "opens
+ * "ERROR Timeout 8000ms"" and "opens "ERROR the window is closed"" are one. `count`: how many there are; undefined: only a part
+ * of the output is shown, or nothing.
+ */
+export function failingPlaces(command: string, text: string, scripts: readonly string[] = []): { readonly places: readonly string[]; readonly count: number | undefined } {
+	const shown = shownOf(text);
+	const places = new Set<string>();
+	for (const line of shown.split(/\r?\n/)) {
+		if (PASS_LINE.test(line) || /[\u2713\u2714\u221A]/.test(line) || NOTHING_FAILED.test(line) || !(STRICT.test(line) || TEST_TITLE.test(line) || ERROR_WORD.test(line)) || line.replace(HOW_MANY, '') !== line) {
+			continue;
+		}
+		const at = /\b\w*(?:error|exception|fatal|panic)\b/i.exec(line)?.index ?? 0;
+		const head = plainErrorLine(line.slice(0, at), scripts).replace(/[\W_]+$/, '');
+		// (a place in a file is no name: there each error counts for itself)
+		const place = /[a-z]{3}/.test(head) && !/:#/.test(plainErrorLine(line.slice(0, at), scripts)) ? head : plainErrorLine(line, scripts).replace(MEASURED, '');
+		if (place) {
+			places.add(place);
+		}
+	}
+	const said = [...shown.matchAll(HOW_MANY)].map(m => Number(m[1] ?? m[2])).filter(n => n > 0);
+	const isPart = SHOWS_PART.test(command) || /the middle of long output is left out/.test(text);
+	return { places: [...places].slice(0, MAX_LINES), count: said.length ? said.at(-1) : places.size && !isPart ? places.size : undefined };
+}
+
+/** Everything a run printed, as far as its result has it. */
+function shownOf(text: string): string {
+	try {
+		const { stdout, stderr, output_in_files: files } = JSON.parse(text) as Record<string, unknown>;
+		return [stdout, stderr, ...Object.values(files ?? {})].filter(t => typeof t === 'string').join('\n');
+	} catch {
+		return `${field(text, 'stdout')}\n${field(text, 'stderr')}`;
+	}
 }
 
 // ----- what the step expected -----
@@ -308,7 +355,7 @@ export class RunWatch {
 	/** The result of a step that runs or looks at something. */
 	result(no: number, tool: string, args: Record<string, unknown>, text: string, expect?: string): IStepNews | undefined {
 		if (!/(^|_)run_command$/.test(tool)) {
-			return /(^|_)(?:run|execute)_/.test(tool) ? this.toolRun(no, tool, args, text, expect) : typeof args.path === 'string' ? this.look(no, args.path, { text: field(text, 'content') || text }, text, expect) : undefined;
+			return /(^|_)(?:run|execute)_/.test(tool) ? this.toolRun(no, tool, args, text, expect) : typeof args.path === 'string' && !/(^|_)(?:write|edit|delete)_/.test(tool) ? this.look(no, args.path, { text: field(text, 'content') || text }, text, expect) : undefined;
 		}
 		const use = measured([field(text, 'resources'), field(text, 'background_programs')].filter(Boolean).join(' '));
 		if (use) {
@@ -355,7 +402,7 @@ export class RunWatch {
 
 	/** A look at the output file of a run: the failure is that run's. */
 	private look(no: number, where: string, out: IRunOutput, _text: string, expect: string | undefined): IStepNews | undefined {
-		const run = [...this.runs].reverse().find(r => r.outputs.some(p => where.includes(p) || (baseName(p).length > 5 && baseName(where) === baseName(p))));
+		const run = [...this.runs].reverse().find(r => r.outputs.some(p => (baseName(p).length > 1 && where.includes(p)) || (baseName(p).length > 5 && baseName(where) === baseName(p))));
 		if (run && !run.background && !run.ended && out.text.trim()) {
 			// started with & : its output is all that says it ended (a check "met" decides)
 			run.ended = true;
@@ -388,7 +435,7 @@ export class RunWatch {
 		}
 		// a run in the background that only started says nothing yet
 		const unsaid = run.ended ? run.exit || printedExit(o.text.split(/\r?\n/)) : 0;
-		return unsaid ? { unsaid: { checks: run.checks, exit: unsaid } } : run.ended && !run.exit && o.text.trim() ? { passed: { no, checks: run.checks, plain: o.text.split(/\r?\n/).filter(l => LOOSE.test(l)).slice(0, MAX_LINES).map(l => plainErrorLine(l, run.checks)) } } : undefined;
+		return unsaid ? { unsaid: { checks: run.checks, exit: unsaid } } : run.ended && !run.exit && o.text.trim() && !saysFailed(o.text) ? { passed: { no, checks: run.checks, plain: o.text.split(/\r?\n/).filter(l => LOOSE.test(l)).slice(0, MAX_LINES).map(l => plainErrorLine(l, run.checks)) } } : undefined;
 	}
 }
 

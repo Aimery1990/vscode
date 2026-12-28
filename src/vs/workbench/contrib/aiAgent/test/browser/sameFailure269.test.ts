@@ -253,6 +253,9 @@ suite('CI-269 the same failure in the results, counted by code', () => {
 		assert.strictEqual(failureIn({ text: 'done\nEXIT=139', exit: 0, masked: true })?.kind, 'crash');
 		assert.strictEqual(failureIn({ text: 'FATAL ERROR: Reached heap limit - JavaScript heap out of memory', exit: 134 })?.kind, 'killed');
 		assert.strictEqual(failureIn({ text: 'Closed the browser. Closed 3 pages.', exit: 0, masked: true }), undefined);
+		const none = ['FATAL undefined', 'fatal: none', 'error: null', 'errors: []', 'Error: false'].map(text => failureIn({ text: `menu 4\n${text}`, exit: 0, masked: true }));
+		assert.deepStrictEqual(none, none.map(() => undefined), 'a script says so when nothing went wrong');
+		assert.strictEqual(failureIn({ text: 'fatal: none of the files is there', exit: 128 })?.kind, 'message');
 		assert.deepStrictEqual(['the new test fails', 'no errors', '0 errors, the page is drawn', 'whether it fails', '无 TrustedScriptURL 错误', '测试报错', 'the counts, or an error'].map(e => expectsFailure(e, 'message')), [true, false, false, false, false, true, false]);
 	});
 });

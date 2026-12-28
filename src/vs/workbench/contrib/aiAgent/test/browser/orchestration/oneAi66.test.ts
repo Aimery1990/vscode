@@ -373,6 +373,33 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual(checking.filter(c => c !== undefined), ['R2', 'R1', '', 'R1', '']);
 	});
 
+	test('UI-246: a part of the work begins with the call that names it; the same name again is the same part', async () => {
+		const on = (file: string, new_part?: string) => ({ name: 'write_file', args: { path: file, content: 'red', ...(new_part ? { new_part } : {}) } });
+		const b = bench({ 'a.txt': 'blue' }, { work: { T1: [act(on('a.txt', 'Paint it')), act(on('b.txt')), act(on('c.txt', 'Paint it')), act(on('d.txt', 'Clean up')), say('Done.')] } });
+		await b.run(runOneAi);
+		const now = b.store.events.flatMap(e => e.e === 'part' ? [`${e.id} ${e.title}`] : e.e === 'action' && e.state === 'running' ? [e.target] : []);
+		assert.deepStrictEqual(now, ['P1 Paint it', 'a.txt', 'b.txt', 'c.txt', 'P2 Clean up', 'd.txt']);
+		assert.ok(b.sent.some(t => /"new_part"/.test(t)));
+	});
+
+	test('AI-68: a check that takes minutes fails again and again: it is told once what to do first, and the page has it', async () => {
+		const run = command('has a.txt red && node check.mjs');
+		const { now } = Date;
+		let late = 0;
+		const b = bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'green')), ...Array.from({ length: 5 }, (_, i) => act({ ...run, args: { command: `${run.args.command} ${i}` } })), say('It is green.')] } });
+		Date.now = () => now() + late;
+		b.meanwhile = () => { late += 200_000; };
+		try {
+			await b.run(runOneAi);
+		} finally {
+			Date.now = now;
+		}
+		const told = b.store.events.flatMap(e => e.e === 'note' && e.progress ? [e.text] : []);
+		assert.strictEqual(told.length, 1);
+		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" did not pass 4 times in a row\. That took 13 (?:of the 13 )?minutes/);
+		assert.ok(b.sent.some(t => /did not pass 4 times in a row[^]*Judge this anew before your next call/.test(t)), 'the one who works reads it');
+	});
+
 	test('Continue: what has to be as before still has to be', async () => {
 		const list = () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'], as_before: ['b.txt says blue'] }] } });
 		const one = bench({ 'a.txt': 'blue' }, { list, work: { T1: [act(write('a.txt', 'green')), () => { one.stop.cancel(); return say('It is done.'); }] } });
@@ -518,6 +545,27 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const b = bench({ 'a.txt': 'red' }, { work: { T1: [again, again, again, say('It is red.')] } });
 		await slowly(b, async () => { await b.run(runOneAi); });
 		assert.strictEqual(b.commands.length, 2);
+	});
+
+	test('AI-60: what a command said that goes on in the background is not its result', async () => {
+		const seen: string[] = [];
+		const b = bench({ 'a.txt': 'red' }, {
+			look: user => { seen.push(user); return RIGHT; },
+			work: { T1: [act(command('has a.txt red')), act(command('has a.txt red')), text => { assert.doesNotMatch(text, /Not run again/); return say('It is red.'); }] }
+		});
+		const invoke = b.invoke.bind(b);
+		let first = true;
+		b.invoke = call => {
+			if (call.name !== RUN_COMMAND_TOOL || !first) {
+				return invoke(call);
+			}
+			first = false;
+			b.meanwhile?.('', 0);
+			return { text: JSON.stringify({ success: true, background_id: 'bg1', status: 'running in the background' }, undefined, 2) };
+		};
+		await slowly(b, async () => { await b.run(runOneAi); });
+		assert.strictEqual(b.commands.length, 1, 'the second one ran');
+		assert.doesNotMatch(seen[0], /running in the background/);
 	});
 
 	test('a proof is put right once at most; after that the finding goes back without it and is not called checked', async () => {

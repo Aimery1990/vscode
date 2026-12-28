@@ -9,6 +9,7 @@ import { CODING_LIMITS } from './codingTools.js';
  * CI-260 (ANYAG-1041): slow commands of a run: how long similar ones took (so a time limit that is likely too short is
  * said before the time is lost), the words around a command in the background, and what is new in its output. Pure.
  * CI-275 (ANYAG-1086): "sleep 230" to wait for one of them.
+ * AI-60: a command that may hang: nothing new for a while, and its programs use almost no CPU. Nobody waits for it in vain.
  */
 
 /** Programs that take no time worth counting. */
@@ -94,6 +95,29 @@ export function timeLimitAdvice(r: { readonly durationMs: number; readonly lastO
 	const quiet = r.lastOutputMs === undefined ? undefined : Math.round((r.durationMs - r.lastOutputMs) / 1000);
 	const far = redirected ? 'Its output went to the file in output_in_files.' : quiet === undefined ? 'It printed nothing.' : quiet >= 10 ? `Its last output came ${quiet} s before the end, so it may have been waiting for something.` : 'It was still printing.';
 	return `${far} The output so far is kept. Run it in smaller parts, or with background: true and look at it later.`;
+}
+
+/** AI-60: silent for so long (and idle) before it is said; how often it is looked again when it is silent but works. (Tests make it shorter.) */
+export const SILENT = { ms: 60_000, lookMs: 5_000 };
+
+const time = (ms: number) => ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
+
+/** Why a command may hang. `programs`: those that run now, with their numbers; `hidden`: what it prints may not be seen before its end. */
+export function mayHang(silentMs: number, programs: readonly string[], hidden = false): string {
+	const silent = hidden
+		? `was seen for ${time(silentMs)} (what goes through a pipe, or into a file that only the shell knows, may not be seen before its end)`
+		: `for ${time(silentMs)}, neither printed nor in a file its output goes to`;
+	return `Nothing new ${silent}, and its programs use almost no CPU${programs.length ? `: ${programs.join(', ')}` : ''}. It may wait for something that never comes.`;
+}
+
+/** What the agent can do then. `moved`: it had waited for the end of this command, and that wait is over now. */
+export function silentAdvice(id: string, moved: boolean, nextMs: number): string {
+	return `${moved ? 'It is not stopped: it goes on in the background, so you need not wait for it. ' : ''}See what it waits for, or stop it: background_id "${id}" with stop: true. Is it normal that it is silent this long? Then go on with other work, or wait: background_id "${id}" with wait_sec (you are told again after ${time(nextMs)} of silence).`;
+}
+
+/** A command like one that still runs and may hang. */
+export function stillRunsAlready(id: string, command: string): string {
+	return `Not started: ${id} still runs and may hang, and it is a command like this one: ${command.length > 200 ? `${command.slice(0, 200)}...` : command}. Stop it first (background_id "${id}", stop: true), or see what it waits for. (The same call sent again is run as it is.)`;
 }
 
 /** The whole lines of the output of a running command: a line that is not finished yet could not be checked. */

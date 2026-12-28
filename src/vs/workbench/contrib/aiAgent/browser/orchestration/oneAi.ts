@@ -11,7 +11,7 @@ import { withLanguageRule } from '../../common/answerLanguage.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
-import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
@@ -21,6 +21,7 @@ import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
+import { IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
@@ -172,6 +173,10 @@ class OneAi {
 	/** The newest final answer. */
 	private text = '';
 	private slow = new SlowCommands();
+	private readonly longChecks = new LongChecks();
+	private readonly beganAt = Date.now();
+	/** What the one who works is told after this turn. */
+	private readonly toTell: string[] = [];
 	/** The files are the finished work only between two tries. */
 	private files: Promise<unknown> = Promise.resolve();
 	/** The notes of a try that were said already: a command of the look may change the same file ten times. */
@@ -288,7 +293,7 @@ class OneAi {
 				if (this.changedNow.size > this.noted.files && Date.now() - this.noted.at > NOTE_CHANGES_MS) {
 					await this.noteChanges();
 				}
-				return { say: this.namePoints() };
+				return { say: [...this.toTell.splice(0), this.namePoints()].filter(t => t).join('\n\n') || undefined };
 			},
 			stepLimit: () => budget.stepLimitFor(TASK),
 			tokenLimit: () => budget.tokenLimitFor(TASK),
@@ -399,6 +404,7 @@ class OneAi {
 		if (this.isListed) {
 			this.worksOn(said.points);
 		}
+		this.beginPart(said.part);
 		store.add({ ...at, state: 'running' });
 		const started = Date.now();
 		const outcome = await worker.invokeTool(call, token, budget);
@@ -409,9 +415,15 @@ class OneAi {
 		const changed = [...new Set([...files, ...(outcome.made ?? [])])];
 		store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}), ...(outcome.notRun ? { notRun: notRunHead(outcome.notRun) } : {}) });
 		files.forEach(f => this.changedNow.add(f));
+		const again = outcome.blocked || outcome.notRun ? undefined : this.longChecks.result(no, call.name, call.args, outcome.text, Date.now() - started, changed, () => this.workNow());
+		if (again) {
+			this.toTell.push(again);
+			store.add({ e: 'note', text: host.mask(`AnyAgent told the AI: ${again.replace(/\n/g, ' ')}`), progress: true });
+		}
 		if (changed.length || (changes && command === undefined)) {
 			this.slow.clear();
-		} else if (command !== undefined && !outcome.isError && !outcome.blocked && !outcome.notRun) {
+		} else if (command !== undefined && !outcome.isError && !outcome.blocked && !outcome.notRun && backgroundIdOf(call.args, outcome.text) === undefined) {
+			// (one that goes on in the background has no result yet)
 			this.slow.add(command, outcome.text, Date.now() - started);
 		}
 		if (changes === 'other' && !outcome.isError && !outcome.blocked && !outcome.notRun) {
@@ -429,6 +441,13 @@ class OneAi {
 			store.add({ e: 'note', text: host.mask(`Deleted while a command ran (${inOneLine([String(call.args.command ?? '')])}): ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`) });
 		}
 		return outcome;
+	}
+
+	/** What nobody has begun is known only when the calls say which points they are for. */
+	private workNow(): IWorkNow {
+		const { reqsNow: { working, worked } } = this.store.job;
+		const begun = new Set([...working, ...worked]);
+		return { ms: Date.now() - this.beganAt, ...(begun.size ? { open: this.list.asked.filter(p => !begun.has(`R${p.n}`)).map(p => `${p.n} ${cutMiddle(inOneLine([p.point]), 60)}`) } : {}) };
 	}
 
 	/** The command of a call that waits for its end; the folder is said when it is another one than the project's. */
@@ -469,6 +488,15 @@ class OneAi {
 		const stage = working.length ? this.stages.get(on[0].n) : undefined;
 		if (stage && stage !== store.job.stageNow) {
 			store.add({ e: 'stage_now', id: stage });
+		}
+	}
+
+	/** The part of the work that begins with this call, by its own word. The same name again is the same part. */
+	private beginPart(said: string | undefined): void {
+		const { store, store: { job: { parts, partNow } } } = this;
+		const title = said && this.host.mask(said);
+		if (title && (partNow === undefined || parts[partNow].title !== title)) {
+			store.add({ e: 'part', id: `P${parts.length + 1}`, title });
 		}
 	}
 
