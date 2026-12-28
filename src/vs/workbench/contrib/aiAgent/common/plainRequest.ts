@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { posix, win32 } from '../../../../base/common/path.js';
+import { COPY_LINES_TOOL, filesChangedBy } from './codingTools.js';
 import { CommandEffect, ICommandAct } from './commandActs.js';
 import { classifyCommand, ICommandClass, RiskKind } from './commandKind.js';
 import { commandPathKey, IPermissionRequest, READ_TOOLS, requestFolders } from './permissionRequest.js';
@@ -289,6 +290,7 @@ function toolFacts(r: IPermissionRequest): IFacts {
 		case 'anyagent_run_command': return commandFacts(r.command ?? str(args.command), r);
 		case 'anyagent_run_component': return componentFacts(args, r);
 		case 'anyagent_write_file': case 'anyagent_edit_file': return one('change', 'Change', [path]);
+		case COPY_LINES_TOOL: return one('change', 'Change', (filesChangedBy(r.tool, args) ?? []).map(at));
 		case 'anyagent_delete_file': return one('delete', 'Delete', [path]);
 		case 'anyagent_create_ticket': {
 			const files = Array.isArray(args.attachments) ? args.attachments.filter((f): f is string => typeof f === 'string') : [];

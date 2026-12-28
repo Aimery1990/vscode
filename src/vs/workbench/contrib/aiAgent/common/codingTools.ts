@@ -8,10 +8,11 @@ import { IPath } from '../../../../base/common/path.js';
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { projectMapEnabled, projectMapGuidance } from './projectMapTools.js';
 import type { IAiRunLimit } from './aiRunLimit.js';
+import { editLoosely } from './looseMatch.js';
 import type { IRestoreWatch } from './restorePoints.js';
 
 /*
- * CI-188 (ANYAG-0829): the seven file and command tools an AI can write code with. ONE implementation, shared by the
+ * CI-188 (ANYAG-0829): the file and command tools an AI can write code with. ONE implementation, shared by the
  * AI Agent card (its "Files" / "Commands" permissions) and Agent Central (its "Files and commands" setting); both
  * give the same allowed folders and get the same results (browser/codingToolsService.ts runs them). This file holds the
  * pure parts: the tool definitions, the path guard (inside an allowed folder after realpath, never a likely-secret
@@ -26,6 +27,8 @@ export const LOOK_AT_IMAGE_TOOL = 'anyagent_look_at_image';
 export const WRITE_FILE_TOOL = 'anyagent_write_file';
 export const EDIT_FILE_TOOL = 'anyagent_edit_file';
 export const DELETE_FILE_TOOL = 'anyagent_delete_file';
+/** CI-297: lines copied or moved by their numbers. */
+export const COPY_LINES_TOOL = 'anyagent_copy_lines';
 export const RUN_COMMAND_TOOL = 'anyagent_run_command';
 /** AI-07: among the commands that ran beside one (ICodingToolRun.beside): one of another card or chat. */
 export const ANOTHER_RUN = 'another run';
@@ -38,7 +41,7 @@ export type CodingPermission = 'files.read' | 'files.create' | 'files.change' | 
 export interface ICodingToolDef {
 	readonly id: string;
 	readonly displayName: string;
-	/** The permission of the AI Agent card that gives it (write_file needs files.create or files.change: see writePermissionFor). */
+	/** The permission of the AI Agent card that gives it (write_file and copy_lines need files.create or files.change: see writePermissionFor). */
 	readonly permissions: readonly CodingPermission[];
 	/** Plain words on what the code does (the model's tool description; keep it short). */
 	readonly description: string;
@@ -162,7 +165,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: EDIT_FILE_TOOL, displayName: 'Edit File', permissions: ['files.change'], changes: true,
-		description: 'Replaces old_text with new_text in an existing file. old_text must match the file exactly (spaces and line breaks too) and occur exactly once, unless replace_all is true; otherwise nothing is changed and the error says how many matches there are. Read the file first. The result shows the lines around the change, new syntax errors and functions that are gone. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
+		description: 'Replaces old_text with new_text in an existing file. Copy old_text exactly from the file (spaces and line breaks too); it must occur exactly once, unless replace_all is true. With a small slip the only place that fits is changed and not_exact says so; otherwise nothing is changed and the error says why. Read the file first. The result shows the lines around the change, new syntax errors and functions that are gone. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
 		use: 'Replace an exact, unique piece of text in a file (or every match with replace_all).',
 		inputSchema: {
 			type: 'object',
@@ -173,6 +176,25 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 				replace_all: { type: 'boolean', description: 'true: replace every match of old_text.' }
 			},
 			required: ['path', 'old_text', 'new_text']
+		}
+	},
+	{
+		id: COPY_LINES_TOOL, displayName: 'Copy Lines', permissions: ['files.change', 'files.create'], changes: true,
+		description: 'Copies whole lines by their numbers to another place, in the same file or another one, without writing them again; move: true takes them out of the old place. The source of a copy is not changed. Read the lines first: the numbers must be the ones they have now. Example: lines 10 to 25 of a.ts after line 3 of b.ts: {"from_path": "a.ts", "from_line": 10, "to_line": 25, "to_path": "b.ts", "after_line": 3}.',
+		use: 'Copy or move whole lines by their numbers, within a file or to another file.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				from_path: { type: 'string', description: `The file with the lines. ${PATH_DESC}` },
+				from_line: { type: 'integer', description: 'The first line to copy.' },
+				to_line: { type: 'integer', description: 'The last line to copy (this one too).' },
+				to_path: { type: 'string', description: 'The file they go to (the same one, another one, or a new one).' },
+				after_line: { type: 'integer', description: 'Put them after this line of to_path (0: at the start). Not needed for a new file.' },
+				replace_from: { type: 'integer', description: 'Instead of after_line: put them in place of the lines replace_from to replace_to.' },
+				replace_to: { type: 'integer', description: 'The last line that is replaced (this one too).' },
+				move: { type: 'boolean', description: 'true: move them, not copy. Default false.' }
+			},
+			required: ['from_path', 'from_line', 'to_line', 'to_path']
 		}
 	},
 	{
@@ -217,6 +239,22 @@ export function codingToolDef(id: string): ICodingToolDef | undefined {
 /** The tools of `permissions` (write_file with Create or Change files). */
 export function codingToolsFor(permissions: readonly string[]): string[] {
 	return CODING_TOOL_DEFS.filter(t => t.permissions.some(p => permissions.includes(p))).map(t => t.id);
+}
+
+/** CI-297: the files a call of a file tool changes, as it names them; undefined: another tool, or it names none. */
+export function filesChangedBy(toolId: string, args: Readonly<Record<string, unknown>>): string[] | undefined {
+	const named = toolId === COPY_LINES_TOOL ? [args.to_path, ...(isTrue(args.move) ? [args.from_path] : [])] : [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(toolId) ? [args.path] : [];
+	const paths = named.filter((p): p is string => typeof p === 'string');
+	return paths.length ? [...new Set(paths)] : undefined;
+}
+
+/** Whether a file tool replaces or deletes the whole file (the others change a part of what is there now). */
+export function changesWholeFile(toolId: string): boolean {
+	return toolId === WRITE_FILE_TOOL || toolId === DELETE_FILE_TOOL;
+}
+
+export function isTrue(v: unknown): boolean {
+	return v === true || v === 'true';
 }
 
 /** Which permission a write_file call needs: create (the file does not exist) or change. */
@@ -665,6 +703,15 @@ export function nearestPlace(content: string, oldText: string): string | undefin
 		return undefined;
 	}
 	const from = start;
+	const wrong = notTheSame(file, from, old);
+	if (!wrong) {
+		return undefined;
+	}
+	return `The nearest place is line ${Math.max(0, from) + 1}${old.length > 1 ? ` to ${from + old.length}` : ''}. ${wrong}\nIf that is the place, take these lines as the file has them, or give only the few lines you change.`;
+}
+
+/** Which lines of `old` are not as in the file from line `from` (0 is the first); undefined: all are. */
+function notTheSame(file: readonly string[], from: number, old: readonly string[]): string | undefined {
 	const wrong = old.map((line, i) => ({ line, n: from + i })).filter(({ line, n }) => file[n] !== line);
 	if (!wrong.length) {
 		return undefined;
@@ -679,7 +726,7 @@ export function nearestPlace(content: string, oldText: string): string | undefin
 		const part = (text: string) => `${cut ? '... ' : ''}${JSON.stringify(text.slice(cut, cut + NEAREST.chars))}`;
 		return `Line ${n + 1} of the file: ${part(has)}\nYou wrote:${' '.repeat(String(n + 1).length + 9)}${part(line)}`;
 	});
-	return `The nearest place is line ${Math.max(0, from) + 1}${old.length > 1 ? ` to ${from + old.length}` : ''}. ${wrong.length} of ${old.length} line${old.length === 1 ? ' is' : 's are'} not the same there${wrong.length > said.length ? `, the first ${said.length}` : ''}:\n${said.join('\n')}\nIf that is the place, take these lines as the file has them, or give only the few lines you change.`;
+	return `${wrong.length} of ${old.length} line${old.length === 1 ? ' is' : 's are'} not the same there${wrong.length > said.length ? `, the first ${said.length}` : ''}:\n${said.join('\n')}`;
 }
 
 function commonStart(a: string, b: string): number {
@@ -690,14 +737,30 @@ function commonStart(a: string, b: string): number {
 	return i;
 }
 
-/** Exact, unique replace (or every match with replaceAll). */
-export function applyExactEdit(content: string, oldText: string, newText: string, replaceAll: boolean): { content: string; replaced: number } | { error: string; matches: number } {
+/** What an edit gives. `notExact`: old_text was not in the file as it was written, but one place fits (looseMatch.ts); `lines`: which lines were not the same. */
+export interface ITextEdit {
+	readonly content: string;
+	readonly replaced: number;
+	readonly notExact?: { readonly note: string; readonly lines?: string };
+}
+
+/** Exact, unique replace (or every match with replaceAll); one that is not exact only where one place fits. */
+export function applyExactEdit(content: string, oldText: string, newText: string, replaceAll: boolean): ITextEdit | { error: string; matches: number } {
 	if (oldText === '') {
 		return { error: 'old_text is empty. Give the exact text to replace (to write a whole file use anyagent_write_file).', matches: 0 };
 	}
 	let matches = 0;
 	for (let i = content.indexOf(oldText); i >= 0; i = content.indexOf(oldText, i + oldText.length)) {
 		matches++;
+	}
+	const loose = matches === 0 && !replaceAll ? editLoosely(content, oldText, newText) : undefined;
+	if (loose) {
+		const place = `line ${loose.line}${loose.old.length > 1 ? ` to ${loose.line + loose.old.length - 1}` : ''}`;
+		return {
+			content: loose.content, replaced: 1, notExact: loose.how === 'spaces'
+				? { note: `old_text was not exactly as in the file: spaces at the start or end of lines, or line breaks, were different. The only place that fits was changed: ${place}.${loose.moved ? ' new_text was moved by the same indent as the file has there.' : ''} Check the lines around it.` }
+				: { note: `old_text was not exactly as in the file. The only place that is at least 95% alike was changed: ${place}. The lines that were not the same stayed as the file has them.${loose.moved ? ' new_text was moved by the same indent as the file has there.' : ''} Check that it is the place you meant.`, lines: notTheSame(content.split(/\r?\n/), loose.line - 1, loose.old) }
+		};
 	}
 	if (matches === 0) {
 		const hint = content.includes(oldText.trim()) ? ' (it matches when the spaces / line breaks at its start or end are left out: copy the text exactly)' : (content.replace(/\r\n/g, '\n').includes(oldText.replace(/\r\n/g, '\n')) ? ' (the file uses other line breaks: \\r\\n vs \\n)' : '');

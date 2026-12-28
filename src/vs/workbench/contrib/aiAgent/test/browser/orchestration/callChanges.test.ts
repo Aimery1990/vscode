@@ -63,6 +63,7 @@ suite('AI-07 what a tool call can change', () => {
 		anyagent_look_at_image: 'nothing',
 		anyagent_write_file: 'files',
 		anyagent_edit_file: 'files',
+		anyagent_copy_lines: 'files',
 		anyagent_delete_file: 'files',
 		anyagent_run_command: 'args',
 		anyagent_explore: 'nothing',

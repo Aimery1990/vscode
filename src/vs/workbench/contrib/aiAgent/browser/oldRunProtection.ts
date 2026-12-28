@@ -117,7 +117,7 @@ export class OldRunProtection extends Disposable implements IOldRunProtection {
 			return { tool: String(t.tool), args, result: String(t.text ?? ''), notRun: t.kind === 'blocked', granted: true };
 		});
 		// (the folders the run worked in were allowed for it)
-		const used = new Set(calls.flatMap(c => typeof c.args === 'string' ? [] : [c.args.cwd, c.args.path, c.args.folder]).filter((p): p is string => typeof p === 'string' && /^(?:[\\/]|[A-Za-z]:[\\/])/.test(p)));
+		const used = new Set(calls.flatMap(c => typeof c.args === 'string' ? [] : [c.args.cwd, c.args.path, c.args.folder, c.args.from_path, c.args.to_path]).filter((p): p is string => typeof p === 'string' && /^(?:[\\/]|[A-Za-z]:[\\/])/.test(p)));
 		const protection = this.protectionOf(ticketFolder, [...used].slice(0, 200));
 		const touched = await protection.touchedCalls(calls);
 		const progress = record.progress && typeof record.progress === 'object' ? record.progress as JsonObject : undefined;

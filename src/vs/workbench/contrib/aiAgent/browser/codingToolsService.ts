@@ -13,7 +13,7 @@ import { getOrSet } from '../../../../base/common/map.js';
 import { IPath, posix, win32 } from '../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
-import { commonPrefixLength, escapeRegExpCharacters } from '../../../../base/common/strings.js';
+import { commonPrefixLength, escapeRegExpCharacters, startsWithUTF8BOM, UTF8_BOM_CHARACTER } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -65,6 +65,7 @@ import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/co
 import { runComponentToolById } from './componentToolsRun.js';
 import { IWriteTarget, OwnWrites, writeTargetsOf } from './ownWrites.js';
 import { IFileNow, ILinesRead, KnownFiles } from './knownFiles.js';
+import { copyLines, LinePlace } from '../common/copyLines.js';
 import { OwnApiCheck } from '../common/ownApiCard.js';
 import { OwnPushCheck } from '../common/ownPushCheck.js';
 import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
@@ -74,13 +75,13 @@ import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled, SAVE_PROJECT_NO
 import { IProjectMapService } from './projectMapService.js';
 import { IPathRefAnswer, IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
-	ANOTHER_RUN, applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
-	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, jsonChars, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
+	ANOTHER_RUN, applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, COPY_LINES_TOOL, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
+	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, isTrue, jsonChars, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	withoutMapLines, writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
 } from '../common/codingTools.js';
 
 /*
- * CI-188 (ANYAG-0829): runs the seven file and command tools (common/codingTools.ts) for the AI Agent card and Agent
+ * CI-188 (ANYAG-0829): runs the file and command tools (common/codingTools.ts) for the AI Agent card and Agent
  * Central alike. Files go through the file service; commands through the same shared-process runner the Shell card
  * uses (ILocalGitService.execShell: its own process group, killed on timeout and on Stop). Every path is checked
  * against the caller's allowed folders first.
@@ -95,6 +96,8 @@ export interface ICodingToolRun {
 	readonly isError: boolean;
 	/** A file the call created / changed / deleted: its content before and after (undefined: did not exist / deleted). */
 	readonly file?: IFileBeforeAfter;
+	/** CI-297: the other file a move changed: the one the lines were taken out of. */
+	readonly movedFrom?: IFileBeforeAfter;
 	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
 	/** CI-247: the files a command changed, of the ones it names and ICodingToolContext.watchedFiles. */
 	readonly commandFiles?: readonly IFileBeforeAfter[];
@@ -125,6 +128,11 @@ export interface ICodingToolRun {
 	readonly leftOut?: readonly string[];
 	/** UI-210: where the call would run, for its permission request; never part of `text`. */
 	readonly place?: IRequestPlace;
+}
+
+/** The files a file tool wrote or deleted in this call. */
+export function writtenBy(r: Pick<ICodingToolRun, 'file' | 'movedFrom'>): IFileBeforeAfter[] {
+	return [r.file, r.movedFrom].filter(f => f !== undefined);
 }
 
 /**
@@ -1199,9 +1207,11 @@ export class CodingToolsService implements ICodingToolsService {
 		// CI-253: reading may also use the workspace of the run
 		const ctx = await this.contextFor(toolId, args, ctxIn);
 		const r = await this.withProgramNews(ctx, this.withEndedJobs(ctx, this.closedAsFolder(ctx, await this.runWithCleanMaps(toolId, args, ctx, token))));
-		this.noteOwnChange(ctx, r.file);
-		if (r.file?.after !== undefined) {
-			await this.ownWritesOf(ctx).wrote(r.file.path);
+		for (const f of writtenBy(r)) {
+			this.noteOwnChange(ctx, f);
+			if (f.after !== undefined) {
+				await this.ownWritesOf(ctx).wrote(f.path);
+			}
 		}
 		// AI-07: (what one of its own commands deleted is no surprise)
 		[...(r.commandFiles ?? []).filter(f => f.after === undefined).map(f => f.path), ...r.gone ?? []].forEach(p => this.knownFilesOf(ctx)?.gone(p));
@@ -1249,7 +1259,7 @@ export class CodingToolsService implements ICodingToolsService {
 		} catch {
 			maps = undefined;
 		}
-		if (!maps || toolId === WRITE_FILE_TOOL || toolId === EDIT_FILE_TOOL || toolId === DELETE_FILE_TOOL) {
+		if (!maps || toolId === WRITE_FILE_TOOL || toolId === EDIT_FILE_TOOL || toolId === COPY_LINES_TOOL || toolId === DELETE_FILE_TOOL) {
 			return this.runInner(toolId, args, ctx, token);
 		}
 		const reads = READING_TOOLS.includes(toolId) || toolId === FILE_OUTLINE_TOOL;
@@ -1365,10 +1375,11 @@ export class CodingToolsService implements ICodingToolsService {
 			return fail(`${toolId} is not a file or command tool.`);
 		}
 		// CI-216: a project with "Always allow changing files and running commands" gives its permissions to the call
-		const target = toolId === RUN_COMMAND_TOOL ? args.cwd : toolId === LIST_FILES_TOOL || toolId === SEARCH_FILES_TOOL ? args.folder : args.path;
+		const target = toolId === RUN_COMMAND_TOOL ? args.cwd : toolId === LIST_FILES_TOOL || toolId === SEARCH_FILES_TOOL ? args.folder : toolId === COPY_LINES_TOOL ? args.to_path : args.path;
+		const own = ctx;
 		ctx = this.withProjectGrant(ctx, target);
-		// write_file needs Create or Change (decided below); run_command by its kind (CI-216); the others their own permission
-		if (toolId !== WRITE_FILE_TOOL && toolId !== RUN_COMMAND_TOOL && !def.permissions.some(p => ctx.permissions.includes(p)) && !(READING_TOOLS.includes(toolId) && await this.isOwn(target, ctx))) {
+		// write_file and copy_lines need Create or Change (decided below); run_command by its kind (CI-216); the others their own permission
+		if (toolId !== WRITE_FILE_TOOL && toolId !== COPY_LINES_TOOL && toolId !== RUN_COMMAND_TOOL && !def.permissions.some(p => ctx.permissions.includes(p)) && !(READING_TOOLS.includes(toolId) && await this.isOwn(target, ctx))) {
 			return this.withChangeAsk(refusePermission(ctx, def.permissions[0], `Not run: ${ctx.who} may not use ${toolId} (it needs "${def.permissions.map(p => permissionById(p)?.label ?? p).join('" or "')}").`), ctx, target);
 		}
 		try {
@@ -1380,6 +1391,7 @@ export class CodingToolsService implements ICodingToolsService {
 				case SEARCH_FILES_TOOL: result = await this.searchFiles(args, ctx, token); break;
 				case WRITE_FILE_TOOL: result = this.withChangeAsk(await this.writeFile(args, ctx), ctx, target); break;
 				case EDIT_FILE_TOOL: result = await this.editFile(args, ctx); break;
+				case COPY_LINES_TOOL: result = await this.copyLines(args, own); break;
 				case DELETE_FILE_TOOL: result = await this.deleteFile(args, ctx); break;
 				case RUN_COMMAND_TOOL: result = await this.runCommand(args, ctx, token); break;
 				default: return fail(`${toolId} is not a file or command tool.`);
@@ -1564,8 +1576,13 @@ export class CodingToolsService implements ICodingToolsService {
 	async mayShowProtected(toolId: string, args: Record<string, unknown>, ctx0: ICodingToolContext): Promise<boolean> {
 		const ctx = await this.contextFor(toolId, args, this.protect({ ...ctx0, protectedCheck: undefined, approvedProtected: undefined, ignoreProtectedGrants: true }));
 		if (toolId !== RUN_COMMAND_TOOL) {
-			const g = await this.guard(ctx, args.path ?? args.folder, 'path');
-			return isRun(g) && g.ask?.kind === 'protected';
+			for (const path of toolId === COPY_LINES_TOOL ? [args.from_path, args.to_path] : [args.path ?? args.folder]) {
+				const g = await this.guard(ctx, path, 'path');
+				if (isRun(g) && g.ask?.kind === 'protected') {
+					return true;
+				}
+			}
+			return false;
 		}
 		const command = (str(args.command) ?? '').trim();
 		const g = await this.guard(ctx, args.cwd, 'cwd');
@@ -2378,8 +2395,231 @@ export class CodingToolsService implements ICodingToolsService {
 		const bytes = VSBuffer.fromString(edit.content);
 		await this.fileService.writeFile(uri, bytes);
 		const same = commonPrefixLength(r.text, edit.content);
-		this.knownFilesOf(ctx)?.edited(g.real, await hashAsync(r.bytes), await hashAsync(bytes), r.text.slice(0, same).split('\n').length - 1, numberedLines(edit.content).total);
-		return { ...ok({ path: g.real, replaced: edit.replaced, ...await this.feedbackOn(g.real, r.text, edit.content, false, ctx) }), file: { path: g.real, before: r.text, after: edit.content } };
+		this.knownFilesOf(ctx)?.edited(g.real, await hashAsync(r.bytes), await hashAsync(bytes), r.text.slice(0, same).split('\n').length - 1, numberedLines(edit.content).total, r.text.split('\n').length !== edit.content.split('\n').length);
+		const inexact = edit.notExact && { not_exact: edit.notExact.lines && ctx.permissions.includes('files.read') && !isLikelySecretPath(g.real) ? `${edit.notExact.note} ${edit.notExact.lines}` : edit.notExact.note };
+		return { ...ok({ path: g.real, replaced: edit.replaced, ...inexact, ...await this.feedbackOn(g.real, r.text, edit.content, false, ctx) }), file: { path: g.real, before: r.text, after: edit.content } };
+	}
+
+	/** CI-297: whole lines copied or moved by their numbers (common/copyLines.ts). `base`: without the grant of a project, for the two files may be in two projects. */
+	private async copyLines(args: Record<string, unknown>, base: ICodingToolContext): Promise<ICodingToolRun> {
+		const move = isTrue(args.move);
+		const numbers = ['from_line', 'to_line', 'after_line', 'replace_from', 'replace_to'].map(k => args[k] === undefined || args[k] === null || args[k] === '' ? undefined : Number(args[k]));
+		const [from, to, after, replaceFrom, replaceTo] = numbers;
+		if (from === undefined || to === undefined || numbers.some(n => n !== undefined && !Number.isInteger(n))) {
+			return fail('Not run: "from_line" and "to_line" must be the numbers of the first and the last line to copy, and every other line a whole number.');
+		}
+		if ((replaceFrom === undefined) !== (replaceTo === undefined) || after !== undefined && replaceFrom !== undefined) {
+			return fail('Not run: say where the lines go with "after_line" alone, or with "replace_from" and "replace_to" together.');
+		}
+		const [fromName, toName] = [String(args.from_path), String(args.to_path)];
+		const intoCtx = this.withProjectGrant(base, args.to_path);
+		const sourceCtx = this.withProjectGrant(base, args.from_path);
+		const mayRead = base.permissions.includes('files.read');
+
+		// ----- every check, before anything is written
+		const into = await this.guard(intoCtx, args.to_path, 'path', 'change', true);
+		if (isRun(into)) {
+			return into;
+		}
+		const intoUri = URI.file(into.real);
+		const exists = await this.fileService.exists(intoUri);
+		const need = writePermissionFor(exists);
+		if (!intoCtx.permissions.includes(need)) {
+			return this.withChangeAsk(refusePermission(intoCtx, need, `Not run: "${toName}" ${exists ? `exists, and ${base.who} may not change files ("Change files" is not allowed).` : `does not exist, and ${base.who} may not create files ("Create files" is not allowed).`}`), intoCtx, args.to_path);
+		}
+		if (move && !sourceCtx.permissions.includes('files.change')) {
+			return this.withChangeAsk(refusePermission(sourceCtx, 'files.change', `Not run: ${base.who} may not take lines out of "${fromName}" ("Change files" is not allowed). Without "move" they are only copied.`), sourceCtx, args.from_path);
+		}
+		const intoClosed = await this.guard(intoCtx, args.to_path, 'path', 'change');
+		if (isRun(intoClosed)) {
+			return intoClosed;
+		}
+		// (a copy may come from where the run may only read)
+		const out = move ? await this.guard(sourceCtx, args.from_path, 'path', 'change') : await this.guard(mayRead ? await this.withReadFolders(this.withOwnWrites(sourceCtx)) : this.withOwnWrites(sourceCtx), args.from_path, 'path');
+		if (isRun(out)) {
+			return out;
+		}
+		if (!(await this.fileService.exists(URI.file(out.real)))) {
+			return fail(`Not run: the file "${fromName}" does not exist.`);
+		}
+		const same = out.real === into.real;
+		const source = await this.wholeText(out.real);
+		if (isError(source)) {
+			return fail(`Not run: "${fromName}": ${source.error}`);
+		}
+		const target = same ? source : exists ? await this.wholeText(into.real) : undefined;
+		if (target && isError(target)) {
+			return fail(`Not run: "${toName}": ${target.error}`);
+		}
+		if (after === undefined && replaceFrom === undefined && target?.text) {
+			return fail(`Not run: "${toName}" exists. Say where the lines go: "after_line" (0: at the start), or "replace_from" and "replace_to".`);
+		}
+		const place: LinePlace = replaceFrom !== undefined ? { from: replaceFrom, to: replaceTo! } : { after: target?.text ? after ?? 0 : 0 };
+		if (!target?.text && (after || replaceFrom !== undefined)) {
+			return fail(`Not run: "${toName}" ${target ? 'is empty' : 'does not exist'}, so it has no such line. Leave out "after_line", "replace_from" and "replace_to".`);
+		}
+		const edit = copyLines({ source: source.text, from, to, target: target?.text, same, place, move, mask: text => maskSecretsInTextForWeb(text) });
+		if (isError(edit)) {
+			return fail(`Not run: ${edit.error}`);
+		}
+		const known = this.knownFilesOf(base);
+		const named = [
+			{ real: out.real, name: fromName, bytes: source.bytes, text: source.text, from, to },
+			...(target && (place.from !== undefined || place.after > 0) ? [{ real: into.real, name: toName, bytes: target.bytes, text: target.text, from: place.from ?? place.after, to: place.from !== undefined ? place.to : place.after }] : [])
+		];
+		const notSeen: typeof named = [];
+		for (const n of named) {
+			if (!known?.knowsLines(n.real, await hashAsync(n.bytes), n.from, n.to)) {
+				notSeen.push(n);
+			}
+		}
+		if (notSeen.length) {
+			return this.showLinesFirst(notSeen, known, mayRead);
+		}
+		const readFirst = target ? undefined : await this.readFirst(base, into.real, toName, edit.target);
+		if (readFirst) {
+			return readFirst;
+		}
+
+		// ----- the restore point, then the new place, then the old one
+		const changes = [
+			{ name: toName, path: into.real, before: target?.bytes, after: VSBuffer.fromString(edit.target) },
+			...(edit.source !== undefined ? [{ name: fromName, path: out.real, before: source.bytes, after: VSBuffer.fromString(edit.source) }] : [])
+		];
+		for (const c of base.restore ? changes : []) {
+			if (c.before) {
+				await this.contentForDiff(c.path, base);
+			} else {
+				base.restore!.hold(c.path, undefined);
+			}
+		}
+		for (const c of changes) {
+			await base.restore?.aboutToChange(c.path);
+		}
+		const problem = await this.writeAll(changes);
+		if (problem) {
+			const left = problem.left.map((f): IFileBeforeAfter => ({ path: f.path, before: f.before?.toString(), after: f.now?.toString() }));
+			return { ...fail(problem.error), ...(left.length ? { file: left[0] } : {}), ...(left.length > 1 ? { movedFrom: left[1] } : {}) };
+		}
+		const files: IFileBeforeAfter[] = [{ path: into.real, before: target?.text, after: edit.target }, ...(edit.source !== undefined ? [{ path: out.real, before: source.text, after: edit.source }] : [])];
+		for (const [i, c] of changes.entries()) {
+			const [before, now] = [files[i].before, files[i].after!];
+			if (before === undefined) {
+				known?.wrote(c.path, await hashAsync(c.after));
+			} else {
+				const count = (text: string) => text.split('\n').length;
+				known?.edited(c.path, await hashAsync(c.before!), await hashAsync(c.after), count(before.slice(0, commonPrefixLength(before, now))) - 1, numberedLines(now).total, move || count(before) !== count(now));
+			}
+		}
+		return {
+			...ok({
+				path: into.real, action: `${move ? 'moved' : 'copied'} ${to - from + 1} line${to === from ? '' : 's'}`, lines: `${edit.at}-${edit.at + to - from}`,
+				...(edit.masked ? { note: 'Secret-looking values (keys, tokens, passwords) in these lines were pasted as •••• (an AI never copies secrets).' } : {}),
+				...await this.feedbackOn(into.real, target?.text, edit.target, false, base),
+				...(files[1] ? { taken_out_of: { path: out.real, ...await this.feedbackOn(out.real, source.text, files[1].after!, false, base) } } : {})
+			}),
+			file: files[0], ...(files[1] ? { movedFrom: files[1] } : {})
+		};
+	}
+
+	/** The text of a file that is written again from it: refused when it would not be the same bytes. */
+	private async wholeText(path: string): Promise<{ readonly text: string; readonly bytes: VSBuffer } | { readonly error: string }> {
+		const r = await this.readText(path);
+		if (isError(r)) {
+			return r;
+		}
+		// (the mark at the start of some files is lost where the text is read)
+		const mark = r.bytes.byteLength > 2 && r.bytes.readUInt8(0) === 0xEF && r.bytes.readUInt8(1) === 0xBB && r.bytes.readUInt8(2) === 0xBF && !startsWithUTF8BOM(r.text) ? UTF8_BOM_CHARACTER : '';
+		const text = mark + r.text;
+		return VSBuffer.fromString(text).equals(r.bytes) ? { text, bytes: r.bytes } : { error: 'It is not UTF-8 text, so some of its characters would be lost.' };
+	}
+
+	/** Its numbers may be those of before a change: it sees what stands there now, and decides again. */
+	private async showLinesFirst(places: readonly { readonly real: string; readonly name: string; readonly bytes: VSBuffer; readonly text: string; readonly from: number; readonly to: number }[], known: KnownFiles | undefined, mayRead: boolean): Promise<ICodingToolRun> {
+		const now: Record<string, string>[] = [];
+		let size = 0;
+		for (const p of places) {
+			const part = known && mayRead && !isLikelySecretPath(p.real) ? numberedLines(p.text, Math.max(1, p.from - 3), p.to + 3) : undefined;
+			size += part ? jsonChars(part.text) : 0;
+			// (together not more than the AI gets of one result)
+			if (part && part.to >= Math.min(p.to, part.total) && size <= CODING_LIMITS.readMaxJsonChars) {
+				known!.read(p.real, { stamp: await hashAsync(p.bytes), empty: false, huge: p.bytes.byteLength > MAX_DIFF_SOURCE_BYTES }, part);
+				now.push({ path: p.name, lines: `${part.from}-${part.to} of ${part.total}`, content: part.text });
+			}
+		}
+		const lines = places.map(p => `lines ${p.from} to ${p.to} of "${p.name}"`).join(' and ');
+		const next = !mayRead ? 'You may not read files, so their line numbers are not known.'
+			: now.length === places.length ? 'They stand in "now". Send the call again with the numbers that are right.' : `Read them with ${READ_FILE_TOOL} first${now.length ? ' (what fits here stands in "now")' : ''}.`;
+		return { ...fail(`Nothing was changed: you have not seen ${lines} with the numbers they have now (a change moved them, or you did not read them). ${next}`, now.length ? { now } : {}), notRun: { by: 'read_first' } };
+	}
+
+	/**
+	 * CI-297: writes these files one after the other, each only when it is still as it was, and reads it back. When one
+	 * fails, all are put back, the last one first: a file keeps the new lines as long as the old place does not have them.
+	 * `left`: the files that are not as before.
+	 */
+	private async writeAll(changes: readonly { readonly name: string; readonly path: string; readonly before: VSBuffer | undefined; readonly after: VSBuffer }[]): Promise<{ readonly error: string; readonly left: readonly { readonly path: string; readonly before?: VSBuffer; readonly now?: VSBuffer }[] } | undefined> {
+		const read = async (path: string) => await this.fileService.exists(URI.file(path)) ? (await this.fileService.readFile(URI.file(path))).value : undefined;
+		const isSame = (a: VSBuffer | undefined, b: VSBuffer | undefined) => a && b ? a.equals(b) : a === b;
+		const begun: { readonly change: typeof changes[number]; written: boolean }[] = [];
+		let why: string;
+		const UNKNOWN = 'unknown';
+		const look = (path: string) => read(path).catch(() => UNKNOWN as typeof UNKNOWN);
+		const isAsBefore = async (change: typeof changes[number]) => {
+			if (!isSame(await read(change.path), change.before)) {
+				throw new Error(`"${change.name}" was changed by somebody else at the same time`);
+			}
+		};
+		try {
+			for (const change of changes) {
+				await isAsBefore(change);
+			}
+			for (const change of changes) {
+				await isAsBefore(change);
+				const step = { change, written: false };
+				begun.push(step);
+				await this.fileService.writeFile(URI.file(change.path), change.after);
+				step.written = true;
+				if (!isSame(await read(change.path), change.after)) {
+					throw new Error(`"${change.name}" does not hold what was written to it`);
+				}
+			}
+			return undefined;
+		} catch (err) {
+			why = errText(err);
+		}
+		const left: { path: string; before?: VSBuffer; now?: VSBuffer }[] = [];
+		const said: string[] = [];
+		for (const { change: c, written } of begun.reverse()) {
+			let now = await look(c.path);
+			if (now !== UNKNOWN && isSame(now, c.before)) {
+				continue;
+			}
+			// (a beginning of the new text is a write that was cut off)
+			const isOurs = !written || !!now && now !== UNKNOWN && now.equals(c.after.slice(0, now.byteLength));
+			if (left.length) {
+				// (the old place is not as it was: these lines may be nowhere else)
+				said.push(`"${c.name}" keeps the lines, since they may be missing in the other file.`);
+			} else if (written && now === UNKNOWN) {
+				said.push(`"${c.name}" could not be read again, so it was left as it is.`);
+			} else if (!isOurs) {
+				said.push(`"${c.name}" was changed by somebody else meanwhile, so it was left as it is.`);
+			} else {
+				let problem = '';
+				try {
+					await (c.before ? this.fileService.writeFile(URI.file(c.path), c.before) : this.fileService.del(URI.file(c.path), { recursive: false, useTrash: false }));
+				} catch (err) {
+					problem = ` (${errText(err)})`;
+				}
+				now = await look(c.path);
+				if (now !== UNKNOWN && isSame(now, c.before)) {
+					continue;
+				}
+				said.push(`"${c.name}" could not be put back${problem}.`);
+			}
+			left.push({ path: c.path, ...(c.before ? { before: c.before } : {}), ...(now && now !== UNKNOWN ? { now } : {}) });
+		}
+		return { error: `${left.length ? `Not done, and not everything is as before: ${said.join(' ')} Read the files before you go on.` : 'Not done. Every file is as it was before.'} Original error: ${maskSecretsInTextForWeb(why)}`, left };
 	}
 
 	private async deleteFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
@@ -3856,11 +4096,11 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	/** Changes the agent makes while a command runs in the background are not the command's. */
-	private noteOwnChange(ctx: ICodingToolContext, file: IFileBeforeAfter | undefined): void {
-		for (const job of file ? this.runStates.get(ctx.commandRunId ?? CENTRAL_RUN)?.jobs.values() ?? [] : []) {
+	private noteOwnChange(ctx: ICodingToolContext, file: IFileBeforeAfter): void {
+		for (const job of this.runStates.get(ctx.commandRunId ?? CENTRAL_RUN)?.jobs.values() ?? []) {
 			if (!job.result) {
-				job.ownFiles.set(file!.path, file!.after);
-				job.edited.add(this.rel(job.project, file!.path));
+				job.ownFiles.set(file.path, file.after);
+				job.edited.add(this.rel(job.project, file.path));
 			}
 		}
 	}
