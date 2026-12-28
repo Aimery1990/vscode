@@ -15,7 +15,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
 import { errorAsReason } from '../../common/writtenCalls.js';
-import { buildsProgram } from '../../common/orchestration/builtProgram.js';
+import { buildsProgram, inFolder } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
 import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
@@ -996,8 +996,9 @@ class OneAi {
 	/** Every file the job changed, as it was before and as it is now. */
 	/** The path without the folder of the project: what stands above it says nothing about the file. */
 	private inProject(path: string): string {
-		const folder = this.host.folders?.().find(f => isEqualOrParent(path, f, !isLinux));
-		return folder ? relative(folder, path) : path;
+		const folders = this.host.folders?.() ?? [];
+		const folder = folders.find(f => isEqualOrParent(path, f, !isLinux));
+		return folder ? relative(folder, path) : inFolder(path, folders)?.rest ?? path;
 	}
 
 	private async allChanges(): Promise<readonly IFileBeforeAfter[]> {

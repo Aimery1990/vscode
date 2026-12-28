@@ -148,7 +148,7 @@ suite('AI-66 the list and the verdict of the look', () => {
 
 	test('AI-72: everything else as before is asked of the code that was there, not of what lies there to try something', () => {
 		const had = (...paths: string[]) => pointsOfChanges(paths.map(path => ({ path, before: 'a', after: 'b' })))?.points as { point: string; cases: string[] }[] | undefined;
-		assert.deepStrictEqual(had('src/a.ts', '/private/tmp/check.log', '/tmp/try.mjs', '/private/var/folders/x/y/T/a.py', 'results/run.log', 'data/a.json')?.map(p => [p.point, p.cases.map(c => c.split(':')[0])]), [['Everything else is as before', ['src/a.ts']], ['The data of the user is still his', ['data/a.json']]]);
+		assert.deepStrictEqual(had('src/a.ts', '/private/tmp/check.log', '/tmp/try.mjs', '/private/var/folders/x/y/T/a.py', 'results/run.log', 'tmp/kept.ts', 'data/a.json')?.map(p => [p.point, p.cases.map(c => c.split(':')[0])]), [['Everything else is as before', ['src/a.ts', 'tmp/kept.ts']], ['The data of the user is still his', ['data/a.json']]]);
 		assert.strictEqual(had('/tmp/check.log', '/tmp/facts.json'), undefined);
 	});
 

@@ -121,6 +121,14 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual([(await b.run(runOneAi)).stopReason, b.story('end')], ['no_progress', ['end not_done']]);
 	});
 
+	test('AI-72: a project in the temporary folder is one like every other', async () => {
+		for (const [folder, asked] of [['/tmp/p', true], ['/private/tmp/p', true], ['/home/p', false]] as const) {
+			const b = bench({ '/tmp/p/a.ts': 'blue' }, { look: () => BOTH_RIGHT, work: { T1: [act(write('/tmp/p/a.ts', 'red')), say('It is red now.')] } }, { folders: () => [folder] });
+			await b.run(runOneAi);
+			assert.strictEqual(/Everything else is as before[^]*a\.ts: what the request does not speak of/.test(b.readBy('look')), asked, folder);
+		}
+	});
+
 	test('a proof that ends with 0 proves nothing: it is asked for once more', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? RIGHT : wrong('has a.txt red'), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
 		const r = await b.run(runOneAi);
