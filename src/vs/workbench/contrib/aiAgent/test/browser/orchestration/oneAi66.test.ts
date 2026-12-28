@@ -258,6 +258,22 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual([b.count('look'), r.finalText], [2, 'It is red now.\n\nNot checked:\n- a.txt says red: It was only read, and nothing that came out shows it']);
 	});
 
+	test('AI-71: a command that only prints what it thinks: that is said at once, the one who compares reads no output, and it was not checked', async () => {
+		const thinks = 'echo "case 1.1: the code sets it to red"';
+		const compare: IScript['compare'] = user => ({ other: [], nothing_seen: /Printed/.test(user) ? [] : ['1.1'] });
+		const run = async (command: string) => {
+			const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? RIGHT : act(attempt(command)), compare, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { runCheck: async () => ({ exitCode: 0, output: 'case 1.1: the code sets it to red', ms: 1, changed: [] }) });
+			return { b, r: await b.run(runOneAi) };
+		};
+		const { b, r } = await run(thinks);
+		assert.match(b.readBy('look', 1), /case 1\.1: the code sets it to red\n\nFor 1\.1 this command only printed words that stand in the command itself: nothing ran for it, /);
+		assert.match(b.readBy('look', 2), /nothing that came out shows it: 1\.1\. /);
+		assert.strictEqual(r.finalText, 'It is red now.\n\nNot checked:\n- a.txt says red: It was only read, and nothing that came out shows it');
+		const ran = await run(`cat a.txt; ${thinks}`);
+		assert.doesNotMatch(ran.b.readBy('look', 1), /only printed words/);
+		assert.deepStrictEqual([ran.b.count('look'), ran.r.finalText], [2, 'It is red now.']);
+	});
+
 	test('an output of the old files is asked for only when somebody misses it: not when no file was changed, only new ones, no commands, no copy, or it said why it cannot be tried', async () => {
 		const looked = { right: [{ case: '1.1', seen: 'red' }, { case: '1.2', seen: 'as it was' }, { case: '2.1', seen: 'none' }] };
 		const run = async (work: ReturnType<typeof act>[], over: Partial<IJobHost> = {}, look: IScript['look'] = () => looked, noCopy?: string) => {

@@ -6,6 +6,7 @@ import { IAgentLoopTool } from '../agentLoop.js';
 import { IJob, IJobCase, IJobStep } from './jobModel.js';
 import { IJobSource, partOfRequest, termsOf } from './jobPrompts.js';
 import { openPoints } from './jobText.js';
+import { isOwnWords, ownWords } from './ownWords.js';
 import { roleJsonIn } from './roleJson.js';
 import { NEW_PART } from './saidPoints.js';
 import { bullets, cutMiddle, numberedPoints, oneLine, said, saidList, saidObjects, section } from './textParts.js';
@@ -472,6 +473,8 @@ export interface IOutput {
 	readonly old?: string;
 	/** What may have been the new one already while it ran on the old files. */
 	readonly but?: string;
+	/** What it was printed by: words that stand in the command itself show nothing. */
+	readonly command?: string;
 }
 /** One try of a case, as it was printed. */
 export interface IPrinted { readonly now: string; readonly before?: string; readonly but?: string }
@@ -479,9 +482,14 @@ export interface IPrinted { readonly now: string; readonly before?: string; read
 /** What was printed for each case, the last two times; and every time it ran on the old files too: a difference that was seen once is not gone because a later try has none. */
 export function printedOf(outputs: readonly IOutput[], list: LookList): ReadonlyMap<string, readonly IPrinted[]> {
 	const all = new Map<string, IPrinted[]>();
-	for (const { text, old, but } of outputs) {
+	for (const { text, old, but, command } of outputs) {
 		const [now, before] = [linesOf(text, list), old !== undefined ? linesOf(old, list) : undefined];
+		const own = command === undefined ? undefined : ownWords(command);
 		for (const id of new Set([...now.keys(), ...before?.keys() ?? []])) {
+			const said = own?.get(id);
+			if (said && isOwnWords(`${now.get(id) ?? ''}\n${before?.get(id) ?? ''}`, said)) {
+				continue;
+			}
 			const tries = [...all.get(id) ?? [], { now: now.get(id) ?? '', ...(before ? { before: before.get(id) ?? '', ...(but ? { but } : {}) } : {}) }];
 			const last = tries.filter(t => t.before === undefined).slice(-2);
 			all.set(id, tries.filter(t => t.before !== undefined || last.includes(t)));
@@ -562,15 +570,23 @@ export function compareRequests(right: IVerdict['right'], list: LookList, printe
 	}));
 }
 
+/** Said right after a command that printed only words of its own for these cases. */
+export function ownWordsText({ command, ...output }: IOutput & { readonly command: string }, list: LookList): string {
+	const shown = printedOf([{ ...output, command }], list);
+	const own = [...printedOf([output], list).keys()].filter(id => !shown.has(id));
+	return own.length ? `\n\nFor ${own.join(', ')} this command only printed words that stand in the command itself: nothing ran for ${own.length === 1 ? 'it' : 'them'}, so this counts for no case. Try ${own.length === 1 ? 'it' : 'them'} for real. What cannot be tried goes into "not_tried".` : '';
+}
+
 /** What the look reads of a command that ran on the old files and on the finished work. `plain`: without what AnyAgent has to say about it. */
-export function bothOutputs(old: { readonly text: string; readonly plain: string }, now: { readonly text: string; readonly plain: string }, list: LookList): string {
-	const printed = [...printedOf([{ text: now.plain, old: old.plain }], list)];
+export function bothOutputs(old: { readonly text: string; readonly plain: string }, now: { readonly text: string; readonly plain: string }, list: LookList, command?: string): string {
+	const output = { text: now.plain, old: old.plain };
+	const printed = [...printedOf([{ ...output, command }], list)];
 	const [same, other] = [true, false].map(is => printed.filter(([, [p]]) => (p.now === p.before) === is).map(([id]) => id).join(', '));
 	return [
 		old.text === now.text ? `THE SAME CAME OUT ON THE OLD FILES AND ON THE FINISHED WORK:\n${now.text}` : `ON THE OLD FILES:\n${old.text}\n\nON THE FINISHED WORK:\n${now.text}`,
 		same ? `The very same in both: ${same}` : '',
 		other ? `Not the same: ${other}` : '',
-		printed.length ? '' : 'No line begins with "case" and the number of one, so this counts for no case.'
+		printed.length || printedOf([output], list).size ? '' : 'No line begins with "case" and the number of one, so this counts for no case.'
 	].filter(x => x).join('\n\n');
 }
 

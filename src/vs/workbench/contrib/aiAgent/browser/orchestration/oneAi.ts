@@ -25,7 +25,7 @@ import { IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
-	bothOutputs, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IOutput, IRan, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NO_COMMANDS, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ONLY_READ,
+	bothOutputs, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IOutput, IRan, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NO_COMMANDS, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ONLY_READ, ownWordsText,
 	pointsOfChanges, printedOf, READ_PROMPT, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
@@ -704,7 +704,7 @@ class OneAi {
 						const before = call.args.before === true || call.args.before === 'true';
 						const had = before ? undefined : this.slow.again(command);
 						if (had !== undefined) {
-							outputs.push({ text: had });
+							outputs.push({ text: had, command });
 							return { text: had };
 						}
 						const [old, ran] = await this.alone(async () => {
@@ -717,7 +717,7 @@ class OneAi {
 							// (a slow one that ran on the finished work before does not run there again, but for what it builds)
 							const known = old && !old.built.length ? this.slow.outputOf(command) : undefined;
 							const ran: ITried | undefined = t.isCancellationRequested ? undefined : known !== undefined ? { text: known, plain: known, built: [] } : await this.tryOut(command, text, seconds, t);
-							over(ran && !ran.isError ? [...printedOf([{ text: ran.plain, old: old?.plain }], list).keys()] : [], ran?.isError ? ran.plain : undefined);
+							over(ran && !ran.isError ? [...printedOf([{ text: ran.plain, old: old?.plain, command }], list).keys()] : [], ran?.isError ? ran.plain : undefined);
 							const left = (old?.built ?? []).filter(f => !ran?.built.includes(f));
 							if (left.length) {
 								store.add({ e: 'note', text: host.mask(`A try on the files from before the work built ${someNames(left)} from them. Build the program again before you use it.`) });
@@ -729,9 +729,12 @@ class OneAi {
 							return { text: typeof old === 'string' ? old : '', isError: true };
 						}
 						if (!ran.isError) {
-							outputs.push({ text: ran.plain, ...(old ? { old: old.plain, but: old.but } : {}) });
+							outputs.push({ text: ran.plain, command, ...(old ? { old: old.plain, but: old.but } : {}) });
 						}
-						return { text: old && !ran.isError ? bothOutputs(old, ran, list) : `${before && !old ? ONLY_NOW : ''}${ran.text}`, ...(ran.isError ? { isError: true } : {}) };
+						if (ran.isError) {
+							return { text: `${before && !old ? ONLY_NOW : ''}${ran.text}`, isError: true };
+						}
+						return { text: `${old ? bothOutputs(old, ran, list, command) : `${before ? ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
 					}
 					return host.readTools.some(x => x.name === call.name) ? host.read(call, t) : { text: `There is no tool ${call.name} here.`, isError: true };
 				},
