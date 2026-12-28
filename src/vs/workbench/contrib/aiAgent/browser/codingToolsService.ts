@@ -2366,7 +2366,8 @@ export class CodingToolsService implements ICodingToolsService {
 		await this.fileService.writeFile(uri, bytes);
 		const same = commonPrefixLength(r.text, edit.content);
 		this.knownFilesOf(ctx)?.edited(g.real, await hashAsync(r.bytes), await hashAsync(bytes), r.text.slice(0, same).split('\n').length - 1, numberedLines(edit.content).total);
-		return { ...ok({ path: g.real, replaced: edit.replaced, ...await this.feedbackOn(g.real, r.text, edit.content, false, ctx) }), file: { path: g.real, before: r.text, after: edit.content } };
+		const inexact = edit.notExact && { not_exact: edit.notExact.lines && ctx.permissions.includes('files.read') && !isLikelySecretPath(g.real) ? `${edit.notExact.note} ${edit.notExact.lines}` : edit.notExact.note };
+		return { ...ok({ path: g.real, replaced: edit.replaced, ...inexact, ...await this.feedbackOn(g.real, r.text, edit.content, false, ctx) }), file: { path: g.real, before: r.text, after: edit.content } };
 	}
 
 	private async deleteFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {

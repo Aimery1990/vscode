@@ -8,6 +8,7 @@ import { IPath } from '../../../../base/common/path.js';
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { projectMapEnabled, projectMapGuidance } from './projectMapTools.js';
 import type { IAiRunLimit } from './aiRunLimit.js';
+import { editLoosely } from './looseMatch.js';
 import type { IRestoreWatch } from './restorePoints.js';
 
 /*
@@ -162,7 +163,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: EDIT_FILE_TOOL, displayName: 'Edit File', permissions: ['files.change'], changes: true,
-		description: 'Replaces old_text with new_text in an existing file. old_text must match the file exactly (spaces and line breaks too) and occur exactly once, unless replace_all is true; otherwise nothing is changed and the error says how many matches there are. Read the file first. The result shows the lines around the change, new syntax errors and functions that are gone. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
+		description: 'Replaces old_text with new_text in an existing file. Copy old_text exactly from the file (spaces and line breaks too); it must occur exactly once, unless replace_all is true. With a small slip the only place that fits is changed and not_exact says so; otherwise nothing is changed and the error says why. Read the file first. The result shows the lines around the change, new syntax errors and functions that are gone. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
 		use: 'Replace an exact, unique piece of text in a file (or every match with replace_all).',
 		inputSchema: {
 			type: 'object',
@@ -665,6 +666,15 @@ export function nearestPlace(content: string, oldText: string): string | undefin
 		return undefined;
 	}
 	const from = start;
+	const wrong = notTheSame(file, from, old);
+	if (!wrong) {
+		return undefined;
+	}
+	return `The nearest place is line ${Math.max(0, from) + 1}${old.length > 1 ? ` to ${from + old.length}` : ''}. ${wrong}\nIf that is the place, take these lines as the file has them, or give only the few lines you change.`;
+}
+
+/** Which lines of `old` are not as in the file from line `from` (0 is the first); undefined: all are. */
+function notTheSame(file: readonly string[], from: number, old: readonly string[]): string | undefined {
 	const wrong = old.map((line, i) => ({ line, n: from + i })).filter(({ line, n }) => file[n] !== line);
 	if (!wrong.length) {
 		return undefined;
@@ -679,7 +689,7 @@ export function nearestPlace(content: string, oldText: string): string | undefin
 		const part = (text: string) => `${cut ? '... ' : ''}${JSON.stringify(text.slice(cut, cut + NEAREST.chars))}`;
 		return `Line ${n + 1} of the file: ${part(has)}\nYou wrote:${' '.repeat(String(n + 1).length + 9)}${part(line)}`;
 	});
-	return `The nearest place is line ${Math.max(0, from) + 1}${old.length > 1 ? ` to ${from + old.length}` : ''}. ${wrong.length} of ${old.length} line${old.length === 1 ? ' is' : 's are'} not the same there${wrong.length > said.length ? `, the first ${said.length}` : ''}:\n${said.join('\n')}\nIf that is the place, take these lines as the file has them, or give only the few lines you change.`;
+	return `${wrong.length} of ${old.length} line${old.length === 1 ? ' is' : 's are'} not the same there${wrong.length > said.length ? `, the first ${said.length}` : ''}:\n${said.join('\n')}`;
 }
 
 function commonStart(a: string, b: string): number {
@@ -690,14 +700,30 @@ function commonStart(a: string, b: string): number {
 	return i;
 }
 
-/** Exact, unique replace (or every match with replaceAll). */
-export function applyExactEdit(content: string, oldText: string, newText: string, replaceAll: boolean): { content: string; replaced: number } | { error: string; matches: number } {
+/** What an edit gives. `notExact`: old_text was not in the file as it was written, but one place fits (looseMatch.ts); `lines`: which lines were not the same. */
+export interface ITextEdit {
+	readonly content: string;
+	readonly replaced: number;
+	readonly notExact?: { readonly note: string; readonly lines?: string };
+}
+
+/** Exact, unique replace (or every match with replaceAll); one that is not exact only where one place fits. */
+export function applyExactEdit(content: string, oldText: string, newText: string, replaceAll: boolean): ITextEdit | { error: string; matches: number } {
 	if (oldText === '') {
 		return { error: 'old_text is empty. Give the exact text to replace (to write a whole file use anyagent_write_file).', matches: 0 };
 	}
 	let matches = 0;
 	for (let i = content.indexOf(oldText); i >= 0; i = content.indexOf(oldText, i + oldText.length)) {
 		matches++;
+	}
+	const loose = matches === 0 && !replaceAll ? editLoosely(content, oldText, newText) : undefined;
+	if (loose) {
+		const place = `line ${loose.line}${loose.old.length > 1 ? ` to ${loose.line + loose.old.length - 1}` : ''}`;
+		return {
+			content: loose.content, replaced: 1, notExact: loose.how === 'spaces'
+				? { note: `old_text was not exactly as in the file: spaces at the start or end of lines, or line breaks, were different. The only place that fits was changed: ${place}.${loose.moved ? ' new_text was moved by the same indent as the file has there.' : ''} Check the lines around it.` }
+				: { note: `old_text was not exactly as in the file. The only place that is at least 95% alike was changed: ${place}. The lines that were not the same stayed as the file has them.${loose.moved ? ' new_text was moved by the same indent as the file has there.' : ''} Check that it is the place you meant.`, lines: notTheSame(content.split(/\r?\n/), loose.line - 1, loose.old) }
+		};
 	}
 	if (matches === 0) {
 		const hint = content.includes(oldText.trim()) ? ' (it matches when the spaces / line breaks at its start or end are left out: copy the text exactly)' : (content.replace(/\r\n/g, '\n').includes(oldText.replace(/\r\n/g, '\n')) ? ' (the file uses other line breaks: \\r\\n vs \\n)' : '');
