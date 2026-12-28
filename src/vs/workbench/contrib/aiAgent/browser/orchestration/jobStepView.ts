@@ -60,6 +60,8 @@ export interface IJobScreen {
 	callSince(no: number): number | undefined;
 	/** The replies the conversations wait for. */
 	readonly replies: RepliesNow;
+	/** The phone gets all of it with every change: fewer rows of what goes on. */
+	readonly short?: boolean;
 }
 
 // ----- the small parts -----
@@ -142,6 +144,8 @@ export interface IFold {
 	readonly sig: string;
 	/** What stands in the row, after its chevron. */
 	row(): Words;
+	/** UI-244: what goes on now, on a line of its own that never gets longer or shorter; it changes often, and the row stays. */
+	readonly now?: readonly (Toned | string | IAtWork)[];
 	/** Asked only while the row is open. */
 	body(): readonly IKeyedPart[];
 }
@@ -177,7 +181,8 @@ export function fold(s: IJobScreen, f: IFold): IKeyedPart {
 					},
 					update: summary => drawKeyed(summary, [{
 						key: 'row', sig: f.sig,
-						create: () => $('div.job-row', undefined, $(`span.job-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), ...f.row())
+						create: () => $('div.job-row', undefined, $(`span.job-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), ...f.row()),
+						update: row => drawLive(s, row, f.now)
 					}])
 				},
 				...(open ? [{ key: 'body', sig: '', create: () => $('div.job-body'), update: (body: HTMLElement) => drawKeyed(body, f.body(), s.budget) }] : [])
@@ -187,10 +192,10 @@ export function fold(s: IJobScreen, f: IFold): IKeyedPart {
 }
 
 /** The words of a row: what it is; at the right how it stands (below it when there is no room); under them what is to say about that. */
-export function rowWords(title: Words, aside: readonly (HTMLElement | string | Toned)[] = [], note: Words = []): HTMLElement {
+export function rowWords(title: Words, aside: readonly (HTMLElement | string | Toned)[] | 'now' = [], note: Words = []): HTMLElement {
 	return $('div.job-words', undefined,
 		$('span.job-title', undefined, ...title),
-		...(aside.length ? [$('span.job-aside', undefined, ...aside.map(w => typeof w === 'string' ? $('span', undefined, w) : Array.isArray(w) ? toned(w as Toned) : w as HTMLElement))] : []),
+		...(aside === 'now' ? [livePlace()] : aside.length ? [$('span.job-aside', undefined, ...aside.map(w => typeof w === 'string' ? $('span', undefined, w) : Array.isArray(w) ? toned(w as Toned) : w as HTMLElement))] : []),
 		...(note.length ? [$('span.job-note', undefined, ...note)] : []));
 }
 
@@ -198,6 +203,19 @@ const isAtWork = (x: string | Toned | IAtWork): x is IAtWork => typeof x === 'ob
 export const idWords = (id: string) => $('span.job-id', undefined, id);
 /** What goes on now, with the time since it began. */
 export const nowParts = (s: IJobScreen, now: IAtWork): (HTMLElement | string)[] => now.since === undefined ? [now.words] : [now.words, s.clock(now.since)];
+/** The place in a row for what goes on now (`drawLive` fills it). */
+export const livePlace = () => $('span.job-aside.job-live');
+
+export function drawLive(s: IJobScreen, row: HTMLElement, now: readonly (Toned | string | IAtWork)[] | undefined): void {
+	const el = now && Array.from(row.children).flatMap(x => Array.from(x.children) as HTMLElement[]).find(x => x.classList.contains('job-live'));
+	if (el) {
+		drawKeyed(el, now.map((x, i): IKeyedPart => ({
+			key: String(i), sig: sigOf(x),
+			create: () => typeof x === 'string' ? $('span', undefined, x) : isAtWork(x) ? $('span.job-live-now', undefined, ...nowParts(s, x).flatMap((w, k) => k ? [' ', w] : [w])) : toned(x)
+		})));
+	}
+}
+
 const toned = ([words, tone]: Toned) => $(`span.job-toned.${toneClass(tone)}`, undefined, words);
 
 /** The text with the tasks, steps and test cases it names as links; the id of a step or a case is replaced by words a reader knows. */
@@ -328,7 +346,7 @@ export function filesPart(s: IJobScreen, key: string, files: readonly IJobFile[]
 // ----- the Executor: tool calls -----
 
 const toolName = (tool: string) => tool.replace(/^anyagent_/, '').replace(/_/g, ' ');
-const callSig = (s: IJobScreen, a: IJobAction) => sigOf(a.tool, a.on, a.why, a.state, a.ms, a.notRun, s.live);
+const callSig = (s: IJobScreen, a: IJobAction) => sigOf(a.tool, a.on, a.why, a.said, a.state, a.ms, a.notRun, s.live);
 const callWords = (a: IJobAction): Words => [$('span.job-tool', undefined, toolName(a.tool)), ` ${a.on}`];
 
 function callIcon(s: IJobScreen, a: IJobAction): HTMLElement {
@@ -344,12 +362,15 @@ export const callKey = (no: number) => `c:${no}`;
 /** The state of a call when it is not simply done. */
 export const callStateWords = (s: IJobScreen, a: IJobAction) => ({ running: s.live ? 'running' : 'interrupted', ok: '', failed: 'failed', blocked: a.notRun?.toLowerCase() ?? 'not run' })[a.state];
 
+/** What the AI said before the call, and what it is for. */
+const saidParts = (a: IJobAction): Words => [...(a.said ? [$('span.job-said', undefined, a.said)] : []), ...said(a.why ?? '')];
+
 /** One tool call; opened: the whole call and its result. `on`: the list of all calls says where each one was made. */
 export function callRow(s: IJobScreen, a: IJobAction, on?: { readonly key: string; readonly place: string; readonly words: string }): IKeyedPart {
 	const aside = () => [...(on?.words ? [accLink(on.words, () => s.reveal(on.place))] : []), ...said(callStateWords(s, a), formatRunDuration(a.ms))];
 	return fold(s, {
 		key: on?.key ?? callKey(a.no), cls: 'job-call', attrs: { 'data-no': String(a.no), 'data-state': a.state }, sig: sigOf(callSig(s, a), on?.words),
-		row: () => [callIcon(s, a), rowWords([...(on ? [$('span.job-call-no', undefined, String(a.no))] : []), ...callWords(a)], aside(), said(a.why ?? ''))],
+		row: () => [callIcon(s, a), rowWords([...(on ? [$('span.job-call-no', undefined, String(a.no))] : []), ...callWords(a)], aside(), saidParts(a))],
 		body: () => [boxPart(s, {
 			key: `call ${a.no}`, sig: callSig(s, a), copies: 'Copy the whole call and its result', read: () => s.host.callText(a.no),
 			missing: a.state === 'running' && s.live ? 'The call has not ended yet.' : CALL_NOT_SAVED
@@ -382,14 +403,33 @@ function actionParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, 
 				...a.actions.map(x => callRow(s, x))
 			]
 		}),
-		...(last && !a.report && !a.endedAt && !s.isOpen(key) ? lastCall(s, last) : [])
+		...(last && !a.report && !a.endedAt && !s.isOpen(key) ? callsNow(s, a.actions) : [])
 	];
 }
 
-/** What it does now is seen without opening anything. */
-export function lastCall(s: IJobScreen, a: IJobAction): IKeyedPart[] {
-	const since = a.state === 'running' ? s.callSince(a.no) : undefined;
-	return s.live ? [{ key: 'last', sig: sigOf(callSig(s, a), since), create: () => $('div.job-last-call', undefined, callIcon(s, a), rowWords(callWords(a), since === undefined ? [] : [s.clock(since)])) }] : [];
+/** So many of the newest calls (all of them are in the row that opens). */
+const NOW_CALLS = 200;
+const NOW_CALLS_SHORT = 30;
+
+/**
+ * What it does now is seen without opening anything. UI-244: a list that only grows, in a box of one height, so nothing
+ * below it moves: what the AI said, and each call on one line. It stays at its end unless the user scrolled up
+ * (by its style: column-reverse).
+ */
+export function callsNow(s: IJobScreen, calls: readonly IJobAction[]): IKeyedPart[] {
+	return s.live && calls.length ? [{
+		key: 'calls now', sig: '',
+		create: () => $('div.job-calls-now', { tabindex: '0', role: 'group', 'aria-label': 'What it does now' }, $('div.job-calls-now-list')),
+		update: el => drawKeyed(el.firstElementChild as HTMLElement, calls.slice(-(s.short ? NOW_CALLS_SHORT : NOW_CALLS)).flatMap((a): IKeyedPart[] => {
+			const since = a.state === 'running' ? s.callSince(a.no) : undefined;
+			const words = a.why ?? '';
+			return [
+				...(a.said ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
+				...(words ? [{ key: `why ${a.no}`, sig: words, create: () => $('div.job-small', undefined, words) }] : []),
+				{ key: String(a.no), sig: sigOf(callSig(s, a), since), create: () => $('div.job-last-call', undefined, callIcon(s, a), rowWords(callWords(a), since === undefined ? said(callStateWords(s, a)) : [s.clock(since)])) }
+			];
+		}))
+	}] : [];
 }
 
 function resultParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, f: IStepField): IKeyedPart[] {
@@ -597,12 +637,13 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	const waits = s.live && task.state === 'blocked';
 	const visual = stepVisual(step, s.live && !waits);
 	const stands = standing(s, step, waits);
+	const now = stands.some(isAtWork) ? stands : undefined;
 	const open = notChecked(step);
 	const note = open.length ? `Not checked: ${inOneLine(open)}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
 	return fold(s, {
 		key: stepKey(step.id), cls: 'job-step', attrs: { 'data-step': step.id, 'data-state': step.state },
-		sig: sigOf(name, step.title, visual.icon.id, visual.tone, stands, note),
-		row: () => [jobIcon(visual), rowWords([idWords(name), ` ${step.title}`], stands.flatMap((x): (HTMLElement | string | Toned)[] => isAtWork(x) ? nowParts(s, x) : [x]), linked(s, note))],
+		sig: sigOf(name, step.title, visual.icon.id, visual.tone, now ? 'now' : stands, note), now,
+		row: () => [jobIcon(visual), rowWords([idWords(name), ` ${step.title}`], now ? 'now' : stands.filter((x): x is string | Toned => !isAtWork(x)), linked(s, note))],
 		body: () => stepBody(s, task, step)
 	});
 }
@@ -659,7 +700,10 @@ function rolePanels(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 			key: role, sig: '',
 			create: () => $(`div.job-role.${toneClass(ROLE_VISUALS[role].tone)}`, { 'data-role': role, role: 'group', 'aria-label': `${ROLE_LABELS[role]}, ${does}` }),
 			update: el => drawKeyed(el, [
-				{ key: 'head', sig: sigOf(words), create: () => $('div.job-role-head', undefined, jobIcon(ROLE_VISUALS[role]), rowWords([idWords(ROLE_LABELS[role]), $('span.job-does', undefined, ` ${does}`)], words.flatMap(x => typeof x === 'string' ? [x] : nowParts(s, x)))) },
+				{
+					key: 'head', sig: '', create: () => $('div.job-role-head', undefined, jobIcon(ROLE_VISUALS[role]), rowWords([idWords(ROLE_LABELS[role]), $('span.job-does', undefined, ` ${does}`)], 'now')),
+					update: head => drawLive(s, head, words)
+				},
 				...fields
 			])
 		};

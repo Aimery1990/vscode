@@ -30,7 +30,7 @@ export class JobCalls {
 			if (had?.on === ev.on) {
 				Object.assign(had.call, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			} else {
-				this.byNo.set(ev.no, { on: ev.on, planning: !this.accepted.has(ev.on), call: { no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun } });
+				this.byNo.set(ev.no, { on: ev.on, planning: !this.accepted.has(ev.on), call: { no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun } });
 			}
 		} else if (ev.e === 'step_state') {
 			const task = taskOfId(ev.id);

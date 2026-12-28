@@ -48,6 +48,14 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.doesNotMatch(b.readBy('look'), /It is red now/);
 	});
 
+	test('UI-244: what it says before a call is kept with that call, only with the first one of the turn', async () => {
+		const b = bench({ 'a.txt': 'blue' }, { work: { T1: [{ text: 'First I look.', ...act(read('a.txt'), read('a.txt')) }, act(write('a.txt', 'red')), say('It is red now.')] } });
+		await b.run(runOneAi);
+		const said = new Map(b.store.events.flatMap(e => e.e === 'action' ? [[e.no, e.said]] : []));
+		assert.deepStrictEqual([...said.values()], ['First I look.', undefined, undefined]);
+		assert.strictEqual(b.store.job.tasks[0].steps[0].attempts[0].actions[0].said, 'First I look.');
+	});
+
 	test('what is wrong goes back once, with the command that shows it; after the repair that command decides', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			look: () => wrong('has a.txt red'),

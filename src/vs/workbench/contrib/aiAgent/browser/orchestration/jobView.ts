@@ -20,7 +20,7 @@ import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { endBoxVisual, IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callRow, callStateWords, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, lastCall, linked, linkedPart, listPart, nowParts, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callRow, callsNow, callStateWords, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -285,6 +285,7 @@ export class JobView extends Disposable {
 			},
 			reveal: id => { this.reveal(id); },
 			get replies() { return repliesOf(this.job); },
+			short: host.place === 'web',
 			clock: since => this.clock(since), callSince: no => this.seen.callSince(no),
 			modelOf: (role, step) => this.seen.model(role, step) ?? this.seen.model(role, taskOfId(step)) ?? (role === 'executor' ? this.screen.job.model : undefined)
 		};
@@ -621,7 +622,7 @@ export class JobView extends Disposable {
 		// (at the end a test of a finished step runs again)
 		const step = t.steps.find(x => testNow(job, x)) ?? currentStep(t);
 		const steps = planSteps(t);
-		const place = step ? `step ${steps.indexOf(step) + 1} of ${steps.length}${steps.length > 1 ? `, ${step.title}` : ''} ` : '';
+		const place = step ? `: step ${steps.indexOf(step) + 1} of ${steps.length}${steps.length > 1 ? `, ${step.title}` : ''}` : '';
 		// (for a moment after its last step a task has no current one: it is not planned again)
 		const doing = step && t.state !== 'analyzing' ? stepNow(job, step, replies) : { words: steps.length && t.state !== 'analyzing' ? 'finishing' : 'planning' };
 		// (the time of a finished task says nothing about the test that runs again)
@@ -637,11 +638,14 @@ export class JobView extends Disposable {
 				return el;
 			},
 			// (what goes on changes often: the button stays, with the keyboard focus)
-			update: el => drawKeyed(el, [
-				{ key: 'icon', sig: '', create: () => jobIcon(WORKS) },
-				{ key: 'text', sig: sigOf(t.title, place, doing), create: () => $('span.job-now-text', undefined, idWords(t.id), ` ${t.title}: ${place}(`, ...nowParts(this.screen, doing).flatMap((x, i) => i ? [' ', x] : [x]), ')') },
-				...(since !== undefined ? [{ key: 'time', sig: String(since), create: () => this.clock(since) }] : [])
-			])
+			update: el => {
+				drawKeyed(el, [
+					{ key: 'icon', sig: '', create: () => jobIcon(WORKS) },
+					{ key: 'text', sig: sigOf(t.title, place), create: () => $('span.job-now-text', undefined, idWords(t.id), ` ${t.title}${place} `, livePlace()) },
+					...(since !== undefined ? [{ key: 'time', sig: String(since), create: () => this.clock(since) }] : [])
+				]);
+				drawLive(this.screen, el, [doing]);
+			}
 		};
 	}
 
@@ -898,8 +902,9 @@ export class JobView extends Disposable {
 		const partsFirst = !!plan && parts.length > 0 && Date.parse(parts[0].at) <= Date.parse(plan.at);
 		const outside = this.seen.ownCalls(t.id);
 		const own = this.host.only?.safe(outside) ?? outside;
+		const callsOf = (planning: boolean) => own.filter(c => c.planning === planning).map(c => c.call);
 		const calls = (planning: boolean, title: string) => {
-			const of = own.filter(c => c.planning === planning).map(c => c.call);
+			const of = callsOf(planning);
 			return of.length ? [fold(s, {
 				key: ownCallsKey(t.id, planning), cls: 'job-own-calls', sig: String(of.length), row: () => [rowWords([`${title} (${of.length})`])], body: () => of.map(a => callRow(s, a))
 			})] : [];
@@ -909,14 +914,14 @@ export class JobView extends Disposable {
 		const result = t.result?.trim() && !(planSteps(t).length === 1 && planSteps(t)[0].attempts.at(-1)?.report?.text.trim() === t.result.trim()) ? t.result : '';
 		return [
 			...calls(true, 'Looked at before planning'),
-			...(last?.planning ? lastCall(s, last.call) : []),
+			...(last?.planning ? callsNow(s, callsOf(true)) : []),
 			...(partsFirst ? partRows : []),
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
 				...(earlier.length ? [{ key: 'head', sig: sigOf(plan.v, differs), create: () => $('div.job-plan-head', undefined, idWords(`Plan ${plan.v}`), ...linked(s, differs && `: ${differs}`)) }] : []),
 				...planSteps(t, plan).map((x, i) => stepRow(s, t, x, `Step ${i + 1}`))
 			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
 			...calls(false, 'After the last step'),
-			...(last && !last.planning ? lastCall(s, last.call) : []),
+			...(last && !last.planning ? callsNow(s, callsOf(false)) : []),
 			...(earlier.length ? [fold(s, {
 				key: plansKey(t.id), cls: 'job-plans', sig: String(earlier.length), row: () => [rowWords([`Earlier plans (${earlier.length})`])],
 				body: () => earlier.map(p => this.earlierPlan(t, p))

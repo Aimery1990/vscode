@@ -144,6 +144,8 @@ export interface IJobAction {
 	/** What it was made on, in a few words. */
 	readonly on: string;
 	readonly why?: string;
+	/** UI-244: what the AI said right before it. */
+	readonly said?: string;
 	state: 'running' | 'ok' | 'failed' | 'blocked';
 	ms?: number;
 	/** The files, tickets ... it gave a new content. */
@@ -450,7 +452,7 @@ interface IJobEvents {
 	case_out: { id: string; why: string; quote?: string };
 	attempt: { on: string; n: number; start: AttemptStart };
 	/** A tool call of the Executor began or ended (the log has it as its `step` line: jobLog.ts). */
-	action: { on: string; n: number; no: number; tool: string; target: string; why?: string; state: IJobAction['state']; ms?: number; changed?: readonly string[]; notRun?: string };
+	action: { on: string; n: number; no: number; tool: string; target: string; why?: string; said?: string; state: IJobAction['state']; ms?: number; changed?: readonly string[]; notRun?: string };
 	/** AI-53: the list of what the Executor knows changed (IJobTask.known). `on`: the step, or the task while it plans. */
 	known: { on: string; found: readonly string[]; ruledOut: readonly string[]; open: readonly string[] };
 	report: { on: string; n: number; by: ReportBy; kind?: BlockedKind; text: string; selfTest?: readonly string[]; problems?: readonly string[] };
@@ -990,7 +992,7 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 			if (had) {
 				Object.assign(had, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			} else {
-				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
+				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			}
 			return true;
 		}

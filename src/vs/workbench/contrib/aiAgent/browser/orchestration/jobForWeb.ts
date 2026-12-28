@@ -97,10 +97,10 @@ function safeRun({ job, events, protectedCalls, noReason }: IWebJob, mask: Safe)
 	};
 	const why = (no: number, text: string | undefined) => noReason?.has(no) ? undefined : text;
 	const attempt = (a: IJobAttempt): IJobAttempt => a.actions.some(c => protectedCalls.has(c.no))
-		? { ...a, actions: a.actions.map(c => protectedCalls.has(c.no) ? { ...c, on: PROTECTED_NOT_RECORDED, changed: undefined, why: why(c.no, c.why) } : c) } : a;
+		? { ...a, actions: a.actions.map(c => protectedCalls.has(c.no) ? { ...c, on: PROTECTED_NOT_RECORDED, changed: undefined, said: undefined, why: why(c.no, c.why) } : c) } : a;
 	const copy = lazyRecordTexts<IJob>(protectedCalls.size ? { ...job, tasks: job.tasks.map(t => ({ ...t, steps: t.steps.map(s => ({ ...s, attempts: s.attempts.map(attempt) })) })) } : { ...job }, safe);
 	shareReplies(copy, job);
-	return { job: copy, safe, events: protectedCalls.size ? events.map(e => e.e === 'action' && protectedCalls.has(e.no) ? { ...e, target: PROTECTED_NOT_RECORDED, changed: undefined, why: why(e.no, e.why) } : e) : events };
+	return { job: copy, safe, events: protectedCalls.size ? events.map(e => e.e === 'action' && protectedCalls.has(e.no) ? { ...e, target: PROTECTED_NOT_RECORDED, changed: undefined, said: undefined, why: why(e.no, e.why) } : e) : events };
 }
 
 // ----- the graph -----
