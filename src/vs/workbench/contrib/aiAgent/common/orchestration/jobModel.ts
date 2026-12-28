@@ -96,11 +96,19 @@ export interface IJobRequirement {
 	/** The user's own words it comes from (found in the request by the program). */
 	quote?: string;
 	doneWhen: readonly string[];
+	/** UI-246: the stage it belongs to. */
+	stage?: string;
 	state: RequirementState;
 	now?: RequirementNow;
 	why?: string;
 	missing?: string;
 }
+
+/**
+ * UI-246: requirements that belong together, for whoever reads the page. The work is not done or checked stage by stage: how
+ * one stands follows from its requirements (jobStages.ts). `needs`: the stages it builds on; nothing waits for that.
+ */
+export interface IJobStage { readonly id: string; readonly title: string; readonly needs: readonly string[] }
 
 export interface IJobNeed {
 	/** The task whose result is needed. */
@@ -402,6 +410,11 @@ export interface IJob {
 	commits?: boolean;
 	readonly questions: IJobQuestion[];
 	readonly requirements: IJobRequirement[];
+	/** Empty: the request is small, or the job is one of tasks. */
+	readonly stages: IJobStage[];
+	/** The stages the AI said it works on, in the order it said so for the first time; `stageNow`: the last one it said. */
+	readonly stagesBegun: string[];
+	stageNow?: string;
 	/** In the order they were made; a parent before its parts. */
 	readonly tasks: IJobTask[];
 	readonly use: Record<JobRole, ITokenUse>;
@@ -429,7 +442,10 @@ interface IJobEvents {
 	/** The user answered a question. */
 	reply: { id: string; reply: string };
 	/** A requirement is added or said anew. */
-	req: { id: string; title: string; quote?: string; doneWhen: readonly string[] };
+	req: { id: string; title: string; quote?: string; doneWhen: readonly string[]; stage?: string };
+	stage: { id: string; title: string; needs: readonly string[] };
+	/** The AI says that it works on this one now. Never found out from files or words. */
+	stage_now: { id: string };
 	req_state: { id: string; state: RequirementState; now?: RequirementNow; why?: string; missing?: string };
 	/** A task is added or said anew (its needs come as `need` events). */
 	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[]; proofs?: readonly string[] };
@@ -525,7 +541,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
-		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], tasks: [],
+		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], stages: [], stagesBegun: [], tasks: [],
 		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], looks: [], asking: []
 	};
 }
@@ -694,12 +710,27 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 		case 'req': {
 			const had = job.requirements.find(r => r.id === ev.id);
 			if (had) {
-				Object.assign(had, { title: ev.title, quote: ev.quote ?? had.quote, doneWhen: ev.doneWhen });
+				Object.assign(had, { title: ev.title, quote: ev.quote ?? had.quote, doneWhen: ev.doneWhen, stage: ev.stage ?? had.stage });
 			} else {
-				job.requirements.push({ id: ev.id, title: ev.title, quote: ev.quote, doneWhen: ev.doneWhen, state: 'open' });
+				job.requirements.push({ id: ev.id, title: ev.title, quote: ev.quote, doneWhen: ev.doneWhen, stage: ev.stage, state: 'open' });
 			}
 			return true;
 		}
+		case 'stage':
+			if (job.stages.some(s => s.id === ev.id)) {
+				return false;
+			}
+			job.stages.push({ id: ev.id, title: ev.title, needs: ev.needs });
+			return true;
+		case 'stage_now':
+			if (!job.stages.some(s => s.id === ev.id)) {
+				return false;
+			}
+			if (!job.stagesBegun.includes(ev.id)) {
+				job.stagesBegun.push(ev.id);
+			}
+			job.stageNow = ev.id;
+			return true;
 		case 'req_state': {
 			const r = job.requirements.find(x => x.id === ev.id);
 			if (r) {

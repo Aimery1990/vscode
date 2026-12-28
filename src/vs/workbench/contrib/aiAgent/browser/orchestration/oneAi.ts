@@ -148,6 +148,8 @@ class OneAi {
 	/** What the finished work is tried against. */
 	private readonly list = new LookList();
 	private readonly caseIds = new Map<string, string>();
+	/** The stage of a point, by its number. */
+	private readonly stages = new Map<number, string>();
 	private listing: Promise<void> = Promise.resolve();
 	private look: ILook | undefined;
 	private looked = false;
@@ -715,7 +717,7 @@ class OneAi {
 		let more = 1;
 		let again = 2;
 		await this.aside(LIST, 'write down what was asked for', {
-			systemPrompt: LIST_PROMPT, userMessage: listRequest({ message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [...host.readTools, ...lookTools({ commands: false })], maxSteps: LIST_TURNS
+			systemPrompt: LIST_PROMPT, userMessage: listRequest({ message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [...host.readTools, ...lookTools({ commands: false, stages: true })], maxSteps: LIST_TURNS
 		}, {
 			invokeTool: async (call, t) => {
 				if (call.name !== LIST_POINTS_TOOL) {
@@ -727,6 +729,7 @@ class OneAi {
 			onAnswer: () => list.size || !again-- ? undefined : LIST_FIRST
 		}, () => list.size ? undefined : 'It wrote no list', this.listStop.token);
 		if (!store.job.end) {
+			this.noteStages();
 			this.noteList();
 		}
 	}
@@ -816,6 +819,16 @@ class OneAi {
 		}
 	}
 
+	/** UI-246: the stages the points of the list belong to, said once. */
+	private noteStages(): void {
+		const { store, host, list } = this;
+		list.stages().forEach(({ title, points, needs }, i) => {
+			const id = `S${i + 1}`;
+			store.add({ e: 'stage', id, title: host.mask(title), needs: needs.map(n => `S${n + 1}`) });
+			points.forEach(n => this.stages.set(n, id));
+		});
+	}
+
 	/** The points are the requirements of the job, their cases the test cases of its step. */
 	private noteList(findings: readonly IFinding[] = []): void {
 		const { store, host, task, step } = this;
@@ -824,7 +837,8 @@ class OneAi {
 			const id = `R${p.n}`;
 			const doneWhen = p.cases.map(c => mask(c.text));
 			if (store.job.requirements.find(r => r.id === id)?.doneWhen.length !== doneWhen.length) {
-				store.add({ e: 'req', id, title: mask(oneLine(p.point, 160)), quote: mask(p.point), doneWhen });
+				const stage = this.stages.get(p.n);
+				store.add({ e: 'req', id, title: mask(oneLine(p.point, 160)), quote: mask(p.point), doneWhen, ...(stage ? { stage } : {}) });
 			}
 			for (const c of p.cases) {
 				const f = findings.find(x => x.id === c.id);

@@ -36,7 +36,8 @@ const WORK: readonly JobEventInput[] = [
 
 /** One event of every kind that belongs to something that is not in the job (undefined: this kind needs nothing that is there). */
 const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
-	start: undefined, own_rules: undefined, phase: undefined, goal: undefined, question: undefined, req: undefined, task: undefined, use: undefined, reading: undefined, note: undefined, end: undefined,
+	start: undefined, own_rules: undefined, phase: undefined, goal: undefined, question: undefined, req: undefined, task: undefined, use: undefined, reading: undefined, note: undefined, end: undefined, stage: undefined,
+	stage_now: { e: 'stage_now', id: 'S9' },
 	reply: { e: 'reply', id: 'Q9', reply: 'yes' },
 	req_state: { e: 'req_state', id: 'R9', state: 'met' },
 	task_state: { e: 'task_state', task: 'T9', state: 'running' },

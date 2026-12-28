@@ -358,6 +358,8 @@ suite('Agent engine: the words about a job', () => {
 			question: [[{ e: 'question', id: 'Q2', question: 'How often?', assume: 'daily' }, 'note: Not said in the request: How often? Taken for now: daily.'], [{ e: 'question', id: 'Q1', question: 'Which one?', task: 'T1' }, 'note: T1 asks you: Which one?']],
 			reply: [[{ e: 'reply', id: 'Q1', reply: 'The first' }, 'note: You answered "Which one?": The first'], [{ e: 'reply', id: 'Q9', reply: 'x' }, undefined]],
 			req: [[{ e: 'req', id: 'R1', title: 'It works', doneWhen: [] }, 'plan: You asked for: It works (R1)']],
+			stage: [[{ e: 'stage', id: 'S1', title: 'The page', needs: [] }, undefined]],
+			stage_now: [[{ e: 'stage_now', id: 'S1' }, undefined]],
 			req_state: [[{ e: 'req_state', id: 'R1', state: 'partly', why: 'x', missing: 'the page' }, 'test: R1 It works: Partly met. Missing: the page.'], [{ e: 'req_state', id: 'R1', state: 'open' }, undefined]],
 			task: [
 				[{ e: 'task', id: 'T2', title: 'Write', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, 'plan: Task T2: Write'],

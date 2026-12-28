@@ -50,6 +50,19 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.deepStrictEqual([list.also('b.txt is gone'), list.also('b.txt is gone.'), list.also('c.txt is gone'), list.points[1].point], ['2.1', '2.1', '2.2', 'Nothing else is wrong']);
 	});
 
+	test('UI-246: the points are put into stages; a small list, one stage for all or too many are none', () => {
+		const list = (n: number, stage: (i: number) => string | undefined, stages?: unknown) => {
+			const l = new LookList();
+			l.add({ points: Array.from({ length: n }, (_, i) => ({ from: 'request', point: `Point number ${i + 1}`, cases: [`case of ${i + 1}`], stage: stage(i) })), stages }, []);
+			return l.stages();
+		};
+		const half = (i: number) => i < 3 ? 'The data' : 'the page.';
+		// (what is needed is taken as far as it is a stage, and never in a circle)
+		assert.deepStrictEqual(list(6, half, [{ title: 'The data', needs: ['The page', 'the moon', 'The data'] }, { title: 'The page', needs: ['The data'] }, { title: 'Nothing in it' }]), [{ title: 'The data', points: [1, 2, 3], needs: [1] }, { title: 'The page', points: [4, 5, 6], needs: [] }]);
+		assert.deepStrictEqual(list(7, i => i === 6 ? undefined : half(i)), [{ title: 'The data', points: [1, 2, 3], needs: [] }, { title: 'the page.', points: [4, 5, 6], needs: [] }]);
+		assert.deepStrictEqual([list(5, half), list(6, () => 'All of it'), list(9, i => `Stage ${i}`), list(6, () => undefined, 'no list')], [[], [], [], []]);
+	});
+
 	test('what was printed for a case is found by its number at the beginning of a line', () => {
 		const list = listOf({ point: 'Red', cases: ['one', 'two', 'three'] });
 		assert.deepStrictEqual([...printedOf([{ text: 'exit_code: 0\n--- 1.1: {"a": 1}\n  more of it\ntest 1.2 ok', old: '1.2 was so' }, { text: '1.1 again\nversion 1.3 is no line of a case\n1.30 neither' }], list)], [

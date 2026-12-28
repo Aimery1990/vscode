@@ -310,6 +310,26 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual(b.commands, ['export PYTHONDONTWRITEBYTECODE=1\npython3 try.py', 'python3 try.py']);
 	});
 
+	test('UI-246: the stages of the list are said once, and each requirement says its own; also after Continue', async () => {
+		const list = () => act({
+			name: LIST_POINTS_TOOL, args: {
+				points: Array.from({ length: 6 }, (_, i) => ({ from: 'request', point: `Make part ${i + 1} red`, cases: [`part ${i + 1} is red`], stage: i < 4 ? 'The parts' : 'The rest' })),
+				stages: [{ title: 'The parts' }, { title: 'The rest', needs: ['The parts'] }]
+			}
+		});
+		const right = { right: Array.from({ length: 7 }, (_, i) => ({ case: `${i + 1}.1`, seen: 'red' })) };
+		const one = bench({ 'a.txt': 'blue', 'b.js': '1' }, { list, look: () => right, work: { T1: [act(write('b.js', '2')), say('It is red now.')] } });
+		await one.run(runOneAi);
+		const staged = (b: EngineBench) => [b.store.job.stages, b.store.job.requirements.map(r => r.stage), b.store.events.filter(e => e.e === 'stage').length];
+		const all = [[{ id: 'S1', title: 'The parts', needs: [] }, { id: 'S2', title: 'The rest', needs: ['S1'] }], ['S1', 'S1', 'S1', 'S1', 'S2', 'S2', undefined], 2];
+		assert.deepStrictEqual(staged(one), all);
+		const listing = one.sent.find(t => t.includes(LIST_POINTS_TOOL) && /"stages"/.test(t));
+		assert.ok(listing, 'the one who writes the list is asked for them');
+		const two = bench({ 'b.js': '2' }, { look: () => right, work: { T1: [act(write('b.js', '3')), say('It is red now.')] } }, {}, one.store.events);
+		await two.run(runOneAi);
+		assert.deepStrictEqual(staged(two), all);
+	});
+
 	test('Continue: what has to be as before still has to be', async () => {
 		const list = () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'], as_before: ['b.txt says blue'] }] } });
 		const one = bench({ 'a.txt': 'blue' }, { list, work: { T1: [act(write('a.txt', 'green')), () => { one.stop.cancel(); return say('It is done.'); }] } });

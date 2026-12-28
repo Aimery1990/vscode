@@ -69,7 +69,8 @@ export const LIST_PROMPT = `You write down what has to be true when a request is
 - A case is a small example: what is there, what is done, and exactly what must come out ("three bookings of 1.5 h in March, one of them taken out: the sum for March is 3 h").
 - What the request itself says has to stay as it is ("the old report stays exactly as it is", "change nothing else there") goes into "as_before" and not into "cases". Later the same is run on the old files and on the new ones, and the very same has to come out, also when the new things are used. What is wrong today, what is new, that something goes on working and that all tests pass are ordinary cases.
 - No case without words for it. Where the request leaves open what happens, there is no case. Two cases that would find the same fault are one.
-- Tests or a description that are asked for are one case each: they are there for the new things, and all tests pass. What exactly they cover is not your matter.`;
+- Tests or a description that are asked for are one case each: they are there for the new things, and all tests pass. What exactly they cover is not your matter.
+- With six points or more, also give "stages": 2 to 6 parts of the work a reader would see it in, each with a short title and the ones it builds on, and with each point the title of its stage. They are only for the reader, and nothing in them is a requirement.`;
 
 const SAME_AS_BEFORE = `Something else than before is wrong, also something longer or in better words, unless the words of the request ask for it, or it comes along with what they ask for (the new option in the help, the new entry in a list).`;
 const AS_BEFORE = `A case marked [as before] is seen in what comes out, not in the code: run its command with "before": true. Then it runs twice by itself, on the files as they were before the work and on the finished work, and you read what is the same in both. Many such cases fit into one command. Try the changed files of the list in the same way, with inputs the changed lines have to do with, also odd ones: something missing, empty, old. That the code of one place is unchanged says nothing: what it gets from the others may be different now. When the old files need the input in another form than the new ones, let the command choose: OLD is 1 while it runs on the old files. ${SAME_AS_BEFORE}`;
@@ -105,7 +106,7 @@ What the other one ran on these very files with what came out, when there is suc
 Only what you saw counts, for both: wrong is what you saw to be otherwise than asked for. What nobody could try or run, you or the other one, is not wrong, it goes into "not_tried". A case that does not apply here is right; say so in "seen". No wishes of your own, no style, no tests or notes that nobody asked for. A test or a description that was asked for is right when it is there and says nothing wrong, whatever else it could cover or say.
 ${commands ? `${ANSWER_ASIDE}\n` : ''}${lookReply(commands)}`;
 
-export function lookTools(o: { readonly commands: boolean; readonly shell?: string; readonly programs?: string }): IAgentLoopTool[] {
+export function lookTools(o: { readonly commands: boolean; /** Of the one who writes the list first. */ readonly stages?: boolean; readonly shell?: string; readonly programs?: string }): IAgentLoopTool[] {
 	return [{
 		name: LIST_POINTS_TOOL,
 		description: 'Writes the points of the request and the cases of each into the list. It gives every case its number. Can be called again to add points or cases.',
@@ -120,11 +121,19 @@ export function lookTools(o: { readonly commands: boolean; readonly shell?: stri
 							from: { type: 'string', description: 'Where it is said: "request", or the name of the document.' },
 							point: { type: 'string', description: 'The words that ask for it, copied exactly, with their number when they have one.' },
 							cases: { type: 'array', items: { type: 'string' }, description: 'Every case the point names or implies, but for those in "as_before": what is there, what is done, and exactly what must come out.' },
-							as_before: { type: 'array', items: { type: 'string' }, description: 'The cases in which, by the words of the request, exactly the same has to come out as before the work: what is there, what is done, and what stays the same.' }
+							as_before: { type: 'array', items: { type: 'string' }, description: 'The cases in which, by the words of the request, exactly the same has to come out as before the work: what is there, what is done, and what stays the same.' },
+							...(o.stages ? { stage: { type: 'string', description: 'The title of its stage, when there are stages.' } } : {})
 						},
 						required: ['from', 'point']
 					}
-				}
+				},
+				...(o.stages ? {
+					stages: {
+						type: 'array',
+						description: 'Only with six points or more: 2 to 6 parts of the work, in the order in which they build on each other.',
+						items: { type: 'object', properties: { title: { type: 'string', description: 'A few words.' }, needs: { type: 'array', items: { type: 'string' }, description: 'The titles of the stages it builds on.' } }, required: ['title'] }
+					}
+				} : {})
 			},
 			required: ['points']
 		}
@@ -154,7 +163,7 @@ export function listRequest(o: { readonly message: string; readonly rules?: stri
 		...asked(o),
 		section('THE PROJECT (background: it asks for nothing)', cutMiddle(o.known.filter(k => k.kind === 'project').map(k => k.text.trim()).join('\n\n'), LIMITS.project)),
 		section('THE LIST OF AN EARLIER RUN (add what is missing)', o.list ?? ''),
-		o.language ? `Write "cases" and "as_before" in ${o.language}: the user reads them.` : ''
+		o.language ? `Write "cases", "as_before" and the titles of the stages in ${o.language}: the user reads them.` : ''
 	].filter(x => x).join('\n\n');
 }
 
@@ -185,7 +194,9 @@ export interface ILookCase {
 	/** By the words of the request the very same has to come out as before the work: only a try on the old files shows that. */
 	asBefore?: boolean;
 }
-export interface ILookPoint { readonly n: number; readonly from: string; readonly point: string; readonly cases: ILookCase[] }
+export interface ILookPoint { readonly n: number; readonly from: string; readonly point: string; readonly cases: ILookCase[]; /** UI-246: the title of its stage, as it was said. */ stage?: string }
+/** `points`: the numbers of the points in it; `needs`: the places of other stages in the list. */
+export interface ILookStage { readonly title: string; readonly points: readonly number[]; readonly needs: readonly number[] }
 
 /** Letters and digits only, for comparing words that were copied. */
 const key = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -206,10 +217,14 @@ function listIn(text: string): unknown {
 }
 
 const BESIDE = 'Nothing else is wrong';
+/** From so many points on a list has stages, and at most so many. */
+const STAGES = { points: 6, most: 8 };
 
 export class LookList {
 	readonly points: ILookPoint[] = [];
 	private readonly besides = new Map<string, string>();
+	/** As they were said. */
+	private readonly saidStages: { readonly title: string; readonly needs: readonly string[] }[] = [];
 
 	/** What the tool was called with goes in. The text is what the model reads. */
 	add(args: Readonly<Record<string, unknown>>, documents: readonly { readonly name: string; readonly text: string }[]): { readonly text: string; readonly isError?: boolean; /** No numbered point of a document is missing. */ readonly complete?: boolean } {
@@ -218,11 +233,13 @@ export class LookList {
 		if (!points) {
 			return { text: 'Nothing was added: "points" was a text that is no valid JSON. Send it again as a list, not as a text; quotation marks inside a text need a backslash.', isError: true };
 		}
-		const given = saidObjects(points, 'point').map(p => ({ from: said(p.from).trim(), point: said(p.point).trim(), cases: [...saidList(p.cases).map(c => ({ text: c.trim().replace(MARK, '$1'), asBefore: MARK.test(c.trim()) })), ...saidList(p.as_before).map(c => ({ text: c.trim().replace(MARK, '$1'), asBefore: true }))].filter(c => c.text) }));
+		const stages = typeof args.stages === 'string' ? listIn(args.stages) : args.stages;
+		this.saidStages.push(...saidObjects(stages, 'title').map(s => ({ title: oneLine(said(s.title), 80), needs: saidList(s.needs) })).filter(s => s.title));
+		const given = saidObjects(points, 'point').map(p => ({ from: said(p.from).trim(), point: said(p.point).trim(), stage: oneLine(said(p.stage), 80), cases: [...saidList(p.cases).map(c => ({ text: c.trim().replace(MARK, '$1'), asBefore: MARK.test(c.trim()) })), ...saidList(p.as_before).map(c => ({ text: c.trim().replace(MARK, '$1'), asBefore: true }))].filter(c => c.text) }));
 		// (numbers of its own would not fit the ones given here, and a verdict would be about another case)
 		const all = given.flatMap(p => p.cases.map(c => c.text));
 		const own = all.length > 2 && all.filter(c => OWN_NUMBER.test(c)).length > all.length / 2;
-		for (const { from, point, cases } of given) {
+		for (const { from, point, stage, cases } of given) {
 			// (a case that has its number here already is that case, and not a new one)
 			const fresh = cases.filter(c => !this.isListed(c.text));
 			cases.filter(c => c.asBefore && !fresh.includes(c)).forEach(c => { this.caseOf(/\d+\.\d+/.exec(c.text)![0])!.case.asBefore = true; });
@@ -234,6 +251,7 @@ export class LookList {
 			if (!had) {
 				this.points.push(to);
 			}
+			to.stage ??= stage || undefined;
 			const isNumbered = own || fresh.length < cases.length;
 			for (const c of cases.length || had ? fresh : [{ text: point, asBefore: false }]) {
 				const text = isNumbered ? c.text.replace(OWN_NUMBER, '') : c.text;
@@ -253,6 +271,26 @@ export class LookList {
 		}
 		const missing = this.missing(documents);
 		return { text: `Your list:\n${this.text()}${missing.length ? `\n\nNot in your list yet: ${missing.join('; ')}. Add each of them that this request asks for, then go on.` : ''}`, ...(missing.length ? {} : { complete: true }) };
+	}
+
+	/** UI-246: the stages the points were put into. None: the request is small, or they say nothing (one stage for all of it, one for each point). */
+	stages(): readonly ILookStage[] {
+		const titles = new Map([...this.saidStages.map(s => s.title), ...this.points.map(p => p.stage ?? '')].filter(t => key(t)).map(t => [key(t), t] as const).reverse());
+		const order = [...new Set([...this.saidStages.map(s => key(s.title)), ...this.points.map(p => key(p.stage ?? ''))])];
+		const used = order.map(k => ({ k, points: this.points.filter(p => key(p.stage ?? '') === k).map(p => p.n) })).filter(s => s.k && s.points.length);
+		if (this.points.length < STAGES.points || used.length < 2 || used.length > STAGES.most) {
+			return [];
+		}
+		const needs = used.map(() => new Set<number>());
+		const leadsTo = (from: number, to: number): boolean => from === to || [...needs[from]].some(n => leadsTo(n, to));
+		used.forEach(({ k }, i) => this.saidStages.filter(s => key(s.title) === k).flatMap(s => s.needs).forEach(t => {
+			const on = used.findIndex(s => s.k === key(t));
+			// (none that comes back to itself: that would say nothing)
+			if (on >= 0 && !leadsTo(on, i)) {
+				needs[i].add(on);
+			}
+		}));
+		return used.map(({ k, points }, i) => ({ title: titles.get(k)!, points, needs: [...needs[i]].sort((a, b) => a - b) }));
 	}
 
 	private sameWords(text: string): ILookCase | undefined {
