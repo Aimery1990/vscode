@@ -552,12 +552,16 @@ suite('Agent engine: the view of a job', () => {
 		const v = show({ ...s.source(), running: true });
 		const seen = () => v.all('.job-req').map(el => [textOf(el.querySelector('.job-aside')), [...el.querySelector('.job-icon')!.classList].filter(x => /^job-tone|^codicon-[a-z-]+$/.test(x)).join(' ')]);
 		const now = seen();
-		s.add(1, { e: 'req_state', id: 'R1', state: 'not_met', missing: 'It is green' });
+		const long = Array.from({ length: 9 }, (_, i) => `thing number ${i} was tried and is wrong`).join('; ');
+		s.add(1, { e: 'req_state', id: 'R1', state: 'not_met', missing: long });
 		v.view.draw({ ...s.source(), running: true });
 		assert.deepStrictEqual([now, seen()[0]], [
 			[['Being corrected', 'job-tone-run codicon-loading codicon-modifier-spin'], ['Not checked', 'job-tone-muted codicon-question']],
 			['Not met', 'job-tone-bad codicon-error']
 		]);
+		const closed = v.texts('.job-in-short');
+		v.click('.job-in-short > summary');
+		assert.deepStrictEqual([closed, v.one('.job-in-short > .job-body')?.textContent], [['Missing: thing number 0 was tried and is wrong'], `Missing: ${long}`]);
 	});
 
 	test('UI-244: what the AI does and says is a list that only grows; the row of the step and the list stay while the words change', () => {

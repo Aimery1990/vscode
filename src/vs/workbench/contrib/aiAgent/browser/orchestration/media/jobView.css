@@ -351,6 +351,13 @@
 	flex: none;
 }
 
+/* UI-245: the first part of a long reason: one line */
+.job-in-short:not([open]) > summary .job-title {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
 .job-said {
 	display: block;
 	padding: 3px 0 2px;

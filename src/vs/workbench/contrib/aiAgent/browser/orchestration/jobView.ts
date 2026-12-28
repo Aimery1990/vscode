@@ -244,6 +244,9 @@ interface IWay {
 	readonly at?: string;
 }
 
+/** A reason of a requirement that is longer begins with its first part. */
+const SHORT_WHY = 160;
+
 export class JobView extends Disposable {
 	private readonly root: HTMLElement;
 	private readonly stepsRoot: HTMLElement | undefined;
@@ -753,9 +756,19 @@ export class JobView extends Disposable {
 
 	private requirementWhy(r: IJobRequirement): IKeyedPart[] {
 		return [
-			...(r.why ? [linkedPart(this.screen, 'why', 'job-small', r.why)] : []),
-			...(r.missing ? [linkedPart(this.screen, 'missing', 'job-small.job-missing', `Missing: ${r.missing}`)] : [])
+			...(r.why ? [this.inShort(r, 'why', 'job-small', r.why)] : []),
+			...(r.missing ? [this.inShort(r, 'missing', 'job-small.job-missing', `Missing: ${r.missing}`)] : [])
 		];
+	}
+
+	/** UI-245: a long text (one part for each thing that was looked at) would fill the page: its first part, all of it when opened. */
+	private inShort(r: IJobRequirement, name: string, cls: string, text: string): IKeyedPart {
+		const first = text.split(/;\s|\n/)[0];
+		return text.length <= SHORT_WHY || first.length >= text.length ? linkedPart(this.screen, name, cls, text) : fold(this.screen, {
+			key: `w:${r.id}:${name}`, cls: 'job-in-short', sig: first,
+			row: () => [rowWords([$(`span.${cls}`, undefined, first)])],
+			body: () => [linkedPart(this.screen, name, cls, text)]
+		});
 	}
 
 	private taskLink(t: IJobTask, where: string): IKeyedPart {
