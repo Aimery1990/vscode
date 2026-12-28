@@ -367,44 +367,18 @@ export class ReaderAudioPlayer extends Disposable {
 			this.statusLine.textContent = this.clip.fileName;
 			// DEMOW-0142 item 2 + DEMOW-0147: with autoplay the audio starts by itself as soon as it is loaded, from
 			// the beginning and ONCE. The play is awaited and the state is read from the audio element itself (its
-			// `paused` flag), not from an event: a queued `play` event of the first start can pause the audio again
-			// before the listeners see it (DEMOW-0147: the row said "Playing" while the time stood at 0). The row
-			// really shows the pause icon while it plays and the time moves forward. Without autoplay (an older
-			// record on a re-rendered card) the row stays ready and its play button starts it.
+			// `paused` flag), not from an event. The listeners (and the keep-alive + time record) are attached right
+			// after, so the row really shows the pause icon while it plays and its time moves forward. Without
+			// autoplay (an older record on a re-rendered card) the row stays ready and its play button starts it.
 			if (autoplay) {
 				try {
 					await this.audio.play();
 				} catch {
 					// the browser refused the autoplay: the row is ready and the play button starts it on a press
 				}
-				this.attachPlaybackListeners();
-				this.setPlaying(!this.audio.paused);
-				// a queued `play` event of the first start can pause the audio again a moment later; while the clip
-				// should play, the element is kept playing (a no-op when it already plays), so the reading really
-				// starts and the time moves forward (DEMOW-0147)
-				if (!this.audio.paused) {
-					const keep = mainWindow.setInterval(() => {
-						if (this.audio.paused) {
-							mainWindow.clearInterval(keep);
-							return;
-						}
-						void this.audio.play().catch(() => { /* the browser refused: the row is ready and the play button starts it */ });
-					}, 500);
-					this._register(toDisposable(() => mainWindow.clearInterval(keep)));
-				}
-				// DEMOW-0147: the row is recorded on itself with its own audio state, so a check in the running app
-				// can read what the row really did (the time of its audio element, moved forward or not)
-				const record = () => {
-					this.element.setAttribute('data-reader-audio-time', String(Number(this.audio.currentTime.toFixed(2))));
-					this.element.setAttribute('data-reader-audio-paused', String(this.audio.paused));
-					if (!this.audio.ended) {
-						setTimeout(record, 250);
-					}
-				};
-				record();
-			} else {
-				this.attachPlaybackListeners();
 			}
+			this.attachPlaybackListeners();
+			this.setPlaying(!this.audio.paused);
 		} catch (err) {
 			if (token !== this.loadToken) {
 				return;
@@ -414,8 +388,10 @@ export class ReaderAudioPlayer extends Disposable {
 		}
 	}
 
-	/** The listeners of the audio element: the play / pause icon, the highlight and the status line follow the
-	 * playback (B4). Attached once per row, after the first autoplay start (DEMOW-0147). */
+	/** DEMOW-0142 (fix 1) + DEMOW-0147: the play / pause / time listeners of the audio element are attached once, when
+	 * the clip is loaded (after the first autoplay start), so the `play` event of that start does not queue a second
+	 * play. While this row's audio should play it is kept playing (a no-op when it already plays), so an external
+	 * pause does not stop the reading, and the row records its own playback time on itself (a check reads it). */
 	private attachPlaybackListeners(): void {
 		if (this.playbackListeners) {
 			return;
@@ -428,6 +404,18 @@ export class ReaderAudioPlayer extends Disposable {
 		// playing and not only a static picture (the words above stay visible next to it)
 		this._register(addDisposableListener(this.audio, 'timeupdate', () => { this.showTime(); }));
 		this._register(addDisposableListener(this.audio, 'loadedmetadata', () => { this.showTime(); }));
+		// DEMOW-0147: the row keeps its audio playing and records its own playback time, also on a row that took the
+		// audio over (adoptAudio): an external pause does not stop the reading, and the recorded time moves forward.
+		const keep = mainWindow.setInterval(() => {
+			if (this.audio.paused && this.playing) {
+				// the audio was paused from outside while the row should play: keep it going from the same spot
+				void this.audio.play().catch(() => { /* the browser refused: the row is ready and the play button starts it */ });
+			} else if (!this.audio.paused && this.audio.currentTime > 0) {
+				this.element.setAttribute('data-reader-audio-time', String(Number(this.audio.currentTime.toFixed(2))));
+				this.element.setAttribute('data-reader-audio-paused', String(this.audio.paused));
+			}
+		}, 250);
+		this._register(toDisposable(() => mainWindow.clearInterval(keep)));
 	}
 
 	/** The playback state of this clip: the codicon on the button, the state on the row, the highlight and

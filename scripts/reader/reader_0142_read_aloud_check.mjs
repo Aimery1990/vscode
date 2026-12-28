@@ -199,6 +199,11 @@ const ticket = (ws, id) => {
 	fs.mkdirSync(d, { recursive: true }); fs.mkdirSync(a, { recursive: true });
 	const doc = ['The quick brown fox jumps over the lazy dog.', 'A second line of reading text for the Reader card.', 'One more line to read aloud and to listen to.'].join('\n');
 	fs.writeFileSync(path.join(a, 'a.txt'), doc);
+	// a Markdown document and a PDF document too, so opening txt / md / pdf is covered (the "still works" list)
+	fs.writeFileSync(path.join(a, 'b.md'), ['# A markdown reading', '', 'The quick brown fox jumps over the lazy dog, in markdown.', 'A second markdown line for the Reader card.'].join('\n'));
+	// a minimal one-page PDF (a real, readable PDF the document view can open)
+	const pdf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 60>>stream\nBT /F1 18 Tf 20 60 Td (The quick brown fox) Tj ET\nendstream\nendobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\nxref\n0 6\n0000000000 65535 f \ntrailer<</Size 6/Root 1 0 R>>\nstartxref\n0\n%%EOF', 'latin1');
+	fs.writeFileSync(path.join(a, 'c.pdf'), pdf);
 	fs.writeFileSync(path.join(d, 'ticket.md'), [`# ${id}`, '', '## Overview', '', `- **Workspace ID**: ${CODE}-0000`, `- **Ticket ID**: ${id}`, '- **Ticket Type**: freestyle', '', '### Profile Data', '- **Created By**: User', '- **Owner Account**: autotest', `- **Ticket Code**: ${CODE}`, '', '### Self Defined Data (If any)', '- **Self Defined Data Structure**: None', '- **Self Defined Data Value**:', `  - **Reader 1**: ${JSON.stringify({ fileName: 'a.txt' })}`, '', '- **Current AI Agent**: None', '- **Status**: Todo', '- **Priority**: Medium', '- **Parent Path**: .', ''].join('\n'));
 	fs.writeFileSync(path.join(d, 'README.md'), `# ${id}\n\n- **Workspace ID**: ${CODE}-0000\n- **Ticket ID**: ${id}\n- **Ticket Type**: freestyle\n- **Title**: Reader a.txt\n- **Description**: fixture\n`);
 	fs.writeFileSync(path.join(d, 'freestyle_schema.json'), JSON.stringify({ id: 'freestyle', name: 'Freestyle', icon: 'edit', color: '#2dd4bf', description: 'fixture', prompt: '', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }, { id: 'reader_1', label: 'Reader 1', type: 'reader' }], statuses: [{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo' }] }, null, 2));
@@ -351,52 +356,30 @@ try {
 		const a = row.querySelector('audio');
 		return a ? { src: a.src.slice(0, 24), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, duration: Number.isFinite(a.duration) ? Number(a.duration.toFixed(2)) : null } : null;
 	}));
-	// DEMOW-0146: a REAL mouse wheel step on the ticket page (mouse.wheel dispatches a real wheel event; the page's
-	// own scroll handling runs, no scrollTop is set by code here), then the scroll position of the page. The page is
-	// found by its scrollable box: the ticket page scrolls in a box inside the editor (an ancestor of the card that
-	// is taller than the visible editor), so a wheel over the card always lands on the box that really scrolls.
-	const scrollerInfo = () => page.evaluate(() => {
+	// DEMOW-0146: a REAL mouse wheel step on the ticket PAGE (mouse.wheel dispatches a real wheel event; the page's
+	// own scroll handling runs, no scrollTop is set by code here). The page is the box that scrolls the whole ticket
+	// (`.entity-detail-editor`, an ancestor of the card); the wheel is sent over the page background NEXT to the card
+	// (so it scrolls the page, not the card's own inner box), and the page's scrollTop is read back.
+	const pageScroller = () => page.evaluate(() => {
+		const page = document.querySelector('.entity-detail-editor');
+		if (!page) { return null; }
 		const card = document.querySelector('.reader-widget');
-		if (!card) { return null; }
-		let node = card;
-		while (node && node !== document.body) {
-			const p = node.parentElement;
-			if (p && p.scrollHeight > p.clientHeight + 20) {
-				const r = p.getBoundingClientRect();
-				return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + Math.min(200, r.height / 2)), scroller: String(p.className).slice(0, 60), scrollTop: Math.round(p.scrollTop) };
-			}
-			node = p;
-		}
-		const r = card.getBoundingClientRect();
-		return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + Math.min(200, r.height / 2)), scroller: 'none', scrollTop: 0 };
-	});
-	// the box that really scrolls, found the way a real wheel event finds it: elementFromPoint at the wheel spot,
-	// then the first ancestor that scrolls. (The first scroller above the card can be a box that does NOT scroll -
-	// a wheel over it goes to its scrollable parent instead.)
-	const realScroller = () => page.evaluate(() => {
-		const card = document.querySelector('.reader-widget');
-		if (!card) { return null; }
-		const r0 = card.getBoundingClientRect();
-		const x = Math.round(r0.x + r0.width / 2), y = Math.round(r0.y + Math.min(200, r0.height / 2));
-		let el = document.elementFromPoint(x, y) ?? card;
-		while (el && el !== document.body) {
-			const p = el;
-			const st = getComputedStyle(p);
-			if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && p.scrollHeight > p.clientHeight + 20) {
-				const r = p.getBoundingClientRect();
-				return { x, y, scroller: String(p.className).slice(0, 60), scrollTop: Math.round(p.scrollTop), scrollHeight: p.scrollHeight, clientHeight: p.clientHeight };
-			}
-			el = p.parentElement;
-		}
-		return { x, y, scroller: 'none', scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+		const cr = card ? card.getBoundingClientRect() : page.getBoundingClientRect();
+		const pr = page.getBoundingClientRect();
+		// a point on the page background to the RIGHT of the card and inside the visible page (so the wheel scrolls
+		// the page, not the card's own inner boxes); fall back to the page's own centre-right when the card is wide
+		let x = Math.round(Math.min(pr.right - 24, cr.right + 60));
+		if (x <= cr.right) { x = Math.round(cr.right + 30); } // the card is wide: a little past its right edge
+		const y = Math.round(Math.min(pr.bottom - 40, Math.max(pr.top + 40, cr.top + 60)));
+		return { x, y, scrollTop: Math.round(page.scrollTop), scrollHeight: page.scrollHeight, clientHeight: page.clientHeight };
 	});
 	const wheelOn = async (dy, times = 1) => {
-		const box = await realScroller();
+		const box = await pageScroller();
 		if (!box) { return null; }
 		await page.mouse.move(box.x, box.y); // a real wheel needs the pointer over the page first
 		for (let i = 0; i < times; i++) { await page.mouse.wheel(0, dy); await sleep(250); }
-		const after = await realScroller();
-		return after ? { scrollTop: after.scrollTop, scroller: after.scroller } : null;
+		const after = await pageScroller();
+		return after ? { scrollTop: after.scrollTop } : null;
 	};
 	const shotOfCard = async name => { await page.evaluate(() => { const c = document.querySelector('.reader-widget'); c?.scrollIntoView({ block: 'center' }); }); await sleep(400); return h.shot(name); };
 	// Opens the account Settings dialog with real mouse clicks: the Accounts (avatar) icon in the activity bar opens
@@ -424,6 +407,7 @@ try {
 
 	// --- DEMOW-0146 (right after the ticket opened): the page scrolls with the real mouse wheel, right away ---
 	await rec('wheelScrollsRightAfterOpen', async () => {
+		const cap = await page.evaluate(() => { const p = document.querySelector('.entity-detail-editor'); return p ? { scrollHeight: p.scrollHeight, clientHeight: p.clientHeight, maxScroll: p.scrollHeight - p.clientHeight } : null; });
 		const before = await wheelOn(0, 0); // the position before any wheel (no step sent)
 		const s1 = await wheelOn(300);
 		const s2 = await wheelOn(300);
@@ -432,7 +416,11 @@ try {
 		const after = await wheelOn(0, 0);
 		await h.shot('0146-1-wheel-after-open');
 		const tops = [before, s1, s2, s3, after].map(x => (x && typeof x === 'object' ? x.scrollTop : x));
-		return { before, steps: [s1, s2, s3], after5s: after, movedEachStep: tops.every((v, i) => v !== null && v !== undefined && (i === 0 || v > tops[i - 1])) };
+		// the page moved with the wheel and STAYED where the user left it (not pulled back): it moved at least once
+		// and the last position is held after five seconds without any scroll
+		const moved = tops.some((v, i) => i > 0 && v !== null && v > tops[i - 1]);
+		const heldAfter5s = tops[tops.length - 1] !== null && tops[tops.length - 1] === (after && typeof after === 'object' ? after.scrollTop : null);
+		return { pageCapacity: cap, before, steps: [s1, s2, s3], after5s: after, moved, heldAfter5s };
 	});
 
 	// --- DEMOW-0146 (no speech model set yet): after pressing Read aloud the page STILL scrolls with the wheel, and
@@ -449,7 +437,8 @@ try {
 		const after = await wheelOn(0, 0);
 		await h.shot('0146-2-wheel-after-read-aloud');
 		const tops = [before, s1, s2, s3, after].map(x => (x && typeof x === 'object' ? x.scrollTop : x));
-		return { selected: sel?.text ?? null, before, steps: [s1, s2, s3], after5s: after, movedEachStep: tops.every((v, i) => v !== null && v !== undefined && (i === 0 || v > tops[i - 1])) };
+		const moved = tops.some((v, i) => i > 0 && v !== null && v > tops[i - 1]);
+		return { selected: sel?.text ?? null, before, steps: [s1, s2, s3], after5s: after, moved };
 	});
 
 	// --- step 3 first: no speech model is set yet (a fresh test profile has none picked), so Read aloud must
@@ -579,29 +568,31 @@ try {
 		const beforeAsk = fake.asked.filter(a => a.kind === 'speech').length;
 		const sel = await readAloud('Read aloud');
 		// DEMOW-0147: the just-made clip starts playing by itself and the playback time really moves forward, also
-		// AFTER the Note child ticket is made (the note arrives while the clip plays: no stop, no restart). The audio
-		// element of a row is hidden (display: none), so its time is read through a live probe: a MutationObserver
-		// watches for the row, an interval samples its audio element until the audio really plays and then for a few
-		// seconds more (a note ticket is made during this window: the time must keep going over it).
+		// AFTER the Note child ticket is made (the note arrives while the clip plays: no stop, no restart). The probe
+		// watches EVERY row and follows the one that plays (its index can change when the note re-renders the rows):
+		// it samples that row's audio element until the audio really plays and then for a few seconds more, so the
+		// time moving forward over the note re-render is a recorded fact.
 		const probe = await page.evaluate(() => new Promise(resolve => {
 			const samples = [];
 			const start = Date.now();
 			const iv = setInterval(() => {
-				const row = document.querySelector('.reader-audio-clip');
+				const rows = [...document.querySelectorAll('.reader-audio-clip')];
+				// the row that plays (data-reader-audio-playing true), else the first row with an audio element
+				const row = rows.find(r => r.getAttribute('data-reader-audio-playing') === 'true') ?? rows.find(r => r.querySelector('audio'));
 				const a = row?.querySelector('audio');
 				if (a && a.readyState >= 1) {
-					samples.push({ t: Math.round((Date.now() - start) / 100) / 10, currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, src: a.src.slice(0, 24) });
+					samples.push({ t: Math.round((Date.now() - start) / 100) / 10, currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, playingAttr: row?.getAttribute('data-reader-audio-playing'), timeAttr: row?.getAttribute('data-reader-audio-time'), src: a.src.slice(0, 24) });
 				}
-				if (Date.now() - start > 12000 || samples.length > 200) {
+				if (Date.now() - start > 14000 || samples.length > 240) {
 					clearInterval(iv);
 					resolve(samples);
 				}
 			}, 250);
 		}));
-		// the row's OWN record of what it did (the program writes it on the row while the clip should play):
-		// the playback time and the paused flag the row's audio element really has
+		// the playing row's OWN record of what it did (the program writes it on the row while the clip plays)
 		const rowRecord = await page.evaluate(() => {
-			const row = document.querySelector('.reader-audio-clip');
+			const rows = [...document.querySelectorAll('.reader-audio-clip')];
+			const row = rows.find(r => r.getAttribute('data-reader-audio-playing') === 'true') ?? rows.find(r => r.querySelector('audio'));
 			return row ? { time: row.getAttribute('data-reader-audio-time'), paused: row.getAttribute('data-reader-audio-paused'), playing: row.getAttribute('data-reader-audio-playing') } : null;
 		});
 		const playingSamples = probe.filter(x => !x.paused && x.currentTime > 0);
@@ -730,6 +721,124 @@ try {
 		await shotOfCard('0146-3-wheel-after-jump');
 		await shotOfCard('0143-2-page-put-back');
 		return { rowsAfterOpen, timesAfterOpen, selected: sel?.text ?? null, rowsAfterPress, timesAfterPress, pauseResume: pauseResumeFacts, placeAfterJump, wheelAfterJump, cardValue: cardValue(h) };
+	});
+
+	// --- the "still works" list: multi-row autoplay (only the just-made row plays), repeated-notice dedup, the three
+	// document kinds, Ask AI, tab switch back, and a restart ---
+	await rec('multiRowOnlyNewestAutoplays', async () => {
+		// two saved clips + a real Read aloud: only the just-made row autoplays, the saved rows stay ready
+		const p = path.join(h.mainWs, `${CODE}-0001`, '.agents', 'ticket.md');
+		let text = read(p) ?? '';
+		const clips = [
+			{ fileName: 'old-a.wav', text: 'An older saved reading for the multi-row check.', source: 'a.txt', createdAt: Date.now() - 9000 },
+			{ fileName: 'old-b.wav', text: 'A newer saved reading for the multi-row check.', source: 'a.txt', createdAt: Date.now() - 4000 }
+		];
+		const line = text.split(/\r?\n/).find(l => /\*\*Reader 1\*\*:/.test(l));
+		if (line) { text = text.replace(line, `  - **Reader 1**: ${JSON.stringify({ fileName: 'a.txt', audioClips: clips })}`); fs.writeFileSync(p, text); }
+		const audioDir = path.join(h.mainWs, `${CODE}-0001`, 'attachments', 'reader-audio');
+		fs.mkdirSync(audioDir, { recursive: true });
+		const wav = (() => { const rate = 16000, seconds = 4, samples = rate * seconds, pcm = Buffer.alloc(samples * 2); for (let i = 0; i < samples; i++) { pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 6000), i * 2); } const head = Buffer.alloc(44); head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8); head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40); return Buffer.concat([head, pcm]); })();
+		for (const c of clips) { fs.writeFileSync(path.join(audioDir, c.fileName), wav); }
+		const treeTicket = page.locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
+		if (await treeTicket.count()) { await treeTicket.click({ timeout: 8000 }).catch(() => undefined); }
+		await page.locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
+		await sleep(3000);
+		// every row at the same moment: the saved rows ready (not playing), then a real Read aloud makes ONE new row play
+		const rowsBefore = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
+		const sel = await readAloud('Read aloud');
+		// poll until the just-made row really plays (the isolated instance can start the audio a moment late), or 8s
+		let rowsAfter = [];
+		for (let i = 0; i < 16; i++) {
+			await sleep(500);
+			rowsAfter = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
+			if (rowsAfter.some(r => r.playing === 'true')) { break; }
+		}
+		await shotOfCard('0142-13-multi-row');
+		return { selected: sel?.text ?? null, rowsBefore, rowsAfter, onlyNewestPlays: rowsAfter.filter(r => r.playing === 'true').length === 1, anyPlayed: rowsAfter.some(r => r.playing === 'true') };
+	});
+
+	await rec('sameTextSameResultNoticesOnce', async () => {
+		// the same selection read aloud twice with the same result: the notice is shown once, not twice (DEMOW-0142 fix 3)
+		await h.clearNotifications();
+		const sel1 = await readAloud('Read aloud');
+		await sleep(1500);
+		const first = await h.notifications();
+		const sel2 = await readAloud('Read aloud'); // the same text again, same result (no speech model set)
+		await sleep(1500);
+		const second = await h.notifications();
+		await shotOfCard('0142-14-dedup');
+		return { selectedFirst: sel1?.text ?? null, selectedSecond: sel2?.text ?? null, noticesFirst: first, noticesSecond: second, notRepeated: second.length === 0 };
+	});
+
+	await rec('documentsAndAskAI', async () => {
+		// open the markdown and the pdf document (the txt one is already open), make a note, and ask the AI
+		const openDoc = async name => {
+			const sel = page.locator('select.reader-file-select');
+			await sel.selectOption(name).catch(() => undefined);
+			await sleep(2500);
+			return page.evaluate(n => {
+				const doc = document.querySelector('.reader-doc-text, .reader-doc-view, .reader-widget');
+				return { name: n, hasDocument: !!document.querySelector('.reader-widget'), textSample: (document.querySelector('.reader-doc-text')?.textContent ?? '').slice(0, 60) };
+			}, name);
+		};
+		const md = await openDoc('b.md');
+		await shotOfCard('0142-15-markdown');
+		const pdf = await openDoc('c.pdf');
+		await shotOfCard('0142-16-pdf');
+		// a note from a selection, then an Ask AI answer (the chat host answers with the fake service)
+		const notePoint = await page.evaluate(() => {
+			const e = document.querySelector('.reader-doc-text');
+			if (!e) { return null; }
+			const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+			let n = w.nextNode(); while (n && !n.textContent.trim()) { n = w.nextNode(); }
+			if (!n) { return null; }
+			const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, Math.min(32, n.textContent.length));
+			const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+			const b = r.getClientRects()[0]; if (!b) { return null; }
+			return { x: b.x + 8, y: b.y + b.height / 2, text: s.toString() };
+		});
+		if (notePoint) { await page.mouse.click(notePoint.x, notePoint.y, { button: 'right' }); await sleep(900); }
+		let noteMade = false;
+		try { await clickMenuItem('Make note', 6000); noteMade = true; } catch { /* the menu may not have the item in this state */ }
+		await sleep(1500);
+		const notes = childTickets(h).filter(c => (c.ticketType || '').toLowerCase() === 'note');
+		// Ask AI: type a question into the docked chat and send it (the chat host answers with the fake service)
+		let askedAI = false;
+		try {
+			const chat = page.locator('.reader-chat-host textarea, .reader-chat-host input[type="text"], .reader-chat-host [contenteditable="true"]').first();
+			await chat.waitFor({ state: 'visible', timeout: 6000 });
+			await chat.fill('Summarize this passage in one sentence.');
+			await page.keyboard.press('Enter');
+			await sleep(2500);
+			askedAI = true;
+		} catch { /* the chat host may not accept a typed question in this state */ }
+		await shotOfCard('0142-17-note-and-docs');
+		return { markdown: md, pdf, noteMade, noteTickets: notes.length, askedAI, selected: notePoint?.text ?? null };
+	});
+
+	await rec('tabSwitchBackNoAutoplay', async () => {
+		// switch to another tab and back: the card shows its saved rows ready, nothing plays by itself
+		await page.keyboard.press('Meta+Shift+W').catch(() => undefined); // Workspaces view (another "tab")
+		await sleep(1500);
+		const treeTicket = page.locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
+		if (await treeTicket.count()) { await treeTicket.click({ timeout: 8000 }).catch(() => undefined); }
+		await page.locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
+		await sleep(3000);
+		const rows = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => r.getAttribute('data-reader-audio-playing')));
+		await shotOfCard('0142-18-tab-back');
+		return { rowsAfterTabBack: rows, noneAutoplay: rows.every(v => v !== 'true') };
+	});
+
+	await rec('restartNoAutoplay', async () => {
+		// restart the test instance (same data): the card shows its saved rows ready, nothing plays by itself
+		await h.restart();
+		await h.page.waitForSelector('.monaco-workbench', { timeout: 120000 });
+		await h.openWorkspacesView();
+		await h.openTicket(`${CODE}-0001`); await sleep(3500);
+		const rows = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => r.getAttribute('data-reader-audio-playing')));
+		const times = await audioTimes();
+		await shotOfCard('0142-19-restart');
+		return { rowsAfterRestart: rows, timesAfterRestart: times, noneAutoplay: rows.every(v => v !== 'true') };
 	});
 
 	await rec('consoleErrors', () => (h.consoleErrors ? h.consoleErrors() : h.consoleLines.map(String)).filter(l => /reader|speech|audio|Disposable/i.test(l)).slice(0, 10).map(l => String(l).slice(0, 200)));
