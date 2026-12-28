@@ -319,10 +319,10 @@ suite('CI-260 slow commands', () => {
 	/** A command that prints at these seconds, writes nothing else, and is idle (or not) all the time. */
 	const goesOn = (p: IRunning, from: number, idle: boolean, printsAt: readonly number[] = []) => {
 		Object.defineProperties(p.so, {
-			durationMs: { get: () => Date.now() - from, enumerable: true },
-			lastOutputMs: { get: () => { const last = printsAt.filter(s => s * 1000 <= Date.now() - from).at(-1); return last === undefined ? undefined : last * 1000; }, enumerable: true },
-			stdout: { get: () => printsAt.filter(s => s * 1000 <= Date.now() - from).map(s => `line ${s}\n`).join(''), enumerable: true },
-			idle: { get: () => idle ? [program(50, 'node check.mjs --token=sk-verysecretvalue260abcdef')] : undefined, enumerable: true }
+			durationMs: { get: () => Date.now() - from, enumerable: true, configurable: true },
+			lastOutputMs: { get: () => { const last = printsAt.filter(s => s * 1000 <= Date.now() - from).at(-1); return last === undefined ? undefined : last * 1000; }, enumerable: true, configurable: true },
+			stdout: { get: () => printsAt.filter(s => s * 1000 <= Date.now() - from).map(s => `line ${s}\n`).join(''), enumerable: true, configurable: true },
+			idle: { get: () => idle ? [program(50, 'node check.mjs --token=sk-verysecretvalue260abcdef')] : undefined, enumerable: true, configurable: true }
 		});
 	};
 	const seconds = (from: number) => Math.round((Date.now() - from) / 1000);
@@ -383,38 +383,65 @@ suite('CI-260 slow commands', () => {
 		assert.strictEqual((await t.call({ background_id: 'bg1', stop: true })).data.status, 'stopped as you asked');
 	}));
 
-	test('AI-60: a test of the engine is stopped, the second time after twice as long; it is no failure', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
+	test('AI-60: a test of the engine is not stopped for its silence: only its time limit counts', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
 		const t = await setup();
-		for (const [n, after] of [[1, 60], [2, 120]]) {
-			const from = Date.now();
-			const going = t.call({ command: 'node check.mjs', timeout_sec: 300 }, { ...t.ctx, byProgram: true, watchedFiles: [] });
-			goesOn(await t.until(n), from, true);
-			const r = await going;
-			assert.deepStrictEqual([seconds(from), r.data.status, r.data.background_id], [after, `stopped after ${after === 60 ? '60 s' : '2 min'} without anything new and almost without CPU: it may have waited for something that never comes`, undefined]);
-			assert.ok(r.command!.status.startsWith('stopped after'));
+		const from = Date.now();
+		const going = t.call({ command: 'node check.mjs', timeout_sec: 300 }, { ...t.ctx, byProgram: true, watchedFiles: [] });
+		const p = await t.until(1);
+		goesOn(p, from, true);
+		setTimeout(() => p.end({ stdout: 'ok\n' }), 250_000);
+		const r = await going;
+		assert.deepStrictEqual([seconds(from), r.data.status, r.data.stdout, r.data.background_id], [250, 'succeeded', 'ok\n', undefined]);
+	}));
+
+	test('AI-60: a file that "tee" writes counts as output; what goes through a pipe or into a file only the shell knows is said to be out of sight', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
+		const t = await setup();
+		const from = Date.now();
+		const writes = t.call({ command: 'node e2e.mjs 2>&1 | tee /p/e2e.log | tail -30', timeout_sec: 900 });
+		const p = await t.until(1);
+		goesOn(p, from, true);
+		for (let at = 50_000; at < 300_000; at += 50_000) {
+			setTimeout(() => t.files.writeFile(URI.file('/p/e2e.log'), VSBuffer.fromString(`at ${seconds(from)}\n`)), at);
 		}
+		setTimeout(() => p.end(), 300_000);
+		assert.deepStrictEqual([(await writes).data.exit_code, seconds(from)], [0, 300]);
+		for (const [n, command] of [[2, 'node all.mjs | tail -30'], [3, 'LOG=/p/e.log; node other.mjs > "$LOG" 2>&1']] as const) {
+			const going = t.call({ command });
+			goesOn(await t.until(n), Date.now(), true);
+			assert.match((await going).data.may_hang, /^Nothing new was seen for 60 s \(what goes through a pipe, or into a file that only the shell knows, may not be seen before its end\), and /);
+		}
+		await t.coding.endCommandRun('run-1');
 	}));
 
 	test('AI-60: a command like one that may hang is not started beside it (said once); the end of the card stops it; one the agent stops asks nobody', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
 		const t = await setup();
 		const asked: boolean[] = [];
-		const limit = { plus: () => limit, mayChange: async () => true, run: async (r: ILimitedRun, start: (l?: IWriteLimit) => Promise<IGitExecResult>) => { const result = await start(); asked.push(!r.stopped!()); return { result }; }, settle: async () => { throw new Error('it was asked for already'); } } as unknown as IAiRunLimit;
+		const limit = { plus: () => limit, mayChange: async () => true, run: async (r: ILimitedRun, start: (l?: IWriteLimit) => Promise<IGitExecResult>) => { const result = await start(); asked.push(!r.stopped!()); return { result }; }, settle: async (_r: ILimitedRun, _x: IGitExecResult, _g: unknown, last?: boolean) => { assert.strictEqual(last, true, 'it was asked for already'); return {}; } } as unknown as IAiRunLimit;
 		const ctx = { ...t.ctx, limit };
 		const hang = async (command: string) => { const n = t.list.length + 1; const going = t.call({ command }, ctx); goesOn(await t.until(n), Date.now(), true); return (await going).data; };
 		assert.strictEqual((await hang('cd /p && node check.mjs dark > /p/a.txt')).background_id, 'bg1');
 		const again = await t.call({ command: 'node check.mjs light > /p/b.txt' }, ctx);
 		assert.deepStrictEqual([again.isError, t.list.length], [true, 1]);
 		assert.match(again.data.error, /^Not started: bg1 still runs and may hang.*node check\.mjs dark/);
+		// it prints again: it does not hang any more, so the other one starts
+		assert.strictEqual((await hang('cd /p && node page.mjs dark')).background_id, 'bg2');
+		goesOn(t.list[1], Date.now(), false);
+		const beside = t.call({ command: 'node page.mjs light' }, ctx);
+		(await t.until(3)).end({ stdout: 'light\n' });
+		assert.strictEqual((await beside).data.stdout, 'light\n');
+		t.list[1].end();
+		await t.call({ background_id: 'bg2' }, ctx);
 		// another program is, and so is the same call again
-		assert.strictEqual((await hang('node other.mjs')).background_id, 'bg2');
-		assert.strictEqual((await hang('node check.mjs light > /p/b.txt')).background_id, 'bg3');
+		assert.strictEqual((await hang('node other.mjs')).background_id, 'bg3');
+		assert.strictEqual((await hang('node check.mjs light > /p/b.txt')).background_id, 'bg4');
 		const stopped = await t.call({ background_id: 'bg1', stop: true }, ctx);
-		assert.deepStrictEqual([stopped.data.status, asked], ['stopped as you asked', [false]]);
+		assert.deepStrictEqual([stopped.data.status, asked], ['stopped as you asked', [true, true, false]]);
 		assert.match((await t.coding.endCommandRun('run-1'))!, /^Stopped 2 commands still running in the background: node other\.mjs; node check\.mjs light/);
+		assert.deepStrictEqual(asked, [true, true, false, false, false], 'nobody is asked for what the end of the card stops');
 		// Stop of the card while it waits
 		const cts = s.add(new CancellationTokenSource());
 		const going = t.call({ command: 'node late.mjs' }, ctx, 'anyagent_run_command', cts.token);
-		goesOn(await t.until(4), Date.now(), true);
+		goesOn(await t.until(6), Date.now(), true);
 		setTimeout(() => cts.cancel(), 30_000);
 		assert.strictEqual((await going).data.status, 'stopped by the user (Stop)');
 	}));

@@ -7,7 +7,7 @@ import { withLanguageRule } from '../../common/answerLanguage.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
-import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
@@ -392,7 +392,8 @@ class OneAi {
 		files.forEach(f => this.changedNow.add(f));
 		if (changed.length || (changes && command === undefined)) {
 			this.slow.clear();
-		} else if (command !== undefined && !outcome.isError && !outcome.blocked && !outcome.notRun) {
+		} else if (command !== undefined && !outcome.isError && !outcome.blocked && !outcome.notRun && backgroundIdOf(call.args, outcome.text) === undefined) {
+			// (one that goes on in the background has no result yet)
 			this.slow.add(command, outcome.text, Date.now() - started);
 		}
 		if (changes === 'other' && !outcome.isError && !outcome.blocked && !outcome.notRun) {

@@ -73,9 +73,9 @@ suite('CI-263 what endangers the computer', () => {
 	});
 
 	test('AI-60: idle: all programs of the command together use almost no CPU for a minute', () => {
-		const looks = (cpu: (sec: number) => number, o: { readonly to?: number; readonly gapAt?: number; readonly also?: (sec: number) => IUsedProcess[] } = {}) => {
+		const looks = (cpu: (sec: number) => number, o: { readonly to?: number; readonly gapAt?: number; readonly also?: (sec: number) => IUsedProcess[]; readonly begins?: (sec: number) => boolean } = {}) => {
 			const u = new CommandUsage();
-			for (let s = 0; s <= (o.to ?? 63); s += 3) { u.look((s + (o.gapAt !== undefined && s >= o.gapAt ? 3600 : 0)) * 1000, [program(10, 1, 100, cpu(s)), ...o.also?.(s) ?? []], true); }
+			for (let s = 0; s <= (o.to ?? 63); s += 3) { u.look((s + (o.gapAt !== undefined && s >= o.gapAt ? 3600 : 0)) * 1000, [program(10, 1, 100, cpu(s)), ...o.also?.(s) ?? []], true, o.begins?.(s)); }
 			return u.idle(24 * GB, 60_000)?.map(p => p.pid);
 		};
 		assert.deepStrictEqual({
@@ -87,11 +87,14 @@ suite('CI-263 what endangers the computer', () => {
 			afterWork: looks(s => s < 30 ? s : 30, { to: 93 }),
 			// the computer slept: nobody knows
 			gap: looks(() => 2, { gapAt: 30 }),
+			// a program that came and was gone before more was known of it
+			begins: looks(() => 2, { begins: s => s === 30 }),
+			beganLongAgo: looks(() => 2, { begins: s => s === 0 }),
 			// many short programs, one after the other
 			short: looks(() => 2, { also: s => [program(100 + s, 10, 5, 0.2)] }),
 			sleeps: looks(() => 2, { also: () => [{ ...program(11, 10, 1, 0), command: 'sleep 230' }] }),
 			sleepsShort: looks(() => 2, { also: () => [{ ...program(11, 10, 1, 0), command: '/bin/sleep 1' }] })
-		}, { waits: [10], aLittle: [10], works: undefined, workedJustBefore: undefined, tooShort: undefined, afterWork: [10], gap: undefined, short: undefined, sleeps: undefined, sleepsShort: [10, 11] });
+		}, { waits: [10], aLittle: [10], works: undefined, workedJustBefore: undefined, tooShort: undefined, afterWork: [10], gap: undefined, begins: undefined, beganLongAgo: [10], short: undefined, sleeps: undefined, sleepsShort: [10, 11] });
 	});
 
 	test('this computer can be read', async function () {
@@ -164,6 +167,19 @@ suite('CI-263 watching real programs', () => {
 		assert.ok(alive(child));
 		await t.service.endCommandRun('r');
 		assert.deepStrictEqual([(await waits).cancelled, (await works).cancelled, alive(child), await t.service.commandOutput('op0')], [true, true, false, undefined]);
+	});
+
+	test('AI-60: many short programs, one after the other, are work; a loop that only sleeps is not', async function () {
+		this.timeout(30000);
+		const t = make({ memory: async () => ({ total: 600 * MB, available: 300 * MB }), disk }, 3000);
+		writeFileSync(join(dir, 'x.js'), 'let n = 0;');
+		const short = t.run(`while :; do ${node()} --check x.js || exit 1; done`);
+		const waits = t.run('while :; do test -f never && exit; sleep 1; done');
+		await timeout(8000);
+		const idle = async (id: string) => (await t.service.commandOutput(id))?.idle?.length;
+		const now = [await idle('op0'), await idle('op1')];
+		await t.service.endCommandRun('r');
+		assert.deepStrictEqual([(await short).cancelled, (await waits).cancelled, now[0], !!now[1]], [true, true, undefined, true]);
 	});
 
 	test('the same program with enough memory: not stopped, its use is measured', async function () {

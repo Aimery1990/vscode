@@ -457,6 +457,27 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.strictEqual(b.commands.length, 2);
 	});
 
+	test('AI-60: what a command said that goes on in the background is not its result', async () => {
+		const seen: string[] = [];
+		const b = bench({ 'a.txt': 'red' }, {
+			look: user => { seen.push(user); return RIGHT; },
+			work: { T1: [act(command('has a.txt red')), act(command('has a.txt red')), text => { assert.doesNotMatch(text, /Not run again/); return say('It is red.'); }] }
+		});
+		const invoke = b.invoke.bind(b);
+		let first = true;
+		b.invoke = call => {
+			if (call.name !== RUN_COMMAND_TOOL || !first) {
+				return invoke(call);
+			}
+			first = false;
+			b.meanwhile?.('', 0);
+			return { text: JSON.stringify({ success: true, background_id: 'bg1', status: 'running in the background' }, undefined, 2) };
+		};
+		await slowly(b, async () => { await b.run(runOneAi); });
+		assert.strictEqual(b.commands.length, 1, 'the second one ran');
+		assert.doesNotMatch(seen[0], /running in the background/);
+	});
+
 	test('a proof is put right once at most; after that the finding goes back without it and is not called checked', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: () => wrong('has a.txt green'), work: { T1: [act(write('a.txt', 'green')), say('It is done.'), act(write('a.txt', 'red')), say('It is red now.')] } });
 		const r = await b.run(runOneAi);

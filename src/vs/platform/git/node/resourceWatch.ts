@@ -189,8 +189,11 @@ export class CommandUsage {
 	private cpuMs = 0;
 	private readonly named = new Map<number, number>();
 
-	/** `running`: the command still runs (a program that is missing now ended before it). */
-	look(at: number, processes: readonly IUsedProcess[], running: boolean): void {
+	/**
+	 * `running`: the command still runs (a program that is missing now ended before it). `begins`: programs came that were not
+	 * there at the last look: what they use, and what others used that ended in between, nobody counted, so it is not idle.
+	 */
+	look(at: number, processes: readonly IUsedProcess[], running: boolean, begins = false): void {
 		const last = this.total.at(-1);
 		const now = new Set(processes.map(p => p.key));
 		const pids = new Set(processes.map(p => p.info.pid));
@@ -232,6 +235,9 @@ export class CommandUsage {
 			const rss = processes.reduce((n, p) => n + (p.info.rss ?? 0), 0);
 			this.total = [...this.total.filter(s => s.at >= at - 2 * GROWTH_MS), { at, rss }];
 			this.cpu = [...at - (this.cpu.at(-1)?.at ?? at) > IDLE_GAP_MS ? [] : this.cpu.slice(-MAX_LOOKS), { at, ms: this.cpuMs }];
+		}
+		if (begins) {
+			this.cpu = [{ at, ms: this.cpuMs }];
 		}
 		const ended = [...this.tracked].filter(([key]) => !now.has(key)).sort((a, b) => b[1].peak - a[1].peak);
 		ended.slice(MAX_ENDED).forEach(([key]) => this.tracked.delete(key));

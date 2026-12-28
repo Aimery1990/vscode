@@ -45,7 +45,7 @@ import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { globMeantBy, globsOfName, goesOverLines, matchesIn, matchesOver, patternsMeantBy } from '../common/searchedText.js';
-import { CommandTimes, leadingSleep, mayHang, newOutput, outputFileText, SILENT, silentAdvice, slowParts, stillRunsAlready, stoppedAsSilent, timeLimitAdvice, wholeLines, withoutLeadingSleep } from '../common/slowCommands.js';
+import { CommandTimes, leadingSleep, mayHang, newOutput, outputFileText, SILENT, silentAdvice, slowParts, stillRunsAlready, timeLimitAdvice, wholeLines, withoutLeadingSleep } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
 import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
 import { commandUseFields, programNewsText } from '../common/commandUseText.js';
@@ -380,6 +380,9 @@ interface ICommandJob {
 	readonly leftBefore: readonly string[];
 	/** CI-267: the files its output goes to instead of to the agent (>, tee). */
 	readonly redirects: readonly string[];
+	/** AI-60: the files it writes its output into, also through "tee"; `hidden`: what it prints may not be seen before its end. */
+	readonly grows: readonly string[];
+	readonly hidden?: boolean;
 	readonly compared: ReadonlyMap<string, string | undefined> | undefined;
 	readonly repos: readonly IRepoBefore[];
 	/** The output the agent already got. */
@@ -418,8 +421,8 @@ interface ICommandJob {
 	readonly parts: readonly string[];
 	/** What it printed was shown while it ran. */
 	lookedAt?: boolean;
-	/** It was waited for, and goes on in the background now. */
-	moved?: boolean;
+	/** It was waited for, and goes on in the background since then. */
+	moved?: number;
 	/** The agent wants it stopped: nobody is asked for it any more. */
 	stopping?: boolean;
 	/** The agent got its result / was told that it ended. */
@@ -3270,7 +3273,7 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// AI-60: two windows or servers of the same kind would be in each other's way (said once)
 		const same = ctx.byProgram || !parts.length || run.warned.has(`again ${command}`) ? undefined : [...run.jobs.values()].find(j => !j.result && j.silent && j.parts.join('|') === parts.join('|'));
-		if (same) {
+		if (same && await this.stillSilent(same)) {
 			run.warned.add(`again ${command}`);
 			return fail(stillRunsAlready(same.id, maskSecretsInTextForWeb(same.command).replace(/\s+/g, ' ')));
 		}
@@ -3319,8 +3322,10 @@ export class CodingToolsService implements ICodingToolsService {
 		if (ctx.commandRunId && !this.commandRuns.has(ctx.commandRunId)) {
 			this.commandRuns.set(ctx.commandRunId, new Map());
 		}
+		const inFiles = (paths: typeof cls.paths) => paths.filter(x => !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!));
+		const goes = cls.paths.filter(x => x.redirect || x.role === 'write');
 		const job: ICommandJob = begun.job = {
-			parts, redirects: cls.paths.filter(x => x.redirect && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)),
+			parts, redirects: inFiles(cls.paths.filter(x => x.redirect)), grows: inFiles(goes), ...(goes.some(x => !CodingToolsService.knownPath(x.path)) || cls.segments?.some(x => x.toPipe) ? { hidden: true } : {}),
 			id: background ? `bg${++run.lastJob}` : '', opId: generateUuid(), svc, run, command, cwd: g.real, project: project0 ?? g.real, timeoutSec, startedAt: Date.now(), ctx, checked, closed, listing, leftBefore, compared, repos,
 			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [], gone: [], ignored: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(written ? { written } : {}), ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
 		};
@@ -3375,7 +3380,7 @@ export class CodingToolsService implements ICodingToolsService {
 				await own.end(watch, r.exitCode !== -1, /\bmktemp\b/.test(command) ? await this.tempPathsIn(r.stdout) : []);
 			}
 			job.changed = await this.changedByCommand(job);
-			job.beside = [...run.jobs.values()].filter(j => j !== job && (beside.includes(j) || j.startedAt >= job.startedAt)).map(j => j.id).concat(job.metAnother ? [ANOTHER_RUN] : []);
+			job.beside = [...run.jobs.values()].filter(j => j !== job && (beside.includes(j) || j.startedAt >= job.startedAt || (j.moved ?? 0) >= job.startedAt)).map(j => j.id).concat(job.metAnother ? [ANOTHER_RUN] : []);
 			for (const other of run.jobs.values()) {
 				// what this command did is not what a command in the background did (a test: what changed beside it is left to that one)
 				if (other !== job && !other.result && !ctx.byProgram) {
@@ -3410,17 +3415,11 @@ export class CodingToolsService implements ICodingToolsService {
 		const listener = token.onCancellationRequested(() => { svc.cancel(job.opId).catch(() => undefined); });
 		job.finished = finished.catch(() => undefined);
 		try {
-			while (await this.waitForEnd(job, Infinity, token)) {
-				if (ctx.byProgram) {
-					// (nobody is there who could decide; the second time it gets twice the time)
-					run.warned.add(`silent ${command}`);
-					job.stopping = true;
-					await svc.cancel(job.opId).catch(() => undefined);
-					break;
-				}
+			// (a test of the engine has its time limit: nobody is there who could decide)
+			while (!ctx.byProgram && await this.waitForEnd(job, Infinity, token)) {
 				if ([...run.jobs.values()].filter(j => !j.result).length < MAX_BACKGROUND_COMMANDS) {
 					job.id = `bg${++run.lastJob}`;
-					job.moved = true;
+					job.moved = Date.now();
 					this.keepJob(job);
 					return { ...await this.jobResult(job), ...(note ? { note } : {}) };
 				}
@@ -3584,7 +3583,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...formatCommandResult({ ...r, stdout, stderr, cancelled }, command, job.cwd, job.timeoutSec, file),
 			...(fresh ?? {}),
 			...(job.protectedOutput ? { output_file: PROTECTED_NOT_RECORDED } : {}),
-			...(job.id ? { background_id: job.id, ...(cancelled ? { status: 'stopped as you asked' } : {}) } : job.stopping && job.silent && !stopped ? { status: stoppedAsSilent(job.silent.ms) } : {}),
+			...(job.id ? { background_id: job.id, ...(cancelled ? { status: 'stopped as you asked' } : {}) } : {}),
 			...(redirected ? { output_in_files: redirected } : {}),
 			...(tip ? { tip } : {}),
 			...(r.timedOut ? { advice: timeLimitAdvice(r, !!redirected) } : {}),
@@ -3680,10 +3679,11 @@ export class CodingToolsService implements ICodingToolsService {
 	/** CI-276: a command in the background that was stopped outside the folders of the run: asked for now; allowed, it runs again under its number. Nobody is asked for one that is to be stopped. */
 	private async askForJob(job: ICommandJob, stop: boolean): Promise<void> {
 		const limit = job.ctx.limit?.plus(job.ctx.changeOnce);
-		// (one that was waited for first is asked for by itself: IAiRunLimit.run)
-		if (!limit || !job.limited || !job.start || !job.result || job.moved) {
+		// (one that was waited for first is asked for by itself, but not when it was stopped: IAiRunLimit.run)
+		if (!limit || !job.limited || !job.start || !job.result || (job.moved && !job.stopping)) {
 			return;
 		}
+		stop ||= !!job.stopping;
 		const end = await limit.settle(job.limited, job.result, job.grants, stop);
 		const blocked = stop ? [...new Set(job.result.blocked?.flatMap(b => b.path ? [b.path] : []))] : [];
 		job.limitNote = [blocked.length ? `It wanted to ${changeWords(blocked)}, and that is outside the folders this run may change. The user was not asked, for it was to be stopped.` : '', end.note].filter(Boolean).join(' ') || undefined;
@@ -3722,7 +3722,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...this.freshOutput(job, stdout, stderr),
 			...(redirected ? { output_in_files: redirected } : {}),
 			...await this.limitNoteOf(job, `${stdout}\n${stderr}`),
-			...(silent ? { may_hang: mayHang(Date.now() - last, silent.idle.map(p => `pid ${p.pid} (${silent.label({ ...p, ppid: 0, pgid: 0, start: '', of: 'run' })})`)) } : {}),
+			...(silent ? { may_hang: mayHang(Date.now() - last, silent.idle.map(p => `pid ${p.pid} (${silent.label({ ...p, ppid: 0, pgid: 0, start: '', of: 'run' })})`), job.hidden) } : {}),
 			next: silent ? silentAdvice(job.id, !!job.moved && !job.lookedAt, silent.next) : `Go on with other work. Later: background_id "${job.id}" with wait_sec waits for its end, with stop: true stops it. ${job.ctx.commandRunId ? 'It is stopped when this run ends.' : 'It is stopped at its time limit or when this window closes.'}`
 		});
 		job.lookedAt = true;
@@ -3748,7 +3748,7 @@ export class CodingToolsService implements ICodingToolsService {
 			if (job.silent && last > job.silent.at) {
 				job.silent = undefined;
 			}
-			const wanted = job.silent?.next ?? SILENT.ms * (job.ctx.byProgram && job.run.warned.has(`silent ${job.command}`) ? 2 : 1);
+			const wanted = job.silent?.next ?? SILENT.ms;
 			// (after something new it is a minute again)
 			next = now - last < wanted ? Math.min(wanted - (now - last), SILENT.ms) : SILENT.lookMs;
 			if (now - last >= wanted && so?.idle && !ended) {
@@ -3765,7 +3765,16 @@ export class CodingToolsService implements ICodingToolsService {
 	/** When a running command printed something last, or wrote into a file its output goes to (of the file only the time is looked at). */
 	private async lastNews(job: ICommandJob, so: ICommandOutputSoFar): Promise<number> {
 		const printed = Date.now() - so.durationMs + (so.lastOutputMs ?? 0);
-		return Math.max(printed, ...await Promise.all([...new Set(job.redirects)].slice(0, 8).map(f => this.fileService.stat(URI.file(f)).then(s => s.mtime, () => 0))));
+		return Math.max(printed, ...await Promise.all([...new Set(job.grows)].slice(0, 8).map(f => this.fileService.stat(URI.file(f)).then(s => s.mtime, () => 0))));
+	}
+
+	/** Whether a command that was found silent still is: it may work again, and nobody looked since. */
+	private async stillSilent(job: ICommandJob): Promise<boolean> {
+		const so = await job.svc.commandOutput(job.opId).catch(() => undefined);
+		if (job.result || !job.silent || !so?.idle || await this.lastNews(job, so) > job.silent.at) {
+			job.silent = undefined;
+		}
+		return !!job.silent;
 	}
 
 	/** anyagent_run_command with background_id: look, wait or stop. The command itself was checked when it started. */
@@ -3894,6 +3903,8 @@ export class CodingToolsService implements ICodingToolsService {
 	private async endJobs(key: string): Promise<string | undefined> {
 		const running = [...this.runStates.get(key)?.jobs.values() ?? []].filter(j => !j.result);
 		this.runStates.delete(key);
+		// (nobody is asked for one that is stopped here)
+		running.forEach(j => { j.stopping = true; });
 		await Promise.all(running.map(j => j.svc.cancel(j.opId).catch(() => undefined)));
 		return running.length ? `Stopped ${running.length} command${running.length === 1 ? '' : 's'} still running in the background: ${running.map(j => { const c = maskSecretsInTextForWeb(j.command).replace(/\s+/g, ' '); return c.length > 80 ? `${c.slice(0, 80)}...` : c; }).join('; ')}.` : undefined;
 	}

@@ -59,6 +59,8 @@ interface ICommandState {
 	running: boolean;
 	readonly opensApps: boolean;
 	readonly usage: CommandUsage;
+	/** AI-60: its programs at the last look, also those nothing more could be read of. */
+	seen: ReadonlySet<string>;
 	/** CI-263: the command's own process (often the program itself: a shell is replaced by its last command). */
 	root?: { readonly key: string; readonly exe: string; readonly command: string };
 	readonly disks: Map<string, IDiskState>;
@@ -149,7 +151,7 @@ export class StartedProcesses {
 		}
 		const r = run;
 		// Linux: xdg-open starts the user's browser or viewer as its own child: such a command's leftovers are not closed
-		const state: ICommandState = { running: true, usage: new CommandUsage(), disks: new Map(), ...(o.stop ? { stop: o.stop } : {}), opensApps: this.platform === 'linux' && /(?:^|[\s;&|(/])(?:xdg-open|gio\s+(?:open|launch)|gnome-open|kde-open5?|exo-open|sensible-browser|x-www-browser)\b/.test(script) };
+		const state: ICommandState = { running: true, usage: new CommandUsage(), seen: new Set(), disks: new Map(), ...(o.stop ? { stop: o.stop } : {}), opensApps: this.platform === 'linux' && /(?:^|[\s;&|(/])(?:xdg-open|gio\s+(?:open|launch)|gnome-open|kde-open5?|exo-open|sensible-browser|x-www-browser)\b/.test(script) };
 		r.commands.set(commandId, state);
 		let closing: Promise<IClosedProcess[]> | undefined;
 		const close = () => closing ??= this.close(r, k => k.commandId === commandId);
@@ -526,7 +528,11 @@ export class StartedProcesses {
 			if (c.root && c.rootPid !== undefined && roots.has(c.rootPid)) {
 				used.push({ key: c.root.key, info: byPid.get(c.rootPid)!, name: baseName(c.root.exe), command: c.root.command });
 			}
-			c.usage.look(Date.now(), used, c.exitedAt === undefined);
+			const all = [...proven].filter(([, v]) => v.commandId === commandId && !v.kept).map(([pid]) => byPid.get(pid)!);
+			// (a loop that waits starts a "sleep" each time)
+			const begins = all.some(p => (!c.seen.has(keyOf(p)) && baseName(p.exe) !== 'sleep') || (uid !== undefined && p.uid !== uid));
+			c.seen = new Set(all.map(keyOf));
+			c.usage.look(Date.now(), used, c.exitedAt === undefined, begins);
 		}
 	}
 

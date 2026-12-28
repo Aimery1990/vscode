@@ -102,9 +102,12 @@ export const SILENT = { ms: 60_000, lookMs: 5_000 };
 
 const time = (ms: number) => ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
 
-/** Why a command may hang. `programs`: those that run now, with their numbers. */
-export function mayHang(silentMs: number, programs: readonly string[]): string {
-	return `Nothing new for ${time(silentMs)}, neither printed nor in a file its output goes to, and its programs use almost no CPU${programs.length ? `: ${programs.join(', ')}` : ''}. It may wait for something that never comes.`;
+/** Why a command may hang. `programs`: those that run now, with their numbers; `hidden`: what it prints may not be seen before its end. */
+export function mayHang(silentMs: number, programs: readonly string[], hidden = false): string {
+	const silent = hidden
+		? `was seen for ${time(silentMs)} (what goes through a pipe, or into a file that only the shell knows, may not be seen before its end)`
+		: `for ${time(silentMs)}, neither printed nor in a file its output goes to`;
+	return `Nothing new ${silent}, and its programs use almost no CPU${programs.length ? `: ${programs.join(', ')}` : ''}. It may wait for something that never comes.`;
 }
 
 /** What the agent can do then. `moved`: it had waited for the end of this command, and that wait is over now. */
@@ -116,9 +119,6 @@ export function silentAdvice(id: string, moved: boolean, nextMs: number): string
 export function stillRunsAlready(id: string, command: string): string {
 	return `Not started: ${id} still runs and may hang, and it is a command like this one: ${command.length > 200 ? `${command.slice(0, 200)}...` : command}. Stop it first (background_id "${id}", stop: true), or see what it waits for. (The same call sent again is run as it is.)`;
 }
-
-/** The status of a command of a test that was stopped because it may hang. */
-export const stoppedAsSilent = (silentMs: number) => `stopped after ${time(silentMs)} without anything new and almost without CPU: it may have waited for something that never comes`;
 
 /** The whole lines of the output of a running command: a line that is not finished yet could not be checked. */
 export function wholeLines(text: string): string {
