@@ -361,6 +361,7 @@ suite('Agent engine: the words about a job', () => {
 			stage: [[{ e: 'stage', id: 'S1', title: 'The page', needs: [] }, undefined]],
 			stage_now: [[{ e: 'stage_now', id: 'S1' }, undefined]],
 			req_now: [[{ e: 'req_now', working: ['R1'] }, undefined]],
+			part: [[{ e: 'part', id: 'P1', title: 'Test in the dark theme.', working: ['R1'] }, 'work: Now: Test in the dark theme']],
 			req_state: [[{ e: 'req_state', id: 'R1', state: 'partly', why: 'x', missing: 'the page' }, 'test: R1 It works: Partly met. Missing: the page.'], [{ e: 'req_state', id: 'R1', state: 'open' }, undefined]],
 			task: [
 				[{ e: 'task', id: 'T2', title: 'Write', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, 'plan: Task T2: Write'],

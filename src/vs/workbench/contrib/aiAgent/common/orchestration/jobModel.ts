@@ -117,6 +117,9 @@ export interface IJobStage { readonly id: string; readonly title: string; readon
  */
 export interface IRequirementsNow { working: readonly string[]; worked: readonly string[]; checking: readonly string[]; checked: readonly string[] }
 
+/** UI-246: a part of the work one AI does, as it names it right before the first action of it: "Test in the dark theme". */
+export interface IJobPart { readonly id: string; readonly title: string; readonly at: string }
+
 export interface IJobNeed {
 	/** The task whose result is needed. */
 	readonly on: string;
@@ -169,6 +172,10 @@ export interface IJobAction {
 	notRun?: string;
 	/** UI-246: the requirements the AI worked on when it made it (`req_now`). Not there: none was named, or all of them were. */
 	readonly serves?: readonly string[];
+	/** UI-246: the part of the work it belongs to, by its place in IJob.parts. Not there: none was named in this attempt yet. */
+	readonly part?: number;
+	/** When it began (of one that was not run: when that was noted). */
+	readonly at?: string;
 }
 
 export interface IJobFile {
@@ -434,6 +441,9 @@ export interface IJob {
 	readonly stagesBegun: string[];
 	stageNow?: string;
 	readonly reqsNow: IRequirementsNow;
+	/** In the order they began. `partNow`: the place of the one that goes on; a new attempt begins without one. */
+	readonly parts: IJobPart[];
+	partNow?: number;
 	/** In the order they were made; a parent before its parts. */
 	readonly tasks: IJobTask[];
 	readonly use: Record<JobRole, ITokenUse>;
@@ -470,6 +480,8 @@ interface IJobEvents {
 	 * `working` and `checking` replace the ones before, which were worked on or tried then; `worked` adds to what it was.
 	 */
 	req_now: { working?: readonly string[]; worked?: readonly string[]; checking?: readonly string[] };
+	/** Right before the first action of a part of the work. `working` as in `req_now`; the id is only a name: one that comes again is a new part. */
+	part: { id: string; title: string; working?: readonly string[] };
 	req_state: { id: string; state: RequirementState; now?: RequirementNow; why?: string; missing?: string };
 	/** A task is added or said anew (its needs come as `need` events). */
 	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[]; proofs?: readonly string[] };
@@ -567,7 +579,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
-		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], toCorrect: [], stages: [], stagesBegun: [], reqsNow: { working: [], worked: [], checking: [], checked: [] }, tasks: [],
+		id, at, round: 1, begun: at, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], toCorrect: [], stages: [], stagesBegun: [], reqsNow: { working: [], worked: [], checking: [], checked: [] }, parts: [], tasks: [],
 		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: [], looks: [], asking: []
 	};
 }
@@ -761,6 +773,13 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			return true;
 		case 'req_now':
 			return sayNow(job, ev);
+		case 'part':
+			if (!ev.title.trim()) {
+				return false;
+			}
+			job.partNow = job.parts.push({ id: ev.id, title: ev.title, at: ev.at }) - 1;
+			sayNow(job, { ...ev, e: 'req_now' });
+			return true;
 		case 'req_state': {
 			const r = job.requirements.find(x => x.id === ev.id);
 			if (r) {
@@ -882,6 +901,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			}
 			endAttempt(currentAttempt(s), ev.at);
 			restNow(job);
+			job.partNow = undefined;
 			job.toCorrect = [];
 			s.trying = undefined;
 			s.attempts.push({ n: ev.n, start: ev.start, at: ev.at, actions: [], files: [], check: [] });
@@ -901,7 +921,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			if (a && ev.e === 'checking') {
 				restNow(job);
 			}
-			return !!a && applyToAttempt(a, ev, inFull, servedNow(job));
+			return !!a && applyToAttempt(a, ev, inFull, { serves: servedNow(job), part: job.partNow });
 		}
 		default:
 			// a kind of a newer version, read from a log
@@ -1093,14 +1113,14 @@ function applyToCases(s: IJobStep, ev: EventOf<'case' | 'case_before' | 'case_ou
 	return true;
 }
 
-function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'look_try' | 'got' | 'judge'>, inFull: JobNews['inFull'], serves: readonly string[] | undefined): boolean {
+function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'look_try' | 'got' | 'judge'>, inFull: JobNews['inFull'], { serves, part }: Pick<IJobAction, 'serves' | 'part'>): boolean {
 	switch (ev.e) {
 		case 'action': {
 			const had = a.actions.find(x => x.no === ev.no);
 			if (had) {
 				Object.assign(had, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			} else {
-				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun, ...(serves ? { serves } : {}) });
+				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun, ...(serves ? { serves } : {}), ...(part !== undefined ? { part } : {}), at: ev.at });
 			}
 			return true;
 		}

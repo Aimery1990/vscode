@@ -39,6 +39,7 @@ const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
 	start: undefined, own_rules: undefined, phase: undefined, goal: undefined, question: undefined, req: undefined, task: undefined, use: undefined, reading: undefined, note: undefined, end: undefined, stage: undefined,
 	stage_now: { e: 'stage_now', id: 'S9' },
 	req_now: { e: 'req_now', working: ['R9'] },
+	part: { e: 'part', id: 'P1', title: ' ' },
 	reply: { e: 'reply', id: 'Q9', reply: 'yes' },
 	req_state: { e: 'req_state', id: 'R9', state: 'met' },
 	task_state: { e: 'task_state', task: 'T9', state: 'running' },
@@ -113,6 +114,29 @@ suite('AI-07 jobModel: events make the job', () => {
 		assert.deepStrictEqual(job.requirements.map(r => r.state), ['open', 'open', 'open'], 'nothing of it is a verdict');
 		apply(job, { e: 'end', state: 'stopped' });
 		assert.deepStrictEqual(copy(job.reqsNow), { ...none, worked: ['R1', 'R2', 'R3'] });
+	});
+
+	test('UI-246: a part of the work: what is done after it belongs to it, until the next part or attempt', () => {
+		const on = 'T1/S1';
+		const job = jobOf(...WORK, { e: 'req', id: 'R2', title: 'Blue', doneWhen: [] });
+		let no = 0;
+		const act = (n = 1) => {
+			const at = no += 1;
+			apply(job, { e: 'action', on, n, no: at, tool: 'read_file', target: 'a.txt', state: 'running' }, at);
+			apply(job, { e: 'action', on, n, no: at, tool: 'read_file', target: 'a.txt', state: 'ok' }, at + 50);
+			const a = currentAttempt(job.tasks[0].steps[0])!.actions.at(-1)!;
+			return [a.part, a.serves, a.at];
+		};
+		assert.deepStrictEqual(act(), [undefined, undefined, time(1)]);
+		assert.ok(apply(job, { e: 'part', id: 'P1', title: 'Make it', working: ['R2'] }, 3));
+		assert.deepStrictEqual([act(), act()], [[0, ['R2'], time(2)], [0, ['R2'], time(3)]]);
+		assert.ok(apply(job, { e: 'part', id: 'P2', title: 'Test it' }, 5));
+		assert.deepStrictEqual([act(), copy(job.reqsNow.working)], [[1, ['R2'], time(4)], ['R2']], 'without `working` nothing is said of the requirements');
+		apply(job, { e: 'attempt', on, n: 2, start: 'retry' });
+		assert.deepStrictEqual(act(2), [undefined, undefined, time(5)]);
+		// (the AI may count from 1 again)
+		assert.ok(apply(job, { e: 'part', id: 'P1', title: 'Correct it' }, 9));
+		assert.deepStrictEqual([act(2)[0], job.parts], [2, [{ id: 'P1', title: 'Make it', at: time(3) }, { id: 'P2', title: 'Test it', at: time(5) }, { id: 'P1', title: 'Correct it', at: time(9) }]]);
 	});
 
 	test('phase, goal and notes', () => {
@@ -304,8 +328,8 @@ suite('AI-07 jobModel: events make the job', () => {
 		apply(job, { e: 'action', on: 'T1/S1', n: 1, no: 12, tool: 'edit_file', target: 'page.html', state: 'ok', ms: 40, changed: ['page.html'] });
 		apply(job, { e: 'action', on: 'T1/S1', n: 1, no: 13, tool: 'run_command', target: 'npm test', state: 'failed', ms: 900 });
 		assert.deepStrictEqual(copy(a.actions), [
-			{ no: 12, tool: 'edit_file', on: 'page.html', why: 'the form', state: 'ok', ms: 40, changed: ['page.html'] },
-			{ no: 13, tool: 'run_command', on: 'npm test', state: 'failed', ms: 900 }
+			{ no: 12, tool: 'edit_file', on: 'page.html', why: 'the form', state: 'ok', ms: 40, changed: ['page.html'], at: time(100) },
+			{ no: 13, tool: 'run_command', on: 'npm test', state: 'failed', ms: 900, at: time(100) }
 		]);
 		apply(job, { e: 'report', on: 'T1/S1', n: 1, by: 'tool', text: 'The form is there', selfTest: ['opened it'], problems: ['no style'] }, 70);
 		assert.deepStrictEqual(copy(a.report), { by: 'tool', text: 'The form is there', selfTest: ['opened it'], problems: ['no style'], at: time(70) });

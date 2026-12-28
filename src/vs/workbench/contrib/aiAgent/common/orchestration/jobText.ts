@@ -544,6 +544,8 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 		}
 		case 'req':
 			return line('plan', `You asked for: ${ev.title} (${ev.id})`);
+		case 'part':
+			return line('work', `Now: ${ev.title}`);
 		case 'req_state': {
 			const r = job.requirements.find(x => x.id === ev.id);
 			return r && (ev.state !== 'open' || ev.now) ? line('test', `${r.id} ${r.title}: ${sentences(requirementLabel(ev), ev.missing ? `Missing: ${ev.missing}` : ev.why)}`) : undefined;

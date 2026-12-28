@@ -30,6 +30,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	stage: { has: { id: 'S2', title: 'The page', needs: ['S1'] }, may: {} },
 	stage_now: { has: { id: 'S2' }, may: {} },
 	req_now: { has: {}, may: { working: ['R1', 'R2'], worked: ['R3'], checking: ['R1'] } },
+	part: { has: { id: 'P1', title: 'Test in the dark theme' }, may: { working: ['R3', 'R4'] } },
 	req_state: { has: { id: 'R1', state: 'not_met' }, may: { now: 'correcting', why: 'T1 was not finished', missing: 'the page' } },
 	task: { has: { id: 'T2.1', title: 'Write', serves: ['R1', 'R2'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'repair' }, may: { parent: 'T2', why: 'It is needed', gives: ['page'], changes: ['src/a.ts'], repairs: 'T1', broke: ['T1/S1/C1'], proofs: ['node a.js | grep x', ''] } },
 	task_state: { has: { task: 'T1', state: 'queued' }, may: { why: 'Waits for its turn' } },
