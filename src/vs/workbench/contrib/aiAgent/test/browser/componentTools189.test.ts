@@ -43,8 +43,8 @@ suite('CI-189 components as tools, one tool list', () => {
 		assert.ok(allowedToolIds(['tickets.read']).has('anyagent_run_component'));
 	});
 
-	test('grid rows: Memory (Read, Change), Components (Run), Remote computers (SSH), Web requests', () => {
-		assert.deepStrictEqual(AI_AGENT_GRID_ROWS.map(r => r.label), ['Tickets', 'Templates', 'Files', 'Commands', 'Memory', 'Components', 'Remote computers (SSH)', 'Web requests']);
+	test('grid rows: Memory (Read, Change), Components (Run), Remote computers (SSH), Web requests, MCP tools (CI-310)', () => {
+		assert.deepStrictEqual(AI_AGENT_GRID_ROWS.map(r => r.label), ['Tickets', 'Templates', 'Files', 'Commands', 'Memory', 'Components', 'Remote computers (SSH)', 'Web requests', 'MCP tools']);
 		assert.strictEqual(permissionAt('memory', 'read')?.id, 'memory.read');
 		assert.strictEqual(permissionAt('memory', 'change')?.id, 'memory.change');
 		assert.strictEqual(permissionAt('components', 'run')?.id, 'components.run');

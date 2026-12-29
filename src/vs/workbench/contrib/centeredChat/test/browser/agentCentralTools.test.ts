@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IToolData, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_TOOL_IDS, describeAgentCentralToolsForPrompt, getAgentCentralToolIds, IAgentCentralToolSource } from '../../common/agentCentralTools.js';
 import { CenteredChatWidget } from '../../browser/centeredChatWidget.js';
-import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
+import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI } from '../../../aiAgent/common/aiAgentToolGroups.js';
 
 /*
  * CI-136: Agent Central gets every AnyAgent AI tool from ONE list (the same for Anthropic, OpenAI and Gemini); a
@@ -68,7 +68,9 @@ suite('CI-136 Agent Central tool list', () => {
 		assert.ok(!/Rows of a Data Table card: anyagent_operate_ticket_table/.test(prompt));
 		assert.ok(!/text, textarea, select \/ multiselect with options/.test(prompt), 'no hand-written component list');
 		// the permissions of an AI Agent card come from the permission list
-		assert.ok(prompt.includes(AI_AGENT_PERMISSIONS.map(p => p.id).join(', ')));
+		assert.ok(prompt.includes(PERMISSION_IDS_FOR_AI.join(', ')));
+		// CI-310: nothing about MCP tools (an answer adds it only when the user has MCP servers)
+		assert.ok(!/mcp/i.test(prompt));
 		assert.ok(prompt.includes(`a new card has ${DEFAULT_AI_AGENT_PERMISSIONS.join(', ')}`));
 		// CI-144: building a workflow from a description
 		assert.match(prompt, /BUILDING A WORKFLOW FROM A DESCRIPTION/);

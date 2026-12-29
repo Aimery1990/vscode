@@ -30,6 +30,7 @@ import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, miss
 import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
 import { addVariablesToInputs, ambiguousVariablesSentence, findUndefinedCardVariables, inputCandidateNames, setInCodeSentences, usedByMap, variableKey } from '../../common/selfContainedInputs.js';
 import { templateModelCards } from '../../../workflowsManager/common/workflowModelCards.js';
+import { mcpTickByAi } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { provenUserSaid, userWordsOf } from '../../../aiAgent/common/userSaid.js';
 
 export const ListCustomModulesToolId = 'anyagent_list_custom_modules';
@@ -1114,6 +1115,10 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						normalizeCardProseSettings(cleanField, merged, `fields[${idx}]`, textNormalized);
 						// CI-176: AI Agent limits below the defaults are raised to them unless user_said quotes the user
 						if (fieldType === 'ai_agent') {
+							const mcpTick = mcpTickByAi(cleanField, existingFieldMatch);
+							if (mcpTick) {
+								return toolError(`fields[${idx}]: ${mcpTick}`);
+							}
 							floorTemplateAgentLimits(cleanField, merged, f, existingFieldMatch, limitsAdjusted);
 							// CI-197: an old useWorkspaceMemory becomes the Read memory tick; a list given here is saved as it is
 							settleAiAgentMemoryTicks(cleanField as unknown as Record<string, unknown>, merged);

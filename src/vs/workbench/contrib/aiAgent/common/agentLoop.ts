@@ -47,6 +47,8 @@ export interface IAgentLoopTool {
 	 * not sent yet stays out of the requests until the model asks for the group (anyagent_tool_help) or calls the tool.
 	 */
 	readonly group?: string;
+	/** CI-310: what a group that is not one of toolSlim.ts holds (the tools of one MCP server). */
+	readonly groupWhat?: string;
 	/** CI-218: the tool's full guide (its long description and every parameter's full text), given by anyagent_tool_help. */
 	readonly guide?: string;
 }

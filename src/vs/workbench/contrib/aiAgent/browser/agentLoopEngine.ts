@@ -83,7 +83,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	/** The tools the model gets now: the sent groups (with the step fields once there is a plan) and anyagent_tool_help. */
 	const currentTools = (): IAgentLoopTool[] => {
 		const tools = request.tools.filter(isSent).map(forModel);
-		return groupOpts ? [...tools, toolHelpTool(groupsNotSent(request.tools, sentGroups))] : tools;
+		return groupOpts ? [...tools, toolHelpTool(groupsNotSent(request.tools, sentGroups), request.tools)] : tools;
 	};
 	let modelTools: readonly IAgentLoopTool[] = currentTools();
 	/** CI-218: the tools whose full guide the model got in this run (asked for, or after a failed call). */

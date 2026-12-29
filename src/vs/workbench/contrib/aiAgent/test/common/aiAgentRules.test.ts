@@ -37,7 +37,7 @@ suite('CI-140 AI Agent rules', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_ONLY_TOOL_IDS], []);
 		const all = AI_AGENT_PERMISSIONS.flatMap(p => p.tools);
 		assert.deepStrictEqual(all.filter(id => !AGENT_CENTRAL_TOOL_IDS.includes(id)), []);
-		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run', 'memory.read', 'memory.change', 'components.run', 'ssh.run', 'web.request']);
+		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.map(p => p.id), ['tickets.read', 'tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run', 'templates.read', 'templates.create', 'templates.change', 'templates.delete', 'workspaces.read', 'workspaces.add', 'files.read', 'files.create', 'files.change', 'files.delete', 'commands.run', 'memory.read', 'memory.change', 'components.run', 'ssh.run', 'web.request', 'mcp.use']);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => p.scoped).map(p => p.id), ['tickets.create', 'tickets.change', 'tickets.delete', 'tickets.run']);
 		assert.deepStrictEqual(AI_AGENT_PERMISSIONS.filter(p => !p.changes).map(p => p.id), ['tickets.read', 'templates.read', 'workspaces.read', 'files.read', 'memory.read']);
 		assert.deepStrictEqual([...DEFAULT_AI_AGENT_PERMISSIONS], ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read']); // CI-171, CI-197
