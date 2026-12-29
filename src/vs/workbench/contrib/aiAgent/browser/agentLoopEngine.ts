@@ -601,7 +601,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				return undefined;
 			}
 			stalls++;
-			if (!tracker && rounds && (changesMade >= MAX_CHANGES_WITHOUT_PLAN || stalls >= MAX_STALLS_PER_ITEM || callbacks.noProgress?.isSpent?.())) {
+			const isLast = !tracker && rounds && (changesMade >= MAX_CHANGES_WITHOUT_PLAN || stalls >= MAX_STALLS_PER_ITEM || !!callbacks.noProgress?.isSpent?.());
+			if (isLast && !await callbacks.noProgress?.getsFurther?.()) {
 				stallEnd = nothingLeft = true;
 				return undefined;
 			}

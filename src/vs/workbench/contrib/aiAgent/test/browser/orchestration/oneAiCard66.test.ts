@@ -120,16 +120,54 @@ suite('AI-66 a card with One AI on the computer', () => {
 		assert.ok(isOneAi(card.now().job!.events));
 	});
 
-	test('AI-82: the same search again and again, with another limit each time: it is asked four times, then it is stopped, and the run says why and what is open', async () => {
-		const { card } = await begin({ 'a.txt': 'green', 'long.txt': Array.from({ length: 300 }, (_, i) => `line ${i + 1} is ${(i + 1) * 7}`).join('\n') });
-		let reads = 0;
+	test('AI-82, AI-89: the same search again and again, with another limit each time: it is asked, and it is stopped only when another look says that it does not get further', async () => {
+		const run = async (looks: readonly string[]) => {
+			const { card } = await begin({ 'a.txt': 'green', 'long.txt': Array.from({ length: 300 }, (_, i) => `line ${i + 1} is ${(i + 1) * 7}`).join('\n') });
+			let reads = 0;
+			const looked: number[] = [];
+			const r = await card.run({
+				config: ONE, goal: 'Make it red.', work: {}, roles: { ...list, look: () => jsonReply({ wrong: [{ case: '1.1', what: 'It is green', seen: 'a.txt says: green', proof: 'has a.txt red' }] }) },
+				model: async req => {
+					const said = (req.body.messages as { content: unknown }[]).map(m => String(m.content));
+					if (said[0].startsWith('An AI works on a task for a user, with tools.')) {
+						assert.match(said[1], /ITS LAST CALLS, THE NEWEST AT THE END ===\n[^]*search_files \{"folder":"\/p","query":"line 2","max_results":1\d\d\}\n {3}-> /);
+						looked.push(reads);
+						return say(looks[Math.min(looked.length, looks.length) - 1]);
+					}
+					return req.body.tools ? act(['anyagent_search_files', { folder: '/p', query: 'line 2', max_results: 150 + ++reads }]) : say('I could not see it.');
+				}
+			});
+			const said = (card.transport.requests.at(-1)!.body.messages as { content: unknown }[]).map(m => String(m.content));
+			return { looked, r, now: [reads, r.stopReason, r.goalNotReached, said.filter(m => /You have done almost the same thing 1\d times/.test(m)).length, said.filter(m => m.startsWith('AnyAgent asks')).length, said.some(m => m.startsWith('CHANGE YOUR APPROACH'))] };
+		};
+		const NO = '{"new": "", "same": [], "further": false}';
+		const first = await run([NO]);
+		assert.deepStrictEqual([first.looked, first.now], [[26], [26, 'no_progress', true, 1, 4, false]], 'the answers are word for word the same too: it is asked at 6, 12, 18 and 20, and the fifth time is the end');
+		assert.match(String(first.r.output), /^Failed\. What you asked for does not work\.\nAnyAgent stopped the AI: its last calls only repeated what was there before\. [^\n]+\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.(?:\n|$)/);
+		const later = await run(['{"new": "line 2 was found", "same": [], "further": true}', 'I cannot say.', 'I cannot say.', NO]);
+		assert.deepStrictEqual([later.looked, later.now.slice(0, 2)], [[26, 33, 33, 39], [39, 'no_progress']], 'a yes, and a reply nobody can read (it is asked for the JSON once more): it goes on, and is looked at again at the next stall');
+	});
+
+	test('AI-89: calls that are never run, for their arguments are no JSON, count as repeats: whoever looks at the last calls sees them too', async () => {
+		const { card } = await begin({ 'a.txt': 'green' });
+		const looked: string[] = [];
+		let calls = 0;
 		const r = await card.run({
 			config: ONE, goal: 'Make it red.', work: {}, roles: { ...list, look: () => jsonReply({ wrong: [{ case: '1.1', what: 'It is green', seen: 'a.txt says: green', proof: 'has a.txt red' }] }) },
-			model: async req => req.body.tools ? act(['anyagent_search_files', { folder: '/p', query: 'line 2', max_results: 150 + ++reads }]) : say('I could not see it.')
+			model: async req => {
+				const said = (req.body.messages as { content: unknown }[]).map(m => String(m.content));
+				if (said[0].startsWith('An AI works on a task for a user, with tools.')) {
+					looked.push(said[1]);
+					return say('{"new": "", "further": false}');
+				}
+				calls++;
+				return req.body.tools ? { ...say('Now I write it.'), tools: [{ name: 'anyagent_write_file', args: {}, rawArgs: '{"path": "/p/a.txt", "content": red', id: `call_${calls}` }] } : say('I could not write it.');
+			}
 		});
-		const said = (card.transport.requests.at(-1)!.body.messages as { content: unknown }[]).map(m => String(m.content));
-		assert.deepStrictEqual([reads, r.stopReason, r.goalNotReached, said.filter(m => /You have done almost the same thing 1\d times/.test(m)).length, said.filter(m => m.startsWith('AnyAgent asks')).length, said.some(m => m.startsWith('CHANGE YOUR APPROACH'))], [26, 'no_progress', true, 1, 4, false], 'the answers are word for word the same too: it is asked at 6, 12, 18 and 20, and the fifth time is the end');
-		assert.match(String(r.output), /^Failed\. What you asked for does not work\.\nAnyAgent stopped the AI: its last calls brought nothing new, also after it was asked several times what the next one would bring\.\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.(?:\n|$)/);
+		assert.deepStrictEqual([r.stopReason, looked.length], ['no_progress', 1]);
+		const last = looked[0].slice(looked[0].indexOf('ITS LAST CALLS'));
+		assert.ok((last.match(/\n\d+\. write_file \{"path": "\/p\/a\.txt", "content": red\n {3}-> /g)?.length ?? 0) > 20, last);
+		assert.match(looked[0], /No file was changed so far\. Calls since then: \d\d\./);
 	});
 
 	// ----- Stop and Continue at every moment -----

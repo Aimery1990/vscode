@@ -491,7 +491,7 @@ export interface ICardWorker {
 	/** Everything the loop reports, for the screen and the log. `place.answers`: its text is the answer the user reads (without a place it is). */
 	onEvent(event: AgentLoopEvent, place?: IJobPlace): void;
 	takeToolExchanges(): readonly IAgentToolExchange[];
-	readonly noProgress: Required<Omit<INoProgressHost, 'once'>>;
+	readonly noProgress: Required<Omit<INoProgressHost, 'once' | 'getsFurther'>>;
 	/**
 	 * The checks of a text that need no model call (names that do not exist, files called done without a change, sums):
 	 * what is wrong with it. Each check says so only a few times; after that it leaves a notice, and nothing is wrong.

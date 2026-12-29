@@ -22,7 +22,8 @@ import { MAX_REPLANS_PER_ITEM, PLAN_ROUNDS } from './intentPlan.js';
  *
  * AI-89 (the user's decision): the program only notices and asks, the AI decides. So One AI gets no order any more: it is
  * asked what its last calls brought and what the next one will bring, and with an answer it goes on, with the same call too.
- * The end stays as it was, so that a real endless loop ends.
+ * Where it would end, another look of the same model says whether the work still gets further (getsFurther.ts): only a no is
+ * the end, else it is asked and looked at again at the next stall.
  */
 
 /** Changes of approach of a run without a plan before it ends (the same number as one item of a plan has). */
@@ -78,7 +79,7 @@ export function nothingLeftToTryMessage(notDone: readonly string[], wasAsked?: b
 export const NOTHING_LEFT_TO_TRY_NOTICE = 'The AI tried every change of approach and still got no further, so its tools were turned off and it writes what was done and what was not.';
 
 /** AI-89: the same of one that was only asked. Its answer says it too, where it failed. */
-export const STOPPED_REPEATING = 'AnyAgent stopped the AI: its last calls brought nothing new, also after it was asked several times what the next one would bring.';
+export const STOPPED_REPEATING = 'AnyAgent stopped the AI: its last calls only repeated what was there before. It was asked several times what the next one would bring, and another AI that read these calls found nothing new in them either.';
 
 /** The part under the answer of such a run (always there, whatever the model wrote). */
 export function notFinishedText(notDone: readonly string[]): string {

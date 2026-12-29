@@ -28,6 +28,7 @@ import { triedIn } from '../../common/orchestration/jobStages.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
 import { DISAGREE, faultIn, MAYBE_WRONG, NOT_SHOWN, SAYS_NOTHING, WAS_WRONG } from '../../common/orchestration/caseWords.js';
 import { COULD_NOT, isCaseOf, NO_COMMANDS, ONLY_READ, runOutcome } from '../../common/orchestration/failureText.js';
+import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/orchestration/getsFurther.js';
 import { checksIn, IWorkNow, LongChecks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
@@ -60,6 +61,7 @@ const COMPARE = `${TASK}-compare`;
 const READ = `${TASK}-read`;
 const STILL = `${TASK}-still-wrong`;
 const OWN = `${TASK}-own-results`;
+const FURTHER = `${TASK}-gets-further`;
 const AGAIN = `${TASK}-seen-again`;
 /** The model turns of the list: it may have to read what the request names. */
 const LIST_TURNS = 20;
@@ -224,6 +226,7 @@ class OneAi {
 	private text = '';
 	private slow = new SlowCommands();
 	private readonly longChecks = new LongChecks();
+	private readonly lastCalls = new LastCalls();
 	/** AI-83: what its calls gave. */
 	private readonly ownResults = new OwnResults();
 	/** What they showed not to be as asked for, and how many there were then. */
@@ -284,6 +287,7 @@ class OneAi {
 		try {
 			this.known = await host.gather(this.token).catch(() => []);
 			this.longChecks.goesOn(store.events.filter(e => e.e === 'action'));
+			this.lastCalls.isContinued = goesOn;
 			this.begin(goesOn);
 			this.listing = this.writeList().then(() => { this.isListed = true; });
 			result = await this.converse(goesOn ? goOnText(host.leftAt?.(TASK), openBefore) : host.context ? `What was before:\n${host.context}` : undefined);
@@ -368,7 +372,7 @@ class OneAi {
 			tokenLimit: () => budget.tokenLimitFor(TASK),
 			takeToolExchanges: worker.takeToolExchanges,
 			maskSaved: worker.maskSaved,
-			noProgress: { asks: true, isSpent: () => !!worker.isSpent?.(), repeated: () => worker.repeated(), restart: () => worker.approachChanged(), bind: holds => worker.bind(holds) },
+			noProgress: { asks: true, isSpent: () => !!worker.isSpent?.(), getsFurther: () => this.getsFurther(), repeated: () => worker.repeated(), restart: () => worker.approachChanged(), bind: holds => worker.bind(holds) },
 			onStepDone: host.onProgress ? state => host.onProgress!(TASK, () => {
 				const p = state().progress;
 				return [p.notes, p.recentSaved ?? p.recent].filter(x => !!x).join('\n\n');
@@ -425,6 +429,11 @@ class OneAi {
 			case 'tool_call': case 'tool_result': case 'sent_back': {
 				const { id, no, said } = this.numbered(ev.call);
 				const target = host.mask(callWords(ev.call));
+				if (ev.kind === 'tool_result') {
+					// (here, for it sees every call that is counted as a repeat: also one that was never run, and an answer that was refused)
+					const { changedFiles = [], made = [], text } = ev.outcome;
+					this.lastCalls.add(no, ev.call.name, ev.call.argsProblem?.raw ?? pointsSaid(ev.call).call.args, text, [...new Set([...changedFiles, ...made])], said);
+				}
 				if (ev.kind === 'tool_result' && !this.listed.has(no)) {
 					// (one that was never run: the list of all calls has it too)
 					this.listed.add(no);
@@ -731,6 +740,17 @@ class OneAi {
 		this.noteTold(`AnyAgent told the AI: ${oneLine(message)}`, `Its own last results show something else: ${points.map(n => `R${n}`).join(', ')}`);
 		this.worksOn(points);
 		return message;
+	}
+
+	/** AI-89: where a run that repeats itself would end. Only a clear "no" ends it; it is asked again at the next stall. */
+	private async getsFurther(): Promise<boolean> {
+		const { host } = this;
+		let is: ReturnType<typeof readGetsFurther>;
+		await this.aside(FURTHER, 'see whether the work still gets further', { systemPrompt: GETS_FURTHER_PROMPT, userMessage: this.lastCalls.request(host.userMessage), tools: [], maxSteps: 2 }, {
+			invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
+			onAnswer: reply => (is = readGetsFurther(reply)) ? undefined : 'Reply with the JSON only.'
+		}, () => is ? undefined : 'Its reply could not be read', this.token);
+		return is?.further !== false;
 	}
 
 	private judge(decision: 'continue' | 'retry', progress: 'progress' | 'partial', why: string, next?: string): void {

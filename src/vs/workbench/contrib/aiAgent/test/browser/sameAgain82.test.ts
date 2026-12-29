@@ -122,6 +122,27 @@ suite('AI-82 almost the same thing again and again', () => {
 		].join('\n'));
 	});
 
+	test('AI-89: where the run would end, another look says whether it gets further: it ends only at a no, and is looked at again at the next stall', async () => {
+		const run = async (further: readonly boolean[]) => {
+			const t = new NoProgressTracker(true);
+			const looked: number[] = [];
+			let calls = 0;
+			const transport = new FakeLlmTransport(r => r.body.tools ? { tools: [{ name: LOOK_AT_IMAGE_TOOL, args: LOOKS[calls % LOOKS.length] }] } : { text: 'It could not be seen.' });
+			const result = await runAgentLoop(transport, { provider: { providerId: 'custom-openai', model: 'm', apiKey: 'k', baseUrl: 'http://127.0.0.1:1/v1' }, systemPrompt: 'S', userMessage: 'Q', tools: [{ name: LOOK_AT_IMAGE_TOOL, description: 'l', inputSchema: { type: 'object', properties: {} } }], effort: 'default', maxSteps: 300 }, {
+				invokeTool: async c => {
+					calls++;
+					const text = picture(c.args as { path: string });
+					return { text, ...(t.onResult(c.name, text, false, c.args, true) === 'remind' ? { told: t.note } : {}) };
+				},
+				noProgress: { asks: true, isSpent: () => t.isSpent, getsFurther: async () => (looked.push(calls), further[looked.length - 1] ?? true), repeated: () => t.repeated, restart: () => t.restart(), bind: h => t.bind(h) }
+			}, CancellationToken.None);
+			const last = (transport.requests.at(-1)!.body.messages as { content: unknown }[]).map(m => String(m.content));
+			return [looked, calls, result.stopReason, last.filter(m => m.startsWith('AnyAgent asks')).length];
+		};
+		assert.deepStrictEqual(await run([false]), [[100], 100, 'no_progress', 3]);
+		assert.deepStrictEqual(await run([true, true, false]), [[100, 120, 140], 140, 'no_progress', 5], 'at a yes it is asked again, and goes on');
+	});
+
 	test('AI-89: another call with the same few words may well be something new: it counts only a tenth; the very same call counts', () => {
 		const searches = (n: number) => Array.from({ length: n }, (_, i) => ['anyagent_search_files', { folder: '/p', query: `name${'abcdefghijklmnopqrstuvwxyz'[i % 26]}${'xyz'[Math.floor(i / 26)]}` }, '{"success":true,"matches":[]}', true] as const);
 		assert.deepStrictEqual(said(searches(7), new NoProgressTracker()), [[4, 'remind'], [7, 'stalled']], 'as it was');

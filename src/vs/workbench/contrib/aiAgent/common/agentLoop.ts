@@ -419,6 +419,8 @@ export interface INoProgressHost {
 	readonly asks?: boolean;
 	/** AI-89: it was asked often enough about calls that are almost the same: this stall is the last one. */
 	isSpent?(): boolean;
+	/** AI-89: asked where a run that is asked would end now: whether the work still gets further, then it goes on. Must not throw. Undefined: it ends. */
+	getsFurther?(): Promise<boolean>;
 }
 
 /** What the caller of a loop provides. */
