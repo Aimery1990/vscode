@@ -446,7 +446,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" ran 4 times in a row, [^.]*\. That took 13 (?:of the 13 )?minutes/);
 		assert.ok(b.sent.some(t => /ran 4 times in a row[^]*Judge this anew before your next call/.test(t)), 'the one who works reads it');
 		// (AI-83: the word about the part of a check stands beside the result, and the page has nothing of it)
-		assert.ok(b.sent.some(t => /AnyAgent note: "check\.mjs" took 3 min 20 s\. Read each value/.test(t)) && !b.store.events.some(e => /took 3 min/.test(JSON.stringify(e))));
+		assert.ok(b.sent.some(t => /AnyAgent note: \\"check\.mjs\\" took 3 min 20 s\. Read each value/.test(t)) && !b.store.events.some(e => /took 3 min/.test(JSON.stringify(e))));
 	});
 	test('UI-250: that the AI was told is noted when it is handed over: after all calls of that reply, before the next one, and never when the run was stopped before', async () => {
 		const run = command('has a.txt red && node check.mjs');
