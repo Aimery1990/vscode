@@ -9,7 +9,7 @@ import { runOneAi } from '../../../browser/orchestration/oneAi.js';
 import { isOneAi, JobEvent } from '../../../common/orchestration/jobModel.js';
 import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
-import { act, EngineBench, IScript, read, say, tool, write } from './engineBench.js';
+import { act, EngineBench, IScript, IWorkTurn, read, say, tool, write } from './engineBench.js';
 
 const attempt = (command: string, before?: boolean) => ({ name: TRY_COMMAND_TOOL, args: { command, ...(before ? { before } : {}) } });
 const wrong = (proof?: string, more = {}) => ({ wrong: [{ case: '1.1', what: 'It says green', seen: 'a.txt says: green', ...(proof ? { proof } : {}) }], ...more });
@@ -119,6 +119,61 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 	test('a finding that is answered without a change stays open', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: () => wrong(), work: { T1: [act(write('a.txt', 'green')), say('It is done.'), say('It is done.')] } });
 		assert.deepStrictEqual([(await b.run(runOneAi)).stopReason, b.story('end')], ['no_progress', ['end not_done']]);
+	});
+
+	/** (fails, and prints what is in the file) */
+	const shows = act({ name: RUN_COMMAND_TOOL, args: { command: 'has a.txt nothing' } });
+	const notGreen = { not_as_asked: [{ n: 1, line: 'a.txt says: green', why: 'It has to be red' }] };
+
+	test('AI-83: what its own last results show not to be as asked goes back to work before anybody tries it, once', async () => {
+		const b = bench({ 'a.txt': 'blue' }, {
+			own: () => notGreen,
+			work: { T1: [act(write('a.txt', 'green')), shows, say('It is red, the check only reads it too early.'), act(write('a.txt', 'red')), shows, say('It is red now.')] }
+		});
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([r.finalText, r.stopReason, b.count('own'), b.count('T1'), b.count('look')], ['It is red now.', 'done', 1, 6, 1]);
+		assert.match(b.readBy('own'), /^=== THE REQUEST ===\nMake it red\n\n=== ITS POINTS ===\n1\. Make it red\n\n=== WHAT HIS LAST COMMANDS GAVE[^\n]*\n\[changed a\.txt\]\n\n\[command: has a\.txt nothing\] \(ended with 1\)\n[^\n]*green/);
+		assert.match(b.readBy('T1', 3), /^Before somebody else tries the work: your own last results do not show what was asked for\.\n- 1\. Make it red\n {2}What came out: a\.txt says: green\n {2}It has to be red\n/);
+		assert.deepStrictEqual(b.store.job.tasks[0].steps[0].attempts.map(a => a.told?.map(t => t.why)), [['Its own last results show something else: R1']]);
+		assert.deepStrictEqual(b.story('report', 'judge'), ['report text', 'rule: continue, progress'], 'nobody looked in between');
+	});
+
+	test('AI-83: the answer stays as it is when the results show nothing, when the reply cannot be read, or when the value stands nowhere', async () => {
+		for (const own of [{ not_as_asked: [] }, 'All of it is right.', { not_as_asked: [{ n: 1, line: 'it never became red' }] }, { status: 400, body: '{"error":{"message":"no"}}' }]) {
+			const b = bench({ 'a.txt': 'blue' }, { own: () => own, work: { T1: [act(write('a.txt', 'red')), shows, say('It is red now.')] } });
+			const r = await b.run(runOneAi);
+			assert.deepStrictEqual([r.finalText, r.stopReason, b.count('T1'), b.count('look')], ['It is red now.', 'done', 3, 1], JSON.stringify(own));
+		}
+	});
+
+	test('AI-83: nobody reads the results when nothing was changed, no command ran, none can run, or little of a limit is left', async () => {
+		const asked = async (turns: IWorkTurn[], over?: Partial<IJobHost>) => {
+			const b = bench({ 'a.txt': 'red' }, { work: { T1: [...turns, say('It is red.')] } }, over);
+			await b.run(runOneAi);
+			return b.count('own');
+		};
+		const changed = act(write('a.txt', 'red!'));
+		assert.deepStrictEqual([await asked([changed, shows]), await asked([shows]), await asked([changed]), await asked([changed, shows], { runCheck: undefined }), await asked([changed, shows], { limits: { maxSteps: 3 } })], [1, 0, 0, 0, 0]);
+	});
+
+	test('AI-83: when no second answer comes, the first one counts, and somebody looks at the work as ever', async () => {
+		const before = [act(write('a.txt', 'red')), act({ name: RUN_COMMAND_TOOL, args: { command: 'has a.txt green' } }), say('It is red.')];
+		const old = { not_as_asked: [{ n: 1, line: 'a.txt says: red', why: 'It has to be red' }] };
+		const again = act(write('b.txt', 'x'));
+		for (const [after, over] of [[Array(5).fill(again), { limits: { maxSteps: 8 } }], [[say(''), say('')], {}]] as const) {
+			const b = bench({ 'a.txt': 'blue' }, { own: () => old, work: { T1: [...before, ...after] } }, over);
+			const r = await b.run(runOneAi);
+			assert.deepStrictEqual([r.stopReason, b.count('own'), b.count('look'), b.store.job.tasks[0].steps[0].state], ['done', 1, 1, 'accepted'], `${after.length}`);
+			assert.match(r.finalText, /^It is red\./);
+		}
+	});
+
+	test('AI-83: an answer that has to come by a tool goes back with these words, and comes by the tool again', async () => {
+		const answer = act({ name: 'answer', args: { answer: { colour: 'red' } } });
+		const b = bench({ 'a.txt': 'blue' }, { own: () => notGreen, work: { T1: [act(write('a.txt', 'green')), shows, answer, act(write('a.txt', 'red')), answer] } }, { options: { maxWorkers: 1, verifyAnswersByReading: false, answerTool: 'answer' } });
+		const r = await b.run(runOneAi);
+		assert.match(b.readBy('T1', 3), /What came out: a\.txt says: green[^]*Then give your whole answer again by calling answer\. What is still open is not said to be done in it\./);
+		assert.deepStrictEqual([r.answer, b.count('look')], [{ colour: 'red' }, 1]);
 	});
 
 	test('AI-72: a project in the temporary folder is one like every other', async () => {

@@ -23,6 +23,7 @@ import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRe
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
 import { IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
+import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked } from '../../common/orchestration/ownResults.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
@@ -51,6 +52,7 @@ const LIST = `${TASK}-list`;
 const COMPARE = `${TASK}-compare`;
 const READ = `${TASK}-read`;
 const STILL = `${TASK}-still-wrong`;
+const OWN = `${TASK}-own-results`;
 const SAYS_NOTHING = 'The check says nothing about it';
 /** The model turns of the list: it may have to read what the request names. */
 const LIST_TURNS = 20;
@@ -175,6 +177,10 @@ class OneAi {
 	private text = '';
 	private slow = new SlowCommands();
 	private readonly longChecks = new LongChecks();
+	/** AI-83: what its calls gave, until somebody has read it. */
+	private ownResults: OwnResults | undefined = new OwnResults();
+	/** The answer that went back because of them. */
+	private inHand: { readonly text: string; readonly answer: { readonly value: unknown } | undefined } | undefined;
 	private readonly beganAt = Date.now();
 	/** What the one who works is told after this turn. */
 	private readonly toTell: { readonly text: string; readonly why: string }[] = [];
@@ -233,6 +239,11 @@ class OneAi {
 			this.listing = this.writeList().then(() => { this.isListed = true; });
 			result = await this.converse(goesOn ? goOnText(host.leftAt?.(TASK), openBefore) : host.context ? `What was before:\n${host.context}` : undefined);
 			result.notices.forEach(n => this.loopNotices.add(n));
+			if (this.inHand && !this.looked && this.notReached === undefined && !this.token.isCancellationRequested) {
+				// (AI-83: no second answer came, for it had no turns left: the first one counts, and somebody looks at the work as ever)
+				this.answer ??= this.inHand.answer;
+				await this.finished(this.inHand.text, this.token);
+			}
 		} catch (err) {
 			// a defect of the engine: the run ends, and what is done stays
 			const error = err instanceof Error ? err.message : String(err);
@@ -290,7 +301,7 @@ class OneAi {
 			longRun: { ...loop.longRun, get baseUserMessage() { return named() ? `${userMessage}\n\n${named()}` : userMessage; }, notes: ONE_AI_SUMMARY }
 		}, {
 			invokeTool: (call, t, b) => this.invoke(call, t, b),
-			onAnswer: (text, _budget, t) => this.answered(text, t),
+			onAnswer: (text, { stepsLeft }, t) => this.answered(text, t, stepsLeft !== 0),
 			onTurnEnd: async () => {
 				if (this.changedNow.size > this.noted.files && Date.now() - this.noted.at > NOTE_CHANGES_MS) {
 					await this.noteChanges();
@@ -393,7 +404,7 @@ class OneAi {
 			if (!formed.final) {
 				return formed;
 			}
-			const say = await this.finished(JSON.stringify(call.args.answer ?? call.args, null, 2), token);
+			const say = await this.finished(JSON.stringify(call.args.answer ?? call.args, null, 2), token, { value: call.args.answer });
 			if (say !== undefined) {
 				return { text: withLanguageRule(say, host.loop.languageRule), isError: true };
 			}
@@ -435,6 +446,9 @@ class OneAi {
 		const changed = [...new Set([...files, ...(outcome.made ?? [])])];
 		store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}), ...(outcome.notRun ? { notRun: notRunHead(outcome.notRun) } : {}) });
 		files.forEach(f => this.changedNow.add(f));
+		if (!outcome.blocked && !outcome.notRun) {
+			this.ownResults?.add(call, outcome.text, changed, host.readTools.some(t => t.name === call.name));
+		}
 		const again = outcome.blocked || outcome.notRun ? undefined : this.longChecks.result(no, call.name, call.args, outcome.text, Date.now() - started, changed, () => this.workNow());
 		if (again?.why !== undefined) {
 			this.toTell.push({ text: again.text, why: again.why });
@@ -562,7 +576,7 @@ class OneAi {
 	// ----- the answer -----
 
 	/** A reply without a tool call: the final answer, or what the model reads then. */
-	private async answered(text: string, token: CancellationToken): Promise<string | undefined | IAgentAnswerReply> {
+	private async answered(text: string, token: CancellationToken, canGoOn: boolean): Promise<string | undefined | IAgentAnswerReply> {
 		if (!text.trim()) {
 			return undefined;
 		}
@@ -579,7 +593,7 @@ class OneAi {
 				return this.say(`${got?.text ?? `Your answer was not accepted: ${parsed.error}.`} Give it by calling ${answerTool}.`);
 			}
 		}
-		const say = await this.finished(given, token);
+		const say = await this.finished(given, token, value, canGoOn);
 		this.answer = say === undefined ? value ?? this.answer : this.answer;
 		return say === undefined ? undefined : this.say(say);
 	}
@@ -589,10 +603,15 @@ class OneAi {
 	}
 
 	/** The AI says that it is finished. A text: what goes back to it, once. */
-	private async finished(text: string, token: CancellationToken): Promise<string | undefined> {
+	private async finished(text: string, token: CancellationToken, answer?: { readonly value: unknown }, canGoOn = true): Promise<string | undefined> {
 		const { store } = this;
 		this.text = text;
 		await this.noteChanges();
+		const shown = canGoOn ? await this.byOwnResults(token) : undefined;
+		this.inHand = shown === undefined ? undefined : { text, answer };
+		if (shown !== undefined) {
+			return shown;
+		}
 		store.add({ e: 'report', on: STEP, n: this.attempt.n, by: 'text', text: this.host.mask(text) });
 		store.add({ e: 'step_state', id: STEP, state: 'checking' });
 		store.add({ e: 'checking', on: STEP, n: this.attempt.n });
@@ -622,6 +641,31 @@ class OneAi {
 		this.beginAttempt('retry');
 		this.beginCorrections();
 		this.worksOn(look.findings.map(f => look.list.caseOf(f.id)!.point.n));
+		return message;
+	}
+
+	/** AI-83: before anybody tries the work, once: what its own last results show not to be as asked goes back to it. */
+	private async byOwnResults(token: CancellationToken): Promise<string | undefined> {
+		const { host, list, ownResults: results } = this;
+		if (!results?.any || this.looked || !host.runCheck || !(this.changedNow.size || this.did.length) || this.budget.isShort) {
+			return undefined;
+		}
+		this.ownResults = undefined;
+		await this.listing;
+		if (!list.isWritten || token.isCancellationRequested) {
+			return undefined;
+		}
+		let found: readonly INotAsAsked[] | undefined;
+		await this.aside(OWN, 'read what its own last results show', { systemPrompt: OWN_RESULTS_PROMPT, userMessage: ownResultsRequest({ message: host.userMessage, points: list.asked, results, language: host.language }), tools: [], maxSteps: 2 }, {
+			invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
+			onAnswer: reply => (found = readNotAsAsked(reply, list.asked, results)) ? undefined : 'Reply with the JSON only.'
+		}, () => found ? undefined : 'Its reply could not be read', token);
+		if (!found?.length || token.isCancellationRequested) {
+			return undefined;
+		}
+		const message = notAsAskedMessage(found, host.options.answerTool);
+		this.noteTold(`AnyAgent told the AI: ${oneLine(message)}`, `Its own last results show something else: ${[...new Set(found.map(f => `R${f.n}`))].join(', ')}`);
+		this.worksOn(found.map(f => f.n));
 		return message;
 	}
 
