@@ -191,6 +191,48 @@ suite('CI-202 read files by default, ask and go on', () => {
 		assert.strictEqual(closed, 1, 'answered: the notification is closed');
 	});
 
+	test('CI-308: with another program in front the system tells it once; a click stops the countdown, an answer takes it away', async () => {
+		const has = Object.getOwnPropertyDescriptor(document, 'hasFocus');
+		let front = false;
+		Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => front });
+		try {
+			const notifications = { prompt: () => ({ close: () => { }, updateMessage: () => { }, updateActions: () => { }, onDidClose: () => ({ dispose: () => { } }) }) } as unknown as INotificationService;
+			const told: { title: string; silent?: boolean }[] = [];
+			let gone = 0, focused = 0;
+			let click: (r: { supported: boolean; clicked: boolean }) => void = () => { };
+			const host = {
+				showToast: (o: { title: string; silent?: boolean }, t: CancellationToken) => { told.push(o); const l = t.onCancellationRequested(() => { gone++; l.dispose(); }); return new Promise<{ supported: boolean; clicked: boolean }>(res => click = res); },
+				focus: async () => { focused++; }
+			};
+			const ask = (id: string) => askCardPermission(notifications, { ...buildPermissionRequest({ id, key: id, asker: 'card', who: 'AI Agent "R"', refusal: refusal('folder', '/repo'), tool: 'anyagent_read_file', args: { path: '/repo/a.md' } }), autoAnswerMs: 5000 }, CancellationToken.None, 20, host);
+			const wait = () => new Promise(res => setTimeout(res, 100));
+
+			const first = ask('s1');
+			await wait();
+			assert.strictEqual(told.length, 1, 'once, however often it is looked at');
+			assert.strictEqual(told[0].silent, false, 'with the sound of the system');
+			assert.strictEqual(permissionRequests.isCounting('s1'), true);
+			click({ supported: true, clicked: true });
+			await wait();
+			assert.strictEqual(permissionRequests.isCounting('s1'), false, 'the click stops the countdown');
+			assert.strictEqual(focused, 1);
+			assert.strictEqual(permissionRequests.isWaiting('s1'), true, 'a click on it allows nothing');
+			permissionRequests.answer('s1', { answer: 'deny' });
+			await first;
+			await wait();
+			assert.strictEqual(gone, 1, 'answered: taken away');
+
+			front = true;
+			const second = ask('s2');
+			await wait();
+			assert.strictEqual(told.length, 1, 'AnyAgent is in front: nothing from the system');
+			permissionRequests.answer('s2', { answer: 'deny' });
+			await second;
+		} finally {
+			has ? Object.defineProperty(document, 'hasFocus', has) : delete (document as unknown as { hasFocus?: unknown }).hasFocus;
+		}
+	});
+
 	test('the card guard names the smallest grant from the arguments (Change templates for an existing template; scope)', async () => {
 		const ctx = { permissions: ['templates.read'] as never[], scope: 'ticket' as const, cardLabel: 'A', workspaceCode: 'SYN', workspaceFolder: '/ws', chainTicketIds: [], resolveTicketFolder: async () => undefined, templateExists: async () => true };
 		assert.deepStrictEqual(await smallestGuardGrant(ctx, 'anyagent_generate_custom_module', { module_id: 'm' }), { kind: 'permission', permission: 'templates.change' });

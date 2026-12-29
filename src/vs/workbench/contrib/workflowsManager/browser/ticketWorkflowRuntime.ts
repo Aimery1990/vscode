@@ -97,6 +97,7 @@ import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissions
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IHostService } from '../../../services/host/browser/host.js';
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
@@ -7164,7 +7165,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				coding,
 				// CI-202: a refused call asks the user (on the card and as a notification) and waits
 				// CI-202: loaded on first use, so the runtime still loads without a window (headless ticket runs)
-				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token),
+				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token, undefined, this.instantiationService.invokeFunction(a => a.get(IHostService))),
 				persistGrant,
 				// CI-208: the ticket sources of {"copy": ...} values (loaded on first use: the engine imports this runtime)
 				copySources: { read: async source => (await this._copySourceReader()).read(source) },

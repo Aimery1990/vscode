@@ -4,13 +4,15 @@
 
 import { allowNotAllowed, leftOutCallOf, notAllowedCallOf, whenAllowed } from '../common/leftOutCalls.js';
 import { $, append, isHTMLElement } from '../../../../base/browser/dom.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { FocusMode } from '../../../../platform/native/common/native.js';
+import { IHostService } from '../../../services/host/browser/host.js';
 import { closeOnEscapeAndOutsideClick, overlayHostOf } from '../../../browser/overlayHost.js';
 import { countdownAnswer, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT } from '../common/permissionRequest.js';
 import { allowedAlone } from '../common/unanswered.js';
@@ -516,9 +518,10 @@ export function isRequestVisible(id: string): boolean {
  * view (no editor shows that card, or the window is not focused), as a notification with the same answers, so a run
  * started by a workflow with nobody looking at the card still reaches the user. CI-231: the notification stays (toast
  * for the usual time, then in the bell) until the request is answered. An answer in one place removes the other.
- * Waits for the first click.
+ * Waits for the first click. CI-308: while another program is in front, `host` also shows it as a notification of the system,
+ * with its sound (both can be turned off there). A click on it stops the countdown and opens the request here.
  */
-export function askCardPermission(notifications: INotificationService | undefined, request: IPermissionRequest, token: CancellationToken, checkEveryMs = 1500): Promise<IPermissionAnswer> {
+export function askCardPermission(notifications: INotificationService | undefined, request: IPermissionRequest, token: CancellationToken, checkEveryMs = 1500, host?: Pick<IHostService, 'showToast' | 'focus'>): Promise<IPermissionAnswer> {
 	// CI-284: the countdown begins when the card or the notification is there
 	const answered = permissionRequests.ask(request, token, !!notifications);
 	if (!notifications) {
@@ -566,10 +569,28 @@ export function askCardPermission(notifications: INotificationService | undefine
 		h.updateMessage(message());
 		h.updateActions({ primary: afterPause.map(c => toAction({ id: `anyagent.permission.${c.label}`, label: c.label, run: () => { c.run(); if (!c.keepOpen) { h.close(); } } })) });
 	};
+	const system = new CancellationTokenSource();
+	let toldSystem = false;
+	const tellSystem = async () => {
+		if (!host || toldSystem || mainWindow.document.hasFocus()) {
+			return;
+		}
+		toldSystem = true;
+		try {
+			const { clicked } = await host.showToast({ title: `${plain.asks}`, body: [`${plain.title}.`, ...(counting() ? [`Click to answer. Without an answer it is decided in ${seconds} s.`] : ['Click to answer.'])].join('\n'), silent: false }, system.token);
+			if (clicked && permissionRequests.isWaiting(request.id)) {
+				review();
+				await host.focus(mainWindow, { mode: FocusMode.Force });
+			}
+		} catch {
+			// (the system shows none: the request is in the window all the same)
+		}
+	};
 	const update = () => {
 		if (!permissionRequests.isWaiting(request.id)) {
 			return;
 		}
+		void tellSystem();
 		showPaused();
 		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
 		if (seen) {
@@ -614,6 +635,7 @@ export function askCardPermission(notifications: INotificationService | undefine
 		mainWindow.clearInterval(timer);
 		mainWindow.clearTimeout(first);
 		said.dispose();
+		system.dispose(true);
 		handle?.close();
 		handle = undefined;
 	});
