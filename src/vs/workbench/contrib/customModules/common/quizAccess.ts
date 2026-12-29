@@ -10,6 +10,8 @@
  * - `quizPassword`: { salt, hash, iterations }: PBKDF2-SHA256 of the password. The password itself is never kept. It is a
  *   setting of its own, so a tool that writes `quizAccess` can neither set, change nor lose it. `null` on a ticket: this
  *   ticket has no password although its template has one.
+ * - `quizAttemptsAllowed` (CI-307): how often the quiz may be submitted, counted per card. Not set: no limit. `null` on a
+ *   ticket: no limit although its template has one.
  * - A stored value that cannot be read never opens the quiz: the state is then 'invalid', with the reason in plain words.
  */
 
@@ -26,6 +28,9 @@ export interface IQuizPassword {
 	readonly hash: string;
 	readonly iterations: number;
 }
+
+/** A whole number, 1 or more; `null`: no limit (said on the ticket); anything else is kept as it is and reported. */
+export type QuizAttemptsAllowed = number | string | null;
 
 export interface IQuizAccessSettings {
 	readonly quizAccess?: IQuizAccess;
@@ -150,6 +155,93 @@ export function quizGate(settings: IQuizAccessSettings, unlocked: boolean, now: 
 /** CI-305: the learner may see what was right after submitting (not set: yes). */
 export function quizShowsAnswers(settings: { readonly quizShowAnswers?: boolean }): boolean {
 	return settings.quizShowAnswers !== false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// How often it may be taken (CI-307)
+// ---------------------------------------------------------------------------------------------
+
+/** The stored limit; what cannot be read is kept as it is, so it is reported and does not count as "no limit". */
+export function normalizeQuizAttemptsAllowed(raw: unknown): QuizAttemptsAllowed | undefined {
+	if (raw === undefined || raw === null || typeof raw === 'number') {
+		return raw;
+	}
+	if (typeof raw !== 'string') {
+		return JSON.stringify(raw);
+	}
+	const text = raw.trim();
+	return text === '' ? undefined : text === 'null' ? null : /^\d+$/.test(text) ? Number(text) : text;
+}
+
+/** The limit as a number; undefined: none, or it cannot be read ({@link quizTries} says which). */
+export function quizAttemptLimit(allowed: unknown): number | undefined {
+	return typeof allowed === 'number' && Number.isSafeInteger(allowed) && allowed >= 1 ? allowed : undefined;
+}
+
+/** What is wrong with the stored limit, in plain words. */
+export function quizAttemptsProblem(allowed: QuizAttemptsAllowed | undefined): string | undefined {
+	return allowed === undefined || allowed === null || quizAttemptLimit(allowed) !== undefined ? undefined
+		: `The "Attempts allowed" number of this quiz cannot be read ("${String(allowed).slice(0, 60)}"), so it cannot be taken now. Set it again under "Edit questions".`;
+}
+
+/** The attempts kept with a ticket's card. */
+export interface IQuizCounted {
+	readonly quizAttempts?: number;
+	/** The count as it is stored, when it is not a whole number. */
+	readonly quizAttemptsUnreadable?: unknown;
+	readonly quizLastResult?: { readonly attempt: number; readonly submittedAt: string };
+}
+
+/** How many attempts were submitted. */
+export function quizAttemptsOf(state: IQuizCounted): number {
+	return state.quizAttempts ?? state.quizLastResult?.attempt ?? 0;
+}
+
+/** Names the last submitted attempt (not its later AI scores). */
+export function quizAttemptName(state: IQuizCounted): string {
+	return `${quizAttemptsOf(state)}|${state.quizLastResult?.submittedAt ?? ''}`;
+}
+
+export interface IQuizTries {
+	readonly used: number;
+	/** undefined: no limit, or it cannot be read (then `problem`). */
+	readonly limit?: number;
+	/** A new attempt may begin. */
+	readonly mayStart: boolean;
+	/** An attempt being taken may be submitted: also one that began before the limit was made smaller. */
+	readonly maySubmit: boolean;
+	readonly problem?: string;
+}
+
+/** May the quiz be taken (once more)? `begunAfter`: the {@link quizAttemptName} "Try again" was allowed at, if it was. */
+export function quizTries(settings: { readonly quizAttemptsAllowed?: QuizAttemptsAllowed }, state: IQuizCounted, begunAfter?: string): IQuizTries {
+	const used = quizAttemptsOf(state);
+	const allowed = settings.quizAttemptsAllowed;
+	if (allowed === undefined || allowed === null) {
+		return { used, mayStart: true, maySubmit: true };
+	}
+	const limit = quizAttemptLimit(allowed);
+	const problem = quizAttemptsProblem(allowed)
+		?? (state.quizAttemptsUnreadable !== undefined ? 'The number of attempts made cannot be read, so this quiz cannot be taken now. Click "Reset attempts" under "Edit questions" to start the count again.' : undefined);
+	if (limit === undefined || problem) {
+		return { used, ...(limit !== undefined ? { limit } : {}), mayStart: false, maySubmit: false, problem };
+	}
+	const mayStart = used < limit;
+	return { used, limit, mayStart, maySubmit: mayStart || begunAfter === quizAttemptName(state) };
+}
+
+/** The attempts in words, or undefined without a limit. `answering`: an attempt is being taken. */
+export function describeQuizTries(t: IQuizTries, answering: boolean): string | undefined {
+	if (t.limit === undefined || t.problem) {
+		return undefined;
+	}
+	const { used, limit } = t;
+	const n = (x: number) => `${x} attempt${x === 1 ? '' : 's'}`;
+	if (answering && t.maySubmit) {
+		return used >= limit ? `Attempt ${used + 1}. It was begun before the limit was changed to ${limit}, so it still counts.`
+			: `Attempt ${used + 1} of ${limit}${used + 1 < limit ? `, ${limit - used - 1} more after this one` : ', the last one'}`;
+	}
+	return used > limit ? `${n(used)} used, ${limit} allowed` : used === limit ? `${used} of ${limit} attempts used` : `${limit - used} of ${limit} attempts left`;
 }
 
 /** After closing time a submitted attempt can still be looked at, when its answers may be seen. */

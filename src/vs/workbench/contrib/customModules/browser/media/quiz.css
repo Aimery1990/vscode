@@ -924,6 +924,43 @@
 	color-scheme: dark;
 }
 
+/* CI-307: attempts allowed, Reset attempts */
+.quiz-access-attempts,
+.quiz-attempts-used,
+.quiz-attempts-question {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
+.quiz-attempts-allowed {
+	width: 6.5em;
+}
+
+.quiz-attempts-used:empty {
+	display: none;
+}
+
+.quiz-attempts-used > .quiz-done,
+.quiz-attempts-used > .quiz-warn {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.quiz-tries-over {
+	flex-wrap: wrap;
+}
+
+.quiz-tries-over > span:not(.codicon) {
+	flex: 1 1 240px;
+}
+
+.quiz-actions > .quiz-error {
+	flex: 1 1 100%;
+}
+
 /* the summary of this section is long: it goes on in a second line */
 .quiz-access-section > .quiz-fold-head > .quiz-fold-toggle {
 	flex-wrap: wrap;

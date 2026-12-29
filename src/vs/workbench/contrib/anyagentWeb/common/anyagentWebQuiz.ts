@@ -20,7 +20,7 @@
  */
 
 import { StringSHA1 } from '../../../../base/common/hash.js';
-import { canReviewQuiz, IQuizGate, QUIZ_PASSWORD_MAX_CHARS, QUIZ_SUBMIT_GRACE_MS, quizShowsAnswers } from '../../customModules/common/quizAccess.js';
+import { canReviewQuiz, describeQuizTries, IQuizGate, IQuizTries, QUIZ_PASSWORD_MAX_CHARS, QUIZ_SUBMIT_GRACE_MS, quizAttemptsOf, quizShowsAnswers } from '../../customModules/common/quizAccess.js';
 import {
 	describeQuizResult, effectiveQuizConfig, formatLocalTime, IQuizConfig, IQuizQuestion, IQuizResult, IQuizTicketValue, normalizeQuizTicketValue, pickQuizConfig,
 	QUIZ_COMPONENT_TYPE, questionPoints, QuizAnswer, QuizContent, QuizContentPart, QuizMediaKind, QuizQuestionType
@@ -68,11 +68,6 @@ export function quizOfTicket(field: IWebQuizField, stored: string | undefined, f
 	return { config, state };
 }
 
-/** The attempts saved so far. */
-export function quizAttempts(state: IQuizTicketValue): number {
-	return state.quizAttempts ?? state.quizLastResult?.attempt ?? 0;
-}
-
 /**
  * The card's stored value with a new state; every other key it holds stays as it is. `undefined` removes a key.
  */
@@ -88,7 +83,12 @@ export function quizValueWithState(stored: string | undefined, next: Pick<IQuizT
 	}
 	const { quizLastResult, quizAttempts, quizPlays } = next;
 	for (const [k, v] of Object.entries({ quizLastResult, quizAttempts: quizAttempts || undefined, quizPlays: quizPlays && Object.keys(quizPlays).length ? quizPlays : undefined })) {
-		if (v === undefined) { delete value[k]; } else { value[k] = v; }
+		if (v !== undefined) {
+			value[k] = v;
+		} else if (k !== 'quizAttempts' || normalizeQuizTicketValue(value)?.quizAttemptsUnreadable === undefined) {
+			// (a count that cannot be read stays, so it goes on being reported)
+			delete value[k];
+		}
 	}
 	return JSON.stringify(value);
 }
@@ -245,14 +245,28 @@ export interface IWebQuiz {
 	readonly access?: IWebQuizAccess;
 	/** CI-305: the learner may not see what was right: `result` then has no scores and answers. */
 	readonly answers_hidden?: boolean;
+	/** CI-307: only when the card has a limit of attempts. */
+	readonly tries?: IWebQuizTries;
 	/** With answers_hidden, after Submit: the written answers that are not scored yet. */
 	readonly to_score?: string[];
 }
 
+/** CI-307: how often the quiz may be taken; the texts are the desktop card's. */
+export interface IWebQuizTries {
+	readonly used: number;
+	readonly may_start: boolean;
+	readonly may_submit: boolean;
+	/** "Attempt 2 of 3, the last one" */
+	readonly answering_text?: string;
+	/** "1 of 3 attempts left" */
+	readonly text?: string;
+	readonly problem?: string;
+}
+
 /** CI-302: whether the questions may be seen now, and what the learner needs to know about it. Times: ms since 1970. */
 export interface IWebQuizAccess {
-	/** 'review': closed, the submitted attempt can be looked at. */
-	readonly state: 'open' | 'not-open-yet' | 'password' | 'closed' | 'review' | 'invalid';
+	/** 'review': closed, the submitted attempt can be looked at. 'no-attempts' (CI-307): it may not be taken and there is no result. */
+	readonly state: 'open' | 'not-open-yet' | 'password' | 'closed' | 'review' | 'invalid' | 'no-attempts';
 	/** This computer's clock when this was sent: the phone counts from it, not from its own. */
 	readonly now: number;
 	readonly opens_at?: number;
@@ -264,11 +278,18 @@ export interface IWebQuizAccess {
 	readonly auto?: boolean;
 }
 
-export function accessForWeb(gate: IQuizGate, config: IQuizConfig, state: IQuizTicketValue, now: number): IWebQuizAccess {
+export function triesForWeb(t: IQuizTries): IWebQuizTries | undefined {
+	return t.limit === undefined && !t.problem ? undefined : {
+		used: t.used, may_start: t.mayStart, may_submit: t.maySubmit,
+		...(t.problem ? { problem: t.problem } : { answering_text: describeQuizTries(t, true), text: describeQuizTries(t, false) })
+	};
+}
+
+export function accessForWeb(gate: IQuizGate, config: IQuizConfig, state: IQuizTicketValue, now: number, tries?: IQuizTries): IWebQuizAccess {
 	const review = canReviewQuiz(gate, config, !!state.quizLastResult);
 	const canUnlock = gate.locked && (gate.state === 'password' || canReviewQuiz({ ...gate, locked: false }, config, !!state.quizLastResult));
 	return {
-		state: review ? 'review' : gate.state, now,
+		state: review ? 'review' : gate.state === 'open' && tries && !tries.maySubmit && !state.quizLastResult ? 'no-attempts' : gate.state, now,
 		...(gate.from !== undefined ? { opens_at: gate.from } : {}), ...(gate.until !== undefined ? { closes_at: gate.until } : {}),
 		...(canUnlock ? { needs_password: true } : {}), ...(gate.problem ? { problem: gate.problem } : {}),
 		...(gate.state === 'closed' && state.quizLastResult?.auto ? { auto: true } : {})
@@ -370,7 +391,7 @@ export function quizForWeb(cardId: string, config: IQuizConfig, state: IQuizTick
 	const hidden = !quizShowsAnswers(config);
 	const toScore = hidden && r && !answering ? r.questions.filter(x => x.pending && all.some(q => q.id === x.id)).map(x => x.id) : [];
 	return {
-		card_id: cardId, rev: webQuizRev(questions), attempts: quizAttempts(state), questions,
+		card_id: cardId, rev: webQuizRev(questions), attempts: quizAttemptsOf(state), questions,
 		...(hidden ? { answers_hidden: true } : {}), ...(toScore.length ? { to_score: toScore } : {}),
 		...(r ? {
 			result: {

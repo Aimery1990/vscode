@@ -10,14 +10,15 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import {
 	applyOpenScore, contentText, formatLocalTime, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
-	IQuizResult, IQuizTicketValue, isContentEmpty, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
+	IQuizResult, IQuizTicketValue, isContentEmpty, normalizeQuizTicketValue, QuizCardState as IQuizState, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
 	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, hasQuizAnswers, quizOwnSettings, quizTotals, quizStemLine, quizTypeGroups, isQuizAnswered, normalizeQuestion, scoreQuiz, shuffledFor
 } from '../common/quizComponent.js';
 import {
-	canReviewQuiz, formatTimeLeft, fromLocalInput, hashQuizPassword, IQuizAccess, IQuizGate, IQuizPassword, QUIZ_LAST_MINUTES_MS, QUIZ_PASSWORD_MAX_CHARS, quizAccessProblem, quizGate,
-	quizPasswordProblem, quizShowsAnswers, quizTime, toLocalInput
+	canReviewQuiz, describeQuizTries, formatTimeLeft, fromLocalInput, hashQuizPassword, IQuizAccess, IQuizGate, IQuizPassword, QUIZ_LAST_MINUTES_MS, QUIZ_PASSWORD_MAX_CHARS, quizAccessProblem, quizAttemptLimit, quizAttemptName as attemptKey, quizAttemptsOf as attemptsOf, quizAttemptsProblem, quizGate,
+	quizPasswordProblem, quizShowsAnswers, quizTime, quizTries, toLocalInput
 } from '../common/quizAccess.js';
 import { renderQuizMatch } from './quizMatchView.js';
+import { inQuizTurn, noteQuizBegun, quizBegunAfter } from './quizTurns.js';
 import { isQuizUnlockedHere, tryQuizPassword, unlockQuizHere } from './quizUnlock.js';
 import {
 	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
@@ -34,7 +35,8 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
  * admin) and in the template designer (Edit only). Media are files under the ticket's attachments/ folder, shown from
  * blob URLs; the card is folded and opens level by level (UI-213: type, question, whole question); images enlarge on click; audio / video have their own play buttons so a Play limit can be kept.
  * Opening and closing time, password and "Show answers after submitting" (CI-302, CI-305): what may be seen now is decided by
- * `quizGate` (common/quizAccess.ts) each time the card is drawn and once a second.
+ * `quizGate` (common/quizAccess.ts) each time the card is drawn and once a second. "Attempts allowed" (CI-307): `quizTries`
+ * decides; a quiz with a limit is counted from the value the ticket has at that moment, in turn with AnyAgent Web.
  */
 
 export interface IQuizCardOptions {
@@ -51,6 +53,8 @@ export interface IQuizCardOptions {
 	readonly onSave: (value: IQuizTicketValue) => void;
 	/** UI-214: the card's value was saved in the ticket by something else (AnyAgent Web): the page goes on from this one. */
 	readonly onSavedElsewhere?: (stored: string) => void;
+	/** CI-307: the card's value as the ticket holds it now, once what the page is saving is written. */
+	readonly readSaved?: () => Promise<string | undefined>;
 	/** A quiz was submitted (the card's run mark). */
 	readonly onSubmitted?: (result: IQuizResult) => void;
 	readonly copyText?: (text: string) => void;
@@ -91,11 +95,6 @@ interface IQuizSession {
 	elsewhere?: IQuizState;
 }
 
-type IQuizState = Pick<IQuizTicketValue, 'quizLastResult' | 'quizAttempts' | 'quizPlays'>;
-
-const attemptsOf = (s: IQuizState) => s.quizAttempts ?? s.quizLastResult?.attempt ?? 0;
-/** Names an attempt (not its later AI scores). */
-const attemptKey = (s: IQuizState) => `${attemptsOf(s)}|${s.quizLastResult?.submittedAt ?? ''}`;
 const playsKey = (s: IQuizState) => JSON.stringify(Object.entries(s.quizPlays ?? {}).sort(([a], [b]) => a < b ? -1 : 1));
 const sameState = (a: IQuizState, b: IQuizState) => attemptKey(a) === attemptKey(b) && playsKey(a) === playsKey(b) && a.quizLastResult?.pending === b.quizLastResult?.pending && a.quizLastResult?.score === b.quizLastResult?.score;
 
@@ -172,17 +171,19 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			known.elsewhere = undefined;
 		} else {
 			// the page was drawn again from an older copy of the ticket
-			own = { ...own, quizLastResult: known.elsewhere.quizLastResult, quizAttempts: known.elsewhere.quizAttempts, quizPlays: known.elsewhere.quizPlays };
+			own = { ...own, quizLastResult: known.elsewhere.quizLastResult, quizAttempts: known.elsewhere.quizAttempts, quizAttemptsUnreadable: known.elsewhere.quizAttemptsUnreadable, quizPlays: known.elsewhere.quizPlays };
 		}
 	}
 	// the settings in use: the ticket's own win over the template's
 	const config: IQuizConfig = {
 		...template,
-		...Object.fromEntries(Object.entries(own).filter(([k, v]) => v !== undefined && !['quizLastResult', 'quizAttempts', 'quizPlays'].includes(k)))
+		...Object.fromEntries(Object.entries(own).filter(([k, v]) => v !== undefined && !['quizLastResult', 'quizAttempts', 'quizAttemptsUnreadable', 'quizPlays'].includes(k)))
 	};
 	config.quizQuestions = [...(config.quizQuestions ?? [])];
 	let lastResult: IQuizResult | undefined = own.quizLastResult;
-	let attempts = own.quizAttempts ?? lastResult?.attempt ?? 0;
+	let attempts = attemptsOf(own);
+	/** CI-307: the stored count when it cannot be read. */
+	let attemptsUnreadable = own.quizAttemptsUnreadable;
 	let plays: Record<string, number> = { ...(own.quizPlays ?? {}) };
 	let playsDirty = false;
 	const session: IQuizSession = known
@@ -201,8 +202,18 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const gateName = (g: IQuizGate) => `${g.state}|${g.locked}`;
 	/** What the card was drawn for. */
 	let gate = gateNow();
+	// ---------------- how often it may be taken (CI-307) ----------------
+	const stateNow = (): IQuizState => ({ quizLastResult: lastResult, quizAttempts: attempts, quizAttemptsUnreadable: attemptsUnreadable, quizPlays: plays });
+	const triesNow = () => quizTries(config, stateNow(), quizBegunAfter(cardKey));
+	/** Submit or Reset is on its way. */
+	let counting = false;
+	let submitButton: HTMLButtonElement | undefined;
+	/** Why the last submit was not counted. */
+	let notCounted: { sentence: string; raw?: string } | undefined;
+	/** Take: an answer can be given, or there is something of an attempt to show. */
+	const canShowTake = () => !!lastResult || triesNow().maySubmit || hasQuizAnswers(config.quizQuestions ?? [], session.answers);
 	/** The questions are on the card now (Take), or may be changed (Edit). */
-	const contentShown = () => view === 'edit' ? !gate.locked : gate.state === 'open' || canReviewQuiz(gate, config, !!lastResult);
+	const contentShown = () => view === 'edit' ? !gate.locked : gate.state === 'open' ? canShowTake() : canReviewQuiz(gate, config, !!lastResult);
 	/** What was right may be seen: always for the author (Edit). */
 	const answersVisible = () => contentShown() && (view === 'edit' || quizShowsAnswers(config));
 	let clocks: (() => void)[] = [];
@@ -222,6 +233,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			session.retaking = false;
 			for (const k of Object.keys(session.open ?? {})) { if (k.startsWith('t:')) { delete session.open![k]; } }
 		}
+	}
+	if (session.known !== undefined && !session.retaking && !own.quizLastResult && attemptsOf(own) < Number(session.known.split('|')[0])) {
+		// CI-307: the attempts were reset elsewhere: the answers of the attempt that is gone are not given again
+		session.answers = {};
 	}
 	// Take: answers of the attempt in progress; `shown` is the result shown under the questions (after Submit)
 	let answers = session.answers;
@@ -289,7 +304,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		session.genAt = genAt;
 		session.plays = plays;
 		if (attempts >= Number(session.known?.split('|')[0] ?? 0)) {
-			session.known = attemptKey({ quizLastResult: lastResult, quizAttempts: attempts });
+			session.known = attemptKey(stateNow());
 		}
 	};
 
@@ -299,7 +314,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 		const value: IQuizTicketValue = options.mode === 'template'
 			? { ...config }
-			: quizOwnSettings(template, config, { quizLastResult: lastResult, quizAttempts: attempts, quizPlays: plays });
+			: quizOwnSettings(template, config, stateNow());
 		seePlays();
 		session.elsewhere = undefined;
 		options.onSave(value);
@@ -325,10 +340,11 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		const key = options.sessionKey;
 		const listener = (state: IQuizState, stored: string) => {
 			options.onSavedElsewhere?.(stored);
-			const newAttempt = attemptKey(state) !== attemptKey({ quizLastResult: lastResult, quizAttempts: attempts });
+			const newAttempt = attemptKey(state) !== attemptKey(stateNow());
 			const answering = !shown && inProgress();
 			lastResult = state.quizLastResult;
 			attempts = attemptsOf(state);
+			attemptsUnreadable = state.quizAttemptsUnreadable;
 			plays = { ...(state.quizPlays ?? {}) };
 			playsDirty = false;
 			seePlays();
@@ -342,7 +358,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			}
 			if (newAttempt || shown) {
 				// (someone writing an answer here keeps the box they are in: only the Output changes then)
-				if (answering || view === 'edit') { remember(); renderOutput(); } else { render(); }
+				// (CI-307: it can no longer be submitted: said at once)
+				if ((answering && triesNow().maySubmit) || view === 'edit') { remember(); renderOutput(); accessChanged(); } else { render(); }
 			} else {
 				remember();
 			}
@@ -583,6 +600,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		clocks = [];
 		gate = gateNow();
 		const visible = contentShown();
+		if (view === 'take' && gate.state === 'open' && !shown && lastResult && !triesNow().maySubmit && !hasQuizAnswers(config.quizQuestions ?? [], answers)) {
+			// CI-307: no attempt is left, and none is being taken
+			shown = lastResult;
+		}
 		if (view === 'take' && gate.state === 'closed' && visible) {
 			// closed: only the submitted attempt can be looked at
 			shown = lastResult;
@@ -676,13 +697,14 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	};
 
 	// ---------------- not open yet, password, closed (CI-302) ----------------
-	const gateTitle = (g: IQuizGate) => view === 'edit' || g.state === 'password' ? 'Password needed' : g.state === 'not-open-yet' ? 'Not open yet' : g.state === 'closed' ? 'Closed' : 'Not available';
+	const gateTitle = (g: IQuizGate) => view === 'edit' || g.state === 'password' ? 'Password needed' : g.state === 'not-open-yet' ? 'Not open yet' : g.state === 'closed' ? 'Closed' : g.state === 'open' && !triesNow().problem ? 'No attempts left' : 'Not available';
 	const timeText = (t: number) => formatLocalTime(new Date(t).toISOString()).slice(0, 16);
 	const AUTO_SUBMITTED = 'Time was up, so the answers given until then were submitted automatically.';
 
 	/** What the card shows in place of the questions. */
 	const renderGate = (host: HTMLElement) => {
-		const panel = append(host, $('div.quiz-gate.acc-panel', { 'data-gate': view === 'edit' ? 'password' : gate.state }));
+		const noAttempts = view === 'take' && gate.state === 'open';
+		const panel = append(host, $('div.quiz-gate.acc-panel', { 'data-gate': view === 'edit' ? 'password' : noAttempts ? 'no-attempts' : gate.state }));
 		const title = (i: ThemeIcon, text: string) => append(panel, $('div.quiz-gate-title', { role: 'status' }, icon(i), $('span', undefined, text)));
 		if (view === 'edit') {
 			title(Codicon.lock, 'This quiz has a password');
@@ -691,6 +713,14 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				return;
 			}
 			renderPassword(panel, 'Enter it to change the questions and settings.');
+		} else if (noAttempts) {
+			const t = triesNow();
+			if (t.problem) {
+				append(panel, errorBox(t.problem));
+			} else {
+				title(Codicon.circleSlash, 'No attempts left');
+				append(panel, $('div.quiz-gate-score.quiz-tries', undefined, describeQuizTries(t, false) ?? ''));
+			}
 		} else if (gate.state === 'invalid') {
 			append(panel, errorBox(gate.problem ?? ''));
 		} else if (gate.state === 'not-open-yet') {
@@ -770,6 +800,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 
 	/** CI-302: opens, closes and submits by itself. */
 	const tick = () => {
+		if (counting) {
+			clocks.forEach(c => c());
+			return;
+		}
 		const next = gateNow();
 		if (next.state === 'closed' && answering()) {
 			submitQuiz(next.until);
@@ -786,7 +820,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		clocks.forEach(c => c());
 	};
 	/** Answers are being given and were not submitted yet. */
-	const answering = () => options.mode === 'ticket' && !options.readOnly && !shown && hasQuizAnswers(config.quizQuestions ?? [], answers);
+	const answering = () => options.mode === 'ticket' && !options.readOnly && !shown && triesNow().maySubmit && hasQuizAnswers(config.quizQuestions ?? [], answers);
 
 	/** CI-305: after submitting, when the answers may not be seen. */
 	const renderScoreOnly = (host: HTMLElement) => {
@@ -796,7 +830,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		append(panel, $('div.quiz-hint', undefined, 'The right answers of this quiz are not shown.'));
 		if (!options.readOnly) {
 			const actions = append(host, $('div.quiz-actions'));
-			append(actions, againButton());
+			renderAgain(actions);
 			if (shown?.pending) {
 				renderScorePending(host, actions);
 			}
@@ -842,6 +876,21 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		};
 	};
 
+	/** After submitting: "Try again" while another attempt is allowed, and how many are left (CI-307). */
+	const renderAgain = (actions: HTMLElement) => {
+		const t = triesNow();
+		if (t.mayStart) {
+			append(actions, againButton());
+		}
+		if (t.problem) {
+			append(actions, errorBox(t.problem));
+		}
+		const text = describeQuizTries(t, false);
+		if (text) {
+			append(actions, $('span.quiz-hint.quiz-tries', undefined, text));
+		}
+	};
+
 	const againButton = () => {
 		const again = accButton('Try again', 'secondary', { icon: Codicon.debugRestart, className: 'quiz-again-btn', attrs: { title: 'Answer the questions again (the last result stays until you submit)' } });
 		again.onclick = e => {
@@ -851,6 +900,11 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				tick();
 				return;
 			}
+			if (!triesNow().mayStart) {
+				render();
+				return;
+			}
+			noteQuizBegun(cardKey, attemptKey(stateNow()));
 			answers = {}; shown = undefined; plays = {}; foldAway('t:'); startedAt = now(); render(); saveNow();
 		};
 		return again;
@@ -881,6 +935,18 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			};
 			clocks.push(update);
 			update();
+		}
+		const tries = triesNow();
+		const triesText = submitted ? undefined : describeQuizTries(tries, true);
+		if (!submitted && !tries.maySubmit) {
+			// CI-307: submitted elsewhere, or the limit cannot be read, while answers were being given here
+			const lost = append(host, $('div.quiz-notice.quiz-tries-over', { role: 'status' }, icon(Codicon.warning), $('span', undefined, `${tries.problem ?? `The last attempt was used in the meantime (${triesText}).`} Your answers here cannot be submitted.`)));
+			if (lastResult && !options.readOnly) {
+				const show = append(lost, accButton('Show the last result', 'secondary', { small: true, className: 'quiz-show-result-btn', attrs: { title: 'Discards the answers given here' } }));
+				show.onclick = e => { e.preventDefault(); e.stopPropagation(); answers = {}; shown = lastResult; foldAway('t:'); render(); };
+			}
+		} else if (triesText) {
+			append(host, $('div.quiz-hint.quiz-tries', undefined, triesText));
 		}
 		const groups = quizTypeGroups(qs);
 		const flow = groups.flatMap(g => g.entries.map(e => ({ group: `t:g:${g.type}`, key: `t:q:${e.q.id}` })));
@@ -987,16 +1053,21 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		});
 		const actions = append(host, $('div.quiz-actions'));
 		if (!options.readOnly) {
-			if (!submitted) {
+			if (!submitted && tries.maySubmit) {
 				const submit = append(actions, accButton('Submit answers', 'primary', { icon: Codicon.check, className: 'quiz-submit-btn' }));
+				submitButton = submit;
+				submit.disabled = counting;
 				submit.onclick = e => { e.preventDefault(); e.stopPropagation(); submitQuiz(); };
 				const answered = append(actions, $('span.quiz-answered-line', { 'aria-live': 'polite' }));
 				const update = () => { answered.textContent = `${qs.filter(q => isQuizAnswered(q, answers[q.id])).length} of ${qs.length} answered`; };
 				refreshers.push(update);
 				update();
-			} else if (gate.state === 'open') {
-				append(actions, againButton());
+			} else if (submitted && gate.state === 'open') {
+				renderAgain(actions);
 			}
+		}
+		if (notCounted && !submitted && tries.maySubmit) {
+			append(host, errorBox(notCounted.sentence, notCounted.raw));
 		}
 		if (shown) {
 			append(actions, $('span.quiz-score-line', undefined, describeQuizResult(shown)));
@@ -1167,14 +1238,27 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			tick();
 			return;
 		}
-		const qs = config.quizQuestions ?? [];
+		if (config.quizAttemptsAllowed !== undefined && config.quizAttemptsAllowed !== null) {
+			void submitLimited(closedAt);
+			return;
+		}
+		const result = count(answers, closedAt);
+		save();
+		submitted(result, closedAt);
+	};
+	/** Scores the answers as the next attempt. */
+	const count = (given: Readonly<Record<string, QuizAnswer>>, closedAt?: number): IQuizResult => {
 		attempts += 1;
+		attemptsUnreadable = undefined;
 		const submittedAt = closedAt === undefined ? now() : Math.min(closedAt, now());
-		const result = scoreQuiz(qs, answers, { attempt: attempts, startedAt: Math.min(startedAt, submittedAt), submittedAt, ...(closedAt !== undefined ? { auto: true } : {}) });
+		const result = scoreQuiz(config.quizQuestions ?? [], given, { attempt: attempts, startedAt: Math.min(startedAt, submittedAt), submittedAt, ...(closedAt !== undefined ? { auto: true } : {}) });
 		lastResult = result;
 		shown = result;
 		foldAway('t:');
-		save();
+		return result;
+	};
+	const submitted = (result: IQuizResult, closedAt?: number) => {
+		notCounted = undefined;
 		options.onSubmitted?.(result);
 		if (closedAt !== undefined && view === 'edit') {
 			// (someone changes questions: the box they are in stays)
@@ -1183,6 +1267,103 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			renderOutput();
 		} else {
 			render();
+		}
+	};
+
+	/** CI-307: takes over the attempts the ticket has now (submitted or reset elsewhere). Fails when they cannot be read. */
+	const readState = async (): Promise<void> => {
+		if (!options.readSaved) {
+			return;
+		}
+		const stored = await options.readSaved();
+		const saved = normalizeQuizTicketValue(stored) ?? {};
+		if (attemptKey(saved) !== attemptKey(stateNow()) || saved.quizAttemptsUnreadable !== attemptsUnreadable) {
+			if (stored !== undefined) {
+				options.onSavedElsewhere?.(stored);
+			}
+			lastResult = saved.quizLastResult;
+			attempts = attemptsOf(saved);
+			attemptsUnreadable = saved.quizAttemptsUnreadable;
+			plays = { ...(saved.quizPlays ?? {}) };
+		}
+	};
+
+	/**
+	 * CI-307: a submit of a quiz with a limit: the attempts in the ticket are read, checked and written in one turn, so two
+	 * devices that submit at the same moment never get one attempt too many.
+	 */
+	const submitLimited = async (closedAt?: number) => {
+		if (counting) {
+			return;
+		}
+		counting = true;
+		notCounted = undefined;
+		if (submitButton) { submitButton.disabled = true; }
+		const mine = answers;
+		const given = { ...answers };
+		let result: IQuizResult | undefined;
+		try {
+			await inQuizTurn(options.env.ticketFolder, async () => {
+				await readState();
+				if (store.isDisposed || !triesNow().maySubmit) {
+					return; // (drawn again meanwhile: the answers are still there, nothing was counted)
+				}
+				result = count(given, closedAt);
+				save();
+				const name = attemptKey(stateNow());
+				await readState();
+				if (attemptKey(stateNow()) !== name) {
+					notCounted = { sentence: attempts >= result.attempt ? 'This quiz was submitted somewhere else at the same moment, so your answers were not counted. Submit again to count them as a new attempt.' : 'Your answers could not be saved in the ticket, so they were not counted. Submit them again.' };
+					result = undefined;
+				}
+			});
+		} catch (e) {
+			result = undefined;
+			notCounted = { sentence: 'The attempts made so far could not be read from the ticket, so your answers were not counted. Submit them again.', raw: (e as Error)?.message ?? String(e) };
+		}
+		counting = false;
+		if (result) {
+			if (store.isDisposed) {
+				// the page drew the card again meanwhile: the new one shows the result
+				for (const k of Object.keys(mine)) { delete mine[k]; }
+				quizListeners.get(options.sessionKey ?? '')?.forEach(l => l(stateNow(), JSON.stringify(quizOwnSettings(template, config, stateNow()))));
+				options.onSubmitted?.(result);
+			} else {
+				submitted(result, closedAt);
+			}
+			return;
+		}
+		shown = undefined;
+		if (!store.isDisposed) {
+			if (view === 'edit') { gate = gateNow(); remember(); renderOutput(); accessChanged(); } else { render(); }
+		}
+	};
+
+	/** CI-307: the author sets the count back to 0. `expected`: the attempt the question before it named. */
+	const resetAttempts = async (expected: string): Promise<'done' | 'changed'> => {
+		counting = true;
+		try {
+			return await inQuizTurn(options.env.ticketFolder, async () => {
+				await readState();
+				if (store.isDisposed || attemptKey(stateNow()) !== expected) {
+					return 'changed';
+				}
+				lastResult = shown = attemptsUnreadable = undefined;
+				attempts = 0;
+				plays = {};
+				answers = {};
+				notCounted = undefined;
+				startedAt = now();
+				session.known = attemptKey({});
+				save();
+				await readState();
+				if (attempts || lastResult) {
+					throw new Error('The ticket still has the attempts.');
+				}
+				return 'done';
+			});
+		} finally {
+			counting = false;
 		}
 	};
 
@@ -1406,17 +1587,21 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	};
 
 	// ---------------- Edit: times, password and answers (CI-302, CI-305) ----------------
+	/** CI-307: draws what the edit view says about the attempts again (submitted elsewhere meanwhile). */
+	let accessChanged = () => { };
 	const renderAccess = (host: HTMLElement, folded: boolean) => {
 		const ro = !!options.readOnly;
 		const info = $('span.quiz-fold-info');
 		const problem = quizAccessProblem(config.quizAccess);
-		const sec = fold(append(host, accSection('quiz-access-section')), 'e:access', [$('span.quiz-group-title', undefined, 'Times, password and answers'), info], !folded || !!problem).body;
+		const sec = fold(append(host, accSection('quiz-access-section')), 'e:access', [$('span.quiz-group-title', undefined, 'Times, password and answers'), info], !folded || !!problem || !!triesNow().problem).body;
 		const showInfo = () => {
 			const from = quizTime(config.quizAccess?.from);
 			const until = quizTime(config.quizAccess?.until);
+			const limit = quizAttemptLimit(config.quizAttemptsAllowed);
 			info.textContent = [
 				quizAccessProblem(config.quizAccess) ? 'times cannot be used' : from === undefined && until === undefined ? 'always open' : [from !== undefined ? `opens ${timeText(from)}` : '', until !== undefined ? `closes ${timeText(until)}` : ''].filter(Boolean).join(', '),
-				config.quizPassword ? 'password set' : 'no password', quizShowsAnswers(config) ? 'answers shown' : 'answers not shown'
+				config.quizPassword ? 'password set' : 'no password', quizShowsAnswers(config) ? 'answers shown' : 'answers not shown',
+				...(limit !== undefined ? [`${limit} attempt${limit === 1 ? '' : 's'} allowed`] : quizAttemptsProblem(config.quizAttemptsAllowed) ? ['attempts allowed cannot be read'] : [])
 			].join('; ');
 		};
 		/** On a ticket, "none" is said when the template has one. */
@@ -1541,6 +1726,109 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			saveNow();
 			renderOutput();
 		}));
+
+		// CI-307
+		const attemptsBox = append(sec, $('div.quiz-access-attempts'));
+		const allowedRow = append(attemptsBox, $('div.quiz-access-times'));
+		const allowedLabel = append(allowedRow, $('label.quiz-gen-opt', undefined, $('span', undefined, 'Attempts allowed')));
+		const allowedInput = append(allowedLabel, $<HTMLInputElement>('input.quiz-attempts-allowed', { type: 'number', min: '1', step: '1', placeholder: 'No limit', 'aria-label': 'Attempts allowed' }));
+		allowedInput.disabled = ro;
+		const allowedClear = accIconButton(Codicon.close, 'Clear "Attempts allowed"', undefined, 'quiz-attempts-clear');
+		if (!ro) {
+			append(allowedRow, allowedClear);
+		}
+		append(attemptsBox, $('div.quiz-hint', undefined, 'Empty: no limit. Each submit counts, here and on the phone together.'));
+		const allowedStatus = append(attemptsBox, $('div.quiz-status.quiz-attempts-status', { 'aria-live': 'polite' }));
+		const usedBox = append(attemptsBox, $('div.quiz-attempts-used'));
+		const drawAllowed = () => {
+			allowedInput.value = String(quizAttemptLimit(config.quizAttemptsAllowed) ?? '');
+			allowedClear.style.visibility = config.quizAttemptsAllowed === undefined || config.quizAttemptsAllowed === null ? 'hidden' : '';
+			const wrong = quizAttemptsProblem(config.quizAttemptsAllowed);
+			allowedStatus.replaceChildren(...(wrong ? [errorBox(wrong)] : []));
+		};
+		const keepAllowed = (next: number | undefined) => {
+			// (on a ticket, "no limit" is said when the template has one)
+			config.quizAttemptsAllowed = next ?? (options.mode === 'ticket' && template.quizAttemptsAllowed !== undefined && template.quizAttemptsAllowed !== null ? null : undefined);
+			drawAllowed();
+			showInfo();
+			saveNow();
+			drawUsed();
+		};
+		renderStore.add(addDisposableListener(allowedInput, 'change', () => {
+			const next = quizAttemptLimit(Number(allowedInput.value));
+			if (allowedInput.validity.badInput || (allowedInput.value !== '' && next === undefined)) {
+				allowedStatus.replaceChildren(errorBox('"Attempts allowed" must be a whole number, 1 or more. This change is not saved.'));
+				return;
+			}
+			keepAllowed(next);
+		}));
+		allowedClear.onclick = e => { e.preventDefault(); e.stopPropagation(); keepAllowed(undefined); };
+		/** How many were used, and Reset attempts (a ticket's card only). `asking`: the attempt the question is about. */
+		let asking: string | undefined;
+		let cancelReset: HTMLElement | undefined;
+		const drawUsed = (note?: HTMLElement) => {
+			clearNode(usedBox);
+			if (options.mode !== 'ticket' || (!attempts && !lastResult && attemptsUnreadable === undefined)) {
+				asking = undefined;
+				if (note) { append(usedBox, note); }
+				return;
+			}
+			const count = `${attempts} attempt${attempts === 1 ? '' : 's'}`;
+			if (asking === undefined || ro) {
+				const row = append(usedBox, $('div.quiz-password-row'));
+				append(row, $('span.quiz-password-state.quiz-attempts-count', undefined, attemptsUnreadable !== undefined ? 'The number of attempts made cannot be read.' : `${count} used on this ticket.`));
+				if (!ro) {
+					const reset = append(row, accButton('Reset attempts', 'secondary', { icon: Codicon.debugRestart, small: true, className: 'quiz-attempts-reset', attrs: { title: 'Asks first: the last result is deleted too' } }));
+					reset.onclick = e => { e.preventDefault(); e.stopPropagation(); asking = attemptKey(stateNow()); drawUsed(); cancelReset?.focus(); };
+				}
+				if (note) { append(usedBox, note); }
+				return;
+			}
+			if (note) { append(usedBox, note); }
+			const box = append(usedBox, $('div.quiz-notice.quiz-attempts-confirm', { role: 'alertdialog', 'aria-label': 'Reset attempts' }, icon(Codicon.warning)));
+			const text = append(box, $('div.quiz-attempts-question'));
+			append(text, $('div', undefined, `Set the count${attemptsUnreadable !== undefined ? '' : ` of ${count}`} back to 0?`));
+			append(text, $('div', undefined, lastResult ? `The last result is deleted with its answers: ${describeQuizResult(lastResult)}, submitted ${formatLocalTime(lastResult.submittedAt)}.` : 'There is no result to delete.'));
+			const row = append(text, $('div.quiz-password-row'));
+			const yes = append(row, accButton(lastResult ? 'Reset and delete the result' : 'Reset attempts', 'primary', { icon: Codicon.trash, small: true, className: 'quiz-attempts-confirm-yes' }));
+			const no = append(row, accButton('Cancel', 'secondary', { small: true, className: 'quiz-attempts-cancel' }));
+			cancelReset = no;
+			no.onclick = e => { e.preventDefault(); e.stopPropagation(); asking = undefined; drawUsed(); };
+			yes.onclick = async e => {
+				e.preventDefault();
+				e.stopPropagation();
+				if (counting) {
+					return;
+				}
+				yes.disabled = no.disabled = true;
+				let after: HTMLElement;
+				try {
+					if (await resetAttempts(asking!) === 'done') {
+						asking = undefined;
+						after = $('div.quiz-done', { role: 'status' }, icon(Codicon.check), $('span', undefined, 'The attempts were reset.'));
+					} else {
+						asking = attemptKey(stateNow());
+						after = $('div.quiz-warn', { role: 'status' }, icon(Codicon.info), $('span', undefined, 'The quiz was submitted or reset somewhere else meanwhile. This is what the ticket has now:'));
+					}
+				} catch (err) {
+					asking = undefined;
+					after = errorBox('The attempts could not be reset.', (err as Error)?.message ?? String(err));
+				}
+				if (!store.isDisposed) {
+					remember();
+					renderOutput();
+					if (usedBox.isConnected) { drawUsed(after); }
+				}
+			};
+		};
+		accessChanged = () => {
+			if (usedBox.isConnected) {
+				asking = undefined;
+				drawUsed();
+			}
+		};
+		drawAllowed();
+		drawUsed();
 		showInfo();
 	};
 

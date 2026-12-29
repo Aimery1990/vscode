@@ -41,6 +41,7 @@ import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescript
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
 import { aiWrittenCardValue, applyFieldPatch, cardValueObject } from '../../../customModules/common/freestyleCardSettings.js';
+import { quizValueWrittenByTool } from '../../../customModules/common/quizComponent.js';
 import { aiAgentValueWithoutSettings, floorAiAgentCardValue, freestyleSettingsAfterValueWrite, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig, setAiAgentSettingsOnField, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -2501,7 +2502,8 @@ export class TicketDataEngine {
 					// written go into the structure; on a template ticket an AI Prompt / TTS setting written is the ticket's own
 					const writtenObj = fieldDef.type !== 'ai_agent' ? cardValueObject(updates[rawPath]) : undefined;
 					if (writtenObj) {
-						const adjusted = aiWrittenCardValue(fieldDef.type, writtenObj, freestyle);
+						// (CI-307: a Quiz keeps its attempts, and its limits when the tool left them out)
+						const adjusted = aiWrittenCardValue(fieldDef.type, fieldDef.type === 'quiz' ? quizValueWrittenByTool(stored[storageKey], writtenObj, freestyle) : writtenObj, freestyle);
 						if (adjusted.structurePatch && schema) {
 							out.freestyleSchema ??= JSON.parse(JSON.stringify(schema)) as ICustomModule;
 							const target = out.freestyleSchema.fields?.find(f => f.id === fieldDef.id);

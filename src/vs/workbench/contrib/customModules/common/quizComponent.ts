@@ -11,7 +11,7 @@
  * (e.g. "quiz/map.png", "lecture.mp3").
  */
 
-import { IQuizAccess, IQuizPassword, normalizeQuizAccess, normalizeQuizPassword, quizShowsAnswers, quizTime } from './quizAccess.js';
+import { IQuizAccess, IQuizPassword, normalizeQuizAccess, normalizeQuizAttemptsAllowed, normalizeQuizPassword, QuizAttemptsAllowed, quizAttemptLimit, quizShowsAnswers, quizTime } from './quizAccess.js';
 
 export const QUIZ_COMPONENT_TYPE = 'quiz';
 /** Folder (under the ticket's attachments/) where the card stores the media it adds. */
@@ -133,6 +133,8 @@ export interface IQuizConfig {
 	quizPassword?: IQuizPassword | null;
 	/** CI-305: "Show answers after submitting"; only `false` turns it off. */
 	quizShowAnswers?: boolean;
+	/** CI-307: "Attempts allowed", a whole number; `null`: no limit on this ticket although its template has one. */
+	quizAttemptsAllowed?: QuizAttemptsAllowed;
 	targetProvider?: string;
 	targetModel?: string;
 	targetCredentialId?: string;
@@ -142,11 +144,16 @@ export interface IQuizConfig {
 export interface IQuizTicketValue extends IQuizConfig {
 	quizLastResult?: IQuizResult;
 	quizAttempts?: number;
+	/** CI-307: the stored `quizAttempts` when it is not a whole number (never stored under this name). */
+	quizAttemptsUnreadable?: unknown;
 	/** Plays used per question in the current attempt (for Play limit): { "<question id>": n }. */
 	quizPlays?: Record<string, number>;
 }
 
-export const QUIZ_CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'quizInstructions', 'quizAccess', 'quizPassword', 'quizShowAnswers', 'targetProvider', 'targetModel', 'targetCredentialId'];
+/** The learner's part of a ticket's value. */
+export type QuizCardState = Pick<IQuizTicketValue, 'quizLastResult' | 'quizAttempts' | 'quizAttemptsUnreadable' | 'quizPlays'>;
+
+export const QUIZ_CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'quizInstructions', 'quizAccess', 'quizPassword', 'quizShowAnswers', 'quizAttemptsAllowed', 'targetProvider', 'targetModel', 'targetCredentialId'];
 
 // ---------------------------------------------------------------------------------------------
 // Small helpers
@@ -531,6 +538,9 @@ export function quizConfigProblems(config: Readonly<Record<string, unknown>>): {
 			}
 		}
 	}
+	if (config.quizAttemptsAllowed !== undefined && config.quizAttemptsAllowed !== null && quizAttemptLimit(normalizeQuizAttemptsAllowed(config.quizAttemptsAllowed)) === undefined) {
+		out.push({ prop: 'quizAttemptsAllowed', message: 'must be a whole number, 1 or more (null: no limit)' });
+	}
 	if (config.quizGenerate !== undefined) {
 		const g = config.quizGenerate;
 		if (!isRecord(g)) {
@@ -619,6 +629,10 @@ export function pickQuizConfig(field: unknown): IQuizConfig {
 	if (typeof field.quizShowAnswers === 'boolean') {
 		out.quizShowAnswers = field.quizShowAnswers;
 	}
+	const allowed = normalizeQuizAttemptsAllowed(field.quizAttemptsAllowed);
+	if (allowed !== undefined) {
+		out.quizAttemptsAllowed = allowed;
+	}
 	for (const k of ['targetProvider', 'targetModel', 'targetCredentialId'] as const) {
 		const v = str(field[k]).trim();
 		if (v) {
@@ -668,6 +682,9 @@ export function normalizeQuizTicketValue(raw: unknown): IQuizTicketValue | undef
 	if (attempts !== undefined) {
 		out.quizAttempts = attempts;
 	}
+	if (v.quizAttempts !== undefined && !(attempts !== undefined && Number.isSafeInteger(attempts) && attempts >= 0)) {
+		out.quizAttemptsUnreadable = v.quizAttempts;
+	}
 	if (isRecord(v.quizPlays)) {
 		const plays: Record<string, number> = {};
 		for (const [k, n] of Object.entries(v.quizPlays)) {
@@ -694,7 +711,7 @@ export function effectiveQuizConfig(template: IQuizConfig, ticket: IQuizConfig |
 }
 
 /** What the ticket keeps of `next` settings: only what differs from the template, plus the learner's state. */
-export function quizOwnSettings(template: IQuizConfig, next: IQuizConfig, state?: Pick<IQuizTicketValue, 'quizLastResult' | 'quizAttempts' | 'quizPlays'>): IQuizTicketValue {
+export function quizOwnSettings(template: IQuizConfig, next: IQuizConfig, state?: QuizCardState): IQuizTicketValue {
 	const own: IQuizTicketValue = {};
 	for (const k of QUIZ_CONFIG_KEYS) {
 		const v = next[k];
@@ -708,10 +725,37 @@ export function quizOwnSettings(template: IQuizConfig, next: IQuizConfig, state?
 	if (state?.quizAttempts) {
 		own.quizAttempts = state.quizAttempts;
 	}
+	if (state?.quizAttemptsUnreadable !== undefined) {
+		// (it stays until the attempts are reset or counted anew)
+		(own as Record<string, unknown>).quizAttempts = state.quizAttemptsUnreadable;
+	}
 	if (state?.quizPlays && Object.keys(state.quizPlays).length) {
 		own.quizPlays = state.quizPlays;
 	}
 	return own;
+}
+
+/**
+ * CI-307: a whole card value an AI tool writes in place of `stored`. What the card counts (attempts, last result, plays) and
+ * the password are not the tool's: they stay as they are. On a template ticket the times, "Show answers after submitting"
+ * and "Attempts allowed" stay too when the tool leaves them out (on a Freestyle ticket they are in its structure).
+ */
+export function quizValueWrittenByTool(stored: unknown, written: Readonly<Record<string, unknown>>, freestyle: boolean): Record<string, unknown> {
+	const parsed = parseMaybeJson(stored);
+	const old = isRecord(parsed) ? parsed : {};
+	const out = { ...written };
+	for (const k of ['quizAttempts', 'quizLastResult', 'quizPlays', 'quizPassword']) {
+		delete out[k];
+		if (old[k] !== undefined && !(freestyle && k === 'quizPassword')) {
+			out[k] = old[k];
+		}
+	}
+	for (const k of freestyle ? [] : ['quizAccess', 'quizShowAnswers', 'quizAttemptsAllowed']) {
+		if (out[k] === undefined && old[k] !== undefined) {
+			out[k] = old[k];
+		}
+	}
+	return out;
 }
 
 // ---------------------------------------------------------------------------------------------

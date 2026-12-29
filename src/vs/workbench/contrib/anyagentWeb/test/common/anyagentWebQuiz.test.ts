@@ -4,9 +4,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { quizGate } from '../../../customModules/common/quizAccess.js';
+import { quizGate, quizTries } from '../../../customModules/common/quizAccess.js';
 import { IQuizConfig, IQuizQuestion, scoreQuiz } from '../../../customModules/common/quizComponent.js';
-import { accessForWeb, answersShown, findQuizField, findWebQuizMedia, gatedQuizForWeb, looksLikeQuizMedia, parseWebQuizRequest, QUIZ_HIDDEN_TEXT, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, stripQuizSecrets, webQuizMedia, webQuizTokens, webSubmitInTime } from '../../common/anyagentWebQuiz.js';
+import { accessForWeb, answersShown, findQuizField, findWebQuizMedia, gatedQuizForWeb, looksLikeQuizMedia, parseWebQuizRequest, QUIZ_HIDDEN_TEXT, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, stripQuizSecrets, triesForWeb, webQuizMedia, webQuizTokens, webSubmitInTime } from '../../common/anyagentWebQuiz.js';
 import { planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
 
 const text = (t: string) => [{ type: 'text' as const, text: t }];
@@ -96,6 +96,18 @@ suite('AnyAgent Web - Quiz (UI-214)', () => {
 		assert.strictEqual(findWebQuizMedia(hidden, result, 'q4', 's0')?.part.file, 'quiz/a.mp3');
 		// switched on later: the same attempt shows its answers
 		assert.ok(quizForWeb('quiz', { ...hidden, quizShowAnswers: true }, { quizLastResult: scored }, false, same).result!.answers!.q1.right);
+	});
+
+	test('CI-307: the limit: what the phone is told; without a result and an attempt left nothing of the quiz', () => {
+		assert.strictEqual(triesForWeb(quizTries({}, { quizAttempts: 3 })), undefined);
+		assert.deepStrictEqual(triesForWeb(quizTries({ quizAttemptsAllowed: 3 }, { quizAttempts: 1 })), { used: 1, may_start: true, may_submit: true, answering_text: 'Attempt 2 of 3, 1 more after this one', text: '2 of 3 attempts left' });
+		assert.deepStrictEqual(triesForWeb(quizTries({ quizAttemptsAllowed: 1 }, { quizLastResult: result })), { used: 1, may_start: false, may_submit: false, answering_text: '1 of 1 attempts used', text: '1 of 1 attempts used' });
+		assert.ok(/cannot be read/.test(triesForWeb(quizTries({ quizAttemptsAllowed: 'x' }, {}))?.problem ?? ''));
+		const access = (allowed: number | string, state: object) => { const c: IQuizConfig = { ...config, quizAttemptsAllowed: allowed }; return accessForWeb(quizGate(c, false, 5), c, state, 5, quizTries(c, state)); };
+		assert.deepStrictEqual([access(1, {}).state, access(1, { quizAttempts: 1 }).state, access(1, { quizLastResult: result }).state, access('x', {}).state], ['open', 'no-attempts', 'open', 'no-attempts']);
+		assert.deepStrictEqual(gatedQuizForWeb('quiz', access(1, { quizAttempts: 1 }), { quizAttempts: 1 }), { card_id: 'quiz', rev: '', attempts: 0, questions: [], access: { state: 'no-attempts', now: 5 } });
+		// a count that cannot be read is not taken away by another save
+		assert.strictEqual(quizValueWithState('{"quizAttempts":"many"}', { quizPlays: { a: 1 } }), '{"quizAttempts":"many","quizPlays":{"a":1}}');
 	});
 
 	test('CI-302: the password hash is in no other answer to the website', () => {

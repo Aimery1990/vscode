@@ -9,7 +9,6 @@
  * once. An open ticket page of this window takes the new state over at once.
  */
 
-import { SequencerByKey } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -19,9 +18,10 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { noteQuizSavedElsewhere } from '../../customModules/browser/quizComponentView.js';
 import { mimeOf, scoreOpenAnswerWithAi } from '../../customModules/browser/quizEngine.js';
+import { inQuizTurn, noteQuizBegun, quizBegunAfter } from '../../customModules/browser/quizTurns.js';
 import { quizCardKey, tryQuizPassword } from '../../customModules/browser/quizUnlock.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
-import { quizGate, quizPasswordName } from '../../customModules/common/quizAccess.js';
+import { quizAttemptName, quizAttemptsOf, quizGate, quizPasswordName, quizTries } from '../../customModules/common/quizAccess.js';
 import { applyOpenScore, IQuizTicketValue, isSafeMediaFile, QUIZ_TEMPLATE_MEDIA_SUFFIX, scoreQuiz } from '../../customModules/common/quizComponent.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -32,7 +32,7 @@ import { readTicketFileResolved } from '../../workspacesExplorer/browser/ticketF
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
 import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
-import { accessForWeb, findQuizField, findWebQuizMedia, gatedQuizForWeb, looksLikeQuizMedia, quizAttempts, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, WEB_QUIZ_MEDIA_CHUNK_BYTES, WEB_QUIZ_MEDIA_MAX, WebQuizRequest, webQuizRefusal, webQuizRev, webSubmitInTime } from '../common/anyagentWebQuiz.js';
+import { accessForWeb, findQuizField, findWebQuizMedia, gatedQuizForWeb, looksLikeQuizMedia, quizForWeb, quizOfTicket, quizValueWithState, readWebQuizAnswers, sameQuizAnswers, triesForWeb, WEB_QUIZ_MEDIA_CHUNK_BYTES, WEB_QUIZ_MEDIA_MAX, WebQuizRequest, webQuizRefusal, webQuizRev, webSubmitInTime } from '../common/anyagentWebQuiz.js';
 import { ANYAGENT_WEB_RUN_BY_NAME } from '../common/anyagentWebRequests.js';
 import { scheduleValueKey, setTicketMdCustomValue } from '../common/anyagentWebSchedule.js';
 import { AnyAgentWebActions, IFoundTicket } from './anyagentWebActions.js';
@@ -47,7 +47,6 @@ type RequestOf<A extends WebQuizRequest['action']> = Extract<WebQuizRequest, { a
 interface IQuizScoring { readonly state: 'running' | 'failed'; readonly error?: string }
 
 export class AnyAgentWebQuiz {
-	private readonly changes = new SequencerByKey<string>();
 	private readonly playIds = new Set<string>();
 	/** CI-302: the random name given for a right password → the card and the password it was for. */
 	private readonly unlocks = new Map<string, string>();
@@ -81,7 +80,7 @@ export class AnyAgentWebQuiz {
 		if (refused) {
 			throw new Error(refused);
 		}
-		const inTurn = <T>(task: () => Promise<T>) => this.changes.queue(ticketRunKey(t.folder), task);
+		const inTurn = <T>(task: () => Promise<T>) => inQuizTurn(t.folder, task);
 		switch (r.action) {
 			case 'unlock': return this.unlock(t, r);
 			case 'submit': return inTurn(() => this.submit(t, r, arrived));
@@ -118,13 +117,18 @@ export class AnyAgentWebQuiz {
 		return quizGate(q.config, !!access && !!unlock && this.unlocks.get(access) === unlock, now);
 	}
 
+	/** CI-307: may it be taken (once more)? Counted here, whatever the phone says. */
+	private tries(t: IFoundTicket, q: Awaited<ReturnType<AnyAgentWebQuiz['load']>>) {
+		return quizTries(q.config, q.state, quizBegunAfter(quizCardKey(t.folder, q.id)));
+	}
+
 	/** The questions may not be seen (any more): a plain sentence for the calls that need them. */
 	private assertVisible(t: IFoundTicket, q: Awaited<ReturnType<AnyAgentWebQuiz['load']>>, access: string | undefined, alsoReview: boolean): void {
-		const state = accessForWeb(this.gate(t, q, access), q.config, q.state, 0).state;
+		const state = accessForWeb(this.gate(t, q, access), q.config, q.state, 0, this.tries(t, q)).state;
 		if (state === 'open' || (alsoReview && state === 'review')) {
 			return;
 		}
-		throw new Error(state === 'password' ? 'This quiz has a password. Refresh the page and enter it.' : state === 'not-open-yet' ? 'This quiz is not open yet.' : state === 'invalid' ? 'This quiz cannot be opened: its times or password cannot be read.' : 'This quiz is closed.');
+		throw new Error(state === 'no-attempts' ? 'This quiz cannot be taken any more.' : state === 'password' ? 'This quiz has a password. Refresh the page and enter it.' : state === 'not-open-yet' ? 'This quiz is not open yet.' : state === 'invalid' ? 'This quiz cannot be opened: its times or password cannot be read.' : 'This quiz is closed.');
 	}
 
 	/** The password. It is only compared: never logged, kept or sent back. */
@@ -150,15 +154,18 @@ export class AnyAgentWebQuiz {
 	private view(t: IFoundTicket, q: Awaited<ReturnType<AnyAgentWebQuiz['load']>>, name: string | undefined, answering: boolean, refused?: string): Record<string, unknown> {
 		const prefix = this.scoringKey(t, q.id, '');
 		const now = Date.now();
-		const access = accessForWeb(this.gate(t, q, name, now), q.config, q.state, now);
+		const counted = this.tries(t, q);
+		const access = accessForWeb(this.gate(t, q, name, now), q.config, q.state, now, counted);
+		const tries = access.state === 'open' || access.state === 'no-attempts' ? triesForWeb(counted) : undefined;
 		if (access.state !== 'open' && access.state !== 'review') {
-			return { ticket_id: t.ticketId, ...gatedQuizForWeb(q.id, access, q.state), can_take: !refused, ...(refused ? { cannot_take_reason: refused } : {}), scoring: {} };
+			return { ticket_id: t.ticketId, ...gatedQuizForWeb(q.id, access, q.state), ...(tries ? { tries } : {}), can_take: !refused, ...(refused ? { cannot_take_reason: refused } : {}), scoring: {} };
 		}
 		const limited = !!q.config.quizPassword || access.opens_at !== undefined || access.closes_at !== undefined;
 		return {
 			ticket_id: t.ticketId,
-			...quizForWeb(q.id, q.config, q.state, answering && access.state === 'open', maskSecretsInTextForWeb),
+			...quizForWeb(q.id, q.config, q.state, answering && access.state === 'open' && counted.maySubmit, maskSecretsInTextForWeb),
 			...(limited ? { access } : {}),
+			...(tries ? { tries } : {}),
 			can_take: !refused,
 			...(refused ? { cannot_take_reason: refused } : {}),
 			scoring: Object.fromEntries([...this.scoring].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v]))
@@ -186,12 +193,15 @@ export class AnyAgentWebQuiz {
 		if (!questions.length) {
 			throw new Error('This quiz has no questions, so there is nothing to submit.');
 		}
-		const attempts = quizAttempts(q.state);
+		const attempts = quizAttemptsOf(q.state);
 		const read = readWebQuizAnswers(questions, r.answers);
 		const sentTwice = !!last && r.attempt === last.attempt && read.ok && sameQuizAnswers(questions, last.answers, read.answers);
 		if (!webSubmitInTime(gate, arrived)) {
 			// (one that was counted in time and is asked about again is still counted)
 			return sentTwice ? { submitted: true, quiz: this.view(t, q, r.access, false) } : { submitted: false, reason: gate.state === 'closed' ? 'closed' : 'not_open', quiz: now };
+		}
+		if (!sentTwice && !this.tries(t, q).maySubmit) {
+			return { submitted: false, reason: 'used_up', quiz: now };
 		}
 		if (rev !== r.rev) {
 			return { submitted: false, reason: r.attempt > attempts ? 'changed' : 'elsewhere', quiz: now };
@@ -204,7 +214,7 @@ export class AnyAgentWebQuiz {
 			if (sentTwice) {
 				return { submitted: true, quiz: this.view(t, q, r.access, false) };
 			}
-			return { submitted: false, reason: 'elsewhere', quiz: now };
+			return { submitted: false, reason: r.attempt > attempts ? 'reset' : 'elsewhere', quiz: now };
 		}
 		// (one that arrives in the time allowed after closing was given before it)
 		const auto = gate.state === 'closed';
@@ -246,14 +256,16 @@ export class AnyAgentWebQuiz {
 	/** Try again: the plays start anew; the last result stays until the next submit. */
 	private async again(t: IFoundTicket, r: RequestOf<'again'>): Promise<unknown> {
 		let q = await this.load(t, r.cardId);
-		if (this.gate(t, q, r.access).state !== 'open') {
+		if (this.gate(t, q, r.access).state !== 'open' || !this.tries(t, q).mayStart) {
 			return { quiz: this.view(t, q, r.access, true) };
 		}
 		if (!q.state.quizLastResult) {
-			throw new Error('This quiz has not been submitted yet, so there is nothing to try again.');
+			// (the attempts were reset on the computer: the first one)
+			return { quiz: this.view(t, q, r.access, true) };
 		}
 		// asked again after a lost answer, or another attempt was submitted meanwhile: nothing to reset
-		if (r.attempt === quizAttempts(q.state) && Object.keys(q.state.quizPlays ?? {}).length) {
+		noteQuizBegun(quizCardKey(t.folder, q.id), quizAttemptName(q.state));
+		if (r.attempt === quizAttemptsOf(q.state) && Object.keys(q.state.quizPlays ?? {}).length) {
 			q = await this.save(t, q, { quizLastResult: q.state.quizLastResult, quizAttempts: q.state.quizAttempts, quizPlays: undefined });
 		}
 		return { quiz: this.view(t, q, r.access, true) };
@@ -340,7 +352,7 @@ export class AnyAgentWebQuiz {
 			void (async () => {
 				try {
 					const open = await scoreOpenAnswerWithAi({ fileService: this.fileService, credentialService: this.credentialService }, q.config, question, typeof answer === 'string' ? answer : '');
-					await this.changes.queue(ticketRunKey(t.folder), async () => {
+					await inQuizTurn(t.folder, async () => {
 						const now = await this.load(t, r.cardId);
 						const result = now.state.quizLastResult;
 						// another attempt was submitted meanwhile: this score is not its

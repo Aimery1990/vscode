@@ -21302,6 +21302,7 @@ ${rawErr}
 		if (!cards.length) { return; }
 		const entityUri = this._entityUri;
 		const ticketFolder = entityUri && !this._isPreviewMode ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
+		const quizTicketMd = this._isPreviewMode ? undefined : this._ticketFileUri;
 		const mod = this._lastCustomModule;
 		const templateMediaRoots: URI[] = [];
 		if (ticketFolder && mod?.id && !isFreestyleTicketType(this._entityType)) {
@@ -21370,6 +21371,12 @@ ${rawErr}
 							held[held[fieldKey] === undefined && fieldId && held[fieldId] !== undefined ? fieldId : fieldKey] = stored;
 						}
 					}
+				},
+				// CI-307: the attempts are counted from the ticket's file, after what the page is still writing
+				readSaved: !quizTicketMd ? undefined : async () => {
+					await this._saveChain;
+					const saved = parseTicketMdValues(await readTicketFileResolved(this._fileService, quizTicketMd, { form: 'exact' })).custom;
+					return saved[fieldKey] ?? (fieldId ? saved[fieldId] : undefined);
 				},
 				// (a submitted quiz is an answer, not a run of the ticket)
 				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs, undefined, false),
