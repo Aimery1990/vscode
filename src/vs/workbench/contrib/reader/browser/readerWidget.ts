@@ -133,6 +133,10 @@ export class ReaderWidget extends Disposable {
 	private autoplayClip: IReaderAudioClip | undefined;
 	/** DEMOW-0142 (fix 1): the row built for the autoplay clip, so a later render keeps the autoplay once. */
 	private autoplayPlayer: ReaderAudioPlayer | undefined;
+	/** DEMOW-0147 (the autoplay fix): the just-made clip as a plain record (fileName + text), so the autoplay
+	 * survives a re-draw of the card even when the card value holds a NEW clip object of the same reading (a save
+	 * writes the clip again, the Note child ticket replaces it). undefined: no reading waits to start. */
+	private pendingAutoplay: { fileName: string; text: string } | undefined;
 	/** DEMOW-0147: true once the row of the autoplay clip really started (its audio left `paused`): the intent is
 	 * then dropped from the card value, so a card that opens from it later makes no sound by itself. */
 	private autoplayStarted = false;
@@ -488,6 +492,7 @@ export class ReaderWidget extends Disposable {
 		// old card is lost then; a card drawn from a stored value with `autoplayClip` starts that clip by itself.
 		if (clip.fileName) {
 			this.autoplayClip = clip;
+			this.pendingAutoplay = { fileName: clip.fileName, text: clip.text }; // the intent survives a re-draw by value
 			this.autoplayPlayer = undefined; // the row of the next render is the one that starts by itself
 		}
 		// DEMOW-0142: a clip row without a note ticket is a message row (a "no speech model" hint or a failure);
@@ -539,7 +544,8 @@ export class ReaderWidget extends Disposable {
 		// the first one plays - neither stops the audio nor starts it from the beginning again. Only ONE row of a clip
 		// keeps an element (the one drawn for it last), so a clip drawn twice does not keep two audio elements.
 		const playing = this.audioPlayers.find(p => p.isPlaying);
-		const waiting = this.autoplayClip && !this.autoplayStarted && !playing ? this.audioPlayers.find(p => p.isPlayingClipOf(this.autoplayClip!)) : undefined;
+		const intentClip = this.pendingAutoplay ?? this.autoplayClip ?? (this.value.autoplayClip?.fileName ? { fileName: this.value.autoplayClip.fileName, text: this.value.autoplayClip.text } : undefined);
+		const waiting = intentClip && !this.autoplayStarted && !playing ? this.audioPlayers.find(p => p.clipValue.fileName === intentClip.fileName && p.clipValue.text === intentClip.text) : undefined;
 		const carriedBy = new Map<ReaderAudioPlayer, HTMLAudioElement>();
 		for (const p of [playing, waiting]) {
 			if (p && !carriedBy.has(p)) {
@@ -584,6 +590,12 @@ export class ReaderWidget extends Disposable {
 		if (storedAutoplay && !this.autoplayClip) {
 			this.autoplayClip = storedAutoplay; // a card drawn from a stored value takes its intent from the value
 		}
+		// DEMOW-0147 (the autoplay fix): the intent clip of this card, matched by fileName + text (a re-draw holds a
+		// NEW clip object of the same reading, so a reference match would lose the intent and draw the row ready).
+		const intent = this.pendingAutoplay
+			? (this.autoplayClip && this.autoplayClip.fileName === this.pendingAutoplay.fileName ? this.autoplayClip : undefined)
+			: (this.autoplayClip ?? (this.value.autoplayClip?.fileName ? { fileName: this.value.autoplayClip.fileName, text: this.value.autoplayClip.text } : undefined));
+		const isIntent = (clip: IReaderAudioClip): boolean => !!intent && clip.fileName === intent.fileName && clip.text === intent.text;
 		for (let i = 0; i < clips.length; i++) {
 			const clip = clips[i];
 			// DEMOW-0142 (fix 1) + DEMOW-0147: a clip whose row keeps its audio (the one that plays, the one the
@@ -598,11 +610,11 @@ export class ReaderWidget extends Disposable {
 			const alreadyDrew = this.audioPlayers.some(p => p !== player && p.isPlayingClipOf(clip));
 			// DEMOW-0147: the autoplay row is the row of the intent clip (the just-made one, or the one the stored
 			// value carries); a row drawn for it once is the one that starts, a re-render does not start it again.
-			const autoplay = (!!this.autoplayClip && clip === this.autoplayClip && this.autoplayPlayer === undefined) || alreadyDrew;
+			const autoplay = (isIntent(clip) && this.autoplayPlayer === undefined) || alreadyDrew;
 			// DEMOW-0147: a reading is drawn again while it is made and when its Note child ticket arrives; the row of
 			// the intent clip keeps the autoplay even when this card drew a row for it once already (the note refresh
 			// must not leave the reading without its start), while a re-draw of a card that only opens does not.
-			const autoplayRow = autoplay || (!!this.autoplayClip && clip === this.autoplayClip && !this.autoplayStarted);
+			const autoplayRow = autoplay || (isIntent(clip) && !this.autoplayStarted);
 			// DEMOW-0147 (a diagnostic, a recorded fact for a check): the row of this clip and how it was drawn
 			this.options.logService.info(`[Reader] row draw: ${clip.fileName} autoplayRow=${autoplayRow} autoplayStarted=${this.autoplayStarted} carried=${!!carriedBy.get(player)}`);
 			// DEMOW-0147 (diagnostic, a recorded fact): how the row was drawn (carried = it took the audio of the row
@@ -617,6 +629,8 @@ export class ReaderWidget extends Disposable {
 				player.adoptAudio(carried, autoplayRow);
 				this.carriedAudioElements.push(carried); // this row owns the element now
 			} else {
+				// DEMOW-0147: a row that is NOT carried (a re-draw of the card while the reading waits, or a card that
+				// only opens) loads its file; the autoplay row starts by itself, the others stay ready for a press.
 				void player.load(this.options.ticketFolder, autoplayRow);
 			}
 			// DEMOW-0147: the audio elements of an EARLIER draw that no row of this draw takes over (a row the user
@@ -634,7 +648,7 @@ export class ReaderWidget extends Disposable {
 			// opens from the saved value later makes no sound by itself. The watch is a short setTimeout chain (a
 			// check reads the DOM every 0.5 s; a long interval would only slow the page down) and stops with the card.
 			if (autoplayRow && !this.autoplayStarted) {
-				const watchIntent = this.autoplayClip;
+				const watchIntent = this.pendingAutoplay ?? (this.autoplayClip ? { fileName: this.autoplayClip.fileName, text: this.autoplayClip.text } : undefined);
 				let ticks = 0;
 				const watchStarted = () => {
 					if (!this.element.isConnected || this.autoplayStarted) {
@@ -644,8 +658,15 @@ export class ReaderWidget extends Disposable {
 					const a = player.audioNode();
 					if (a && !a.paused && a.currentTime > 0) {
 						this.autoplayStarted = true;
-						if (this.autoplayClip === watchIntent) {
+						// the intent is dropped by value, so a re-draw of the card does not start it a second time
+						if (this.pendingAutoplay && watchIntent && this.pendingAutoplay.fileName === watchIntent.fileName && this.pendingAutoplay.text === watchIntent.text) {
+							this.pendingAutoplay = undefined;
+						}
+						if (this.autoplayClip && watchIntent && this.autoplayClip.fileName === watchIntent.fileName && this.autoplayClip.text === watchIntent.text) {
 							this.autoplayClip = undefined; // the next save writes the value without the key
+						}
+						if (this.value.autoplayClip && watchIntent && this.value.autoplayClip.fileName === watchIntent.fileName && this.value.autoplayClip.text === watchIntent.text) {
+							this.value = { ...this.value, autoplayClip: undefined }; // a card drawn from the value later autoplays nothing
 						}
 						return;
 					}
@@ -695,9 +716,14 @@ export class ReaderWidget extends Disposable {
 		// value starts that clip by itself. Once its row really started (`autoplayStarted`), the key is dropped from
 		// the value this card hands back, so a card that only OPENS (a re-open, a tab switch back, a restart) from
 		// the saved value makes no sound by itself.
-		if (this.autoplayClip && !this.autoplayStarted && this.value.autoplayClip !== this.autoplayClip) {
-			this.value = { ...this.value, autoplayClip: this.autoplayClip };
-		} else if (!this.autoplayClip && this.autoplayStarted && this.value.autoplayClip) {
+		if ((this.pendingAutoplay || this.autoplayClip) && !this.autoplayStarted) {
+			const intent = this.pendingAutoplay ?? (this.autoplayClip ? { fileName: this.autoplayClip.fileName, text: this.autoplayClip.text } : undefined);
+			if (intent && (this.value.autoplayClip?.fileName !== intent.fileName || this.value.autoplayClip?.text !== intent.text)) {
+				// the intent is written into the stored value by value, so a page re-draw that builds a new card from
+				// the value starts the same clip by itself (a reference match would lose it)
+				this.value = { ...this.value, autoplayClip: { fileName: intent.fileName, text: intent.text, createdAt: this.autoplayClip?.createdAt } };
+			}
+		} else if (!this.pendingAutoplay && !this.autoplayClip && this.autoplayStarted && this.value.autoplayClip) {
 			this.value = { ...this.value, autoplayClip: undefined };
 		}
 		this.options.onSave(this.value);

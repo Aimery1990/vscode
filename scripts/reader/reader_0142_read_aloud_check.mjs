@@ -213,7 +213,9 @@ fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [C
 
 const facts = {};
 const writeFacts = () => { fs.writeFileSync(path.join(resultsDir, 'facts.json'), JSON.stringify(facts, null, 2)); };
-const rec = async (key, fn) => { try { facts[key] = await fn(); } catch (e) { facts[key] = `ERROR ${String(e).slice(0, 300)}`; } console.log(key, JSON.stringify(facts[key]).slice(0, 300)); writeFacts(); };
+// RDR_0142_ONLY=<name[,name]> runs only these steps (a short try of one step); unset runs all of them
+const onlySteps = (process.env.RDR_0142_ONLY ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const rec = async (key, fn) => { if (onlySteps.length && !onlySteps.includes(key)) { return undefined; } try { facts[key] = await fn(); } catch (e) { facts[key] = `ERROR ${String(e).slice(0, 300)}`; } console.log(key, JSON.stringify(facts[key]).slice(0, 300)); writeFacts(); };
 const read = p => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } };
 const listDir = p => { try { return fs.readdirSync(p); } catch { return []; } };
 
@@ -604,24 +606,13 @@ try {
 			w.observe(host, { childList: true, subtree: true });
 			setTimeout(() => w.disconnect(), ms);
 		}, 20000);
-		// the real Read aloud press: the reading is made while the rows are read every 0.5 s (a recorded fact)
+		// DEMOW-0147: ONE loop from the press: the samples of the first 3 s after the press (every 0.5 s, the rule of
+		// the check) and, while the audio is still being made, the row facts of that wait (a recorded fact). One loop
+		// so the samples really start at the press and the first 3 s are not sampled after a long wait.
 		const rowsDuringMake = [];
 		const makeStart = Date.now();
 		const sel = await readAloud('Read aloud');
-		// the row of the reading appears when the audio is made; the samples of the first 3 s start when it does, so
-		// the time moving forward is read from the moment the row is there (a check waits for the row before sampling)
-		await livePage().waitForSelector('.reader-audio-clip', { timeout: 15000 }).catch(() => { /* the row may be there already */ });
-		while (Date.now() - makeStart < 6000) {
-			const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
-				const a = row.querySelector('audio');
-				return a ? { text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, readyState: a.readyState, draw: row.getAttribute('data-reader-audio-draw'), playingAttr: row.getAttribute('data-reader-audio-playing'), started: row.getAttribute('data-reader-audio-started'), attempts: row.getAttribute('data-reader-audio-attempts') } : null;
-			}).filter(Boolean));
-			rowsDuringMake.push({ t: Math.round((Date.now() - makeStart) / 100) / 10, rows });
-			await sleep(500);
-		}
-		// the samples of the first 3 s after the press, every 0.5 s (the rule of the check)
-		const runStart = Date.now();
-		while (Date.now() - runStart < 3500) {
+		while (Date.now() - makeStart < 9000) {
 			const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 				const a = row.querySelector('audio');
 				const icon = String(row.querySelector('button.reader-audio-play span')?.className ?? '');
@@ -630,7 +621,9 @@ try {
 					srcSet: !!a.src, started: row.getAttribute('data-reader-audio-started'), attempts: row.getAttribute('data-reader-audio-attempts'), playingAttr: row.getAttribute('data-reader-audio-playing'), draw: row.getAttribute('data-reader-audio-draw'), icon: icon.includes('debugPause') ? 'pause' : (icon.includes('play') ? 'play' : icon)
 				} : null;
 			}).filter(Boolean));
-			autoplaySamples.push({ t: Math.round((Date.now() - runStart) / 100) / 10, rows });
+			const t = Math.round((Date.now() - makeStart) / 100) / 10;
+			if (t <= 3.5) { autoplaySamples.push({ t, rows }); } // the first 3 s after the press, every 0.5 s
+			else { rowsDuringMake.push({ t, rows }); } // the rest of the wait (the audio being made, the note arriving)
 			await sleep(500); // every 0.5 s, as the check rule asks
 		}
 		// DEMOW-0147: the samples are recorded per sample (a list of the rows of that moment), not flattened, so the
