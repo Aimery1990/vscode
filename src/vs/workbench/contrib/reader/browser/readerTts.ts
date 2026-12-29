@@ -394,18 +394,34 @@ export class ReaderAudioPlayer extends Disposable {
 			// DEMOW-0148: the play / pause / ended listeners are attached BEFORE the start (the start itself reads
 			// the audio element, not an event), so the row shows the pause icon and the playing state the moment
 			// the browser starts the clip - an isolated Electron instance can refuse a play() that comes before the
-			// element is ready and keep it paused; the start is retried a few times until it really plays.
+			// element is ready and keep it paused; the start is retried a few times until it really plays. The retry
+			// keeps the USER's intent: once the element played and was paused by a press of the user (a pause the user
+			// made, or a short clip that reached its end), the retry stops - a pause is a pause and an ended clip does
+			// not start again by itself. A row that never played at all (a refused autoplay) keeps retrying.
 			this.attachPlaybackListeners();
 			if (autoplay) {
 				let attempts = 0;
+				let userStopped = false; // a pause or an end the user made on THIS row stops the retry
+				const stopRetry = () => { userStopped = true; };
+				this._register(addDisposableListener(this.audio, 'pause', stopRetry));
+				this._register(addDisposableListener(this.audio, 'ended', stopRetry));
+				// DEMOW-0148: the element's own `play` event is recorded too (a fact for a check in the running app:
+				// the element really started at least once). It does NOT drive the start: the start reads the audio
+				// element itself (its `paused` flag), not an event, so a late or missing `play` event cannot keep the
+				// row from playing and cannot queue a second play.
+				this._register(addDisposableListener(this.audio, 'play', () => { this.element.setAttribute('data-reader-audio-started', 'true'); }));
+				// DEMOW-0148: the attempt counter is recorded on the row too (a fact for a check: how many times the
+				// start was tried). It is written on the ROW, not on the audio element, so it does not touch the
+				// element's own state.
 				const startAutoplay = () => {
 					attempts += 1;
+					this.element.setAttribute('data-reader-audio-attempts', String(attempts));
 					try {
 						void this.playAudio(this.otherAudioElements).catch(() => { /* refused for now: the retry below tries again */ });
 					} catch { /* the element is not playable right now */ }
-					if (attempts < 12 && !this.disposed) {
+					if (attempts < 12 && !this.disposed && !userStopped) {
 						mainWindow.setTimeout(() => {
-							if (this.audio.paused) {
+							if (this.audio.paused && !userStopped) {
 								startAutoplay();
 							}
 						}, 250);
@@ -416,7 +432,7 @@ export class ReaderAudioPlayer extends Disposable {
 				} catch {
 					// the browser refused the autoplay: the retry below starts it when the element is ready
 				}
-				if (this.audio.paused) {
+				if (this.audio.paused && !userStopped) {
 					startAutoplay();
 				}
 			}
