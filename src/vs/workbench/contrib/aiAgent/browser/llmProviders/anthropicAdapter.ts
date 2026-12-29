@@ -7,7 +7,8 @@ import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentT
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, IRefusedEnd, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, postJson, readBody, RefusedError, refusedMessage, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { ReplyEnd } from '../../common/replyEnd.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, postJson, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -38,15 +39,11 @@ const isBindingRefused = (e: LlmHttpError) => e.status === 400 && /block_binding
 
 /**
  * AI-81: Claude refused (the status is 200, the stop reason "refusal"). What came before it is incomplete, and its calls
- * must not run. Which model answers is for the user to decide: so the run ends here, with the reason.
+ * must not run. Which model answers is for the user to decide: so the run ends here, with the reason (ReplyEnd).
  * https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
  *
  * The tokens are always told. Paid for are they when something was written already, else only in some categories (.../pricing).
  */
-function refusedError(model: string, end: IRefusedEnd, usage: IModelTurn['usage'], hadBegun: boolean): RefusedError {
-	const error = new RefusedError(200, refusedMessage(model, end));
-	return hadBegun || PAID_WHEN_REFUSED.includes(String(end.stop_details?.category)) ? notePaid(error, usage) : error;
-}
 const PAID_WHEN_REFUSED = ['bio', 'frontier_llm', 'reasoning_extraction'];
 
 interface IBlock { type: string;[key: string]: unknown }
@@ -240,11 +237,13 @@ export class AnthropicAdapter implements ILlmAdapter {
 		let cacheRead = 0;
 		let cacheWrite = 0;
 		let streamError: string | undefined;
-		let refused: IRefusedEnd | undefined;
+		const end = new ReplyEnd();
+		let refusedAs: unknown;
 		// CI-175: the argument text of each tool_use block (parsed after the stream, when the stop reason is known)
 		const partialJsonOf = new Map<IBlock, string>();
 		let cutOff = false;
 		const parser = new SseParser(json => {
+			end.read(json);
 			const type = json.type;
 			if (type === 'message_start') {
 				const usage = (json.message as { usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } } | undefined)?.usage;
@@ -287,12 +286,11 @@ export class AnthropicAdapter implements ILlmAdapter {
 				blocks.push(current);
 				current = undefined;
 			} else if (type === 'message_delta') {
-				const delta = json.delta as { stop_reason?: string; stop_details?: { explanation?: unknown } | null } | undefined;
+				const delta = json.delta as { stop_reason?: string; stop_details?: { category?: unknown } | null } | undefined;
 				if (delta?.stop_reason === 'max_tokens') {
 					cutOff = true;
-				} else if (delta?.stop_reason === 'refusal') {
-					refused = { stop_reason: delta.stop_reason, stop_details: delta.stop_details ?? null };
 				}
+				refusedAs = delta?.stop_details?.category ?? refusedAs;
 				const usage = json.usage as { output_tokens?: number; input_tokens?: number } | undefined;
 				output = usage?.output_tokens ?? output;
 				if (usage?.input_tokens) {
@@ -310,8 +308,10 @@ export class AnthropicAdapter implements ILlmAdapter {
 			throw new LlmHttpError(undefined, `Error from ANTHROPIC API: ${streamError}`);
 		}
 		const usage = input || output || cacheRead ? { input: input + cacheRead + cacheWrite, output, ...(cacheRead ? { cached: cacheRead } : {}) } : undefined;
+		const refused = end.refused(this.options.provider.model, !!text.trim() || blocks.some(b => b.type === 'tool_use'));
 		if (refused) {
-			throw refusedError(this.options.provider.model, refused, usage, blocks.length > 0 || current !== undefined);
+			const error = new RefusedError(200, refused);
+			throw blocks.length > 0 || current !== undefined || PAID_WHEN_REFUSED.includes(String(refusedAs)) ? notePaid(error, usage) : error;
 		}
 		// CI-175: arguments that are not valid JSON are kept in the call (not run); the block is replayed with {}
 		const toolCalls: IAgentToolCall[] = blocks.filter(b => b.type === 'tool_use').map(b => {

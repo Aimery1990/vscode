@@ -117,8 +117,8 @@ export interface IPromptResult {
 	readonly success: boolean;
 	readonly text?: string;
 	readonly error?: string;
-	/** CI-306: the model refused to answer. Nothing may take the place of its answer. */
-	readonly refused?: true;
+	/** CI-306: the model refused, or its reply had no answer in it. Nothing may take the place of the answer. */
+	readonly noAnswer?: true;
 }
 
 /** CI-221: an earlier turn of a conversation (an AI Prompt card's chat), sent before the new prompt. */

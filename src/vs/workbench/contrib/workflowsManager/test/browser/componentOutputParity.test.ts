@@ -91,7 +91,7 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 	let runtime: TicketWorkflowRuntime;
 	let module: ICustomModule;
 	let promptAnswer = 'The answer is 42.';
-	let promptError: { error: string; refused?: true } = { error: 'x' };
+	let promptError: { error: string; noAnswer?: true } = { error: 'x' };
 
 	setup(async () => {
 		promptAnswer = 'The answer is 42.';
@@ -243,7 +243,7 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		promptError = { error: 'The answer was cut.' };
 		const cut = await both(); // as before
 		assert.deepStrictEqual([cut.ticket.success, cut.node.status], [true, 'success']);
-		promptError = { error: 'The model "claude-opus-5-6" refused to answer this request: Not allowed.', refused: true };
+		promptError = { error: 'The model "claude-opus-5-6" refused to answer this request: Not allowed.', noAnswer: true };
 		const refused = await both();
 		assert.deepStrictEqual([refused.ticket.success, refused.node.status], [false, 'failed']);
 		for (const e of [refused.ticket.error, refused.node.error]) {

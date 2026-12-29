@@ -6,7 +6,8 @@ import { IRequestContext } from '../../../../../base/parts/request/common/reques
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { errorInReply, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { ReplyEnd } from '../../common/replyEnd.js';
+import { errorInReply, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, postJson, readBody, RefusedError, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Gemini generateContent (streamed, SSE). The API key goes in the `x-goog-api-key` header, never in the URL
@@ -150,7 +151,9 @@ export class GeminiAdapter implements ILlmAdapter {
 		let cutOff = false;
 		/** The server broke off while it wrote, and says so in the reply. */
 		let brokeOff: Error | undefined;
+		const end = new ReplyEnd();
 		const parser = new SseParser(json => {
+			end.read(json);
 			brokeOff ??= errorInReply(json.error, 'GEMINI API');
 			const usage = json.usageMetadata as { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number } | undefined;
 			if (usage) {
@@ -201,10 +204,15 @@ export class GeminiAdapter implements ILlmAdapter {
 		if (brokeOff && !ctx.token.isCancellationRequested) {
 			throw brokeOff;
 		}
+		const used = input || output ? { input, output, ...(cached ? { cached } : {}) } : undefined;
+		const refused = end.refused(this.options.provider.model, !!text.trim() || calls.length > 0);
+		if (refused) {
+			throw notePaid(new RefusedError(200, refused), used);
+		}
 		if (parts.length > 0 && !(cutOff && !text.trim() && !calls.length)) {
 			this.contents.push({ role: 'model', parts });
 		}
-		return { text, toolCalls: calls, ...(cutOff ? { cutOff } : {}), usage: input || output ? { input, output, ...(cached ? { cached } : {}) } : undefined };
+		return { text, toolCalls: calls, ...(cutOff ? { cutOff } : {}), usage: used };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {

@@ -14259,7 +14259,7 @@ ${rawErr}
 				await this._autoUpdateOutputPrimitives(finalOutText, fieldKey);
 				await this._promptAfterFirstAnswer(liveCard, fieldKey);
 			} else {
-				const fallbackJson = res.refused ? undefined : this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, true);
+				const fallbackJson = res.noAnswer ? undefined : this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, true);
 				if (fallbackJson) {
 					if (liveRawTa) {
 						liveRawTa.value = fallbackJson;

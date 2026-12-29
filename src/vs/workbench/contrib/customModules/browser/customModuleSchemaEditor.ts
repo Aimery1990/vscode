@@ -18118,7 +18118,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				statusEl.style.color = '#34d399';
 				await this._persistCurrentModule();
 			} else {
-				const fallbackJson = res.refused ? undefined : this._tryExtractJsonRecordsFromSchemaTable(rawPrompt, field, allFields, true);
+				const fallbackJson = res.noAnswer ? undefined : this._tryExtractJsonRecordsFromSchemaTable(rawPrompt, field, allFields, true);
 				if (fallbackJson !== undefined) {
 					field.debugPromptOutput = fallbackJson;
 					this._showPromptOutput(outputEl, hintEl, fallbackJson);

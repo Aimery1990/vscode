@@ -8,7 +8,8 @@ import { ThinkingSession } from '../../common/agentEffort.js';
 import { isToolConflictText } from '../../common/thinkingLevels.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { errorInReply, errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { ReplyEnd } from '../../common/replyEnd.js';
+import { errorInReply, errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -203,6 +204,8 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			}
 			return { text: raw, toolCalls: [] };
 		}
+		const end = new ReplyEnd();
+		end.read(parsed);
 		let text = '';
 		const calls: IAgentToolCall[] = [];
 		// CI-175: the reply was cut off at the output limit (tool arguments may end early)
@@ -240,10 +243,15 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			// CI-273: only thinking came: it cannot be sent back without the answer that belongs to it
 			this.input.length = before;
 		}
-		const usage = parsed?.usage;
+		const used = parsed?.usage;
 		// CI-191: OpenAI caches the start of a request by itself; the cached part is reported
-		const cached = usage?.input_tokens_details?.cached_tokens;
-		return { text, toolCalls: calls, ...(cutOff ? { cutOff } : {}), usage: usage ? { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0, ...(cached ? { cached } : {}) } : undefined };
+		const cached = used?.input_tokens_details?.cached_tokens;
+		const usage = used ? { input: used.input_tokens ?? 0, output: used.output_tokens ?? 0, ...(cached ? { cached } : {}) } : undefined;
+		const refused = end.refused(this.options.provider.model, !!text.trim() || calls.length > 0);
+		if (refused) {
+			throw notePaid(new RefusedError(200, refused), usage);
+		}
+		return { text, toolCalls: calls, ...(cutOff ? { cutOff } : {}), usage };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {
@@ -483,7 +491,9 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		let brokeOff: Error | undefined;
 		/** The server said that the reply is whole (what goes wrong after it, its count for example, takes nothing away). */
 		let isWhole = false;
+		const end = new ReplyEnd();
 		const parser = new SseParser(json => {
+			end.read(json);
 			brokeOff ??= isWhole ? undefined : errorInReply(json.error, name);
 			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
 			const delta = choice?.delta;
@@ -525,6 +535,10 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		parser.end();
 		if (brokeOff && !ctx.token.isCancellationRequested) {
 			throw brokeOff;
+		}
+		const refused = end.refused(this.options.provider.model, !!text.trim() || toolCallsMap.size > 0);
+		if (refused) {
+			throw notePaid(new RefusedError(200, refused), usage);
 		}
 
 		// CI-175: arguments that are not valid JSON are kept in the call (not run) and replayed as {} (never resent)

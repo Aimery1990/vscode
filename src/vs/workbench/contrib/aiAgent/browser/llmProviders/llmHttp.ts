@@ -42,15 +42,6 @@ export class LlmHttpError extends Error {
 /** AI-81: the model refused to answer. The same request is usually refused again. */
 export class RefusedError extends LlmHttpError { }
 
-/** What a refused reply of Claude says about it. */
-export interface IRefusedEnd { readonly stop_reason: string; readonly stop_details: { readonly explanation?: unknown; readonly category?: unknown } | null }
-
-/** The message of a refusal: a plain sentence with the model's reason, then the original error. */
-export function refusedMessage(model: string, end: IRefusedEnd): string {
-	const why = end.stop_details?.explanation;
-	return `The model "${model}" refused to answer this request${typeof why === 'string' && why.trim() ? `: ${why.trim()}` : '.'}\n\nOriginal error: ${JSON.stringify(end)}`;
-}
-
 /** AI-81: what is paid for a call that came to nothing (a refusal in the middle of a reply, a first try without an answer): it stays with its error. */
 const paid = new WeakMap<Error, NonNullable<IModelTurn['usage']>>();
 export const paidFor = (err: unknown): IModelTurn['usage'] => err instanceof Error ? paid.get(err) : undefined;

@@ -118,17 +118,32 @@ suite('CI-273 AI Prompt card requests', () => {
 		]);
 	});
 
-	test('CI-306: a refusal of Claude is an error with its reason, asked once, also after a part of an answer', async () => {
-		const details = { category: 'cyber', explanation: 'Not allowed: max_tokens and other words.' };
-		for (const [content, stop_details, says] of [
-			[[], details, ': Not allowed: max_tokens and other words.\n'],
-			[[{ type: 'text', text: 'Here is a part' }], details, ': Not allowed: max_tokens and other words.\n'],
-			[[], null, '.\n']
+	test('CI-306: one rule for every model: refused, blocked or without an answer is an error, and it is asked once', async () => {
+		const own = 'custom-openai', chat = (c: object) => ({ choices: [c] });
+		for (const [providerId, cred, model, reply, status, says] of [
+			['anthropic', 'claude', 'claude-opus-5-6', { content: [{ type: 'text', text: 'A part' }], stop_reason: 'refusal', stop_details: { explanation: 'Not this: max_tokens.' } }, 200, 'refused to answer this request: Not this: max_tokens.'],
+			['openai', 'oai', 'gpt-6.1-sol', chat({ message: { content: null, refusal: 'I cannot.' }, finish_reason: 'stop' }), 200, 'refused to answer this request: I cannot.'],
+			['gemini', 'gem', 'gemini-4-neon', { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } }, 200, 'refused to answer this request.'],
+			['gemini', 'gem', 'gemini-4-neon', { candidates: [{ finishReason: 'SAFETY', content: { parts: [{ text: 'A part' }] } }] }, 200, 'refused to answer this request.'],
+			[own, 'own', 'kimi-k2', chat({ message: { content: 'A part' }, finish_reason: 'content_filter' }), 200, 'refused to answer this request.'],
+			[own, 'own', 'some-new-model', { error: { code: 'data_inspection_failed', message: 'Input data may contain inappropriate content.' } }, 400, 'refused to answer this request: Input data may contain inappropriate content.'],
+			[own, 'own', 'some-new-model', chat({ message: { content: '' }, finish_reason: 'stop' }), 200, 'sent no answer.'],
+			[own, 'own', 'some-new-model', { odd: true }, 200, 'sent no answer.'],
+			['anthropic', 'claude', 'claude-opus-5-6', { content: [], stop_reason: 'end_turn' }, 200, 'sent no answer.'],
+			['gemini', 'gem', 'gemini-4-neon', { candidates: [{ finishReason: 'STOP' }] }, 200, 'sent no answer.']
 		] as const) {
-			const { s, sent } = await service(() => ({ status: 200, text: JSON.stringify({ model: 'claude-opus-5-6', content, stop_reason: 'refusal', stop_details }) }));
-			const r = await s.executePrompt('claude-opus-5-6', 'Q', undefined, 'anthropic', 'claude');
-			assert.deepStrictEqual(r, { success: false, refused: true, error: `The model "claude-opus-5-6" refused to answer this request${says}\nOriginal error: ${JSON.stringify({ stop_reason: 'refusal', stop_details })}` });
-			assert.strictEqual(sent.length, 1);
+			const { s, sent } = await service(() => ({ status, text: JSON.stringify(reply) }));
+			const r = await s.executePrompt(model, 'Q', 'SYS', providerId, cred);
+			assert.ok(!r.success && r.noAnswer && r.text === undefined, JSON.stringify(r));
+			assert.ok(r.error!.startsWith(`The model "${model}" ${says}\n\nOriginal error: {`), r.error);
+			assert.strictEqual(sent.length, 1, model);
+		}
+	});
+
+	test('CI-306: ordinary words that say no are an answer; a remark beside an answer too', async () => {
+		for (const message of [{ content: 'Sorry, I cannot help: content policy.' }, { content: 'Here it is.', refusal: 'image_1' }]) {
+			const { s } = await service(() => ({ status: 200, text: JSON.stringify({ choices: [{ message, finish_reason: 'stop' }] }) }));
+			assert.deepStrictEqual(await s.executePrompt('their-model', 'Q', undefined, 'custom-openai', 'own'), { success: true, text: message.content });
 		}
 	});
 });

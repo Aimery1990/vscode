@@ -14,7 +14,9 @@ import { IRequestService, asJson, asText } from '../../../../platform/request/co
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { createLlmAdapter } from '../../aiAgent/browser/llmProviders/createLlmAdapter.js';
-import { IRefusedEnd, LlmHttpError, RefusedError, refusedMessage } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { LlmHttpError, RefusedError } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { cutMiddle } from '../../aiAgent/common/orchestration/textParts.js';
+import { noAnswerMessage, refusedByError, ReplyEnd } from '../../aiAgent/common/replyEnd.js';
 import { setCardThinkingKeys } from '../../aiAgent/common/cardThinking.js';
 import { isThinkingKnown } from '../../aiAgent/common/agentEffort.js';
 import type { AgentEffort, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
@@ -50,7 +52,7 @@ interface IProviderGenerateResponse {
 	choices?: Array<{
 		text?: string;
 		finish_reason?: string;
-		message?: { content?: string | Array<string | IProviderContentPart>; refusal?: string };
+		message?: { content?: string | Array<string | IProviderContentPart> };
 	}>;
 	usage?: { completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
 	output_text?: string;
@@ -58,8 +60,6 @@ interface IProviderGenerateResponse {
 	incomplete_details?: { reason?: string };
 	candidates?: Array<{ content?: { parts?: IProviderContentPart[] } }>;
 	content?: IProviderContentPart[];
-	stop_reason?: string;
-	stop_details?: IRefusedEnd['stop_details'];
 }
 
 interface IChatMessagePayload {
@@ -80,6 +80,11 @@ const THINKING_PROMPT_LIMIT_MS = 30 * 60_000;
 
 function redactKey(text: string, key: string): string {
 	return key ? text.split(key).join('[key]') : text;
+}
+
+/** The model a request goes to: named in its body, or in its address (Gemini). */
+function modelOfRequest(url: string, body: string): string {
+	return String((JSON.parse(body) as { model?: unknown }).model ?? /\/models\/([^:?]+)/.exec(url)?.[1] ?? '');
 }
 
 export class AgentCredentialService extends Disposable implements IAgentCredentialService {
@@ -641,7 +646,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		return { success: false, message: `Unsupported provider: ${providerId}` };
 	}
 
-	private async _executeRequest(url: string, headers: Record<string, string>, body: string, timeoutMs: number = 300000): Promise<{ success: boolean; message: string; refused?: true }> {
+	private async _executeRequest(url: string, headers: Record<string, string>, body: string, timeoutMs: number = 300000): Promise<{ success: boolean; message: string; noAnswer?: true }> {
+		const model = modelOfRequest(url, body);
 		try {
 			const response = await this.requestService.request({
 				type: 'POST',
@@ -654,6 +660,10 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 
 			if (response.res.statusCode !== 200) {
 				const errorText = await asText(response) || '';
+				const refused = refusedByError(model, errorText);
+				if (refused) {
+					return { success: false, noAnswer: true, message: refused };
+				}
 				let parsedError = errorText;
 				try {
 					const json = JSON.parse(errorText);
@@ -701,6 +711,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			// Non-null assertion keeps the original behavior: a null body throws below and is reported as a network error.
 			const data = (await asJson<IProviderGenerateResponse>(response))!;
 			let responseMessage = '';
+			const end = new ReplyEnd();
+			end.read(data);
 
 			if (url.includes('/chat/completions')) {
 				const firstChoice = data.choices?.[0];
@@ -715,11 +727,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				}
 
 				if (!responseMessage.trim()) {
-					if (firstChoice?.message?.refusal) {
-						return {
-							success: false,
-							message: `Model Refusal: ${firstChoice.message.refusal}`
-						};
+					if (end.refused(model, false)) {
+						return { success: false, noAnswer: true, message: end.refused(model, false)! };
 					}
 					const reasoningTokens = data.usage?.completion_tokens_details?.reasoning_tokens || 0;
 					if (firstChoice?.finish_reason === 'length' || reasoningTokens > 0) {
@@ -728,10 +737,9 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 							message: `REASONING_TOKEN_LIMIT_EXCEEDED: Model '${data.model || 'reasoning-model'}' exhausted all ${data.usage?.completion_tokens || reasoningTokens} completion tokens on internal thinking (reasoning_tokens: ${reasoningTokens}) before generating visible text output.`
 						};
 					}
-					responseMessage = JSON.stringify(data);
 				}
 			} else if (url.includes('/completions')) {
-				responseMessage = data.choices?.[0]?.text || JSON.stringify(data);
+				responseMessage = data.choices?.[0]?.text || '';
 			} else if (url.includes('/responses')) {
 				if (typeof data.output_text === 'string' && data.output_text.trim()) {
 					responseMessage = data.output_text;
@@ -757,7 +765,6 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 							message: `REASONING_TOKEN_LIMIT_EXCEEDED: Model '${data.model || 'reasoning-model'}' reached max_output_tokens during internal reasoning before generating visible output.`
 						};
 					}
-					responseMessage = JSON.stringify(data);
 				}
 			} else if (url.includes('generativelanguage.googleapis.com')) {
 				const parts = data.candidates?.[0]?.content?.parts;
@@ -765,25 +772,21 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					const textParts = parts
 						.filter(p => typeof p?.text === 'string' && !p?.thought)
 						.map(p => p.text);
-					responseMessage = textParts.length > 0 ? textParts.join('') : (parts[0]?.text || JSON.stringify(data));
-				} else {
-					responseMessage = JSON.stringify(data);
+					responseMessage = textParts.join('');
 				}
 			} else if (url.includes('api.anthropic.com')) {
-				if (data.stop_reason === 'refusal') {
-					// CI-306: also when a part of an answer came before it
-					return { success: false, refused: true, message: refusedMessage(data.model || 'Claude', { stop_reason: data.stop_reason, stop_details: data.stop_details ?? null }) };
-				}
 				if (Array.isArray(data.content)) {
 					const textBlocks = data.content
 						.filter(b => b?.type === 'text' && typeof b?.text === 'string')
 						.map(b => b.text);
-					responseMessage = textBlocks.length > 0 ? textBlocks.join('\n') : (data.content?.[0]?.text || JSON.stringify(data));
-				} else {
-					responseMessage = JSON.stringify(data);
+					responseMessage = textBlocks.join('\n');
 				}
-			} else {
-				responseMessage = JSON.stringify(data);
+			}
+
+			// CI-306: the one rule for every model (replyEnd.ts)
+			const refused = end.refused(model, !!responseMessage.trim());
+			if (refused || !responseMessage.trim()) {
+				return { success: false, noAnswer: true, message: refused ?? noAnswerMessage(model, cutMiddle(JSON.stringify(data), 4000)) };
 			}
 
 			return {
@@ -891,7 +894,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				}
 				const headers = { 'Content-Type': 'application/json' };
 				const res = await this._executeRequest(endpoint, headers, JSON.stringify(payload));
-				return res.success ? { success: true, text: res.message } : { success: false, error: res.message };
+				return res.success ? { success: true, text: res.message } : { success: false, error: res.message, ...(res.noAnswer ? { noAnswer: true } : {}) };
 			} else if (cred.providerId === 'anthropic') {
 				const endpoint = 'https://api.anthropic.com/v1/messages';
 				const payload: { model: string; max_tokens: number; messages: IChatMessagePayload[]; system?: string } = {
@@ -909,11 +912,11 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					'dangerously-allow-html-and-other-things': 'true'
 				};
 				let res = await this._executeRequest(endpoint, headers, JSON.stringify(payload));
-				if (!res.success && !res.refused && (res.message || '').includes('max_tokens')) {
+				if (!res.success && !res.noAnswer && (res.message || '').includes('max_tokens')) {
 					payload.max_tokens = 4096;
 					res = await this._executeRequest(endpoint, headers, JSON.stringify(payload));
 				}
-				return res.success ? { success: true, text: res.message } : { success: false, error: res.message, ...(res.refused ? { refused: true } : {}) };
+				return res.success ? { success: true, text: res.message } : { success: false, error: res.message, ...(res.noAnswer ? { noAnswer: true } : {}) };
 			} else {
 				const baseEndpoint = cred.providerId === 'openai' ? 'https://api.openai.com/v1' : (cred.customUrl || getDefaultBaseUrl(cred.providerId));
 				const cleanBase = baseEndpoint.replace(/\/chat\/completions\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/responses\/?$/, '').replace(/\/$/, '');
@@ -922,7 +925,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					'Authorization': `Bearer ${apiKey}`
 				};
 
-				const runOpenAiPrompt = async (activeModel: string): Promise<{ success: boolean; message: string }> => {
+				const runOpenAiPrompt = async (activeModel: string): Promise<{ success: boolean; message: string; noAnswer?: true }> => {
 					const lowerModel = activeModel.toLowerCase();
 					const isReasoningOrNewer = /gpt-[5-9]/.test(lowerModel) || /^o[1-9]/.test(lowerModel) || lowerModel.startsWith('codex') || lowerModel.includes('-sol') || lowerModel.includes('-luna');
 					const messages: IChatMessagePayload[] = [];
@@ -939,7 +942,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					};
 
 					let res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
-					if (res.success) {
+					if (res.success || res.noAnswer) {
 						return res;
 					}
 
@@ -950,18 +953,18 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 						payload.max_completion_tokens = 32768;
 						payload.reasoning_effort = 'low';
 						res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
-						if (res.success) { return res; }
+						if (res.success || res.noAnswer) { return res; }
 						errText = res.message || '';
 						if (errText.includes('reasoning_effort') || errText.includes('REASONING_TOKEN_LIMIT_EXCEEDED')) {
 							payload.reasoning_effort = 'none';
 							res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
-							if (res.success) { return res; }
+							if (res.success || res.noAnswer) { return res; }
 							errText = res.message || '';
 						}
 						if (errText.includes('max_completion_tokens') || errText.includes('max_tokens')) {
 							payload.max_completion_tokens = 16384;
 							res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
-							if (res.success) { return res; }
+							if (res.success || res.noAnswer) { return res; }
 							errText = res.message || '';
 						}
 					}
@@ -976,7 +979,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 							payload.max_tokens = 4096;
 						}
 						res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
-						if (res.success) { return res; }
+						if (res.success || res.noAnswer) { return res; }
 						errText = res.message || '';
 					}
 
@@ -984,7 +987,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					if (systemPrompt && (errText.includes('\'system\'') || errText.includes('\'developer\'') || errText.includes('role') || errText.includes('messages[0]'))) {
 						payload.messages = [...earlier, { role: 'user', content: `${systemPrompt}\n\n${prompt}` }];
 						res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
-						if (res.success) { return res; }
+						if (res.success || res.noAnswer) { return res; }
 						errText = res.message || '';
 					}
 
@@ -992,7 +995,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					if (errText.includes('reasoning_effort')) {
 						payload.reasoning_effort = 'none';
 						res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
-						if (res.success) { return res; }
+						if (res.success || res.noAnswer) { return res; }
 						errText = res.message || '';
 					}
 
@@ -1006,7 +1009,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 							responsesPayload.instructions = systemPrompt;
 						}
 						const respRes = await this._executeRequest(`${cleanBase}/responses`, headers, JSON.stringify(responsesPayload));
-						if (respRes.success) { return respRes; }
+						if (respRes.success || respRes.noAnswer) { return respRes; }
 						if (errText.includes('v1/responses') || errText.includes('responses endpoint')) {
 							res = respRes;
 							errText = res.message || '';
@@ -1021,7 +1024,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 							max_tokens: 4096
 						};
 						const compRes = await this._executeRequest(`${cleanBase}/completions`, headers, JSON.stringify(completionPayload));
-						if (compRes.success) { return compRes; }
+						if (compRes.success || compRes.noAnswer) { return compRes; }
 					}
 
 					return res;
@@ -1036,7 +1039,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					res = await runOpenAiPrompt(fallbackModel);
 				}
 
-				return res.success ? { success: true, text: res.message } : { success: false, error: res.message };
+				return res.success ? { success: true, text: res.message } : { success: false, error: res.message, ...(res.noAnswer ? { noAnswer: true } : {}) };
 			}
 		} catch (err) {
 			return { success: false, error: `Prompt execution failed: ${err.message || String(err)}` };
@@ -1067,7 +1070,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			if (err instanceof LlmHttpError && err.status !== undefined && [400, 404, 405, 422].includes(err.status)) {
 				return undefined;
 			}
-			return { success: false, error: redactKey(err instanceof Error ? err.message : String(err), provider.apiKey), ...(err instanceof RefusedError ? { refused: true } : {}) };
+			return { success: false, error: redactKey(err instanceof Error ? err.message : String(err), provider.apiKey), ...(err instanceof RefusedError ? { noAnswer: true } : {}) };
 		} finally {
 			limit.dispose();
 			cts.dispose();
