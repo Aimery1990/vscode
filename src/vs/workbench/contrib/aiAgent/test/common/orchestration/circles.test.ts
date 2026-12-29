@@ -5,8 +5,8 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { notRunHead, notRunReason, notRunRowReason } from '../../../common/notRun.js';
-import { Circles, ICircle, otherPlaces } from '../../../common/orchestration/circles.js';
-import { LongChecks, onlyLooks } from '../../../common/orchestration/longChecks.js';
+import { Circles, ICircle } from '../../../common/orchestration/circles.js';
+import { LongChecks, onlyLooks, otherPlaces } from '../../../common/orchestration/longChecks.js';
 
 const APP = '/work/shop/src/basket.ts';
 const CSS = '/work/shop/src/basket.css';

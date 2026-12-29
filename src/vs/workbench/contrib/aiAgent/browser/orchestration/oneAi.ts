@@ -569,8 +569,9 @@ class OneAi {
 	/** AI-96: what is asked instead when a check would try the very same code once more. */
 	private async sameOnceMore(run: ICheckCall, token: CancellationToken): Promise<ICircle | undefined> {
 		// (it only reads; of a file outside the folders of the run nobody can say anything, but of the others)
-		const files = this.circles.filesOf(run).filter(f => !this.host.folders || this.isInWork(f.replace(/^\/private(?=\/)/, '')));
+		const files = [...new Set([...this.circles.filesOf(run), ...this.longChecks.placesOf(run)])].filter(f => !this.host.folders || this.isInWork(f.replace(/^\/private(?=\/)/, '')));
 		const sums = files.length ? await this.host.contents?.of(files, token).catch(() => undefined) : undefined;
+		this.longChecks.know(run, sums);
 		return this.circles.before(run, sums);
 	}
 

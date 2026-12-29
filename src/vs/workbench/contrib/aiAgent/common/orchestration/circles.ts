@@ -2,9 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { posix } from '../../../../../base/common/path.js';
 import { shownOf } from '../sameFailure.js';
-import { ICheckCall } from './longChecks.js';
+import { ICheckCall, isNewPlace, otherPlaces } from './longChecks.js';
 import { oneLine } from './textParts.js';
 
 /*
@@ -117,7 +116,7 @@ export class Circles {
 		const built = [...new Set([...this.built, ...call.builds ?? []])].join('\n');
 		// (another place for the results is no other call: the one of that run is there, and nothing is at the new one yet)
 		const isSame = !!last && last.built === built && !(this.isBuiltSince && !built)
-			&& !!otherPlaces(last.words, call)?.every(p => sums?.get(p.now) === '' && !!sums.get(p.before))
+			&& !!otherPlaces(last.words, call)?.every(p => isNewPlace(p, sums))
 			&& [...this.changedAt].every(([f, at]) => at <= last.changes || isSum(sums?.get(f)) && sums?.get(f) === last.sums?.get(f));
 		const isNew = !!last && [...this.changedAt].some(([f, at]) => at > last.changes && isSum(sums?.get(f)) && sums?.get(f) !== last.sums?.get(f));
 		this.next = { check: call.check, words: call.words, sums, changes: this.changes, built, times: isSame ? last.times + 1 : 0, isNew };
@@ -227,20 +226,6 @@ function circleText(facts: readonly string[]): string {
 		'What is different this time that will change the result? Write the answer in one or two lines at the beginning of your next reply, and make your next call in the same reply.',
 		'You decide. The same command sent again runs. What is still open at the end is told as open in your answer, never as done.'
 	].join('\n');
-}
-
-/**
- * In what a call differs from an earlier one, when that is only the last name of a place ("OUT=results/run-2", then "OUT=results/done").
- * Undefined: something else is different, or nobody can say where that is. Whether it is a place for results, what is there tells.
- */
-export function otherPlaces(before: readonly string[], { words, folder }: ICheckCall): readonly { readonly before: string; readonly now: string }[] | undefined {
-	const at = words.flatMap((w, i) => w === before[i] ? [] : [i]);
-	const isPlace = (i: number) => words[i].includes('/') && posix.dirname(words[i]) === posix.dirname(before[i]);
-	if (before.length !== words.length || !at.every(isPlace) || at.length && !folder) {
-		return undefined;
-	}
-	const whole = (w: string) => posix.resolve(folder ?? '/', w.replace(/^\w+=/, ''));
-	return at.map(i => ({ before: whole(before[i]), now: whole(words[i]) }));
 }
 
 /** (testMemory.ts) '' is a file that is not there, 'folder' one nobody could say anything of. */

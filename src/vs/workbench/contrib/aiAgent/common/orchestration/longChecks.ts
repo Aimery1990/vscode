@@ -116,6 +116,8 @@ interface ILastRun {
 	isAsked: boolean;
 	/** What else stood in its line. */
 	line: ILine;
+	/** How it was called then, with the place for its results. */
+	words: readonly string[];
 }
 
 /** One run of a check: how it was called, what was changed since the one before it, and what came out. */
@@ -123,8 +125,8 @@ interface ITriedRun { readonly n: number; readonly called: string; readonly ms: 
 
 interface ILine { readonly before: readonly string[]; readonly behind: readonly string[] }
 
-/** `key`: with everything that may make it do something else. `called`: for whoever reads it. `beside`: the builds in the line. */
-interface ICall extends ILine { readonly key: string; readonly check: string; readonly called: string; readonly beside: readonly string[] }
+/** `key`, `how`: with everything that may make it do something else. `called`: for whoever reads it. `beside`: the builds in the line. */
+interface ICall extends ILine { readonly key: string; readonly how: readonly (readonly string[])[]; readonly check: string; readonly called: string; readonly beside: readonly string[] }
 
 /** AI-96: how a check is called. */
 export interface ICheckCall {
@@ -135,6 +137,8 @@ export interface ICheckCall {
 	readonly folder?: string;
 	/** The commands before it that make the program anew from its code. */
 	readonly builds?: readonly string[];
+	/** The same one for each call that does the same. */
+	readonly key?: string;
 }
 
 /** AI-96: the last call, for whoever compares the rounds (circles.ts). */
@@ -204,6 +208,8 @@ export class LongChecks {
 	private readonly results = new Set<string>();
 	/** How long everything else took that ran alone in its line. */
 	private readonly alone = new Map<string, number>();
+	/** AI-99: the calls that are one of `last` with another place for the results. */
+	private readonly sameAs = new Map<string, string>();
 	/** The commands in the background: how each was called, and whose end was seen. */
 	private readonly calls = new Map<string, ICall | undefined>();
 	private readonly ended = new Set<string>();
@@ -225,7 +231,7 @@ export class LongChecks {
 		// (the question first: with "when this is wrong, send it again" before it, a real model sent it again in 10 of 11 tries, and so in none of 10)
 		return [
 			`Not started yet, and nothing else of this command line either: it is all of "${call.called}" once more (run ${r.runs + 1}, ${took} the last time), after a change of ${someOf([...r.changed], 4)}. What do you want to see from it now? If it is one step, see only that: add an option to the check that runs just this step (a few lines, and from then on each try takes seconds, not ${took}), or use a short script of your own${own}. Only when everything is repaired and all steps have to be seen, or when the step cannot run alone, send the same command again, with the reason in one line. Then it runs.`,
-			`(AnyAgent knows it by the script and its arguments. ${differenceOf(r.line, call)} If this line is for something else than this check, just send it again.)`
+			`(AnyAgent knows it by the script and its arguments. ${differenceOf(r.line, call, !!otherPlaces(r.words, this.callIn(command, cwd)!)?.length)} If this line is for something else than this check, just send it again.)`
 		].join('\n');
 	}
 
@@ -236,14 +242,41 @@ export class LongChecks {
 			const check = triesTheWork(command) ? this.checkOf(command) : undefined;
 			return check === undefined ? undefined : { check, words: [typeof cwd === 'string' ? cwd : '', command], builds: buildsIn(command) };
 		}
-		const [settings, ...how] = JSON.parse(call.key) as string[][];
+		const [settings, ...how] = call.how;
 		// (the folder it was started in, and each "cd" after it)
 		const steps = settings.flatMap((w, i) => i === 0 ? [w] : settings[i - 1] === 'cd' ? [w] : []);
 		const from = steps.findLastIndex(w => w.startsWith('/'));
 		// (the time it may take: behind "| tail" nobody sees that it was over)
 		const limits = command.match(/\bg?timeout\s+(?:-\S+\s+)*\d\S*/g) ?? [];
 		const folder = from < 0 || steps.slice(from).some(w => /[$`~*?]/.test(w)) ? undefined : posix.join(...steps.slice(from).filter(w => w));
-		return { check: call.check, words: [...settings, ...how.flat(), ...limits], builds: buildsIn(command), ...(folder ? { folder } : {}) };
+		return { check: call.check, words: [...settings, ...how.flat(), ...limits], builds: buildsIn(command), key: call.key, ...(folder ? { folder } : {}) };
+	}
+
+	/**
+	 * AI-99: the places in which a call differs from an earlier one, when that is all: maybe the results only go to another folder each
+	 * time. (Seen in a real run: "RESULTS=out/a", then "RESULTS=out/b"... So 36 runs of two minutes each were 36 checks, and nobody was
+	 * asked for a part of it.) Whether it is so, `know` is told: by what is at these places.
+	 */
+	placesOf(run: ICheckCall): readonly string[] {
+		return (this.elsewhere(run)?.places ?? []).flatMap(p => [p.before, p.now]);
+	}
+
+	know(run: ICheckCall, sums: ReadonlyMap<string, string> | undefined): void {
+		const one = this.elsewhere(run);
+		if (one && run.key !== undefined && one.places.every(p => isNewPlace(p, sums))) {
+			this.sameAs.set(run.key, one.key);
+		}
+	}
+
+	private elsewhere(run: ICheckCall): { readonly key: string; readonly places: readonly IOtherPlace[] } | undefined {
+		// (after "Continue" there may be several: the newest one)
+		for (const [key, r] of [...this.last].reverse()) {
+			const places = r.check === run.check ? otherPlaces(r.words, run) : undefined;
+			if (places) {
+				return { key, places };
+			}
+		}
+		return undefined;
 	}
 
 	/** Continue: what ran before, as the job has it (without the folder a call named, and without what was printed). */
@@ -413,10 +446,11 @@ export class LongChecks {
 		this.tries.forEach((t, c) => work.filter(f => nameOf(f) !== c).forEach(f => t.changed.add(nameOf(f))));
 		[...work, ...outputs].forEach(f => this.written.add(nameOf(f)));
 		if (call && id === undefined) {
-			const r = this.last.get(call.key) ?? { check: call.check, runs: 0, ms: 0, isSure: false, changed: new Set<string>(), isPartSeen: false, isAsked: false, line: call };
+			const r = this.last.get(call.key) ?? { check: call.check, runs: 0, ms: 0, isSure: false, changed: new Set<string>(), isPartSeen: false, isAsked: false, line: call, words: [] };
 			r.changed.clear();
 			r.isPartSeen = r.isAsked = false;
 			r.line = call;
+			r.words = this.callIn(command, args.cwd)?.words ?? [];
 			this.last.set(call.key, r);
 		}
 		// (one that a signal or its time limit ended was no whole run: often it is a server)
@@ -480,8 +514,10 @@ export class LongChecks {
 			input = s.toPipe && !how ? [...input, ...words] : [];
 		}
 		const { check } = calls[0] ?? {};
+		const how = [settings, ...calls.map(c => c.how)];
+		const key = JSON.stringify(how);
 		return check !== undefined && calls.every(c => c.check === check) ? {
-			key: JSON.stringify([settings, ...calls.map(c => c.how)]), check, called: calls.map(c => shownCall(check, c.how)).join(' and '), ...line,
+			key: this.sameAs.get(key) ?? key, how, check, called: calls.map(c => shownCall(check, c.how)).join(' and '), ...line,
 			// ("node --check check.mjs" and "npx eslint check.mjs" go by the name of the check too)
 			beside: beside.filter(c => c !== check)
 		} : undefined;
@@ -708,15 +744,35 @@ function short(text: string, max: number): string {
 	return line.length > max ? `${line.slice(0, max - 3)}...` : line;
 }
 
+interface IOtherPlace { readonly before: string; readonly now: string }
+
+/**
+ * In what a call differs from an earlier one, when that is only the last name of a place ("OUT=results/run-2", then "OUT=results/done").
+ * Undefined: something else is different, or nobody can say where that is. Whether it is a place for results, what is there tells.
+ */
+export function otherPlaces(before: readonly string[], { words, folder }: ICheckCall): readonly IOtherPlace[] | undefined {
+	const at = words.flatMap((w, i) => w === before[i] ? [] : [i]);
+	const isPlace = (i: number) => words[i].includes('/') && posix.dirname(words[i]) === posix.dirname(before[i]);
+	if (before.length !== words.length || !at.every(isPlace) || at.length && !folder) {
+		return undefined;
+	}
+	const whole = (w: string) => posix.resolve(folder ?? '/', w.replace(/^\w+=/, ''));
+	return at.map(i => ({ before: whole(before[i]), now: whole(words[i]) }));
+}
+
+/** It is one for results: what the earlier run left is there, and nothing is at the new one yet. `sums`: what is at both, by their contents. */
+export const isNewPlace = (p: IOtherPlace, sums: ReadonlyMap<string, string> | undefined): boolean => sums?.get(p.now) === '' && !!sums.get(p.before);
+
 const someOf = (all: readonly string[], n: number) => `${all.slice(0, n).join(', ')}${all.length > n ? ` and ${all.length - n} more` : ''}`;
 
 /** What stands in the line now and did not the last time, and the other way round. */
-function differenceOf(then: ILine, now: ILine): string {
+function differenceOf(then: ILine, now: ILine, isElsewhere: boolean): string {
 	const parts = (['before', 'behind'] as const).flatMap(at => {
 		const more = now[at].filter(t => !then[at].includes(t));
 		const gone = then[at].filter(t => !now[at].includes(t));
 		return [more.length ? `${at} it there is now ${someOf(more, 3)}` : '', gone.length ? `${at} it there is no more ${someOf(gone, 3)}` : ''].filter(t => t);
 	});
+	parts.unshift(...isElsewhere ? ['another place for its results'] : []);
 	return parts.length ? `What differs in the line: ${parts.join('; ')}.` : 'The line is the same as the last time.';
 }
 

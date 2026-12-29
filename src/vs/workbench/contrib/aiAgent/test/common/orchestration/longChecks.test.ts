@@ -415,6 +415,50 @@ suite('AI-83 all of a long check once more: asked what is to be seen from it, an
 		assert.deepStrictEqual([askedAt([limited, 195], [limited, 195]), askedAt([limited, 195], 'a.ts', [limited, 195])], [[], [3]]);
 	});
 
+	test('AI-99: another place for the results is no other call: what the earlier run left is there, and nothing is at the new one yet', () => {
+		const at = (n: number | string, more = '') => `cd /p && OUT=out/run-${n} node ui/check.mjs dark${more}`;
+		/** `made`: what is there besides the results of the runs. 'unknown': nobody can say what is there. */
+		const asked = (calls: readonly (string | readonly [command: string, seconds: number])[], made: readonly string[] | 'unknown' = []) => {
+			const l = new LongChecks();
+			const there = new Set(made === 'unknown' ? [] : made);
+			return calls.flatMap((c, i) => {
+				if (typeof c === 'string') {
+					l.result(i + 1, 'anyagent_edit_file', { path: c }, '{}', 20, [c]);
+					return [];
+				}
+				const [command, seconds] = c;
+				const run = l.callIn(command, undefined)!;
+				l.know(run, made === 'unknown' ? undefined : new Map(l.placesOf(run).map(p => [p, there.has(p) ? 'folder' : ''])));
+				const question = l.before(command);
+				if (question === undefined) {
+					l.result(i + 1, 'anyagent_run_command', { command }, done(seconds), seconds * 1000, []);
+					there.add(`/p/${/OUT=(\S+)/.exec(command)?.[1]}`);
+				}
+				return question ? [`${i + 1}: ${/\(run \d+/.exec(question)![0].slice(1)}, ${/(?:What differs|The line)[^.]*\./.exec(question)![0]}`] : [];
+			});
+		};
+		const ELSEWHERE = 'What differs in the line: another place for its results.';
+		assert.deepStrictEqual(asked([[at(1), 120], 'a.ts', [at(2), 120], [at(2), 120], 'a.ts', [at('done'), 120], [at('done'), 120], 'a.ts', [at('done'), 120]]),
+			[`3: run 2, ${ELSEWHERE}`, `6: run 3, ${ELSEWHERE}`, '9: run 4, The line is the same as the last time.']);
+		assert.deepStrictEqual(asked([[at(1), 120], 'a.ts', [`${at(2)} | tail -5`, 120]]), ['3: run 2, What differs in the line: another place for its results; behind it there is now tail -5.']);
+		// (a part of it was seen first; it is quick; nothing was changed)
+		assert.deepStrictEqual(asked([[at(1), 120], 'a.ts', [at(2, ' --only autoplay'), 9], [at(3), 120]]), []);
+		assert.deepStrictEqual([asked([[at(1), 20], 'a.ts', [at(2), 20]]), asked([[at(1), 120], [at(2), 120]])], [[], []]);
+		// what stands there is there already: it is what the check reads. And so nobody knows it when nobody can look
+		assert.deepStrictEqual([asked([[at(1), 120], 'a.ts', [at(2), 120]], ['/p/out/run-2']), asked([[at(1), 120], 'a.ts', [at(2), 120]], 'unknown')], [[], []]);
+		// more than the place is different, or it is no place of the same folder
+		for (const other of [at(2, ' --step 2'), at(2).replace('check.mjs', 'other.mjs'), at(2).replace('dark', 'light'), at(2).replace('out/', 'old/'), at(2).replace('OUT=', 'IN='), at(2).replace('/p', '/q')]) {
+			assert.deepStrictEqual(asked([[at(1), 120], 'a.ts', [other, 120]], ['/p/ui/check.mjs']), [], other);
+		}
+	});
+
+	test('AI-99: after "Continue" the newest of the earlier runs counts', () => {
+		const l = new LongChecks();
+		const at = (n: number) => `cd /p && OUT=out/run-${n} node ui/check.mjs`;
+		l.goesOn([1, 2].map(n => ({ tool: 'anyagent_run_command', target: at(n), state: 'ok', ms: 120_000 })));
+		assert.deepStrictEqual(l.placesOf(l.callIn(at(3), undefined)!), ['/p/out/run-2', '/p/out/run-3']);
+	});
+
 	test('the part of the check may run as often as it is needed, and after it the whole', () => {
 		const part = [`${RUN_IT} --only autoplay`, 70] as const;
 		assert.deepStrictEqual(askedAt([RUN_IT, 213], 'a.ts', part, 'a.ts', part, 'a.ts', part, [RUN_IT, 213]), []);

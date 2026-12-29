@@ -765,6 +765,19 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual([rows, told.length], [['ok', PART, 'ok', PART, 'ok', PART, 'ok', PART], 1]);
 	});
 
+	test('AI-99: the whole check once more after a repair is asked about too when each run has another place for its results', async () => {
+		const turns = [1, 2].flatMap(n => [act(write('a.txt', `red ${n}`)), act(checkNo(n))]);
+		const PART = 'Not run yet (first only the part that is needed)';
+		const { b, rows } = await rounds([...turns, act(checkNo(2)), act(write('a.txt', 'red 3')), act(checkNo(3))], () => 'CHECK DONE');
+		assert.deepStrictEqual([rows, b.commands.length], [['ok', PART, 'ok', PART], 2]);
+		assert.ok(b.sent.some(t => /once more \(run 2, 1 min 0 s the last time\), after a change of a\.txt\.[^]*What differs in the line: another place for its results\./.test(t)), 'the one who works reads it');
+		// (a part of it ran in between, and after that something was changed again)
+		const part = command('cd /work && OUT=out/run-part node check.mjs --only autoplay');
+		assert.deepStrictEqual((await rounds([...turns.slice(0, 2), act(write('a.txt', 'red 2')), act(part), act(write('a.txt', 'red 3')), act(checkNo(3))], () => 'CHECK DONE')).rows, ['ok', 'ok', PART]);
+		// (nobody can say what is there, or it is nothing of this run: nothing is asked)
+		assert.deepStrictEqual([(await rounds(turns, () => '', 'fails')).rows, (await rounds(turns, () => '', 'none')).rows, (await rounds(turns, () => '', 'read', ['/other'])).rows], [['ok', 'ok'], ['ok', 'ok'], ['ok', 'ok']]);
+	});
+
 	test('AI-96: a check in the background is a run too, and one that never came to its end is none', async () => {
 		const run = command('cd /work && node check.mjs');
 		const inBackground = { ...run, args: { ...run.args, background: true } };
