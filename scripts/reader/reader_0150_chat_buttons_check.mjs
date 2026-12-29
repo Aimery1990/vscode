@@ -388,7 +388,31 @@ try {
 	// --- 5. a long note body: six lines at once and the rest scrolls ---
 	await rec('longNoteBodyScrolls', async () => {
 		const r = await cardFull(`${CODE}-0004`);
-		return { detail: r.layout.detail, chatHost: r.layout.chatHost, chatSend: r.layout.chatSend, chatModelPick: r.layout.chatModelPick, sendInsideCard: r.layout.sendInsideCard, modelPickInsideCard: r.layout.modelPickInsideCard };
+		// scroll the body to its end with a real wheel over it: the last line must become visible
+		const bodyBox = await page.locator('.reader-note-detail-body').first().boundingBox();
+		await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2);
+		await page.mouse.wheel(0, 2000); await sleep(800);
+		const endSeen = await page.evaluate(() => {
+			const b = document.querySelector('.reader-note-detail-body');
+			if (!b) { return null; }
+			const br = b.getBoundingClientRect();
+			// the LAST text line (inside the rendered Markdown), not the wrapper element
+			const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+			let lastNode = null;
+			for (let n = walker.nextNode(); n; n = walker.nextNode()) { if (n.textContent.trim()) { lastNode = n; } }
+			// the Markdown renders soft line breaks inside ONE text node: measure its LAST character
+			// (the last visual line), not the whole node (whose box starts at the first line)
+			const txt = lastNode?.textContent ?? '';
+			const end = txt.replace(/\s+$/, '').length;
+			const range = lastNode && end > 0 ? document.createRange() : null;
+			range?.setStart(lastNode, Math.max(0, end - 1));
+			range?.setEnd(lastNode, end);
+			const lr = range?.getBoundingClientRect();
+			return { scrollTop: b.scrollTop, scrollH: b.scrollHeight, clientH: b.clientHeight, atEnd: b.scrollTop + b.clientHeight >= b.scrollHeight - 2, lastLineText: txt.slice(Math.max(0, end - 40), end) || null, lastLineFullyVisible: lr ? lr.top >= br.top - 1 && lr.bottom <= br.bottom + 1 : false };
+		});
+		await h.shot('0150-5-long-note-scrolled');
+		await page.mouse.wheel(0, -2000); await sleep(500);
+		return { detail: r.layout.detail, endSeen, chatHost: r.layout.chatHost, chatSend: r.layout.chatSend, chatModelPick: r.layout.chatModelPick, sendInsideCard: r.layout.sendInsideCard, modelPickInsideCard: r.layout.modelPickInsideCard };
 	});
 
 	// --- 6. the chat really works: pick a model from the list, type in the input, click Send with the mouse ---
