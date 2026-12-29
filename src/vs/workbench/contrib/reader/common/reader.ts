@@ -39,13 +39,6 @@ export interface IReaderAudioClip {
 	 * voice clip, which makes no note.
 	 */
 	readonly noteTicket?: string;
-	/**
-	 * DEMOW-0147 (the second autoplay round): true when the card built this clip for a reading the user just had made
-	 * (a real Read aloud press), so its row starts by itself once. A clip of a saved value carries no mark: its row is
-	 * ready for a press and makes no sound by itself (a re-open, a tab switch back, a restart). The mark lives on the
-	 * in-memory clip object only; it is not stored in the ticket value.
-	 */
-	readonly autoplay?: boolean;
 }
 
 /** What one Reader card stores in the ticket value (JSON text). */
@@ -62,11 +55,11 @@ export interface IReaderCardValue {
 	/** Reading aloud results of this card. */
 	readonly audioClips?: readonly IReaderAudioClip[];
 	/**
-	 * DEMOW-0147 (the second autoplay round): the clip of the reading that shall start by itself when the card is
-	 * drawn anew. It is written into the stored value right after a real Read aloud press made the audio, so a re-open,
-	 * a tab switch back or a restart starts that clip by itself once; the card drops it from the value once its row
-	 * really started, so a card that only opens later makes no sound by itself. The mark lives on the clip object, so
-	 * a stored value carries it.
+	 * DEMOW-0147: the clip of the reading that shall start by itself when the card is (drawn anew). It is written
+	 * into the stored value right after a real Read aloud press made the audio, because a save of the card can make
+	 * the ticket page draw itself anew (a new card from the stored value); the in-memory intent of the old card is
+	 * lost then. The card clears it after the row of that clip really started (in memory, for the rows it draws from
+	 * now on), so a card that only OPENS (a re-open, a tab switch back, a restart) autoplays nothing.
 	 */
 	readonly autoplayClip?: IReaderAudioClip;
 }

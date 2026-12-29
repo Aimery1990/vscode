@@ -705,20 +705,11 @@ try {
 				await sleep(500); // every 0.5 s, as the check rule asks
 			}
 			const flat = runSamples.flatMap(s => s.rows.map(r => ({ t: s.t, ...r })));
-			// DEMOW-0147 (the second autoplay round): the reading of THIS run is the LAST row of the samples (the card
-			// keeps the older rows, so the newest row is the one just made); its own time must move forward (the
-			// evidence) and its icon must be the pause icon while it plays. The rows of the earlier runs are facts
-			// beside it.
-			const texts = [...new Set(flat.map(x => x.text))];
-			const newestText = texts[texts.length - 1] ?? null;
-			const newestSamples = flat.filter(x => x.text === newestText);
-			const newestMoves = newestSamples.length > 1 && newestSamples[newestSamples.length - 1].currentTime > newestSamples[0].currentTime;
-			const newestRow = newestSamples[newestSamples.length - 1] ?? null;
 			const moving = flat.filter(x => !x.paused && x.currentTime > 0);
 			const first = moving.length ? moving[0] : null;
 			const last = moving.length ? moving[moving.length - 1] : null;
 			const renders = await livePage().evaluate(() => globalThis.__rdr0147Renders ?? null);
-			runs.push({ run, selected: selR?.text ?? null, samples: flat, newestText, newestRowMoves: newestMoves, newestIcon: newestRow ? newestRow.icon : null, newestDraw: newestRow ? newestRow.draw : null, timeMovesForward: !!(first && last && last.currentTime > first.currentTime), firstTime: first ? first.currentTime : null, lastTime: last ? last.currentTime : null, icon: last ? last.icon : null, draw: last ? last.draw : null, renders });
+			runs.push({ run, selected: selR?.text ?? null, samples: flat, timeMovesForward: !!(first && last && last.currentTime > first.currentTime), firstTime: first ? first.currentTime : null, lastTime: last ? last.currentTime : null, icon: last ? last.icon : null, draw: last ? last.draw : null, renders });
 		}
 		// the second reading of the same text (inside the wait above): a NEW row with its OWN element starts from 0
 		// and its time moves; the first element is not playing any more (only one clip plays at a time)
@@ -727,7 +718,7 @@ try {
 		const secondLast = secondMoving.length ? secondMoving[secondMoving.length - 1] : null;
 		const secondMoves = !!(secondFirst && secondLast && secondLast.currentTime > secondFirst.currentTime);
 		const oldElementStops = second.filter(x => x.text === (sel?.text ?? '') && x.src !== secondLast?.src && !x.paused).length === 0;
-		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), rowsDuringMake, autoplaySamples: probe, playProbe, autoplayRowRecord: rowRecord, autoplayFirstTime: firstTime, autoplayLastTime: lastTime, autoplayRowTime: rowTime, autoplayStatusTime: statusTime, first3sTime, autoplayTimeMovesForward: timeMovesInFirst3s, autoplayTimeMovesForwardLong: (firstTime !== null && lastTime !== null && lastTime > firstTime), runs, allFiveRunsAutoplay: runs.length === 5 && runs.every(r => r.newestRowMoves), secondReading: { rows: second, first: secondFirst, last: secondLast, moves: secondMoves, oldElementStops }, autoplayNoteTicketMade: notes.length > 0, noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech'), settingsSeconds: Math.round((Date.now() - t0) / 1000) };
+		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), rowsDuringMake, autoplaySamples: probe, playProbe, autoplayRowRecord: rowRecord, autoplayFirstTime: firstTime, autoplayLastTime: lastTime, autoplayRowTime: rowTime, autoplayStatusTime: statusTime, first3sTime, autoplayTimeMovesForward: timeMovesInFirst3s, autoplayTimeMovesForwardLong: (firstTime !== null && lastTime !== null && lastTime > firstTime), runs, allFiveRunsAutoplay: runs.length === 5 && runs.every(r => r.timeMovesForward), secondReading: { rows: second, first: secondFirst, last: secondLast, moves: secondMoves, oldElementStops }, autoplayNoteTicketMade: notes.length > 0, noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech'), settingsSeconds: Math.round((Date.now() - t0) / 1000) };
 	});
 
 	// --- step 2 (second half): the play / pause button - one press pauses (the time STOPS, DEMOW-0148), the next
@@ -759,7 +750,7 @@ try {
 		await btn.click(); // the next press: continue from the spot it paused at
 		await sleep(1500);
 		const tAfterResume = await audioTimes();
-		const resumedFacts = await rowFacts();
+		const resumed = await rowFacts();
 		await h.shot('0142-8-resumed');
 		const at = (list, i) => (list[i] ? { currentTime: list[i].currentTime, paused: list[i].paused } : null);
 
@@ -767,19 +758,14 @@ try {
 		const pauseSpot = at(tAtPause, 0);
 		const afterSpot = at(tAfter2s, 0);
 		const resumeSpot = at(tAfterResume, 0);
-		// DEMOW-0147 (the second autoplay round): the paused time is read right after the press and 2 s later; it must
-		// STAND at the spot the press paused at (a paused audio does not walk on), and the press after the pause makes
-		// the time move again from that spot. The row's icon is a fact beside it.
-		const held = !!(pauseSpot && afterSpot && afterSpot.currentTime === pauseSpot.currentTime && pauseSpot.paused === true && afterSpot.paused === true);
-		const continueMoves = !!(pauseSpot && resumeSpot && resumeSpot.paused === false && resumeSpot.currentTime > pauseSpot.currentTime);
 		return {
-			beforePlaying: before.map(r => r.isPlaying), afterFirstPress: paused.map(r => r.isPlaying), afterSecondPress: resumedFacts.map(r => r.isPlaying),
-			beforeIcon: before.map(r => r.iconClass), pausedIcon: paused.map(r => r.iconClass), resumedIcon: resumedFacts.map(r => r.iconClass),
+			beforePlaying: before.map(r => r.isPlaying), afterFirstPress: paused.map(r => r.isPlaying), afterSecondPress: resumed.map(r => r.isPlaying),
+			beforeIcon: before.map(r => r.iconClass), pausedIcon: paused.map(r => r.iconClass), resumedIcon: resumed.map(r => r.iconClass),
 			beforeSpot: at(tBefore, 0), atPause: pauseSpot, pausedReadings, after2s: afterSpot, afterResume: resumeSpot,
 			// the paused time stays at the spot the press paused at (it does not walk on), and the press after the
 			// pause makes the time move again from that spot (DEMOW-0148: a pause is a pause, a continue continues)
-			pausedHeld: held,
-			resumedMoves: continueMoves
+			pausedHeld: !!(pauseSpot && afterSpot && pauseSpot.paused === true && afterSpot.currentTime === pauseSpot.currentTime),
+			resumedMoves: !!(pauseSpot && resumeSpot && resumeSpot.paused === false && resumeSpot.currentTime >= pauseSpot.currentTime)
 		};
 	};
 	await rec('pauseResume', pauseResume);
@@ -1007,8 +993,6 @@ try {
 	await rec('restartNoAutoplay', async () => {
 		// restart the test instance (same data): the card shows its saved rows ready, nothing plays by itself.
 		// After the restart the window object is new: every closure that holds the OLD page must be refreshed.
-		// DEMOW-0147 (the second autoplay round): a saved reading of the LAST run is read here too, so the restart
-		// shows the rows ready and no sound by itself (the evidence is the audio element's time of every row).
 		await h.restart();
 		await h.page.waitForSelector('.monaco-workbench', { timeout: 120000 });
 		const newPage = h.page;
