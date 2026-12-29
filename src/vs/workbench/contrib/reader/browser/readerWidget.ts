@@ -103,13 +103,17 @@ const READER_PAGE_JUMP_PX = 200;
 
 /** DEMOW-0149: the room the notes box keeps for its own header (the "Notes" title and its refresh button). */
 const NOTES_HEADER_PX = 30;
-/** DEMOW-0149 (item 1): the note detail shows at least six lines of its body at once (a line is about 18px). */
+/** DEMOW-0149 (item 1): the note detail shows at least this many lines of its body at once. A line of the body is a
+ *  paragraph, a list item or a heading (the note text is Markdown), so one line is about 18px at the 12px body font. */
 const NOTE_DETAIL_MIN_LINES = 6;
 const NOTE_LINE_PX = 18;
 /** DEMOW-0149 (item 2): the room the detail keeps for its title and its button row, on top of those lines. */
 const NOTE_DETAIL_CHROME_PX = 62;
 /** The height the notes box gives the detail at least, however short the right column is. */
 const NOTE_DETAIL_MIN_HEIGHT_PX = NOTE_DETAIL_MIN_LINES * NOTE_LINE_PX + NOTE_DETAIL_CHROME_PX;
+/** DEMOW-0149: the notes box keeps at least this much of the column, so the note detail laid over it is never below
+ *  NOTE_DETAIL_MIN_HEIGHT_PX (its header, the title row and the buttons plus the six body lines). */
+const NOTE_BOX_MIN_HEIGHT_PX = NOTE_DETAIL_MIN_HEIGHT_PX + NOTES_HEADER_PX;
 
 export class ReaderWidget extends Disposable {
 
@@ -219,9 +223,11 @@ export class ReaderWidget extends Disposable {
 		this.rightPane = append(columns, $('div.reader-right'));
 
 		// B4: the read aloud clips (audio + text) sit under the notes, in their own scroll box. DEMOW-0149: the box
-		// keeps at most 200px of the column and scrolls inside it, so it never takes the room the notes and the
-		// chat need (its height is set in media/reader.css, `.reader-audio-host`).
+		// keeps at most 200px of the column and scrolls inside it, and it may SHRINK when the notes and the chat
+		// need the room (its height is set in media/reader.css, `.reader-audio-host`; the shrink is the inline flex
+		// below), so a note that is open keeps its six body lines instead of the read aloud box taking them.
 		this.audioHost = append(this.rightPane, $('div.reader-audio-host'));
+		this.audioHost.style.flex = '0 1 auto';
 
 		this.notesHost = append(this.rightPane, $('div.reader-notes-host'));
 		this.notesHost.style.border = `1px solid ${READER_THEME.panelBorder}`;
@@ -233,7 +239,9 @@ export class ReaderWidget extends Disposable {
 		// box (`position: absolute`, media/reader.css), so a note that is open covers the list instead of pushing the
 		// chat and the read aloud box out of the card, and "Back to list" gives the room back to the list.
 		this.notesHost.style.flex = '1 1 33%';
-		this.notesHost.style.minHeight = '0';
+		// DEMOW-0149: the notes box keeps at least NOTE_BOX_MIN_HEIGHT_PX of the column (six body lines of the note
+		// detail plus its header, the title row and the buttons), so the note detail is never squeezed below six lines
+		this.notesHost.style.minHeight = `${NOTE_BOX_MIN_HEIGHT_PX}px`;
 		this.notesHost.style.display = 'flex';
 		this.notesHost.style.flexDirection = 'column';
 		this.notesHost.style.position = 'relative';
