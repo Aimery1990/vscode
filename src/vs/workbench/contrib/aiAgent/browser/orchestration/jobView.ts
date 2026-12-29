@@ -16,7 +16,7 @@ import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCh
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, countedCases, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isDoneConditionally, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
-import { casesFor, IStageNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsCounts, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor } from '../../common/orchestration/jobStages.js';
+import { casesFor, IStageNow, lookNow, oneStep, requirementStands, ITryOf, Stands, STANDS_LABELS, standsCounts, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor, triesOf } from '../../common/orchestration/jobStages.js';
 import { IWorkStep, stepsFor, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
@@ -87,6 +87,16 @@ interface IJobViewState {
 	selected?: string;
 	/** Why a task the user wanted to start did not start. */
 	notStarted?: { readonly task: string; readonly why: string };
+}
+
+/** What the page of an element is scrolled by. */
+function scrolledBy(el: HTMLElement): HTMLElement | undefined {
+	for (let p = el.parentElement; p; p = p.parentElement) {
+		if (p.scrollHeight > p.clientHeight + 1 && /auto|scroll/.test(getWindow(p).getComputedStyle(p).overflowY)) {
+			return p;
+		}
+	}
+	return undefined;
 }
 
 const states = new Map<string, IJobViewState>();
@@ -328,7 +338,26 @@ export class JobView extends Disposable {
 	draw(source: IJobViewSource): void {
 		this.source = source;
 		if (!this.press.value && this.drawn !== drawingOf(source)) {
-			this.paint();
+			this.inPlace(() => this.paint());
+		}
+	}
+
+	/**
+	 * UI-252: when something above the list of what goes on must get higher (a stage begins for the first time), the page is
+	 * scrolled by as much: what the user looks at stays where it is. Not after a click of the user: then the clicked row stays.
+	 */
+	private inPlace(paint: () => void): void {
+		const list = () => this.screen.live && this.screen.listNow?.isConnected ? this.screen.listNow : undefined;
+		const before = list()?.getBoundingClientRect();
+		paint();
+		const after = before?.height ? list()?.getBoundingClientRect() : undefined;
+		const moved = before && after?.height ? after.top - before.top : 0;
+		if (Math.abs(moved) >= 1) {
+			const page = scrolledBy(this.root);
+			const seen = page?.getBoundingClientRect();
+			if (page && seen && before!.bottom > seen.top && before!.top < seen.bottom) {
+				page.scrollTop += moved;
+			}
 		}
 	}
 
@@ -429,7 +458,7 @@ export class JobView extends Disposable {
 			this.ticks = true;
 			this.ticker.cancelAndSet(() => this.tick(), 1000);
 		}
-		this.nextFrame.value = budget.more ? scheduleAtNextAnimationFrame(getWindow(this.root), () => this.paint()) : undefined;
+		this.nextFrame.value = budget.more ? scheduleAtNextAnimationFrame(getWindow(this.root), () => this.inPlace(() => this.paint())) : undefined;
 	}
 
 	/** A drawing between the press and the click of the mouse could take the pressed element away. */
@@ -946,7 +975,8 @@ export class JobView extends Disposable {
 		}
 		if (!stages.length && job.requirements.length > FEW_REQUIREMENTS) {
 			// (when it is all of them, the line says so)
-			const now = job.requirements.filter(r => OPEN_STAGES.includes(requirementStands(job, r, live)) || requirementStands(job, r, live) === 'checking');
+			// (which one it works on changes with every step: the line "Now" says it. What is wrong stays)
+			const now = job.requirements.filter(r => r.now === 'correcting' || ['partly', 'not_met'].includes(requirementStands(job, r, live)));
 			return group('requirements', 'job-tree.job-part.job-goes-on', [
 				this.requirementsKind(() => job.requirements.map(rows)), ...(!this.screen.isOpen(kindKey('requirements')) && now.length <= FEW_REQUIREMENTS ? now.map(rows) : [])
 			]);
@@ -995,7 +1025,6 @@ export class JobView extends Disposable {
 		])];
 		const task = taskOf(s.job, taskOfId(step.id))!;
 		const key = checksKey(r.id);
-		const running = new Set(s.isOpen(key) ? [] : cases.flatMap(c => tries.get(c.id) ?? []).filter(x => x.runs));
 		return [fold(s, {
 			key, cls: 'job-checks', sig: sigOf(words), row: () => [rowWords(['How it was checked'], words)],
 			body: () => all.flatMap(({ c, a }) => {
@@ -1008,7 +1037,7 @@ export class JobView extends Disposable {
 					...(mine.length ? [group(`tries ${c.id}`, 'job-tries-of', mine.map(x => tryRow(s, step, x, under)))] : [])
 				];
 			})
-		}), ...[...running].map(x => tryRow(s, step, x, `${key}:now`))];
+		})];
 	}
 
 	/** Everything in the order it was done, with all that belongs to no requirement: a part of its own, not of the last requirement. */
@@ -1020,7 +1049,19 @@ export class JobView extends Disposable {
 
 	/** The work of the only task: its checks, its steps, and what goes on now. */
 	private workKinds(t: IJobTask): IKeyedPart[] {
-		return [...this.checksKind(t), this.kind('steps', 'Steps', this.stepsWords(t), () => this.work(t)), ...this.stepsNow(t), ...this.result(t)];
+		return [...this.checksKind(t), ...this.tryNow(), this.kind('steps', 'Steps', this.stepsWords(t), () => this.work(t)), ...this.stepsNow(t), ...this.result(t)];
+	}
+
+	/** UI-252: the command of the check that runs now: once, in a place that is there as long as the check goes on. */
+	private tryNow(): IKeyedPart[] {
+		const s = this.screen;
+		const step = oneStep(s.job);
+		const a = currentAttempt(step);
+		if (!step || !a || !lookNow(s.job, s.live) || s.isOpen(kindKey('checks'))) {
+			return [];
+		}
+		const now = triesOf(s.job, a, true).findLast(x => x.runs);
+		return [group('try now', 'job-try-now', now ? [tryRow(s, step, now, 'now')] : [])];
 	}
 
 	private stageRow(s: IStageNow, rows: (r: IJobRequirement) => IKeyedPart): IKeyedPart {
@@ -1038,7 +1079,7 @@ export class JobView extends Disposable {
 
 	private stageDetail(s: IStageNow): IKeyedPart {
 		const { sig, row } = this.stageHead(s);
-		return group(`d ${s.id}`, 'job-detail', [{ key: 'head', sig, create: () => $('div.job-detail-head', undefined, ...row()) }, ...s.requirements.map(this.requirementRows())]);
+		return group(`d ${s.id}`, `job-detail${this.screen.live ? '.job-goes-on' : ''}`, [{ key: 'head', sig, create: () => $('div.job-detail-head', undefined, ...row()) }, ...s.requirements.map(this.requirementRows())]);
 	}
 
 	private requirementRow(r: IJobRequirement, rows: readonly IKeyedPart[]): IKeyedPart {

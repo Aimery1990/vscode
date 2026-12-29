@@ -45,6 +45,8 @@ export interface IJobStepHost {
  * long as the view, so a click reads the job of the moment of the click.
  */
 export interface IJobScreen {
+	/** The list of what goes on, as it was drawn last (UI-252). */
+	listNow?: HTMLElement;
 	job: IJob;
 	/** The run goes on now: without it nothing is shown as running. */
 	live: boolean;
@@ -609,15 +611,18 @@ function callsBox(s: IJobScreen, all: readonly ICallsOf[]): IKeyedPart[] {
 	return s.live && all.some(x => x.calls.length) ? [{
 		key: 'calls now', sig: '',
 		create: () => $('div.job-calls-now', { tabindex: '0', role: 'group', 'aria-label': 'What it does now' }, $('div.job-calls-now-list')),
-		update: el => drawKeyed(el.firstElementChild as HTMLElement, all.flatMap(({ step, calls }) => [...(step ? [stepLine(step)] : []), ...calls.flatMap((a): IKeyedPart[] => {
-			const since = a.state === 'running' ? s.callSince(a.no) : undefined;
-			const words = a.why ?? '';
-			return [
-				...(a.said && !(a === step?.actions[0] && a.said.trim().replace(/[.:]$/, '') === step.title) ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
-				...(words ? [{ key: `why ${a.no}`, sig: words, create: () => $('div.job-small', undefined, words) }] : []),
-				callLine(s, a, since)
-			];
-		})]))
+		update: el => {
+			s.listNow = el;
+			drawKeyed(el.firstElementChild as HTMLElement, all.flatMap(({ step, calls }) => [...(step ? [stepLine(step)] : []), ...calls.flatMap((a): IKeyedPart[] => {
+				const since = a.state === 'running' ? s.callSince(a.no) : undefined;
+				const words = a.why ?? '';
+				return [
+					...(a.said && !(a === step?.actions[0] && a.said.trim().replace(/[.:]$/, '') === step.title) ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
+					...(words ? [{ key: `why ${a.no}`, sig: words, create: () => $('div.job-small', undefined, words) }] : []),
+					callLine(s, a, since)
+				];
+			})]));
+		}
 	}] : [];
 }
 
