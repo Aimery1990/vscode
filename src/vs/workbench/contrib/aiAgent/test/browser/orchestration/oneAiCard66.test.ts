@@ -33,7 +33,7 @@ suite('AI-66 a card with One AI on the computer', () => {
 	};
 	const ONE = { agentEffort: 'one' as const };
 	const attempt = (line: string, more: Args = {}): [string, Args] => ['try_command', { command: line, ...more }];
-	const right = jsonReply({ right: [{ case: '1.1', seen: 'a.txt says: red' }] });
+	const right = jsonReply({ right: [{ case: '1.1', call: 1, quote: 'a.txt says: red' }] });
 	const list: NonNullable<ICardWorld['roles']> = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] }]) };
 	/** The look says these things one after the other, then that all is right. */
 	const looks = (...turns: ScriptedReply[]): NonNullable<ICardWorld['roles']> => ({ ...list, look: (_read, n) => turns[n] ?? right });
@@ -111,9 +111,11 @@ suite('AI-66 a card with One AI on the computer', () => {
 		assert.ok(on.ran.slice(programs).every(p => !/a\.txt/.test(p.script)), 'no program worked on the project');
 	});
 
-	test('a question changes no file, and its answer is looked at once', async () => {
+	test('a question changes no file, its answer is looked at once, and nothing stands behind it', async () => {
 		const { on, card } = await begin();
-		const r = await card.run({ config: ONE, goal: 'Which color is in a.txt?', roles: looks(act(attempt('has a.txt green'))), work: { T1: [act(read('a.txt')), say('It is green.')] } });
+		const green = jsonReply({ right: [{ case: '1.1', call: 1, quote: 'a.txt says: green' }] });
+		const roles: ICardWorld['roles'] = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Which color is in a.txt', cases: ['The answer names the color in a.txt'] }] }]), look: (_read, n) => n ? green : act(attempt('has a.txt green')) };
+		const r = await card.run({ config: ONE, goal: 'Which color is in a.txt?', roles, work: { T1: [act(read('a.txt')), say('It is green.')] } });
 		assert.deepStrictEqual([r.stopReason, String(r.output), await on.names(), r.changes ?? []], ['done', 'It is green.', ['a.txt'], []]);
 		assert.ok(isOneAi(card.now().job!.events));
 	});
@@ -127,7 +129,7 @@ suite('AI-66 a card with One AI on the computer', () => {
 		});
 		const said = (card.transport.requests.at(-1)!.body.messages as { content: unknown }[]).map(m => String(m.content));
 		assert.deepStrictEqual([reads, r.stopReason, r.goalNotReached, said.filter(m => /You have done almost the same thing 1\d times/.test(m)).length, said.filter(m => m.startsWith('CHANGE YOUR APPROACH')).length], [23, 'no_progress', true, 1, 4], 'the answers are word for word the same too: a stall at 6, 12 and 18, and then at 20 and 23');
-		assert.match(String(r.output), /^Failed\. What you asked for does not work\.\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.$/);
+		assert.match(String(r.output), /^Failed\. What you asked for does not work\.\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.(?:\n|$)/);
 	});
 
 	// ----- Stop and Continue at every moment -----
