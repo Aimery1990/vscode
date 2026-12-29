@@ -91,6 +91,7 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 	let runtime: TicketWorkflowRuntime;
 	let module: ICustomModule;
 	let promptAnswer = 'The answer is 42.';
+	let promptError: { error: string; refused?: true } = { error: 'x' };
 
 	setup(async () => {
 		promptAnswer = 'The answer is 42.';
@@ -102,6 +103,7 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		const services = new Map<unknown, unknown>([
 			[IHumanDecisionService, { request: async () => ({ ...DECISION }) }],
 			[IAgentCredentialService, {
+				executePrompt: async () => ({ success: false, ...promptError }),
 				synthesizeSpeech: async () => ({ success: true, audioBuffer: new Uint8Array([1, 2, 3]), format: 'mp3' }),
 				// CI-140: the AI Agent card's model (a scripted local model, see aiAgentTransportForTests)
 				getCredentials: async () => [{ id: 'fake', name: 'Fake', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ['fake-model'] }],
@@ -225,6 +227,27 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 			assert.ok(Object.keys(inTicket).includes('Web'));
 		} finally {
 			marketInstalledState.set(undefined);
+		}
+	});
+
+	test('CI-306: a refusal fails the AI Prompt in a ticket and in a node; the rows of its table never take the place of the answer', async () => {
+		delete (runtime as unknown as Record<string, unknown>)._executePrompt; // the real one, with the answer of the credential service
+		const prompt = field('prompt', { id: 'ask', label: 'Ask', defaultContent: 'Which of these is best? {Jobs}' });
+		module.fields = [{ id: 'title', label: 'Title', type: 'text' } as ICustomField, field('table', { id: 'jobs', label: 'Jobs' }), prompt];
+		const both = async () => {
+			await fileService.writeFile(URI.joinPath(TICKET, '.agents', 'ticket.md'), VSBuffer.fromString('# T-1\n\n## Overview\n\n- **Ticket ID**: T-1\n- **Ticket Type**: parity\n- **Status**: Todo\n- **Priority**: Medium\n'));
+			const ticket = await runtime.runTicket({ workspaceUri: ROOT, ticketIdOrPath: TICKET.fsPath, runBy: 'User' });
+			const node = await runtime.executeNodeComponent(ROOT, URI.joinPath(ROOT, 'WF-1'), JSON.parse(JSON.stringify(prompt)), { Jobs: ROWS }, { workflowRunId: 'run-1', workflowNodeId: 'n1', workflowNodeLabel: 'Node 1' });
+			return { ticket, node };
+		};
+		promptError = { error: 'The answer was cut.' };
+		const cut = await both(); // as before
+		assert.deepStrictEqual([cut.ticket.success, cut.node.status], [true, 'success']);
+		promptError = { error: 'The model "claude-opus-5-6" refused to answer this request: Not allowed.', refused: true };
+		const refused = await both();
+		assert.deepStrictEqual([refused.ticket.success, refused.node.status], [false, 'failed']);
+		for (const e of [refused.ticket.error, refused.node.error]) {
+			assert.ok(e?.includes('refused to answer this request: Not allowed.'), e);
 		}
 	});
 

@@ -883,6 +883,9 @@ function withStepLimitNote<T extends { ok: boolean; error?: string }>(result: T,
 	return !note ? result : result.ok ? { ...result, limitNote: note } : { ...result, error: withLimitNote(result.error, note) };
 }
 
+/** CI-306: how the text of a refused prompt begins. The step fails; the ticket's own rows never take the place of the answer. */
+const AI_REFUSED = '[AI Execution Error, no answer: ';
+
 export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	declare readonly _serviceBrand: undefined;
 
@@ -2575,7 +2578,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								} catch (promptErr) {
 									this.logService.warn(`[TicketWorkflowRuntime] AI Prompt call failed, checking for existing output:`, promptErr);
 								}
-								if (!aiResponse || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(aiResponse) || aiResponse.startsWith('[AI ')) {
+								if (!aiResponse || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(aiResponse) || (aiResponse.startsWith('[AI ') && !aiResponse.startsWith(AI_REFUSED))) {
 									const fallbackTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, customMetadata, true);
 									if (fallbackTableJson !== undefined) {
 										this.logService.info(`[TicketWorkflowRuntime] Recovered full table records after LLM truncation/error for '${fieldLabel}'.`);
@@ -4595,7 +4598,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						// CI-163 / CI-197: "Use memory" on: the full text of the saved memories (the node's workspace)
 						nodeMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._promptCardMemory(wsUri) : undefined;
 						rawAiResp = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, nodeMemory?.block), promptProvider, field.targetCredentialId, undefined, parseThinkingStrength(field.promptThinking));
-						if (!rawAiResp || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(rawAiResp) || rawAiResp.startsWith('[AI ')) {
+						if (!rawAiResp || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(rawAiResp) || (rawAiResp.startsWith('[AI ') && !rawAiResp.startsWith(AI_REFUSED))) {
 							const fallbackTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, undefined, true);
 							if (fallbackTableJson !== undefined) {
 								rawAiResp = fallbackTableJson;
@@ -7475,7 +7478,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					return res.text;
 				} else if (res.error) {
 					this.logService.warn(`[TicketWorkflowRuntime] AI Prompt execution warning: ${res.error}`);
-					return `[AI Execution Error: ${res.error}]`;
+					return `${res.refused ? AI_REFUSED : '[AI Execution Error: '}${res.error}]`;
 				}
 			}
 		} catch (e) {

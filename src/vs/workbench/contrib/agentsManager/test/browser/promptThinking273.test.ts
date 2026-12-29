@@ -117,4 +117,18 @@ suite('CI-273 AI Prompt card requests', () => {
 			{ card: 'prompt their-model', saved: 'high', used: 'Model default' }
 		]);
 	});
+
+	test('CI-306: a refusal of Claude is an error with its reason, asked once, also after a part of an answer', async () => {
+		const details = { category: 'cyber', explanation: 'Not allowed: max_tokens and other words.' };
+		for (const [content, stop_details, says] of [
+			[[], details, ': Not allowed: max_tokens and other words.\n'],
+			[[{ type: 'text', text: 'Here is a part' }], details, ': Not allowed: max_tokens and other words.\n'],
+			[[], null, '.\n']
+		] as const) {
+			const { s, sent } = await service(() => ({ status: 200, text: JSON.stringify({ model: 'claude-opus-5-6', content, stop_reason: 'refusal', stop_details }) }));
+			const r = await s.executePrompt('claude-opus-5-6', 'Q', undefined, 'anthropic', 'claude');
+			assert.deepStrictEqual(r, { success: false, refused: true, error: `The model "claude-opus-5-6" refused to answer this request${says}\nOriginal error: ${JSON.stringify({ stop_reason: 'refusal', stop_details })}` });
+			assert.strictEqual(sent.length, 1);
+		}
+	});
 });

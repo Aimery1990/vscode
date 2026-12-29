@@ -9,12 +9,12 @@ import { streamToBuffer, decodeBase64 } from '../../../../base/common/buffer.js'
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
-import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, ISpeechModelReference, setGlobalDefaultModel, setGlobalSpeechModelReader } from '../common/agentsManager.js';
+import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, IPromptResult, ISpeechModelReference, setGlobalDefaultModel, setGlobalSpeechModelReader } from '../common/agentsManager.js';
 import { IRequestService, asJson, asText } from '../../../../platform/request/common/request.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { createLlmAdapter } from '../../aiAgent/browser/llmProviders/createLlmAdapter.js';
-import { LlmHttpError } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { IRefusedEnd, LlmHttpError, RefusedError, refusedMessage } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { setCardThinkingKeys } from '../../aiAgent/common/cardThinking.js';
 import { isThinkingKnown } from '../../aiAgent/common/agentEffort.js';
 import type { AgentEffort, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
@@ -58,6 +58,8 @@ interface IProviderGenerateResponse {
 	incomplete_details?: { reason?: string };
 	candidates?: Array<{ content?: { parts?: IProviderContentPart[] } }>;
 	content?: IProviderContentPart[];
+	stop_reason?: string;
+	stop_details?: IRefusedEnd['stop_details'];
 }
 
 interface IChatMessagePayload {
@@ -639,7 +641,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		return { success: false, message: `Unsupported provider: ${providerId}` };
 	}
 
-	private async _executeRequest(url: string, headers: Record<string, string>, body: string, timeoutMs: number = 300000): Promise<{ success: boolean; message: string }> {
+	private async _executeRequest(url: string, headers: Record<string, string>, body: string, timeoutMs: number = 300000): Promise<{ success: boolean; message: string; refused?: true }> {
 		try {
 			const response = await this.requestService.request({
 				type: 'POST',
@@ -768,6 +770,10 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					responseMessage = JSON.stringify(data);
 				}
 			} else if (url.includes('api.anthropic.com')) {
+				if (data.stop_reason === 'refusal') {
+					// CI-306: also when a part of an answer came before it
+					return { success: false, refused: true, message: refusedMessage(data.model || 'Claude', { stop_reason: data.stop_reason, stop_details: data.stop_details ?? null }) };
+				}
 				if (Array.isArray(data.content)) {
 					const textBlocks = data.content
 						.filter(b => b?.type === 'text' && typeof b?.text === 'string')
@@ -792,7 +798,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		}
 	}
 
-	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<{ success: boolean; text?: string; error?: string }> {
+	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<IPromptResult> {
 		await this.initializationPromise;
 		// CI-221: the earlier turns of an AI Prompt card's conversation, sent before `prompt`
 		const earlier: IChatMessagePayload[] = (history ?? []).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
@@ -903,11 +909,11 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					'dangerously-allow-html-and-other-things': 'true'
 				};
 				let res = await this._executeRequest(endpoint, headers, JSON.stringify(payload));
-				if (!res.success && (res.message || '').includes('max_tokens')) {
+				if (!res.success && !res.refused && (res.message || '').includes('max_tokens')) {
 					payload.max_tokens = 4096;
 					res = await this._executeRequest(endpoint, headers, JSON.stringify(payload));
 				}
-				return res.success ? { success: true, text: res.message } : { success: false, error: res.message };
+				return res.success ? { success: true, text: res.message } : { success: false, error: res.message, ...(res.refused ? { refused: true } : {}) };
 			} else {
 				const baseEndpoint = cred.providerId === 'openai' ? 'https://api.openai.com/v1' : (cred.customUrl || getDefaultBaseUrl(cred.providerId));
 				const cleanBase = baseEndpoint.replace(/\/chat\/completions\/?$/, '').replace(/\/completions\/?$/, '').replace(/\/responses\/?$/, '').replace(/\/$/, '');
@@ -1041,7 +1047,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 	 * CI-273: one prompt with a thinking strength. Streamed, so a long thinking phase does not run into the time limit of
 	 * a silent connection. Undefined: this way of asking does not work here (the caller asks without a strength).
 	 */
-	private async executeWithThinking(provider: IAgentLoopProvider, prompt: string, systemPrompt: string | undefined, history: readonly IPromptHistoryMessage[] | undefined, effort: AgentEffort): Promise<{ success: boolean; text?: string; error?: string } | undefined> {
+	private async executeWithThinking(provider: IAgentLoopProvider, prompt: string, systemPrompt: string | undefined, history: readonly IPromptHistoryMessage[] | undefined, effort: AgentEffort): Promise<IPromptResult | undefined> {
 		const cts = new CancellationTokenSource();
 		const limit = disposableTimeout(() => cts.cancel(), THINKING_PROMPT_LIMIT_MS);
 		try {
@@ -1061,7 +1067,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			if (err instanceof LlmHttpError && err.status !== undefined && [400, 404, 405, 422].includes(err.status)) {
 				return undefined;
 			}
-			return { success: false, error: redactKey(err instanceof Error ? err.message : String(err), provider.apiKey) };
+			return { success: false, error: redactKey(err instanceof Error ? err.message : String(err), provider.apiKey), ...(err instanceof RefusedError ? { refused: true } : {}) };
 		} finally {
 			limit.dispose();
 			cts.dispose();

@@ -7,7 +7,7 @@ import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentT
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, postJson, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, IRefusedEnd, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, postJson, readBody, RefusedError, refusedMessage, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -43,10 +43,9 @@ const isBindingRefused = (e: LlmHttpError) => e.status === 400 && /block_binding
  *
  * The tokens are always told. Paid for are they when something was written already, else only in some categories (.../pricing).
  */
-function refusedError(model: string, end: { readonly stop_reason: string; readonly stop_details: { readonly explanation?: unknown; readonly category?: unknown } | null }, usage: IModelTurn['usage'], hadBegun: boolean): RefusedError {
-	const { explanation: why, category } = end.stop_details ?? {};
-	const error = new RefusedError(200, `The model "${model}" refused to answer this request${typeof why === 'string' && why.trim() ? `: ${why.trim()}` : '.'}\n\nOriginal error: ${JSON.stringify(end)}`);
-	return hadBegun || PAID_WHEN_REFUSED.includes(String(category)) ? notePaid(error, usage) : error;
+function refusedError(model: string, end: IRefusedEnd, usage: IModelTurn['usage'], hadBegun: boolean): RefusedError {
+	const error = new RefusedError(200, refusedMessage(model, end));
+	return hadBegun || PAID_WHEN_REFUSED.includes(String(end.stop_details?.category)) ? notePaid(error, usage) : error;
 }
 const PAID_WHEN_REFUSED = ['bio', 'frontier_llm', 'reasoning_extraction'];
 
@@ -241,7 +240,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 		let cacheRead = 0;
 		let cacheWrite = 0;
 		let streamError: string | undefined;
-		let refused: Parameters<typeof refusedError>[1] | undefined;
+		let refused: IRefusedEnd | undefined;
 		// CI-175: the argument text of each tool_use block (parsed after the stream, when the stop reason is known)
 		const partialJsonOf = new Map<IBlock, string>();
 		let cutOff = false;
