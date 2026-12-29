@@ -43,6 +43,12 @@
 .mcp-tool-text { color: var(--aas-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mcp-tools-empty { color: var(--aas-muted); }
 
+/* ---------------- tools that never ask ---------------- */
+.mcp-allowed:empty { display: none; }
+.mcp-allowed { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; font-size: 12px; }
+.mcp-allowed-title { font-size: 13px; font-weight: 600; color: var(--aas-strong); }
+.mcp-allowed-row { display: grid; grid-template-columns: minmax(120px, 220px) minmax(0, 1fr) max-content; gap: 12px; align-items: center; min-height: 28px; }
+
 /* ---------------- add ---------------- */
 .mcp-add-area:empty { display: none; }
 .mcp-add-card { gap: 14px; }

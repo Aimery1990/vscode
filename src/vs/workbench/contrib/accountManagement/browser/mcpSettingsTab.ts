@@ -18,6 +18,7 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IAnyAgentMcpResult, IAnyAgentMcpService } from '../../anyagentMcp/common/anyagentMcpService.js';
+import { IMcpToolsService } from '../../aiAgent/browser/mcpToolsService.js';
 import { accButton, accField, accFilterPill, accIconButton, accPill, AccPillVariant, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 
 type AddMode = 'form' | 'paste' | 'import';
@@ -36,6 +37,7 @@ interface IRow {
 export class McpSettingsTab extends Disposable {
 
 	private readonly _list = $('div.mcp-list');
+	private readonly _allowed = $('div.mcp-allowed');
 	private readonly _notice = $('div.mcp-notice', { role: 'status' });
 	private readonly _addArea = $('div.mcp-add-area');
 	private readonly _rows = new Map<string, IRow>();
@@ -51,6 +53,7 @@ export class McpSettingsTab extends Disposable {
 		@IDialogService private readonly _dialogs: IDialogService,
 		@IClipboardService private readonly _clipboard: IClipboardService,
 		@ILayoutService private readonly _layout: ILayoutService,
+		@IMcpToolsService private readonly _mcpTools: IMcpToolsService,
 	) {
 		super();
 	}
@@ -71,7 +74,10 @@ export class McpSettingsTab extends Disposable {
 				this._addButton),
 			this._addArea,
 			this._notice,
-			this._list);
+			this._list,
+			this._allowed);
+		this._drawAllowed();
+		this._register(this._mcpTools.onDidChangeAllowed(() => this._drawAllowed()));
 
 		this._updates.value = autorun(reader => this._drawList(this._mcp.servers.read(reader)));
 		// Connects only to servers the user already approved, and never asks anything.
@@ -82,6 +88,22 @@ export class McpSettingsTab extends Disposable {
 
 	private _redraw(): void {
 		this._drawList(this._mcp.servers.get());
+	}
+
+	/** The tools the user chose "Always allow this tool" for, with a way to take it back. */
+	private _drawAllowed(): void {
+		const allowed = this._mcpTools.allowed();
+		if (!allowed.length) {
+			this._allowed.replaceChildren();
+			return;
+		}
+		this._allowed.replaceChildren(
+			$('div.mcp-allowed-title', undefined, localize('mcpTab.allowedTitle', "Tools that run without asking you")),
+			...allowed.map(entry => {
+				const again = accButton(localize('mcpTab.askAgain', "Ask me again"), 'secondary', { small: true });
+				again.onclick = () => this._mcpTools.forget(entry.choice);
+				return $('div.mcp-allowed-row', { 'data-tool': entry.tool }, $('span.mcp-tool-name', undefined, entry.tool), $('span.mcp-tool-text', { title: entry.server }, entry.server), again);
+			}));
 	}
 
 	private _drawList(servers: readonly IAnyAgentMcpServerInfo[]): void {

@@ -3022,3 +3022,8 @@ Streaming & Markdown Output Styles
 	font-weight: 500;
 	opacity: 0.75;
 }
+
+/* CI-310: the result of a typed /mcp command */
+.centered-chat-mcp-result { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 6px; font-size: 12px; user-select: text; }
+.centered-chat-mcp-result-title { margin-bottom: 6px; color: var(--vscode-descriptionForeground); }
+.centered-chat-mcp-result-text { max-height: 320px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--monaco-monospace-font); color: var(--vscode-foreground); }

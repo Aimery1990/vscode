@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { localize } from '../../../../nls.js';
 import './media/centeredChat.css';
 import { $, append, addDisposableListener, clearNode, getActiveElement, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -51,6 +52,7 @@ import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain, withAiRunLimit } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { IAnyAgentMcpService } from '../../anyagentMcp/common/anyagentMcpService.js';
 import { ICodingToolRun, ICodingToolsService, requestForAsk, writtenBy } from '../../aiAgent/browser/codingToolsService.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { IAiRunLimit, limitsOfToolCalls, runNoting } from '../../aiAgent/common/aiRunLimit.js';
@@ -5622,6 +5624,29 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return !!this.inputField?.value.trim() || this.activeAttachments.length > 0 || this.isRecording || this.isTranscribing;
 	}
 
+	/**
+	 * CI-310: `/mcp ...` typed by the user is a command, not a message. It may hold a key, so it is not sent to the model
+	 * and neither it nor its result is kept in the chat.
+	 */
+	private async runTypedMcpCommand(text: string): Promise<void> {
+		if (!this.messagesContainer || !this.inputField) {
+			return;
+		}
+		this.inputField.value = '';
+		this.inputField.dispatchEvent(new Event('input', { bubbles: true }));
+		const box = append(this.messagesContainer, $('.centered-chat-mcp-result', { role: 'status' }));
+		append(box, $('.centered-chat-mcp-result-title')).textContent = localize('agentCentral.mcpResult', "MCP servers (not sent to the AI, not saved in this chat)");
+		const output = append(box, $('.centered-chat-mcp-result-text'));
+		output.textContent = localize('agentCentral.mcpRunning', "Working...");
+		box.scrollIntoView({ block: 'nearest' });
+		try {
+			output.textContent = await this.instantiationService.invokeFunction(a => a.get(IAnyAgentMcpService)).runMcpCommand(text);
+		} catch (err) {
+			output.textContent = localize('agentCentral.mcpFailed', "The command did not work. Original error: {0}", err instanceof Error ? err.message : String(err));
+		}
+		box.scrollIntoView({ block: 'nearest' });
+	}
+
 	private async sendMessageNow(): Promise<void> {
 
 		let text = this.inputField?.value.trim() || '';
@@ -5639,6 +5664,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			this.activeContextLocator.ticketId
 		));
 		if (!text && this.activeAttachments.length === 0 && !hasModifiedLocator) {
+			return;
+		}
+		if (/^\/mcp(\s|$)/.test(text)) {
+			await this.runTypedMcpCommand(text);
 			return;
 		}
 		// UI-191: a voice note that was not transcribed is never sent, so it alone is nothing to send

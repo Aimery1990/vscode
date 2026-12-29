@@ -89,12 +89,18 @@ export class McpResourceScannerService extends Disposable implements IMcpResourc
 
 	async removeMcpServers(serverNames: string[], mcpResource: URI, target?: McpResourceTarget): Promise<void> {
 		await this.withProfileMcpServers(mcpResource, target, scannedMcpServers => {
+			const removed: unknown[] = [];
 			for (const serverName of serverNames) {
 				if (scannedMcpServers.servers?.[serverName]) {
+					removed.push(scannedMcpServers.servers[serverName]);
 					delete scannedMcpServers.servers[serverName];
 				}
 			}
-			return scannedMcpServers;
+			// The inputs only the removed servers used go with them.
+			const removedText = JSON.stringify(removed);
+			const remainingText = JSON.stringify(scannedMcpServers.servers ?? {});
+			const isLeftOver = (id: string) => removedText.includes(`\${input:${id}}`) && !remainingText.includes(`\${input:${id}}`);
+			return { ...scannedMcpServers, inputs: scannedMcpServers.inputs?.filter(input => !isLeftOver(input.id)) };
 		});
 	}
 
