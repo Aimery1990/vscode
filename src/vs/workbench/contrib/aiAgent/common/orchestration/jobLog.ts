@@ -86,7 +86,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	asks: { role: JOB_ROLES, what: 'text', task: 'id?', on: 'id?' },
 	use: { role: JOB_ROLES, what: 'text', task: 'id?', on: 'id?', model: 'text?', calls: 'number', input: 'number', output: 'number', cached: 'number?', ms: 'number', error: 'text?', said: 'text?' },
 	reading: { of: 'text', points: 'number', wrong: 'texts', why: 'texts' },
-	note: { text: 'text', progress: 'flag?' },
+	note: { text: 'text', progress: 'flag?', told: 'text?', on: 'id?', n: 'number?' },
 	end: { state: wordsOf<JobEnd>({ done: true, not_done: true, stopped: true, error: true }), why: 'text?' }
 };
 

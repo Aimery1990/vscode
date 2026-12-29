@@ -23,6 +23,9 @@ export const TOLD_AT = { runs: 4, ms: 10 * 60_000, long: 10_000 };
 /** "node -e ..." alone is no check that is known again. */
 const NO_NAME = /^(?:node|deno|bun|python[\d.]*|ruby|perl|php|bash|sh|zsh|pwsh|powershell)$/i;
 
+/** What the one who works is told; `why`: the reason in a few words, for whoever follows the work. */
+export interface IToldAnew { readonly text: string; readonly why: string }
+
 /** What the program knows of the work so far. */
 export interface IWorkNow {
 	/** Since it began. */
@@ -51,7 +54,7 @@ export class LongChecks {
 	private readonly ended = new Set<string>();
 
 	/** The result of a call. `tookMs`: with the time the user took to allow it; `changed`: the files that are different after it. Undefined: there is nothing to say. */
-	result(no: number, tool: string, args: Record<string, unknown>, text: string, tookMs: number, changed: readonly string[], now?: () => IWorkNow): string | undefined {
+	result(no: number, tool: string, args: Record<string, unknown>, text: string, tookMs: number, changed: readonly string[], now?: () => IWorkNow): IToldAnew | undefined {
 		const took = Number(/(?<!\\)"duration_ms"\s*:\s*(\d+)/.exec(text)?.[1] ?? tookMs);
 		// (one that went on in the background counts when its end is seen, with the time it took)
 		const id = typeof args.background_id === 'string' ? args.background_id.trim() : undefined;
@@ -92,7 +95,9 @@ export class LongChecks {
 			return undefined;
 		}
 		s.due = { runs: s.runs * 2, ms: s.ms * 2 };
-		return s.told++ ? leaveIt(check, s, now?.()) : judgeAnew(check, s, now?.());
+		const isAgain = s.told++ > 0;
+		const say = (isAgain ? leaveIt : judgeAnew)(check, s, now?.());
+		return { text: say, why: `${say.slice(0, say.indexOf(THAT_TOOK))}${isAgain ? '; told to leave it for now' : ''}` };
 	}
 }
 
@@ -109,13 +114,16 @@ function commandOf(text: string): string {
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
 
+/** Ends the sentence that says why it is told. */
+const THAT_TOOK = '. That took ';
+
 /** What was counted. */
 function facts(check: string, s: ISeries, now: IWorkNow | undefined): string[] {
 	const most = [...s.places].sort((a, b) => b[1] - a[1]);
 	const files = [...new Set([...s.changed].map(nameOf))];
 	const list = (all: readonly string[], n: number) => `${all.slice(0, n).join(', ')}${all.length > n ? ` and ${all.length - n} more` : ''}`;
 	return [
-		`"${check}" did not pass ${s.runs} times in a row. That took ${minutes(s.ms)}${now ? ` of the ${Math.max(minutes(now.ms), minutes(s.ms))}` : ''} minutes${now ? ' of this work' : ''}.`,
+		`"${check}" did not pass ${s.runs} times in a row${THAT_TOOK}${minutes(s.ms)}${now ? ` of the ${Math.max(minutes(now.ms), minutes(s.ms))}` : ''} minutes${now ? ' of this work' : ''}.`,
 		most.length ? `What failed: ${list(most.map(([p, n]) => `${cutMiddle(inOneLine([p]), 120)} (in ${n} of ${s.runs})`), 5)}.` : 'No run said what failed.',
 		files.length ? `Changed in between: ${files.every(f => f === check) ? 'only the check itself, nothing of the work' : list(files, 5)}.` : 'Nothing was changed in between.',
 		now?.open?.length ? `Not begun yet: ${list(now.open, 8)}.` : ''

@@ -18,7 +18,7 @@ suite('AI-68 a check that takes long fails again and again', () => {
 	/** One call after the other: what is told at each of them. */
 	const told = (calls: readonly (readonly [text: string, minutes: number, changed?: readonly string[], command?: string])[], now?: () => IWorkNow) => {
 		const l = new LongChecks();
-		return calls.map(([text, minutes, changed = [], command = RUN], i) => l.result(i + 1, 'anyagent_run_command', { command }, text, minutes * MIN, changed, now));
+		return calls.map(([text, minutes, changed = [], command = RUN], i) => l.result(i + 1, 'anyagent_run_command', { command }, text, minutes * MIN, changed, now)?.text);
 	};
 	const at = (says: readonly (string | undefined)[]) => says.flatMap((s, i) => s ? [i + 1] : []);
 	const same = failsAt('opens', 'saves');
@@ -41,6 +41,12 @@ suite('AI-68 a check that takes long fails again and again', () => {
 		assert.match(all[7]!, /8 times in a row\. That took 24 minutes[^]*\nLeave it now, also when you have one more idea\. Go on with what does not need it\. When the rest is done, come back to it once\./);
 	});
 
+	test('UI-250: why it is told is the first sentence of the text, and the second time that it was told to leave it', () => {
+		const l = new LongChecks();
+		const why = Array.from({ length: 8 }, (_, i) => l.result(i + 1, 'anyagent_run_command', { command: RUN }, same, 3 * MIN, [])).flatMap(t => t ? [[t.why, t.text.startsWith(t.why.split(';')[0])]] : []);
+		assert.deepStrictEqual(why, [['"check.mjs" did not pass 4 times in a row', true], ['"check.mjs" did not pass 8 times in a row; told to leave it for now', true]]);
+	});
+
 	test('everything that was counted is told: how often each place failed, the part of the whole time, what is not begun', () => {
 		const flaky = failsAt('opens');
 		const all = told([[same, 3], [flaky, 3], [same, 3], [flaky, 3], [same, 3], [same, 3], [same, 3], [same, 3]], () => ({ ms: 95 * MIN, open: ['8 the picker', '9 no default'] }));
@@ -61,8 +67,8 @@ suite('AI-68 a check that takes long fails again and again', () => {
 			l.result(n * 10 + 2, 'anyagent_run_command', { background_id: `bg${n}` }, ended(`bg${n}`), 20, []),
 			l.result(n * 10 + 3, 'anyagent_run_command', { background_id: `bg${n}` }, ended(`bg${n}`), 20, [])
 		]);
-		assert.deepStrictEqual(at(said), [15]);
-		assert.match(said[14]!, /4 times in a row\. That took 16 minutes/);
+		assert.deepStrictEqual(at(said.map(s => s?.text)), [15]);
+		assert.match(said[14]!.text, /4 times in a row\. That took 16 minutes/);
 	});
 
 	test('quick checks harm nobody, and a run that passes ends it', () => {

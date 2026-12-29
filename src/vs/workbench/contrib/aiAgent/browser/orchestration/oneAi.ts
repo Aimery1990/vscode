@@ -22,7 +22,7 @@ import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf, tokensOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
-import { IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
+import { IToldAnew, IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
@@ -177,7 +177,7 @@ class OneAi {
 	private readonly longChecks = new LongChecks();
 	private readonly beganAt = Date.now();
 	/** What the one who works is told after this turn. */
-	private readonly toTell: string[] = [];
+	private readonly toTell: IToldAnew[] = [];
 	/** The files are the finished work only between two tries. */
 	private files: Promise<unknown> = Promise.resolve();
 	/** The notes of a try that were said already: a command of the look may change the same file ten times. */
@@ -294,7 +294,10 @@ class OneAi {
 				if (this.changedNow.size > this.noted.files && Date.now() - this.noted.at > NOTE_CHANGES_MS) {
 					await this.noteChanges();
 				}
-				return { say: [...this.toTell.splice(0), this.namePoints()].filter(t => t).join('\n\n') || undefined };
+				// (UI-250: noted when it is really told: what it does next is what it made of it)
+				const tell = this.toTell.splice(0);
+				tell.forEach(t => this.noteTold(`AnyAgent told the AI: ${t.text.replace(/\n/g, ' ')}`, t.why));
+				return { say: [...tell.map(t => t.text), this.namePoints()].filter(t => t).join('\n\n') || undefined };
 			},
 			stepLimit: () => budget.stepLimitFor(TASK),
 			tokenLimit: () => budget.tokenLimitFor(TASK),
@@ -308,6 +311,11 @@ class OneAi {
 			onEvent: ev => this.onEvent(ev),
 			onWriting: reply => worker.onWriting?.(reply, this.place())
 		}, this.token);
+	}
+
+	private noteTold(text: string, why: string): void {
+		const { mask } = this.host;
+		this.store.add({ e: 'note', text: mask(text), progress: true, told: mask(why), on: STEP, n: this.attempt.n });
 	}
 
 	private place(no?: number): IJobPlace {
@@ -343,6 +351,11 @@ class OneAi {
 			case 'usage':
 				this.budget.addTokens(ev.usage, TASK, ev.model);
 				store.add({ e: 'use', role: 'executor', what: 'work', task: TASK, on: STEP, model: ev.model, calls: ev.calls ?? 1, ...tokensOf(ev.usage), ms: Date.now() - this.turnStart });
+				break;
+			case 'notice':
+				if (ev.told) {
+					this.noteTold(ev.text, ev.told);
+				}
 				break;
 			case 'tool_call': case 'tool_result': case 'sent_back': {
 				const { id, no, said } = this.numbered(ev.call);
@@ -419,7 +432,6 @@ class OneAi {
 		const again = outcome.blocked || outcome.notRun ? undefined : this.longChecks.result(no, call.name, call.args, outcome.text, Date.now() - started, changed, () => this.workNow());
 		if (again) {
 			this.toTell.push(again);
-			store.add({ e: 'note', text: host.mask(`AnyAgent told the AI: ${again.replace(/\n/g, ' ')}`), progress: true });
 		}
 		if (changed.length || (changes && command === undefined)) {
 			this.slow.clear();

@@ -260,6 +260,10 @@ export interface IJobAttempt {
 	/** It was taken back, but these of its files are not as before it. */
 	notBack?: readonly string[];
 	check: ICaseOutcome[];
+	/** UI-250: when the AI was told to judge its way anew; `after`: so many actions it had done. */
+	told?: { readonly at: string; readonly why: string; readonly after: number }[];
+	/** UI-250: what the check had found wrong when this attempt began to correct it, by requirement. */
+	corrects?: { readonly id: string; readonly what?: string }[];
 	/** UI-246: the commands of the look at the finished work, in their order. */
 	tries?: IJobTry[];
 	/** The cases are being run now. */
@@ -534,7 +538,8 @@ interface IJobEvents {
 	/** The finished work was read against the numbered points of a document (IJobReading). */
 	reading: { of: string; points: number; wrong: readonly string[]; why: readonly string[] };
 	/** `progress`: it only says how far the work is. The history shows it, the end of the run does not. */
-	note: { text: string; progress?: boolean };
+	/** `told` (UI-250): the AI that works was told to judge its way anew, and why; `on` and `n`: in this attempt. */
+	note: { text: string; progress?: boolean; told?: string; on?: string; n?: number };
 	end: { state: JobEnd; why?: string };
 }
 
@@ -795,6 +800,8 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 				Object.assign(r, { state: ev.state, now: ev.now, why: ev.why, missing: ev.missing });
 				if (ev.now === 'correcting' && !job.toCorrect.includes(ev.id)) {
 					job.toCorrect.push(ev.id);
+					const a = currentAttempt(job.tasks.at(-1)?.steps.at(-1));
+					(a && (a.corrects ??= []))?.push({ id: ev.id, ...(ev.why ? { what: ev.why } : {}) });
 				}
 			}
 			return !!r;
@@ -840,6 +847,10 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.readings.push({ of: ev.of, points: ev.points, wrong: ev.wrong, why: ev.why, at: ev.at });
 			return true;
 		case 'note':
+			if (ev.told) {
+				const a = ev.on !== undefined ? stepOf(job, ev.on)?.attempts.find(x => x.n === ev.n) : undefined;
+				(a && (a.told ??= []))?.push({ at: ev.at, why: ev.told, after: a!.actions.length });
+			}
 			if (!ev.progress) {
 				job.notes.push({ at: ev.at, text: ev.text });
 			} else if (job.phase === 'accepting') {

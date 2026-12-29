@@ -15,7 +15,7 @@ import { cutMiddle } from '../common/orchestration/textParts.js';
 import { WRITTEN_CALL_LAST, WRITTEN_CALL_NOTICE, WRITTEN_CALLS_ASKED, writtenCallIn, writtenCallMessage, writtenCallsError } from '../common/writtenCalls.js';
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
-import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
+import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_NEW, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
 import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, jsonObjectIn, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
 import { commitReminder } from '../common/restorePoints.js';
 import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
@@ -198,10 +198,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		const sent = prepareToolResultForModel(text, toolResultLimit).text;
 		return stepResults.some(r => r.includes(sent)) || adapter.holds(sent);
 	});
-	const notice = (text: string) => {
+	const notice = (text: string, told?: string) => {
 		if (!notices.includes(text)) {
 			notices.push(text);
-			emit({ kind: 'notice', text });
+			emit({ kind: 'notice', text, ...(told ? { told } : {}) });
 		}
 	};
 	/** Shortens the conversation to `max` characters (as far as it can); returns its size afterwards. */
@@ -616,7 +616,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			stallEnd = !message;
 		} else {
 			message = lang(changeWithoutPlanMessage(repeated!));
-			notice(changedApproachNotice(stalls));
+			notice(changedApproachNotice(stalls), NOTHING_NEW);
 		}
 		callbacks.noProgress?.restart();
 		return message;

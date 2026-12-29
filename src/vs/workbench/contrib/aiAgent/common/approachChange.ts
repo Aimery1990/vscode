@@ -40,9 +40,12 @@ export function changeWithoutPlanMessage(repeated: readonly string[]): string {
 	return `CHANGE YOUR APPROACH: your last calls brought nothing new. Go on with the task in another way: use what you already have and take the next step that is still missing. Do not repeat these calls.${repeatedCallsText(repeated)}`;
 }
 
+/** Why, in a few words, for whoever follows the work (UI-250). */
+export const NOTHING_NEW = 'The last calls brought nothing new';
+
 /** The notice of a change of approach without a plan (with a plan the chain shows it). */
 export function changedApproachNotice(n: number): string {
-	return `The last calls brought nothing new, so the AI was told to change its approach and go on (change ${n}).`;
+	return `${NOTHING_NEW}, so the AI was told to change its approach and go on (change ${n}).`;
 }
 
 /** What the model is told when nothing is left to try (`notDone`: the items, each with why). */

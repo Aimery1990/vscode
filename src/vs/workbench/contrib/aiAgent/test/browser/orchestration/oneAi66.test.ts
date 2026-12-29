@@ -438,6 +438,27 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.match(told[0], /^AnyAgent told the AI: "check\.mjs" did not pass 4 times in a row\. That took 13 (?:of the 13 )?minutes/);
 		assert.ok(b.sent.some(t => /did not pass 4 times in a row[^]*Judge this anew before your next call/.test(t)), 'the one who works reads it');
 	});
+	test('UI-250: that the AI was told is noted when it is handed over: after all calls of that reply, before the next one, and never when the run was stopped before', async () => {
+		const run = command('has a.txt red && node check.mjs');
+		const again = (i: number) => ({ ...run, args: { command: `${run.args.command} ${i}` } });
+		const told = async (stop: boolean) => {
+			const { now } = Date;
+			let late = 0;
+			const b = bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'green')), act(again(0)), act(again(1)), act(again(2)), act(again(3), write('b.txt', 'x')), act(write('c.txt', 'x')), say('It is green.')] } });
+			Date.now = () => now() + late;
+			b.meanwhile = (_line, n) => { late += 200_000; if (stop && n === 4) { b.stop.cancel(); } };
+			try {
+				await b.run(runOneAi);
+			} finally {
+				Date.now = now;
+			}
+			const [a] = b.store.job.tasks[0].steps[0].attempts;
+			return { told: a.told?.map(t => [t.why, a.actions[t.after - 1].on, a.actions[t.after]?.on]), notes: b.store.job.notes.filter(n => /told/.test(n.text)).length };
+		};
+		assert.deepStrictEqual(await told(false), { told: [['"check.mjs" did not pass 4 times in a row', 'b.txt', 'c.txt']], notes: 0 });
+		assert.deepStrictEqual(await told(true), { told: undefined, notes: 0 });
+	});
+
 
 	test('Continue: what has to be as before still has to be', async () => {
 		const list = () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'], as_before: ['b.txt says blue'] }] } });

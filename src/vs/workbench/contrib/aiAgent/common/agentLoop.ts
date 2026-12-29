@@ -302,7 +302,7 @@ export type AgentLoopEvent =
 	| { readonly kind: 'thinking'; readonly step: number; readonly text: string }
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
-	| { readonly kind: 'notice'; readonly text: string; /** AI-37: it is about a reply that was ended, for it went round */ readonly repeats?: IRepeats }
+	| { readonly kind: 'notice'; readonly text: string; /** AI-37: it is about a reply that was ended, for it went round */ readonly repeats?: IRepeats; /** UI-250: the AI was told to go on in another way; why, in a few words */ readonly told?: string }
 	/** UI-212: the model cannot be reached; the same call is tried again (IReachPolicy), or it answers again. */
 	| { readonly kind: 'reach'; readonly step: number; readonly reach: IReachState }
 	/**
