@@ -1,0 +1,492 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+// DEMOW-0149: the check of the note detail text of the Reader card, in the REAL app.
+// It measures how much of the note body is visible, whether the "Open note" button can be seen without
+// scrolling, whether a selection in the body opens the Reader menu (and one Esc closes it), whether the
+// note list can be reached back, and what the card looks like with no, one and three recordings.
+// Every step is recorded in facts.json and screenshotted; the screenshots are read by hand afterwards.
+//
+//   ANYAG_DESKTOP=/Users/aimery/repos/any_agent_wt/one/reader \
+//     node scripts/reader/reader_0149_note_text_check.mjs [dark|light]
+//
+//   RDR_0149_ONLY=<step[,step]>  runs only these steps (a short try of some steps)
+//   RDR_0149_RESULTS=<folder>    where facts.json and the screenshots go (default: results/reader_review/<theme>-0149)
+//   RDR_CODE=<CODE>              the ticket code of the sample workspace (default RDR)
+//
+// The six sample cards are written BEFORE the app starts, so the app's ticket index knows every one of them.
+// The app is an isolated test instance (check/lib/harness.mjs): its own user data, HOME and workspace copy;
+// the fake speech service below is a local server of this run only, with a fake API key. No real key and no
+// outside service is used. The script closes its own window and exits 0 when every step ran.
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// the harness lives in the check folder (the same place check/reader_review_run.mjs takes it from)
+const CHECK_LIB = process.env.RDR_HARNESS || '/Users/aimery/repos/any_agent_wt/one/check/lib/harness.mjs';
+const { AnyAgentHarness, sleep, makeSyntheticWorkspace, removeTempDirs } = await import(CHECK_LIB);
+
+const theme = process.argv.includes('light') ? 'light' : 'dark';
+const CODE = process.env.RDR_CODE || 'RDR';
+const resultsDir = process.env.RDR_0149_RESULTS || path.join(HERE, '..', '..', 'results', 'reader_review', `${theme}-0149`);
+fs.mkdirSync(resultsDir, { recursive: true });
+
+const src = fs.realpathSync(fs.mkdtempSync('/tmp/rdr-0149-'));
+const WS = makeSyntheticWorkspace(src, 'RDR Reader 0149', CODE, 'RDR Reader 0149');
+
+/**
+ * A small sample ticket of its own (nothing of the user's): one txt document and one Reader card.
+ * `clips` is how many read aloud rows the card value already holds when it opens (the card adds its own rows
+ * when a Read aloud is pressed); `longNote` writes a Note child with twelve lines of its own text, so the
+ * note detail can be measured with a body that is longer than the room it gets.
+ */
+const ticket = (ws, id, { clips = 0, longNote = false } = {}) => {
+	const d = path.join(ws, id, '.agents'), a = path.join(ws, id, 'attachments');
+	fs.mkdirSync(d, { recursive: true }); fs.mkdirSync(a, { recursive: true });
+	const doc = ['The quick brown fox jumps over the lazy dog.', 'A second line of reading text for the Reader card.', 'One more line to read aloud and to listen to.'].join('\n');
+	fs.writeFileSync(path.join(a, 'a.txt'), doc);
+	const texts = ['The quick brown fox jumps over the lazy dog.', 'A second line of reading text for the Reader card.', 'One more line to read aloud and to listen to.'];
+	const audioClips = texts.slice(0, clips).map((text, i) => ({ fileName: `2026010${i}-0900-a.txt.wav`, text, source: 'a.txt', createdAt: 1767225600000 + i * 60000 }));
+	fs.writeFileSync(path.join(d, 'ticket.md'), [`# ${id}`, '', '## Overview', '', `- **Workspace ID**: ${CODE}-0000`, `- **Ticket ID**: ${id}`, '- **Ticket Type**: freestyle', '', '### Profile Data', '- **Created By**: User', '- **Owner Account**: autotest', `- **Ticket Code**: ${CODE}`, '', '### Self Defined Data (If any)', '- **Self Defined Data Structure**: None', '- **Self Defined Data Value**:', `  - **Reader 1**: ${JSON.stringify({ fileName: 'a.txt', audioClips })}`, '', '- **Current AI Agent**: None', '- **Status**: Todo', '- **Priority**: Medium', '- **Parent Path**: .', ''].join('\n'));
+	fs.writeFileSync(path.join(d, 'README.md'), `# ${id}\n\n- **Workspace ID**: ${CODE}-0000\n- **Ticket ID**: ${id}\n- **Ticket Type**: freestyle\n- **Title**: Reader a.txt\n- **Description**: fixture\n`);
+	fs.writeFileSync(path.join(d, 'freestyle_schema.json'), JSON.stringify({ id: 'freestyle', name: 'Freestyle', icon: 'edit', color: '#2dd4bf', description: 'fixture', prompt: '', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }, { id: 'reader_1', label: 'Reader 1', type: 'reader' }], statuses: [{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo' }] }, null, 2));
+	if (longNote) {
+		// a Note child of this ticket with twelve lines of its own (a real note folder, read by the notes list)
+		const noteId = `${id}N`;
+		const nd = path.join(ws, id, noteId, '.agents');
+		fs.mkdirSync(nd, { recursive: true });
+		const lines = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: the quick brown fox jumps over the lazy dog number ${i + 1}.`);
+		fs.writeFileSync(path.join(nd, 'ticket.md'), `# ${noteId}\n\n## Overview\n\n- **Workspace ID**: ${CODE}-0000\n- **Ticket ID**: ${noteId}\n- **Ticket Path**: ${id}/${noteId}\n- **Ticket Type**: note\n- **Type Definition**: A Note stores memos.\n\n### Profile Data\n- **Created By**: User\n- **Owner Account**: autotest\n- **Ticket Code**: ${CODE}\n\n### Self Defined Data (If any)\n- **Self Defined Data Structure**: None\n- **Self Defined Data Value**: None\n\n- **Current AI Agent**: None\n- **Status**: Todo\n- **Priority**: Medium\n`);
+		fs.writeFileSync(path.join(nd, 'README.md'), `# ${noteId}\n\n- **Workspace ID**: ${CODE}-0000\n- **Ticket ID**: ${noteId}\n- **Ticket Type**: note\n- **Title**: A long note about the fox\n- **Description**: ${lines.join('<br>')}\n`);
+	}
+};
+// the six sample cards, written before the app starts (the app's ticket index knows every one of them)
+ticket(WS, `${CODE}-0001`, { clips: 2 });                    // three recordings after one Read aloud press
+ticket(WS, `${CODE}-0002`, { clips: 0 });                    // one recording (one Read aloud press)
+ticket(WS, `${CODE}-0003`, { clips: 0 });                    // no recording at all
+ticket(WS, `${CODE}-0004`, { clips: 0, longNote: true });    // a long note body
+ticket(WS, `${CODE}-0005`, { clips: 0 });                    // window 1200
+ticket(WS, `${CODE}-0006`, { clips: 0 });                    // window 1000
+fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [CODE]: 6 }, null, 2));
+
+/**
+ * A local OpenAI-compatible speech endpoint of THIS run only (the Reader TTS uses /v1/audio/speech and the model
+ * table comes from /v1/models). It makes a short wav, so a Read aloud needs no paid service and no real key.
+ */
+async function startFakeSpeech() {
+	const wavOf = text => {
+		const rate = 16000, seconds = Math.min(4, Math.max(2, Math.round((text || '').length / 6)));
+		const samples = rate * seconds, pcm = Buffer.alloc(samples * 2);
+		for (let i = 0; i < samples; i++) {
+			const env = Math.min(1, i / (rate * 0.05), (samples - i) / (rate * 0.05));
+			pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 8000 * Math.max(0, env)), i * 2);
+		}
+		const head = Buffer.alloc(44);
+		head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8);
+		head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+		head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+		head.write('data', 36); head.writeUInt32LE(pcm.length, 40);
+		return Buffer.concat([head, pcm]);
+	};
+	const asked = [];
+	const server = http.createServer((req, res) => {
+		let raw = ''; req.setEncoding('utf8');
+		req.on('data', d => { raw += d; });
+		req.on('end', () => {
+			if (req.method === 'GET' && /\/models$/.test(req.url)) {
+				asked.push({ url: req.url, kind: 'models' });
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify({ object: 'list', data: [{ object: 'model', id: 'gpt-4o-mini' }, { object: 'model', id: 'tts-1' }] }));
+				return;
+			}
+			if (req.method === 'POST' && /\/audio\/speech$/.test(req.url)) {
+				let body = {}; try { body = JSON.parse(raw || '{}'); } catch { /* empty */ }
+				asked.push({ url: req.url, kind: 'speech', body });
+				const audio = wavOf(String(body.input ?? body.text ?? ''));
+				res.writeHead(200, { 'Content-Type': 'audio/wav' }); res.end(audio);
+				return;
+			}
+			res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{}');
+		});
+	});
+	await new Promise(r => server.listen(0, '127.0.0.1', r));
+	return {
+		baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+		asked,
+		close: () => new Promise(r => { server.closeAllConnections?.(); server.close(() => r()); })
+	};
+}
+
+const read = p => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } };
+const listDir = p => { try { return fs.readdirSync(p); } catch { return []; } };
+/** The child ticket folders of a ticket and which of them are Note tickets. */
+const childrenOf = (h, id) => {
+	const base = path.join(h.mainWs, id);
+	return listDir(base).filter(n => n !== 'attachments' && !n.startsWith('.') && fs.statSync(path.join(base, n)).isDirectory()).map(n => {
+		const readme = read(path.join(base, n, '.agents', 'README.md')) ?? '';
+		return { id: n, ticketType: (readme.match(/-\s*\*\*Ticket Type\*\*:\s*(\S+)/) || [])[1], title: (readme.match(/-\s*\*\*Title\*\*:\s*(.+)$/) || [])[1]?.trim() };
+	});
+};
+
+const facts = {};
+let fail = 0;
+const onlySteps = (process.env.RDR_0149_ONLY ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const rec = async (key, fn) => {
+	if (onlySteps.length && !onlySteps.includes(key)) { return undefined; }
+	try { facts[key] = await fn(); } catch (e) { facts[key] = `ERROR ${String(e).slice(0, 400)}`; fail = 1; }
+	console.log(key, JSON.stringify(facts[key]).slice(0, 500));
+	fs.writeFileSync(path.join(resultsDir, 'facts.json'), JSON.stringify(facts, null, 2));
+};
+
+let h;
+const fake = await startFakeSpeech();
+try {
+	h = await AnyAgentHarness.start({
+		name: `rdr-0149-${theme}`, resultsDir, syntheticGlobal: true, workspaces: [WS], extraArgs: [],
+		settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' }
+	});
+	const page = h.page;
+	console.log('SCRIPT VERSION 28 (detail shot)');
+
+	// --- small helpers (each one a REAL mouse / key action where the user does it with a mouse) ---
+	/** A REAL mouse click on the centre of a CSS selector (fails when the element is not clickable there). */
+	const realClick = async (selector, nth = 0) => { await page.locator(selector).nth(nth).click({ timeout: 15000 }); await sleep(1200); };
+	/** Opens a ticket and waits until its Reader card is drawn (a REAL wait on the card, retried). */
+	const openCardAndWait = async (id, timeout = 30000) => {
+		const t0 = Date.now();
+		while (Date.now() - t0 < timeout) {
+			await h.openTicket(id);
+			if (await page.locator('.reader-widget .reader-doc-text').first().isVisible().catch(() => false)) { break; }
+			await sleep(1500);
+		}
+		await sleep(1500);
+	};
+	/** A REAL mouse click on ONE item of the open Reader menu, by its exact label (through the menu itself). */
+	const clickMenuItem = async (label, timeout = 8000) => {
+		const loc = page.locator('.monaco-menu .action-item .action-label', { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).last();
+		await loc.waitFor({ state: 'visible', timeout });
+		await loc.click({ timeout: Math.min(timeout, 5000) });
+		await sleep(800);
+	};
+	/** The menu items that are open now (a monaco context menu, also inside a shadow root). */
+	const menuItems = () => page.evaluate(() => {
+		const roots = [document, ...[...document.querySelectorAll('*')].filter(e => e.shadowRoot).map(e => e.shadowRoot)];
+		return roots.flatMap(r => [...r.querySelectorAll('.monaco-menu .action-item .action-label')]).map(e => e.textContent.trim()).filter(Boolean);
+	});
+	/** Picks a speech model through the real Settings dialog (a fake key on the local fake service). */
+	const pickSpeechModel = async () => {
+		const log = [];
+		const step = async (name, fn) => { try { const r = await fn(); log.push(`${name}: ok ${r ?? ''}`); return r; } catch (e) { log.push(`${name}: ERROR ${String(e).slice(0, 120)}`); return undefined; } };
+		await step('escape', async () => { await page.keyboard.press('Escape'); await sleep(300); return undefined; });
+		await step('accountsIcon', async () => { await page.locator('.action-label.codicon-accounts-view-bar-icon').first().click({ timeout: 10000 }); await sleep(1000); return (await page.locator('.monaco-menu .action-item .action-label').count()) + ' menu items'; });
+		await step('preferencesItem', async () => {
+			const pref = page.locator('.monaco-menu .action-item .action-label', { hasText: /Account & Security Preferences/ }).first();
+			await pref.waitFor({ state: 'visible', timeout: 8000 });
+			await pref.click({ timeout: 5000 }); await sleep(1500);
+			return 'clicked';
+		});
+		await step('dialog', async () => { await page.locator('.aas-dialog').first().waitFor({ state: 'visible', timeout: 15000 }); return 'visible'; });
+		await step('modelsTab', async () => { await page.locator('.aas-nav-item[data-tab="Models"]').first().click({ timeout: 8000 }); await sleep(800); return 'clicked'; });
+		await step('form', async () => {
+			const form = page.locator('.aas-add-credential-form').first();
+			await form.waitFor({ state: 'visible', timeout: 15000 });
+			await form.locator('select[aria-label="Model Provider"]').selectOption('custom-openai'); await sleep(400);
+			const inputs = form.locator('input');
+			await inputs.nth(0).fill('RDR 0149 speech key');
+			await form.locator('input[aria-label="API Key"]').fill('fake-key-for-the-check-only');
+			await form.locator('input[placeholder*="deepseek"]').fill(fake.baseUrl);
+			return 'filled';
+		});
+		await step('save', async () => { await page.locator('.aas-form-actions button:has-text("Save Credential")').first().click({ timeout: 8000 }); await sleep(2500); return 'saved'; });
+		await step('refresh', async () => {
+			const credCard = page.locator('.aas-card:has-text("RDR 0149 speech key")').last();
+			const refresh = credCard.locator('button:has-text("Refresh")').first();
+			if (await refresh.count()) { await refresh.click({ timeout: 8000 }); await sleep(2500); return 'refreshed'; }
+			return 'no refresh button';
+		});
+		await step('speechPicker', async () => {
+			const picker = page.locator('select.aas-speech-model-select').first();
+			if (!(await picker.count())) { return 'no picker'; }
+			await picker.selectOption({ label: 'tts-1' }).catch(async () => { await picker.selectOption('tts-1'); });
+			await sleep(1000);
+			return 'picked ' + (await picker.inputValue().catch(() => '?'));
+		});
+		await step('closeDialog', async () => { await page.locator('.aas-close').first().click({ timeout: 8000 }); await sleep(800); return 'closed by its close button'; });
+		await h.shot('0149-0-settings');
+		return { endpoint: fake.baseUrl, log, requests: fake.asked.filter(a => a.kind === 'speech').length };
+	};
+	// A REAL mouse selection of the words of the document (the first text node, or the one holding `want`).
+	const selectInDocument = async (want) => {
+		const point = await page.evaluate(want => {
+			const e = want
+				? ([...document.querySelectorAll('.reader-doc-text p, .reader-doc-text div, .reader-doc-text span, .reader-doc-text')].find(x => x.textContent.includes(want.slice(0, 12))) ?? document.querySelector('.reader-doc-text'))
+				: document.querySelector('.reader-doc-text');
+			if (!e) { return null; }
+			const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); let n = w.nextNode();
+			while (n && !n.textContent.trim()) { n = w.nextNode(); }
+			if (!n) { return null; }
+			const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, Math.min(32, n.textContent.length));
+			const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+			const b = r.getClientRects()[0]; return b ? { x: b.x + 8, y: b.y + b.height / 2, text: s.toString() } : null;
+		}, want ?? null);
+		if (!point) { throw new Error('no text node in the document'); }
+		return point;
+	};
+	// A REAL mouse selection of the words of the note body that is open.
+	const selectInNoteBody = async () => {
+		const point = await page.evaluate(() => {
+			const e = document.querySelector('.reader-note-detail-body'); if (!e) { return null; }
+			const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); let n = w.nextNode();
+			while (n && !n.textContent.trim()) { n = w.nextNode(); }
+			if (!n) { return null; }
+			const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, Math.min(24, n.textContent.length));
+			const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+			const b = r.getClientRects()[0]; return b ? { x: b.x + 10, y: b.y + b.height / 2, text: s.toString() } : null;
+		});
+		if (!point) { throw new Error('no text node in the note body'); }
+		return point;
+	};
+	/** The whole layout of the card, in pixels: what the card and its boxes measure now. */
+	const layout = () => page.evaluate(() => {
+		const card = document.querySelector('.reader-widget');
+		if (!card) { return null; }
+		const box = e => { if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom), right: Math.round(r.right), scrollH: e.scrollHeight, clientH: e.clientHeight }; };
+		const q = s => card.querySelector(s);
+		const detail = q('.reader-notes-detail');
+		const lines = detail ? [...detail.querySelectorAll('.reader-note-detail-body p, .reader-note-detail-body li, .reader-note-detail-body h1, .reader-note-detail-body h2, .reader-note-detail-body h3, .reader-note-detail-body blockquote')] : [];
+		const chatMessages = card.querySelector('.centered-chat-popup-messages');
+		const doc = q('.reader-left');
+		return {
+			card: box(card), stacked: card.classList.contains('reader-stacked'),
+			left: doc ? box(doc) : null, right: box(q('.reader-right')),
+			toolbar: box(q('.reader-toolbar')),
+			audioHost: q('.reader-audio-host') ? { ...box(q('.reader-audio-host')), hidden: q('.reader-audio-host').offsetParent === null, clips: [...q('.reader-audio-host').querySelectorAll('.reader-audio-clip')].length, playButtons: [...q('.reader-audio-host').querySelectorAll('button.reader-audio-play')].length } : null,
+			notesHost: box(q('.reader-notes-host')),
+			notesBody: box(card.querySelector('.reader-notes-body')),
+			list: q('.reader-notes-list') ? { ...box(q('.reader-notes-list')), rows: q('.reader-notes-list').querySelectorAll('.reader-note-row').length } : null,
+			detail: detail ? {
+				...box(detail), shown: detail.offsetParent !== null,
+				scrollHeight: detail.scrollHeight, clientHeight: detail.clientHeight, canScroll: detail.scrollHeight > detail.clientHeight + 1,
+				body: box(q('.reader-note-detail-body')), bodyScrollHeight: q('.reader-note-detail-body')?.scrollHeight ?? null,
+				bodyScrolls: !!q('.reader-note-detail-body') && q('.reader-note-detail-body').scrollHeight > q('.reader-note-detail-body').clientHeight + 1,
+				head: box(q('.reader-note-detail-head')), buttons: box(q('.reader-note-detail-buttons')), back: box(q('.reader-note-back')),
+				openButton: box(q('.reader-note-open')), gotoButton: box(q('.reader-note-goto')), titleText: q('.reader-note-detail-title')?.textContent ?? null,
+				bodyTextLines: lines.length, bodyLineHeight: lines[0] ? Number(getComputedStyle(lines[0]).lineHeight.replace('px', '')) : null,
+				bodyFontPx: q('.reader-note-detail-body') ? Number(getComputedStyle(q('.reader-note-detail-body')).fontSize.replace('px', '')) : null
+			} : null,
+			chatHost: box(q('.reader-chat-host')),
+			chatMessages: chatMessages ? { ...box(chatMessages), scrollHeight: chatMessages.scrollHeight, minH: getComputedStyle(chatMessages).minHeight } : null,
+			chatInput: box(card.querySelector('.centered-chat-popup-input-area')),
+			chatSend: box(card.querySelector('.centered-chat-popup-send-btn')),
+			chatModelPick: box(card.querySelector('.centered-chat-model-picker-btn')),
+			chatControlsRow: box(card.querySelector('.agent-central-controls')),
+			chatInputBox: box(card.querySelector('.centered-chat-popup-input')),
+			chatDocked: box(card.querySelector('.reader-chat-docked')),
+			viewport: { w: innerWidth, h: innerHeight }
+		};
+	});
+	/** The pixels of the note body that are inside the note box AND inside the card (what the user can read). */
+	const visibleBody = async () => page.evaluate(() => {
+		const card = document.querySelector('.reader-widget');
+		const detail = card?.querySelector('.reader-notes-detail');
+		const body = detail?.querySelector('.reader-note-detail-body');
+		if (!body) { return null; }
+		const clip = (a, b) => a && b ? { top: Math.max(a.top, b.top), bottom: Math.min(a.bottom, b.bottom), left: Math.max(a.left, b.left), right: Math.min(a.right, b.right) } : null;
+		const cardRect = card.getBoundingClientRect();
+		const dRect = detail.getBoundingClientRect();
+		const box = e => e.getBoundingClientRect();
+		// every text line of the body (a paragraph, a list item or a heading), cut at the boxes it is inside
+		const lineRects = [...body.querySelectorAll('p, li, blockquote, h1, h2, h3')].map(e => box(e));
+		const visibleLines = clipRect => { let px = 0; for (const r of lineRects) { const c = clip(r, clipRect); if (c) { px += Math.max(0, c.bottom - c.top); } } return Math.round(px); };
+		const open = detail.querySelector('.reader-note-open');
+		const oRect = open ? open.getBoundingClientRect() : null;
+		const oClip = oRect ? clip(oRect, cardRect) : null;
+		const oDetail = oRect ? clip(oRect, dRect) : null;
+		const lineHeight = Number(getComputedStyle(body).lineHeight.replace('px', '')) || 18;
+		return {
+			bodyPx: Math.round(box(body).height), bodyScrollPx: body.scrollHeight, detailPx: Math.round(dRect.height), detailScrollPx: detail.scrollHeight,
+			visibleBodyPx: visibleLines(dRect), visibleBodyInCardPx: visibleLines(cardRect), cardPx: Math.round(cardRect.height),
+			visibleBodyLines: visibleLines(dRect) / lineHeight, lineHeightPx: lineHeight,
+			openVisibleInCard: !!oClip && oClip.bottom - oClip.top >= Math.min(18, (oRect?.height ?? 18)), openVisibleInDetail: !!oDetail && oDetail.bottom - oDetail.top >= Math.min(18, (oRect?.height ?? 18)),
+			openBox: oRect ? { y: Math.round(oRect.y), h: Math.round(oRect.height), bottom: Math.round(oRect.bottom) } : null,
+			bodyText: (body.textContent || '').slice(0, 80)
+		};
+	});
+	/**
+	 * One card of the sample workspace: `readAloud` presses Read aloud once, `makeNote` makes a note from the
+	 * document, then the first note row is clicked; the layout and the pixels of the note detail are returned.
+	 * After Make note the app opens the new note's own page, so the card's tab is clicked again before the row.
+	 */
+	const cardWithNote = async (id, { readAloud = false, makeNote = true } = {}) => {
+		await openCardAndWait(id);
+		const opened = await layout();
+		if (readAloud) {
+			const sel = await selectInDocument();
+			// the right-click is tried again while the app is still busy and the menu does not open (a real user clicks again)
+			for (let i = 0; i < 4; i++) {
+				await page.mouse.click(sel.x, sel.y, { button: 'right' }); await sleep(1200);
+				const items = await menuItems();
+				if (items.includes('Read aloud')) { await clickMenuItem('Read aloud'); await sleep(5000); break; }
+				await sleep(1500);
+			}
+			await page.keyboard.press('Escape'); await sleep(300);
+		}
+		const withRecording = await layout();
+		await h.shot(`0149-${id}-card`);
+		if (makeNote) {
+			const sel = await selectInDocument();
+			let quickBox = false;
+			for (let i = 0; i < 4 && !quickBox; i++) {
+				await page.mouse.click(sel.x, sel.y, { button: 'right' }); await sleep(1200);
+				const items = await menuItems();
+				if (!items.includes('Make note')) { await sleep(1500); continue; }
+				// a REAL mouse click on the item, at the point the menu was measured at
+				const box = await page.evaluate(label => { const l = [...document.querySelectorAll('.monaco-menu .action-item .action-label')].find(e => e.textContent.trim() === label); if (!l) { return null; } const r = l.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, 'Make note');
+				if (box) { await page.mouse.click(box.x, box.y); }
+				await sleep(1500);
+				quickBox = await page.locator('.quick-input-widget input').first().isVisible().catch(() => false);
+			}
+			if (!quickBox) { throw new Error('the Make note item never opened its title input'); }
+			await page.keyboard.press('Enter'); await sleep(2500);
+			// stay on the card: the note page the app opened is left with a REAL click on the card's tab
+			await realClick(`.tabs-container .tab:has-text("${id}")`);
+		}
+		// the note row: clicked again while the app is still busy and the click does not land (a real user clicks again)
+		for (let i = 0; i < 4; i++) {
+			await realClick('.reader-note-row');
+			if (await page.locator('.reader-note-detail-body').first().isVisible().catch(() => false)) { break; }
+			await sleep(1500);
+		}
+		// DEMOW-0149: a screenshot of what the card shows now (the note detail over the notes box), so the
+		// numbers of this step can be read beside the picture (the step's own numbers are in facts.json)
+		await h.shot(`0149-${id}-detail`).catch(() => undefined);
+		const l = await layout();
+		const visible = await visibleBody();
+		// a REAL mouse wheel inside the note detail: a longer body is read by scrolling (measured BEFORE the
+		// right-click, so the numbers are of the body at the top and after the wheel)
+		const box = await page.evaluate(() => { const e = document.querySelector('.reader-notes-detail'); const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; });
+		await page.mouse.move(box.x, box.y);
+		for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 200); await sleep(150); }
+		await sleep(400);
+		const scrolled = await page.evaluate(() => {
+			const e = document.querySelector('.reader-notes-detail'); const b = e.querySelector('.reader-note-detail-body');
+			const er = e.getBoundingClientRect();
+			const last = [...b.querySelectorAll('p')].pop();
+			const lr = last ? last.getBoundingClientRect() : null;
+			return { detailScrollTop: Math.round(e.scrollTop), bodyScrollTop: Math.round(b.scrollTop), bodyScrollHeight: b.scrollHeight, bodyClientHeight: b.clientHeight, lastLineVisiblePx: lr ? Math.max(0, Math.round(Math.min(lr.bottom, er.bottom) - Math.max(lr.top, er.top))) : null, lastLineText: last ? last.textContent.slice(0, 40) : null };
+		});
+		await h.shot(`0149-${id}-note-scrolled`);
+		const point = await selectInNoteBody();
+		await page.mouse.click(point.x, point.y, { button: 'right' }); await sleep(900);
+		const menu = await menuItems();
+		await h.shot(`0149-${id}-note-open`);
+		await page.keyboard.press('Escape'); await sleep(600);
+		const afterEsc = await menuItems();
+		return { opened, clips: withRecording?.audioHost, layout: l, detail: l?.detail, visible, selected: point.text, menuItems: menu, afterOneEsc: afterEsc, scrolled };
+	};
+
+	await h.openWorkspacesView();
+	await openCardAndWait(`${CODE}-0001`);
+
+	// --- 1. the card with no note open (the layout that must not change) ---
+	await rec('layoutNoNoteOpen', async () => {
+		const l = await layout();
+		await h.shot('0149-1-no-note-open');
+		return l;
+	});
+
+	// --- 2. a note is opened: the body, the Open note button, the menu, one Esc ---
+	await rec('openFirstNoteAndMeasure', async () => {
+		const notes = childrenOf(h, `${CODE}-0001`);
+		const r = await cardWithNote(`${CODE}-0001`);
+		await h.shot('0149-2-note-open');
+		return { notesBefore: notes, visible: r.visible, detail: r.detail, layout: r.layout, menuItems: r.menuItems, afterOneEsc: r.afterOneEsc };
+	});
+
+	// --- 3. a speech model, so a Read aloud makes a real clip row ---
+	await rec('setSpeechModel', async () => pickSpeechModel());
+
+	// --- 4. three recordings: the note detail over them, the menu, Open note, back to the list ---
+	await rec('threeRecordingsAndNotes', async () => {
+		await cardWithNote(`${CODE}-0001`, { readAloud: true }); // one more reading: three rows, three notes
+		const r = await cardWithNote(`${CODE}-0001`, { readAloud: true }); // and one more: the card keeps its rows
+		// the note body can be SELECTED with a REAL mouse drag (the words of the body are selectable)
+		const dragBox = await page.evaluate(() => { const e = document.querySelector('.reader-note-detail-body p, .reader-note-detail-body'); if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; });
+		if (dragBox) { await page.mouse.move(dragBox.x + 4, dragBox.y + 6); await page.mouse.down(); await page.mouse.move(dragBox.x + Math.min(160, dragBox.w - 10), dragBox.y + 6, { steps: 8 }); await page.mouse.up(); await sleep(400); }
+		const dragSelected = await page.evaluate(() => { const s = getSelection(); return { text: s ? s.toString().slice(0, 60) : '', inBody: !!(s && s.anchorNode && document.querySelector('.reader-note-detail-body')?.contains(s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement)) }; });
+		await h.shot('0149-4-note-body-selected');
+		// "Open note" really opens the note's own ticket page: a REAL mouse click on it
+		await realClick('.reader-note-open');
+		const tabs = await page.locator('.tabs-container .tab').allInnerTexts();
+		await h.shot('0149-5-open-note-tab');
+		// back to the list (the card's tab again), "Back to list", then another note from the list
+		await openCardAndWait(`${CODE}-0001`);
+		await realClick('.reader-note-row');
+		const beforeBack = await page.evaluate(() => ({ shown: !!document.querySelector('.reader-notes-detail') && document.querySelector('.reader-notes-detail').offsetParent !== null, rows: document.querySelectorAll('.reader-note-row').length }));
+		await realClick('.reader-note-back');
+		const afterBack = await page.evaluate(() => ({ shown: !!document.querySelector('.reader-notes-detail') && document.querySelector('.reader-notes-detail').offsetParent !== null, rows: document.querySelectorAll('.reader-note-row').length }));
+		const rows = await page.locator('.reader-note-row').count();
+		const titles = await page.locator('.reader-note-row .reader-note-row-title').allInnerTexts();
+		const pick = Math.min(1, Math.max(0, rows - 1)); // another note than the one open before
+		await realClick('.reader-note-row', pick);
+		const backVisible = await visibleBody();
+		const backLayout = await layout();
+		await h.shot('0149-6-back-to-list-and-another-note');
+		return { dragSelected, tabsAfterOpen: tabs, beforeBack, afterBack, titles, rowPicked: pick, backVisible, backDetailTitle: backLayout?.detail?.titleText, clips: r.clips, notes: childrenOf(h, `${CODE}-0001`) };
+	});
+
+	// --- 5. the note detail with ONE recording ---
+	await rec('noteDetailWithOneRecording', async () => {
+		const r = await cardWithNote(`${CODE}-0002`, { readAloud: true });
+		return { clips: r.clips, visible: r.visible, detail: r.detail, menuItems: r.menuItems, afterOneEsc: r.afterOneEsc, scrolled: r.scrolled };
+	});
+
+	// --- 6. the note detail with NO recording at all ---
+	await rec('noteDetailNoRecording', async () => {
+		const r = await cardWithNote(`${CODE}-0003`);
+		return { clips: r.clips, detail: r.detail, visible: r.visible, menuItems: r.menuItems, afterOneEsc: r.afterOneEsc, scrolled: r.scrolled };
+	});
+
+	// --- 7. a LONG note body: six lines at once and the rest readable by scrolling ---
+	await rec('longNoteBodyScrolls', async () => {
+		const r = await cardWithNote(`${CODE}-0004`, { makeNote: false });
+		return { atTop: r.visible, layout: r.layout, scrolled: r.scrolled };
+	});
+
+	// --- 8. the narrow windows: the document keeps 200px and nothing spills out of the card ---
+	await rec('narrowWindows', async () => {
+		const out = [];
+		for (const [w, name, id] of [[1200, '1200', `${CODE}-0005`], [1000, '1000', `${CODE}-0006`]]) {
+			await page.setViewportSize({ width: w, height: 1000 }); await sleep(1500);
+			const r = await cardWithNote(id);
+			const l2 = r.layout;
+			const card = l2?.card;
+			const inside = [l2?.left, l2?.right, l2?.notesHost, l2?.chatHost, l2?.list, l2?.detail].every(b => !b || (card && b.right <= card.right + 1 && b.bottom <= card.bottom + 1));
+			out.push({ width: w, stacked: l2?.stacked, leftWidth: l2?.left?.w, documentAtLeast200: (l2?.left?.w ?? 0) >= 200, cardW: card?.w, rightW: l2?.right?.w, chatHost: l2?.chatHost, chatMessages: l2?.chatMessages, notesHost: l2?.notesHost, detail: l2?.detail, visible: r.visible, nothingOutsideCard: inside, noNoteOpen: r.opened });
+		}
+		await page.setViewportSize({ width: 1600, height: 1000 }); await sleep(1200);
+		return out;
+	});
+
+	// --- 9. the document does not jump while a note is opened or the list is refreshed ---
+	await rec('documentDoesNotJump', async () => {
+		const r = await cardWithNote(`${CODE}-0003`);
+		const withNote = r.layout;
+		await realClick('.reader-notes-refresh'); // a refresh with the note detail open
+		for (let i = 0; i < 4 && !(await page.locator('.reader-notes-refresh').first().isVisible().catch(() => false)); i++) { await sleep(1500); }
+		const stillOpen = await layout();
+		const same = (a, b) => a && b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+		return { noNoteOpen: r.opened?.left, withNote: withNote?.left, stillOpen: stillOpen?.left, documentBoxStays: same(r.opened?.left, withNote?.left) && same(withNote?.left, stillOpen?.left), detailStaysOpen: !!stillOpen?.detail?.shown };
+	});
+
+	// --- 10. the console errors of this run (a plain sentence first, then the raw ones) ---
+	await rec('rendererAndConsoleErrors', async () => ({ console: h.consoleErrors().slice(0, 40), renderer: h.rendererErrors().slice(0, 40) }));
+} finally {
+	await fake.close();
+	if (h) { await h.stop(); }
+	removeTempDirs([src, h?.home, h?.root]);
+}
+console.log(fail ? 'FACTS WRITTEN WITH ERRORS' : 'ALL STEPS RAN');
+process.exit(fail);

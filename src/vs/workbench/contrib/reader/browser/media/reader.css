@@ -358,7 +358,10 @@
 .reader-notes-detail {
 	border-top: 1px solid var(--vscode-panel-border);
 	padding-top: 6px;
+	/* DEMOW-0149: the detail is a flex column whose body scrolls; the card sets the height it gives the detail
+	 * (ReaderNotesView.setDetailHeight), the share below is what a notes view outside the card keeps */
 	max-height: 45%;
+	min-height: 0;
 	overflow: auto;
 	flex-shrink: 0;
 }
@@ -395,8 +398,6 @@
 	border-radius: 2px;
 	padding: 3px 8px;
 	cursor: pointer;
-	margin-top: 6px;
-	margin-left: 6px;
 }
 
 .reader-note-open:hover {
@@ -410,11 +411,55 @@
 	border-radius: 2px;
 	padding: 3px 8px;
 	cursor: pointer;
-	margin-top: 6px;
 }
 
 .reader-note-goto:hover {
 	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+/* DEMOW-0149: the note detail is a flex column (title row, body, button row), so its title and its buttons keep
+ * their own height and the body takes the room between them: at least six lines of the body are visible at once and
+ * the "Open note" button is seen without scrolling the detail. The buttons keep their own row, so a long title or a
+ * wrapped button row never pushes them out of the detail. The detail is laid over the notes box (the box is
+ * `position: relative`, the detail fills it with `inset: 0`), so a note that is open covers the list instead of
+ * pushing the chat and the read aloud box out of the card. Theme colours only (B9). */
+.reader-notes-detail {
+	position: absolute;
+	inset: 0;
+	box-sizing: border-box;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	padding: 6px 8px;
+	z-index: 1;
+}
+
+.reader-note-detail-head {
+	color: var(--vscode-editor-foreground);
+}
+
+.reader-note-detail-title {
+	color: var(--vscode-editor-foreground);
+	cursor: pointer; /* a click on the title goes back to the list (DEMOW-0149 item 5) */
+}
+
+.reader-note-back {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+	font-family: inherit;
+	font-size: 11px;
+}
+
+.reader-note-back:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-note-detail-buttons {
+	color: var(--vscode-editor-foreground);
 }
 
 /* DEMOW-0135 / DEMOW-0139 / T8: the docked chat fills the card's chat box. The box takes the room the
@@ -422,10 +467,13 @@
  * goes below the whole chat it must show (header 40 + the messages at least 80 + the input area about 234
  * with the Send button and the model picker = 360px, the height the stacked layout uses too), so nothing
  * is squeezed and the input box, the Send button and the model picker stay inside the card; the messages
- * scroll inside their own box. All colours are theme variables, so dark and light are both readable. */
+ * scroll inside their own box. All colours are theme variables, so dark and light are both readable.
+ * DEMOW-0149: the minimum is 240px, so the notes box keeps at least about 170px of the column (the read aloud
+ * box up to 200px and the notes box share the column) and the note detail has room for six body lines; the chat
+ * itself still keeps its whole input area and its messages at least 80px. */
 .reader-chat-host {
 	flex: 1 1 auto;
-	min-height: 360px;
+	min-height: 240px;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
 	overflow: hidden;
