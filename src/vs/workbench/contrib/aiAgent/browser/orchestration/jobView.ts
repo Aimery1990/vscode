@@ -22,7 +22,7 @@ import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { CONDITIONAL, endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepRow, workSteps } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, toldTimes, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepKey, workStepRow, workSteps } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -333,6 +333,10 @@ export class JobView extends Disposable {
 	/** Opens a requirement, task, step or test case with everything above it, and scrolls to it. */
 	reveal(id: string): boolean {
 		const job = this.source?.job;
+		const work = job && stepsOfWork(job, this.screen.live).find(w => workStepKey(w.no) === id);
+		if (work) {
+			return this.goTo({ open: [kindKey('steps'), ...wayToWork(this.screen, work.actions[0].no).filter(k => k !== callKey(work.actions[0].no))], at: id });
+		}
 		const t = job && taskOf(job, taskOfId(id));
 		if (!t) {
 			return !!job?.requirements.some(r => r.id === id) && this.goTo(this.wayToRequirement(id));
@@ -719,12 +723,14 @@ export class JobView extends Disposable {
 		if (oneStep(job)) {
 			const steps = stepsOfWork(job, live);
 			const actions = steps.flatMap(w => w.actions);
+			const told = oneStep(job)!.attempts.reduce((n, a) => n + (a.told?.length ?? 0), 0);
 			const failed = actions.filter(a => a.state === 'failed').length;
 			const notRun = actions.filter(a => a.state === 'blocked' && !/^skipped/i.test(a.notRun ?? '')).length;
 			const ms = steps.reduce((n, w) => n + (w.ms ?? 0), 0);
 			return [
 				plural(steps.length, 'step'), plural(actions.length, 'action'), ...(!live && ms ? [formatRunDuration(ms)] : []),
 				...(failed ? [`${plural(failed, 'action')} failed`] : []), ...(notRun ? [[`${plural(notRun, 'action')} not run`, 'warn'] as const] : []),
+				...(told ? [[toldTimes(told), 'judge'] as const] : []),
 				...(steps.at(-1)?.state === 'stopped' ? [['the last one was stopped', 'warn'] as const] : [])
 			];
 		}

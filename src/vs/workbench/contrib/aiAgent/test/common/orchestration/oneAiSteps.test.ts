@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { oneAiNow } from '../../../common/orchestration/atWork.js';
 import { IJob, JobEvent, JobEventInput, jobOfEvents, ONE_AI } from '../../../common/orchestration/jobModel.js';
-import { stepsFor, stepsOfWork } from '../../../common/orchestration/oneAiSteps.js';
+import { changedAgain, stepsFor, stepsOfWork, toldIn } from '../../../common/orchestration/oneAiSteps.js';
 import { PROTECTED_NOT_RECORDED } from '../../../common/protectedRecord.js';
 
 const on = 'T1/S1';
@@ -53,6 +53,25 @@ suite('UI-246 the work of one AI in steps', () => {
 			['1 First a look [1] over', '2 Build it [2,3] stopped for R1', '3 After the interruption [4] running']
 		]);
 		assert.deepStrictEqual(seen(played(...more, { e: 'end', state: 'stopped' })).at(-1), '2 Build it [2,3] stopped for R1');
+	});
+
+	test('UI-250: what is known after the AI was told: its next words, none, a protected text, its answer, the end', () => {
+		const told: JobEventInput = { e: 'note', text: 'x', progress: true, told: 'why', on, n: 1 };
+		const seenOf = (more: JobEventInput[], live = true) => { const job = played(part(1, 'Build it'), act(1), told, ...more); return toldIn(job.tasks[0].steps[0].attempts[0], stepsOfWork(job, live), live).map(t => [t.why, t.after, t.then, t.said, t.steps.map(w => w.no).join()]); };
+		assert.deepStrictEqual([
+			seenOf([act(2, 'Another way.'), part(2, 'Test it'), act(3), told, act(4)]), seenOf([]), seenOf([], false), seenOf([{ e: 'report', on, n: 1, by: 'text', text: 'done' }]), seenOf([act(2, '')])
+		], [
+			[['why', 1, 'acted', 'Another way.', '2,3'], ['why', 3, 'acted', undefined, '4']], [['why', 1, 'goes_on', undefined, '']], [['why', 1, 'ended', undefined, '']], [['why', 1, 'answered', undefined, '']], [['why', 1, 'acted', undefined, '2']]
+		]);
+		// (a log from before has none of it)
+		assert.deepStrictEqual(toldIn(played(act(1), { e: 'note', text: 'AnyAgent told the AI: x', progress: true }).tasks[0].steps[0].attempts[0], [], true), []);
+	});
+
+	test('UI-250: a file that was changed again after the check stands with the last step before it that changed it', () => {
+		const changed = (no: number, n: number, ...files: string[]) => act(no, `Step ${no}.`, { n, changed: files });
+		const job = played(changed(1, 1, 'a.ts'), changed(2, 1, 'a.ts', 'b.ts'), act(3, 'A look.'), { e: 'attempt', on, n: 2, start: 'retry' }, act(4, 'A look.', { n: 2 }), changed(5, 2, '/w/a.ts', 'c.ts', 'b.log'), changed(6, 2, 'a.ts'),
+			{ e: 'changed', on, n: 2, files: [{ path: 'a.ts', change: 'changed' }, { path: 'c.ts', change: 'created' }] });
+		assert.deepStrictEqual([...changedAgain(stepsOfWork(job))].map(([no, all]) => [no, all.map(x => [x.file, x.by.no])]), [[2, [['a.ts', 5]]]]);
 	});
 
 	test('how long: from the first action to the end of the last one', () => {

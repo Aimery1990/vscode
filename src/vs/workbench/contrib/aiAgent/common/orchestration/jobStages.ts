@@ -92,8 +92,8 @@ export const worksOnAll = (job: IJob) => !job.end && !job.reqsNow.working.length
 export const stageAt = (job: IJob) => job.end || worksOnAll(job) ? undefined : job.stageNow;
 
 /** How many requirements stand how: "2 not met". */
-export function standsCounts(job: IJob, live: boolean): readonly { readonly stands: Stands; readonly words: string }[] {
-	const all = job.requirements.map(r => requirementStands(job, r, live));
+export function standsCounts(job: IJob, live: boolean, of: readonly IJobRequirement[] = job.requirements): readonly { readonly stands: Stands; readonly words: string }[] {
+	const all = of.map(r => requirementStands(job, r, live));
 	return ORDER.map(([stands, words]) => ({ stands, words, n: all.filter(x => x === stands).length })).filter(x => x.n).map(({ stands, words, n }) => ({ stands, words: `${n} ${words}` }));
 }
 

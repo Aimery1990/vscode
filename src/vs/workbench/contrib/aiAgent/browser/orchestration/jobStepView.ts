@@ -12,8 +12,8 @@ import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseO
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
 import { changeOf } from '../../common/orchestration/attemptChange.js';
-import { ITryOf, oneStep, triesOf } from '../../common/orchestration/jobStages.js';
-import { IWorkStep, stepAtWork, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
+import { ITryOf, oneStep, requirementStands, STANDS_LABELS, standsCounts, triesOf } from '../../common/orchestration/jobStages.js';
+import { changedAgain, IChangedAgain, IToldNow, IWorkStep, stepAtWork, stepsOfWork, toldIn, workStepName } from '../../common/orchestration/oneAiSteps.js';
 import { RepliesNow } from '../../common/orchestration/repliesNow.js';
 import { inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
@@ -445,41 +445,97 @@ const NEWEST_STEPS = 20;
 const hiddenSteps = (all: number) => all > NEWEST_STEPS + 10 ? Math.floor((all - NEWEST_STEPS) / 10) * 10 : 0;
 
 /** A step of the work: the same number wherever it stands. That it is over does not say that it was right. `under`: the requirement it stands under. */
-export function workStepRow(s: IJobScreen, w: IWorkStep, under?: string): IKeyedPart {
+export function workStepRow(s: IJobScreen, w: IWorkStep, under?: string, changed: readonly IChangedAgain[] = []): IKeyedPart {
 	const visual = WORK_STEP_VISUALS[w.state];
 	const words = [plural(w.actions.length, 'action'), ...said(formatRunDuration(w.ms))];
 	const now = w.state === 'running' ? [{ words: 'running', since: w.begun }, words[0]] : undefined;
 	const stands = [w.state === 'stopped' ? 'stopped' : 'done', ...words];
 	const { what, times, failed } = w.again ?? { what: '', times: 0, failed: 0 };
 	const again = times ? `${what} ran ${times} times${failed ? `, ${failed} of them failed` : ''}` : '';
+	const files = changed.slice(0, MOST_CHANGED);
+	const more = changed.length - files.length;
 	return fold(s, {
 		key: under === undefined ? workStepKey(w.no) : `${under}:s${w.no}`, cls: 'job-work-step', attrs: { 'data-work-step': String(w.no), 'data-state': w.state },
-		sig: sigOf(w.title, w.state, now ? 'now' : stands, again), now,
-		row: () => [jobIcon(visual), rowWords([idWords(workStepName(w)), ` ${w.title}`], now ? 'now' : stands, said(again))],
+		sig: sigOf(w.title, w.state, now ? 'now' : stands, again, changed.map(c => [c.file, c.by.no])), now,
+		row: () => [jobIcon(visual), rowWords([idWords(workStepName(w)), ` ${w.title}`], now ? 'now' : stands, [
+			...said(again),
+			...files.map(c => $('span.job-changed-again', undefined, `${c.file.replace(/^.*[\\/]/, '')} was changed again in `, nameLink(workStepName(c.by), () => s.reveal(workStepKey(c.by.no))))),
+			...(more > 0 ? [$('span.job-changed-again', undefined, `${plural(more, 'more file')} changed again after the check`)] : [])
+		])],
 		body: () => w.actions.map(a => callRow(s, a, under === undefined ? undefined : { key: `${under}:${a.no}`, place: '', words: '' }))
 	});
+}
+
+const MOST_CHANGED = 2;
+
+// ----- marks between the steps (UI-250) -----
+
+/** A word with its icon and a border: seen without reading, and never by its colour alone. */
+const mark = (icon: ThemeIcon, tone: JobTone, words: string) => $(`span.job-mark.${toneClass(tone)}`, undefined, $(`span.job-icon${ThemeIcon.asCSSSelector(icon)}`, { 'aria-hidden': 'true' }), words);
+
+/** A line that says all of itself when it is opened. */
+const wholeLine = (s: IJobScreen, key: string, sig: string, row: () => Words): IKeyedPart => fold(s, { key, cls: 'job-in-short.job-long-point', sig, row, body: () => [] });
+
+const NO_WORDS: Readonly<Record<IToldNow['then'], string>> = {
+	acted: 'The AI wrote nothing about it.', answered: 'The AI wrote its answer then.', ended: 'The run ended before the AI went on.', goes_on: 'The AI has not answered yet.'
+};
+
+/** The AI was told that it does not get further: why, and its own words after that. Whether its way is another one now nobody knows. */
+function toldMark(s: IJobScreen, a: IJobAttempt, t: IToldNow): IKeyedPart {
+	const time = formatClockTime(Date.parse(t.at));
+	const [first, last] = [t.steps[0], t.steps[t.steps.length - 1]];
+	const after = !first ? '' : first === last ? `${workStepName(first)} came after that.` : `${workStepName(first)} to ${last.no} came after that.`;
+	const words = t.said === undefined ? NO_WORDS[t.then] : t.said ? '' : 'What the AI wrote is protected, so it is not shown.';
+	return group(`told ${a.n}.${t.after}`, 'job-between', [
+		{ key: 'head', sig: sigOf(time, t.why), create: () => $('div.job-between-head', undefined, mark(Codicon.lightbulb, 'judge', 'Told to rethink'), $('span', undefined, `at ${time}: ${t.why}.`)) },
+		words ? textPart('words', 'job-small', words) : wholeLine(s, `told:${a.n}.${t.after}`, t.said!, () => [rowWords([$('span.job-label', undefined, 'The AI then:'), ` ${t.said}`])]),
+		...(after ? [textPart('after', 'job-small', after)] : [])
+	], { 'data-mark': 'told' });
+}
+
+/** The work after the check: what it was for, and how that stands now. */
+function correctionsMark(s: IJobScreen, a: IJobAttempt, isNewest: boolean): IKeyedPart {
+	const time = formatClockTime(Date.parse(a.at));
+	const all = (a.corrects ?? []).flatMap(c => {
+		const r = s.job.requirements.find(x => x.id === c.id);
+		// (later work may have changed how it stands: that is no result of these corrections)
+		return r ? [{ ...c, r, stands: isNewest ? requirementStands(s.job, r, s.live) : undefined }] : [];
+	});
+	const count = isNewest && all.length ? `, ${standsCounts(s.job, s.live, all.map(c => c.r)).map(x => x.words).join(', ')}` : '';
+	return group(`began ${a.n}`, 'job-between', [
+		{ key: 'head', sig: sigOf(time, all.length, count), create: () => $('div.job-between-head', undefined, mark(Codicon.tools, 'verifier', 'Corrections'), $('span', undefined, `after the check, since ${time}${all.length ? `: ${plural(all.length, 'requirement')}${count}` : ''}`)) },
+		...all.map(c => wholeLine(s, `corrects:${a.n}:${c.id}`, sigOf(c.id, c.what || c.r.title, c.stands), () => [rowWords([nameLink(c.id, () => s.reveal(c.id)), ` ${c.what || c.r.title}`], c.stands ? [STANDS_LABELS[c.stands]] : [])]))
+	], { 'data-mark': 'corrections' });
 }
 
 /** Everything one AI did, in the order it did it: the steps of each attempt, and behind an earlier one what came out of it. */
 export function workSteps(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 	const all = stepsOfWork(s.job, s.live);
 	const now = stepAtWork(all);
+	const again = changedAgain(all);
 	return step.attempts.flatMap((a, i): IKeyedPart[] => {
 		const mine = all.filter(w => w.a.n === a.n);
 		const hidden = hiddenSteps(mine.length);
 		const isNewest = i === step.attempts.length - 1;
+		const told = toldIn(a, all, s.live && isNewest);
+		const isHidden = (t: IToldNow) => !!t.steps[0] && t.steps[0].no < (mine[hidden]?.no ?? 0);
+		const rows = (steps: readonly IWorkStep[]) => steps.flatMap(w => [...told.filter(t => t.steps[0] === w).map(t => toldMark(s, a, t)), workStepRow(s, w, undefined, again.get(w.no))]);
+		const inside = told.filter(isHidden).length;
 		return [
-			...(i ? [textPart(`began ${a.n}`, 'job-small', beganAgain(a))] : []),
+			...(i ? [a.start === 'retry' ? correctionsMark(s, a, isNewest) : textPart(`began ${a.n}`, 'job-small', beganWords(a))] : []),
 			...(hidden ? [fold(s, {
-				key: earlierStepsKey(a), cls: 'job-earlier', sig: String(hidden),
-				row: () => [rowWords([`Earlier steps (${workStepName(mine[0])} to ${mine[hidden - 1].no})`])], body: () => mine.slice(0, hidden).map(w => workStepRow(s, w))
+				key: earlierStepsKey(a), cls: 'job-earlier', sig: sigOf(hidden, inside),
+				row: () => [rowWords([`Earlier steps (${workStepName(mine[0])} to ${mine[hidden - 1].no})`], inside ? [[toldTimes(inside), 'judge']] : [])], body: () => rows(mine.slice(0, hidden))
 			})] : []),
-			...mine.slice(hidden).map(w => workStepRow(s, w)),
+			...rows(mine.slice(hidden)),
+			...told.filter(t => !t.steps.length).map(t => toldMark(s, a, t)),
 			...(now && isNewest && !s.isOpen(workStepKey(now.no)) ? callsNow(s, now.actions) : []),
 			...(isNewest ? [] : [earlierAttempt(s, task, step, a)])
 		];
 	});
 }
+
+export const toldTimes = (n: number) => `told to rethink${n > 1 ? ` ${n} times` : ''}`;
 
 /** UI-248: the step one AI is at, with what it does: seen while the list of the steps is closed. */
 export function workNow(s: IJobScreen): IKeyedPart[] {

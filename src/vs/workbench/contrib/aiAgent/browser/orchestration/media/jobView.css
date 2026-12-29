@@ -853,6 +853,59 @@
 	margin-top: 6px;
 }
 
+/* UI-250: a mark between the steps: here the AI was told to judge its way anew, or began to correct what the check found */
+.job-between {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	margin: 6px 0 4px;
+	padding: 2px 4px 2px 8px;
+	border-left: 2px solid var(--acc-border);
+}
+
+.job-between-head {
+	color: var(--acc-muted);
+	font-size: 11px;
+	line-height: 20px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.job-mark {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-right: 6px;
+	padding: 0 5px;
+	border: 1px solid color-mix(in srgb, var(--job-tone) 55%, transparent);
+	border-radius: 3px;
+	color: var(--job-tone);
+	font-weight: 600;
+	line-height: 16px;
+	white-space: nowrap;
+}
+
+.monaco-workbench .job-mark .codicon.job-icon[class*='codicon-'] {
+	font-size: 12px;
+}
+
+.job-between .job-title {
+	white-space: pre-wrap;
+}
+
+.job-between .job-in-short:not([open]) > summary .job-title {
+	white-space: nowrap;
+}
+
+.job-between .job-in-short:not([open]) > summary .job-name-link {
+	white-space: inherit;
+}
+
+.job-changed-again {
+	display: block;
+}
+
 /* a point is all in its line: nothing is under it */
 .job-long-point > .job-body {
 	display: none;

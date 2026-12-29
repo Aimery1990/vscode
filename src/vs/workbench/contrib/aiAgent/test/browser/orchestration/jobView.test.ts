@@ -684,7 +684,7 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, act(1, 5), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'retry', why: 'x' }, { e: 'attempt', on, n: 2, start: 'retry' }, act(2, 6, 'running', 'npm test'));
 		v.view.draw(s.source());
 		assert.ok(row === v.one(`${below}.job-work-step[data-work-step="2"]`) && (row as HTMLDetailsElement).open);
-		assert.deepStrictEqual(v.all('.job-plan > *').map(el => el.dataset.workStep ?? el.dataset.n ?? el.dataset.step ?? plain(el).replace(/, since .*/, '')), ['1', '2', '1', 'Corrections after the check', '3', 'run command npm test0:00']);
+		assert.deepStrictEqual(v.all('.job-plan > *').map(el => el.dataset.workStep ?? el.dataset.n ?? el.dataset.step ?? plain(el).replace(/after the check, since .*/, '')), ['1', '2', '1', 'Corrections', '3', 'run command npm test0:00']);
 		assert.match(rows()[2], /^Step 3 Corrections after the check/);
 		// a call that is looked for is found in its step
 		assert.ok(v.view.revealCall(1));
@@ -692,6 +692,47 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, { e: 'end', state: 'stopped' });
 		v.view.draw(s.source(false));
 		assert.deepStrictEqual([/stopped/.test(rows()[2]), v.all('.codicon-modifier-spin').length], [true, 0]);
+	});
+
+	test('UI-250: where the AI was told to judge its way anew, and what was corrected after the check with what came of it', () => {
+		const on = 'T1/S1';
+		const s = oneAiJob(false);
+		const act = (n: number, no: number, more: Partial<JobEventInput & { e: 'action' }> = {}): JobEventInput => ({ e: 'action', on, n, no, tool: 'anyagent_edit_file', target: 'src/a.ts', state: 'ok', ms: 2000, ...more });
+		const part = (id: number, title: string): JobEventInput => ({ e: 'part', id: `P${id}`, title });
+		const told = (n: number, why: string): JobEventInput => ({ e: 'note', text: `AnyAgent told the AI: ${why}`, progress: true, told: why, on, n });
+		const long = 'The window never opened, so the check says nothing about the page. I read the finished page itself now and leave the window for the end.\nThen the rest.';
+		s.add(1, part(1, 'Build it'), act(1, 1, { changed: ['src/a.ts', 'out/a.js'] }), told(1, 'check.mjs did not pass 4 times in a row'), act(1, 2, { said: long }), part(2, 'Test it'), act(1, 3));
+		const v = show(s.source());
+		v.kind('steps');
+		const marks = () => v.all('.job-between').map(el => [el.dataset.mark, ...Array.from(el.children).map(x => textOf(x).replace(/\d+:\d\d(?::\d\d)?(?: [AP]M)?/, '0:00'))]);
+		const order = () => v.all('.job-plan > *').flatMap(el => el.dataset.workStep ?? el.dataset.mark ?? []);
+		// (the AI goes on with the same part: a step begins all the same, with its own words)
+		assert.deepStrictEqual([order(), v.texts('.job-kind[data-kind="steps"] .job-toned')], [['1', 'told', '2', '3'], ['told to rethink']]);
+		assert.deepStrictEqual(marks(), [['told', 'Told to rethinkat 0:00: check.mjs did not pass 4 times in a row.', `The AI then: ${long.replace('\n', ' ')}`, 'Step 2 to 3 came after that.']]);
+		v.click('.job-between .job-long-point > summary');
+		assert.strictEqual(v.all('.job-between .job-long-point[open]').length, 1);
+
+		s.add(1, { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }, { e: 'req_state', id: 'R1', state: 'not_met', missing: 'It is blue' }, { e: 'req_state', id: 'R2', state: 'partly', missing: 'Only half' }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'retry', why: 'x' },
+			{ e: 'attempt', on, n: 2, start: 'retry' }, { e: 'req_state', id: 'R1', state: 'open', now: 'correcting', why: 'It is blue' }, { e: 'req_state', id: 'R2', state: 'open', now: 'correcting', why: 'Only half' },
+			act(2, 4, { changed: ['/w/src/a.ts', '/w/out/a.js'] }), told(2, 'The last calls brought nothing new'));
+		v.view.draw(s.source());
+		assert.deepStrictEqual([order(), marks().slice(1)], [['1', 'told', '2', '3', 'corrections', '4', 'told'], [
+			['corrections', 'Correctionsafter the check, since 0:00: 2 requirements, 2 being corrected', 'R1 It is blueBeing corrected', 'R2 Only halfBeing corrected'],
+			['told', 'Told to rethinkat 0:00: The last calls brought nothing new.', 'The AI has not answered yet.']
+		]]);
+
+		s.add(1, act(2, 5), { e: 'changed', on, n: 2, files: [{ path: 'src/a.ts', change: 'changed' }] }, { e: 'report', on, n: 2, by: 'text', text: 'done' }, met(1), { e: 'req_state', id: 'R2', state: 'partly', missing: 'Still half' }, { e: 'end', state: 'not_done' });
+		v.view.draw(s.source(false));
+		assert.deepStrictEqual(marks().slice(1), [
+			['corrections', 'Correctionsafter the check, since 0:00: 2 requirements, 1 met, 1 partly met', 'R1 It is blueMet', 'R2 Only halfPartly met'],
+			['told', 'Told to rethinkat 0:00: The last calls brought nothing new.', 'The AI wrote nothing about it.', 'Step 5 came after that.']
+		]);
+		// the step before the check whose file was changed again says so, and leads there; what was only built is not said
+		assert.deepStrictEqual(v.texts('.job-changed-again'), ['a.ts was changed again in Step 4']);
+		v.click('.job-changed-again .acc-link');
+		assert.strictEqual(v.one('.job-target')?.dataset.row, 'u:4');
+		v.click('.job-between .job-name-link');
+		assert.strictEqual(v.one('.job-target')?.dataset.row, 'r:R1');
 	});
 
 	test('UI-248: a run that is over: one closed line for each kind that says how many and what is wrong; inside, long lists are closed again', () => {

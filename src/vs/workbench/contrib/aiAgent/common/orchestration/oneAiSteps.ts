@@ -4,6 +4,7 @@
 
 import { CREDENTIAL_MASK } from '../../../customModules/common/credentialVault.js';
 import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from '../codingTools.js';
+import { isSameFile } from '../fileProgress.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { currentAttempt, IJob, IJobAction, IJobAttempt } from './jobModel.js';
 import { oneStep } from './jobStages.js';
@@ -20,6 +21,8 @@ export interface IWorkStep {
 	readonly no: number;
 	readonly title: string;
 	readonly a: IJobAttempt;
+	/** So many actions of the attempt came before it. */
+	readonly from: number;
 	readonly actions: readonly IJobAction[];
 	/** The requirements it was for. Empty: all of them, or none was named. */
 	readonly serves: readonly string[];
@@ -52,16 +55,18 @@ export function stepsOfWork(job: IJob, live = !job.end): readonly IWorkStep[] {
 	const steps: IWorkStep[] = [];
 	const wanted = job.requirements.filter(r => r.state !== 'dropped').map(r => r.id);
 	for (const a of step?.attempts ?? []) {
-		const groups = cut(a.actions);
+		const groups = cut(a);
+		let from = 0;
 		groups.forEach((actions, i) => {
 			const named = new Set(actions.flatMap(x => x.serves ?? []));
 			const serves = wanted.length > 1 && wanted.every(id => named.has(id)) ? [] : [...named];
 			const goesOn = i === groups.length - 1 && !a.report && !a.checking;
 			steps.push({
-				no: steps.length + 1, title: titleOf(job, a, actions, serves, i === 0), a, actions, serves,
+				no: steps.length + 1, title: titleOf(job, a, actions, serves, i === 0, from > 0 && !!a.told?.some(t => t.after === from) && a.actions[from - 1].part === actions[0].part), a, from, actions, serves,
 				state: !goesOn ? 'over' : live && a.n === newest?.n && !a.endedAt ? 'running' : 'stopped',
 				...timeOf(actions), ...ranAgain(actions)
 			});
+			from += actions.length;
 		});
 	}
 	return steps;
@@ -87,11 +92,60 @@ export function stepsFor(steps: readonly IWorkStep[]): ReadonlyMap<string, reado
 	return all;
 }
 
-function cut(actions: readonly IJobAction[]): IJobAction[][] {
+/** UI-250: after the AI was told to judge its way anew a step begins, also when it goes on with the same part. */
+// ----- told to judge its way anew, and what was corrected (UI-250) -----
+
+export interface IToldNow {
+	readonly at: string;
+	readonly why: string;
+	/** So many actions of the attempt came before it. */
+	readonly after: number;
+	/** goes_on: nothing came after it yet; answered: it wrote its answer; ended: the run was over; else the next action. */
+	readonly then: 'goes_on' | 'answered' | 'ended' | 'acted';
+	/** What it said with its next action. Empty: it said something that is protected. Undefined: it said nothing. */
+	readonly said?: string;
+	/** The steps that came after it, up to the next time it was told. */
+	readonly steps: readonly IWorkStep[];
+}
+
+/** When the AI was told in an attempt, and what is known of what came then. Nobody knows whether its way really changed. */
+export function toldIn(a: IJobAttempt, steps: readonly IWorkStep[], live: boolean): readonly IToldNow[] {
+	const mine = steps.filter(w => w.a.n === a.n);
+	return (a.told ?? []).map(({ at, why, after }, i, all) => ({
+		at, why, after,
+		then: a.actions.length > after ? 'acted' : a.report ? 'answered' : live && !a.endedAt ? 'goes_on' : 'ended',
+		said: a.actions[after]?.said,
+		steps: mine.filter(w => w.from >= after && w.from < (all[i + 1]?.after ?? Infinity))
+	}));
+}
+
+export interface IChangedAgain { readonly file: string; readonly by: IWorkStep }
+
+/** The files that were changed again after the check: with the last step before it that had changed them, by its number. */
+export function changedAgain(steps: readonly IWorkStep[]): ReadonlyMap<number, readonly IChangedAgain[]> {
+	const found = new Map<number, IChangedAgain[]>();
+	const changes = (w: IWorkStep, file: string) => w.actions.some(x => x.changed?.some(f => isSameFile(f, file)));
+	for (const a of new Set(steps.map(w => w.a))) {
+		if (a.start !== 'retry') {
+			continue;
+		}
+		// (not what a command printed or built: only what is different in the work)
+		for (const { path } of a.files) {
+			const by = steps.find(w => w.a === a && changes(w, path));
+			const had = by && steps.findLast(w => w.a.n < a.n && changes(w, path));
+			if (had) {
+				found.set(had.no, [...found.get(had.no) ?? [], { file: path, by }]);
+			}
+		}
+	}
+	return found;
+}
+
+function cut({ actions, told }: IJobAttempt): IJobAction[][] {
 	const groups: IJobAction[][] = [];
 	let last: IJobAction | undefined;
-	for (const x of actions) {
-		const begins = !last || x.part !== last.part
+	for (const [i, x] of actions.entries()) {
+		const begins = !last || told?.some(t => t.after === i) || x.part !== last.part
 			|| x.part === undefined && (x.said !== undefined || (x.serves ?? []).join() !== (last.serves ?? []).join());
 		if (begins) {
 			groups.push([x]);
@@ -103,9 +157,9 @@ function cut(actions: readonly IJobAction[]): IJobAction[][] {
 	return groups;
 }
 
-function titleOf(job: IJob, a: IJobAttempt, actions: readonly IJobAction[], serves: readonly string[], isFirst: boolean): string {
+function titleOf(job: IJob, a: IJobAttempt, actions: readonly IJobAction[], serves: readonly string[], isFirst: boolean, goesOn: boolean): string {
 	const { part, said } = actions[0];
-	const words = part !== undefined ? oneLine(job.parts[part]?.title ?? '', MOST_TITLE) : firstSentence(said ?? '');
+	const words = part !== undefined && !(goesOn && said) ? oneLine(job.parts[part]?.title ?? '', MOST_TITLE) : firstSentence(said ?? '');
 	return words || (serves.length ? `Work on ${serves.length > 1 ? `${serves.slice(0, -1).join(', ')} and ${serves[serves.length - 1]}` : serves[0]}`
 		: isFirst && a.start === 'retry' ? 'Corrections after the check' : isFirst && a.start === 'resume' ? 'After the interruption' : kindsOf(actions));
 }
