@@ -11,7 +11,7 @@ import { AGENT_DEFAULT_INPUT_MAX_CHARS, agentInputCharLimit } from './toolResult
 /*
  * CI-247: when a long run folds its older steps into notes, and which file reads stay whole then.
  *
- * AI-98: every model folds at DEFAULT_FOLD_AT_TOKENS, or at FOLD_AT_CONTEXT of a smaller context its server reports. One whose name
+ * AI-98: every model folds at DEFAULT_FOLD_AT_TOKENS (or where the card says), or at FOLD_AT_CONTEXT of a smaller context its server reports. One whose name
  * says that it is small folds at AGENT_FOLD_AT_CHARS (about 40k tokens). The characters per token come from the token count the
  * server reports for the last request, so code, English and Chinese are all measured, not guessed.
  */
@@ -31,9 +31,15 @@ export const DEFAULT_FOLD_AT_TOKENS = 150_000;
 
 /**
  * AI-98: the context (tokens) the limits of a run are parts of, and a line about it for the log. `reported`: what the user's own
- * server says the model can read. Undefined tokens: the usual limits, for a model whose name says that it is small.
+ * server says the model can read. `picked`: "Context size" of the card, where to fold; only what the server can read counts more, less
+ * the room for the reply. Undefined tokens: the usual limits, for a model whose name says that it is small.
  */
-export function contextSizeOf(provider: { readonly providerId: string; readonly model: string }, reported: number | undefined): { readonly tokens: number | undefined; readonly says: string } {
+export function contextSizeOf(provider: { readonly providerId: string; readonly model: string }, reported: number | undefined, picked = 0): { readonly tokens: number | undefined; readonly says: string } {
+	if (picked) {
+		const most = reported ? Math.floor(reported * REQUEST_MAX_CONTEXT) : picked;
+		return most < picked ? { tokens: most / FOLD_AT_CONTEXT, says: `Context size: ${inWords(most)} tokens, not the ${inWords(picked)} set on the card: its server says that the model can read ${inWords(reported!)}.` }
+			: { tokens: picked / FOLD_AT_CONTEXT, says: `Context size: ${inWords(picked)} tokens (set on the card).` };
+	}
 	if (!reported && agentInputCharLimit(provider.providerId, provider.model) < AGENT_DEFAULT_INPUT_MAX_CHARS) {
 		return { tokens: undefined, says: 'Context size: small, as the name of the model says.' };
 	}

@@ -2013,8 +2013,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		} = run;
 		logged = run.log;
 		lastThinking = run.lastThinking;
-		// CI-247, AI-98: when the steps are folded into notes: the same for every model, but the user's own server may say that it can read less
-		const { tokens: contextTokens, says } = contextSizeOf(model.provider, isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined);
+		// CI-247, AI-98: when the steps are folded into notes: the same for every model unless the card says when, but the user's own server may say that it can read less
+		const { tokens: contextTokens, says } = contextSizeOf(model.provider, isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined, c.agentContextTokens);
 		run.log(r => r.note(says));
 		/** AI-07: Continue finds the job in the log: a run of a second had ended before its first lines were written and the log had a name. */
 		const logNamed = async () => input.runLog?.name?.() ? undefined : input.runLog?.flush?.();

@@ -138,6 +138,9 @@ suite('CI-140 AI Agent rules', () => {
 		// AI-07: "0" is no limit for the other numbers, but not here
 		assert.deepStrictEqual([0, -3, 0.5, 'many'].map(n => aiAgentConfigProblems({ agentConcurrentTasks: n })), ['0', '-3', '0.5', '"many"'].map(n => [`'agentConcurrentTasks' must be a whole number, 1 or more (got ${n})`]));
 		assert.deepStrictEqual([1, 2, 60, '10', undefined].flatMap(n => aiAgentConfigProblems({ agentConcurrentTasks: n })), []);
+		// AI-98: 0 is Default here, not "no limit"
+		assert.deepStrictEqual([-1, 49_999, 60_000.5, 'big'].map(n => aiAgentConfigProblems({ agentContextTokens: n })), ['-1', '49999', '60000.5', '"big"'].map(n => [`'agentContextTokens' must be 0 (Default) or a whole number of tokens, at least 50000 (got ${n})`]));
+		assert.deepStrictEqual([0, 50_000, 3_000_000, '300000', '', undefined].flatMap(n => aiAgentConfigProblems({ agentContextTokens: n })), []);
 		assert.deepStrictEqual(parseJsonAnswer('```json\n{"a": 1}\n```').value, { a: 1 });
 		assert.match(parseJsonAnswer('not json').error!, /not valid JSON/);
 	});

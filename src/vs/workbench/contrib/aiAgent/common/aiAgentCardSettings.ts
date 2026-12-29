@@ -4,7 +4,7 @@
 
 import { CARD_MODES, parseCardEffort } from './thinkingLevels.js';
 import { AGENT_EFFORTS } from './agentLoop.js';
-import { AI_AGENT_ANSWER_FORMATS, AI_AGENT_NO_LIMIT, AI_AGENT_SCOPES, concurrentTasksOf } from './aiAgentConfig.js';
+import { AI_AGENT_ANSWER_FORMATS, AI_AGENT_NO_LIMIT, AI_AGENT_SCOPES, concurrentTasksOf, CONTEXT_TOKENS_MIN, contextTokensOf } from './aiAgentConfig.js';
 import { AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI } from './aiAgentToolGroups.js';
 
 /*
@@ -24,13 +24,14 @@ const ALIASES: Readonly<Record<string, string>> = {
 	max_steps: 'agentMaxSteps', max_tokens: 'agentMaxTokens', token_limit: 'agentMaxTokens',
 	time_limit_sec: 'agentTimeLimitSec', time_limit: 'agentTimeLimitSec',
 	concurrent_tasks: 'agentConcurrentTasks', concurrency: 'agentConcurrentTasks', parallel: 'agentConcurrentTasks', tasks_at_the_same_time: 'agentConcurrentTasks',
+	context_size: 'agentContextTokens', context_tokens: 'agentContextTokens',
 	answer_format: 'agentAnswerFormat', answer_schema: 'agentAnswerSchema',
 	// CI-209: context_cards is no longer offered; one still sent is turned into {card title} references in the goal by
 	// anyagent_edit_components (componentEditTool.ts mapAgentOps), which says so in its result
 	scope: 'agentScope', context_cards: 'agentContextCards'
 };
 
-const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'agentConcurrentTasks', 'outputVariableName', 'disabled', 'ignoreError']);
+const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'agentConcurrentTasks', 'agentContextTokens', 'outputVariableName', 'disabled', 'ignoreError']);
 /** The settings that are one of a few words. */
 const CHOICES: Readonly<Record<string, readonly string[]>> = { agentAnswerFormat: AI_AGENT_ANSWER_FORMATS, agentScope: AI_AGENT_SCOPES };
 const LIMITS = new Set(['agentMaxSteps', 'agentMaxTokens', 'agentTimeLimitSec']);
@@ -42,7 +43,7 @@ export function aiAgentStoredSettingName(name: string): string {
 }
 
 /** The plain names an AI may use (for the tool description). */
-export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (quick / standard / deep / thorough: slow, in tasks with checks / one: one AI does all of it, a Beta; also low / medium / high / default), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), concurrent_tasks (how many tasks it may work on at the same time: 1 or more, default 2), answer_format (text / json), scope';
+export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (quick / standard / deep / thorough: slow, in tasks with checks / one: one AI does all of it, a Beta; also low / medium / high / default), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), concurrent_tasks (how many tasks it may work on at the same time: 1 or more, default 2), context_size ("Default" = 150000 tokens, or a number from 50000; only when the user asks), answer_format (text / json), scope';
 
 function limitValue(key: string, v: unknown): number | undefined {
 	if (v === null || v === undefined) {
@@ -96,6 +97,15 @@ export function aiAgentSettingsFromAi(raw: Readonly<Record<string, unknown>>): {
 			const n = concurrentTasksOf(v);
 			if (n === undefined) {
 				problems.push(`'${k0}' must be a whole number, 1 or more, not ${JSON.stringify(v)}`);
+			} else {
+				out[k] = n;
+			}
+			continue;
+		}
+		if (k === 'agentContextTokens') {
+			const n = typeof v === 'string' && /^\s*(?:default)?\s*$/i.test(v) ? 0 : limitValue(k, v);
+			if (n === undefined || contextTokensOf(n) !== n) {
+				problems.push(`'${k0}' must be "Default" or a number of tokens, at least ${CONTEXT_TOKENS_MIN}, not ${JSON.stringify(v)}`);
 			} else {
 				out[k] = n;
 			}

@@ -39,13 +39,24 @@ export const AI_AGENT_DEFAULTS = {
 	agentTimeLimitSec: 7200,
 	agentMaxTokens: 0,
 	agentAnswerFormat: 'text' as AiAgentAnswerFormat,
-	agentConcurrentTasks: 2 as number
+	agentConcurrentTasks: 2 as number,
+	/** AI-98: 0: Default (DEFAULT_FOLD_AT_TOKENS), the same for every model. */
+	agentContextTokens: 0 as number
 } as const;
 
 /** AI-07: "Concurrent tasks": how many tasks of a run may be worked on at the same time. A whole number from 1, as large as the user likes; undefined: it is none. */
 export function concurrentTasksOf(value: unknown): number | undefined {
 	const n = num(value);
 	return n !== undefined && n >= 1 ? Math.round(n) : undefined;
+}
+
+/** AI-98: "Context size" is at least so many tokens: about 17,000 are in every request, and with little room beside them a run folds all the time. */
+export const CONTEXT_TOKENS_MIN = 50_000;
+
+/** AI-98: "Context size": the tokens at which the earlier steps are folded into notes, as large as the user likes; 0: Default; undefined: it is none. */
+export function contextTokensOf(value: unknown): number | undefined {
+	const n = num(value);
+	return n === undefined || n < 0 ? undefined : n && Math.max(CONTEXT_TOKENS_MIN, Math.round(n));
 }
 
 /** CI-191: the value of a limit that is set to "No limit". */
@@ -113,7 +124,9 @@ export const AI_AGENT_CONFIG_KEYS = [
 	// CI-193: "Choose the model automatically by task" (default on)
 	'agentAutoModel',
 	// AI-07: "Concurrent tasks"
-	'agentConcurrentTasks'
+	'agentConcurrentTasks',
+	// AI-98: "Context size"
+	'agentContextTokens'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -169,6 +182,8 @@ export interface IAiAgentConfig {
 	agentAutoModel?: boolean;
 	/** AI-07: "Concurrent tasks" (default 2). */
 	agentConcurrentTasks?: number;
+	/** AI-98: "Context size" in tokens (0: Default). */
+	agentContextTokens?: number;
 }
 
 /**
@@ -435,6 +450,7 @@ export interface IResolvedAiAgentConfig {
 	/** CI-193 */
 	readonly agentAutoModel: boolean;
 	readonly agentConcurrentTasks: number;
+	readonly agentContextTokens: number;
 }
 
 /** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
@@ -602,6 +618,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (typeof source.agentAutoModel === 'boolean' || source.agentAutoModel === 'true' || source.agentAutoModel === 'false') { out.agentAutoModel = source.agentAutoModel === true || source.agentAutoModel === 'true'; }
 	const tasks = concurrentTasksOf(source.agentConcurrentTasks);
 	if (tasks !== undefined) { out.agentConcurrentTasks = tasks; }
+	const context = contextTokensOf(source.agentContextTokens);
+	if (context !== undefined) { out.agentContextTokens = context; }
 	return out;
 }
 
@@ -1063,7 +1081,8 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		agentKeepEnv: pick('agentKeepEnv') ?? [],
 		// CI-193: on unless the card (or its template) turned it off
 		agentAutoModel: pick('agentAutoModel') ?? true,
-		agentConcurrentTasks: pick('agentConcurrentTasks') ?? AI_AGENT_DEFAULTS.agentConcurrentTasks
+		agentConcurrentTasks: pick('agentConcurrentTasks') ?? AI_AGENT_DEFAULTS.agentConcurrentTasks,
+		agentContextTokens: pick('agentContextTokens') ?? AI_AGENT_DEFAULTS.agentContextTokens
 	};
 }
 
@@ -1127,6 +1146,10 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 	const tasks = value.agentConcurrentTasks;
 	if (tasks !== undefined && tasks !== null && tasks !== '' && concurrentTasksOf(tasks) === undefined) {
 		problems.push(`'agentConcurrentTasks' must be a whole number, 1 or more (got ${JSON.stringify(tasks)})`);
+	}
+	const context = value.agentContextTokens;
+	if (context !== undefined && context !== null && context !== '' && (contextTokensOf(context) ?? Number.NaN) !== num(context)) {
+		problems.push(`'agentContextTokens' must be 0 (Default) or a whole number of tokens, at least ${CONTEXT_TOKENS_MIN} (got ${JSON.stringify(context)})`);
 	}
 	if (value.agentTools !== undefined && value.agentTools !== null) {
 		// CI-143: the permission IDs of the grid (tickets.read ...); anything else is an error that lists them

@@ -195,6 +195,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentTimeLimitSec: { kind: 'number', note: '0 = no limit, else 10-86400; unset: no limit on the user\'s own server, else 7200' },
 			agentMaxTokens: { kind: 'number', note: '0 = no limit (default), else at least 10000' },
 			agentConcurrentTasks: { kind: 'number', note: 'how many tasks it may work on at the same time: 1 or more, default 2' },
+			agentContextTokens: { kind: 'number', note: 'context size in tokens: 0 = Default (150000), else at least 50000' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
 			useWorkspaceMemory: { kind: 'boolean', note: 'old setting, do not use: memory is memory.read in agentTools (true ticks it, false unticks it)' },

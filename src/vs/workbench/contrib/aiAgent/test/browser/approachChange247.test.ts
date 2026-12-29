@@ -448,13 +448,17 @@ suite('CI-247 change the approach and go on', () => {
 	const sizeOf = (r: IRecordedRequest) => Math.ceil(JSON.stringify(r.body).length / 3.5);
 	const foldedAt = (transport: FakeLlmTransport) => transport.requests.flatMap((r, i) => isNotes(r) && i ? [sizeOf(transport.requests[i - 1])] : []);
 
-	test('AI-98: every model folds at 150k tokens, paid or on the own server, however much it can read; a server that reports less: inside that; its log says so', async () => {
+	test('AI-98: every model folds at 150k tokens, paid or on the own server, however much it can read; a server that reports less: inside that; what the card says goes first; its log says so', async () => {
 		const line = (logged: readonly IRunLogRaw[]) => logged.map(l => String(l.line.text ?? '')).filter(text => text.startsWith('Context size'));
 		for (const [o, most, says] of [
 			[{}, 150_000, 'Context size: 150,000 tokens (Default).'],
 			[{ own: true }, 150_000, 'Context size: 150,000 tokens (Default).'],
 			[{ own: true, models: [{ id: 'big', max_model_len: 1_000_000 }] }, 150_000, 'Context size: 150,000 tokens (Default).'],
-			[{ own: true, models: [{ id: 'big', max_model_len: 128_000 }] }, 76_800, 'Context size: inside the 128,000 tokens that the model can read, as its server says.']
+			[{ own: true, models: [{ id: 'big', max_model_len: 128_000 }] }, 76_800, 'Context size: inside the 128,000 tokens that the model can read, as its server says.'],
+			[{ config: { agentContextTokens: 60_000 } }, 60_000, 'Context size: 60,000 tokens (set on the card).'],
+			[{ config: { agentContextTokens: 300_000 } }, 300_000, 'Context size: 300,000 tokens (set on the card).'],
+			[{ own: true, models: [{ id: 'big', max_model_len: 1_000_000 }], config: { agentContextTokens: 300_000 } }, 300_000, 'Context size: 300,000 tokens (set on the card).'],
+			[{ own: true, models: [{ id: 'big', max_model_len: 128_000 }], config: { agentContextTokens: 300_000 } }, 108_800, 'Context size: 108,800 tokens, not the 300,000 set on the card: its server says that the model can read 128,000.']
 		] as const) {
 			const { transport, logged, record } = await runCard({ ...o, fileChars: 17000, replies: readsFiles(Math.ceil(most / 4500)) });
 			const at = foldedAt(transport);
@@ -470,12 +474,14 @@ suite('CI-247 change the approach and go on', () => {
 		}
 	});
 
-	test('AI-98: a provider that refuses a request as too long: the run goes on and folds before that size from then on', async () => {
-		const { transport, record } = await runCard({ fileChars: 17000, replies: readsFiles(60, tokens => tokens > 64_000) });
-		assert.strictEqual(record.stopReason, 'done');
-		const refused = transport.requests.filter(r => sizeOf(r) > 64_000);
-		assert.strictEqual(refused.length, 1, `refused once, not at every fold: ${refused.length}`);
-		assert.ok(foldedAt(transport).slice(1).every(t => t < 48_000), `${foldedAt(transport)}`);
+	test('AI-98: a provider that refuses a request as too long: the run goes on and folds before that size from then on, whatever the card says', async () => {
+		for (const config of [{}, { agentContextTokens: 900_000 }]) {
+			const { transport, record } = await runCard({ fileChars: 17000, config, replies: readsFiles(60, tokens => tokens > 64_000) });
+			assert.strictEqual(record.stopReason, 'done');
+			const refused = transport.requests.filter(r => sizeOf(r) > 64_000);
+			assert.strictEqual(refused.length, 1, `refused once, not at every fold: ${refused.length}`);
+			assert.ok(foldedAt(transport).slice(1).every(t => t < 48_000), `${foldedAt(transport)}`);
+		}
 	});
 
 	// ----- Continue -----
