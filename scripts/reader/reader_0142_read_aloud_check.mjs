@@ -639,17 +639,9 @@ try {
 		// the five acceptance runs of the reading (the same check, five times): every run is a real Read aloud press
 		// with a speech model set; each run's new row must start by itself and its time must move (the "Playing"
 		// line is NOT evidence). The runs are recorded in `runs`, so "five times, not only the first" is a fact.
-		// Every run starts a NEW reading (a different selection), so the new row is a new clip that autoplays.
 		const runs = [];
-		const runTexts = [
-			'The quick brown fox jumps over the lazy dog.',
-			'A second line of reading text for the Reader card.',
-			'One more line to read aloud and to listen to.',
-			'Another passage the Reader reads aloud with the speech model.',
-			'A last passage of the reading, read aloud once more.'
-		];
 		for (let run = 1; run <= 5; run++) {
-			const selR = await readAloud(runTexts[run - 1] ?? 'Read aloud');
+			const selR = await readAloud('Read aloud');
 			const runSamples = [];
 			const runStart = Date.now();
 			while (Date.now() - runStart < 3500) {
