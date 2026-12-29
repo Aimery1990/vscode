@@ -610,6 +610,19 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.ok(b.story('action').includes('anyagent_run_command blocked'));
 	});
 
+	test('AI-83: all of a long check once more after a change: the AI is asked once, also for one in the background, and sent again it runs', async () => {
+		const run = command('node check.mjs dark');
+		const inBackground = { ...run, args: { ...run.args, background: true } };
+		const b = bench({ 'a.txt': 'blue' }, { work: { T1: [act(run), act(write('a.txt', 'red')), act(inBackground), act(inBackground), say('It is red.')] } });
+		const invoke = b.invoke.bind(b);
+		b.invoke = call => call.name === RUN_COMMAND_TOOL ? { ...invoke({ ...call, args: { command: 'has a.txt red' } }), text: JSON.stringify({ exit_code: 0, stdout: 'moves: false' }) } : invoke(call);
+		await slowly(b, async () => { await b.run(runOneAi); });
+		const runs = b.store.events.flatMap(e => e.e === 'action' && e.tool === RUN_COMMAND_TOOL && e.state !== 'running' ? [[e.state === 'blocked', e.notRun]] : []);
+		assert.deepStrictEqual(runs, [[false, undefined], [true, 'Not run yet (first only the part that is needed)'], [false, undefined]]);
+		assert.strictEqual(b.commands.length, 2);
+		assert.ok(b.sent.some(t => /Not started yet[^]*the whole check once more \(\\"check\.mjs\\", 1 min 0 s, run 2\)/.test(t)));
+	});
+
 	test('whoever asks for it again after that gets it: a server may only be ready now', async () => {
 		const again = act(command('has a.txt red'));
 		const b = bench({ 'a.txt': 'red' }, { work: { T1: [again, again, again, say('It is red.')] } });

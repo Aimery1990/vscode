@@ -414,6 +414,11 @@ class OneAi {
 		if (had !== undefined) {
 			return { text: had, notRun: { by: 'skipped' } };
 		}
+		// (AI-83: also what is to run in the background)
+		const partFirst = call.name === RUN_COMMAND_TOOL && typeof call.args.command === 'string' ? this.longChecks.before(call.args.command, call.args.cwd) : undefined;
+		if (partFirst !== undefined) {
+			return { text: partFirst, notRun: { by: 'part_first' } };
+		}
 		this.listed.add(no);
 		if (this.isListed) {
 			this.worksOn(said.points);

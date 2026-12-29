@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { runLogDuration } from '../aiAgentRunLog.js';
+import { classifyCommand } from '../commandKind.js';
 import { isSameFile } from '../fileProgress.js';
 import { failingPlaces, readRunCommand, RunWatch } from '../sameFailure.js';
 import { cutMiddle, inOneLine } from './textParts.js';
@@ -22,6 +23,9 @@ import { cutMiddle, inOneLine } from './textParts.js';
  * AI-83: before that, already after the first run of such a check, it is told to repair with the part that shows the fault and to
  * keep the whole for the end. (Seen in a real run: one step of a window check did not work, and all twelve steps ran 13 times,
  * over three minutes each.) Which part that is only the one who works knows. It is told beside the result: nothing to stop for.
+ * It was read, and after the next change the whole ran again all the same. So before that it is asked, once for each whole run:
+ * what do you want to see from it now? Sent again, it runs. Only for a script of its own that is called in the very same way: a
+ * build, an install or a server has no steps, and with other arguments it may be the part.
  */
 
 /** From so many runs in a row on, when they took so long together. Told again at twice as much. `long`: a shorter run does not count. */
@@ -30,9 +34,15 @@ export const TOLD_AT = { runs: 4, ms: 10 * 60_000, long: 10_000 };
 const NO_NAME = /^(?:(?:node|deno|bun|python[\d.]*|ruby|perl|php|bash|sh|zsh|pwsh|powershell|for|while|until|do|done|if|then|else|fi|esac)$|(?:tee|git)\b)/i;
 /** "node check.mjs; jq .steps facts.json": what ran is the script. */
 const IS_FILE = /\.\w+$/;
+/** AI-83: "node check.mjs", "timeout 600 ./check.sh": the script itself is the program. ("npx eslint check.mjs" and "node --check check.mjs" only read it.) */
+const RUNS_IT = /^(?:node|deno|bun|tsx|ts-node|python[\d.]*|ruby|perl|php|bash|sh|zsh|lua|pwsh|powershell)$/i;
+const STARTS_IT = /^(?:\w+=.*|env|nohup|time|g?timeout|nice|caffeinate|command|exec|xvfb-run|-.*|[\d.]+[smh]?)$/;
+const READS_IT = /^(?:-c|-n|-m|-e|-p|--check|--test)$/;
+/** What waits, or puts another file in the place of one. */
+const NO_PART_OF_A_CHECK = /^(?:sleep|wait|until|while|for|do|cp|mv|ln)$/;
 
-/** AI-83: a check that takes so long is not run as a whole for one repair. Told at these runs (one that takes less than half as long is a part, and does not count). */
-const WHOLE = { long: 30_000, told: [1, 3, 6, 12, 24] };
+/** AI-83: a check that takes so long is not run as a whole for one repair. Told at these runs (one that takes less than half as long is a part, and does not count). `asked`: from this time on it is worth a question. */
+const WHOLE = { long: 30_000, told: [1, 3, 6, 12, 24], asked: 60_000 };
 
 /** What the one who works is told; `why`: the reason in a few words, for whoever follows the work. Without it, it only stands beside the result. */
 export interface IToldAnew { readonly text: string; readonly why?: string }
@@ -44,6 +54,26 @@ export interface IWorkNow {
 	/** What nobody has begun, as far as it was said. */
 	readonly open?: readonly string[];
 }
+
+/** AI-83: how a script ran the last time, called in the very same way. */
+interface ILastRun {
+	readonly check: string;
+	/** Those that took long. */
+	runs: number;
+	/** The last one; 0: none has ended, somebody stopped it, or nobody knows how long the script alone took. */
+	ms: number;
+	/** The work is not the same any more as when it began. */
+	isChanged: boolean;
+	/** Only a part of the check, or a short script of its own, ran since that change. */
+	isPartSeen: boolean;
+	/** Whether all of it is needed. */
+	isAsked: boolean;
+	/** How often in a row the same was simply sent again: there is no part of it. */
+	inVain: number;
+}
+
+/** `key`: with everything that may make it do something else. `beside`: what else runs in the line. */
+interface ICall { readonly key: string; readonly check: string; readonly beside: readonly string[] }
 
 interface ISeries {
 	runs: number;
@@ -63,8 +93,32 @@ export class LongChecks {
 	private readonly all = new Map<string, ISeries>();
 	/** How often a check ran for its whole time, and how long that is. */
 	private readonly whole = new Map<string, { runs: number; ms: number; readonly longest: number }>();
-	/** The commands in the background whose end was seen. */
+	private readonly last = new Map<string, ILastRun>();
+	/** The files that were written or changed as work, by their names, and the short scripts of these that ran. */
+	private readonly written = new Set<string>();
+	private ownScript: { readonly name: string; readonly ms: number } | undefined;
+	/** How long everything else took that ran alone in its line. */
+	private readonly alone = new Map<string, number>();
+	/** The commands in the background: how each was called, and whose end was seen. */
+	private readonly calls = new Map<string, ICall | undefined>();
 	private readonly ended = new Set<string>();
+
+	/**
+	 * AI-83: before a command is started. What it is answered instead when it would run all of a check once more that took long,
+	 * and something was changed since. Undefined: it starts. That is so too when the same is sent again.
+	 */
+	before(command: string, cwd?: unknown): string | undefined {
+		const call = this.callOf(command, cwd);
+		const r = call && this.last.get(call.key);
+		// (a call that takes clearly less time than another one of the same check is the part)
+		if (!r || r.isAsked || !r.isChanged || r.isPartSeen || r.inVain > 1 || r.ms < Math.max(WHOLE.asked, ...[...this.last.values()].map(o => o.check === r.check ? o.ms * 0.8 : 0))) {
+			return undefined;
+		}
+		r.isAsked = true;
+		const took = runLogDuration(r.ms);
+		const own = this.ownScript && this.ownScript.name !== r.check && `, like "${this.ownScript.name}" (${runLogDuration(this.ownScript.ms)}) before`;
+		return `Not started yet, and nothing else of this command line either: it is the whole check once more ("${r.check}", ${took}, run ${r.runs + 1}). What do you want to see from it now? If it is one step, see only that: add an option to the check that runs just this step (a few lines, and from then on each try takes seconds, not ${took}), or use a short script of your own${own || ''}. Only when everything is repaired and all steps have to be seen, or when the step cannot run alone, send the same command again, with the reason in one line. Then it runs.`;
+	}
 
 	/** The result of a call. `tookMs`: with the time the user took to allow it; `changed`: the files that are different after it. Undefined: there is nothing to say. */
 	result(no: number, tool: string, args: Record<string, unknown>, text: string, tookMs: number, changed: readonly string[], now?: () => IWorkNow): IToldAnew | undefined {
@@ -77,13 +131,43 @@ export class LongChecks {
 		if (isNews) {
 			this.ended.add(id);
 		}
-		const { outputs, masked } = readRunCommand(command);
+		const { masked } = readRunCommand(command);
 		// (what a command changes without naming it is what it printed or made: no work)
-		const work = changed.filter(f => !command || command.includes(nameOf(f)) && !outputs.some(o => isSameFile(plainPath(f), plainPath(o))));
+		const by = command || (id !== undefined ? commandOf(text) : '');
+		const { outputs } = readRunCommand(by);
+		const work = changed.filter(f => !by || by.includes(nameOf(f)) && !outputs.some(o => isSameFile(plainPath(f), plainPath(o))));
 		this.all.forEach(s => work.forEach(f => s.changed.add(f)));
 
-		const checks = this.watch.checksOf(command).filter(c => !NO_NAME.test(c));
-		const check = checks.filter(c => IS_FILE.test(c) && !/\s/.test(c)).at(-1) ?? checks.at(-1);
+		const check = this.checkOf(command);
+		const goesOn = !isNews && /(?<!\\)"background_id"/.test(text);
+		const stopped = /(?<!\\)"status"\s*:\s*"stopped( as you| by the user)?/.exec(text);
+		const call = id !== undefined ? this.calls.get(id) : this.callOf(command, args.cwd);
+		if (goesOn && id === undefined) {
+			this.calls.set(/(?<!\\)"background_id"\s*:\s*"([^"]*)/.exec(text)?.[1] ?? '', call);
+		}
+		// (what the run in the background wrote itself, its results, is no change of the work)
+		this.last.forEach((r, key) => {
+			if (work.length && !(id !== undefined && key === call?.key)) {
+				r.isChanged = true;
+				r.isPartSeen = false;
+			}
+		});
+		[...work, ...outputs].forEach(f => this.written.add(nameOf(f)));
+		if (call && id === undefined) {
+			const r = this.last.get(call.key) ?? { check: call.check, runs: 0, ms: 0, isChanged: false, isPartSeen: false, isAsked: false, inVain: 0 };
+			r.inVain += r.isAsked ? 1 : 0;
+			r.isChanged = r.isPartSeen = r.isAsked = false;
+			this.last.set(call.key, r);
+		}
+		if (check && command && !goesOn) {
+			const all = this.watch.checksOf(command).filter(c => !NO_NAME.test(c));
+			if (all.length === 1) {
+				this.alone.set(check, ms);
+			}
+			// (one that a signal or its time limit ended was no whole run: often it is a server)
+			const exit = Number(/(?<!\\)"exit_code"\s*:\s*(-?\d+)/.exec(text)?.[1] ?? 0);
+			this.ran(check, call, stopped || exit >= 124 && exit < 255 ? 0 : ms, !exit && !work.length && !/&\s*$/.test(command));
+		}
 		const news = this.watch.result(no, tool, args, text);
 		// (one that says nothing at all passed too, when nothing else can have ended with that 0)
 		const isSilentPass = !masked && /(?<!\\)"exit_code"\s*:\s*0\b/.test(text);
@@ -94,11 +178,11 @@ export class LongChecks {
 				this.all.delete(c);
 			}
 		}
-		const goesOn = !isNews && /(?<!\\)"background_id"/.test(text);
 		if (!check || ms < TOLD_AT.long || goesOn) {
 			return undefined;
 		}
-		const part = this.onlyThePart(check, ms);
+		// (one that was stopped gave no values: often it is a server)
+		const part = stopped?.[1] ? undefined : this.onlyThePart(check, ms);
 		if (news?.passed || isSilentPass) {
 			return part;
 		}
@@ -118,6 +202,70 @@ export class LongChecks {
 		const isAgain = s.told++ > 0;
 		const say = (isAgain ? leaveIt : judgeAnew)(check, s, now?.());
 		return { text: say, why: `${say.slice(0, say.indexOf(THAT_TOOK))}${isAgain ? '; told to leave it for now' : ''}` };
+	}
+
+	/** The check a command is about. */
+	private checkOf(command: string): string | undefined {
+		const checks = this.watch.checksOf(command).filter(c => !NO_NAME.test(c));
+		return checks.filter(c => IS_FILE.test(c) && !/\s/.test(c)).at(-1) ?? checks.at(-1);
+	}
+
+	/**
+	 * AI-83: how a script is called, with everything that may make it do something else: the folder, its arguments, what is set for
+	 * it, what it reads. Undefined: the line runs no script of its own, only reads it, waits for something, or does work besides (it
+	 * changes a file, it brings its own text).
+	 */
+	private callOf(command: string, cwd: unknown): ICall | undefined {
+		const check = command.includes('<<') || command.length > 8000 ? undefined : this.checkOf(command);
+		if (check === undefined || !IS_FILE.test(check) || /\s/.test(check)) {
+			return undefined;
+		}
+		const key: string[] = [typeof cwd === 'string' ? cwd : ''];
+		const beside: string[] = [];
+		let isIn = false;
+		for (const s of classifyCommand(command).segments) {
+			const text = command.slice(s.words[0]?.s ?? 0, s.end);
+			const words = s.words.map(w => w.v);
+			const checks = this.watch.checksOf(text);
+			if (checks.includes(check)) {
+				const at = words.findIndex(w => nameOf(w) === check);
+				const before = words.slice(0, Math.max(at, 0));
+				const by = before.findLastIndex(w => RUNS_IT.test(nameOf(w)));
+				if (by < 0 ? !before.every(w => STARTS_IT.test(w)) : before.slice(by + 1).some(w => READS_IT.test(w) || !w.startsWith('-') && w !== 'run')) {
+					return undefined;
+				}
+				isIn = true;
+				// (the time it may take, and what only starts it, are no part of it)
+				key.push(...before.filter(w => /^\w+=/.test(w)), ...words.slice(Math.max(at, 0)), ...[...text.matchAll(/<\s*[^\s<>&|;]+/g)].map(m => m[0]));
+			} else if (NO_PART_OF_A_CHECK.test(s.name) || readRunCommand(text).edits || !isIn && s.toFile && /^(?:echo|printf|cat)$/.test(s.name)) {
+				// (what is written behind it, like "echo $? >> its.log", is what came of it)
+				return undefined;
+			} else if (/^(?:cd|export|source|\.|\w+=.*)$/.test(s.name) || s.toPipe && !checks.length) {
+				key.push(...words);
+			}
+			beside.push(...checks.filter(c => c !== check && !NO_NAME.test(c)));
+		}
+		return { key: JSON.stringify(key), check, beside };
+	}
+
+	/** One that has ended. `ms`: 0, somebody ended it before its end; `isGood`: it ended with 0, changed nothing of the work and left nothing running. */
+	private ran(check: string, call: ICall | undefined, ms: number, isGood: boolean): void {
+		// (how long the script alone took: without the build before it, when that is known)
+		const others = call?.beside.map(c => this.alone.get(c));
+		const own = others?.some(o => o === undefined) ? 0 : Math.max(0, ms - (others ?? []).reduce<number>((sum, o) => sum + (o ?? 0), 0));
+		const isOwnScript = isGood && ms >= 1000 && ms < WHOLE.long / 2 && this.written.has(check) && !this.whole.has(check);
+		this.ownScript = isOwnScript ? { name: check, ms } : this.ownScript;
+		this.last.forEach((o, key) => {
+			if (isOwnScript || call && key !== call.key && o.check === check && ms >= 1000 && ms < o.ms / 2) {
+				o.isPartSeen = true;
+				o.inVain = o.isAsked ? -1 : 0;
+			}
+		});
+		const r = call && this.last.get(call.key);
+		if (r && (own || !ms)) {
+			r.ms = own;
+			r.runs += own >= WHOLE.long ? 1 : 0;
+		}
 	}
 
 	private onlyThePart(check: string, ms: number): IToldAnew | undefined {

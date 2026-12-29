@@ -12,9 +12,10 @@
  * skipped: the same read was already done in this run; user: the user said no; no_answer: a request ended with no answer;
  * setting: a permission or setting is off; protected: a protected location, and nobody could be asked; rule: a fixed rule
  * of AnyAgent (e.g. an agent cannot delete its own ticket); read_first (AI-07): it would replace or delete a file that is
- * not as the agent knows it: it looks at the file and goes on.
+ * not as the agent knows it: it looks at the file and goes on; part_first (AI-83): all of a check that takes long once more:
+ * the agent is asked once whether the part it needs is enough.
  */
-export type NotRunBy = 'skipped' | 'user' | 'no_answer' | 'setting' | 'protected' | 'rule' | 'read_first';
+export type NotRunBy = 'skipped' | 'user' | 'no_answer' | 'setting' | 'protected' | 'rule' | 'read_first' | 'part_first';
 
 export interface INotRun {
 	readonly by: NotRunBy;
@@ -45,6 +46,9 @@ export function notRunHead(n: INotRun | undefined): string {
 	if (n?.by === 'read_first') {
 		return 'Not run yet (the AI looks at the file first)';
 	}
+	if (n?.by === 'part_first') {
+		return 'Not run yet (first only the part that is needed)';
+	}
 	const words = n?.by === 'no_answer' ? noAnswerWords(n.sec) : '';
 	return words ? `Not allowed (${words.charAt(0).toLowerCase()}${words.slice(1)})` : 'Not allowed';
 }
@@ -59,6 +63,7 @@ export function notRunReason(n: INotRun | undefined): string | undefined {
 		case 'protected': return 'It needs a protected location, and you could not be asked.';
 		case 'rule': return 'A fixed rule of AnyAgent does not allow it.';
 		case 'read_first': return 'The file is not as the AI last saw it, or the AI has not seen all of it. It looks at the file first, so that no change of yours or of another task is lost.';
+		case 'part_first': return 'This whole check takes long, and it ran before. The AI was asked to run only the part it needs. If it needs all of it, it sends the same command again, and it runs.';
 		default: return undefined;
 	}
 }
@@ -71,6 +76,7 @@ export function notRunRowReason(n: INotRun): string {
 		case 'protected': return 'it needs a protected location';
 		case 'setting': return 'a setting does not allow it';
 		case 'read_first': return 'the AI looks at the file first';
+		case 'part_first': return 'first only the part that is needed';
 		default: return 'AnyAgent does not allow it';
 	}
 }
