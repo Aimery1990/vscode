@@ -890,6 +890,8 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 	const ONE: IAiAgentConfig = { agentEffort: 'one' };
 	const listRed: IFakeLlmOptions['roles'] = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] }]) };
 	const tried = (o: Args): ScriptedReply => jsonReply(o);
+	/** AI-85: it tries it itself, and names what came out. */
+	const seesRed: NonNullable<IFakeLlmOptions['roles']>['look'] = (_read, n) => n ? tried({ right: [{ case: '1.1', seen: 'a.txt says: red', call: 1, quote: 'exit_code: 0' }] }) : act(['try_command', { command: 'has a.txt red' }]);
 	const isWrong = (proof: string) => tried({ wrong: [{ case: '1.1', what: 'It is blue', seen: 'a.txt says: blue', proof }] });
 
 	test('AI-66: one AI does all of it in one conversation, somebody else tries it once, and what is wrong goes back once', async () => {
@@ -919,9 +921,11 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			work: { T1: [act(write('a.txt', 'blue')), say('It is red now.'), act(write('a.txt', 'dark blue')), say('It is red.')] }
 		});
 		assert.deepStrictEqual([first.stopReason, !!first.progress?.job], ['no_progress', true]);
-		assert.match(String(first.output), /^It is red\.\n\nNot finished:\n- "Make it red" is not met/);
-		const again = await b.run({ resume: first.progress, config: { agentEffort: 'thorough' }, roles: listRed, work: { T1: [act(write('a.txt', 'red')), say('Now it is red.')] } });
-		assert.deepStrictEqual([again.output, endOf(again), again.job!.id === first.job!.id, rolesOf(b)], ['Now it is red.', { stopReason: 'done', done: '1 of 1', continues: false }, true, 'look compare']);
+		assert.match(String(first.output), /^Failed\. What you asked for does not work\.\n\nDoes not work:\n- Make it red\n {2}- a\.txt says red: It is blue\n\nWhat the AI said last \(the check did not confirm it\):\nIt is red\./);
+		// (the plain part first, and the original error as it was)
+		assert.match(String(first.error), /^Failed\. What you asked for does not work\.\n\nDoes not work:\n[^]*\n\nWhat to do next: press Continue, and the AI goes on with what is listed here\.[^\n]*\n\nOriginal error: Not finished: "Make it red" is not met: a\.txt says red/);
+		const again = await b.run({ resume: first.progress, config: { agentEffort: 'thorough' }, roles: { ...listRed, look: seesRed }, work: { T1: [act(write('a.txt', 'red')), say('Now it is red.')] } });
+		assert.deepStrictEqual([again.output, endOf(again), again.job!.id === first.job!.id, rolesOf(b)], ['Now it is red.', { stopReason: 'done', done: '1 of 1', continues: false }, true, 'look look compare']);
 		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /You began this work in an earlier run[^]*is not met/);
 	});
 
@@ -931,7 +935,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			const b = bench();
 			await b.run({
 				files: { 'a.txt': 'green' }, config: ONE, mayRunCommands: () => may,
-				roles: { ...listRed, look: (_read, n) => n ? tried({ right: [{ case: '1.1', seen: 'a.txt says: red' }] }) : act(['try_command', { command: 'has a.txt red' }]) },
+				roles: { ...listRed, look: seesRed },
 				work: { T1: [() => { may = pressed; return act(write('a.txt', 'red')); }, say('It is red now.')] }
 			});
 			const tools = b.transport.roleRequests.filter(x => x.role === 'look').map(x => ((x.req.body.tools ?? []) as { function: { name: string } }[]).some(t => t.function.name === 'try_command'));
@@ -962,13 +966,14 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 	});
 
 	test('AI-66: a question, a JSON answer, the step limit and a goal that cannot be reached', async () => {
+		const readsGreen: NonNullable<IFakeLlmOptions['roles']>['look'] = (_read, n) => n ? tried({ right: [{ case: '1.1', seen: 'It is there', call: 1, quote: 'green' }] }) : act(read('a.txt'));
 		const asks = bench();
-		const q = await asks.run({ goal: 'Which color is in a.txt?', config: ONE, files: green, work: { T1: [act(read('a.txt')), say('It is green.')] } });
-		assert.deepStrictEqual([q.output, endOf(q), rolesOf(asks)], ['It is green.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look compare']);
+		const q = await asks.run({ goal: 'Which color is in a.txt?', config: ONE, files: green, roles: { look: readsGreen }, work: { T1: [act(read('a.txt')), say('It is green.')] } });
+		assert.deepStrictEqual([q.output, endOf(q), rolesOf(asks)], ['It is green.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look look compare']);
 
 		const json: IAiAgentConfig = { ...ONE, agentAnswerFormat: 'json', agentAnswerSchema: '{"type":"object","required":["color"],"properties":{"color":{"type":"string"}}}' };
 		const formed = bench();
-		const f = await formed.run({ goal: 'Which color is in a.txt?', config: json, files: green, work: { T1: [act(['submit_final_answer', { answer: { colour: 'green' } }]), act(['submit_final_answer', { answer: { color: 'green' } }])] } });
+		const f = await formed.run({ goal: 'Which color is in a.txt?', config: json, files: green, roles: { look: readsGreen }, work: { T1: [act(['submit_final_answer', { answer: { colour: 'green' } }]), act(['submit_final_answer', { answer: { color: 'green' } }])] } });
 		assert.deepStrictEqual([f.output, endOf(f)], [{ color: 'green' }, { stopReason: 'done', done: '1 of 1', continues: false }]);
 
 		const limited = bench();

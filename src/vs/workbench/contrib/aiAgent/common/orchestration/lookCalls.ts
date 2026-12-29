@@ -1,0 +1,230 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { classifyCommand } from '../commandKind.js';
+import { readRunCommand } from '../sameFailure.js';
+import { buildsProgram, isTemporary } from './builtProgram.js';
+import type { ILookCall } from './evidence.js';
+import { runsSomething } from './longChecks.js';
+
+/*
+ * AI-85: a command seldom stands alone. It reads a file that was there before it, or it starts what an earlier command has
+ * built or copied. Both decide what its output says of the work as it is now.
+ */
+
+// ----- what it reads -----
+
+const READS = /^(?:cat|head|tail|less|more|nl|tac|e?grep|fgrep|rg|sed|g?awk|jq|cut|sort|uniq|column|strings|diff|comm)$/;
+/** Their first word is what they look for. */
+const LOOKS_FOR = /^(?:e?grep|fgrep|rg|sed|g?awk|jq)$/;
+/** A file with results, named in a few lines of code: readFileSync("out/facts.json"). */
+const NAMED_IN_CODE = /["'`]([^"'`\n$]*[\w-]\.(?:jsonl?|ndjson|txt|log|out|csv|tsv|xml|ya?ml|md|html?))["'`]/g;
+const MOST_FILES = 8;
+
+const quoted = (t: string) => `'${t.replaceAll(`'`, `'\\''`)}'`;
+export interface IReadFile { readonly folders: readonly string[]; readonly path: string }
+/** The files a command only reads, as far as its words say it, each with the folders the line went into before. */
+export function filesRead(command: string): readonly IReadFile[] {
+	const folders: string[] = [];
+	const out: IReadFile[] = [];
+	const { outputs } = readRunCommand(command);
+	const add = (path: string) => {
+		if (/[./]/.test(path) && !path.startsWith('-') && !outputs.includes(path) && !out.some(f => f.path === path) && out.length < MOST_FILES) {
+			out.push({ folders: [...folders], path });
+		}
+	};
+	for (const { name, words } of classifyCommand(command).segments) {
+		const args = words.slice(1).filter(w => !w.dyn).map(w => w.v);
+		if (name === 'cd' && args.length === 1) {
+			folders.push(args[0]);
+		} else if (READS.test(name)) {
+			const files = args.filter(a => !a.startsWith('-'));
+			files.slice(LOOKS_FOR.test(name) && !args.some(a => /^-(?:e|f|-regexp|-file|-expression)$/.test(a)) ? 1 : 0).forEach(add);
+		}
+	}
+	for (const m of command.matchAll(NAMED_IN_CODE)) {
+		add(m[1]);
+	}
+	return out;
+}
+
+/** Whether all of them lie where nothing is put back: what a run has written is still there. */
+export const areLeft = (files: readonly IReadFile[]) => files.length > 0 && files.every(({ folders, path }) => isTemporary(path) || !/^[~/]/.test(path) && folders.some(f => isTemporary(`${f}/`)));
+/** (Linux first: there the other one prints something else, and says that it went well.) */
+const timeOf = (path: string) => `stat -c %Y ${quoted(path)} 2>/dev/null || stat -f %m ${quoted(path)}`;
+const inIts = ({ folders }: IReadFile) => folders.map(f => `cd ${quoted(f)} && `).join('');
+/** Prints for each when it was written, in seconds; 0: it is not there. */
+export const timesCommand = (files: readonly IReadFile[]): string => files.map(f => `(${inIts(f)}${timeOf(f.path)}) 2>/dev/null || echo 0`).join('; ');
+
+/** The run in which all these files were written. `times`: what {@link timesCommand} printed. */
+export function writtenBy(times: string, files: readonly IReadFile[], calls: readonly ILookCall[]): ILookCall | undefined {
+	const all = [...times.matchAll(/^(\d+)\s*$/gm)].map(m => Number(m[1]));
+	const there = all.filter(t => t > 0);
+	return all.length !== files.length || !there.length ? undefined : calls.findLast(c => c.isCommand && c.runs && !c.from && there.every(t => t >= Math.floor(c.at / 1000) && t <= (c.until ?? c.at + c.ms) / 1000 + 1));
+}
+
+/** The run of `at` has written all of them anew. */
+export function areWrittenSince(times: string, files: readonly IReadFile[], at: number): boolean {
+	const all = [...times.matchAll(/^(\d+)\s*$/gm)].map(m => Number(m[1]));
+	const there = all.filter(t => t > 0);
+	return all.length === files.length && there.length > 0 && there.every(t => t >= Math.floor(at / 1000));
+}
+
+// ----- what only reads beside something that runs -----
+
+/** `before`: what has to stand before it (folders, values). `reads`: what it may read, as far as its words say it. */
+export interface IReadingPart { readonly before: string; readonly line: string; readonly reads: readonly string[] }
+const BLOCK = /^(?:if|for|while|until|case|select|\{)$/;
+const BLOCK_END = /^(?:fi|done|esac|\})$/;
+const SAYS = /^(?:echo|printf)$/;
+/** They print nothing, or wait. */
+const PRINTS_NOTHING = /^(?:sleep|wait|kill|set|trap|true|false|:|\[|\[\[|test|exit|return|read|local|shift|unset|umask)$/;
+const INLINE_CODE = /^(?:node|python[\d.]*)$/;
+const DOCUMENT = /^\s*<<-?\s*(["']?)([\w.-]+)\1[^\n]*\n(?:[\s\S]*?\n)?[ \t]*\2(?=\s|$)/;
+const VARIABLE = /\$(?:\{?(\w+)|[?!#@*$-])/g;
+
+/**
+ * The parts of a command that only read, each as a line of its own. Run alone they print what stands in the files, whatever
+ * ran beside them: "node other.js; grep -n autoplay src" shows nothing of what the work does. In doubt a part is left out.
+ */
+export function readingParts(command: string): readonly IReadingPart[] {
+	const text = command.trim();
+	const { segments } = classifyCommand(text);
+	const startOf = (i: number) => segments[i].words[0]?.s ?? segments[i].end;
+	const known = new Set(['HOME', 'PWD', 'TMPDIR', 'USER']);
+	const isKnown = (line: string) => [...line.replace(/'[^']*'/g, '').matchAll(VARIABLE)].every(m => known.has(m[1]));
+	const first: string[] = [];
+	const out: IReadingPart[] = [];
+	let depth = 0;
+	for (let i = 0; i < segments.length; i++) {
+		const { name, words } = segments[i];
+		const start = startOf(i);
+		depth += BLOCK.test(name) ? 1 : 0;
+		if (depth) {
+			depth -= BLOCK_END.test(name) ? 1 : 0;
+			continue;
+		}
+		const sets = words.filter(w => w.v !== 'export');
+		if (name === 'cd' || sets.length > 0 && sets.every(w => /^\w+=/.test(w.v))) {
+			const line = text.slice(start, segments[i].end);
+			const isFixed = isKnown(line) && !/\$\(|`/.test(line);
+			if (name === 'cd' && !isFixed) {
+				break;
+			}
+			sets.forEach(w => isFixed ? known.add(w.v.split('=')[0]) : known.delete(w.v.split('=')[0]));
+			first.push(...isFixed ? [`${line} && `] : []);
+			continue;
+		}
+		const at = i;
+		while (segments[i].toPipe && i + 1 < segments.length) {
+			i++;
+		}
+		let end = segments[i].end;
+		end += DOCUMENT.exec(text.slice(end))?.[0].length ?? 0;
+		const says = text.slice(start, end);
+		const isRead = classifyCommand(says).kind === 'read' ? !SAYS.test(name) || /\$\(|`/.test(says) : INLINE_CODE.test(name) && at === i;
+		if (PRINTS_NOTHING.test(name) || segments.slice(at, i + 1).some(s => s.toFile) || !isRead || runsSomething(says) || !isKnown(says)) {
+			continue;
+		}
+		// ("grep -q autoplay player.js && echo ...": what is said because of it)
+		while (i + 1 < segments.length && SAYS.test(segments[i + 1].name) && !segments[i + 1].toPipe && !segments[i + 1].toFile && /^\s*(?:&&|\|\|)\s*$/.test(text.slice(segments[i].end, startOf(i + 1))) && isKnown(text.slice(startOf(i + 1), segments[i + 1].end))) {
+			end = segments[++i].end;
+		}
+		const reads = segments.slice(at, i + 1).flatMap(s => !INLINE_CODE.test(s.name) ? s.words.slice(1).filter(w => !w.dyn && /^[\w./~@+]/.test(w.v)).map(w => w.v) : []);
+		out.push({ before: first.join(''), line: text.slice(start, end), reads: [...new Set([...reads, ...[...says.matchAll(NAMED_IN_CODE)].map(m => m[1])])] });
+	}
+	return out;
+}
+
+const two = (n: number) => String(n).padStart(2, '0');
+/** Runs these parts alone. One that reads a file from after this moment is left out: the command itself has made that. So is one that names none ("ls /tmp/x/*"). */
+export function aloneCommand(parts: readonly IReadingPart[], at: number): string {
+	const d = new Date(at);
+	const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}${two(d.getHours())}${two(d.getMinutes())}.${two(d.getSeconds())}`;
+	const isOld = (reads: readonly string[]) => reads.length ? `[ -z "$(find ${reads.map(quoted).join(' ')} \\( -name node_modules -o -name .git \\) -prune -o -type f -newer "$anyagent_at" -print 2>/dev/null | head -1)" ] && ` : 'false && ';
+	return [`anyagent_at=$(mktemp) && touch -t ${stamp} "$anyagent_at" || exit 0`, ...parts.map(p => `(${p.before}${isOld(p.reads)}{ ${p.line}\n})`), 'rm -f "$anyagent_at"'].join('\n');
+}
+
+// ----- what has to be there for it -----
+
+/** The folder for what is only there for a moment: it says nothing that two commands use it. */
+const BARE_FOLDER = /^(?:\/(?:private\/)?(?:var\/)?tmp|\/(?:private\/)?var\/folders(?:\/[^/]+){0,3}|~|\.{0,2}|\/|\$\w+)$/;
+const TEMP_FOLDER = /\/(?:private\/)?(?:var\/)?tmp\/[^\s"'`;&|()<>]+|\/var\/folders\/[^\s"'`;&|()<>]+/g;
+const plain = (path: string) => path.replace(/^\.\//, '').replace(/^\/private(?=\/(?:tmp|var)\/)/, '').replace(/\/+$/, '');
+
+/** The files and folders a command makes, as its words say it. */
+function pathsMade(command: string): readonly string[] {
+	const made = [...readRunCommand(command).outputs];
+	for (const { name, words } of classifyCommand(command).segments) {
+		const args = words.slice(1).filter(w => !w.dyn).map(w => w.v);
+		const files = args.filter(a => !a.startsWith('-'));
+		if (/^(?:cp|mv|ln|rsync|ditto|install)$/.test(name) && files.length > 1) {
+			made.push(files.at(-1)!);
+		} else if (/^(?:mkdir|touch)$/.test(name)) {
+			made.push(...files);
+		} else if (name === 'git' && /^(?:clone|worktree)$/.test(files[0] ?? '')) {
+			made.push(...files.slice(1).filter(f => f.includes('/')));
+		}
+		args.forEach((a, i) => {
+			const to = /^(?:-o|-C|--out(?:dir|put|file|-dir)?)$/i.test(a) ? args[i + 1] : /^--out(?:dir|put|file|-dir)?=(.+)$/i.exec(a)?.[1];
+			if (to) {
+				made.push(to);
+			}
+		});
+	}
+	return [...new Set(made.map(plain))].filter(p => p && !BARE_FOLDER.test(p));
+}
+
+const pathsIn = (command: string) => [...new Set((command.match(TEMP_FOLDER) ?? []).map(p => plain(p.replace(/[.,:]+$/, ''))))].filter(p => !BARE_FOLDER.test(p));
+
+/** The command speaks of this file or folder, or of the folder it lies in. */
+function names(command: string, path: string): boolean {
+	const text = command.replaceAll('/private/tmp/', '/tmp/').replaceAll('/private/var/', '/var/');
+	const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+	const isIn = (p: string) => text.split(p).slice(1).some(rest => !/^[\w-]/.test(rest));
+	return isIn(path) || !!folder && !BARE_FOLDER.test(folder) && isIn(folder);
+}
+
+/** The places for a moment a command speaks of. What was not there before it ran the first time is its own, whoever in it has made it. */
+export const temporaryNamed = (command: string): readonly string[] => pathsIn(command).filter(p => /^\/(?:tmp|var\/(?:tmp|folders))\/[^/]/.test(p) && !p.split('/').includes('..'));
+/** Prints the places of those that are not there yet. */
+export const notThereCommand = (paths: readonly string[]): string => paths.map((p, i) => `[ -e ${quoted(p)} ] || echo ${i}`).join('; ');
+/** What is there from the time before is put aside: a copy of the work would go into the old one, a list would have everything twice. */
+export const asideCommand = (paths: readonly string[]): string => paths.map(p => `[ -e ${quoted(p)} ] && mv ${quoted(p)} ${quoted(`${p}.before-`)}$$`).join('; ');
+
+/** The folder for a moment it works in: an earlier command has made it and only printed its name ("mktemp -d"). `isWork`: the work lies there. */
+export function printedFolder(call: Pick<ILookCall, 'no' | 'what'>, calls: readonly ILookCall[], isWork: (path: string) => boolean): string | undefined {
+	const made = pathsMade(call.what);
+	return calls.filter(c => c.no < call.no).flatMap(c => pathsIn(c.text).filter(p => names(call.what, p) && !names(c.what, p) && !isWork(p) && !made.some(m => p === m || p.startsWith(`${m}/`)))).at(0);
+}
+
+/** It only gets something ready for others: when that does not go well, they show nothing. */
+export const getsReady = (command: string): boolean => buildsProgram(command) || !runsSomething(command) && !isLook(command);
+function isLook(command: string): boolean {
+	const { kind, segments } = classifyCommand(command);
+	return !readRunCommand(command).outputs.length && (kind === 'read' || segments.some(s => INLINE_CODE.test(s.name)) && !runsSomething(command));
+}
+
+/**
+ * The earlier commands of the same one that have to run again before this one shows anything of the work as it is now: they
+ * built the program, made what this one names, or work in the same temporary folder. In their order.
+ */
+export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[]): readonly ILookCall[] {
+	const needed = new Set<ILookCall>();
+	const add = (of: Pick<ILookCall, 'no' | 'what' | 'from'>) => {
+		for (const c of calls) {
+			if (!c.isCommand || c.no >= of.no || needed.has(c) || c.what === call.what || c.failed && c !== of.from) {
+				continue;
+			}
+			const own = pathsIn(c.what);
+			if (c === of.from || !isLook(c.what) && own.some(p => names(of.what, p)) || !own.length && buildsProgram(c.what) || pathsMade(c.what).some(p => names(of.what, p))) {
+				needed.add(c);
+				add(c);
+			}
+		}
+	};
+	add(call);
+	// (the same line twice: once is enough)
+	return [...needed].sort((a, b) => a.no - b.no).filter((c, i, all) => all.findIndex(x => x.what === c.what) === i);
+}

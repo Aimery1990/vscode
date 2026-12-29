@@ -43,7 +43,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	plan: { has: { task: 'T1', v: 2, by: 'planner' }, may: { why: 'too slow', differs: 'one call', basis: 'C1 failed', keeps: ['T1/S1'] } },
 	step: { has: { id: 'T1/S2', title: 'Write it', expected: ['a', 'b'] }, may: { why: 'so', calledLike: ['a() gives 1'], files: ['src/a.ts'], gives: ['page'], revised: 'it asked for too much' } },
 	step_state: { has: { id: 'T1/S2', state: 'unproven' }, may: { why: 'one test could not run' } },
-	case: { has: { id: 'T1/S2/C1', covers: 'a', what: 'a is there', how: 'file', kind: 'still', by: 'program' }, may: { command: 'npm test', file: 'src/a.ts', contains: 'a = 1', late: false, replaces: 'T1/S2/C0' } },
+	case: { has: { id: 'T1/S2/C1', covers: 'a', what: 'a is there', how: 'file', kind: 'still', by: 'program' }, may: { command: 'npm test', file: 'src/a.ts', contains: 'a = 1', late: false, replaces: 'T1/S2/C0', inFiles: true } },
 	case_before: { has: { id: 'T1/S2/C1', got: 'not_run' }, may: { why: 'no such file' } },
 	case_out: { has: { id: 'T1/S2/C1', why: 'it is wrong' }, may: { quote: 'a' } },
 	attempt: { has: { on: 'T1/S2', n: 3, start: 'recheck' }, may: {} },

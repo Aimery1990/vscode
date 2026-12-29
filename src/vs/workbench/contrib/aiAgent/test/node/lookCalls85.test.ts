@@ -1,0 +1,133 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { execFileSync } from 'child_process';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from '../../../../../base/common/path.js';
+import { isWindows } from '../../../../../base/common/platform.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ILookCall } from '../../common/orchestration/evidence.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
+
+suite('AI-85 what a command of the look reads, and what has to run before it', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const callOf = (no: number, what: string, more: Partial<ILookCall> = {}): ILookCall => ({ no, what, isCommand: true, runs: true, text: '', at: no * 1000, ms: 500, ...more });
+	const read = (command: string) => filesRead(command).map(f => [...f.folders, f.path].join(' > '));
+
+	test('the files it reads: not what it looks for, not what it writes', () => {
+		assert.deepStrictEqual([
+			read('cd app && grep -n "a.b" out/facts.json'), read('node check.mjs > /tmp/a/out.log 2>&1; tail -20 /tmp/a/out.log'), read('jq .plays out/facts.json; cat x.txt'),
+			read(`node -e 'const f = JSON.parse(require("fs").readFileSync("out/facts.json")); console.log(f.plays)'`), read('npm test'), read('sed -n 1,5p a.ts')
+		], [['app > out/facts.json'], [], ['out/facts.json', 'x.txt'], ['out/facts.json'], [], ['a.ts']]);
+	});
+
+	/** In a folder of its own, in a real shell. */
+	function inShell(work: (folder: string, sh: (command: string) => string) => void): void {
+		const folder = mkdtempSync(join(tmpdir(), `it's `));
+		try {
+			work(folder, command => execFileSync('/bin/sh', ['-c', `${command}\ntrue`], { encoding: 'utf8', cwd: folder, stdio: ['ignore', 'pipe', 'ignore'] }));
+		} finally {
+			rmSync(folder, { recursive: true, force: true });
+		}
+	}
+	const onShell = isWindows ? test.skip : test;
+
+	onShell('a run has written a file when it is from its time', () => {
+		inShell((folder, sh) => {
+			const now = Date.now();
+			writeFileSync(join(folder, 'old.json'), 'plays: true');
+			utimesSync(join(folder, 'old.json'), now / 1000 - 3600, now / 1000 - 3600);
+			writeFileSync(join(folder, 'new.json'), 'plays: false');
+			const files = filesRead(`cd "${folder}" && cat old.json new.json none.json`);
+			assert.strictEqual(files.length, 3);
+			const calls = [callOf(1, 'node a.js', { at: now - 5000, until: now - 4000 }), callOf(2, 'node b.js', { at: now - 1000, until: now + 2000 }), callOf(3, 'cat b.js', { runs: false, at: now - 1000, until: now + 2000 })];
+			assert.deepStrictEqual([files, files.slice(1), files.slice(2)].map(f => writtenBy(sh(timesCommand(f)), f, calls)?.no), [undefined, 2, undefined], 'all of them were written in one run');
+			assert.deepStrictEqual([files, files.slice(1), files.slice(2)].map(f => areWrittenSince(sh(timesCommand(f)), f, now - 1000)), [false, true, false]);
+		});
+	});
+
+	test('the parts of a command that only read, each as a line of its own; in doubt none', () => {
+		const parts = (command: string) => readingParts(command).map(p => p.before + p.line);
+		assert.deepStrictEqual([
+			parts('npm run build >/dev/null && grep -rn "loops" src'), parts('node other.js; grep -q autoplay a.js && echo "case 1.1: it plays"'), parts('cd app && F=a.json; node b.js; cat a.json | head -3'),
+			parts(`node other.js; node -e 'console.log(JSON.parse(require("fs").readFileSync("f.json")).plays)'`), parts(`node a.js\npython3 - <<'E'\nimport json\nprint(json.load(open("f.json")))\nE\nls`)
+		], [
+			['grep -rn "loops" src'], ['grep -q autoplay a.js && echo "case 1.1: it plays"'], ['cd app && F=a.json && cat a.json | head -3'],
+			[`node -e 'console.log(JSON.parse(require("fs").readFileSync("f.json")).plays)'`], [`python3 - <<'E'\nimport json\nprint(json.load(open("f.json")))\nE`, 'ls']
+		]);
+		assert.deepStrictEqual([
+			'node check.js && echo "case 1.1: ok"', 'D=$(mktemp -d); node a.js > $D/o; cat $D/o', 'for f in a b; do node $f; cat $f.txt; done', 'cat data.csv | python3 filter.py', 'python3 filter.py "data.csv"', 'cp a b; rm c; sleep 3; node a.js', 'node a.js; echo "case 1.1: $?"', 'node a.js; cat a > b'
+		].flatMap(parts), []);
+	});
+
+	onShell('what these parts print alone was there before; what the command itself has written is left out', () => {
+		inShell((folder, sh) => {
+			const now = Date.now();
+			mkdirSync(join(folder, 'src'));
+			mkdirSync(join(folder, 'out'));
+			for (const [file, text, age] of [['src/player.js', '// player\nconst autoplay = true;\n', 3600], ['facts.json', '{"plays": true}\n', 3600], ['out/new.json', '{"stops": false}\n', 0]] as const) {
+				writeFileSync(join(folder, file), text);
+				utimesSync(join(folder, file), now / 1000 - age, now / 1000 - age);
+			}
+			const alone = (command: string) => sh(aloneCommand(readingParts(command), now - 5000)).trim();
+			assert.deepStrictEqual([
+				alone('node a.js; grep -rn autoplay src'), alone('node a.js; cat facts.json out/new.json'), alone('node a.js; cat out/new.json'), alone('node a.js; grep -rn stops out'), alone('node a.js; cat facts.json; grep -c autoplay src/player.js && echo "case 1.1: on"')
+			], ['src/player.js:2:const autoplay = true;', '', '', '', '{"plays": true}\n1\ncase 1.1: on']);
+			// (what it lists or counts can be what the run has just made)
+			assert.deepStrictEqual([alone('node a.js; ls out'), alone('node a.js; find out -type f'), alone('node a.js; wc -l out/new.json'), alone('node a.js; head -3 out/*.json'), alone('node a.js; ls src')], ['', '', '', '', 'player.js']);
+		});
+	});
+
+	onShell('a folder a command makes for a moment is put aside before it makes it again', () => {
+		inShell((folder, sh) => {
+			assert.deepStrictEqual([temporaryNamed('cp -R app /tmp/t1 && node /tmp/t1/cli.js'), temporaryNamed('mkdir -p out/x tmp/y && cp a.js /tmp/../etc/x; git clone . /private/tmp/t2')], [['/tmp/t1', '/tmp/t1/cli.js'], ['/tmp/t2']]);
+			assert.deepStrictEqual(temporaryNamed('DB=/tmp/x.json; node cli.js add milk'), ['/tmp/x.json'], 'whoever makes it');
+			mkdirSync(join(folder, 'app'));
+			writeFileSync(join(folder, 'app', 'v.txt'), 'old');
+			const copy = join(folder, 'copy');
+			const command = `cp -R app "${copy}" && cat "${copy}/v.txt"`;
+			assert.strictEqual(sh(notThereCommand([copy, join(folder, 'app')])), '0\n');
+			assert.strictEqual(sh(command), 'old');
+			writeFileSync(join(folder, 'app', 'v.txt'), 'new');
+			assert.strictEqual(sh(command), 'old', 'the second copy goes into the first one');
+			sh(asideCommand([copy]));
+			assert.strictEqual(sh(command), 'new');
+		});
+	});
+
+	test('only what lies in a temporary folder is still there after a run', () => {
+		assert.deepStrictEqual(['cat /tmp/x/a.log', 'cat out/a.log', 'cd /tmp/x && cat a.log', 'cat /tmp/x/a.log out/b.log', 'ls'].map(c => areLeft(filesRead(c))), [true, false, true, false, false]);
+	});
+
+	test('what it starts or reads was made by commands before it: they run first, in their order, each once', () => {
+		const calls = [
+			callOf(1, 'mkdir -p /tmp/w1 && cp -R . /tmp/w1/shop'), callOf(2, 'cd /tmp/w1/shop && npm run build'), callOf(3, 'node other.js'), callOf(4, 'npm run build', {}), callOf(5, 'npm run build'),
+			callOf(6, 'node check.js > /tmp/w2/out.log'), callOf(7, 'cat facts.json > /tmp/f.txt'), callOf(8, 'grep -c x /tmp/w2/out.log')
+		];
+		const of = (what: string, no = 9, from?: ILookCall) => neededBefore({ no, what, from }, calls).map(c => c.no);
+		assert.deepStrictEqual([of('node /tmp/w1/shop/cli.js'), of('grep plays /tmp/w2/out.log'), of('node cli.js'), of('node cli.js', 4), of('cat /tmp/other.txt', 4)], [[1, 2, 4], [4, 6], [4], [], []]);
+		// (the file it reads stands in no words of the run that has written it)
+		assert.deepStrictEqual([of('read_file /var/folders/a/b/T/anyagent-output-1/1.log', 4, calls[2]), neededBefore({ no: 3, what: 'cat /tmp/x/out.txt' }, [callOf(1, 'mkdir -p /tmp/x'), callOf(2, 'python3 report.py /tmp/x/out.txt')]).map(c => c.no)], [[3], [1, 2]]);
+	});
+
+	test('a folder that an earlier command only printed is from that time', () => {
+		const calls = [callOf(1, 'd=$(mktemp -d) && cp -R app $d/ && echo $d', { text: '/tmp/tmp.1Bc' }), callOf(2, 'mkdir -p /tmp/w && node cli.js', { text: 'saved in /tmp/w/a.txt and /tmp/v/b.txt' })];
+		const of = (what: string, isWork = false) => printedFolder({ no: 3, what }, calls, () => isWork);
+		assert.deepStrictEqual([of('cd /tmp/tmp.1Bc/app && node cli.js'), of('cd /tmp/tmp.1Bc/app && node cli.js', true), of('cat /tmp/w/a.txt'), of('mkdir -p /tmp/v && node cli.js > /tmp/v/b.txt'), of('node cli.js')], ['/tmp/tmp.1Bc', undefined, undefined, undefined, undefined]);
+	});
+
+	test('what gets something for the work is no check of it; git commit runs the hooks it has to do with', () => {
+		assert.deepStrictEqual(['npm install', 'npm ci && npm test', 'pip install -r r.txt', 'npx playwright install', 'docker compose up -d', 'node check.mjs', 'npm test', './prog 3'].map(triesTheWork), [false, true, false, false, false, true, true, true]);
+		assert.deepStrictEqual(['cp hooks/pre-commit .git/hooks/ && git commit -m x', 'git -c core.hooksPath=hooks commit -m x', 'git add a && git commit -m x', 'ls .git/hooks'].map(c => runsSomething(c)), [true, true, false, false]);
+	});
+
+	test('a program of the project in a file that awk, sed or jq runs is one; the names of what runs, without the builds', () => {
+		assert.deepStrictEqual(['awk -f report.awk data.csv', 'jq -rf sum.jq a.json', `awk '{ print $1 }' data.csv`, 'jq .a a.json', 'sed -n 1,5p a.ts'].map(c => runsSomething(c)), [true, true, false, false, false]);
+		assert.deepStrictEqual([runsSomething('npx tsc --noEmit; cat facts.json', false), runsSomething('npx tsc --noEmit; node a.js', false), checksIn('cd app && npm run build && node scripts/check.mjs dark > /tmp/a.log; tail /tmp/a.log')], [false, true, ['check.mjs']]);
+	});
+});

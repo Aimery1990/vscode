@@ -134,7 +134,7 @@ suite('AI-76 a tool call that came as text, in a run', () => {
 
 		test('One AI: a last tag too many does not take away what the one who looks found', async () => {
 			const b = bench({
-				look: (_user, n) => n ? { right: [{ case: '1.1', seen: 'a.txt says: red' }] } : '{"wrong":[{"case":"1.1","what":"a.txt says blue2","seen":"blue2"}]}\n</tool_call>',
+				look: (_user, n) => n ? { right: [{ case: '1.1', seen: 'a.txt says: red' }] } : '{"wrong":[{"case":"1.1","what":"a.txt says blue2","seen":"blue2","proof":"has a.txt red"}]}\n</tool_call>',
 				work: { T1: [act(write('a.txt', 'blue2')), say('It is red now.'), act(write('a.txt', 'red')), say('Now it is red.')] }
 			});
 			await b.run(runOneAi);

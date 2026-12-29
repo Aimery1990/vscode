@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { bothOutputs, compareRequests, LookList, pointsOfChanges, printedOf, readCompared, readStillWrong, readVerdict, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
+import { againRequest, bothOutputs, compareRequests, isCode, laterVerdict, LookList, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
 
 const listOf = (...points: { point: string; cases: string[] }[]) => {
 	const list = new LookList();
@@ -130,6 +130,56 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.deepStrictEqual([other.size, other.caseOf('1.1')?.case.asBefore], [1, true]);
 	});
 
+	test('AI-85: what is seen by looking is marked by the one who writes the list, and nobody else can say so later', () => {
+		const list = new LookList();
+		list.add({ points: [{ point: 'The help', cases: ['the button stops it', 'the text says how'], in_files: ['The text says how.', 'CHANGELOG.md has a line'], as_before: ['the old report'] }] }, []);
+		const TEXT = '1. (request) The help\n   1.1 the button stops it\n   1.2 [in files] the text says how\n   1.3 [in files] CHANGELOG.md has a line\n   1.4 [as before] the old report';
+		assert.strictEqual(list.text(), TEXT);
+		// (the look adds cases with the same tool)
+		for (const again of ['the button stops it', '1.1 the button stops it', '[in files] the button stops it']) {
+			list.add({ points: [{ point: 'The help', in_files: [again] }] }, [], true);
+		}
+		assert.strictEqual(list.text(), TEXT);
+		list.add({ points: [{ point: 'The help', in_files: ['the button is red'], as_before: ['the button stops it'] }] }, [], true);
+		assert.strictEqual(list.text(), TEXT.replace('1.1 the', '1.1 [as before] the') + '\n   1.5 the button is red', 'it can only make it harder');
+	});
+
+	test('AI-85: a verdict names a call and a line; the newest one counts, and what nothing shows is asked for', () => {
+		const list = listOf({ point: 'Red', cases: ['one', 'two', 'three'] });
+		const read = (o: object) => {
+			const v = readVerdict(JSON.stringify(o), list);
+			assert.ok(typeof v !== 'string');
+			return v;
+		};
+		const v = read({ right: [{ case: '1.1', call: 3, quote: 'color: red' }, { case: '1.2', call: '2', quote: 'size: 4' }], wrong: [{ case: '1.3', what: 'It is blue', call: 'call 4', quote: 'color: blue' }] });
+		assert.deepStrictEqual([[...v.shown!], v.right.get('1.1'), v.wrong], [[['1.1', { call: 3, quote: 'color: red' }], ['1.2', { call: 2, quote: 'size: 4' }]], 'color: red', [{ id: '1.3', what: 'It is blue', seen: 'color: blue', proof: undefined, shown: { call: 4, quote: 'color: blue' } }]]);
+		const later = laterVerdict(v, read({ right: [{ case: '1.3', call: 5, quote: 'color: green' }, { case: '1.1', seen: 'red' }], not_tried: [{ case: '1.2', why: 'no screen' }] }));
+		assert.deepStrictEqual([[...later.shown!], later.wrong], [[['1.1', { call: 3, quote: 'color: red' }], ['1.3', { call: 5, quote: 'color: green' }]], []], 'right stays shown; what showed another verdict is gone');
+		assert.deepStrictEqual([...laterVerdict(later, read({ wrong: [{ case: '1.1', what: 'It is blue' }] })).shown!.keys()], ['1.3']);
+		// (two things wrong with one case, and one that has no case: each has its own line)
+		const two = read({ right: [{ case: '1.1', call: 1, quote: 'light: true' }], wrong: [{ case: '1.1', what: 'dark', call: 2, quote: 'dark: false' }, { case: '1.1', what: 'light', call: 3, quote: 'light: false' }, { case: 'none', what: 'It crashes', call: 1, quote: 'empty: TypeError' }, { case: '2.10', what: 'It is slow' }] });
+		assert.deepStrictEqual([[...two.shown!], two.wrong.map(w => w.shown?.quote), two.beside.map(w => w.shown)], [[], ['dark: false', 'light: false'], [{ call: 1, quote: 'empty: TypeError' }, undefined]]);
+		assert.match(verdictAgain({ missing: [], noProof: [], doubts: [], bare: [{ id: '1.2', why: 'call 2 only reads' }] }), /^Nothing shows these verdicts:\n- 1\.2: call 2 only reads\nGive for each the "call" and the "quote" that show it\.[^]*\nThen reply with the same JSON for these cases only\./);
+	});
+
+	test('AI-85: whoever compares reads the line that shows it, where nothing was printed under the number of the case', () => {
+		const list = new LookList();
+		list.add({ points: [{ point: 'The report', cases: ['a new column'], as_before: ['the sums', 'the rows'] }] }, []);
+		const printed = printedOf([{ text: 'case 1.3: 4 rows' }], list);
+		const [{ text }] = compareRequests(new Map(list.ids().map(id => [id, 'x'])), list, printed, { message: 'A new column', known: [], changed: ['report.py'], hasOld: true, shown: new Map([['1.1', { now: 'columns: 5' }], ['1.2', { now: 'sum: 3', before: 'sum: 3' }], ['1.3', { now: 'rows: 4', before: 'rows: 5' }]]) });
+		assert.match(text, /1\.1\n[^]*Printed: columns: 5\n[^]*1\.2\n[^]*Printed, the very same before the work and now: sum: 3\n[^]*1\.3\n[^]*Printed: case 1\.3: 4 rows\n   Then again\. Printed before the work: rows: 5\n   Printed now: rows: 4\n/);
+		assert.doesNotMatch(text, /Nobody ran it/);
+	});
+
+	test('AI-85: after the corrections each case has its own number, also two of the same one', () => {
+		const list = listOf({ point: 'Red', cases: ['It is red'] });
+		const now = { no: 1, what: 'node a.js', isCommand: true, runs: true, text: 'dark: red', at: 0, ms: 1 };
+		const text = againRequest([{ id: '1.1', now, quote: 'dark: blue', wrong: 'blue in dark' }, { id: '1.1', now, quote: 'light: blue', wrong: 'blue in light' }], list, { message: 'Red', known: [] });
+		assert.match(text, /OUTPUT 1 ===\n\$ node a\.js\ndark: red\n[^]*\n1\. \(output 1\)\n   Must come out: It is red\n   Before the corrections: wrong, blue in dark, shown by: dark: blue\n2\. \(output 1\)\n[^]*blue in light/);
+		assert.deepStrictEqual([...readAgain('{"right":[{"n":1,"quote":"dark: red"}],"wrong":[{"n":"2","what":"still blue","quote":"light: blue"}],"not_shown":[{"n":3}]}')!], [[1, { is: 'right', quote: 'dark: red', what: '' }], [2, { is: 'wrong', quote: 'light: blue', what: 'still blue' }]]);
+		assert.strictEqual(readAgain('All is well.'), undefined);
+	});
+
 	test('two long outputs: what is different is read, wherever it stands', () => {
 		const list = new LookList();
 		list.add({ points: [{ point: 'The report', as_before: ['all rows'] }] }, []);
@@ -147,9 +197,13 @@ suite('AI-66 the list and the verdict of the look', () => {
 	});
 
 	test('AI-72: everything else as before is asked of the code that was there, not of what lies there to try something', () => {
-		const had = (...paths: string[]) => pointsOfChanges(paths.map(path => ({ path, before: 'a', after: 'b' })))?.points as { point: string; cases: string[] }[] | undefined;
-		assert.deepStrictEqual(had('src/a.ts', '/private/tmp/check.log', '/tmp/try.mjs', '/private/var/folders/x/y/T/a.py', 'results/run.log', 'tmp/kept.ts', 'data/a.json')?.map(p => [p.point, p.cases.map(c => c.split(':')[0])]), [['Everything else is as before', ['src/a.ts', 'tmp/kept.ts']], ['The data of the user is still his', ['data/a.json']]]);
+		const had = (...paths: string[]) => pointsOfChanges(paths.map(path => ({ path, before: 'a', after: 'b' })))?.points as { point: string; cases?: string[]; in_files?: string[] }[] | undefined;
+		assert.deepStrictEqual(had('src/a.ts', '/private/tmp/check.log', '/tmp/try.mjs', '/private/var/folders/x/y/T/a.py', 'results/run.log', 'tmp/kept.ts', 'data/a.json')?.map(p => [p.point, (p.cases ?? p.in_files)!.map(c => c.split(':')[0])]), [['Everything else is as before', ['src/a.ts', 'tmp/kept.ts']], ['The data of the user is still his', ['data/a.json']]]);
 		assert.strictEqual(had('/tmp/check.log', '/tmp/facts.json'), undefined);
+		// (what only stands there is seen by looking; a page with a script runs)
+		assert.deepStrictEqual(had('site/style.css', '.gitignore', 'LICENSE', 'logo.png', 'index.html', 'a.js')?.map(p => [p.cases, p.in_files].map(all => all!.map(c => c.split(':')[0]))), [[['a.js'], ['site/style.css', '.gitignore', 'LICENSE', 'index.html']]]);
+		assert.deepStrictEqual(['a.css', 'a.png', '.eslintrc', 'README.md', 'a.py', 'Makefile'].map(path => isCode({ path, after: '' })), [false, false, false, false, true, true]);
+		assert.deepStrictEqual(['<p>Hello</p>', '<script src="a.js"></script>', '<button onclick="go()">'].map(after => isCode({ path: 'index.html', after })), [false, true, true]);
 	});
 
 	test('what is still wrong is read by its number', () => {
