@@ -814,6 +814,9 @@ export function readAgain(reply: string): ReadonlyMap<number, { readonly is: 'ri
 	return new Map((['right', 'wrong'] as const).flatMap(is => saidObjects(json[is], 'n').map(o => [Number(/\d+/.exec(said(o.n))?.[0]), { is, quote: said(o.quote).trim(), what: said(o.what).trim() }] as const)));
 }
 
+/** Quotes that show nothing: it is asked for them once more. */
+export const quoteAgain = (bare: readonly { readonly n: number; readonly why: string }[]) => `Nothing shows these verdicts:\n${bare.map(b => `- ${b.n}: ${b.why}`).join('\n')}\nReply with the same JSON for these cases only, each with a line of the new output that shows it. When no line shows it, put the case into "not_shown".`;
+
 // ----- the end -----
 
 export const NOBODY_LOOKED = 'Nobody else looked at the finished work';

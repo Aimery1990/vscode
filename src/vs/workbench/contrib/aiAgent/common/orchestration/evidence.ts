@@ -102,6 +102,8 @@ const BARE = /^(?:-?[\d.]+|true|false|null|undefined|none|ok|pass|yes|no|fail|do
 /** "# pass 12" has a name and a value. */
 const COUNT = /\b(?:pass|fail|errors?)\W{1,3}\d/i;
 const CASE_HEAD = /^\W{0,8}case\W{1,4}(\d+\.\d+)[a-z]?(?![\d.]*\d)\W*/i;
+/** "case 1.2: []": nothing in the list is a value as 0 is, and often what has to come out. */
+const EMPTY_FOR = /^\W{0,8}case\W{1,4}(\d+\.\d+)[a-z]?\s*[:=]?\s*(?:\[\s*\]|\{\s*\}|\(\s*\)|""|'')$/i;
 const LINE_HEAD = /^[ \t]*(?:[\w./@+-]+:)?\d+[:|][ \t]?/gm;
 const EXIT_CODE = /\bexit[_ ]code\b\W{0,4}(\d+)/gi;
 const ONLY_CODE = /^exit_code: \d+$/;
@@ -287,6 +289,12 @@ function foundIn(quote: string, call: ILookCall, isNamed: boolean, of: string | 
 		return undefined;
 	}
 	if (!wordsOf(said.replace(CASE_HEAD, '')).length) {
+		// (it stands behind the number of this very case, or on the line below)
+		const own = of !== undefined && EMPTY_FOR.exec(said)?.[1] === of ? printedFor(out, of) : [];
+		const empty = [own.slice(0, 1), own.slice(0, 2)].find(l => l.length && squash(l.join(' ')) === squash(said));
+		if (empty) {
+			return { lines: empty.join('\n') };
+		}
 		return codes.length && isNamed && (!out || endsWithIt(call.what)) ? { lines: `exit_code: ${codes[0]}` } : codes.length || said ? { why: codes.length && (buildsProgram(call.what) || ENDS_WITH.test(call.what)) ? OTHER_END : bareText(quote) } : undefined;
 	}
 	// (all that came out: then one word is enough)

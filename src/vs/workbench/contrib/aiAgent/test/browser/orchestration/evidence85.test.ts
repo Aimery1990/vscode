@@ -502,6 +502,19 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.match(r.finalText, /Not checked:\n- Nobody else looked at the finished work: [^\n]*\n- The player plays by itself: It was wrong before the last changes \(It does not play\), and nobody looked again\n- The button stops it: It was right before the last changes, and nobody looked again/);
 	});
 
+	test('after the corrections he calls it right with a word that shows nothing: he is asked for the line once more', async () => {
+		const says = (...quotes: string[]) => (_user: string, n: number) => ({ right: [{ n: 1, quote: quotes[n] }] });
+		const good = corrected('on', { seenAgain: says('true', 'plays: true') });
+		await good.b.run(runOneAi);
+		assert.match(good.b.readBy('seenAgain', 1), /^Nothing shows these verdicts:\n- 1: "true" stands in nearly every output[^]*put the case into "not_shown"\.$/);
+		assert.deepStrictEqual([good.b.count('seenAgain'), good.b.story('end')], [2, ['end done']]);
+		// (only once. Then nobody has seen it)
+		const never = corrected('on', { seenAgain: says('true', 'true', 'plays: true') });
+		const r = await never.b.run(runOneAi);
+		assert.strictEqual(never.b.count('seenAgain'), 2);
+		assert.match(r.finalText, /Not checked:\n- The player plays by itself/);
+	});
+
 	test('nothing was changed after a fault that a run showed: it is wrong as before, and nobody is asked', async () => {
 		const { b } = bench({ look: LOOK, work: [WORK, say('It plays now.'), say('It is right so: it plays when it is wanted.')] });
 		const r = await b.run(runOneAi);

@@ -209,7 +209,16 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 	test('a value on the line below the number of its case', () => {
 		const of = (quote: string, id: string) => nameOf(evidenceFor({ call: 1, quote }, [callOf(1, 'node a.js', 'case 1.1:\n5\ncase 1.2:\n[]\ncase 1.3:\nred\nround\nDone.')], { isFact: false, of: id }));
 		assert.deepStrictEqual([of('case 1.1:\n5', '1.1'), of('case 1.1: 5', '1.1'), of('5', '1.1'), of('case 1.3: red', '1.3')], Array.from({ length: 3 }, () => [1, 'case 1.1:\n5'] as unknown).concat([[1, 'case 1.3:\nred']]));
-		assert.match(of('case 1.2: []', '1.2') as string, /When only the value is printed, print the call beside it \("is_even\(3\) = False"\)/);
+		// (an empty list is a value, for the case it was printed for; a word that only says yes or no is none)
+		assert.deepStrictEqual([of('case 1.2: []', '1.2'), typeof of('case 1.2: []', '1.1'), typeof of('[]', '1.2')], [[1, 'case 1.2:\n[]'], 'string', 'string']);
+		const empty = (line: string, code = 'node a.js') => nameOf(evidenceFor({ call: 1, quote: line }, [callOf(1, code, `case 1.1: 5 mails\n${line}\ncase 1.3: []`)], { isFact: false, isRight: true, of: '1.2' }));
+		for (const line of ['case 1.2: []', 'case 1.2 = {}', 'case 1.2: ""', 'case 1.2: 0']) {
+			assert.deepStrictEqual(empty(line), [1, line]);
+		}
+		for (const line of ['case 1.2:', 'case 1.2: true', 'case 1.2: None', 'case 1.2: PASS']) {
+			assert.match(empty(line) as string, /stands in nearly every output/, line);
+		}
+		assert.match(empty('case 1.2: []', 'node a.js; echo "case 1.2: []"') as string, /the line stands in the command itself/);
 		assert.strictEqual(typeof of('5', '1.2'), 'string');
 	});
 

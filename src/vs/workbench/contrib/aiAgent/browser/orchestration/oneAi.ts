@@ -34,7 +34,7 @@ import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsRe
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
-	pointsOfChanges, printedOf, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
+	pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -1617,15 +1617,25 @@ class OneAi {
 			}
 		});
 		let said: ReturnType<typeof readAgain>;
+		let again = 1;
+		/** What shows the verdict on one of them. A text: why nothing does. Undefined: he gives none. */
+		const shownBy = (i: number): IEvidence | string | undefined => {
+			const [v, { at, now }] = [said?.get(i + 1), ask[i]];
+			return v && evidenceFor({ call: now.no, quote: v.quote }, [now], { isFact: true, isRight: v.is === 'right', of: cases[at].id });
+		};
 		if (ask.length && !token.isCancellationRequested) {
-			await this.aside(AGAIN, 'read what comes out after the corrections', { systemPrompt: AGAIN_PROMPT, userMessage: againRequest(ask, list, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [], maxSteps: 2 }, {
+			await this.aside(AGAIN, 'read what comes out after the corrections', { systemPrompt: AGAIN_PROMPT, userMessage: againRequest(ask, list, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [], maxSteps: 3 }, {
 				invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
-				onAnswer: reply => (said = readAgain(reply)) ? undefined : 'Reply with the JSON only.'
+				onAnswer: reply => {
+					const now = readAgain(reply);
+					said = now && new Map([...said ?? [], ...now]) || said;
+					const bare = ask.flatMap((_, i) => { const why = shownBy(i); return typeof why === 'string' ? [{ n: i + 1, why }] : []; });
+					return !said ? 'Reply with the JSON only.' : bare.length && again-- > 0 ? quoteAgain(bare) : undefined;
+				}
 			}, () => said ? undefined : 'Its reply could not be read', token);
 		}
-		ask.forEach(({ at, now }, i) => {
-			const v = said?.get(i + 1);
-			const by = v?.quote ? evidenceFor({ call: now.no, quote: v.quote }, [now], { isFact: true, isRight: v.is === 'right', of: cases[at].id }) : undefined;
+		ask.forEach(({ at }, i) => {
+			const [v, by] = [said?.get(i + 1), shownBy(i)];
 			all[at] = v && typeof by === 'object' ? { is: v.is, evidence: by, ...(v.is === 'wrong' ? { why: v.what || by.quote } : {}) }
 				: { is: 'open', why: token.isCancellationRequested ? STOPPED : 'The same command gives something else after the corrections, and it does not show whether this is right' };
 		});
