@@ -48,11 +48,12 @@ export class ReaderChatHost extends Disposable {
 		this.host.style.flexDirection = 'column';
 		// DEMOW-0128 item 5: the docked chat has to fill its box and give the height to the messages, so the card's
 		// chat is readable instead of a thin strip. `flex: 1` + `min-height: 0` let it take the room the right column
-		// has, and `overflow: hidden` keeps the widget's own scrolling inside it.
+		// has. DEMOW-0150: `overflow: visible` lets the model picker's dropdown open upward past the chat box; the
+		// messages scroll inside their own box (media/reader.css), so nothing else spills.
 		this.host.style.flex = '1';
 		this.host.style.minHeight = '0';
 		this.host.style.height = '100%';
-		this.host.style.overflow = 'hidden';
+		this.host.style.overflow = 'visible';
 		this.host.style.boxSizing = 'border-box';
 		this.widget = this._register(options.instantiationService.createInstance(CenteredChatWidget));
 		this.widget.attachDocked(this.host);

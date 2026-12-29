@@ -101,19 +101,13 @@ const READER_PAGE_KEEP_MS = 2_000;
  *  of the page is put back to the kept place. */
 const READER_PAGE_JUMP_PX = 200;
 
-/** DEMOW-0149: the room the notes box keeps for its own header (the "Notes" title and its refresh button). */
-const NOTES_HEADER_PX = 30;
-/** DEMOW-0149 (item 1): the note detail shows at least this many lines of its body at once. A line of the body is a
- *  paragraph, a list item or a heading (the note text is Markdown), so one line is about 18px at the 12px body font. */
-const NOTE_DETAIL_MIN_LINES = 6;
-const NOTE_LINE_PX = 18;
-/** DEMOW-0149 (item 2): the room the detail keeps for its title and its button row, on top of those lines. */
-const NOTE_DETAIL_CHROME_PX = 62;
-/** The height the notes box gives the detail at least, however short the right column is. */
-const NOTE_DETAIL_MIN_HEIGHT_PX = NOTE_DETAIL_MIN_LINES * NOTE_LINE_PX + NOTE_DETAIL_CHROME_PX;
-/** DEMOW-0149: the notes box keeps at least this much of the column, so the note detail laid over it is never below
- *  NOTE_DETAIL_MIN_HEIGHT_PX (its header, the title row and the buttons plus the six body lines). */
-const NOTE_BOX_MIN_HEIGHT_PX = NOTE_DETAIL_MIN_HEIGHT_PX + NOTES_HEADER_PX;
+/* DEMOW-0150 (the chat fix): the card is a FIXED height (740px, media/reader.css) in BOTH layouts and the boxes share
+ * it by themselves: the read aloud box a fixed height when the card has recordings (hidden when it has none), the
+ * chat a fixed 372px (its header 40 + the messages at least 80 + the whole input area with the Send button and the
+ * model picker), and the notes box the rest. So the input box, the Send button and the model picker are always inside
+ * the card, the messages keep at least 80px, the note detail shows at least six body lines with its buttons visible,
+ * and the card height never changes with the number of recordings or with a note opened or closed. No heights are
+ * measured or set in pixels here any more; the card only toggles the layout classes (reader-stacked, reader-has-clips). */
 
 export class ReaderWidget extends Disposable {
 
@@ -163,9 +157,6 @@ export class ReaderWidget extends Disposable {
 	 * top edge of the page and how far it is scrolled in) and the time the place was saved (it is kept for
 	 * READER_PAGE_KEEP_MS after it, until the user scrolls themselves). */
 	private keepScrollPlace: { top: number; card?: string; into?: number } | undefined;
-	/** DEMOW-0149: true once the first measurement of the notes room ran (a later card that is gone then does nothing). */
-	private notesRoomMeasured = false;
-
 	private keepScrollSavedAt = 0;
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
@@ -222,36 +213,31 @@ export class ReaderWidget extends Disposable {
 
 		this.rightPane = append(columns, $('div.reader-right'));
 
-		// B4: the read aloud clips (audio + text) sit under the notes, in their own scroll box. DEMOW-0149: the box
-		// keeps at most 200px of the column and scrolls inside it, and it may SHRINK when the notes and the chat
-		// need the room (its height is set in media/reader.css, `.reader-audio-host`; the shrink is the inline flex
-		// below), so a note that is open keeps its six body lines instead of the read aloud box taking them.
+		// B4: the read aloud clips (audio + text) sit above the notes, in their own scroll box. DEMOW-0150 (the chat fix):
+		// the box keeps a FIXED height (media/reader.css) once the card has a recording and is hidden when it has none,
+		// so the card height never changes with the number of readings and the chat keeps its whole input area.
 		this.audioHost = append(this.rightPane, $('div.reader-audio-host'));
-		this.audioHost.style.flex = '0 1 auto';
 
 		this.notesHost = append(this.rightPane, $('div.reader-notes-host'));
 		this.notesHost.style.border = `1px solid ${READER_THEME.panelBorder}`;
 		this.notesHost.style.background = READER_THEME.editorBackground;
-		// DEMOW-0149: the notes box takes the room the right column has (its share, `min-height: 0` lets it shrink
-		// when the column is short) and gives it to its body, so the note detail is measured against that room
-		// instead of a share of a box sized by its content. The view fills the box (`flex: 1 1 auto`), the box does
-		// not grow past the column and clips what does not fit (`overflow: hidden`); the note detail is laid over the
-		// box (`position: absolute`, media/reader.css), so a note that is open covers the list instead of pushing the
-		// chat and the read aloud box out of the card, and "Back to list" gives the room back to the list.
-		this.notesHost.style.flex = '1 1 33%';
-		// DEMOW-0149: the notes box keeps at least NOTE_BOX_MIN_HEIGHT_PX of the column (six body lines of the note
-		// detail plus its header, the title row and the buttons), so the note detail is never squeezed below six lines
-		this.notesHost.style.minHeight = `${NOTE_BOX_MIN_HEIGHT_PX}px`;
+		// DEMOW-0150 (the chat fix): the notes box takes the room the fixed-height read aloud box and chat leave of the
+		// card's fixed height (`flex: 1 1 auto`, `min-height: 0` in media/reader.css). The view fills the box, the box
+		// clips what does not fit (`overflow: hidden`); the note detail is laid over the box (`position: absolute`,
+		// media/reader.css), so a note that is open covers the list instead of pushing the chat and the read aloud box
+		// out of the card, and "Back to list" gives the room back to the list.
 		this.notesHost.style.display = 'flex';
 		this.notesHost.style.flexDirection = 'column';
-		this.notesHost.style.position = 'relative';
+		// the `position: relative` of the box (the note detail is laid over it) is in media/reader.css, so the
+		// stacked layout can lay the detail over the whole reading area instead (DEMOW-0150)
 		this.notesHost.style.minWidth = '0';
 		this.notesHost.style.overflow = 'hidden';
 
+		// DEMOW-0150 (the chat fix): the chat keeps a fixed height with its whole input area and its messages at least
+		// 80px (`.reader-chat-host` in media/reader.css), so the input box, the Send button and the model picker are
+		// never pushed past the bottom of the card, also when the card has recordings.
 		this.chatHost = append(this.rightPane, $('div.reader-chat-host'));
 		this.chatHost.style.border = `1px solid ${READER_THEME.panelBorder}`;
-		// DEMOW-0149: the chat keeps its whole input area and its messages at least 80px (`.reader-chat-host` in
-		// media/reader.css, `min-height: 240px`), so the notes box keeps the rest of the column.
 
 		// --- the parts ---
 		this.documentView = new ReaderDocumentView(this.leftPane, {
@@ -262,9 +248,7 @@ export class ReaderWidget extends Disposable {
 		this.notesView = new ReaderNotesView(this.notesHost, {
 			ticketFolder: options.ticketFolder,
 			fileService: options.fileService,
-			// DEMOW-0149: the room the note detail may take is measured from the notes box after the first paint
-			// (updateNotesDetailHeight) and every time the card changes size; until then the view keeps the share
-			// of its own box (the CSS max-height)
+			// DEMOW-0150: the detail fills the notes box (the CSS `inset: 0`), so no pixel height is measured or set
 			detailHeight: undefined,
 			onSelect: (note, page) => this.onNoteSelected(note, page),
 			// DEMOW-0128 item 3: the "Open note" button opens the note's own ticket page in the editor
@@ -304,16 +288,10 @@ export class ReaderWidget extends Disposable {
 			? new mainWindow.ResizeObserver(entries => {
 				const width = entries[entries.length - 1]?.contentRect.width ?? this.element.clientWidth;
 				applyStackLayout(width);
-				this.updateNotesDetailHeight(); // DEMOW-0149: the room the notes box has changed with the card
 			})
 			: undefined;
 		layoutObserver?.observe(this.element);
 		this._register(toDisposable(() => layoutObserver?.disconnect()));
-		// DEMOW-0149: the first measurement of the notes room goes right after the first paint (the box has its real
-		// height then), so a card that opens shows the note detail at the height the room gives it. A card whose
-		// first paint never came (it was closed at once) does not measure: `notesRoomMeasured` stays false and the
-		// frame's call does nothing.
-		mainWindow.requestAnimationFrame(() => { if (!this.notesRoomMeasured) { this.notesRoomMeasured = true; this.updateNotesDetailHeight(); } });
 
 		// DEMOW-0142 (fix 2): a Read aloud saves the card value and the save re-draws the ticket page, whose
 		// scroll would jump to the bottom (the chat input). While the card is on the page and the page was drawn
@@ -393,7 +371,6 @@ export class ReaderWidget extends Disposable {
 		this.notesView.dispose();
 		this.documentView.dispose();
 		this.tts.dispose();
-		this.notesRoomMeasured = true; // DEMOW-0149: a card that is gone measures nothing (a late frame does nothing)
 		super.dispose();
 	}
 
@@ -511,22 +488,6 @@ export class ReaderWidget extends Disposable {
 	}
 
 	/**
-	 * DEMOW-0149: the room the note detail may take, from the room the notes box really has (the right column gives
-	 * the chat its whole input area, the read aloud box up to 200px and the notes box the rest). The detail is at
-	 * least six lines of its body plus the room for its title and its buttons, and never more than the room left:
-	 * a long note scrolls inside that height instead of squeezing the chat. Called when the card is built and every
-	 * time its box changes size, so a window that is made narrower or wider keeps the same rule.
-	 */
-	private updateNotesDetailHeight(): void {
-		const box = this.notesHost.clientHeight; // the notes box without its 1px borders
-		if (!box) {
-			return; // the card is not laid out yet: the notes view keeps the height it has
-		}
-		const detail = Math.max(NOTE_DETAIL_MIN_HEIGHT_PX, box - NOTES_HEADER_PX - NOTE_DETAIL_CHROME_PX);
-		this.notesView.setDetailHeight(detail);
-	}
-
-	/**
 	 * DEMOW-0128 item 3: opens one ticket's own page in the editor (the same input the notification's Open button
 	 * uses), so a note in the list can be opened and not only selected in the tree.
 	 */
@@ -628,10 +589,15 @@ export class ReaderWidget extends Disposable {
 		this.audioPlayers = [];
 		clearNode(this.audioHost);
 		const clips = this.value.audioClips ?? [];
+		// DEMOW-0150 (the chat fix): the card carries a class while it has recordings, so the stacked layout can put the
+		// read aloud box in its own place (media/reader.css). The card height itself never changes with it.
+		this.element.classList.toggle('reader-has-clips', clips.length > 0);
 		if (!clips.length) {
 			// show / hide from base/browser/dom.js: the same visibility the card's other boxes use
 			// (display '' + aria-hidden removed vs display none + aria-hidden set)
 			hide(this.audioHost);
+			// DEMOW-0150 (the chat fix): with no recording the box is hidden, so it costs no room and the notes box
+			// takes the whole rest of the column (media/reader.css).
 			for (const a of givenBack.keys()) { a.pause(); }
 			return;
 		}

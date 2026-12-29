@@ -7,11 +7,15 @@
  * card is readable in the dark AND the light theme (B9). No hard-coded white or black anywhere.
  */
 
-/* --- the card body: two columns, fixed height (design section 1, A5) ---
- * The height is a fixed 560px and NOT a max-height: a card whose height grew with its content would be
- * pushed to thousands of pixels by a long document (A5: 200 lines made the card 5926px). The three boxes
- * inside - the document (.reader-document-view), the notes list (.reader-notes-list) and the chat
- * (.reader-chat-docked) - each scroll in their own fixed-height box, so nothing stretches the card.
+/* --- the card body: two columns, FIXED height (design section 1, A5) ---
+ * DEMOW-0149 (the chat fix): the card is a fixed 740px tall (the design's 560px was too short for the right column:
+ * the read aloud box, the notes with six body lines and the chat with its whole input area need about 700px; the
+ * limit the fix allows is 750px). The height never changes with the number of recordings or with a note opened or
+ * closed: the three boxes of the right column share this fixed height by themselves (the read aloud box a fixed
+ * 120px when it has recordings and hidden when it has none, the chat a fixed 372px, the notes box the rest), so
+ * nothing is pushed past the bottom of the card and nothing below the card jumps when a reading is made.
+ * The three boxes inside - the document (.reader-document-view), the notes list (.reader-notes-list) and the chat
+ * (.reader-chat-docked) - each scroll in their own fixed-height box, so a long document never stretches the card.
  * DEMOW-0136: `min-width: 0` lets the card shrink inside a narrow editor (a flex item does not shrink
  * below its content otherwise) instead of pushing the card wider than the page, and `overflow-x: auto`
  * lets a very narrow card scroll sideways instead of squeezing the document below its 200px minimum. */
@@ -19,8 +23,7 @@
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	height: 560px;
-	min-height: 0;
+	height: 740px;
 	min-width: 0;
 	overflow-x: auto;
 	box-sizing: border-box;
@@ -74,6 +77,11 @@
 	overflow: hidden;
 }
 
+/* DEMOW-0149 (the chat fix): the right column fills the card's fixed height. Its three boxes share it by themselves:
+ * the read aloud box a fixed 120px when the card has recordings (hidden when it has none), the chat a fixed 372px
+ * (its header 40 + the messages at least 80 + the whole input area with the Send button and the model picker), and
+ * the notes box the rest (`flex: 1 1 auto`). So the input box, the Send button and the model picker are always inside
+ * the card, with no, one or three recordings and with a note open or closed, and the card height never changes. */
 .reader-right {
 	flex: 42;
 	min-width: 260px;
@@ -84,55 +92,95 @@
 }
 
 /* DEMOW-0136: a card that is too narrow for two columns keeps one column above the other, so the
- * document keeps at least its 200px and nothing is squeezed into a thin strip. The card grows in
- * height (still at least 560px, design section 1) and every box inside keeps its own fixed height and
- * scrolls inside it, so a long document never stretches the card and nothing spills past it. The class
- * is set by ReaderWidget when the card is narrower than READER_STACK_BELOW_WIDTH (200 document +
- * 10 gap + 260 right column); the widths are pixels of the card, not of the window. */
-.reader-widget.reader-stacked {
-	height: auto;
-	min-height: 560px;
+ * document keeps at least its 200px reading width and nothing is squeezed into a thin strip.
+ * DEMOW-0150 (the chat fix): the stacked card keeps the SAME fixed height as the two-column card (740px).
+ * The boxes are a grid: the document on top (full width), the read aloud box and the notes side by side
+ * under it (110px, its rows scroll inside), and the chat with its whole 372px below them (full width, so
+ * its input box, Send button and model picker fit). The document takes the room the others leave, so the
+ * card height never changes with
+ * the number of recordings or with a note opened or closed.
+ * `display: contents` on the right column lets its three boxes be rows of the card's grid directly (they
+ * stay children of it in the DOM, so the card's own code keeps working). Every box scrolls inside its own
+ * height, so a long document never stretches the card and nothing spills past it. The class is set by
+ * ReaderWidget when the card is narrower than READER_STACK_BELOW_WIDTH; the widths are pixels of the card,
+ * not of the window. */
+.reader-widget.reader-stacked .reader-columns {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr) 110px 372px;
+	grid-template-areas:
+		"document document"
+		"notes audio"
+		"chat chat";
+	gap: 8px;
+	position: relative;
 }
 
-.reader-widget.reader-stacked .reader-columns {
-	flex-direction: column;
+/* No recording: the read aloud box is hidden (readerWidget.ts), so the notes list takes its half too.
+ * The card height stays the same. */
+.reader-widget.reader-stacked:not(.reader-has-clips) .reader-columns {
+	grid-template-areas:
+		"document document"
+		"notes notes"
+		"chat chat";
 }
 
 .reader-widget.reader-stacked .reader-left {
-	flex: 0 0 auto;
-	height: 400px;
+	grid-area: document;
 	/* the document never goes below its 200px reading width, even in a very narrow card: the card
 	 * scrolls sideways (its own overflow-x) instead of squeezing it */
 	min-width: 200px;
+	min-height: 0;
 }
 
 .reader-widget.reader-stacked .reader-right {
-	flex: 0 0 auto;
-	min-width: 0;
+	display: contents;
 }
 
 .reader-widget.reader-stacked .reader-audio-host {
+	grid-area: audio;
 	flex: 0 0 auto;
-	max-height: 160px;
+	height: 100%;
+	max-height: none;
 }
 
 .reader-widget.reader-stacked .reader-notes-host {
+	grid-area: notes;
 	flex: 0 0 auto;
-	height: 220px;
+	height: 100%;
+	/* the note detail is laid over the whole reading area (see below), not only over this short box */
+	position: static;
 }
 
 .reader-widget.reader-stacked .reader-chat-host {
+	grid-area: chat;
 	flex: 0 0 auto;
-	height: 360px;
+	height: 100%;
+}
+
+/* A narrow card has no room for six body lines inside the short notes row, so an open note is laid over
+ * the whole reading area above the chat (document, read aloud box and notes list): the body then shows
+ * well over six lines and its buttons are visible without scrolling. "Back to list" closes it and the
+ * document and the list are there again. The chat keeps its place and its height, so the input box, the
+ * Send button and the model picker stay visible while a note is open. The card height does not change. */
+.reader-widget.reader-stacked .reader-notes-detail {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 0;
+	bottom: 380px; /* the chat row (372px) and the gap above it (8px) */
+	max-height: none;
+	z-index: 5;
 }
 
 /* DEMOW-0139: the read aloud box keeps a share of the right column and scrolls inside it, so it never takes the
- * room the notes and the chat need. DEMOW-0142: a fixed 200px, so a wrapped read aloud message (a plain sentence +
- * the original error) and the rows are fully visible, also when the window is narrow; the box scrolls inside it. */
+ * room the notes and the chat need. DEMOW-0149 (the chat fix): a FIXED 120px when the card has recordings (its rows
+ * scroll inside that height, so every row's play button is reached by scrolling and the first is visible without
+ * scrolling); with no recording the box is hidden (readerWidget.ts) and takes no room. The height never changes
+ * with the number of recordings, so the card height stays the same. */
 .reader-audio-host {
-	flex: 0 0 200px;
+	flex: 0 0 120px;
 	min-height: 0;
-	max-height: 200px;
 	overflow-y: auto;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
@@ -251,13 +299,15 @@
 	font-size: 11px;
 }
 
-/* DEMOW-0135 / DEMOW-0139: the right column is the notes above and the chat below. The notes keep a
- * smaller share (about a third) so the chat below gets the room it needs (about 300px: its header 40 +
- * the messages at least 80 + the input area about 234 with the Send button and the model picker); the
- * notes list scrolls inside its own box, so a shorter notes box does not hide anything. */
+/* DEMOW-0135 / DEMOW-0139: the right column is the notes above and the chat below. DEMOW-0149 (the chat fix): the
+ * notes box takes the room the fixed-height read aloud box (120px, or none) and the fixed-height chat (372px) leave
+ * of the card's fixed height (`flex: 1 1 auto`), so it is about 328px with recordings and about 456px without. The
+ * note detail is laid over the whole box (six body lines at least, its buttons visible); the list scrolls inside it.
+ * The box never pushes the chat or the read aloud box past the bottom of the card. */
 .reader-notes-host {
-	flex: 1 1 33%;
-	min-height: 120px;
+	flex: 1 1 auto;
+	min-height: 0;
+	position: relative; /* the note detail is laid over this box (`.reader-notes-detail`, inset: 0) */
 	background: var(--vscode-editor-background);
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
@@ -462,21 +512,20 @@
 	color: var(--vscode-editor-foreground);
 }
 
-/* DEMOW-0135 / DEMOW-0139 / T8: the docked chat fills the card's chat box. The box takes the room the
- * right column has (`flex: 1 1 auto`, so the notes above give it up when the column is short) and never
- * goes below the whole chat it must show (header 40 + the messages at least 80 + the input area about 234
- * with the Send button and the model picker = 360px, the height the stacked layout uses too), so nothing
- * is squeezed and the input box, the Send button and the model picker stay inside the card; the messages
- * scroll inside their own box. All colours are theme variables, so dark and light are both readable.
- * DEMOW-0149: the minimum is 240px, so the notes box keeps at least about 170px of the column (the read aloud
- * box up to 200px and the notes box share the column) and the note detail has room for six body lines; the chat
- * itself still keeps its whole input area and its messages at least 80px. */
+/* DEMOW-0135 / DEMOW-0139 / T8: the docked chat fills the card's chat box. DEMOW-0149 (the chat fix): a FIXED 372px
+ * (its header 40 + the messages at least 80 + the whole input area about 234 with the Send button and the model
+ * picker, plus a few pixels of slack), so the input box, the Send button and the model picker are always inside the
+ * card, however many recordings the card has and whether a note is open or not; the messages take the room the
+ * header and the input area leave (at least 80px) and scroll inside their own box. All colours are theme variables,
+ * so dark and light are both readable. */
 .reader-chat-host {
-	flex: 1 1 auto;
-	min-height: 240px;
+	flex: 0 0 372px;
+	min-height: 0;
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
-	overflow: hidden;
+	/* DEMOW-0150: the model picker's dropdown opens UPWARD over the notes box; `overflow: hidden` here
+	 * clipped it to a thin strip. The messages scroll inside their own box, so nothing else spills. */
+	overflow: visible;
 	display: flex;
 	flex-direction: column;
 	background: var(--vscode-editor-background);
@@ -495,7 +544,7 @@
 	flex-direction: column;
 	flex: 1 1 auto;
 	min-height: 0;
-	overflow: hidden;
+	overflow: visible; /* DEMOW-0150: the model dropdown opens upward past the chat box (see .reader-chat-host) */
 }
 
 /* DEMOW-0135: the docked chat has no floating-window chrome: its header is not a drag handle and the
@@ -524,12 +573,19 @@
 	backdrop-filter: none;
 	-webkit-backdrop-filter: none;
 	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+	/* DEMOW-0150: the shared floating-window rule clips its children (`overflow: hidden`); the model
+	 * picker's dropdown opens upward past the input area, so the docked chat inside the card does not
+	 * clip it. The messages list scrolls inside its own box (below). */
+	overflow: visible;
 }
 
 /* DEMOW-0135 / DEMOW-0139: the messages list of the docked chat inside the card: at least 80px high, a
  * few lines of an answer visible, and it scrolls. `flex: 1 1 auto` lets it absorb the height the header
  * and the input area leave; `min-height: 80px` keeps the list readable; `overflow-y: auto` scrolls the
- * list inside it. Theme colours only, so dark and light are both readable. */
+ * list inside it. Theme colours only, so dark and light are both readable.
+ * DEMOW-0149 (the chat fix): the chat box is a fixed 372px (header 40 + messages at least 80 + the input area about
+ * 234 + slack), so the 80px minimum always fits and the whole input area (the Send button and the model picker)
+ * stays inside the card; the messages scroll inside their own box. */
 .reader-chat-host .centered-chat-popup-messages {
 	flex: 1 1 auto;
 	min-height: 80px;
