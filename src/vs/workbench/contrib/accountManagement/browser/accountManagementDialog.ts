@@ -679,7 +679,8 @@ export class AccountManagementDialog extends Disposable {
 		const label = append(append(row, $('div.aas-row-actions')), $(`label.aas-check${on ? '.aas-check-on' : ''}`));
 		const box = append(label, $<HTMLInputElement>('input.aas-auto-model', { type: 'checkbox', 'aria-label': AUTO_MODEL_LABEL }));
 		box.checked = on;
-		append(label, $('span', undefined, on ? 'On' : 'Off'));
+		// UI-258: always the same word, so that a tick means on
+		append(label, $('span', undefined, 'On'));
 		box.onchange = async () => {
 			setAutoModelOn(this._storageService, box.checked);
 			this.notificationService.status(box.checked ? 'The model is chosen automatically by task.' : 'Every task uses the one selected model.', { hideAfter: 3000 });
@@ -756,7 +757,8 @@ export class AccountManagementDialog extends Disposable {
 		const label = append(actions, $(`label.aas-check${on ? '.aas-check-on' : ''}`));
 		const box = append(label, $<HTMLInputElement>('input.aas-own-server', { type: 'checkbox', 'aria-label': `${OWN_SERVER_LABEL}: ${cred.name}` }));
 		box.checked = on;
-		append(label, $('span', undefined, on ? 'On' : 'Off'));
+		// UI-258: always the same word, so that a tick means on
+		append(label, $('span', undefined, 'On'));
 		const save = async (value: boolean | undefined) => {
 			// the key as saved now (models may have been fetched since this page was drawn)
 			const fresh = (await this.agentCredentialService.getCredential(cred.id)) ?? cred;
@@ -828,11 +830,11 @@ export class AccountManagementDialog extends Disposable {
 		const label = append(append(row, $('div.aas-row-actions')), $(`label.aas-check${on ? '.aas-check-on' : ''}`));
 		const box = append(label, $<HTMLInputElement>('input.aas-ticket-summary-auto', { type: 'checkbox', 'aria-label': TICKET_SUMMARY_AUTO_LABEL }));
 		box.checked = on;
-		const state = append(label, $('span', undefined, on ? 'On' : 'Off'));
+		// UI-258: always the same word, so that a tick means on
+		append(label, $('span', undefined, 'On'));
 		box.onchange = () => {
 			this._storageService.store(TICKET_SUMMARY_AUTO_STORAGE_KEY, box.checked, StorageScope.APPLICATION, StorageTarget.USER);
 			label.classList.toggle('aas-check-on', box.checked);
-			state.textContent = box.checked ? 'On' : 'Off';
 			this.notificationService.status(box.checked ? 'Ticket summaries are made automatically.' : 'Ticket summaries are made only when you ask.', { hideAfter: 3000 });
 		};
 	}
