@@ -105,6 +105,9 @@ export function writtenCallsError(reply: string): string {
 	return `${SENTENCE}\n\nOriginal error: the last reply of the AI was\n${fence}\n${reply.trim()}\n${fence}`;
 }
 
+/** Where the error stands as plain text (the card, a copy of it): what the AI wrote without the marks of the block. */
+export const withoutBlock = (error: string): string => error.replace(/\n(`{3,})\n([^]*)\n\1$/, '\n$2');
+
 export const isWrittenCallsError = (error: string | undefined): boolean => !!error?.startsWith(SENTENCE);
 
 /** The error of somebody who only helped, as a reason in the text of others: what he wrote is no part of their answer. */

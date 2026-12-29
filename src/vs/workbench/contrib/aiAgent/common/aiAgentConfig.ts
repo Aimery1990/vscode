@@ -10,6 +10,7 @@ import { INotRun } from './notRun.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, IJobRecord, pickAiAgentProgress, pickJobRecord, pickTotals, progressOfRecord } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
 import { durationText } from '../../workspacesExplorer/common/durationText.js';
+import { isWrittenCallsError, withoutBlock } from './writtenCalls.js';
 
 /*
  * CI-140: settings, defaults, limits and the stored result of the AI Agent card (`ai_agent`). The template keeps the
@@ -1374,7 +1375,8 @@ const STOP_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done' | 'error'>
  * out; the caller masks secrets before showing it). `original` is undefined when the error already is that sentence.
  */
 export function explainAiAgentError(stopReason: AgentStopReason, error: string | undefined): { readonly sentence: string; readonly original?: string } {
-	const raw = String(error ?? '').trim();
+	const given = String(error ?? '').trim();
+	const raw = isWrittenCallsError(given) ? withoutBlock(given) : given;
 	// an error that already has the plain sentence first (e.g. input too long)
 	const split = raw.match(/^([\s\S]*?)\n+Original error:\s*([\s\S]+)$/);
 	if (split) {

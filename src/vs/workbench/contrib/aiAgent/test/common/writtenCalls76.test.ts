@@ -113,7 +113,10 @@ suite('AI-76 a tool call that came as text', () => {
 		assert.match(writtenCallMessage('<tool_call>', true), /\(<tool_call>\)[^]*nothing was run[^]*Make the call again as a real tool call, or give your final answer\./);
 		assert.match(writtenCallMessage('<tool_call>', false), /There are no tools now: give your answer in words/);
 		const sentence = 'The AI wrote its tool calls as text 3 times in a row instead of making them. None of them was run.';
-		assert.deepStrictEqual(explainAiAgentError('error', writtenCallsError(REAL)), { sentence, original: `the last reply of the AI was\n\`\`\`\n${REAL.trim()}\n\`\`\`` });
+		assert.deepStrictEqual(explainAiAgentError('error', writtenCallsError(REAL)), { sentence, original: `the last reply of the AI was\n${REAL.trim()}` }, 'the card shows it as plain text: no marks of a block');
+		const withCode = `\`\`\`\nnpm test\n\`\`\`\n${REAL.trim()}\n\`\`\`\nx\n\`\`\``;
+		assert.strictEqual(explainAiAgentError('error', writtenCallsError(withCode)).original, `the last reply of the AI was\n${withCode}`, 'its own blocks stay');
+		assert.strictEqual(explainAiAgentError('error', 'HTTP 500\n```\nbody\n```').original, 'HTTP 500\n```\nbody\n```', 'another error stays as it came');
 		// (so it is no call when a chat gives it to its model again, also with code in it)
 		assert.deepStrictEqual([writtenCallsError(REAL), writtenCallsError(`\`\`\`\nnpm test\n\`\`\`\n${REAL}`)].map(t => writtenCallIn(t)), [undefined, undefined]);
 		assert.deepStrictEqual([errorAsReason(writtenCallsError(REAL)), isWrittenCallsError(writtenCallsError('x')), errorAsReason('HTTP 500'), errorAsReason(undefined), isWrittenCallsError(undefined)], [sentence, true, 'HTTP 500', undefined, false]);
