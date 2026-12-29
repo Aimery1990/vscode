@@ -13,9 +13,10 @@
  * setting: a permission or setting is off; protected: a protected location, and nobody could be asked; rule: a fixed rule
  * of AnyAgent (e.g. an agent cannot delete its own ticket); read_first (AI-07): it would replace or delete a file that is
  * not as the agent knows it: it looks at the file and goes on; part_first (AI-83): all of a check that takes long once more:
- * the agent is asked once whether the part it needs is enough.
+ * the agent is asked once whether the part it needs is enough; asked_first (AI-96): the same check of the very same code once
+ * more: the agent is asked what is different this time.
  */
-export type NotRunBy = 'skipped' | 'user' | 'no_answer' | 'setting' | 'protected' | 'rule' | 'read_first' | 'part_first';
+export type NotRunBy = 'skipped' | 'user' | 'no_answer' | 'setting' | 'protected' | 'rule' | 'read_first' | 'part_first' | 'asked_first';
 
 export interface INotRun {
 	readonly by: NotRunBy;
@@ -49,6 +50,9 @@ export function notRunHead(n: INotRun | undefined): string {
 	if (n?.by === 'part_first') {
 		return 'Not run yet (first only the part that is needed)';
 	}
+	if (n?.by === 'asked_first') {
+		return 'Not run yet (the code is the same as at an earlier run)';
+	}
 	const words = n?.by === 'no_answer' ? noAnswerWords(n.sec) : '';
 	return words ? `Not allowed (${words.charAt(0).toLowerCase()}${words.slice(1)})` : 'Not allowed';
 }
@@ -64,6 +68,7 @@ export function notRunReason(n: INotRun | undefined): string | undefined {
 		case 'rule': return 'A fixed rule of AnyAgent does not allow it.';
 		case 'read_first': return 'The file is not as the AI last saw it, or the AI has not seen all of it. It looks at the file first, so that no change of yours or of another task is lost.';
 		case 'part_first': return 'This whole check takes long, and it ran before. The AI was asked to run only the part it needs. If it needs all of it, it sends the same command again, and it runs.';
+		case 'asked_first': return 'The changed files are exactly as they were when this check ran before, so it would show the same. The AI was asked what is different this time. If it sends the same command again, it runs.';
 		default: return undefined;
 	}
 }
@@ -77,6 +82,7 @@ export function notRunRowReason(n: INotRun): string {
 		case 'setting': return 'a setting does not allow it';
 		case 'read_first': return 'the AI looks at the file first';
 		case 'part_first': return 'first only the part that is needed';
+		case 'asked_first': return 'the code is the same as at an earlier run';
 		default: return 'AnyAgent does not allow it';
 	}
 }

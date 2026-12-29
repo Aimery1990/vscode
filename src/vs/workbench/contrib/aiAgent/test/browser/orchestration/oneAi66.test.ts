@@ -687,6 +687,77 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.ok(b.sent.some(t => /Not started yet[^]*it is all of \\"check\.mjs[^]* once more \(run 2, 1 min 0 s the last time\)/.test(t)));
 	});
 
+	/** AI-96: the same check after each repair, each run with a folder of results of its own; it ends with 0 whatever it saw. */
+	const rounds = async (turns: readonly IWorkTurn[], printed: (n: number) => string, contents: 'read' | 'fails' | 'none' = 'read', folders?: readonly string[], gives = (n: number): object => ({ exit_code: 0, stdout: printed(n) })) => {
+		const results = new Set<string>();
+		const of = async (paths: readonly string[]) => contents === 'fails' ? Promise.reject(new Error('no shell')) : new Map(paths.map(p => [p, results.has(p) || p.startsWith('shown/') ? 'folder' : b.files.get(p) ?? '']));
+		const b: EngineBench = bench({ 'a.txt': 'blue' }, { work: { T1: [...turns, say('It is red.')] } }, contents === 'none' ? {} : { contents: { of, repository: async () => undefined }, ...(folders ? { folders: () => folders } : {}) });
+		const invoke = b.invoke.bind(b);
+		let n = 0;
+		b.invoke = call => {
+			if (call.name !== RUN_COMMAND_TOOL) {
+				// (as the real tools say it: the file with its whole path, and by the name that is shown of it)
+				const done = invoke(call);
+				return { ...done, ...(done.changedFiles ? { made: done.changedFiles.map(f => `shown/${f.replace(/^.*\//, '')}`) } : {}) };
+			}
+			results.add(`/work/${/OUT=(\S+)/.exec(String(call.args.command))?.[1]}`);
+			return { ...invoke({ ...call, args: { command: 'has a.txt e' } }), text: JSON.stringify(gives(++n)) };
+		};
+		await slowly(b, async () => { await b.run(runOneAi); });
+		return {
+			b, rows: b.store.events.flatMap(e => e.e === 'action' && e.tool === RUN_COMMAND_TOOL && e.state !== 'running' ? [e.notRun ?? e.state] : []),
+			told: b.store.events.flatMap(e => e.e === 'note' && e.told ? [e.told] : [])
+		};
+	};
+	const checkNo = (n: number | string) => command(`cd /work && OUT=out/run-${n} node check.mjs`);
+	const inWork = (t: IWorkTurn): IWorkTurn => ({ ...t, tools: t.tools?.map(c => c.args.path ? { ...c, args: { ...c.args, path: `/work/${c.args.path}` } } : c) });
+	const SAME_CODE = 'Not run yet (the code is the same as at an earlier run)';
+
+	test('AI-96: the repair was taken back, and the check is to try the same once more: it is asked about before, once; sent again it runs', async () => {
+		const back = [act(write('a.txt', 'red }')), act(write('a.txt', 'red'))];
+		const turns = [act(write('a.txt', 'red')), act(checkNo(1)), ...back, act(checkNo(2)), act(checkNo(2))];
+		const { b, rows, told } = await rounds(turns, () => 'CHECK DONE');
+		assert.deepStrictEqual([rows, told, b.commands.length], [['ok', SAME_CODE, 'ok'], ['The changed files are to the letter as they were when "check.mjs" ran the last time'], 2]);
+		assert.ok(b.sent.some(t => /Not started yet[^]*ran the last time: a\.txt\. What was changed in between[^]*What is different this time that will change the result\?/.test(t)), 'the one who works reads it');
+		// (a file outside the folders of the run, a script for one try: of the others it is known all the same)
+		const asks = async (...folders: string[]) => (await rounds([act(write('/tmp/try.mjs', '1')), ...turns.slice(0, -1).map(inWork)], () => 'CHECK DONE', 'read', folders)).rows;
+		assert.deepStrictEqual([await asks('/work'), await asks('/other')], [['ok', SAME_CODE], ['ok', 'ok']]);
+		// (nobody can say what is in the files: nothing is asked)
+		assert.deepStrictEqual([(await rounds([...turns.slice(0, -1)], () => 'CHECK DONE', 'fails')).rows, (await rounds([...turns.slice(0, -1)], () => 'CHECK DONE', 'none')).rows], [['ok', 'ok'], ['ok', 'ok']]);
+	});
+
+	test('AI-96: one question, not one of each kind, also when the line has another end the second time; the facts are in it', async () => {
+		const run = (end = '') => command(`cd /work && node check.mjs${end}`);
+		const says = 'The total is still 118 and not 120. The discount is taken off after the tax, so I will change the order of the two.';
+		const seen = ['basket', 'invoice', 'mail'].map(p => `${p} total: 118, items: 3, shown: false`).join('\n');
+		const round = (last: string) => [{ ...act(write('a.txt', 'red }')), text: says }, act(write('a.txt', 'red')), act(run(last))];
+		const { b, rows, told } = await rounds([...round(''), ...round(''), act(run()), ...round(''), act(run(' | tail -20')), ...round(''), act(run())], () => seen);
+		assert.deepStrictEqual([rows, told.length, b.commands.length], [['ok', SAME_CODE, 'ok', 'Not run yet (first only the part that is needed)', 'ok', SAME_CODE, 'ok'], 2, 4]);
+		assert.ok(b.sent.some(t => /It ran 3 times with this code\.[^]*After each of the last 3 runs these values were the same: basket\.total 118, invoice\.total 118, mail\.total 118\.[^]*You wrote the same words 4 times/.test(t)), 'the one who works reads the facts');
+	});
+
+	test('AI-96: no second question right after the one about a failure that comes again and again', async () => {
+		const run = act(command('cd /work && node check.mjs'));
+		const turns = [1, 2, 3, 4].flatMap(n => [act(write('a.txt', `red ${n}`)), run, ...(n > 1 ? [run] : [])]);
+		const { rows, told } = await rounds([...turns, act(write('a.txt', 'red }')), act(write('a.txt', 'red 4')), run], () => '', 'read', undefined, () => ({ exit_code: 1, stdout: 'FAIL the total is 118 and not 120' }));
+		const PART = 'Not run yet (first only the part that is needed)';
+		assert.deepStrictEqual([rows, told.length], [['ok', PART, 'ok', PART, 'ok', PART, 'ok', PART], 1]);
+	});
+
+	test('AI-96: a check in the background is a run too, and one that never came to its end is none', async () => {
+		const run = command('cd /work && node check.mjs');
+		const inBackground = { ...run, args: { ...run.args, background: true } };
+		const wait = { ...run, args: { background_id: 'bg1', wait_sec: 200 } };
+		const waitForServer = { ...run, args: { background_id: 'bg0', wait_sec: 5 } };
+		const asks = async (end: Record<string, unknown>) => {
+			const turns = [act(write('a.txt', 'red')), act(inBackground), act(wait), act(waitForServer), act(write('a.txt', 'red }')), act(write('a.txt', 'red')), act(run)];
+			const goesOn = (id: string) => ({ background_id: id, status: 'running in the background' });
+			const { rows } = await rounds(turns, () => 'CHECK DONE', 'read', undefined, n => n === 1 ? goesOn('bg1') : n === 3 ? goesOn('bg0') : { ...(n === 2 ? { background_id: 'bg1', command: run.args.command, ...end } : { exit_code: 0 }), duration_ms: 100_000, stdout: 'CHECK DONE' });
+			return rows;
+		};
+		assert.deepStrictEqual([await asks({ exit_code: 0, status: 'succeeded' }), await asks({ exit_code: 143, status: 'stopped after the time limit of 120 s' })], [['ok', 'ok', 'ok', SAME_CODE], ['ok', 'ok', 'ok', 'ok']]);
+	});
+
 	test('whoever asks for it again after that gets it: a server may only be ready now', async () => {
 		const again = act(command('has a.txt red'));
 		const b = bench({ 'a.txt': 'red' }, { work: { T1: [again, again, again, say('It is red.')] } });

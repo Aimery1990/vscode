@@ -30,8 +30,9 @@ import { triedIn } from '../../common/orchestration/jobStages.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
 import { DISAGREE, faultIn, MAYBE_WRONG, NOT_SHOWN, SAYS_NOTHING, WAS_WRONG } from '../../common/orchestration/caseWords.js';
 import { COULD_NOT, isCaseOf, NO_COMMANDS, ONLY_READ, runOutcome } from '../../common/orchestration/failureText.js';
+import { Circles, ICircle } from '../../common/orchestration/circles.js';
 import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/orchestration/getsFurther.js';
-import { checksIn, IWorkNow, LongChecks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
+import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
@@ -231,6 +232,10 @@ class OneAi {
 	private text = '';
 	private slow = new SlowCommands();
 	private readonly longChecks = new LongChecks();
+	/** AI-96: whether the work goes round, also when nothing fails. */
+	private readonly circles = new Circles();
+	/** ... the command it was asked about instead: sent again it runs, without a question of another kind. */
+	private askedOf: string | undefined;
 	private readonly lastCalls = new LastCalls();
 	/** AI-83: what its calls gave. */
 	private readonly ownResults = new OwnResults();
@@ -493,11 +498,20 @@ class OneAi {
 		if (had !== undefined) {
 			return { text: had, notRun: { by: 'skipped' } };
 		}
+		const runs = call.name === RUN_COMMAND_TOOL && typeof call.args.command === 'string' ? call.args.command : undefined;
+		const check = runs === undefined ? undefined : this.longChecks.callIn(runs, call.args.cwd);
+		const triedBefore = check && await this.sameOnceMore(check, token);
+		if (triedBefore) {
+			this.askedOf = check.check;
+			this.noteTold(`AnyAgent asked the AI: ${triedBefore.text.replace(/\n/g, ' ')}`, triedBefore.why);
+			return { text: triedBefore.text, notRun: { by: 'asked_first' } };
+		}
 		// (AI-83: also what is to run in the background)
-		const partFirst = call.name === RUN_COMMAND_TOOL && typeof call.args.command === 'string' ? this.longChecks.before(call.args.command, call.args.cwd) : undefined;
+		const partFirst = runs === undefined || check && check.check === this.askedOf ? undefined : this.longChecks.before(runs, call.args.cwd);
 		if (partFirst !== undefined) {
 			return { text: partFirst, notRun: { by: 'part_first' } };
 		}
+		this.askedOf = check?.check === this.askedOf ? undefined : this.askedOf;
 		this.listed.add(no);
 		if (this.isListed) {
 			this.worksOn(said.points);
@@ -519,6 +533,9 @@ class OneAi {
 		const again = outcome.blocked || outcome.notRun ? undefined : this.longChecks.result(no, call.name, call.args, outcome.text, Date.now() - started, changed, () => this.workNow());
 		if (again?.why !== undefined) {
 			this.toTell.push({ text: again.text, why: again.why });
+		}
+		if (!outcome.blocked && !outcome.notRun) {
+			this.compareRounds(call, outcome.text, files, changes, words, again?.why !== undefined);
 		}
 		const isOther = changed.length > 0 || !!changes && command === undefined;
 		if (isOther) {
@@ -547,6 +564,31 @@ class OneAi {
 		// (AI-83: only a word beside the result, nothing to stop for)
 		const beside = outcome.blocked || outcome.notRun ? [] : [again?.why === undefined ? again?.text : undefined, this.longChecks.soFar].filter(t => t);
 		return beside.length ? { ...outcome, told: [outcome.told, ...beside].filter(t => t).join('\n') } : outcome;
+	}
+
+	/** AI-96: what is asked instead when a check would try the very same code once more. */
+	private async sameOnceMore(run: ICheckCall, token: CancellationToken): Promise<ICircle | undefined> {
+		// (it only reads; of a file outside the folders of the run nobody can say anything, but of the others)
+		const files = this.circles.filesOf(run).filter(f => !this.host.folders || this.isInWork(f.replace(/^\/private(?=\/)/, '')));
+		const sums = files.length ? await this.host.contents?.of(files, token).catch(() => undefined) : undefined;
+		return this.circles.before(run, sums);
+	}
+
+	/** AI-96: after a call: what it was, for the next question whether the same is tried once more. */
+	private compareRounds(call: IAgentToolCall, text: string, files: readonly string[], changes: ReturnType<IJobHost['changes']>, words: string | undefined, isAsked: boolean): void {
+		const last = this.longChecks.lastCall;
+		if (!last) {
+			return;
+		}
+		const isLine = call.name === RUN_COMMAND_TOOL && !last.goesOn && !!last.command;
+		const looks = isLine && (changes === undefined || onlyLooks(last.command));
+		// (to wait for a command in the background, or to see how far it is, does nothing)
+		const waits = last.goesOn && typeof call.args.background_id === 'string';
+		// (what was made has a name to be shown too, a second one for the same file: nobody can read a file by that)
+		this.circles.result({ ...last, work: last.work.filter(f => files.includes(f)), isLook: looks || isLine && !!last.check, isOther: call.name === RUN_COMMAND_TOOL ? !looks && !last.check && !waits : changes === 'other', text, ...(words ? { words } : {}) });
+		if (isAsked) {
+			this.circles.askedOther();
+		}
 	}
 
 	/** What nobody has begun is known only when the calls say which points they are for. */

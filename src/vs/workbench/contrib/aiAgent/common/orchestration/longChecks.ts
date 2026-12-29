@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { posix } from '../../../../../base/common/path.js';
 import { runLogDuration } from '../aiAgentRunLog.js';
 import { classifyCommand } from '../commandKind.js';
 import { isSameFile } from '../fileProgress.js';
@@ -125,6 +126,31 @@ interface ILine { readonly before: readonly string[]; readonly behind: readonly 
 /** `key`: with everything that may make it do something else. `called`: for whoever reads it. `beside`: the builds in the line. */
 interface ICall extends ILine { readonly key: string; readonly check: string; readonly called: string; readonly beside: readonly string[] }
 
+/** AI-96: how a check is called. */
+export interface ICheckCall {
+	readonly check: string;
+	/** With everything that may make it do something else, the folder first. */
+	readonly words: readonly string[];
+	/** Where it runs, when that is said in full. */
+	readonly folder?: string;
+	/** The commands before it that make the program anew from its code. */
+	readonly builds?: readonly string[];
+}
+
+/** AI-96: the last call, for whoever compares the rounds (circles.ts). */
+interface ILastCall {
+	readonly command: string;
+	readonly ms: number;
+	readonly work: readonly string[];
+	readonly goesOn: boolean;
+	/** The command in the background that began, was waited for, or ended with it. */
+	readonly background?: string;
+	/** Something ended it before its end, it could not start, or files were changed while it ran: it is no try. */
+	readonly isCut: boolean;
+	readonly builds: readonly string[];
+	readonly check?: string;
+}
+
 interface ISeries {
 	runs: number;
 	ms: number;
@@ -160,6 +186,8 @@ export class LongChecks {
 	private readonly all = new Map<string, ISeries>();
 	/** What the runs of the check gave that the last call ran, from its second run on: whoever repairs in many rounds loses sight of what he tried. */
 	soFar: string | undefined;
+	/** AI-96: what the last call was. */
+	lastCall: ILastCall | undefined;
 	/** How often a check ran for its whole time, and how long that is. */
 	private readonly whole = new Map<string, { runs: number; ms: number; readonly longest: number }>();
 	/** How often such a check, or a part of it, ran after a repair of the work, the first run counted too. */
@@ -201,6 +229,23 @@ export class LongChecks {
 		].join('\n');
 	}
 
+	/** AI-96: the check a line runs, and how. A line that the program cannot read in full is only the same as the very same line. */
+	callIn(command: string, cwd: unknown): ICheckCall | undefined {
+		const call = this.callOf(command, cwd);
+		if (!call) {
+			const check = triesTheWork(command) ? this.checkOf(command) : undefined;
+			return check === undefined ? undefined : { check, words: [typeof cwd === 'string' ? cwd : '', command], builds: buildsIn(command) };
+		}
+		const [settings, ...how] = JSON.parse(call.key) as string[][];
+		// (the folder it was started in, and each "cd" after it)
+		const steps = settings.flatMap((w, i) => i === 0 ? [w] : settings[i - 1] === 'cd' ? [w] : []);
+		const from = steps.findLastIndex(w => w.startsWith('/'));
+		// (the time it may take: behind "| tail" nobody sees that it was over)
+		const limits = command.match(/\bg?timeout\s+(?:-\S+\s+)*\d\S*/g) ?? [];
+		const folder = from < 0 || steps.slice(from).some(w => /[$`~*?]/.test(w)) ? undefined : posix.join(...steps.slice(from).filter(w => w));
+		return { check: call.check, words: [...settings, ...how.flat(), ...limits], builds: buildsIn(command), ...(folder ? { folder } : {}) };
+	}
+
 	/** Continue: what ran before, as the job has it (without the folder a call named, and without what was printed). */
 	goesOn(earlier: readonly { readonly tool: string; readonly target: string; readonly state: string; readonly ms?: number; readonly changed?: readonly string[] }[]): void {
 		for (const { tool, target, state, ms, changed } of earlier) {
@@ -213,11 +258,14 @@ export class LongChecks {
 
 	/** The result of a call. `tookMs`: with the time the user took to allow it; `changed`: the files that are different after it. Undefined: there is nothing to say. */
 	result(no: number, tool: string, args: Record<string, unknown>, text: string, tookMs: number, changed: readonly string[], now?: () => IWorkNow): IToldAnew | undefined {
-		const { command, ms, work, goesOn, stopped } = this.note(args, text, tookMs, changed);
+		const { command, ms, work, goesOn, stopped, isCut, background } = this.note(args, text, tookMs, changed);
 		this.soFar = this.listOf(command, ms, text, work, goesOn);
 		const { masked } = readRunCommand(command);
 		this.all.forEach(s => work.forEach(f => s.changed.add(f)));
 		const check = this.checkOf(command);
+		const isRun = !goesOn && !!check && triesTheWork(command);
+		// (a command that was not started, for its time limit is too short, is no call: nothing is as it was not before)
+		this.lastCall = command && !goesOn && !/(?<!\\)"exit_code"/.test(text) ? undefined : { command, ms, work, goesOn, isCut, builds: goesOn ? [] : buildsIn(command), ...(background ? { background } : {}), ...(isRun ? { check } : {}) };
 		const news = this.watch.result(no, tool, args, text);
 		// (one that says nothing at all passed too, when nothing else can have ended with that 0)
 		const isSilentPass = !masked && /(?<!\\)"exit_code"\s*:\s*0\b/.test(text);
@@ -349,9 +397,11 @@ export class LongChecks {
 		if (call) {
 			changed.forEach(f => this.results.add(plainPath(f)));
 		}
-		const work = changed.filter(f => !this.results.has(plainPath(f)) && (!by || by.includes(nameOf(f)) && !outputs.some(o => isSameFile(plainPath(f), plainPath(o)))));
+		// (what is changed with a tool for files is work, also when a check wrote that file once)
+		const work = changed.filter(f => !by && id === undefined || !this.results.has(plainPath(f)) && (!by || by.includes(nameOf(f)) && !outputs.some(o => isSameFile(plainPath(f), plainPath(o)))));
+		const background = id ?? (goesOn ? /(?<!\\)"background_id"\s*:\s*"([^"]*)/.exec(text)?.[1] ?? '' : undefined);
 		if (goesOn && id === undefined) {
-			this.calls.set(/(?<!\\)"background_id"\s*:\s*"([^"]*)/.exec(text)?.[1] ?? '', call);
+			this.calls.set(background ?? '', call);
 		}
 		// (what the run in the background wrote itself, its results, is no change of the work)
 		this.last.forEach((r, key) => {
@@ -369,12 +419,13 @@ export class LongChecks {
 			r.line = call;
 			this.last.set(call.key, r);
 		}
+		// (one that a signal or its time limit ended was no whole run: often it is a server)
+		const exit = Number(/(?<!\\)"exit_code"\s*:\s*(-?\d+)/.exec(text)?.[1] ?? 0);
+		const isCut = !!stopped || exit >= 124 && exit < 255;
 		if (command && !goesOn) {
-			// (one that a signal or its time limit ended was no whole run: often it is a server)
-			const exit = Number(/(?<!\\)"exit_code"\s*:\s*(-?\d+)/.exec(text)?.[1] ?? 0);
-			this.ran(command, call, stopped || exit >= 124 && exit < 255 ? 0 : ms, !exit && !work.length && !/&\s*$/.test(command));
+			this.ran(command, call, isCut ? 0 : ms, !exit && !work.length && !/&\s*$/.test(command));
 		}
-		return { command, ms, work, goesOn, stopped };
+		return { command, ms, work, goesOn, stopped, isCut: isCut || exit < 0 || /(?<!\\)"changed_meanwhile"/.test(text), background };
 	}
 
 	/** The check a command is about. */
@@ -593,9 +644,27 @@ function lineRuns(line: string, orBuilds: boolean): boolean {
 	}));
 }
 
+/** AI-96: a line that only builds, reads or prints: after it everything else is as it was. */
+export function onlyLooks(command: string): boolean {
+	const segments = command.length > 20_000 ? [] : classifyCommand(command).segments;
+	return segments.length > 0 && !/(?<![&>])&(?![&>\d])\s*(?:$|\S)/.test(command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')) && segments.every((s, i) => {
+		const after = command.slice(s.end, segments[i + 1]?.words[0]?.s ?? command.length);
+		return SETS.test(s.name) || isHarmless(s.name, s.words.map(w => w.v), command.slice(s.words[0]?.s ?? 0, s.end), s.toFile, codeBehind(command, s.end, after));
+	});
+}
+
+/** Of the builds: these only say whether it could be built. */
+const ONLY_SAYS = /\b(?:lint|type-?check|check-types|noEmit|check|clippy|vet|eslint|ruff|mypy|flake8|pyright|py_compile)\b|^\S+ -[nlc] /i;
+/** AI-96: what in a line makes the program anew from its code. */
+const buildsIn = (command: string): readonly string[] => command.length > 20_000 ? [] : classifyCommand(command).segments
+	.map(s => withoutStart(s.words.map(w => w.v))).filter(line => BUILDS.some(b => b.test(line)) && !ONLY_SAYS.test(line));
+
+/** "timeout 600 npm run build": what is started. */
+const withoutStart = (words: readonly string[]) => words.slice(Math.max(0, words.findIndex(w => !STARTS_IT.test(w)))).join(' ');
+
 /** What cannot make the check do something else: a build, a look at the syntax, and what only reads or prints. */
 function isHarmless(name: string, words: readonly string[], text: string, toFile: boolean, code: string | undefined): boolean {
-	const line = words.slice(Math.max(0, words.findIndex(w => !STARTS_IT.test(w)))).join(' ');
+	const line = withoutStart(words);
 	if (BUILDS.some(b => b.test(line))) {
 		return !GOES_ON_OR_CHANGES.test(line);
 	}
