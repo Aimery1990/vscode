@@ -129,7 +129,7 @@ suite('AI-66 a card with One AI on the computer', () => {
 		});
 		const said = (card.transport.requests.at(-1)!.body.messages as { content: unknown }[]).map(m => String(m.content));
 		assert.deepStrictEqual([reads, r.stopReason, r.goalNotReached, said.filter(m => /You have done almost the same thing 1\d times/.test(m)).length, said.filter(m => m.startsWith('AnyAgent asks')).length, said.some(m => m.startsWith('CHANGE YOUR APPROACH'))], [26, 'no_progress', true, 1, 4, false], 'the answers are word for word the same too: it is asked at 6, 12, 18 and 20, and the fifth time is the end');
-		assert.match(String(r.output), /^Failed\. What you asked for does not work\.\n\nAnyAgent stopped the AI: its last calls brought nothing new, also after it was asked several times what the next one would bring\.\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.(?:\n|$)/);
+		assert.match(String(r.output), /^Failed\. What you asked for does not work\.\nAnyAgent stopped the AI: its last calls brought nothing new, also after it was asked several times what the next one would bring\.\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.(?:\n|$)/);
 	});
 
 	// ----- Stop and Continue at every moment -----
