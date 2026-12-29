@@ -41,6 +41,9 @@ const READS_IT = /^(?:-c|-n|-m|-e|-p|--check|--test)$/;
 /** What waits, or puts another file in the place of one. */
 const NO_PART_OF_A_CHECK = /^(?:sleep|wait|until|while|for|do|cp|mv|ln)$/;
 
+/** AI-83: a few lines that try the work without a file for them: "node -e ...", "python3 - <<EOF". What takes less time than this only reads a value. */
+const OWN_LINES = { by: /^(?:node|deno|bun|tsx|python[\d.]*|ruby|php)$/i, ms: 3000 };
+
 /** AI-83: a check that takes so long is not run as a whole for one repair. Told at these runs (one that takes less than half as long is a part, and does not count). `asked`: from this time on it is worth a question. */
 const WHOLE = { long: 30_000, told: [1, 3, 6, 12, 24], asked: 60_000 };
 
@@ -64,7 +67,7 @@ interface ILastRun {
 	ms: number;
 	/** The work is not the same any more as when it began. */
 	isChanged: boolean;
-	/** Only a part of the check, or a short script of its own, ran since that change. */
+	/** Only a part of the check, or a short script or a few lines of its own, ran since that change. */
 	isPartSeen: boolean;
 	/** Whether all of it is needed. */
 	isAsked: boolean;
@@ -159,14 +162,19 @@ export class LongChecks {
 			r.isChanged = r.isPartSeen = r.isAsked = false;
 			this.last.set(call.key, r);
 		}
-		if (check && command && !goesOn) {
-			const all = this.watch.checksOf(command).filter(c => !NO_NAME.test(c));
-			if (all.length === 1) {
-				this.alone.set(check, ms);
-			}
+		if (command && !goesOn) {
+			const ran = this.watch.checksOf(command);
 			// (one that a signal or its time limit ended was no whole run: often it is a server)
 			const exit = Number(/(?<!\\)"exit_code"\s*:\s*(-?\d+)/.exec(text)?.[1] ?? 0);
-			this.ran(check, call, stopped || exit >= 124 && exit < 255 ? 0 : ms, !exit && !work.length && !/&\s*$/.test(command));
+			const isGood = !exit && !work.length && !/&\s*$/.test(command);
+			if (check) {
+				if (ran.filter(c => !NO_NAME.test(c)).length === 1) {
+					this.alone.set(check, ms);
+				}
+				this.ran(check, call, stopped || exit >= 124 && exit < 255 ? 0 : ms, isGood);
+			} else if (isGood && ms >= OWN_LINES.ms && ms < WHOLE.long / 2 && ran.some(c => OWN_LINES.by.test(c))) {
+				this.last.forEach(partSeen);
+			}
 		}
 		const news = this.watch.result(no, tool, args, text);
 		// (one that says nothing at all passed too, when nothing else can have ended with that 0)
@@ -257,8 +265,7 @@ export class LongChecks {
 		this.ownScript = isOwnScript ? { name: check, ms } : this.ownScript;
 		this.last.forEach((o, key) => {
 			if (isOwnScript || call && key !== call.key && o.check === check && ms >= 1000 && ms < o.ms / 2) {
-				o.isPartSeen = true;
-				o.inVain = o.isAsked ? -1 : 0;
+				partSeen(o);
 			}
 		});
 		const r = call && this.last.get(call.key);
@@ -285,6 +292,11 @@ export class LongChecks {
 				: `took ${runLogDuration(ms)}. Read each value it gave beside what was asked for: what it ended with does not show that. When a value is wrong, do not run all of it again while you repair that, ${only}`;
 		return { text: `(AnyAgent note: "${check}" ${say})` };
 	}
+}
+
+function partSeen(r: ILastRun): void {
+	r.isPartSeen = true;
+	r.inVain = r.isAsked ? -1 : 0;
 }
 
 /** On a Mac /tmp is /private/tmp, and both names are told. */

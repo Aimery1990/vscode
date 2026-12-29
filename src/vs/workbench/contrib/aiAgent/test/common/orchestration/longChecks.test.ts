@@ -215,6 +215,9 @@ suite('AI-83 all of a long check once more: asked once whether one step of it is
 		const one = ['node /tmp/one_step.mjs', 3] as const;
 		assert.deepStrictEqual(askedAt([RUN_IT, 213], 'a.ts', [RUN_IT, 213], '/tmp/one_step.mjs', one, 'a.ts', one, [RUN_IT, 213], 'a.ts', [RUN_IT, 213]), [3, 10]);
 		assert.deepStrictEqual(askedAt([RUN_IT, 213], '/tmp/one_step.mjs', 'a.ts', one, [RUN_IT, 213]), [], 'its own short script ran after the change');
+		for (const [lines, seconds, asked] of [[`node -e "play(require('./src/card'))"`, 6, []], ['cd /p && python3 - <<E\nplay()\nE', 6, []], [`python3 -c "print(open('facts.json').read())"`, 1, [4]], ['grep -rn hold src', 6, [4]], ['git diff', 6, [4]]] as const) {
+			assert.deepStrictEqual(askedAt([RUN_IT, 213], 'a.ts', [lines, seconds], [RUN_IT, 213]), [...asked], lines);
+		}
 	});
 
 	test('nobody asks when nothing was changed, for one that takes under a minute, or for one that is quick now', () => {
