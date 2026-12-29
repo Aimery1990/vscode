@@ -1061,7 +1061,8 @@ export class AccountManagementDialog extends Disposable {
 		const toggleContainer = append(actionsDiv, $(`label.aas-check${enabled ? '.aas-check-on' : ''}`));
 		const toggleInput = append(toggleContainer, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': `Enable ${cred.name}` }));
 		toggleInput.checked = enabled;
-		append(toggleContainer, $('span', undefined, enabled ? 'Enabled' : 'Disabled'));
+		// UI-258: the word never changes: a tick is on, no tick is off ("Disabled" beside an empty box read as "tick it to disable")
+		append(toggleContainer, $('span', undefined, 'Enabled'));
 		toggleInput.onchange = async () => {
 			const fresh = (await this.agentCredentialService.getCredential(cred.id)) ?? cred;
 			await this.agentCredentialService.updateCredential({ ...fresh, isEnabled: toggleInput.checked });
