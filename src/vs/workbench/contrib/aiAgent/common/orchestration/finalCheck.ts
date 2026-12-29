@@ -5,7 +5,7 @@
 import { NOT_REVIEWED } from './answerText.js';
 import { listOf, placeOfAll } from './atWork.js';
 import { countedCases, currentAttempt, IJob, IJobLook, IJobRequirement, leafTasks, planSteps, taskOf, taskOfId } from './jobModel.js';
-import { isCorrecting, lookNow, oneStep } from './jobStages.js';
+import { isCorrecting, lookNow, oneStep, requirementStands, Stands } from './jobStages.js';
 import { caseOf, isNotNeeded, onlyTold } from './jobText.js';
 
 /*
@@ -88,13 +88,13 @@ const testing = (look: IJobLook | undefined) => !!look?.again && !look.over && !
 export const endBoxNow = (job: IJob, { kind, n }: IEndBox, live: boolean): IEndBoxNow => kind === 'tests' ? testsNow(job, n, live) : kind === 'look' ? oneLookNow(job, live) : kind === 'corrections' ? correctionsNow(job, live) : finalCheckNow(job, n, live);
 
 /** The verdict on these requirements; `good`: what is said when all of them are met. */
-function verdictOn(wanted: readonly IJobRequirement[], good: string): IEndBoxNow {
-	const unmet = wanted.filter(r => r.state === 'partly' || r.state === 'not_met');
-	const open = wanted.filter(r => r.state === 'open');
+function verdictOn(job: IJob, wanted: readonly IJobRequirement[], good: string): IEndBoxNow {
+	const stands = (...of: readonly Stands[]) => wanted.filter(r => of.includes(requirementStands(job, r, false)));
+	const [unmet, open] = [stands('failed', 'partly', 'not_met'), stands('not_checked', 'partly_checked', 'unknown')];
 	const all = count(wanted.length, 'requirement');
 	const notTried = open.length ? `${open.length} of ${all} could not be checked: ${listOf(open.map(r => r.id))}.` : '';
-	return unmet.length ? { state: 'problems', label: `${unmet.length} of ${wanted.length} not met`, ...(open.length ? { second: `${open.length} not checked` } : {}), detail: [`${unmet.length} of ${all} ${unmet.length === 1 ? 'is' : 'are'} not met, or only partly.`, notTried].filter(x => x).join(' '), unmet }
-		: open.length ? { state: 'unsure', label: `${open.length} of ${wanted.length} not checked`, detail: notTried }
+	return unmet.length ? { state: 'problems', label: `${unmet.length} failed`, ...(open.length ? { second: `${open.length} not checked` } : {}), detail: [`${unmet.length} of ${all} failed: ${listOf(unmet.map(r => r.id))}.`, notTried].filter(x => x).join(' '), unmet }
+		: open.length ? { state: 'unsure', label: `${open.length} not checked`, second: `of ${all}`, detail: notTried }
 			: { state: 'passed', label: good, second: all, detail: 'It found nothing that is missing or broken.' };
 }
 
@@ -114,7 +114,7 @@ function oneLookNow(job: IJob, live: boolean): IEndBoxNow {
 	}
 	// (Continue: what was found in the run before says nothing about this one)
 	if (a?.judgment && a.at >= job.begun) {
-		return a.judgment.by === 'program' ? { state: 'not_run', label: 'Not checked', detail: a.judgment.why } : verdictOn(wanted, 'Passed');
+		return a.judgment.by === 'program' ? { state: 'not_run', label: 'Not checked', detail: a.judgment.why } : verdictOn(job, wanted, 'Passed');
 	}
 	return a?.checking ? stoppedEarly(!!job.end, 'The run ended before the work was checked.')
 		: job.end ? { state: 'not_run', label: 'Not run', second: 'The run ended before it', detail: 'The run ended before this check began.' }
@@ -126,7 +126,7 @@ function correctionsNow(job: IJob, live: boolean): IEndBoxNow {
 	const a = currentAttempt(oneStep(job));
 	const names = listOf(job.toCorrect);
 	if (a?.judgment) {
-		return verdictOn(job.requirements.filter(r => job.toCorrect.includes(r.id)), 'All put right');
+		return verdictOn(job, job.requirements.filter(r => job.toCorrect.includes(r.id)), 'All put right');
 	}
 	return !live || job.end ? stoppedEarly(!!job.end, `The run ended before ${names} ${job.toCorrect.length === 1 ? 'was' : 'were'} corrected and tried again.`)
 		: a?.checking ? { state: 'checking', label: 'Checking again', second: names, detail: `The Verifier tries ${names} once more.` }

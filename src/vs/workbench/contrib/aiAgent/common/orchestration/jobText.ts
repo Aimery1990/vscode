@@ -24,7 +24,7 @@ export const TASK_STATE_LABELS: Readonly<Record<TaskState, string>> = {
 	draft: 'Planned', analyzing: 'Analyzing', blocked: 'Waiting', ready: 'Ready', queued: 'In line', running: 'Running', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled'
 };
 
-export const TASK_GROUP_LABELS: Readonly<Record<TaskGroup, string>> = { ...TASK_STATE_LABELS, retry: 'Retry later', not_done: 'Not done', conditional: 'Done conditionally', partly: 'Not all done' };
+export const TASK_GROUP_LABELS: Readonly<Record<TaskGroup, string>> = { ...TASK_STATE_LABELS, retry: 'Retry later', not_done: 'Not done', conditional: 'Done conditionally', partly: 'Failed' };
 
 export const CASE_RESULT_LABELS: Readonly<Record<CaseResult, string>> = { pass: 'Passed', fail: 'Failed', unclear: 'Not clear', not_run: 'Not tested' };
 
@@ -507,6 +507,8 @@ export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | und
 
 export interface IHistoryLine {
 	readonly text: string;
+	/** UI-254: all of it, when `text` is only its beginning. */
+	readonly whole?: string;
 	readonly kind: 'plan' | 'state' | 'test' | 'decision' | 'work' | 'note';
 }
 
@@ -515,7 +517,10 @@ const HISTORY_CHARS = 500;
 /** One line for an event, in the words of the job as it is now; undefined: too small to show (or it did not fit into the job). */
 export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 	// (a single phrase ends without a full stop)
-	const line = (kind: IHistoryLine['kind'], text: string): IHistoryLine => ({ kind, text: clip(oneLine(withNames(job, text)).replace(/^(?!.*[.!?] )(.*)\.$/, '$1'), HISTORY_CHARS) });
+	const line = (kind: IHistoryLine['kind'], text: string): IHistoryLine => {
+		const whole = oneLine(withNames(job, text)).replace(/^(?!.*[.!?] )(.*)\.$/, '$1');
+		return { kind, text: clip(whole, HISTORY_CHARS), ...(whole.length > HISTORY_CHARS ? { whole } : {}) };
+	};
 	/** What happened to a task or in a step, with its name in front when there are several. */
 	const of = (kind: IHistoryLine['kind'], id: string, text: string): IHistoryLine | undefined => {
 		const step = id.includes('/');
@@ -588,7 +593,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 		case 'step':
 			return ev.revised !== undefined ? of('plan', ev.id, sentences(`the step was corrected${ev.revised ? `: ${judged(ev.id, ev.revised)}` : ''}`)) : undefined;
 		case 'step_state':
-			return ev.state === 'unproven' ? of('test', ev.id, `${ev.why?.includes(DID_NOT_PASS) ? 'not all done' : 'done conditionally'}${withoutHead(ev.why) ? `: ${withoutHead(ev.why)}` : ''}`)
+			return ev.state === 'unproven' ? of('test', ev.id, `${ev.why?.includes(DID_NOT_PASS) ? 'failed' : 'done conditionally'}${withoutHead(ev.why) ? `: ${withoutHead(ev.why)}` : ''}`)
 				: ev.state === 'failed' ? of('state', ev.id, `not finished${ev.why ? `: ${judged(ev.id, ev.why)}` : ''}`) : undefined;
 		case 'case':
 			return of('test', stepOfId(ev.id), `${ev.replaces ? 'test corrected' : ev.late ? 'test added after the work had begun' : isOfText(ev) ? 'what the answer is checked for' : 'test written before the work'}: ${ev.what}`);
@@ -657,8 +662,8 @@ export function jobSummaryLine(job: IJob): string {
 	const groups = leaves.map(t => taskNow(job, t).group);
 	const notNeeded = leaves.filter(isNotNeeded).length;
 	const [conditional, partly] = (['conditional', 'partly'] as const).map(s => groups.filter(g => g === s).length);
-	const rest = (['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'partly', 'not_done', 'cancelled'] as const)
-		.map(s => ({ n: groups.filter(g => g === s).length - (s === 'cancelled' ? notNeeded : 0), label: TASK_GROUP_LABELS[s].toLowerCase() })).filter(x => x.n > 0).map(x => `${x.n} ${x.label}`);
+	const rest = (['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_done', 'cancelled'] as const)
+		.map(s => ({ n: groups.filter(g => g === s).length + (s === 'failed' ? partly : 0) - (s === 'cancelled' ? notNeeded : 0), label: TASK_GROUP_LABELS[s].toLowerCase() })).filter(x => x.n > 0).map(x => `${x.n} ${x.label}`);
 	return [`${completed - partly} of ${tasks} tasks done${conditional ? `, ${conditional} conditionally` : ''}`, ...rest, ...(notNeeded ? [`${notNeeded} not needed`] : [])].join(', ');
 }
 

@@ -130,6 +130,16 @@ export class JobPanel extends Disposable {
 		return this.draw(this.now);
 	}
 
+	/** UI-254: the text with everything whole that was cut in it. */
+	whole(text: string): string {
+		return this.view.wholeOfText(text);
+	}
+
+	/** UI-255: something failed, and nothing put it right. */
+	get hasFailed(): boolean {
+		return this.view.hasFailed;
+	}
+
 	get hasChecks(): boolean {
 		return this.view.hasChecks;
 	}

@@ -1394,19 +1394,21 @@ function formatRunTime(iso: string): string {
 }
 
 /** "Original error:" and the error as it came. */
-function appendOriginalError(box: HTMLElement, original: string, copy?: ICopyContext): void {
+/** `whole`: UI-254: gives a text whose end was cut with its end. */
+function appendOriginalError(box: HTMLElement, original: string, copy?: ICopyContext, whole = (t: string) => t): void {
 	const text = maskSecretsInTextForWeb(original);
 	const points = pointsOfError(text);
 	append(box, $('div.ai-agent-error-original-label', { style: HINT_STYLE }, $('span', undefined, 'Original error:'),
-		...(copy ? [copyIconButton(copy, 'error', 'Copy the original error', 'Copy the original error', 'ai-agent-copy-error', true, () => text)] : [])));
-	append(box, points ? $('div.ai-agent-error-original.ai-agent-error-points', undefined, ...points.map(errorPoint))
-		: $('pre.ai-agent-error-original', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, text));
+		...(copy ? [copyIconButton(copy, 'error', 'Copy the original error', 'Copy the original error', 'ai-agent-copy-error', true, () => whole(text))] : [])));
+	append(box, points ? $('div.ai-agent-error-original.ai-agent-error-points', undefined, ...points.map((p, i) => errorPoint({ ...p, title: whole(p.title), text: whole(p.text) }, i, copy)))
+		: $('pre.ai-agent-error-original', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, whole(text)));
 }
 
 /** UI-249: a requirement that is open: one line, all of its text when it is opened. */
-function errorPoint({ title, state, text }: IErrorPoint): HTMLElement {
+function errorPoint({ title, state, text }: IErrorPoint, i: number, copy: ICopyContext | undefined): HTMLElement {
 	return $('details.ai-agent-error-point', undefined,
-		$('summary', { title }, $(`span${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), $('span.ai-agent-error-point-title', undefined, title), $('span.ai-agent-error-point-state', undefined, state)),
+		$('summary', { title }, $(`span${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true' }), $('span.ai-agent-error-point-title', undefined, title), $('span.ai-agent-error-point-state', undefined, state),
+			...(copy ? [copyIconButton(copy, `error:${i}`, 'Copy all of this point', 'Copy all of this point', 'ai-agent-copy-point', true, () => text)] : [])),
 		$('div.ai-agent-error-point-text', undefined, text));
 }
 
@@ -1414,17 +1416,17 @@ function errorPoint({ title, state, text }: IErrorPoint): HTMLElement {
  * CI-152: a failed / stopped run's error: one plain sentence first, then "Original error:" with the error as it came
  * (secrets masked), never left out.
  */
-function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord, copy: ICopyContext): void {
+function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord, copy: ICopyContext, whole: (t: string) => string): void {
 	const { sentence, original } = explainAiAgentError(rec.stopReason, rec.error);
-	renderErrorBox(parent, sentence, original, copy);
+	renderErrorBox(parent, sentence, original, copy, whole);
 }
 
-function renderErrorBox(parent: HTMLElement, sentence: string, original: string | undefined, copy?: ICopyContext): void {
+function renderErrorBox(parent: HTMLElement, sentence: string, original: string | undefined, copy?: ICopyContext, whole?: (t: string) => string): void {
 	const box = append(parent, $('div.ai-agent-error', { role: 'alert', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px;' }));
 	append(box, $('div.ai-agent-error-sentence', { style: 'display: flex; gap: 6px; align-items: flex-start; color: var(--vscode-errorForeground);' },
 		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px;' }), $('span', undefined, sentence)));
 	if (original) {
-		appendOriginalError(box, original, copy);
+		appendOriginalError(box, original, copy, whole);
 	}
 }
 
@@ -1853,13 +1855,17 @@ const LIVE_ANSWER_PX = 110;
 
 function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRunRecord | undefined): void {
 	const { state } = view;
-	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
+	const isJobShown = view.job === 'shown' && !state.running;
+	const whole = (t: string) => isJobShown ? jobPanelOf(view).whole(t) : t;
+	const kept = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
+	const answer = kept.json || state.running ? kept : { ...kept, text: whole(kept.text) };
+	const hasFailed = isJobShown && jobPanelOf(view).hasFailed;
 	const done = rec?.stopReason === 'done';
 	const toLook = rec && done && !state.running ? thingsToLookAt(rec.intent) : [];
 	const inJob = toLook.length > 0 && looksAreInJob(view, rec);
 	const looks = !inJob && view.kept.opened.has('look');
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob, hasFailed], () => {
 		let statusPill: HTMLElement;
 		if (state.starting) {
 			statusPill = accPill('Starting', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
@@ -1872,8 +1878,8 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		} else if (rec) {
 			// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
 			const st = aiAgentRunStatus(rec);
-			const good = done && (!st.partial || !!st.conditional);
-			statusPill = accPill(st.label, good ? 'success' : 'warning', good ? (st.conditional ? Codicon.pass : Codicon.check) : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
+			const good = done && !hasFailed && (!st.partial || !!st.conditional);
+			statusPill = accPill(st.label, good ? 'success' : hasFailed ? 'error' : 'warning', good ? (st.conditional ? Codicon.pass : Codicon.check) : (hasFailed || st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
 		} else {
 			statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 		}
@@ -1938,7 +1944,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		});
 	}
 	if (rec && !done) {
-		parts.push(stillBy('error', '', host => renderRunError(host, rec, view.copy)));
+		parts.push(stillBy('error', view.job, host => renderRunError(host, rec, view.copy, whole)));
 	}
 	if (state.running && state.permissionRequest) {
 		// CI-202: the run waits for the user's answer (the same request view as Agent Central). CI-248: made once per

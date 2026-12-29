@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { PointState } from './jobStages.js';
 import { ICaseOutcome, IJobAttempt, IJobStep, outcomeOf, whole } from './jobModel.js';
 
 /*
@@ -14,6 +15,8 @@ export interface IAttemptChange {
 	readonly with: number;
 	/** "Same 3 failures as attempt 3"; "2 newly passed, 1 still fails" */
 	readonly line: string;
+	/** The same in its parts, each with the tests it is about (UI-255). */
+	readonly parts: readonly { readonly words: string; readonly state: PointState; readonly ids: readonly string[] }[];
 	/** The tests that came out as before; one that fails is never among them: it is always shown. */
 	readonly same: ReadonlySet<string>;
 }
@@ -45,22 +48,26 @@ export function changeOf(step: IJobStep, attempt: IJobAttempt): IAttemptChange |
 	const still = failed.filter(x => x.was?.got === 'fail');
 	const otherwise = still.filter(x => ran(x.r.id) && printedBy(x.was!) !== printedBy(x.r)).length;
 	// (a test that is new here, or could not run before, may have passed before the work)
-	const broken = failed.filter(x => x.was?.got === 'pass' || !x.was && caseOf(x.r.id)?.before?.got === 'pass').length;
-	const fails = failed.length - still.length - broken;
-	const passed = now.filter(x => x.r.got === 'pass' && x.was && x.was.got !== 'pass').length;
-	const added = now.filter(x => x.r.got === 'pass' && !x.was).length;
-	const lost = now.filter(x => x.r.got !== 'pass' && x.r.got !== 'fail' && x.was && x.was.got !== x.r.got).length;
+	const isBroken = (x: typeof now[number]) => x.was?.got === 'pass' || !x.was && caseOf(x.r.id)?.before?.got === 'pass';
+	const kinds = {
+		broken: failed.filter(isBroken), fails: failed.filter(x => !isBroken(x) && x.was?.got !== 'fail'),
+		passed: now.filter(x => x.r.got === 'pass' && x.was && x.was.got !== 'pass'), added: now.filter(x => x.r.got === 'pass' && !x.was),
+		lost: now.filter(x => x.r.got !== 'pass' && x.r.got !== 'fail' && x.was && x.was.got !== x.r.got)
+	};
+	const [broken, fails, passed, added, lost] = [kinds.broken, kinds.fails, kinds.passed, kinds.added, kinds.lost].map(x => x.length);
 	const same = new Set(now.filter(x => x.r.got !== 'fail' && x.was?.got === x.r.got).map(x => x.r.id));
 	const only = !broken && !fails && !passed && !added && !lost;
+	const part = (state: PointState, of: typeof now, words: string) => of.length ? [{ state, words, ids: of.map(x => x.r.id) }] : [];
 	const parts = [
-		broken ? `${broken} worked before and ${broken === 1 ? 'fails' : 'fail'} now` : '',
-		passed ? `${passed} newly passed` : '',
-		still.length ? `${still.length} still ${still.length === 1 ? 'fails' : 'fail'}${!otherwise ? '' : otherwise === still.length ? ' in another way' : `, ${otherwise} in another way`}` : '',
-		fails ? counted(fails, 'more fails', 'more fail') : '',
-		added ? counted(added, 'new test passed', 'new tests passed') : '',
-		lost ? `${lost} could not be judged now` : ''
-	].filter(x => x);
-	const line = only && still.length && !otherwise ? `Same ${still.length === 1 ? 'failure' : `${still.length} failures`} as attempt ${before.n}`
-		: !parts.length ? `Same results as attempt ${before.n}` : parts.join(', ');
-	return { with: before.n, line, same };
+		...part('failed', kinds.broken, `${broken} worked before and ${broken === 1 ? 'fails' : 'fail'} now`),
+		...part('passed', kinds.passed, `${passed} newly passed`),
+		...part('failed', still, `${still.length} still ${still.length === 1 ? 'fails' : 'fail'}${!otherwise ? '' : otherwise === still.length ? ' in another way' : `, ${otherwise} in another way`}`),
+		...part('failed', kinds.fails, counted(fails, 'more fails', 'more fail')),
+		...part('passed', kinds.added, counted(added, 'new test passed', 'new tests passed')),
+		...part('not_checked', kinds.lost, `${lost} could not be judged now`)
+	];
+	const isSame = only && still.length > 0 && !otherwise;
+	const line = isSame ? `Same ${still.length === 1 ? 'failure' : `${still.length} failures`} as attempt ${before.n}`
+		: !parts.length ? `Same results as attempt ${before.n}` : parts.map(x => x.words).join(', ');
+	return { with: before.n, line, same, parts: isSame ? part('failed', still, line) : parts };
 }

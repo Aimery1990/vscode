@@ -98,6 +98,36 @@
 	color: var(--acc-warning);
 }
 
+/* UI-255: when the work is over it is a failure, in the colour of all of them */
+.job-small.job-missing.job-tone-bad {
+	color: var(--job-tone);
+}
+
+/* UI-255: how all checks came out; each part goes to its places */
+.job-verdict {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: 10px;
+	min-width: 0;
+}
+
+.job-toned > .acc-link {
+	color: inherit;
+}
+
+/* UI-254: closed, a check has two lines at most; opened, all of it is there */
+.job-case:not([open]) > summary .job-title {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.job-case[open] > summary .job-title,
+.job-long-point[open] > summary .job-title {
+	white-space: pre-wrap;
+}
+
 .job-id {
 	font-weight: 600;
 }
@@ -368,6 +398,10 @@
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
+}
+
+.job-in-short:not([open]) > summary .job-title * {
+	white-space: inherit;
 }
 
 .job-said {
@@ -969,6 +1003,7 @@
 /* what belongs to a requirement stands under its words, behind its icon */
 .job-req > .job-done-for,
 .job-req > .job-in-short,
+.job-req > .job-whole-req,
 .job-req > .job-checks,
 .job-req > .job-try,
 .job-req > .job-last-call,

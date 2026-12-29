@@ -7,7 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { CaseResult, Decision, IJob, IJobAction, IJobRequirement, IJobStep, IJobTask, JobRole, ProgressClass, RequirementState, StepState, TaskState } from '../../common/orchestration/jobModel.js';
 import { EndBoxState, IEndBox } from '../../common/orchestration/finalCheck.js';
-import { Stands } from '../../common/orchestration/jobStages.js';
+import { PointState, Stands } from '../../common/orchestration/jobStages.js';
 import { IWorkStep } from '../../common/orchestration/oneAiSteps.js';
 import { failedAtLast, taskNow } from '../../common/orchestration/jobText.js';
 import './media/jobIcons.css';
@@ -40,8 +40,16 @@ const NEVER_TRIED: IJobVisual = { icon: Codicon.circleSlash, tone: 'muted' };
 /** UI-229: done, but something could not be judged: green like Done, an open circle, nothing like Retry later. */
 export const CONDITIONAL: IJobVisual = { icon: Codicon.pass, tone: 'ok' };
 
-/** AI-64: taken after enough tries, and a test of it did not pass: somebody has to look at it. */
-const NOT_ALL_DONE: IJobVisual = { icon: Codicon.dash, tone: 'warn' };
+/** UI-255: at least one check was tried and is wrong: the same on every level, from the head down to the check. */
+const FAILED: IJobVisual = { icon: Codicon.error, tone: 'bad' };
+/** UI-255: nothing wrong was found, but something could not be tried. */
+const NOT_CHECKED: IJobVisual = { icon: Codicon.question, tone: 'warn' };
+/** What holds checks: by the worst of them. */
+export const LEVEL_VISUALS: Readonly<Record<PointState, IJobVisual>> = { failed: FAILED, not_checked: NOT_CHECKED, passed: { icon: Codicon.passFilled, tone: 'ok' } };
+/** A single check, when the work is over. */
+export const POINT_VISUALS: Readonly<Record<PointState, IJobVisual>> = { failed: { icon: Codicon.close, tone: 'bad' }, not_checked: NOT_CHECKED, passed: { icon: Codicon.check, tone: 'ok' } };
+/** What was so in between, and is not how it ended. */
+export const inBetween = (v: IJobVisual): IJobVisual => ({ ...v, tone: 'muted' });
 
 export const TASK_VISUALS: Readonly<Record<TaskState, IJobVisual>> = {
 	draft: { icon: Codicon.circleLargeOutline, tone: 'muted' },
@@ -71,7 +79,7 @@ const END_BOX_VISUALS: Readonly<Record<EndBoxState, IJobVisual>> = {
 	checking: RUNS,
 	added: { icon: Codicon.add, tone: 'accent' },
 	passed: { icon: Codicon.passFilled, tone: 'ok' },
-	repaired: { icon: Codicon.tools, tone: 'warn' },
+	repaired: { icon: Codicon.tools, tone: 'accent' },
 	problems: { icon: Codicon.error, tone: 'bad' },
 	unsure: { icon: Codicon.question, tone: 'warn' },
 	not_needed: NEVER_TRIED,
@@ -92,6 +100,9 @@ export const REQUIREMENT_VISUALS: Readonly<Record<RequirementState, IJobVisual>>
 /** UI-245: what is being corrected still goes on; what could not be tried is no fault. */
 export function requirementVisual(r: IJobRequirement, live: boolean): IJobVisual {
 	const now = r.state === 'open' ? r.now : undefined;
+	if (!live && (r.state === 'partly' || r.state === 'not_met' || now === 'not_checked')) {
+		return now ? NOT_CHECKED : FAILED;
+	}
 	return now === 'correcting' && live ? { icon: Codicon.loading, tone: 'run', spin: true } : now === 'not_checked' ? { icon: Codicon.question, tone: 'muted' } : REQUIREMENT_VISUALS[r.state];
 }
 
@@ -109,11 +120,12 @@ const STANDS_VISUALS: Readonly<Record<Stands, IJobVisual>> = {
 	not_met: REQUIREMENT_VISUALS.not_met,
 	partly_checked: { icon: Codicon.question, tone: 'muted' },
 	not_checked: { icon: Codicon.question, tone: 'muted' },
+	failed: FAILED,
 	dropped: REQUIREMENT_VISUALS.dropped
 };
 
 /** Of a requirement or a stage. */
-export const standsVisual = (state: Stands, live: boolean): IJobVisual => stillOr(STANDS_VISUALS[state], live);
+export const standsVisual = (state: Stands, live: boolean): IJobVisual => !live && (state === 'not_checked' || state === 'partly_checked') ? NOT_CHECKED : stillOr(STANDS_VISUALS[state], live);
 
 export const CASE_VISUALS: Readonly<Record<CaseResult, IJobVisual>> = {
 	pass: { icon: Codicon.check, tone: 'ok' },
@@ -177,13 +189,13 @@ export function taskVisual(job: IJob, t: IJobTask, live: boolean): IJobVisual {
 		return group === 'retry' ? RETRY_LATER : NEVER_TRIED;
 	}
 	if (group === 'conditional' || group === 'partly') {
-		return group === 'partly' ? NOT_ALL_DONE : CONDITIONAL;
+		return group === 'partly' ? FAILED : CONDITIONAL;
 	}
 	return stillOr(TASK_VISUALS[group], live);
 }
 
 export function stepVisual(s: IJobStep, live: boolean): IJobVisual {
-	return failedAtLast(s).length ? NOT_ALL_DONE : stillOr(STEP_VISUALS[s.state], live);
+	return failedAtLast(s).length ? FAILED : stillOr(STEP_VISUALS[s.state], live);
 }
 
 function stillOr(v: IJobVisual, live: boolean): IJobVisual {

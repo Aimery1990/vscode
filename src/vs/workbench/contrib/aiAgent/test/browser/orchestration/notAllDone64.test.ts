@@ -28,7 +28,7 @@ suite('AI-64 a task that was taken although a test failed', () => {
 			return [task.tone, step.tone, task.icon.id === step.icon.id, b.story().join('\n')];
 		};
 		const failed = await run('has b.txt red');
-		assert.deepStrictEqual(failed.slice(0, 3), ['warn', 'warn', true], String(failed[3]));
+		assert.deepStrictEqual(failed.slice(0, 3), ['bad', 'bad', true], String(failed[3]));
 		const open = await run('win a.txt');
 		assert.deepStrictEqual(open.slice(0, 3), ['ok', 'ok', true], String(open[3]));
 	});

@@ -121,7 +121,7 @@ suite('UI-246 the requirements in stages', () => {
 			action(1), { e: 'req_now', working: ['R1', 'R2'] }, action(2), { e: 'req_now', working: ['R2'] }, action(3), { e: 'req_now', working: ['R1', 'R2', 'R3', 'R4'] }, action(4), { e: 'req_now', working: [] }, action(5)
 		]);
 		assert.deepStrictEqual([[...stepsFor(stepsOfWork(job))].map(([id, all]) => [id, ...all.flatMap(w => w.actions.map(a => a.no))]), [...casesFor(job)].map(([id, all]) => [id, ...all.map(x => x.id)])],
-			[[['R1', 2], ['R2', 2, 3]], [['R1', `${on}/C1`], ['R2', `${on}/C2`]]]);
+			[[['R1', 2], ['R2', 2, 3]], [['R1', `${on}/C1`, `${on}/C4`], ['R2', `${on}/C2`]]]);
 	});
 
 	test('the graph has the stages, what they build on and the check; green is only what was checked', () => {
@@ -143,7 +143,7 @@ suite('UI-246 the requirements in stages', () => {
 		assert.deepStrictEqual(states(...met(1, 3, 4), { e: 'req_state', id: 'R2', state: 'dropped' }), ['met', 'met', 'met']);
 	});
 
-	test('UI-248: some checks of a requirement passed and others gave no result: it is partly checked, not "not checked"', () => {
+	test('UI-248: some checks of a requirement passed and others gave no result: it is partly checked as long as the run goes on; UI-255: when it is over, not checked is one state on every level, and the numbers say the rest', () => {
 		const wants = (n: number, ...doneWhen: string[]): JobEventInput => ({ e: 'req', id: `R${n}`, title: `Point ${n}`, doneWhen, stage: `S${Math.max(1, n - 1)}` });
 		const point = (n: number, r: string): JobEventInput => ({ e: 'case', id: `${on}/C${n}`, covers: r, what: `Point ${n}`, how: 'look', kind: 'new', by: 'verifier' });
 		const got = (n: number, got: 'pass' | 'unclear'): JobEventInput => ({ e: 'got', on, n: 1, id: `${on}/C${n}`, got });
@@ -153,7 +153,9 @@ suite('UI-246 the requirements in stages', () => {
 			point(1, 'R1'), point(2, 'R1'), point(3, 'R2'), point(4, 'R3'),
 			...look, got(1, 'pass'), got(2, 'unclear'), got(3, 'unclear'), got(4, 'pass'), open(1), open(2), { e: 'req_state', id: 'R3', state: 'met' }, open(4), { e: 'end', state: 'done' }
 		])[0];
-		assert.deepStrictEqual(job.requirements.map(r => requirementStands(job, r, false)), ['partly_checked', 'not_checked', 'met', 'not_checked']);
-		assert.deepStrictEqual(stagesOf(job).map(s => s.state), ['partly_checked', 'met', 'not_checked']);
+		assert.deepStrictEqual(job.requirements.map(r => requirementStands(job, r, false)), ['not_checked', 'not_checked', 'met', 'not_checked']);
+		assert.deepStrictEqual(job.requirements.map(r => requirementStands(job, r, true)), ['partly_checked', 'not_checked', 'met', 'not_checked']);
+		assert.deepStrictEqual(stagesOf(job)[0].points, { failed: 0, not_checked: 2, passed: 1 });
+		assert.deepStrictEqual(stagesOf(job).map(s => s.state), ['not_checked', 'met', 'not_checked']);
 	});
 });

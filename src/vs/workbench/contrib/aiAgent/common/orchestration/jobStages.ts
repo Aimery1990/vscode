@@ -2,7 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, IJobTry, leafTasks, outcomeOf } from './jobModel.js';
+import { CaseResult, countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, IJobTry, leafTasks, outcomeOf, planSteps } from './jobModel.js';
+import { failedAtLast, isNoFault } from './jobText.js';
 import { oneLine } from './textParts.js';
 
 /*
@@ -30,11 +31,11 @@ export function lookNow(job: IJob, live: boolean): 'all' | 'corrections' | undef
  * unknown: nobody said anything about it. Before the check: `not_begun`: the AI named others, not this one; `working`: it
  * works on it; `worked_on`: it did before. In the check: `checking`, and `tried`: that is over, and the result is not told yet.
  */
-export type Stands = 'unknown' | 'not_begun' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'partly_checked' | 'not_checked' | 'dropped';
+export type Stands = 'unknown' | 'not_begun' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'partly_checked' | 'not_checked' | 'failed' | 'dropped';
 
 export const STANDS_LABELS: Readonly<Record<Stands, string>> = {
 	unknown: 'Not checked yet', not_begun: 'Not begun', working: 'Working on it', worked_on: 'Worked on, not checked yet', checking: 'Checking', tried: 'Tried, no result yet',
-	correcting: 'Being corrected', met: 'Met', partly: 'Partly met', not_met: 'Not met', partly_checked: 'Partly checked', not_checked: 'Not checked', dropped: 'No longer wanted'
+	correcting: 'Being corrected', met: 'Met', partly: 'Partly met', not_met: 'Not met', partly_checked: 'Partly checked', not_checked: 'Not checked', failed: 'Failed', dropped: 'No longer wanted'
 };
 
 /** Some of its checks passed, though others gave no result. */
@@ -46,6 +47,13 @@ function hasPassed(job: IJob, r: IJobRequirement): boolean {
 export function requirementStands(job: IJob, r: IJobRequirement, live: boolean): Stands {
 	if (r.state === 'dropped') {
 		return 'dropped';
+	}
+	const last = live ? undefined : verdictOf(job, r);
+	if (last) {
+		return last;
+	}
+	if (!live && (r.state === 'partly' || r.state === 'not_met')) {
+		return 'failed';
 	}
 	const { working, worked, checking, checked } = job.reqsNow;
 	const look = lookNow(job, live);
@@ -69,7 +77,7 @@ export function requirementStands(job: IJob, r: IJobRequirement, live: boolean):
 }
 
 const ORDER: readonly (readonly [Stands, string])[] = [
-	['met', 'met'], ['partly', 'partly met'], ['not_met', 'not met'], ['correcting', 'being corrected'], ['checking', 'being checked'], ['tried', 'tried'],
+	['failed', 'failed'], ['met', 'met'], ['partly', 'partly met'], ['not_met', 'not met'], ['correcting', 'being corrected'], ['checking', 'being checked'], ['tried', 'tried'],
 	['working', 'being worked on'], ['worked_on', 'worked on'], ['partly_checked', 'partly checked'], ['not_checked', 'not checked'], ['not_begun', 'not begun'], ['unknown', 'not checked yet']
 ];
 
@@ -94,7 +102,9 @@ export const stageAt = (job: IJob) => job.end || worksOnAll(job) ? undefined : j
 /** How many requirements stand how: "2 not met". */
 export function standsCounts(job: IJob, live: boolean, of: readonly IJobRequirement[] = job.requirements): readonly { readonly stands: Stands; readonly words: string }[] {
 	const all = of.map(r => requirementStands(job, r, live));
-	return ORDER.map(([stands, words]) => ({ stands, words, n: all.filter(x => x === stands).length })).filter(x => x.n).map(({ stands, words, n }) => ({ stands, words: `${n} ${words}` }));
+	// (the worst first)
+	const order = live ? ORDER : [...ORDER].sort((a, b) => Number(b[0] === 'failed') - Number(a[0] === 'failed') || Number(b[0] === 'not_checked') - Number(a[0] === 'not_checked'));
+	return order.map(([stands, words]) => ({ stands, words, n: all.filter(x => x === stands).length })).filter(x => x.n).map(({ stands, words, n }) => ({ stands, words: `${n} ${words}` }));
 }
 
 /** "3 being worked on, 2 worked on, 9 not begun" */
@@ -111,6 +121,8 @@ export interface IStageNow {
 	readonly state: Stands;
 	/** How each of the requirements stands that are still wanted. */
 	readonly each: readonly Stands[];
+	/** UI-255: when the work is over: how the checks of its requirements came out. */
+	readonly points?: IPointCounts;
 }
 
 /** Not "The whole work": with a state behind it that would be read as the state of the job. */
@@ -121,7 +133,8 @@ export function stagesOf(job: IJob, live = !job.end): readonly IStageNow[] {
 	const isKnown = (id: string | undefined) => job.stages.some(s => s.id === id);
 	const now = (id: string, stage: IJobStage | undefined, requirements: readonly IJobRequirement[]): IStageNow => {
 		const each = requirements.map(r => requirementStands(job, r, live)).filter(s => s !== 'dropped');
-		return { id, stage, requirements, each, state: stageStands(job, each, stage, live) };
+		const points = live || !hasResults(job) ? undefined : addedUp(requirements.map(r => pointsFor(job, r)));
+		return { id, stage, requirements, each, state: stageStands(job, each, stage, live), ...(points ? { points } : {}) };
 	};
 	const rest = job.requirements.filter(r => !isKnown(r.stage));
 	return !job.stages.length ? [] : [
@@ -134,7 +147,8 @@ function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | unde
 	const has = (...states: readonly Stands[]) => each.some(s => states.includes(s));
 	const all = (...states: readonly Stands[]) => each.length > 0 && each.every(s => states.includes(s));
 	const isNamed = !!stage && stageAt(job) === stage.id && live;
-	return has('correcting') ? 'correcting'
+	const worst = live ? undefined : has('failed') ? 'failed' : has('not_checked') ? 'not_checked' : undefined;
+	return worst ? worst : has('correcting') ? 'correcting'
 		: has('checking') || has('tried') && !all('tried', 'met') ? 'checking'
 			: has('working') ? 'working'
 				: has('partly', 'not_met') ? all('not_met') ? 'not_met' : 'partly'
@@ -153,6 +167,10 @@ export function stageWords(s: IStageNow): { readonly label?: string; readonly co
 	const total = `${all} requirement${all === 1 ? '' : 's'}`;
 	const part = (count: number, words: string) => count === all ? total : `${count} of ${all} ${words}`;
 	const isNow = s.state === 'working' || s.state === 'checking' ? n(s.state) : 0;
+	if (s.points && (s.state === 'failed' || s.state === 'not_checked')) {
+		const [first, ...others] = pointParts(s.points).map(p => p.words);
+		return others.length ? { label: first, count: others.join(', ') } : first ? { count: first } : { label: STANDS_LABELS[s.state], count: total };
+	}
 	return {
 		...(s.state !== 'unknown' ? { label: STANDS_LABELS[s.state] } : {}),
 		count: isNow ? part(isNow, 'now') : n('met', 'partly', 'not_met', 'partly_checked', 'not_checked', 'correcting') ? part(n('met'), 'met') : n('tried') ? part(n('tried'), 'tried') : n('worked_on') ? part(n('worked_on'), 'worked on') : total
@@ -186,7 +204,8 @@ const addTo = <T>(map: Map<string, T[]>, key: string, value: T) => {
 
 /**
  * The cases of each requirement, by its id. A case has the words of a line of `doneWhen`; when two requirements have the same
- * line, its `covers` says whose it is. One that belongs to none, or to all, is in none.
+ * line, its `covers` says whose it is, and also for one whose words are in no line (something else that was found). One that
+ * belongs to none, or to all, is in none.
  */
 export function casesFor(job: IJob): ReadonlyMap<string, readonly IJobCase[]> {
 	const all = new Map<string, IJobCase[]>();
@@ -195,9 +214,10 @@ export function casesFor(job: IJob): ReadonlyMap<string, readonly IJobCase[]> {
 	wanted.forEach(r => new Set(r.doneWhen).forEach(line => addTo(byLine, line, r)));
 	const step = oneStep(job);
 	for (const c of step ? countedCases(step) : []) {
-		const same = byLine.get(c.what) ?? [];
+		const line = byLine.get(c.what) ?? [];
 		const covers = oneLine(c.covers).replace(/\.\.\.$/, '');
-		const own = same.length > 1 ? same.filter(r => oneLine(r.quote ?? r.title).startsWith(covers)) : same;
+		const same = line.length ? line : wanted.filter(r => covers && oneLine(r.quote ?? r.title).startsWith(covers));
+		const own = line.length > 1 ? line.filter(r => oneLine(r.quote ?? r.title).startsWith(covers)) : same;
 		const mine = own.length ? own : same;
 		if (mine.length < wanted.length || wanted.length === 1) {
 			mine.forEach(r => addTo(all, r.id, c));
@@ -228,3 +248,99 @@ export function triesFor(job: IJob, live: boolean): ReadonlyMap<string, readonly
 
 /** The newest attempt in which a case was tried: a check after the corrections begins without results. */
 export const triedIn = (step: IJobStep, id: string): IJobAttempt | undefined => step.attempts.findLast(a => outcomeOf(a, id));
+
+// ----- how the checks came out in the end (UI-255) -----
+
+/** failed: it was tried and is wrong. not_checked: nobody found anything wrong, but it could not be tried. These two are never mixed. */
+export type PointState = 'failed' | 'not_checked' | 'passed';
+export type IPointCounts = Readonly<Record<PointState, number>>;
+
+const NO_POINTS: IPointCounts = { failed: 0, not_checked: 0, passed: 0 };
+/** The worst first: so they stand in every list. */
+export const POINT_ORDER: readonly PointState[] = ['failed', 'not_checked', 'passed'];
+const POINT_WORDS: Readonly<Record<PointState, string>> = { failed: 'failed', not_checked: 'not checked', passed: 'passed' };
+
+export const pointOf = (got: CaseResult | undefined): PointState => got === 'fail' ? 'failed' : got === 'pass' ? 'passed' : 'not_checked';
+
+/** What stands at the end: the last time it was tried. What failed before and was put right is no failure. */
+export const lastPoint = (step: IJobStep, id: string): PointState => pointOf(outcomeOf(triedIn(step, id), id)?.got);
+
+export const countPoints = (all: readonly PointState[]): IPointCounts => all.reduce((n, x) => ({ ...n, [x]: n[x] + 1 }), NO_POINTS);
+const addedUp = (all: readonly IPointCounts[]): IPointCounts => all.reduce((n, x) => ({ failed: n.failed + x.failed, not_checked: n.not_checked + x.not_checked, passed: n.passed + x.passed }), NO_POINTS);
+
+export const worstOf = (n: IPointCounts): PointState | undefined => POINT_ORDER.find(x => n[x]);
+
+/** "1 failed", "48 not checked", "15 passed" */
+export const pointParts = (n: IPointCounts): readonly { readonly state: PointState; readonly words: string }[] =>
+	POINT_ORDER.filter(x => n[x]).map(state => ({ state, words: `${n[state]} ${POINT_WORDS[state]}` }));
+
+/** Something of the work of one AI was checked at least once. */
+const hasResults = (job: IJob) => !!oneStep(job)?.attempts.some(a => a.check.length > 0);
+
+/** Something that failed, was not checked or passed: the id of a check, or of the task or the requirement when no check says it. */
+export interface IPointAtEnd { readonly id: string; readonly state: PointState }
+
+/** Everything that came out in the end, the worst first. */
+export function pointsAtEnd(job: IJob): readonly IPointAtEnd[] {
+	const step = oneStep(job);
+	const all: IPointAtEnd[] = [];
+	if (step) {
+		if (hasResults(job)) {
+			all.push(...countedCases(step).map(c => ({ id: c.id, state: lastPoint(step, c.id) })));
+		}
+	} else {
+		for (const t of leafTasks(job)) {
+			const mine = planSteps(t).filter(s => s.attempts.some(a => a.check.length)).flatMap(s => stepPoints(s));
+			all.push(...mine, ...(t.state === 'failed' && !mine.some(p => p.state === 'failed') ? [{ id: t.id, state: 'failed' as const }] : []));
+		}
+	}
+	// (a requirement that is not met though each of its checks passed)
+	const isKnown = (r: IJobRequirement) => step ? worstOf(pointsFor(job, r)) !== undefined : all.some(p => p.state === 'failed');
+	all.push(...job.requirements.filter(r => (r.state === 'partly' || r.state === 'not_met') && !isKnown(r)).map(r => ({ id: r.id, state: 'failed' as const })));
+	return POINT_ORDER.flatMap(state => all.filter(p => p.state === state));
+}
+
+/** The tests of a step of a task among several. What the program took as it is counts as passed. */
+function stepPoints(s: IJobStep): IPointAtEnd[] {
+	const last = s.attempts.findLast(a => a.check.length > 0);
+	const failed = failedAtLast(s);
+	return countedCases(s).map(c => {
+		const r = outcomeOf(last, c.id);
+		const state = pointOf(r?.got);
+		const isTaken = s.state === 'accepted' || c.how === 'auto' && !r || isNoFault(s, last, c.id);
+		return { id: c.id, state: isTaken ? 'passed' : state === 'failed' && s.state === 'unproven' && !failed.includes(c) ? 'not_checked' : state };
+	});
+}
+
+/** The checks of the work of one AI, as they stand at the end. Undefined: it is other work, or nothing was checked. */
+export function pointsOfJob(job: IJob): IPointCounts | undefined {
+	return hasResults(job) ? countPoints(pointsAtEnd(job).map(p => p.state)) : undefined;
+}
+
+/** An ended job does not change (Continue begins it again). */
+const casesOfEnded = new WeakMap<IJob, { readonly end: unknown; readonly cases: ReturnType<typeof casesFor> }>();
+
+function casesAtEnd(job: IJob): ReturnType<typeof casesFor> {
+	if (!job.end) {
+		return casesFor(job);
+	}
+	let known = casesOfEnded.get(job);
+	if (known?.end !== job.end) {
+		casesOfEnded.set(job, known = { end: job.end, cases: casesFor(job) });
+	}
+	return known.cases;
+}
+
+export function pointsFor(job: IJob, r: IJobRequirement): IPointCounts {
+	const step = oneStep(job);
+	return step && r.state !== 'dropped' ? countPoints((casesAtEnd(job).get(r.id) ?? []).map(c => lastPoint(step, c.id))) : NO_POINTS;
+}
+
+/** How a requirement stands when the work is over: by its checks. One without checks: by what was said of it. */
+function verdictOf(job: IJob, r: IJobRequirement): Stands | undefined {
+	if (!hasResults(job)) {
+		return undefined;
+	}
+	const worst = worstOf(pointsFor(job, r));
+	return worst === 'passed' ? 'met' : worst ?? (r.state === 'partly' || r.state === 'not_met' ? 'failed' : r.state === 'met' ? 'met' : 'not_checked');
+}

@@ -11,15 +11,16 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { commandInShort } from '../../common/orchestration/commandInShort.js';
 import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJobTry, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
+import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, DID_NOT_PASS, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds, withNames } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
-import { changeOf } from '../../common/orchestration/attemptChange.js';
-import { ITryOf, oneStep, requirementStands, STANDS_LABELS, standsCounts, triesOf } from '../../common/orchestration/jobStages.js';
+import { changeOf, IAttemptChange } from '../../common/orchestration/attemptChange.js';
+import { countPoints, IPointCounts, ITryOf, lastPoint, oneStep, POINT_ORDER, pointOf, pointParts, PointState, pointsOfJob, requirementStands, STANDS_LABELS, standsCounts, triedIn, triesOf, worstOf } from '../../common/orchestration/jobStages.js';
+import { isCut, reasonBeside } from '../../common/orchestration/wholeTexts.js';
 import { changedAgain, IChangedAgain, IToldNow, IWorkStep, stepAtWork, stepsOfWork, toldIn, workStepName } from '../../common/orchestration/oneAiSteps.js';
 import { RepliesNow } from '../../common/orchestration/repliesNow.js';
 import { inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
-import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass, TRY_VISUALS, WORK_STEP_VISUALS } from './jobIcons.js';
+import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, inBetween, jobIcon, JobTone, LEVEL_VISUALS, POINT_VISUALS, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass, TRY_VISUALS, WORK_STEP_VISUALS } from './jobIcons.js';
 import './media/jobView.css';
 
 /*
@@ -64,6 +65,12 @@ export interface IJobScreen {
 	clock(since: number): HTMLElement;
 	/** Since when a tool call runs. */
 	callSince(no: number): number | undefined;
+	/** UI-254: the text with everything whole that was cut in it when it was made. */
+	whole(text: string): string;
+	/** UI-255: when the work is over: how this check (or task, or requirement) stands at the end. Undefined: it does not count, for example it is of a plan that was given up. */
+	atEnd(id: string): PointState | undefined;
+	/** UI-255: goes to the first of these checks, at the next click to the next one. */
+	showNext(ids: readonly string[]): void;
 	/** The replies the conversations wait for. */
 	readonly replies: RepliesNow;
 	/** The phone gets all of it with every change: fewer rows of what goes on. */
@@ -125,9 +132,14 @@ const SHORT_POINT = 90;
 
 /** UI-248: a list whose points may be whole paragraphs. All of each point is there: opened, its line shows it to its end. */
 export function pointsPart(s: IJobScreen, key: string, points: readonly string[]): IKeyedPart[] {
-	const row = (text: string, i: number): IKeyedPart => text.length <= SHORT_POINT ? linkedPart(s, `point ${i}`, 'job-point', text) : fold(s, {
-		key: `${key}:${i}`, cls: 'job-in-short.job-long-point', sig: text, row: () => [rowWords(linked(s, text))], body: () => []
-	});
+	const state = (text: string): PointState => text.includes(DID_NOT_PASS) ? 'failed' : 'not_checked';
+	const icon = (text: string) => jobIcon(POINT_VISUALS[state(text)]);
+	const row = (cut: string, i: number): IKeyedPart => {
+		const text = s.whole(cut);
+		return text.length <= SHORT_POINT ? { key: `point ${i}`, sig: text, create: () => $('div.job-point', undefined, icon(text), ' ', ...linked(s, text)) }
+			: wholeLine(s, `${key}:${i}`, text, () => linked(s, text), () => withNames(s.job, text), () => [icon(text)]);
+	};
+	points = [...points].sort((a, b) => POINT_ORDER.indexOf(state(a)) - POINT_ORDER.indexOf(state(b)));
 	// (a row for one more would be as long as that one)
 	const first = points.length > FIRST_POINTS + 1 ? FIRST_POINTS : points.length;
 	const more = `${points.length - first} more`;
@@ -244,7 +256,8 @@ export function drawLive(s: IJobScreen, row: HTMLElement, now: readonly (Toned |
 const toned = ([words, tone]: Toned) => $(`span.job-toned.${toneClass(tone)}`, undefined, words);
 
 /** The text with the tasks, steps and test cases it names as links; the id of a step or a case is replaced by words a reader knows. */
-export function linked(s: IJobScreen, value: string): Words {
+export function linked(s: IJobScreen, cut: string): Words {
+	const value = s.whole(cut);
 	const out: (HTMLElement | string)[] = [];
 	let at = 0;
 	for (const m of value.matchAll(JOB_IDS)) {
@@ -292,6 +305,15 @@ export function copyButton(s: IJobScreen, key: string, title: string, read: () =
 	return btn;
 }
 
+/** UI-254: copies a text that stands there: the phone has it too. */
+export function copyText(s: IJobScreen, key: string, title: string, text: string): HTMLElement {
+	const btn = copyButton(s, key, title, () => text);
+	if (s.short) {
+		btn.dataset.copies = text;
+	}
+	return btn;
+}
+
 const FIRST_LINES = 3;
 const FIRST_CHARS = 240;
 
@@ -307,15 +329,16 @@ export function longText(s: IJobScreen, key: string, value: string): IKeyedPart[
 	const all = s.isOpen(key);
 	return [
 		textPart('text', 'job-text', all ? whole : `${first} ...`),
-		{ key: 'more', sig: '', create: () => { const more = accLink('', () => s.setOpen(key, !s.isOpen(key))); more.dataset.turns = key; return more; }, update: el => { el.textContent = el.title = all ? 'Show less' : 'Show all'; } }
+		{ key: 'more', sig: '', create: () => { const more = accLink('', () => s.setOpen(key, !s.isOpen(key))); more.dataset.turns = key; return more; }, update: el => { el.textContent = el.title = all ? 'Show less' : 'Show all'; } },
+		...(all ? [{ key: 'copy', sig: whole, create: () => copyText(s, key, 'Copy all of it', whole) }] : [])
 	];
 }
 
 interface IBox {
 	readonly key: string;
 	readonly sig: string;
-	/** What the copy button says. */
-	readonly copies: string;
+	/** What the copy button says. Without it there is none, and all of the text stands there: the row around it has the button. */
+	readonly copies?: string;
 	read(): string | undefined | Promise<string | undefined>;
 	/** What is said when there is no text. */
 	readonly missing?: string;
@@ -328,10 +351,10 @@ function boxPart(s: IJobScreen, b: IBox): IKeyedPart {
 		create: () => {
 			const pre = $('pre.job-box-text', { tabindex: '0' });
 			const hint = accShortenedHint();
-			const el = $('div.job-box', undefined, $('div.job-box-main', undefined, pre, hint), copyButton(s, b.key, b.copies, () => b.read()));
+			const el = $('div.job-box', undefined, $('div.job-box-main', undefined, pre, hint), ...(b.copies ? [copyButton(s, b.key, b.copies, () => b.read())] : []));
 			const show = (value: string | undefined) => {
 				el.classList.toggle('job-box-empty', !value);
-				setShortenedText(pre, value || (b.missing ?? ''), hint);
+				setShortenedText(pre, value || (b.missing ?? ''), hint, b.copies ? undefined : Infinity);
 			};
 			const value = b.read();
 			if (typeof value === 'string' || value === undefined) {
@@ -379,9 +402,10 @@ const callWords = (a: IJobAction): Words => {
 };
 
 function callIcon(s: IJobScreen, a: IJobAction): HTMLElement {
-	const looks = a.state === 'running' && !s.live ? CASE_VISUALS.not_run : ACTION_VISUALS[a.state];
-	// (that something was not allowed must not be overlooked; what was only skipped is no matter)
-	return jobIcon(a.state === 'blocked' && !/^skipped/i.test(a.notRun ?? '') ? { ...looks, tone: 'warn' } : looks);
+	// (UI-255: a command that failed on the way says nothing about how the work came out)
+	const looks = a.state === 'running' && !s.live ? CASE_VISUALS.not_run : a.state === 'failed' && !s.live ? inBetween(ACTION_VISUALS.failed) : ACTION_VISUALS[a.state];
+	// (that something was not allowed must not be overlooked; what was only skipped is no matter. When the work is over yellow is only what was not checked)
+	return jobIcon(a.state === 'blocked' && !/^skipped/i.test(a.notRun ?? '') ? { ...looks, tone: s.live ? 'warn' : 'accent' } : looks);
 }
 
 /** IJobStepHost.callText gave nothing. */
@@ -481,8 +505,14 @@ const MOST_CHANGED = 2;
 /** A word with its icon and a border: seen without reading, and never by its colour alone. */
 const mark = (icon: ThemeIcon, tone: JobTone, words: string) => $(`span.job-mark.${toneClass(tone)}`, undefined, $(`span.job-icon${ThemeIcon.asCSSSelector(icon)}`, { 'aria-hidden': 'true' }), words);
 
-/** A line that says all of itself when it is opened. */
-const wholeLine = (s: IJobScreen, key: string, sig: string, row: () => Words): IKeyedPart => fold(s, { key, cls: 'job-in-short.job-long-point', sig, row, body: () => [] });
+/** A text that is one line until it is opened; then all of it stands there, with a button to copy it. */
+export function wholeLine(s: IJobScreen, key: string, sig: string, title: () => Words, copies: () => string, before: () => Words = () => [], stands: readonly (string | HTMLElement)[] = []): IKeyedPart {
+	const open = s.isOpen(key);
+	return fold(s, {
+		key, cls: 'job-in-short.job-long-point', sig: sigOf(sig, stands.length, open), body: () => [],
+		row: () => [...before(), rowWords(title(), [...stands, ...(open ? [copyText(s, key, 'Copy all of it', copies())] : [])])]
+	});
+}
 
 const NO_WORDS: Readonly<Record<IToldNow['then'], string>> = {
 	acted: 'The AI wrote nothing about it.', answered: 'The AI wrote its answer then.', ended: 'The run ended before the AI went on.', goes_on: 'The AI has not answered yet.'
@@ -496,7 +526,7 @@ function toldMark(s: IJobScreen, a: IJobAttempt, t: IToldNow): IKeyedPart {
 	const words = t.said === undefined ? NO_WORDS[t.then] : t.said ? '' : 'What the AI wrote is protected, so it is not shown.';
 	return group(`told ${a.n}.${t.after}`, 'job-between', [
 		{ key: 'head', sig: sigOf(time, t.why), create: () => $('div.job-between-head', undefined, mark(Codicon.lightbulb, 'judge', 'Told to rethink'), $('span', undefined, `at ${time}: ${t.why}.`)) },
-		words ? textPart('words', 'job-small', words) : wholeLine(s, `told:${a.n}.${t.after}`, t.said!, () => [rowWords([$('span.job-label', undefined, 'The AI then:'), ` ${t.said}`])]),
+		words ? textPart('words', 'job-small', words) : wholeLine(s, `told:${a.n}.${t.after}`, t.said!, () => [$('span.job-label', undefined, 'The AI then:'), ` ${t.said}`], () => t.said!),
 		...(after ? [textPart('after', 'job-small', after)] : [])
 	], { 'data-mark': 'told' });
 }
@@ -512,7 +542,7 @@ function correctionsMark(s: IJobScreen, a: IJobAttempt, isNewest: boolean): IKey
 	const count = isNewest && all.length ? `, ${standsCounts(s.job, s.live, all.map(c => c.r)).map(x => x.words).join(', ')}` : '';
 	return group(`began ${a.n}`, 'job-between', [
 		{ key: 'head', sig: sigOf(time, all.length, count), create: () => $('div.job-between-head', undefined, mark(Codicon.tools, 'verifier', 'Corrections'), $('span', undefined, `after the check, since ${time}${all.length ? `: ${plural(all.length, 'requirement')}${count}` : ''}`)) },
-		...all.map(c => wholeLine(s, `corrects:${a.n}:${c.id}`, sigOf(c.id, c.what || c.r.title, c.stands), () => [rowWords([nameLink(c.id, () => s.reveal(c.id)), ` ${c.what || c.r.title}`], c.stands ? [STANDS_LABELS[c.stands]] : [])]))
+		...all.map(c => wholeLine(s, `corrects:${a.n}:${c.id}`, sigOf(c.id, c.what || c.r.title, c.stands), () => [nameLink(c.id, () => s.reveal(c.id)), ` ${s.whole(c.what || c.r.title)}`], () => `${c.id} ${s.whole(c.what || c.r.title)}`, undefined, c.stands ? [STANDS_LABELS[c.stands]] : []))
 	], { 'data-mark': 'corrections' });
 }
 
@@ -562,7 +592,7 @@ const listGoesOn = (s: IJobScreen, a: IJobAttempt, now: IWorkStep | undefined) =
 export const resultRow = (s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart => stepRow(s, task, step, RESULT_AND_CHECK, '');
 
 /** How the check of one AI stands while the work goes on (what goes on now is told with its time elsewhere). */
-export const checkStands = (s: IJobScreen, step: IJobStep): (string | Toned)[] => standing(s, step, false).map(x => isAtWork(x) ? x.words : x);
+export const checkStands = (s: IJobScreen, task: IJobTask, step: IJobStep): (string | Toned)[] => standing(s, task, step, false).map(x => isAtWork(x) ? x.words : x);
 
 /** The rows to open for a call of one AI. */
 export function wayToWork(s: IJobScreen, no: number): string[] {
@@ -689,22 +719,81 @@ function sameWords(a: IJobAttempt, same: readonly IJobCase[]): string {
 	return `${same.length} same as before${passed === same.length ? '' : `: ${passed ? `${passed} passed, ` : ''}${same.length - passed} not judged`}`;
 }
 
-/** `under`: the row stands under a requirement, with a name of its own there, and says how it stands. */
-export function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase, under?: { readonly key: string; readonly stands: string | Toned }): IKeyedPart {
+/** How checks came out, in the words and colours of every level (UI-255). */
+export const pointWords = (n: IPointCounts): (string | Toned)[] => pointParts(n).map(({ state, words }) => pointToned(state, words));
+const pointToned = (state: PointState, words: string): string | Toned => state === 'passed' ? words : [words, POINT_VISUALS[state].tone];
+const POINT_STANDS: Readonly<Record<PointState, string>> = { failed: 'failed', not_checked: 'not checked', passed: 'passed' };
+
+/** The work of one AI is over, and it was checked: undefined: it goes on, or it is other work. */
+const pointsAtLast = (s: IJobScreen, step: IJobStep): IPointCounts | undefined => !s.live && isOneAi(s, step) ? pointsOfJob(s.job) : undefined;
+
+/** What stands in the body of a check, one after the other. */
+interface ICaseFact { readonly name: string; readonly label: string; readonly text: string; readonly isBox?: boolean }
+
+export interface ICaseUnder {
+	/** The name of the row there. */
+	readonly key: string;
+	/** How it stands while the work goes on. */
+	readonly stands?: string | Toned;
+	/** The commands that were tried for it. */
+	readonly tries?: readonly ITryOf[];
+}
+
+/** `under`: the row stands in a place of its own, for example under a requirement. */
+export function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase, under?: ICaseUnder): IKeyedPart {
 	const got = outcomeOf(a, c.id);
 	const now = testAt(s, step, a, c, !!got);
 	const from = stepOfId(c.id) === step.id ? 0 : planSteps(task).findIndex(x => x.id === stepOfId(c.id)) + 1;
 	const words = said(from ? `from step ${from}` : '', c.out && a !== currentAttempt(step) ? 'taken out later' : '', isStillCounting(got) ? 'not run again' : '', HOW_WORDS[c.how]);
-	const stands = under ? [under.stands] : [];
+	const isLast = !!under || a === currentAttempt(step) && isInPlan(task, step);
+	const end = !s.live && isLast && s.atEnd(c.id) === pointOf(got?.got) ? pointOf(got?.got) : undefined;
+	// (what came out in between is no result: what is wrong at the end stands in red, and nothing else)
+	const isPast = !end && (!s.live || !isLast);
+	const stands = end ? [pointToned(end, POINT_STANDS[end])] : under?.stands ? [under.stands] : [];
 	const old = c.replaces ? caseIn(task, c.replaces) : undefined;
 	// (a reason may name another test)
 	const reason = (text: string) => wholeIds(task, step.id, text);
 	const late = !c.late ? '' : old ? `Added later instead of "${old.what}"${old.out ? `: ${reason(old.out.why)}` : ''}` : 'Added later: the work had begun already';
+	const visual = end ? POINT_VISUALS[end] : now ? now.waits ? WAITS : TESTED_NOW : got ? isPast ? inBetween(CASE_VISUALS[got.got]) : CASE_VISUALS[got.got] : NOT_TESTED;
+	const key = under?.key ?? caseKey(step, a, c.id);
+	const open = s.isOpen(key);
+	const what = open ? s.whole(c.what) : c.what;
+	const facts = open ? caseFacts(s, c, what, got && { ...got, why: got.why && s.whole(reason(got.why)) }, !!end || isPast) : [];
+	const copies = () => withNames(s.job, [
+		what, ...facts.map(f => `${f.label}:${f.text.includes('\n') ? '\n' : ' '}${f.text}`),
+		...(under?.tries?.length ? ['Commands that were tried for it:', ...new Set(under.tries.map(x => x.t.command + (x.t.notRun ? `\n(not run: ${x.t.notRun})` : '')))] : [])
+	].join('\n'));
 	return fold(s, {
-		key: under?.key ?? caseKey(step, a, c.id), cls: 'job-case', attrs: { 'data-case': c.id, 'data-got': got?.got ?? '' }, sig: sigOf(c.what, got?.got, stands, words, late, now),
-		row: () => [jobIcon(now ? now.waits ? WAITS : TESTED_NOW : got ? CASE_VISUALS[got.got] : NOT_TESTED), rowWords([c.what], [...(now ? nowParts(s, now) : []), ...stands, ...words], linked(s, late))],
-		body: () => caseFacts(s, c, got && { ...got, why: got.why && reason(got.why) })
+		key, cls: 'job-case', attrs: { 'data-case': c.id, 'data-got': got?.got ?? '' }, sig: sigOf(what, visual.icon.id, visual.tone, stands, words, late, now, open && [facts, under?.tries?.length]),
+		row: () => [jobIcon(visual), rowWords([what], [...(now ? nowParts(s, now) : []), ...stands, ...words, ...(open ? [copyText(s, key, 'Copy all of this check', copies())] : [])], linked(s, late))],
+		body: () => facts.flatMap(f => f.isBox ? fact(f.name, f.label, [boxPart(s, { key: `${f.name} ${c.id}`, sig: f.text, read: () => f.text })]) : textFact(s, f.name, f.label, f.text))
 	});
+}
+
+/** UI-255: every check of the work of one AI that is over: what failed, what could not be checked, and the others in a row that opens. */
+export function pointRows(s: IJobScreen, task: IJobTask, step: IJobStep, at: string): IKeyedPart[] {
+	const all = countedCases(step);
+	const of = (state: PointState) => all.filter(c => lastPoint(step, c.id) === state);
+	const row = (c: IJobCase) => caseRow(s, task, step, triedIn(step, c.id) ?? currentAttempt(step), c, { key: pointKey(at, c.id), tries: triesOfCase(s, step, c.id) });
+	const [open, passed] = [of('not_checked'), of('passed')];
+	const first = open.length > FIRST_POINTS + 1 ? FIRST_POINTS : open.length;
+	const more = `${open.length - first} more not checked`;
+	const others = plural(passed.length, 'check').replace(/$/, ' passed');
+	return [
+		...of('failed').map(row), ...open.slice(0, first).map(row),
+		...(first < open.length ? [fold(s, { key: `${at}:more`, cls: 'job-same', sig: more, row: () => [jobIcon(POINT_VISUALS.not_checked), rowWords([toned([more, 'warn'])])], body: () => open.slice(first).map(row) })] : []),
+		...(passed.length ? [fold(s, { key: `${at}:passed`, cls: 'job-same', sig: others, row: () => [jobIcon(POINT_VISUALS.passed), rowWords([others])], body: () => passed.map(row) })] : [])
+	];
+}
+
+const pointKey = (at: string, id: string) => `${at}:${id}`;
+const triesOfCase = (s: IJobScreen, step: IJobStep, id: string) => step.attempts.flatMap(a => triesOf(s.job, a, s.live)).filter(x => x.t.cases.includes(id));
+
+/** The rows to open for a check in the list of `pointRows`, itself with them. */
+export function wayToPoint(step: IJobStep, at: string, id: string): string[] {
+	const state = lastPoint(step, id);
+	const open = countedCases(step).filter(c => lastPoint(step, c.id) === 'not_checked').map(c => c.id);
+	return [...(state === 'passed' ? [`${at}:passed`] : open.length > FIRST_POINTS + 1 && open.indexOf(id) >= FIRST_POINTS ? [`${at}:more`] : []), pointKey(at, id)];
 }
 
 /** What is done with this test now. A test nobody can run is done while the Verifier reads the work. */
@@ -720,20 +809,22 @@ function testAt(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, c: IJ
 	return c.how === 'look' && !isDone && readingNow(s.job, step) ? { words: 'being read', waits: false } : undefined;
 }
 
-function caseFacts(s: IJobScreen, c: IJobCase, got: ICaseOutcome | undefined): IKeyedPart[] {
+function caseFacts(s: IJobScreen, c: IJobCase, what: string, got: ICaseOutcome | undefined, isOver: boolean): ICaseFact[] {
 	const before = caseBeforeWords(c);
 	const beforeWhy = c.before?.got === 'fail' || c.before?.got === 'pass' ? c.before.why : undefined;
 	const time = got?.ms !== undefined ? ` (${formatRunDuration(got.ms)})` : '';
+	const said = got && (isOver ? capital(POINT_STANDS[pointOf(got.got)]) : CASE_RESULT_LABELS[got.got]);
+	const why = got?.why && reasonBeside(what, got.why);
+	const one = (name: string, label: string, text: string | undefined, isBox?: true): ICaseFact[] => text ? [{ name, label, text, isBox }] : [];
 	return [
-		...textFact(s, 'covers', 'Proves', c.covers === c.what ? undefined : c.covers),
-		...(c.how === 'command' && c.command
-			? fact('how', 'Command', [boxPart(s, { key: `command ${c.id}`, sig: c.command, copies: 'Copy the command', read: () => c.command })])
-			// (the name of a file stays as it is)
-			: textFact(s, 'how', 'Test', c.how === 'file' ? caseHowWords(c) : capital(caseHowWords(c)))),
-		...textFact(s, 'by', 'Comes from', c.by === 'criteria' ? 'The plan itself: the Verifier wrote no test for it' : c.by === 'program' && c.how !== 'auto' ? 'Added by AnyAgent' : undefined),
-		...textFact(s, 'before', 'Before', before && `${capital(before)}${beforeWhy ? `: ${beforeWhy}` : ''}`),
-		...textFact(s, 'now', 'Now', got && `${CASE_RESULT_LABELS[got.got]}${time}${got.why ? `: ${got.why}` : ''}`),
-		...fact('evidence', 'Shown by', got?.evidence ? [boxPart(s, { key: `evidence ${c.id}`, sig: got.evidence, copies: 'Copy what shows it', read: () => got.evidence })] : [])
+		...one('covers', 'Proves', c.covers === c.what ? undefined : s.whole(c.covers)),
+		// (the name of a file stays as it is)
+		...(c.how === 'command' && c.command ? one('how', 'Command', c.command, true) : one('how', 'Test', c.how === 'file' ? caseHowWords(c) : capital(caseHowWords(c)))),
+		...one('by', 'Comes from', c.by === 'criteria' ? 'The plan itself: the Verifier wrote no test for it' : c.by === 'program' && c.how !== 'auto' ? 'Added by AnyAgent' : undefined),
+		...one('before', 'Before', before && `${capital(before)}${beforeWhy ? `: ${beforeWhy}` : ''}`),
+		...one('now', 'Now', said && `${said}${time}${why ? `: ${why}` : ''}`),
+		...one('evidence', 'Shown by', got?.evidence, true),
+		...one('cut', 'Note', isOver && isCut(what) ? 'The end of the first line was not saved in this run.' : undefined)
 	];
 }
 
@@ -795,9 +886,13 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 	const newest = a === currentAttempt(step);
 	const now = s.live && newest ? testNow(s.job, step) ?? readingNow(s.job, step) : undefined;
 	const cases = casesOf(task, step, a);
-	const same = cases.filter(c => sameAsBefore(step, a).has(c.id));
+	// (what was not checked is never hidden when the work is over)
+	const same = cases.filter(c => sameAsBefore(step, a).has(c.id) && (s.live || outcomeOf(a, c.id)?.got === 'pass'));
 	const failed = cases.filter(c => outcomeOf(a, c.id)?.got === 'fail');
 	const rows = (key: string, of: readonly IJobCase[]) => of.length ? [group(key, 'job-cases', of.map(c => caseRow(s, task, step, a, c)))] : [];
+	const isEnd = newest && !!pointsAtLast(s, step);
+	// (while the work goes on no row changes its place)
+	const byResult = (of: readonly IJobCase[]) => s.live ? of : POINT_ORDER.flatMap(state => of.filter(c => pointOf(outcomeOf(a, c.id)?.got) === state));
 	const first = newest ? cases.filter(c => !c.late && !isOfText(c)).map(c => c.at).sort()[0] : undefined;
 	const out = newest ? step.cases.filter(c => c.out) : [];
 	return [
@@ -808,9 +903,8 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 		}] : a?.checking && f.text ? [textPart('words', 'job-text', f.text)] : a?.check.length ? [] : [textPart('words', 'job-none', f.none ?? '')]),
 		...tryParts(s, step, a),
 		// (a row never changes its place: a case that failed goes to the group above the others)
-		...rows('failed', failed),
-		...rows('cases', cases.filter(c => !failed.includes(c) && !same.includes(c))),
-		...(same.length ? [fold(s, { key: sameKey(step, a!), cls: 'job-same', sig: sameWords(a!, same), row: () => [rowWords([sameWords(a!, same)])], body: () => rows('cases', same) })] : []),
+		...(isEnd ? [group('points', 'job-cases', pointRows(s, task, step, `p:${step.id}:check`))] : [...rows('failed', failed), ...rows('cases', byResult(cases.filter(c => !failed.includes(c) && !same.includes(c))))]),
+		...(same.length && !isEnd ? [fold(s, { key: sameKey(step, a!), cls: 'job-same', sig: sameWords(a!, same), row: () => [rowWords([sameWords(a!, same)])], body: () => rows('cases', same) })] : []),
 		...(first ? [textPart('written', 'job-small', `Written before the work began, at ${formatClockTime(Date.parse(first))}`)] : []),
 		...(out.length ? [fold(s, {
 			key: outKey(step), cls: 'job-out', sig: String(out.length), row: () => [rowWords([`Taken out (${out.length})`])],
@@ -829,6 +923,10 @@ function verifierState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined
 	if (now) {
 		// (while a test runs its row has the time)
 		return testNow(s.job, step) ? now.words : reply?.part ? { ...now, words: `${now.words}, ${replyWords(reply, true)}` } : now;
+	}
+	const points = a === currentAttempt(step) ? pointsAtLast(s, step) : undefined;
+	if (points) {
+		return pointParts(points).map(p => p.words).join(', ');
 	}
 	return a?.checking && s.live && !decidingNow(s.job, step) ? 'testing' : a?.check.length ? `${passedWords(a)} passed` : '';
 }
@@ -871,13 +969,23 @@ function judgeState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): 
 /** The page of one AI calls them checks everywhere. */
 const checksWords = (a: IJobAttempt | undefined) => testsWords(a).replace(/\btest/g, 'check');
 
+/** Not a step of a plan that was given up. */
+const isInPlan = (task: IJobTask, step: IJobStep) => planSteps(task).includes(step);
+const notCheckedIn = (s: IJobScreen, task: IJobTask, step: IJobStep) => s.live || !isInPlan(task, step) ? 0 : casesOf(task, step, currentAttempt(step)).filter(c => s.atEnd(c.id) === 'not_checked' && outcomeOf(currentAttempt(step), c.id)?.got !== 'pass').length;
+/** Nothing in it is wrong at the end: it is of a plan that was given up, or what failed was put right by another step. */
+const isSettled = (s: IJobScreen, task: IJobTask, step: IJobStep) => !s.live && !pointsAtLast(s, step) && task.state !== 'failed' && !step.cases.some(c => s.atEnd(c.id) === 'failed');
+
 /** How a step stands, for the right side of its row. */
-function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Toned | IAtWork)[] {
+function standing(s: IJobScreen, task: IJobTask, step: IJobStep, waits: boolean): (string | Toned | IAtWork)[] {
+	const points = pointsAtLast(s, step);
+	if (points) {
+		return pointWords(points);
+	}
 	const a = currentAttempt(step);
 	const tries = a && step.attempts.length > 1 ? `attempt ${a.n}` : '';
 	const tests = testsWords(a);
 	const decision = decisionToned(a);
-	const unproven: string | Toned = failedAtLast(step).length ? ['not all done', 'warn'] : 'done conditionally';
+	const unproven: string | Toned = failedAtLast(step).length ? [`${failedAtLast(step).length} failed`, 'bad'] : notCheckedIn(s, task, step) ? [`${notCheckedIn(s, task, step)} not checked`, 'warn'] : 'done conditionally';
 	// (at the end the tests of finished steps run once more)
 	if (s.live && testNow(s.job, step) && FINISHED_STEPS.includes(step.state)) {
 		return [stepNow(s.job, step), ...said(tries)];
@@ -909,8 +1017,10 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	const a = currentAttempt(step);
 	// (what goes on is told by the steps of its work, not by the row about the check)
 	const isAhead = s.live && !waits && !!a && !a.report && !a.checking && isOneAi(s, step);
-	const visual = isAhead ? NOT_TESTED : stepVisual(step, s.live && !waits);
-	const stands = isAhead ? ['not yet'] : standing(s, step, waits);
+	const points = pointsAtLast(s, step);
+	const worst = points && worstOf(points);
+	const visual = isAhead ? NOT_TESTED : worst ? LEVEL_VISUALS[worst] : isSettled(s, task, step) ? withoutRed(stepVisual(step, false)) : stepVisual(step, s.live && !waits);
+	const stands = isAhead ? ['not yet'] : standing(s, task, step, waits).map(x => typeof x !== 'string' && !isAtWork(x) && x[1] === 'bad' && isSettled(s, task, step) ? x[0] : x);
 	const now = stands.some(isAtWork) ? stands : undefined;
 	const open = notChecked(step);
 	// (what one AI left open stands above its steps: JobView.judged)
@@ -946,6 +1056,8 @@ function stepBody(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 	];
 }
 
+const withoutRed = (v: IJobVisual) => v.tone === 'bad' ? inBetween(v) : v;
+
 const beganWords = (a: IJobAttempt) => `${ATTEMPT_LABELS[a.start]} at ${formatClockTime(Date.parse(a.at))}`;
 
 /** The work of one AI goes on: nothing is tried a second time from its start. */
@@ -956,16 +1068,28 @@ function newestAttempt(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPar
 	const a = currentAttempt(step);
 	const change = a && changeOf(step, a);
 	return group('attempt', 'job-attempt', [
-		...(change ? [textPart('change', 'job-change', change.line)] : []),
+		...(change ? [changePart(s, change, !s.live, isInPlan(task, step))] : []),
 		...(a && step.attempts.length > 1 ? [textPart('began', 'job-small', isOneAi(s, step) ? beganAgain(a) : `Attempt ${a.n}: ${beganWords(a)}`)] : []),
 		rolePanels(s, task, step, a)
 	], { 'data-n': String(a?.n ?? 0) });
 }
 
+/** What is different from the attempt before; of work that is over each part leads to its checks (UI-255). */
+function changePart(s: IJobScreen, change: IAttemptChange, isOver: boolean, counts: boolean): IKeyedPart {
+	return {
+		key: 'change', sig: sigOf(change.line, change.parts, isOver, change.parts.map(p => p.ids.map(id => s.atEnd(id)))),
+		create: () => $('div.job-change', undefined, ...(isOver && change.parts.length ? change.parts.flatMap(({ words, state, ids }, i) => [
+			...(i ? [', '] : []), $(`span.job-toned.${toneClass(counts && ids.some(id => s.atEnd(id) === state) ? POINT_VISUALS[state].tone : 'muted')}`, undefined, accLink(words, () => s.showNext(ids), 'Show the check. Click again for the next one'))
+		]) : [change.line]))
+	};
+}
+
 function earlierAttempt(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt): IKeyedPart {
 	const one = isOneAi(s, step);
 	const name = step.attempts[step.attempts.indexOf(a) + 1]?.start === 'retry' ? 'The check before the corrections' : RESULT_AND_CHECK;
-	const words = one ? said(checksWords(a) || 'interrupted') : said<string | Toned>(testsWords(a), decisionToned(a) || 'interrupted');
+	const wasThen = pointParts(countPoints(a.check.map(r => pointOf(r.got)))).map(p => p.words).join(', ');
+	// (how it was then: no colour, that is for how it is now)
+	const words = one ? [wasThen ? `then: ${wasThen}` : 'interrupted'] : said<string | Toned>(testsWords(a), a.judgment ? decisionWords(a.judgment).label : 'interrupted');
 	const change = one ? undefined : changeOf(step, a)?.line;
 	return fold(s, {
 		key: attemptKey(step, a), cls: 'job-attempt', attrs: { 'data-n': String(a.n) }, sig: sigOf(a.start, a.at, name, words, change),
@@ -1001,7 +1125,7 @@ function rolePanels(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 			field('check', check, checkParts(s, task, step, a, check))
 		]),
 		panel('judge', 'decides', !!j && j.by !== 'rule', judgeState(s, step, a), [
-			field('progress', progress, j ? [{ key: 'progress', sig: j.progress, create: () => $('div.job-progress', undefined, jobIcon(PROGRESS_VISUALS[j.progress]), $('span', undefined, progressWords(j.progress))) }] : []),
+			field('progress', progress, j ? [{ key: 'progress', sig: j.progress, create: () => $('div.job-progress', undefined, jobIcon(s.live && a === currentAttempt(step) ? PROGRESS_VISUALS[j.progress] : inBetween(PROGRESS_VISUALS[j.progress])), $('span', undefined, progressWords(j.progress))) }] : []),
 			field('decision', decision, decisionParts(s, task, step, a, decision))
 		])
 	]);

@@ -400,7 +400,7 @@ suite('Agent engine: the view of a job', () => {
 		const v = show(smallJob(undefined, id()).add(1, ...['Not allowed (no answer in 10 s)', 'Skipped (already read)'].map((notRun, i): JobEventInput => ({ e: 'action', on, n: 1, no: 3 + i, tool: 'anyagent_read_file', target: `f${i}`, state: 'blocked', ms: 5, notRun }))).source(false), { runText: () => 'The state of the run and its diffs' });
 		v.click('.job-all-calls > summary');
 		const rows = v.all('.job-all-calls .job-call').slice(2);
-		assert.deepStrictEqual(rows.map(r => [/not allowed|skipped/i.exec(r.textContent!)?.[0].toLowerCase(), !!r.querySelector(`.${toneClass('warn')}`)]), [['not allowed', true], ['skipped', false]]);
+		assert.deepStrictEqual(rows.map(r => [/not allowed|skipped/i.exec(r.textContent!)?.[0].toLowerCase(), !!r.querySelector(`.${toneClass('accent')}`)]), [['not allowed', true], ['skipped', false]]);
 		v.click('.job-head .job-copy');
 		await timeout(0);
 		assert.ok(/\nThe run\nThe state of the run and its diffs\n[^]*\nAll steps\n/.test(v.copied[0]) && /not allowed/i.test(v.copied[0].split('All steps')[1]), v.copied[0]);
@@ -577,7 +577,7 @@ suite('Agent engine: the view of a job', () => {
 		]);
 		const closed = v.texts('.job-in-short');
 		v.click('.job-in-short > summary');
-		assert.deepStrictEqual([closed, v.one('.job-in-short > .job-body')?.textContent], [['Missing: thing number 0 was tried and is wrong'], `Missing: ${long}`]);
+		assert.deepStrictEqual([closed, v.texts('.job-in-short'), v.all('.job-in-short > summary .job-copy').length], [[`Missing: ${long}`], [`Missing: ${long}`], 1], 'closed it is one line; opened, all of it with a button to copy it');
 	});
 
 	/** One AI does all of it: four requirements, three of them in two stages. */
@@ -607,7 +607,7 @@ suite('Agent engine: the view of a job', () => {
 		]);
 		assert.strictEqual(v.one('.job-graph')!.dataset.direction, 'right', 'the stages are a row, also in a narrow card');
 		assert.deepStrictEqual([v.all('.job-mode').length, v.all('.job-node').map(el => [textOf(el.querySelector('.job-node-title')), textOf(el.querySelector('.job-node-label'))])],
-			[0, [['Stage 1 The data', 'Partly met'], ['Stage 2 The page', 'Met'], ['Check', '1 of 4 not met']]]);
+			[0, [['Stage 1 The data', 'Partly met'], ['Stage 2 The page', 'Met'], ['Check', '1 failed']]]);
 		v.click('.job-node[data-stage="Stage 2"]');
 		v.click('.job-node[data-check="Check"]');
 		assert.deepStrictEqual([seen()[1].slice(0, 9), v.all('.job-detail [data-req]').map(el => el.dataset.req)], ['v Stage 2', ['R2']], 'a click on a stage opens it below; the check says what is wrong');
@@ -763,7 +763,7 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, act(2, 5), { e: 'changed', on, n: 2, files: [{ path: 'src/a.ts', change: 'changed' }] }, { e: 'report', on, n: 2, by: 'text', text: 'done' }, met(1), { e: 'req_state', id: 'R2', state: 'partly', missing: 'Still half' }, { e: 'end', state: 'not_done' });
 		v.view.draw(s.source(false));
 		assert.deepStrictEqual(marks().slice(1), [
-			['corrections', 'Correctionsafter the check, since 0:00: 2 requirements, 1 met, 1 partly met', 'R1 It is blueMet', 'R2 Only halfPartly met'],
+			['corrections', 'Correctionsafter the check, since 0:00: 2 requirements, 1 failed, 1 met', 'R1 It is blueMet', 'R2 Only halfFailed'],
 			['told', 'Told to rethinkat 0:00: The last calls brought nothing new.', 'The AI wrote nothing about it.', 'Step 5 came after that.']
 		]);
 		// the step before the check whose file was changed again says so, and leads there; what was only built is not said
@@ -792,26 +792,25 @@ suite('Agent engine: the view of a job', () => {
 		const v = show(s.source(false));
 		const passed = s.job.tasks[0].steps[0].cases.length - 15;
 		assert.deepStrictEqual([v.texts('.job-kind'), v.all('details[open]').length, v.all('.job-work-step, .job-point, .job-long-point, .job-req').length], [
-			['Requirements1 met1 not met2 not checked yet', `Checks${passed} passed1 failed14 could not be judged`, 'Steps20 steps20 actions0 s1 action failed'], 0, 0
+			['Requirements1 failed3 met', `Checks1 failed14 not checked${passed} passed`, 'Steps20 steps20 actions0 s1 action failed on the way'], 0, 0
 		]);
-		assert.deepStrictEqual(v.all('.job-kind .job-toned').map(el => [textOf(el), el.classList.contains(toneClass('bad'))]), [['1 not met', true], ['1 failed', true], ['14 could not be judged', false]]);
+		assert.deepStrictEqual(v.all('.job-kind .job-toned').map(el => [textOf(el), el.classList.contains(toneClass('bad'))]), [['1 failed', true], ['1 failed', true], ['14 not checked', false]]);
 
 		v.kind('checks');
-		assert.deepStrictEqual([v.texts('.job-judged > .job-text').length, v.all('.job-judged > .job-point').length, v.all('.job-judged > .job-long-point').length, v.texts('.job-judged > .job-same')], [0, 1, 9, ['5 more']], 'the line above says how many');
-		assert.ok(textOf(v.one('.job-long-point')).includes(long), 'all of its text is there');
-		v.click('.job-judged > .job-same > summary');
-		v.click('.job-judged > .job-same .job-long-point > summary');
-		assert.deepStrictEqual([v.all('.job-long-point').length, v.all('.job-long-point[open]').length], [14, 1]);
+		assert.deepStrictEqual([v.all('.job-cases > .job-case').map(el => el.dataset.got).join(' '), v.texts('.job-cases > .job-same')], [`fail${' unclear'.repeat(10)}`, ['4 more not checked', '3 checks passed']], 'what failed first, then what was not checked');
+		v.click('.job-cases > .job-same > summary');
+		v.click('.job-cases > .job-same .job-case > summary');
+		assert.ok(textOf(v.one('.job-case[open]')).includes(long), 'all of its text is there');
 		// what is open stays, when it is drawn again and on a page that is opened again
 		s.add(1, { e: 'note', text: 'x' });
 		v.view.draw(s.source(false));
 		const open = (of: typeof v) => of.all('details[open]').map(d => d.dataset.row);
-		assert.deepStrictEqual([open(v), open(show(s.source(false)))], [['n:checks', 'j:T1:more', 'j:T1:10'], ['n:checks', 'j:T1:more', 'j:T1:10']]);
+		assert.deepStrictEqual([open(v), open(show(s.source(false)))], [['n:checks', 'p:end:more', `p:end:${on}/C20`], ['n:checks', 'p:end:more', `p:end:${on}/C20`]]);
 		v.kind('checks');
 		assert.strictEqual(v.all('details[open]').length, 0);
 
 		// a link still finds its place in a closed line
-		assert.deepStrictEqual([v.view.reveal('R2'), v.one('.job-target')?.dataset.row, v.view.reveal(`${on}/C2`), v.one('.job-target')?.dataset.row, v.view.revealCall(3), v.one('.job-target')?.dataset.row], [true, 'r:R2', true, `p:${on}:check:${on}/C2`, true, 'c:3']);
+		assert.deepStrictEqual([v.view.reveal('R2'), v.one('.job-target')?.dataset.row, v.view.reveal(`${on}/C2`), v.one('.job-target')?.dataset.row, v.view.revealCall(3), v.one('.job-target')?.dataset.row], [true, 'r:R2', true, `p:end:${on}/C2`, true, 'c:3']);
 		// one state, one word: the line of the goal has the word of the card; "things to look at" leads to the checks
 		assert.deepStrictEqual([v.texts('.job-state'), v.view.hasChecks, v.view.revealChecks(), v.one('.job-target')?.dataset.row], [['Done conditionally'], true, true, 'n:checks']);
 		// where there is room they are open, and can be closed
@@ -839,7 +838,7 @@ suite('Agent engine: the view of a job', () => {
 	test('UI-248: several tasks: one closed line that tells what went wrong, also a requirement that is not met', () => {
 		const v = show(endedJob(undefined, id()).source(false));
 		assert.deepStrictEqual([v.texts('.job-kind'), v.all('.job-kind .job-toned').map(el => el.classList.contains(toneClass('bad'))), v.all('.job-task').length],
-			[['Tasks3 of 6 tasks done, 1 conditionally, 1 waiting, 1 failed, 1 not needed1 requirement partly met1 requirement not met'], [true, false, true], 0]);
+			[['Tasks3 of 6 tasks done, 1 conditionally, 1 waiting, 1 failed, 1 not needed1 failed2 not checked2 requirements failed'], [true, true, false, true], 0]);
 		assert.ok(v.view.reveal('T3'));
 		assert.strictEqual(v.one('.job-target')?.dataset.row, 't:T3');
 	});

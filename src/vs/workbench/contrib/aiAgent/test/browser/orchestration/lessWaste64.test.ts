@@ -73,8 +73,8 @@ suite('AI-64 less waste', () => {
 		// (nor does it look like it: not the calm green of what only could not be checked)
 		const { label, group } = taskNow(r.job, r.job.tasks[0]);
 		const step = planSteps(r.job.tasks[0])[0];
-		assert.deepStrictEqual([label, group, jobSummaryLine(r.job)], ['Not all done', 'partly', '1 of 2 tasks done, 1 not all done']);
-		assert.ok(b.store.events.some(e => e.e === 'step_state' && e.id === step.id && /not all done: It says red/i.test(historyLine(r.job, e)?.text ?? '')));
+		assert.deepStrictEqual([label, group, jobSummaryLine(r.job)], ['Failed', 'partly', '1 of 2 tasks done, 1 failed']);
+		assert.ok(b.store.events.some(e => e.e === 'step_state' && e.id === step.id && /failed: It says red/i.test(historyLine(r.job, e)?.text ?? '')));
 	});
 
 	test('one task that could not do it: Continue works on it once more', async () => {
@@ -158,7 +158,7 @@ suite('AI-64 less waste', () => {
 
 	test('a failure stays one when the test gives no result at the end', async () => {
 		const { b, r } = await slow(1, k => k < 4 ? 'fail' : 'stopped', { judge: () => judged('retry', { next: 'Finish it' }), work: { T1: [1, 2, 3].flatMap(i => [act(write('a.txt', `red ${i}`)), say('Red.')]), T2: [act(write('b.txt', 'red')), say('Red.')], T3: [act(write('c.txt', 'red')), say('Red.')] } });
-		assert.deepStrictEqual([r.stopReason === 'done', states(r.job), taskNow(r.job, r.job.tasks[0]).label], [false, ['partly'], 'Not all done'], b.story().join('\n'));
+		assert.deepStrictEqual([r.stopReason === 'done', states(r.job), taskNow(r.job, r.job.tasks[0]).label], [false, ['partly'], 'Failed'], b.story().join('\n'));
 	});
 
 	const plan = (...lines: readonly string[]) => act({ name: 'submit_plan', args: { steps: lines.map(l => ({ title: l, why: 'It is needed', files: ['a.txt'], expected: [l], gives: [] })) } });
@@ -171,7 +171,7 @@ suite('AI-64 less waste', () => {
 			work: { T1: [plan('a.txt says red', 'a.txt says big'), act(write('a.txt', 'red')), say('red'), ...[1, 2, 3].flatMap(i => [act(write('a.txt', `big ${i}`)), say('big')])], T2: [act(write('b.txt', 'red')), say('red')], T3: [4, 5, 6].flatMap(i => [act(write('a.txt', `big ${i}`)), say('red')]) }
 		});
 		const r = await b.run();
-		assert.deepStrictEqual([r.stopReason === 'done', planSteps(r.job.tasks[0]).map(s => s.state), taskNow(r.job, r.job.tasks[0]).label, states(r.job)], [false, ['unproven', 'accepted'], 'Not all done', ['partly']], b.story().join('\n'));
+		assert.deepStrictEqual([r.stopReason === 'done', planSteps(r.job.tasks[0]).map(s => s.state), taskNow(r.job, r.job.tasks[0]).label, states(r.job)], [false, ['unproven', 'accepted'], 'Failed', ['partly']], b.story().join('\n'));
 		assert.ok(/a\.txt says red[^\n]*it did not pass/.test(r.finalText), r.finalText);
 		assert.ok(/Not all of it is done: a\.txt says red[^\n]*it did not pass/.test(b.readBy('T2')), b.readBy('T2'));
 	});
