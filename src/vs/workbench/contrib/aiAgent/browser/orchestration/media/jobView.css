@@ -1267,3 +1267,24 @@
 .job-part > .job-work-step:not([open]) > summary .job-note {
 	display: none;
 }
+
+/* the command of the check that runs now: its place is there while the check goes on */
+.job-try-now {
+	min-width: 0;
+	min-height: 21px;
+}
+
+.job-try-now > .job-try:not([open]) > summary .job-words,
+.job-try-now > .job-try:not([open]) > summary .job-aside {
+	flex-wrap: nowrap;
+}
+
+.job-try-now > .job-try:not([open]) > summary .job-aside {
+	flex: none;
+}
+
+.job-try-now > .job-try:not([open]) > summary .job-title {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}

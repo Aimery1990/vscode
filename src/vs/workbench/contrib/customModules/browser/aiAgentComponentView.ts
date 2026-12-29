@@ -1846,6 +1846,11 @@ function lookButton(view: IRunView, n: number, inJob: boolean): HTMLElement {
 	return button;
 }
 
+/** UI-252: what changes while the run goes on is one line: nothing below it moves. */
+const ONE_LINE = 'overflow: hidden; white-space: nowrap; text-overflow: ellipsis;';
+/** The height of the answer box while the run goes on: what the AI writes grows inside it. */
+const LIVE_ANSWER_PX = 110;
+
 function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRunRecord | undefined): void {
 	const { state } = view;
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
@@ -1889,9 +1894,15 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 				if (state.running) {
 					append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
 				}
-				append(statusRow, $('span.ai-agent-status-text', { style: 'flex: 1; min-width: 0;' }));
+				append(statusRow, $('span.ai-agent-status-text', { style: `flex: 1; min-width: 0;${state.running ? ` ${ONE_LINE}` : ''}` }));
 				return statusRow;
-			}, update: row => setText(row.lastElementChild ?? row, statusText)
+			}, update: row => {
+				const el = row.lastElementChild ?? row;
+				setText(el, statusText);
+				if (state.running) {
+					el.setAttribute('title', statusText);
+				}
+			}
 		});
 		// CI-191: the rounds of a continued task and the saved progress
 		parts.push(stillBy('usage', [state.round, state.cached], host => renderUsageAndProgress(host, state, rec)));
@@ -1946,6 +1957,9 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 			const answerWrap = $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' });
 			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 			view.format.release();
+			if (state.running) {
+				box.style.height = `${LIVE_ANSWER_PX}px`;
+			}
 			if (answer.text) {
 				if (!state.running) {
 					if (answer.json) {
@@ -1974,7 +1988,13 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 			return answerWrap;
 		}, update: answerWrap => {
 			if (state.running && answer.text && isHTMLElement(answerWrap.firstElementChild)) {
-				view.format.show(answerWrap.firstElementChild, { text: answer.text, live: true });
+				const box = answerWrap.firstElementChild;
+				// (its end is seen, unless the user scrolled up)
+				const isAtEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+				view.format.show(box, { text: answer.text, live: true });
+				if (isAtEnd) {
+					box.scrollTop = box.scrollHeight;
+				}
 			}
 		}
 	});
@@ -2179,7 +2199,7 @@ function renderUsageAndProgress(section: HTMLElement, state: IAiAgentRunViewStat
 	const lines = append(section, $('div.ai-agent-usage', { style: `${HINT_STYLE} display: flex; flex-direction: column; gap: 2px;` }));
 	if (state.running) {
 		if (state.round || state.cached) {
-			append(lines, $('div.ai-agent-usage-line', undefined, `${state.round ? `Round ${state.round} (continued). ` : ''}${state.cached ? `Cached input so far: ${fullNumber(state.cached)} tokens.` : ''}`.trim()));
+			append(lines, $('div.ai-agent-usage-line', { style: ONE_LINE }, `${state.round ? `Round ${state.round} (continued). ` : ''}${state.cached ? `Cached input so far: ${fullNumber(state.cached)} tokens.` : ''}`.trim()));
 		}
 		return;
 	}

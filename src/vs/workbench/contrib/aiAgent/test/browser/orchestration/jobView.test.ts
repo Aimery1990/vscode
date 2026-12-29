@@ -820,17 +820,20 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual(tab.all('.job-kind').map(el => (el as HTMLDetailsElement).open), [true, true, false]);
 	});
 
-	test('UI-248: many requirements without stages: while the run goes on only those it is at, all of them in a line that opens', () => {
+	test('UI-248, UI-252: many requirements without stages: all of them in a line that opens; under it no row comes and goes with a step, only what is wrong stays there', () => {
 		const s = oneAiJob(false).add(1, ...[5, 6, 7].map((n): JobEventInput => ({ e: 'req', id: `R${n}`, title: `Point ${n}`, doneWhen: [] })), { e: 'req_now', working: ['R2'] }, { e: 'action', on: 'T1/S1', n: 1, no: 1, tool: 'read_file', target: 'a.txt', state: 'ok', ms: 1 });
 		const v = show(s.source());
 		const seen = () => v.all('.job-req').map(el => el.dataset.req);
-		assert.deepStrictEqual([seen(), v.texts('.job-kind[data-kind="requirements"] > summary')], [['R2'], ['Requirements1 being worked on6 not begun']]);
+		assert.deepStrictEqual([seen(), v.texts('.job-kind[data-kind="requirements"] > summary')], [[], ['Requirements1 being worked on6 not begun']]);
 		v.kind('requirements');
 		assert.deepStrictEqual(seen(), ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7']);
 		v.kind('requirements');
 		s.add(1, { e: 'report', on: 'T1/S1', n: 1, by: 'text', text: 'done' }, { e: 'checking', on: 'T1/S1', n: 1 });
 		v.view.draw(s.source());
 		assert.deepStrictEqual([seen(), v.texts('.job-kind[data-kind="requirements"] > summary')], [[], ['Requirements7 being checked']]);
+		s.add(1, { e: 'attempt', on: 'T1/S1', n: 2, start: 'retry' }, { e: 'req_state', id: 'R3', state: 'open', now: 'correcting', why: 'x' }, { e: 'req_state', id: 'R4', state: 'met' });
+		v.view.draw(s.source());
+		assert.deepStrictEqual(seen(), ['R3']);
 	});
 
 	test('UI-248: several tasks: one closed line that tells what went wrong, also a requirement that is not met', () => {
@@ -875,10 +878,15 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'step_state', id: on, state: 'checking' }, { e: 'checking', on, n: 1 }, { e: 'req_now', checking: ['R1', 'R2'] }, tried(1, [1, 2]));
 		v.view.draw(s.source());
 		const [r1, r2, r3] = [1, 2, 3].map(n => `.job-req[data-req="R${n}"]`);
-		assert.deepStrictEqual([rows(r1), rows(r2), rows(r3), v.all('.job-checks[open]').length], [['try number 1 and morerunning0:00'], ['try number 1 and morerunning0:00'], [], 0]);
+		assert.deepStrictEqual([rows(r1), rows(r2), rows(r3), rows('.job-try-now'), v.all('.job-checks[open]').length], [[], [], [], ['try number 1 and morerunning0:00'], 0], 'once, not under each requirement');
 		s.add(1, tried(1, [1, 2], { ms: 3000 }), tried(2, [1], { ms: 1, notRun: 'It is not allowed' }), tried(3, []));
 		v.view.draw(s.source());
 		assert.deepStrictEqual([rows(r1), rows(r2)], [[], []]);
+		s.add(1, tried(3, [], { ms: 5 }));
+		v.view.draw(s.source());
+		assert.deepStrictEqual([v.all('.job-try-now').length, rows('.job-try-now')], [1, []], 'the place stays between two commands');
+		s.add(1, tried(3, []));
+		v.view.draw(s.source());
 		v.click(`${r1} > .job-checks > summary`);
 		assert.deepStrictEqual([rows(r1).length, rows(r1)[1], v.one(`${r1} .codicon-terminal`) !== null], [2, 'try number 2 and morenot runIt is not allowed', true]);
 		v.kind('checks');
