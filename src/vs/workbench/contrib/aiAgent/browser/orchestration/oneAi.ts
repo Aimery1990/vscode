@@ -11,23 +11,30 @@ import { withLanguageRule } from '../../common/answerLanguage.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
-import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { classifyCommand } from '../../common/commandKind.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
 import { errorAsReason } from '../../common/writtenCalls.js';
 import { buildsProgram, inFolder } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
+import { bothOf, evidenceFor, evidenceText, IEvidence, ILookCall, IShown, keptIn, lookedAt, nothingNow, PRINTED_CHARS, PRINTED_NOTHING, saysTheSame, textsNamed } from '../../common/orchestration/evidence.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
 import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, CaseResult, currentAttempt, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, SILENT, stepId, stepOf, taskOf, tokensOf } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, CaseResult, countedCases, currentAttempt, ICaseOutcome, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, outcomeOf, SILENT, stepId, stepOf, taskOf, tokensOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
+import { triedIn } from '../../common/orchestration/jobStages.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
-import { IWorkNow, LongChecks } from '../../common/orchestration/longChecks.js';
+import { DISAGREE, faultIn, MAYBE_WRONG, NOT_SHOWN, SAYS_NOTHING, WAS_WRONG } from '../../common/orchestration/caseWords.js';
+import { COULD_NOT, isCaseOf, NO_COMMANDS, ONLY_READ, runOutcome } from '../../common/orchestration/failureText.js';
+import { checksIn, IWorkNow, LongChecks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
+import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
-	bothOutputs, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IOutput, IRan, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NO_COMMANDS, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ONLY_READ, ownWordsText,
-	pointsOfChanges, printedOf, READ_PROMPT, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
+	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
+	pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -51,7 +58,8 @@ const LIST = `${TASK}-list`;
 const COMPARE = `${TASK}-compare`;
 const READ = `${TASK}-read`;
 const STILL = `${TASK}-still-wrong`;
-const SAYS_NOTHING = 'The check says nothing about it';
+const OWN = `${TASK}-own-results`;
+const AGAIN = `${TASK}-seen-again`;
 /** The model turns of the list: it may have to read what the request names. */
 const LIST_TURNS = 20;
 /** The model turns of the one who reads the changes. */
@@ -67,8 +75,18 @@ const NOTE_CHANGES_MS = 120_000;
 const SLOW_MS = 10_000;
 const NO_OLD = 'Nobody saw what came out before the work, so nobody knows whether it is the same';
 const NOT_SEEN = 'It was only read, and nothing that came out shows it';
-const DISAGREE = 'One AI calls it right, another one does not';
+/** AI-85 */
+const CHANGED_SINCE = 'The check thought that this is wrong, but it did not see it in a run of its own, and it was changed after that';
+const OLD_PICTURE = 'It was seen in a picture from before the corrections';
 const STOPPED = 'Stopped before anybody could tell';
+/** AI-86 */
+const CUT_OFF = 'The AI stopped in the middle of its corrections';
+const wasWrong = (r: IJobRequirement) => r.now === 'not_checked' && !!r.why?.startsWith(WAS_WRONG);
+/** What is said of a result from before the last changes. */
+const outdated = (isWrong: boolean, why: string | undefined) => `${isWrong ? WAS_WRONG : 'It was right before the last changes'}${why ? ` (${why})` : ''}, and nobody looked again`;
+/** A commit, a tag: no file of the project shows it. */
+const writesGit = (command: string) => classifyCommand(command).segments.some(s => s.name === 'git' && classifyCommand(command.slice(s.words[0].s, s.end)).kind !== 'read');
+const hasChanged = (a: IJobAttempt) => a.files.length > 0 || a.actions.some(x => !!x.changed?.length || x.tool === RUN_COMMAND_TOOL && (x.state === 'ok' || x.state === 'failed') && writesGit(x.on));
 /** What was compared of a case: when it is the same again, nobody compares it again. */
 const seenOf = (...seen: readonly unknown[]) => JSON.stringify(seen);
 /** Python would keep what it made of an old file, and take it for the new one that comes back in the same second with the same length. */
@@ -86,23 +104,41 @@ interface ILook {
 	readonly list: LookList;
 	readonly verdict: IVerdict;
 	readonly findings: readonly IFinding[];
+	/** AI-85: what shows that a case is right. Each finding has its own. */
+	readonly evidence: ReadonlyMap<string, IEvidence>;
+	/** What it thinks is wrong and never saw. */
+	readonly thought: readonly IFinding[];
+	readonly calls: readonly ILookCall[];
+	/** How often something was changed before (`changing`). */
+	readonly changing: number;
 	/** The final answer it was about. */
 	readonly text: string;
 }
 
 /** `plain`: what came out, without what AnyAgent has to say about it. */
-interface ITried { readonly text: string; readonly plain: string; readonly isError?: boolean; /** What it built. */ readonly built: readonly string[] }
+interface ITried { readonly text: string; readonly plain: string; readonly isError?: boolean; /** Why nothing it printed counts. */ readonly failed?: string; readonly code?: number; readonly ms?: number; /** What it built. */ readonly built: readonly string[] }
+/** AI-85: what the same command shows of a case after the corrections. */
+interface ISeenNow { readonly is: 'right' | 'wrong' | 'open'; readonly evidence?: IEvidence; readonly why?: string }
+/** A command that has to end with 0 when a case is right. */
+interface IProofRun { readonly result: ICheckCommandResult; readonly call: ILookCall }
 /** A command that ran on the files as they were before the work. */
 interface ITriedBefore { readonly text: string; readonly plain: string; readonly but?: string; /** What it built from the old files. */ readonly built: readonly string[] }
 
 /** What came out of the slow commands on the files as they are now. */
 class SlowCommands {
 	private readonly all = new Map<string, IRan>();
+	/** Also what ran before the last change: whoever tries the work reads how it is run. */
+	private readonly past = new Map<string, IRan>();
 	private readonly told = new Set<string>();
 
-	add(command: string, output: string, ms: number): void {
+	/** `isOlder`: files are different after it, so it does not count for them. */
+	add(command: string, output: string, ms: number, isOlder = false): void {
 		if (ms >= SLOW_MS) {
-			this.all.set(command.trim(), { command: command.trim(), output, ms });
+			const ran = { command: command.trim(), output, ms };
+			this.past.set(ran.command, ran);
+			if (!isOlder) {
+				this.all.set(ran.command, ran);
+			}
 		}
 	}
 
@@ -132,9 +168,18 @@ class SlowCommands {
 		this.told.clear();
 	}
 
+	/** What counts, and of the others the longest that try the work. */
 	get list(): readonly IRan[] {
-		return [...this.all.values()];
+		const older = [...this.past.values()].filter(r => !this.all.has(r.command) && triesTheWork(r.command)).sort((a, b) => b.ms - a.ms).slice(0, 3);
+		return [...this.all.values(), ...older.map(r => ({ ...r, isOlder: true }))];
 	}
+}
+
+/** The longest try of the work that the other one ran, when nothing of it ran in these calls. */
+function checkOf(ran: readonly IRan[], calls: readonly ILookCall[]): IRan | undefined {
+	const [check] = ran.filter(r => triesTheWork(r.command) && r.ms < TRY_SECONDS.most * 1000).sort((a, b) => b.ms - a.ms);
+	const names = check ? checksIn(check.command) : [];
+	return !check || calls.some(c => c.isCommand && !c.failed && (c.what === check.command || checksIn(c.what).some(n => names.includes(n)))) ? undefined : check;
 }
 
 class OneAi {
@@ -151,9 +196,12 @@ class OneAi {
 	private readonly usedIds = new Set<string>();
 	private readonly toldGone = new Set<string>();
 	private changedNow = new Set<string>();
+	/** How often something ran that can have changed something: a commit and a ticket are no file of the project. */
+	private changing = 0;
 	private noted = { files: 0, at: 0 };
 	/** What was done beside files: tickets, workflows ... */
 	private readonly did: string[] = [];
+	private didBefore = 0;
 	private turnStart = 0;
 	/** What the finished work is tried against. */
 	private readonly list = new LookList();
@@ -175,6 +223,12 @@ class OneAi {
 	private text = '';
 	private slow = new SlowCommands();
 	private readonly longChecks = new LongChecks();
+	/** AI-83: what its calls gave. */
+	private readonly ownResults = new OwnResults();
+	/** What they showed not to be as asked for, and how many there were then. */
+	private shown: { readonly found: readonly INotAsAsked[]; readonly at: number; readonly why?: string } | undefined;
+	/** The answer that went back because of them. */
+	private inHand: { readonly text: string; readonly answer: { readonly value: unknown } | undefined } | undefined;
 	private readonly beganAt = Date.now();
 	/** What the one who works is told after this turn. */
 	private readonly toTell: { readonly text: string; readonly why: string }[] = [];
@@ -187,7 +241,7 @@ class OneAi {
 	/** There are cases that only show when something is run, and nothing could be run. */
 	private onlyRead = false;
 	/** The requirements that are being corrected, with the verdict from before: it counts again when nobody looks any more. */
-	private readonly corrected = new Map<string, Pick<IJobRequirement, 'state' | 'missing'>>();
+	private readonly corrected = new Map<string, Pick<IJobRequirement, 'state' | 'missing' | 'now' | 'why'>>();
 	/** A command of the look built the program from the finished work. */
 	private built = false;
 	/** Nobody needs the list any more when the conversation ends without a finished work. */
@@ -217,7 +271,7 @@ class OneAi {
 		const { host, store } = this;
 		const { job } = store;
 		const goesOn = job.tasks.length > 0;
-		const openBefore = goesOn ? openPoints(job) : [];
+		const openBefore = goesOn ? [...openPoints(job), ...job.requirements.filter(wasWrong).map(r => `"${r.title}": ${r.why}`)] : [];
 		store.add({ e: 'start', id: job.id, round: goesOn ? job.round + 1 : 1, request: host.request, model: host.provider.model, ...(host.asked ? { asked: host.asked } : {}), flow: ONE_AI });
 		if (host.ownRules) {
 			store.add({ e: 'own_rules', text: host.ownRules });
@@ -233,6 +287,11 @@ class OneAi {
 			this.listing = this.writeList().then(() => { this.isListed = true; });
 			result = await this.converse(goesOn ? goOnText(host.leftAt?.(TASK), openBefore) : host.context ? `What was before:\n${host.context}` : undefined);
 			result.notices.forEach(n => this.loopNotices.add(n));
+			if (this.inHand && !this.looked && this.notReached === undefined && !this.token.isCancellationRequested) {
+				// (AI-83: no second answer came, for it had no turns left: the first one counts, and somebody looks at the work as ever)
+				this.answer ??= this.inHand.answer;
+				await this.finished(this.inHand.text, this.token);
+			}
 		} catch (err) {
 			// a defect of the engine: the run ends, and what is done stays
 			const error = err instanceof Error ? err.message : String(err);
@@ -268,6 +327,7 @@ class OneAi {
 		this.store.add({ e: 'step_state', id: STEP, state: 'running' });
 		this.store.add({ e: 'attempt', on: STEP, n: (currentAttempt(this.step)?.n ?? 0) + 1, start });
 		this.changedNow = new Set();
+		this.didBefore = this.did.length;
 		this.noted = { files: 0, at: 0 };
 	}
 
@@ -290,7 +350,7 @@ class OneAi {
 			longRun: { ...loop.longRun, get baseUserMessage() { return named() ? `${userMessage}\n\n${named()}` : userMessage; }, notes: ONE_AI_SUMMARY }
 		}, {
 			invokeTool: (call, t, b) => this.invoke(call, t, b),
-			onAnswer: (text, _budget, t) => this.answered(text, t),
+			onAnswer: (text, { stepsLeft }, t) => this.answered(text, t, stepsLeft !== 0),
 			onTurnEnd: async () => {
 				if (this.changedNow.size > this.noted.files && Date.now() - this.noted.at > NOTE_CHANGES_MS) {
 					await this.noteChanges();
@@ -393,7 +453,7 @@ class OneAi {
 			if (!formed.final) {
 				return formed;
 			}
-			const say = await this.finished(JSON.stringify(call.args.answer ?? call.args, null, 2), token);
+			const say = await this.finished(JSON.stringify(call.args.answer ?? call.args, null, 2), token, { value: call.args.answer });
 			if (say !== undefined) {
 				return { text: withLanguageRule(say, host.loop.languageRule), isError: true };
 			}
@@ -435,16 +495,23 @@ class OneAi {
 		const changed = [...new Set([...files, ...(outcome.made ?? [])])];
 		store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}), ...(outcome.notRun ? { notRun: notRunHead(outcome.notRun) } : {}) });
 		files.forEach(f => this.changedNow.add(f));
+		if (!outcome.blocked && !outcome.notRun) {
+			this.ownResults.add(call, outcome.text, changed, host.readTools.some(t => t.name === call.name));
+		}
 		const again = outcome.blocked || outcome.notRun ? undefined : this.longChecks.result(no, call.name, call.args, outcome.text, Date.now() - started, changed, () => this.workNow());
 		if (again?.why !== undefined) {
 			this.toTell.push({ text: again.text, why: again.why });
 		}
-		if (changed.length || (changes && command === undefined)) {
+		const isOther = changed.length > 0 || !!changes && command === undefined;
+		if (isOther) {
 			this.slow.clear();
-		} else if (command !== undefined && !outcome.isError && !outcome.blocked && !outcome.notRun && backgroundIdOf(call.args, outcome.text) === undefined) {
-			// (one that goes on in the background has no result yet)
-			this.slow.add(command, outcome.text, Date.now() - started);
 		}
+		if (command !== undefined && !outcome.isError && !outcome.blocked && !outcome.notRun && backgroundIdOf(call.args, outcome.text) === undefined) {
+			// (one that goes on in the background has no result yet)
+			this.slow.add(command, outcome.text, Date.now() - started, isOther);
+		}
+		// (a tool that writes files says which)
+		this.changing += changes && (command !== undefined || changes === 'other') && !outcome.blocked && !outcome.notRun ? 1 : 0;
 		if (changes === 'other' && !outcome.isError && !outcome.blocked && !outcome.notRun) {
 			this.did.push(oneLine(`${call.name.replace(/^anyagent_/, '')} ${target}`, 300));
 		}
@@ -562,7 +629,7 @@ class OneAi {
 	// ----- the answer -----
 
 	/** A reply without a tool call: the final answer, or what the model reads then. */
-	private async answered(text: string, token: CancellationToken): Promise<string | undefined | IAgentAnswerReply> {
+	private async answered(text: string, token: CancellationToken, canGoOn: boolean): Promise<string | undefined | IAgentAnswerReply> {
 		if (!text.trim()) {
 			return undefined;
 		}
@@ -579,7 +646,7 @@ class OneAi {
 				return this.say(`${got?.text ?? `Your answer was not accepted: ${parsed.error}.`} Give it by calling ${answerTool}.`);
 			}
 		}
-		const say = await this.finished(given, token);
+		const say = await this.finished(given, token, value, canGoOn);
 		this.answer = say === undefined ? value ?? this.answer : this.answer;
 		return say === undefined ? undefined : this.say(say);
 	}
@@ -589,10 +656,21 @@ class OneAi {
 	}
 
 	/** The AI says that it is finished. A text: what goes back to it, once. */
-	private async finished(text: string, token: CancellationToken): Promise<string | undefined> {
+	private async finished(text: string, token: CancellationToken, answer?: { readonly value: unknown }, canGoOn = true): Promise<string | undefined> {
 		const { store } = this;
+		// (what it was asked about its own results changes nothing: the answer it gave before stands, and its reasons are told to the look)
+		const why = this.shown && !this.look && this.text ? staysWhy(text) : undefined;
+		if (why !== undefined && this.shown) {
+			this.shown = { ...this.shown, why };
+			text = this.text;
+		}
 		this.text = text;
 		await this.noteChanges();
+		const shown = await this.byOwnResults(text, token, canGoOn);
+		this.inHand = shown === undefined ? undefined : { text, answer };
+		if (shown !== undefined) {
+			return shown;
+		}
 		store.add({ e: 'report', on: STEP, n: this.attempt.n, by: 'text', text: this.host.mask(text) });
 		store.add({ e: 'step_state', id: STEP, state: 'checking' });
 		store.add({ e: 'checking', on: STEP, n: this.attempt.n });
@@ -622,6 +700,31 @@ class OneAi {
 		this.beginAttempt('retry');
 		this.beginCorrections();
 		this.worksOn(look.findings.map(f => look.list.caseOf(f.id)!.point.n));
+		return message;
+	}
+
+	/** AI-83: before anybody tries the work, once: what its own last results show not to be as asked goes back to it. The look is told of it too. */
+	private async byOwnResults(answer: string, token: CancellationToken, canGoOn: boolean): Promise<string | undefined> {
+		const { host, list, ownResults: results } = this;
+		if (!results.any || this.shown || this.looked || !host.runCheck || !(this.changedNow.size || this.did.length) || this.budget.isShort) {
+			return undefined;
+		}
+		await this.listing;
+		let found: readonly INotAsAsked[] | undefined;
+		if (list.isWritten && !token.isCancellationRequested) {
+			await this.aside(OWN, 'read what its own last results show', { systemPrompt: OWN_RESULTS_PROMPT, userMessage: ownResultsRequest({ message: host.userMessage, points: list.asked, results, answer, language: host.language }), tools: [], maxSteps: 2 }, {
+				invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
+				onAnswer: reply => (found = readNotAsAsked(reply, list.asked, results, answer)) ? undefined : 'Reply with the JSON only.'
+			}, () => found ? undefined : 'Its reply could not be read', token);
+		}
+		this.shown = { found: found ?? [], at: results.count };
+		if (!found?.length || !canGoOn || token.isCancellationRequested) {
+			return undefined;
+		}
+		const message = notAsAskedMessage(found, host.options.answerTool);
+		const points = [...new Set(found.map(f => f.n))];
+		this.noteTold(`AnyAgent told the AI: ${oneLine(message)}`, `Its own last results show something else: ${points.map(n => `R${n}`).join(', ')}`);
+		this.worksOn(points);
 		return message;
 	}
 
@@ -660,13 +763,30 @@ class OneAi {
 		let problem = '';
 		/** What its commands printed. */
 		const outputs: IOutput[] = [];
-		const proofs = new Map<string, ICheckCommandResult | undefined>();
+		/** AI-85: every call of its own, with what came out. */
+		const calls: ILookCall[] = [];
+		const proofs = new Map<string, IProofRun | undefined>();
+		const toldBare = new Set<string>();
 		const askedProof = new Set<string>();
 		/** What somebody who did not try them says of the cases that were called right; `of`: what he read. */
-		const compared = new Map<string, { readonly of: string; readonly doubt?: IDoubt }>();
+		const compared = new Map<string, { readonly of: string; readonly doubt?: IDoubt; /** What he says of the case now. */ readonly isLast?: boolean }>();
 		/** The cases called right that are not, or that nobody saw. It is told of each once, and may show that it is right all the same. */
 		let doubts: readonly IDoubt[] = [];
 		const told = new Set<string>();
+		let isProgram = false;
+		const printedBy = new Map<ILookCall, ReturnType<typeof printedOf>>();
+		const isFact = (id: string) => !isProgram || !!list.caseOf(id)!.case.inFiles;
+		/** AI-85: what shows a verdict, or why nothing does. */
+		const shownFor = (id: string, shown: IShown | undefined, isRight: boolean): IEvidence | string => evidenceFor(shown, calls, {
+			isFact: isFact(id), isRight, of: id, texts: textsNamed(list.caseOf(id)!.case.text),
+			printed: c => {
+				const all = printedBy.get(c) ?? printedOf([{ text: c.text, old: c.old, ...(c.isCommand ? { command: c.what } : {}) }], list);
+				printedBy.set(c, all);
+				return all.get(id)?.at(-1)?.now;
+			}
+		});
+		const evidence = new Map<string, IEvidence>();
+		let isCheckAsked = false;
 		/** What the one who reads the changes found, until the look was told. */
 		let suspects: readonly ISuspect[] = [];
 		const tellSuspects = () => {
@@ -678,7 +798,9 @@ class OneAi {
 		const readStop = new CancellationTokenSource(token);
 		let reading: Promise<void> = Promise.resolve();
 		const startedAt = Date.now();
-		this.slow.forNext();
+		// (what the other one ran is told, but shows nothing here: the look has to see it itself)
+		const ranBefore = this.slow.list;
+		this.slow = new SlowCommands();
 		store.add({ e: 'asks', role: 'verifier', what, task: TASK, on: STEP });
 		const { loop } = host;
 		let r: IAgentLoopResult | undefined;
@@ -693,14 +815,15 @@ class OneAi {
 				list.add(more, []);
 			}
 			// (there is no last line of a decision in a text, and nobody calls it)
-			if (inProject.some(c => isCode(c.path))) {
+			isProgram = (inProject.length ? inProject : this.changedSoFar().paths.map(path => ({ path: this.inProject(path) }))).some(isCode);
+			if (isProgram) {
 				reading = this.readChanges(diff, readStop.token).then(found => { suspects = found; });
 			}
 			const time = budget.timeLeftMs();
 			r = await runAgentLoop(host.transport, {
 				provider: host.provider, effort: loop.effort, reach: loop.reach, userImages: loop.userImages, maxInputChars: loop.maxInputChars, toolResultLimit: loop.toolResultLimit,
 				systemPrompt: `${loop.systemPrompt}\n\n${lookPrompt(commands)}`,
-				userMessage: lookRequest({ message: host.userMessage, rules: host.rules, known: this.known, diff, did: this.did, ...(commands ? { ran: this.slow.list } : { answer: text }), list: list.isWritten ? list.text() : undefined, language: host.language }),
+				userMessage: lookRequest({ message: host.userMessage, rules: host.rules, known: this.known, diff, did: this.did, ...(commands ? { ran: ranBefore } : { answer: text }), list: list.isWritten ? list.text() : undefined, ...(this.shown?.found.length ? { shown: shownBefore(this.shown.found, this.shown.at === this.ownResults.count, this.shown.why) } : {}), language: host.language }),
 				tools, maxSteps: LOOK_TURNS, ...(time !== undefined ? { timeLimitMs: time } : {}),
 				longRun: { contextTokens: loop.longRun?.contextTokens, wrapUp: { fraction: 0.85, reserveSteps: 3, toolsOffAtStepsLeft: 1 } },
 				languageRule: 'Reply with the JSON only, as described at the start.'
@@ -710,7 +833,7 @@ class OneAi {
 				invokeTool: async (sent, t) => {
 					const call = own(sent);
 					if (call.name === LIST_POINTS_TOOL) {
-						return list.add(call.args, documents);
+						return list.add(call.args, documents, list.isWritten);
 					}
 					if (call.name === TRY_COMMAND_TOOL && host.runCheck) {
 						if (!list.isWritten) {
@@ -722,11 +845,12 @@ class OneAi {
 						}
 						const seconds = Math.min(TRY_SECONDS.most, Math.max(1, Number(call.args.seconds) || TRY_SECONDS.usual));
 						const before = call.args.before === true || call.args.before === 'true';
-						const had = before ? undefined : this.slow.again(command);
+						const earlier = before ? undefined : calls.find(c => c.isCommand && c.what === command);
+						const had = earlier && this.slow.again(command);
 						if (had !== undefined) {
-							outputs.push({ text: had, command });
-							return { text: had };
+							return { text: `call ${earlier!.no} gave this:\n${had}` };
 						}
+						const at = Date.now();
 						const [old, ran] = await this.alone(async () => {
 							const over = this.tries(command, casesNamed(command).filter(c => list.caseOf(c)));
 							const old = before && hasOld ? await this.tryBefore(command, text, seconds, t) : undefined;
@@ -734,9 +858,12 @@ class OneAi {
 								over([], old);
 								return [old, undefined] as const;
 							}
+							if (old) {
+								await this.makeRoom(command, t);
+							}
 							// (a slow one that ran on the finished work before does not run there again, but for what it builds)
 							const known = old && !old.built.length ? this.slow.outputOf(command) : undefined;
-							const ran: ITried | undefined = t.isCancellationRequested ? undefined : known !== undefined ? { text: known, plain: known, built: [] } : await this.tryOut(command, text, seconds, t);
+							const ran: ITried | undefined = t.isCancellationRequested ? undefined : known !== undefined ? { ...calls.findLast(c => c.isCommand && c.what === command), text: known, plain: known, built: [] } : await this.tryOut(command, text, seconds, t);
 							over(ran && !ran.isError ? [...printedOf([{ text: ran.plain, old: old?.plain, command }], list).keys()] : [], ran?.isError ? ran.plain : undefined);
 							const left = (old?.built ?? []).filter(f => !ran?.built.includes(f));
 							if (left.length) {
@@ -754,9 +881,30 @@ class OneAi {
 						if (ran.isError) {
 							return { text: `${before && !old ? ONLY_NOW : ''}${ran.text}`, isError: true };
 						}
-						return { text: `${old ? bothOutputs(old, ran, list, command) : `${before ? ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
+						const until = Date.now();
+						const files = filesRead(command);
+						const isRun = runsSomething(command);
+						const there = isRun ? await this.wasThere(command, at, text, t) : undefined;
+						const from = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : undefined;
+						const no = calls.length + 1;
+						calls.push({ no, what: command, isCommand: true, runs: isRun || !!from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(there ? { had: there } : {}), ...(from ? { from } : {}) });
+						return { text: `call ${no}:\n${old ? bothOutputs(old, ran, list, command) : `${before ? ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
 					}
-					return host.readTools.some(x => x.name === call.name) ? host.read(call, t) : { text: `There is no tool ${call.name} here.`, isError: true };
+					if (!host.readTools.some(x => x.name === call.name)) {
+						return { text: `There is no tool ${call.name} here.`, isError: true };
+					}
+					const at = Date.now();
+					const read = await host.read(call, t);
+					if (!commands || read.isError || read.blocked) {
+						return read;
+					}
+					const files = typeof call.args.path === 'string' ? [{ folders: [], path: call.args.path }] : [];
+					const picture = call.name === LOOK_AT_IMAGE_TOOL ? String(call.args.path ?? '') : undefined;
+					const from = picture !== undefined || areLeft(files) ? await this.writtenBy(files, calls, t) : undefined;
+					const failed = picture === undefined || from ? undefined : 'no command of yours made this picture';
+					const no = calls.length + 1;
+					calls.push({ no, what: `${call.name.replace(/^anyagent_/, '')} ${Object.values(call.args).map(String).join(' ')}`, isCommand: false, runs: !!from, text: lookedAt(read.text), at, ms: Date.now() - at, tool: call.name, args: call.args, ...(picture !== undefined ? { picture } : {}), ...(failed ? { failed } : {}), ...(from ? { from } : {}) });
+					return { ...read, text: `call ${no}${failed ? ` (it shows only what stands in the file, nothing of what the work does: ${failed})` : ''}:\n${read.text}` };
 				},
 				onEvent: ev => {
 					if (ev.kind === 'usage') {
@@ -777,22 +925,34 @@ class OneAi {
 						problem = now;
 						return answers < mostAnswers ? `${now} ${lookReply(commands)}` : undefined;
 					}
+					const asked = findings.filter(f => !f.evidence && !now.says.has(f.id)).map(f => f.id);
 					for (const { what, ...w } of now.beside) {
-						now.wrong.push({ ...w, what, id: list.also(what) });
+						now.wrong.push({ ...w, what, id: list.also(what, asked) });
 					}
 					const read = verdict = laterVerdict(verdict, now);
-					findings = await this.proven(read.wrong, text, proofs, t);
+					// (a proof that only reads says nothing of what the work does, now or after the corrections)
+					findings = (await this.proven(read.wrong, text, proofs, t)).map(f => f.evidence && !f.evidence.call.runs && !isFact(f.id) ? { ...f, proof: undefined, output: undefined, evidence: undefined, noProof: 'it only reads, and this is about what the work does' } : f).map(f => {
+						const by = !commands || f.evidence ? undefined : shownFor(f.id, f.shown, false);
+						return typeof by === 'object' ? { ...f, evidence: by } : f;
+					});
+					const shownBy = new Map(commands ? [...read.right.keys()].map(id => [id, shownFor(id, read.shown?.get(id), true)] as const) : []);
 					// (a proof is put right once. After that the finding goes back without one, and whether it is right then is not checked)
-					const noProof = findings.filter(f => f.noProof && !askedProof.has(f.id));
+					const noProof = findings.filter(f => f.noProof && !f.evidence && !askedProof.has(f.id));
 					noProof.forEach(f => askedProof.add(f.id));
 					const missing = withoutVerdict(read, list);
 					const printed = printedOf(outputs, list);
-					const of = (id: string) => seenOf(read.right.get(id), printed.get(id));
-					const fresh = new Map([...read.right].filter(([id]) => compared.get(id)?.of !== of(id)));
-					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld }, t), reading]);
+					const of = (id: string) => {
+						const by = shownBy.get(id);
+						return seenOf(read.right.get(id), printed.get(id), typeof by === 'object' ? by.quote : undefined);
+					};
+					// (what nothing shows yet counts for nothing: it is asked for first)
+					const fresh = new Map([...read.right].filter(([id]) => compared.get(id)?.of !== of(id) && (!commands || typeof shownBy.get(id) === 'object')));
+					const lines = new Map([...shownBy].flatMap(([id, by]) => typeof by === 'object' && by.call.picture === undefined ? [[id, bothOf(by)] as const] : []));
+					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines }, t), reading]);
 					const say = tellSuspects();
 					mostAnswers += say ? 1 : 0;
 					says.forEach((doubt, id) => compared.set(id, { of: of(id), ...(doubt ? { doubt } : {}) }));
+					compared.forEach((c, id) => compared.set(id, { ...c, isLast: c.of === of(id) }));
 					// (without commands nothing can come out: that is said once, of the whole work)
 					const all = [...read.right.keys()].flatMap(id => compared.get(id)?.doubt ?? []);
 					doubts = all.filter(d => commands || d.other !== undefined);
@@ -803,7 +963,18 @@ class OneAi {
 					const kind = (d: IDoubt) => `${d.id} ${d.other === undefined ? 'unseen' : 'other'}`;
 					const ask = doubts.filter(d => !told.has(kind(d)));
 					ask.forEach(d => told.add(kind(d)));
-					return say || missing.length || noProof.length || ask.length ? verdictAgain({ missing, noProof, doubts: ask, suspects: say }) : undefined;
+					// (each once: what still has nothing that shows it then is not checked)
+					const bare = !commands ? [] : [
+						...findings.filter(f => !f.evidence && !noProof.includes(f)).map(f => ({ id: f.id, why: shownFor(f.id, f.shown, false) })), ...[...shownBy].map(([id, why]) => ({ id, why }))
+					].flatMap(({ id, why }) => typeof why === 'string' && !toldBare.has(id) ? [{ id, why, fault: list.caseOf(id)!.case.fault }] : []);
+					[...bare, ...noProof].forEach(b => toldBare.add(b.id));
+					const seenAsk = ask.filter(d => d.other !== undefined || !bare.some(b => b.id === d.id));
+					// (what the work does was not seen: then its own check has to run here, once)
+					const unseen = [...missing, ...read.notTried.map(x => x.id), ...findings.filter(f => !f.evidence).map(f => f.id), ...[...shownBy].flatMap(([id, why]) => typeof why === 'string' ? [id] : [])];
+					const check = commands && !isCheckAsked && unseen.some(id => !isFact(id)) ? checkOf(ranBefore, calls) : undefined;
+					isCheckAsked ||= !!check;
+					mostAnswers += check ? 1 : 0;
+					return say || missing.length || noProof.length || seenAsk.length || bare.length || check ? verdictAgain({ missing, noProof, doubts: seenAsk, suspects: say, bare, check }) : undefined;
 				}
 			}, token);
 		} finally {
@@ -816,6 +987,10 @@ class OneAi {
 			const error = token.isCancellationRequested || verdict && r?.stopReason === 'done' ? undefined : host.mask(errorAsReason(r?.error) || (verdict ? '' : problem) || (r ? describeStopReason(r.stopReason) : 'It could not begin'));
 			store.add({ e: 'use', role: 'verifier', what, task: TASK, on: STEP, model: host.provider.model, calls: r?.steps ?? 0, ...tokensOf(r?.usage), ms: Date.now() - startedAt, ...(error ? { error } : {}) });
 			this.notLooked = verdict ? undefined : error;
+			if (verdict && commands) {
+				// (its own words why: the user may have to put that right)
+				verdict = { ...verdict, notTried: verdict.notTried.map(x => ({ id: x.id, why: x.why && `${COULD_NOT}${x.why.replace(/^(?:it )?could not be tried(?:,? because\b|[:,])?\s*/i, '')}` })) };
+			}
 			if (verdict && error) {
 				verdict = { ...verdict, notTried: [...verdict.notTried, ...withoutVerdict(verdict, list).map(id => ({ id, why: `The check ended before it came to this: ${error}` }))] };
 			}
@@ -823,16 +998,34 @@ class OneAi {
 		if (!verdict) {
 			return undefined;
 		}
+		let thought: readonly IFinding[] = [];
+		if (commands) {
+			// AI-85: only what somebody saw counts, for both. What he thinks is wrong is told to the user all the same
+			const { right } = verdict;
+			const bare = new Map([...right.keys()].flatMap(id => {
+				const by = shownFor(id, verdict!.shown?.get(id), true);
+				if (typeof by === 'object') {
+					evidence.set(id, by);
+					return [];
+				}
+				const was = this.shown?.found.filter(f => f.n === list.caseOf(id)!.point.n).map(f => f.line) ?? [];
+				return [[id, token.isCancellationRequested ? STOPPED : `${NOT_SHOWN}${was.length ? `. The results of the work showed: ${oneLine(was.join('; '), 300)}` : ''}`] as const];
+			}));
+			const maybe = findings.filter(f => !f.evidence);
+			findings = findings.filter(f => f.evidence);
+			thought = maybe.filter((f, i) => !findings.some(x => x.id === f.id) && maybe.findIndex(x => x.id === f.id) === i);
+			verdict = { ...notSeen(verdict, bare), wrong: verdict.wrong.filter(w => findings.some(f => f.id === w.id)) };
+			verdict = { ...verdict, notTried: [...verdict.notTried, ...thought.map(f => ({ id: f.id, why: this.maybe(f) }))] };
+		}
 		if (token.isCancellationRequested) {
 			// (in the middle: what a command showed counts, and what was compared without a doubt)
-			const printed = printedOf(outputs, list);
-			const unsure = [...verdict.right].filter(([id, seen]) => compared.get(id)?.of !== seenOf(seen, printed.get(id)) || compared.get(id)!.doubt).map(([id]) => id);
-			return { list, verdict: notSeen(verdict, new Map(unsure.map(id => [id, STOPPED]))), findings: findings.filter(f => f.proof), text };
+			const unsure = [...verdict.right.keys()].filter(id => !compared.get(id)?.isLast || compared.get(id)!.doubt);
+			return { list, verdict: notSeen(verdict, new Map(unsure.map(id => [id, STOPPED]))), findings: findings.filter(f => f.evidence), evidence, thought, calls, text, changing: this.changing };
 		}
 		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
-		const other = doubts.flatMap((d): IFinding[] => d.other === undefined ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true }]);
+		const other = doubts.flatMap((d): IFinding[] => d.other === undefined || !verdict!.right.has(d.id) ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true, evidence: evidence.get(d.id) }]);
 		const unseen = new Map(doubts.filter(d => d.other === undefined).map(({ id }) => [id, list.caseOf(id)!.case.asBefore ? NO_OLD : NOT_SEEN]));
-		return { list, verdict: notSeen(verdict, unseen), findings: [...findings, ...other], text };
+		return { list, verdict: notSeen(verdict, unseen), findings: [...findings, ...other], evidence, thought, calls, text, changing: this.changing };
 	}
 
 	/** The documents and tickets that belong to the request. */
@@ -850,8 +1043,13 @@ class OneAi {
 		const { requirements } = store.job;
 		if (requirements.length) {
 			// (Continue: the list of the run before is tried again as a whole)
-			const still = new Set(this.step.cases.filter(c => c.kind === 'still').map(c => c.what));
-			list.add({ points: requirements.filter(r => r.state !== 'dropped').map(r => ({ from: 'request', point: r.quote ?? r.title, cases: r.doneWhen.filter(c => !still.has(c)), as_before: r.doneWhen.filter(c => still.has(c)) })) }, []);
+			const { cases } = this.step;
+			const counted = new Set(countedCases(this.step).map(c => c.what));
+			const [still, facts, out] = [cases.filter(c => c.kind === 'still'), cases.filter(c => c.inFiles), cases.filter(c => c.out && !counted.has(c.what))].map(all => new Set(all.map(c => c.what)));
+			list.goesOn(requirements.filter(r => r.state !== 'dropped').map(r => ({
+				point: r.quote ?? r.title,
+				cases: r.doneWhen.filter(c => !out.has(c)).map(text => ({ text, ...(still.has(text) ? { asBefore: true } : facts.has(text) ? { inFiles: true } : {}) }))
+			})));
 			return;
 		}
 		let more = 1;
@@ -897,7 +1095,7 @@ class OneAi {
 	}
 
 	/** Compares what came out with what must come out, by somebody who did not try it: every case he read, with his doubt when he has one. */
-	private async compare(right: IVerdict['right'], list: LookList, printed: ReturnType<typeof printedOf>, files: { readonly changed: readonly string[]; readonly hasOld: boolean }, token: CancellationToken): Promise<ReadonlyMap<string, IDoubt | undefined>> {
+	private async compare(right: IVerdict['right'], list: LookList, printed: ReturnType<typeof printedOf>, files: { readonly changed: readonly string[]; readonly hasOld: boolean; readonly shown: ReadonlyMap<string, IPrinted> }, token: CancellationToken): Promise<ReadonlyMap<string, IDoubt | undefined>> {
 		const all = new Map<string, IDoubt | undefined>();
 		const { userMessage: message, rules, language } = this.host;
 		await Promise.all(compareRequests(right, list, printed, { message, rules, known: this.known, ...files, language }).map(({ ids, text }, i) => {
@@ -975,7 +1173,7 @@ class OneAi {
 		const mask = (t: string) => host.mask(t);
 		for (const p of this.list.points) {
 			const id = `R${p.n}`;
-			const doneWhen = p.cases.map(c => mask(c.text));
+			const doneWhen = p.cases.map(c => mask(caseWords(c)));
 			if (store.job.requirements.find(r => r.id === id)?.doneWhen.length !== doneWhen.length) {
 				const stage = this.stages.get(p.n);
 				store.add({ e: 'req', id, title: mask(oneLine(p.point, 160)), quote: mask(p.point), doneWhen, ...(stage ? { stage } : {}) });
@@ -985,7 +1183,7 @@ class OneAi {
 				const id = this.caseId(c.id);
 				if (!step.cases.some(x => x.id === id)) {
 					const [covers, what] = this.wordsOf(c.id);
-					store.add({ e: 'case', id, covers, what, how: f?.proof ? 'command' : 'look', kind: c.asBefore ? 'still' : 'new', by: 'verifier', ...(f?.proof ? { command: mask(f.proof) } : {}) });
+					store.add({ e: 'case', id, covers, what, how: f?.proof ? 'command' : 'look', kind: c.asBefore ? 'still' : 'new', by: 'verifier', ...(c.inFiles ? { inFiles: true } : {}), ...(f?.proof ? { command: mask(f.proof) } : {}) });
 				}
 			}
 		}
@@ -1019,6 +1217,7 @@ class OneAi {
 	 */
 	private async tryOut(command: string, answer: string, seconds: number, token: CancellationToken, isOld?: boolean): Promise<ITried & { readonly result: ICheckCommandResult }> {
 		const { host, store } = this;
+		await this.noteMade(command, token);
 		const result = await runTestAlone(host, (c, s, t) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t), {
 			id: 'of the finished work', command, timeoutSec: seconds, allBack: true, toldBeside: this.toldBeside, toldGone: this.toldGone,
 			note: text => {
@@ -1030,13 +1229,38 @@ class OneAi {
 			}
 		}, token);
 		const head = result.notRun !== undefined ? `Not run: ${result.notRun}` : result.timedOut ? `Stopped after ${result.stoppedAfter ?? seconds} seconds.` : `exit_code: ${result.exitCode}`;
-		const text = `${head}\n${result.output.trim() || '(it printed nothing)'}`;
+		const text = `${head}\n${result.output.trim() || PRINTED_NOTHING}`;
 		const built = result.built ?? [];
 		this.built ||= !isOld && built.length > 0;
 		if (!result.changed.length && result.notRun === undefined && !result.timedOut) {
 			this.slow.add(command, text, result.ms);
 		}
-		return { result, built, plain: text, text: `${text}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.notRun !== undefined ? { isError: true } : {}) };
+		return { result, built, plain: text, ms: result.ms, ...(result.timedOut ? { failed: `it was stopped after ${result.stoppedAfter ?? seconds} seconds` } : { code: result.exitCode }), text: `${text}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.notRun !== undefined ? { isError: true } : {}) };
+	}
+
+	/** What a command made for a moment that was not there before, by the command. */
+	private readonly made = new Map<string, readonly string[]>();
+
+	private async noteMade(command: string, token: CancellationToken): Promise<void> {
+		const paths = this.made.has(command) ? [] : temporaryNamed(command).filter(p => !this.isInWork(p));
+		const r = paths.length ? await this.host.runCheck!(notThereCommand(paths), 10, token).catch(() => undefined) : undefined;
+		if (r) {
+			const made = paths.filter((_, i) => r.output.split('\n').includes(String(i)));
+			this.made.set(command, made.filter(p => !made.some(m => p.startsWith(`${m}/`))));
+		}
+	}
+
+	/** The work itself can lie in such a place. */
+	private isInWork(path: string): boolean {
+		return (this.host.folders?.() ?? []).some(f => isEqualOrParent(path, f.replace(/^\/private(?=\/)/, ''), !isLinux));
+	}
+
+	/** AI-85: a command that copies the work into a folder of its own must not find the old copy there when it runs again. */
+	private async makeRoom(command: string, token: CancellationToken): Promise<void> {
+		const paths = this.made.get(command) ?? [];
+		if (paths.length) {
+			await this.host.runCheck!(asideCommand(paths), 10, token).catch(() => undefined);
+		}
 	}
 
 	/** The program was built for this work, in this run or in one before. */
@@ -1097,45 +1321,66 @@ class OneAi {
 	}
 
 	/** Runs the proofs, each once: a finding keeps only a proof that fails now. */
-	private async proven(wrong: readonly IWrong[], answer: string, ran: Map<string, ICheckCommandResult | undefined>, token: CancellationToken): Promise<IFinding[]> {
+	private async proven(wrong: readonly IWrong[], answer: string, ran: Map<string, IProofRun | undefined>, token: CancellationToken): Promise<IFinding[]> {
 		const out: IFinding[] = [];
 		for (const w of wrong) {
 			if (w.proof && !ran.has(w.proof) && !token.isCancellationRequested) {
 				ran.set(w.proof, await this.alone(() => this.prove(wrong.filter(x => x.proof === w.proof).map(x => x.id), w.proof!, answer, token)));
 			}
-			const r = w.proof ? ran.get(w.proof) : undefined;
+			const { result: r, call } = (w.proof ? ran.get(w.proof) : undefined) ?? {};
 			const isBroken = !!r && (looksBroken(r.output, r.exitCode) || unreadableCommand(r.output) !== undefined);
 			const noProof = !r ? undefined : r.notRun !== undefined ? `it did not run (${r.notRun})` : r.timedOut ? 'it did not come to an end' : r.exitCode === 0 ? 'it ends with 0 now' : isBroken ? `the command itself cannot run: ${cutMiddle(r.output.trim(), 400)}` : undefined;
-			out.push(r && !noProof ? { ...w, output: r.output.trim() } : { ...w, proof: undefined, ...(noProof ? { noProof } : {}) });
+			out.push(r && !noProof ? { ...w, output: r.output.trim(), evidence: { call: call!, quote: cutMiddle(r.output.trim(), PRINTED_CHARS) || PRINTED_NOTHING } } : { ...w, proof: undefined, ...(noProof ? { noProof } : {}) });
 		}
 		return out;
 	}
 
 	/** `cases`: those it shows to be wrong. */
-	private async prove(cases: readonly string[], proof: string, answer: string, token: CancellationToken): Promise<ICheckCommandResult | undefined> {
+	private async prove(cases: readonly string[], proof: string, answer: string, token: CancellationToken, seconds = TRY_SECONDS.usual): Promise<IProofRun | undefined> {
 		if (!this.host.runCheck) {
 			return undefined;
 		}
 		const over = this.tries(proof, cases, true);
-		const { result } = await this.tryOut(proof, answer, TRY_SECONDS.usual, token);
+		const at = Date.now();
+		const { result, plain, code, failed } = await this.tryOut(proof, answer, seconds, token);
 		over([], result.notRun);
-		return result;
+		return { result, call: { no: 0, what: proof, isCommand: true, runs: runsSomething(proof), text: plain, at, ms: result.ms, until: Date.now(), seconds, ...(code !== undefined ? { code } : {}), ...(failed ? { failed } : {}) } };
 	}
 
 	/** What the look saw goes into the job. */
-	private noteLook({ list, verdict, findings }: ILook, isStopped: boolean): void {
+	private noteLook({ list, verdict, findings, evidence }: ILook, isStopped: boolean): void {
 		this.noteList(findings);
 		for (const id of list.ids()) {
 			const wrong = findings.filter(x => x.id === id);
 			if (wrong.length) {
-				this.got(id, 'fail', wrong.map(f => f.what || f.seen).join('; '), wrong.flatMap(f => [f.seen, f.output ?? '']).filter(x => x).join('\n'));
+				this.got(id, 'fail', wrong.map(f => f.what || f.seen).join('; '), wrong.flatMap(f => f.evidence ? [evidenceText(f.evidence)] : [f.seen, f.output ?? '']).filter(x => x).join('\n'));
 			} else if (verdict.right.has(id)) {
-				this.got(id, 'pass', undefined, verdict.right.get(id));
+				const by = evidence.get(id);
+				this.got(id, 'pass', undefined, by ? evidenceText(by) : verdict.right.get(id));
 			} else {
-				this.got(id, 'not_run', verdict.notTried.find(x => x.id === id)?.why || (isStopped ? STOPPED : SAYS_NOTHING));
+				const not = verdict.notTried.find(x => x.id === id)?.why;
+				const [last, r] = this.lastOf(this.caseId(id));
+				const isChanged = !!last && this.isChangedSince(last);
+				if (r && !isChanged && (r.got === 'fail' || r.got === 'pass' && !not)) {
+					// (what was seen on these very files stands)
+					this.got(id, r.got, r.why, r.evidence);
+				} else {
+					this.got(id, 'not_run', r?.got === 'fail' ? outdated(true, list.caseOf(id)!.case.fault ? undefined : r.why) : not || (isStopped ? STOPPED : SAYS_NOTHING));
+				}
 			}
 		}
 		this.noteRequirements(list, isStopped);
+	}
+
+	/** The last result of a case, from an attempt before this one. */
+	private lastOf(id: string): readonly [last?: IJobAttempt, r?: ICaseOutcome] {
+		const last = triedIn(this.step, id);
+		return last && last !== this.attempt ? [last, outcomeOf(last, id)] : [];
+	}
+
+	/** Whether the work can be another one since the check of this attempt. */
+	private isChangedSince(last: IJobAttempt): boolean {
+		return this.changedNow.size > 0 || this.did.length > this.didBefore || this.step.attempts.some(a => a.n > last.n && hasChanged(a));
 	}
 
 	/** The test case of the job ("T1/S1/C7") for a number of the list ("2.3"). In a run that goes on it has one already. */
@@ -1144,15 +1389,22 @@ class OneAi {
 		if (!id) {
 			const { cases } = this.step;
 			const [covers, what] = this.wordsOf(n);
-			id = cases.find(c => c.covers === covers && c.what === what)?.id ?? `${STEP}/C${1 + Math.max(0, ...cases.map(c => Number(/\d+$/.exec(c.id)?.[0] ?? 0)))}`;
+			// (a run from before had only the beginning of a long point)
+			const fault = faultIn(what);
+			id = cases.find(c => !c.out && (c.covers === covers || c.covers === oneLine(covers, 300)) && (c.what === what || fault !== undefined && faultIn(c.what) === fault))?.id ?? `${STEP}/C${1 + Math.max(0, ...cases.map(c => Number(/\d+$/.exec(c.id)?.[0] ?? 0)))}`;
 			this.caseIds.set(n, id);
 		}
 		return id;
 	}
 
+	/** Nobody saw it, so it is never called wrong. A case that is about nothing else says itself what it is. */
+	private maybe({ id, what, seen }: IFinding): string {
+		return this.list.caseOf(id)?.case.fault ? MAYBE_WRONG : `${MAYBE_WRONG}: ${what || seen}`;
+	}
+
 	private wordsOf(n: string): readonly [covers: string, what: string] {
 		const { point, case: c } = this.list.caseOf(n)!;
-		return [this.host.mask(oneLine(point.point, 300)), this.host.mask(c.text)];
+		return [this.host.mask(oneLine(point.point)), this.host.mask(caseWords(c))];
 	}
 
 	private got(id: string, got: CaseResult, why?: string, evidence?: string): void {
@@ -1163,7 +1415,7 @@ class OneAi {
 	private noteRequirements(list: LookList, isStopped: boolean): void {
 		const { check } = this.attempt;
 		for (const p of list.points) {
-			const of = (is: (got: CaseResult) => boolean) => p.cases.flatMap(c => check.filter(r => r.id === this.caseId(c.id) && is(r.got)).map(r => this.host.mask(!r.why || saysToo(c.text, r.why) ? c.text : `${c.text}: ${r.why}`)));
+			const of = (is: (got: CaseResult) => boolean) => p.cases.filter(c => !this.isOut.has(c.id)).flatMap(c => check.filter(r => r.id === this.caseId(c.id) && is(r.got)).map(r => this.host.mask(!r.why || saysToo(c.text, r.why) ? caseWords(c) : `${caseWords(c)}: ${r.why}`)));
 			const [failed, unseen] = [of(got => got === 'fail'), of(got => got !== 'fail' && got !== 'pass')];
 			const state = failed.length ? failed.length < p.cases.length ? 'partly' : 'not_met' : unseen.length ? 'open' : 'met';
 			if (isStopped && state === 'open') {
@@ -1175,11 +1427,15 @@ class OneAi {
 		}
 	}
 
+	/** The cases that were taken out again. */
+	private readonly isOut = new Set<string>();
+
 	/** What is not right is worked on now: it is no verdict any more. */
 	private beginCorrections(): void {
-		for (const { id, state, missing, why } of this.store.job.requirements) {
-			if (state === 'partly' || state === 'not_met') {
-				this.corrected.set(id, { state, missing });
+		for (const r of this.store.job.requirements) {
+			const { id, state, missing, why, now } = r;
+			if (state === 'partly' || state === 'not_met' || wasWrong(r)) {
+				this.corrected.set(id, { state, missing, now, why });
 				this.store.add({ e: 'req_state', id, state: 'open', now: 'correcting', ...(missing || why ? { why: missing || why } : {}) });
 			}
 		}
@@ -1187,57 +1443,133 @@ class OneAi {
 
 	/** The run ends before somebody looked again. */
 	private endCorrections(): void {
-		this.corrected.forEach(({ state, missing }, id) => this.store.add({ e: 'req_state', id, state, ...(missing ? { missing } : {}) }));
+		this.corrected.forEach(({ state, missing, now, why }, id) => this.store.add({ e: 'req_state', id, state, ...(missing ? { missing } : {}), ...(now ? { now, why } : {}) }));
 		this.corrected.clear();
 	}
 
-	/** After the corrections: the proofs run once more. Nobody looks again. */
-	private async lookAgain({ list, verdict, findings, text: before }: ILook, token: CancellationToken): Promise<void> {
+	/**
+	 * AI-86: the work is another one since somebody looked, and nobody looked again: what was wrong then says nothing of it now.
+	 * `isOver`: the run came to its end, and nothing goes on from here: then what was right says nothing either.
+	 */
+	private noteOutdated(isOver: boolean): void {
+		const { store, step, attempt } = this;
+		const cases = countedCases(step);
+		const old = new Set<string>();
+		for (const c of cases) {
+			const [last, r] = this.lastOf(c.id);
+			// (what nobody could check before is not checked now either)
+			if (last && r && (r.got === 'not_run' ? isOver : (isOver || r.got === 'fail') && this.isChangedSince(last))) {
+				old.add(c.id);
+				store.add({ e: 'got', on: STEP, n: attempt.n, id: c.id, got: 'not_run', why: r.got === 'not_run' ? r.why ?? SAYS_NOTHING : outdated(r.got === 'fail', faultIn(c.what) === undefined ? r.why : undefined) });
+			}
+		}
+		for (const r of store.job.requirements) {
+			const was = this.corrected.get(r.id);
+			const mine = cases.filter(c => isCaseOf(c, r));
+			if ((was || isOver && r.state === 'met') && (mine.length ? mine.some(c => old.has(c.id)) : hasChanged(attempt))) {
+				store.add({ e: 'req_state', id: r.id, state: 'open', now: 'not_checked', why: was?.now ? was.why : outdated(!!was, was?.missing) });
+				this.corrected.delete(r.id);
+			}
+		}
+	}
+
+	/** After the corrections: what showed each case runs once more. Nobody looks again. */
+	private async lookAgain({ list, verdict, findings, evidence, thought, calls, text: before, changing }: ILook, token: CancellationToken): Promise<void> {
 		const { text } = this;
-		const isChanged = this.changedNow.size > 0;
-		const tried: { finding: IFinding; is: 'right' | 'wrong' | 'open'; output?: string; why?: string }[] = [];
+		const isChanged = this.changedNow.size > 0 || this.changing > changing;
+		/** `output`: what its command prints now; `shown`: that, as it is kept with the case. */
+		const tried: { finding: IFinding; is: 'right' | 'wrong' | 'open'; output?: string; shown?: string; why?: string; isSure?: boolean; isThought?: boolean }[] = [];
+		const ran = new Map<string, IProofRun>();
+		// (what showed it before the last change shows nothing now. A finding with a command that has to end with 0 has that one)
+		const isOld = (e: IEvidence) => isChanged || text !== before && /\bANSWER\b/.test(e.call.what);
+		const ask = findings.flatMap(f => !f.proof && f.evidence && isOld(f.evidence) ? [{ id: f.id, evidence: f.evidence, finding: f }] : []);
+		// (what somebody doubted is not checked, and a line that comes out once more does not change that)
+		const stay = [...evidence].filter(([id, e]) => isOld(e) && verdict.right.has(id) && !findings.some(f => f.id === id)).map(([id, e]) => ({ id, evidence: e, finding: undefined }));
+		const now = await this.seenAgain([...ask, ...stay], calls, ran, list, token);
+		const again = new Map(stay.map((s, i) => [s.id, now[ask.length + i]]));
 		for (const finding of findings) {
 			const { proof } = finding;
-			if (!proof || token.isCancellationRequested) {
+			const seen = now[ask.findIndex(a => a.finding === finding)];
+			if (seen) {
+				tried.push({ finding, is: seen.is, shown: seen.evidence && evidenceText(seen.evidence), why: seen.is === 'open' && finding.isDoubt ? DISAGREE : seen.why, isSure: true });
+			} else if (!proof && finding.evidence && !finding.isDoubt && !isOld(finding.evidence)) {
+				// (nothing is different since a run showed it)
+				tried.push({ finding, is: 'wrong', isSure: true });
+			} else if (!proof || token.isCancellationRequested) {
 				tried.push({ finding, is: 'open' });
 			} else if (!isChanged && !/\bANSWER\b/.test(proof)) {
 				// (the same command on the same files says the same)
 				tried.push({ finding, is: 'wrong', output: finding.output });
 			} else {
-				const r = (await this.prove([finding.id], proof, text, token))!;
+				const not = await this.prepare({ no: calls.length + 1, what: proof }, calls, ran, token);
+				if (not !== undefined) {
+					tried.push({ finding, is: 'open', why: not });
+					continue;
+				}
+				const { result: r, call } = await this.onceMore(proof, [finding.id], TRY_SECONDS.usual, ran, token);
 				const why = r.notRun !== undefined ? `its command did not run (${oneLine(r.notRun)})` : r.timedOut ? 'its command did not come to an end' : undefined;
-				tried.push({ finding, is: why ? 'open' : r.exitCode === 0 ? 'right' : 'wrong', output: r.output.trim(), why });
+				tried.push({ finding, is: why ? 'open' : r.exitCode === 0 ? 'right' : 'wrong', output: r.output.trim(), shown: why ? undefined : evidenceText({ call, quote: r.output.trim() || (r.exitCode === 0 ? nothingNow(finding.evidence) : PRINTED_NOTHING) }), why });
 			}
 		}
 		this.checks([]);
-		const unsure = tried.filter(t => t.is !== 'right');
+		if (isChanged && !token.isCancellationRequested) {
+			tried.push(...thought.map(finding => ({ finding, is: 'open' as const, isThought: true })));
+		}
+		const unsure = tried.filter(t => t.is !== 'right' && !t.isSure);
 		const said = unsure.length && (isChanged || text !== before) ? await this.stillWrong(unsure, list, token) : undefined;
 		unsure.forEach((t, i) => {
 			const now = said?.get(i + 1);
-			if (t.is === 'wrong') {
+			if (t.isThought) {
+				// (nobody saw it, so it is never called wrong. When it is about something that is not there any more, it says nothing at all)
+				t.why = now === undefined || now.is === 'wrong' ? this.maybe(t.finding) : CHANGED_SINCE;
+			} else if (t.is === 'wrong') {
 				t.is = now?.is === 'command' ? 'open' : 'wrong';
 				t.why = now?.is === 'command' ? `the command that showed it cannot tell${now.why ? `: ${now.why}` : ''}` : undefined;
 			} else if (t.finding.isDoubt) {
 				t.is = now?.is === 'corrected' || now?.is === 'right' ? 'right' : 'open';
 				t.why = t.is === 'right' ? now?.why : DISAGREE;
+				t.shown = t.is === 'right' && t.finding.evidence ? [now?.why, evidenceText(t.finding.evidence)].filter(x => x).join('\n') : t.shown;
 			} else if (now?.is === 'wrong' || (!now && !isChanged)) {
 				t.is = 'wrong';
 				t.why = now?.why;
 			}
 		});
+		let broken = 0;
 		for (const id of list.ids()) {
 			const mine = tried.filter(t => t.finding.id === id);
-			const what = (all: typeof mine) => all.map(t => t.finding.what || t.finding.seen).join('; ');
+			const thought = mine.find(t => t.isThought);
+			if (thought) {
+				if (thought.why === CHANGED_SINCE && list.caseOf(id)!.case.fault) {
+					this.isOut.add(id);
+					this.store.add({ e: 'case_out', id: this.caseId(id), why: CHANGED_SINCE });
+				} else {
+					this.got(id, 'not_run', thought.why);
+				}
+				continue;
+			}
+			const shown = (all: typeof mine) => all.map(t => t.shown || (t.finding.evidence && t.is === 'wrong' ? evidenceText(t.finding.evidence) : t.output || t.why || t.finding.seen)).join('\n');
+			// (what comes out now, when somebody read that)
+			const isFault = !!list.caseOf(id)!.case.fault;
+			const what = (all: typeof mine) => all.map(({ is, isSure, why, finding: { what, seen } }) => {
+				const first = what || seen;
+				const now = is === 'wrong' && isSure ? why : undefined;
+				// (a fault has no other words of its own)
+				return !now ? first : isFault && !saysToo(first, now) && !saysToo(now, first) ? `${first}: ${now}` : now;
+			}).join('; ');
 			const [wrong, open] = [mine.filter(t => t.is === 'wrong'), mine.filter(t => t.is === 'open')];
 			const seen = verdict.right.get(id);
-			if (wrong.length) {
-				this.got(id, 'fail', what(wrong), wrong.map(t => t.output || t.why || t.finding.seen).join('\n'));
+			const [now, by] = [again.get(id), evidence.get(id)];
+			if (now) {
+				broken += now.is === 'wrong' ? 1 : 0;
+				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `It was right before the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
+			} else if (wrong.length) {
+				this.got(id, 'fail', what(wrong), shown(wrong));
 			} else if (open.length) {
-				this.got(id, 'not_run', open.every(t => t.why === DISAGREE) ? `${DISAGREE}: ${what(open)}` : `It was wrong (${what(open)}). Something was changed after that, and nobody could try whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
+				this.got(id, 'not_run', open.every(t => t.why === DISAGREE) ? `${DISAGREE}: ${what(open)}` : `It was wrong${isFault ? '' : ` (${what(open)})`}. ${isChanged ? 'Something was changed after that, and nobody' : 'Nobody'} could try whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
 			} else if (mine.length) {
-				this.got(id, 'pass', undefined, mine.map(t => t.output || t.why || t.finding.seen).join('\n'));
+				this.got(id, 'pass', undefined, shown(mine));
 			} else if (seen !== undefined) {
-				this.got(id, 'pass', undefined, `Before the corrections: ${seen}`);
+				this.got(id, 'pass', undefined, by ? evidenceText(by) : `Before the corrections: ${seen}`);
 			} else {
 				this.got(id, 'not_run', verdict.notTried.find(x => x.id === id)?.why || SAYS_NOTHING);
 			}
@@ -1248,7 +1580,165 @@ class OneAi {
 		}
 		const [wrong, open] = ['wrong', 'open'].map(is => tried.filter(t => t.is === is).length);
 		const all = `The ${findings.length === 1 ? 'thing that was wrong' : `${findings.length} things that were wrong`}`;
-		this.judge('continue', wrong ? 'partial' : 'progress', wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`);
+		const lost = broken ? `. ${broken} ${broken === 1 ? 'case that was right before the corrections is' : 'cases that were right before the corrections are'} wrong now` : '';
+		this.judge('continue', wrong || broken ? 'partial' : 'progress', (wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`) + lost);
+	}
+
+	/**
+	 * AI-85: the commands that showed the cases run once more on the corrected work, each once. Where the same line comes out, that
+	 * shows it. Where another one does, somebody reads what came out for these cases only. `finding`: what was wrong with it.
+	 */
+	private async seenAgain(cases: readonly { readonly id: string; readonly evidence: IEvidence; readonly finding: IFinding | undefined }[], before: readonly ILookCall[], ran: Map<string, IProofRun>, list: LookList, token: CancellationToken): Promise<readonly ISeenNow[]> {
+		const { host } = this;
+		const all: ISeenNow[] = [];
+		const ask: (ISeenAgain & { readonly at: number })[] = [];
+		const calls = new Map<number, ILookCall | string>();
+		// (in the order they had: "list", "done 1", and the very same "list" again)
+		for (const { evidence: { call } } of [...cases].sort((a, b) => a.evidence.call.no - b.evidence.call.no)) {
+			if (!calls.has(call.no)) {
+				const of = cases.filter(c => c.evidence.call.no === call.no);
+				calls.set(call.no, token.isCancellationRequested ? STOPPED : await this.callAgain(call, before, [...new Set(of.map(c => c.id))], Math.max(...of.map(c => c.evidence.call.seconds ?? TRY_SECONDS.usual)), ran, token));
+			}
+		}
+		cases.forEach(({ id, evidence, finding }, at) => {
+			const now = calls.get(evidence.call.no)!;
+			if (typeof now === 'string') {
+				all[at] = { is: 'open', why: now };
+			} else if (now === evidence.call) {
+				// (what it looked at is the very same)
+				all[at] = { is: finding ? 'wrong' : 'right', evidence };
+			} else if (now.failed) {
+				// (that it does not come to an end was what is wrong)
+				all[at] = { is: 'wrong', evidence: { call: now, quote: saysTheSame(evidence, now) ? evidence.quote : now.text.split('\n')[0] } };
+			} else if (!finding && saysTheSame(evidence, now)) {
+				all[at] = { is: 'right', evidence: { call: now, quote: evidence.quote } };
+			} else {
+				ask.push({ id, at, now, quote: evidence.quote, wrong: finding && (finding.what || finding.seen) });
+			}
+		});
+		let said: ReturnType<typeof readAgain>;
+		let again = 1;
+		/** What shows the verdict on one of them. A text: why nothing does. Undefined: he gives none. */
+		const shownBy = (i: number): IEvidence | string | undefined => {
+			const [v, { at, now }] = [said?.get(i + 1), ask[i]];
+			return v && evidenceFor({ call: now.no, quote: v.quote }, [now], { isFact: true, isRight: v.is === 'right', of: cases[at].id });
+		};
+		if (ask.length && !token.isCancellationRequested) {
+			await this.aside(AGAIN, 'read what comes out after the corrections', { systemPrompt: AGAIN_PROMPT, userMessage: againRequest(ask, list, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [], maxSteps: 3 }, {
+				invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
+				onAnswer: reply => {
+					const now = readAgain(reply);
+					said = now && new Map([...said ?? [], ...now]) || said;
+					const bare = ask.flatMap((_, i) => { const why = shownBy(i); return typeof why === 'string' ? [{ n: i + 1, why }] : []; });
+					return !said ? 'Reply with the JSON only.' : bare.length && again-- > 0 ? quoteAgain(bare) : undefined;
+				}
+			}, () => said ? undefined : 'Its reply could not be read', token);
+		}
+		ask.forEach(({ at }, i) => {
+			const [v, by] = [said?.get(i + 1), shownBy(i)];
+			all[at] = v && typeof by === 'object' ? { is: v.is, evidence: by, ...(v.is === 'wrong' ? { why: v.what || by.quote } : {}) }
+				: { is: 'open', why: token.isCancellationRequested ? STOPPED : 'The same command gives something else after the corrections, and it does not show whether this is right' };
+		});
+		return all;
+	}
+
+	/** Each command once: `ran` has what ran after the corrections. */
+	private async onceMore(command: string, cases: readonly string[], seconds: number, ran: Map<string, IProofRun>, token: CancellationToken): Promise<IProofRun> {
+		const had = ran.get(command);
+		if (had) {
+			return had;
+		}
+		await this.makeRoom(command, token);
+		const now = (await this.prove(cases, command, this.text, token, seconds))!;
+		ran.set(command, now);
+		return now;
+	}
+
+	/** What has to run once more before this one shows anything of the work as it is now. A text: why that comes to nothing. */
+	private async prepare(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken): Promise<string | undefined> {
+		for (const { what, code, failed, seconds = TRY_SECONDS.usual } of neededBefore(call, calls)) {
+			if (token.isCancellationRequested) {
+				return STOPPED;
+			}
+			if (!ran.has(what)) {
+				// (what ran before this one shows how it was then)
+				ran.delete(call.what);
+			}
+			const { result: r } = await this.onceMore(what, [], seconds, ran, token);
+			const why = r.notRun !== undefined ? `did not run: ${oneLine(r.notRun)}` : r.timedOut && !failed ? 'did not come to an end' : getsReady(what) && code === 0 && r.exitCode !== 0 ? `ends with ${r.exitCode}: ${oneLine(cutMiddle(r.output.trim(), 300))}` : undefined;
+			if (why) {
+				return `After the corrections nothing shows it: "${oneLine(what, 200)}", which has to run before, ${why}`;
+			}
+		}
+		return undefined;
+	}
+
+	/** A picture shows nothing new, unless the same one is there again. */
+	private async isSamePicture(call: ILookCall, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken): Promise<boolean> {
+		const file = `'${call.picture!.replaceAll(`'`, `'\\''`)}'`;
+		const read = async () => (await this.host.runCheck!(`cksum < ${file} && { stat -c %Y ${file} 2>/dev/null || stat -f %m ${file}; }`, 10, token).catch(() => undefined))?.output.trim().split('\n') ?? [];
+		const [sum, time] = await read();
+		if (!call.from) {
+			// (one of the files of the work)
+			return Number(time) <= call.at / 1000;
+		}
+		return !!sum && neededBefore(call, calls).length > 0 && await this.prepare(call, calls, ran, token) === undefined && (await read())[0] === sum;
+	}
+
+	/** The very same call: what it looked at is as it was. A text: why it shows nothing now. */
+	private async callAgain(call: ILookCall, calls: readonly ILookCall[], cases: readonly string[], seconds: number, ran: Map<string, IProofRun>, token: CancellationToken): Promise<ILookCall | string> {
+		if (call.picture !== undefined) {
+			return await this.isSamePicture(call, calls, ran, token) ? call : OLD_PICTURE;
+		}
+		if (!call.from && printedFolder(call, calls, p => this.isInWork(p)) !== undefined) {
+			return 'It ran in a temporary folder from before the corrections';
+		}
+		const not = await this.prepare(call, calls, ran, token);
+		if (not !== undefined) {
+			return not;
+		}
+		// (what it reads is what an earlier run has written: that ran again just now)
+		const maker = call.from && ran.get(call.from.what)?.call;
+		const [old, kept] = [call.from, maker].map(c => c && keptIn(c.text));
+		const here = (t: string) => old && kept ? t.replaceAll(old, kept) : t;
+		if (maker) {
+			const files = (call.isCommand ? filesRead(call.what) : [{ folders: [], path: String(call.args?.path) }]).map(f => ({ ...f, path: here(f.path) }));
+			if (old && !kept && files.some(f => f.path === old)) {
+				// (short enough now to stand there itself)
+				return { ...maker, no: call.no };
+			}
+			const times = await this.host.runCheck!(timesCommand(files), 10, token).catch(() => undefined);
+			if (!areWrittenSince(times?.output ?? '', files, maker.at)) {
+				return 'After the corrections the file that showed it was not written again';
+			}
+		}
+		if (!call.isCommand) {
+			const at = Date.now();
+			const read = await this.host.read({ id: this.newId(AGAIN, `${call.no}`), name: call.tool!, args: Object.fromEntries(Object.entries(call.args ?? {}).map(([k, v]) => [k, typeof v === 'string' ? here(v) : v])) }, token);
+			return read.isError || read.blocked ? `After the corrections nobody could look there: ${oneLine(read.text, 200)}` : { ...call, text: lookedAt(read.text), at, ms: Date.now() - at };
+		}
+		const { result, call: now } = await this.onceMore(here(call.what), cases, seconds, ran, token);
+		const isBroken = (output: string, code: number) => looksBroken(output, code) || unreadableCommand(output) !== undefined;
+		// (that it ends with another number than before is no reason: what stands in it says which case is another one now)
+		const why = result.notRun !== undefined ? `did not run: ${oneLine(result.notRun)}` : result.timedOut && !call.failed ? `did not come to an end: it was stopped after ${result.stoppedAfter ?? seconds} seconds`
+			: !result.timedOut && isBroken(result.output, result.exitCode) && !isBroken(call.text, call.code ?? 0) ? `cannot run: ${oneLine(cutMiddle(result.output.trim(), 300))}` : undefined;
+		// (what came out on the files from before the work is the same as ever)
+		return why ? `After the corrections the command that showed it ${why}` : { ...now, no: call.no, runs: call.runs, ...(call.old !== undefined ? { old: call.old } : {}), ...(call.from ? { from: maker ?? call.from } : {}) };
+	}
+
+	/** AI-85: the run of the look in which these files were written. */
+	private async writtenBy(files: readonly IReadFile[], calls: readonly ILookCall[], token: CancellationToken): Promise<ILookCall | undefined> {
+		const r = files.length && calls.some(c => c.runs) ? await this.host.runCheck!(timesCommand(files), 10, token).catch(() => undefined) : undefined;
+		return writtenBy(r?.output ?? '', files, calls);
+	}
+
+	/** AI-85: what a command that runs something only read beside it, from files that nothing in it has made, and the final answer. */
+	private async wasThere(command: string, at: number, answer: string, token: CancellationToken): Promise<ILookCall['had']> {
+		const parts = readingParts(command);
+		const r = parts.length ? await this.host.runCheck!(aloneCommand(parts, at), 20, token).catch(() => undefined) : undefined;
+		const read = r?.timedOut ? '' : r?.output.trim() ?? '';
+		const isAnswer = /\bANSWER\b/.test(command);
+		return read || isAnswer ? { from: [...read ? parts.map(p => `"${oneLine(p.line, 80)}"`) : [], isAnswer ? 'the final answer' : ''].filter(x => x).join(' and '), text: [read, isAnswer ? answer : ''].join('\n') } : undefined;
 	}
 
 	// ----- the end -----
@@ -1262,17 +1752,22 @@ class OneAi {
 		const { store, budget, host, step, task } = this;
 		const { job } = store;
 		const { check, judgment, report } = this.attempt;
-		this.endCorrections();
 		const cancelled = this.token.isCancellationRequested;
 		// (the turn that brought the accepted answer may have been the last one the user allows)
 		const accepted = !!judgment && judgment.decision === 'continue';
 		const reason: AgentStopReason | undefined = cancelled ? 'cancelled' : result.stopReason === 'done' || result.stopReason === 'no_progress' && (this.text || this.notReached) || accepted ? undefined : result.stopReason;
 		const silent = !reason && !this.text && this.notReached === undefined;
-		if (!reason && !accepted && !silent && this.notReached === undefined) {
+		// (its answer is from before that)
+		const isCut = !reason && !silent && !accepted && !!this.look && !report && this.notReached === undefined;
+		if (!accepted) {
+			this.noteOutdated(!reason);
+		}
+		this.endCorrections();
+		if (!reason && !accepted && !silent && !isCut && this.notReached === undefined) {
 			store.add({ e: 'judge', on: STEP, n: this.attempt.n, by: 'program', progress: 'progress', decision: 'continue', why: this.notThrough });
 		}
-		if (reason || silent || this.notReached !== undefined) {
-			const why = this.notReached ?? (silent ? SILENT : describeStopReason(reason!, result.error && host.mask(errorAsReason(result.error))));
+		if (reason || silent || isCut || this.notReached !== undefined) {
+			const why = this.notReached ?? (silent ? SILENT : isCut ? CUT_OFF : describeStopReason(reason!, result.error && host.mask(errorAsReason(result.error))));
 			if (!report && !reason) {
 				store.add({ e: 'report', on: STEP, n: this.attempt.n, by: this.notReached !== undefined ? 'blocked' : 'text', ...(this.notReached !== undefined ? { kind: 'impossible' as const } : {}), text: host.mask(why) });
 			}
@@ -1290,7 +1785,7 @@ class OneAi {
 		}
 		const open = openPoints(job);
 		const state: JobEnd = reason === 'error' ? 'error' : reason ? 'stopped' : open.length ? 'not_done' : 'done';
-		store.add({ e: 'end', state, ...(reason ? { why: describeStopReason(reason, result.error && host.mask(errorAsReason(result.error))) } : open.length ? { why: open[0] } : {}) });
+		store.add({ e: 'end', state, ...(reason ? { why: describeStopReason(reason, result.error && host.mask(errorAsReason(result.error))) } : open.length ? { why: runOutcome(job)?.head || open[0] } : {}) });
 		const use = budget.total();
 		return {
 			finalText: oneAiAnswer(host.mask(this.text || result.finalText), job, step),

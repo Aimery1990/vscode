@@ -5,9 +5,12 @@
 import { isAbsolute } from '../../../../../base/common/path.js';
 import { IAgentLoopTool } from '../agentLoop.js';
 import { isTemporary } from './builtProgram.js';
-import { IJob, IJobCase, IJobStep } from './jobModel.js';
+import { IJob, IJobStep } from './jobModel.js';
 import { IJobSource, partOfRequest, termsOf } from './jobPrompts.js';
+import { ALSO_FOUND, caseInWords, faultIn, NOT_THIS } from './caseWords.js';
+import { AS_EVER, DATA_STAYS, NOTHING_ELSE, outcomeText, runOutcome, SAID_LAST } from './failureText.js';
 import { openPoints } from './jobText.js';
+import { IEvidence, IShown, NOT_SAME, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
 import { isOwnWords, ownWords } from './ownWords.js';
 import { roleJsonIn } from './roleJson.js';
 import { NEW_PART } from './saidPoints.js';
@@ -73,22 +76,29 @@ export const LIST_PROMPT = `You write down what has to be true when a request is
 - Under every point stand the cases its words name or imply. "Whoever is late, ill or absent" is three cases. "A stage that has not been ridden" is two: one that comes later and one that does not exist. "Everywhere" is one case for each place there is. Look at the words for: each thing in a list, one and many, none, the limit itself and just beside it, old data, wrong input, two of the new things together.
 - A case is a small example: what is there, what is done, and exactly what must come out ("three bookings of 1.5 h in March, one of them taken out: the sum for March is 3 h").
 - What the request itself says has to stay as it is ("the old report stays exactly as it is", "change nothing else there") goes into "as_before" and not into "cases". Later the same is run on the old files and on the new ones, and the very same has to come out, also when the new things are used. So it is something the program gives, never a rule for the work. What is wrong today, what is new, that something goes on working and that all tests pass are ordinary cases.
-- A rule for the work or the code ("do not push", "change only this folder", "no fixed colors") is an ordinary case when the finished files or the history of git show whether it was kept. A rule that leaves nothing to see ("give long commands a time limit", "do not read the keys") is no point at all: leave it out.
+- What is seen by looking, and not by running anything, goes into "in_files" and not into "cases": that a file is there, what a text or a ticket says, which files were changed, that something was committed, what the user is told in the final answer. What a program does, shows or prints, and that it builds or its tests pass, is never one of these.
+- A rule for the work or the code ("do not push", "change only this folder", "no fixed colors") goes into "in_files" when the finished files or the history of git show whether it was kept. A rule that leaves nothing to see ("give long commands a time limit", "do not read the keys") is no point at all: leave it out.
 - No case without words for it. Where the request leaves open what happens, there is no case. Two cases that would find the same fault are one.
-- Tests or a description that are asked for are one case each: they are there for the new things, and all tests pass. There is no case for what else they could cover or say.
+- Tests or a description that are asked for are one case each: they are there for the new things ("in_files"). That all tests pass is an ordinary case. There is no case for what else they could cover or say.
 - With six points or more, also give "stages": 2 to 6 parts of the work a reader would see it in, each with a short title and the ones it builds on, and with each point the title of its stage. They are only for the reader, and nothing in them is a requirement.`;
 
 const SAME_AS_BEFORE = `Something else than before is wrong, also something longer or in better words, unless the words of the request ask for it, or it comes along with what they ask for (the new option in the help, the new entry in a list).`;
 const AS_BEFORE = `A case marked [as before] is seen in what comes out, not in the code: run its command with "before": true. Then it runs twice by itself, on the files as they were before the work and on the finished work, and you read what is the same in both. Many such cases fit into one command. Try the changed files of the list in the same way, with inputs the changed lines have to do with, also odd ones: something missing, empty, old. That the code of one place is unchanged says nothing: what it gets from the others may be different now. How many lines there are, or how often a word stands in the code, says nothing either, the same number or another one. When the old files need the input in another form than the new ones, let the command choose: OLD is 1 while it runs on the old files. ${SAME_AS_BEFORE}`;
 const AS_BEFORE_READING = `For a case marked [as before], and for the changed files of the list, look in the changes and in the places that use them whether anything comes out differently now. ${SAME_AS_BEFORE}`;
 
+/** AI-85 */
+const EVIDENCE = `Every verdict, right or wrong, is shown by a call of your own: "call" is the number that stands before its result, "quote" is a line of what came out there, copied exactly, with the name and the value ("paused: true, time: 2.4"), never only "true" or "ok". AnyAgent looks for this line in that result, and a verdict it cannot find counts for nothing. What the work does has to run in the call. Reading the code, the files and pictures his runs have left behind, and what he wrote shows nothing of it, whatever it says. Only a case marked [in files] is shown by looking.
+One run may show many cases. When the project has a check or tests that cover many of them, that comes first: run them once, whole, with enough "seconds", before you write a try of your own, and quote from that for each. What the other one ran, when there is such a list, only tells you how it is run and how long it takes. What a case says of the real program is seen in the real program. A part of it that you start alone, with stand-ins for the rest, shows only what this part does with them.
+The pictures a command makes are put back with everything else: copy them to a temporary folder in the same command, look at them there, and give the number of that look.
+`;
 const RIGHT = `{"right":[{"case":"1.1","seen":"<what came out, copied, in a few words; when it has to be as before: what came out before and what comes out now>"}],`;
+const SHOWN = `"call":3,"quote":"<one line of what came out there, copied exactly, with the name and the value>"`;
 
 export const LOOK_REPLY = `When you are through, reply with JSON only, no other text. Every case number of your list is in exactly one of the three lists:
-${RIGHT}
-"wrong":[{"case":"2.1","what":"<what is missing or wrong, in plain words>","seen":"<what you did and what came out instead>","proof":"<a shell command for the project folder that ends with 0 when this is right, and fails now>"}],
+{"right":[{"case":"1.1",${SHOWN}}],
+"wrong":[{"case":"2.1","what":"<what is missing or wrong, in plain words, and what came out instead>",${SHOWN},"proof":"<a shell command for the project folder that ends with 0 when this is right, and fails now>"}],
 "not_tried":[{"case":"3.1","why":"<why it could not be tried>"}]}
-A proof is short and tests exactly this case, by what comes out and not by how the code is written. It leaves the project as it is. When something has to be as before, what came out before stands in the command. For something the final answer has to say, the text of that answer is in "$ANSWER". In "seen", "what" and "why" write ' for a quotation mark.`;
+A proof is short and tests exactly this case, by what comes out and not by how the code is written. It prints the name and the value it finds, also when that is right. It leaves the project as it is. When something has to be as before, what came out before stands in the command. For something the final answer has to say, the text of that answer is in "$ANSWER". In "quote", "what" and "why" write ' for a quotation mark.`;
 
 const LOOK_REPLY_READING = `When you are through, reply with JSON only, no other text. Every case number of your list is in exactly one of the three lists:
 ${RIGHT}
@@ -108,8 +118,7 @@ You did not do this work: somebody else did, and says that it is finished. You f
 Try every case for real: run the program, call the function, and compare what comes out with what the case says must come out. Many cases fit into one command, but print each result on a line that begins with "case" and its number ("case 2.1: ..."): the value itself as it came out, not only whether it is right. A test of the project proves only what it compares, and a comment or a name in the code proves nothing. What a point says about a text is read in the text. When you see that a case the request has words for is missing, add it with ${LIST_POINTS_TOOL}.
 ${commands ? AS_BEFORE : AS_BEFORE_READING}
 What the list says must come out was fixed before the work: do not make it weaker because the work does something else. Only when the words of the request really say it differently, the words count.
-What the other one ran on these very files with what came out, when there is such a list, counts as seen: do not run it again, and try what it does not show.
-Only what you saw counts, for both: wrong is what you saw to be otherwise than asked for. What nobody could try or run, you or the other one, is not wrong, it goes into "not_tried". A case that does not apply here is right; say so in "seen". No wishes of your own, no style, no tests or notes that nobody asked for. A test or a description that was asked for is right when it is there and says nothing wrong, whatever else it could cover or say.
+${commands ? EVIDENCE : ''}Only what you saw counts, for both: wrong is what you saw to be otherwise than asked for. What nobody could try or run, you or the other one, is not wrong, it goes into "not_tried". A case that does not apply here is right; ${commands ? 'quote what shows that' : 'say so in "seen"'}. No wishes of your own, no style, no tests or notes that nobody asked for. A test or a description that was asked for is right when it is there and says nothing wrong, whatever else it could cover or say.
 ${commands ? `${ANSWER_ASIDE}\n` : ''}${lookReply(commands)}`;
 
 export function lookTools(o: { readonly commands: boolean; /** Of the one who writes the list first. */ readonly stages?: boolean; readonly shell?: string; readonly programs?: string }): IAgentLoopTool[] {
@@ -126,7 +135,8 @@ export function lookTools(o: { readonly commands: boolean; /** Of the one who wr
 						properties: {
 							from: { type: 'string', description: 'Where it is said: "request", or the name of the document.' },
 							point: { type: 'string', description: 'The words that ask for it, copied exactly, with their number when they have one.' },
-							cases: { type: 'array', items: { type: 'string' }, description: 'Every case the point names or implies, but for those in "as_before": what is there, what is done, and exactly what must come out. A rule that leaves nothing to see is no point.' },
+							cases: { type: 'array', items: { type: 'string' }, description: 'Every case the point names or implies, but for those in "in_files" and "as_before": what is there, what is done, and exactly what must come out. A rule that leaves nothing to see is no point.' },
+							in_files: { type: 'array', items: { type: 'string' }, description: 'The cases that are seen by looking into the finished files, a ticket, the history of git or the final answer, without running anything. That the tests pass or that it builds belongs into "cases".' },
 							as_before: { type: 'array', items: { type: 'string' }, description: 'The cases in which, by the words of the request, the program has to give exactly the same as before the work: what is there, what is done, and what stays the same. No rules for the work or the code.' },
 							...(o.stages ? { stage: { type: 'string', description: 'The title of its stage, when there are stages.' } } : {})
 						},
@@ -161,7 +171,7 @@ export function lookTools(o: { readonly commands: boolean; /** Of the one who wr
 const LIMITS = { request: 60_000, known: 120_000, changes: 60_000, answer: 20_000, did: 6_000, project: 12_000, ran: 24_000 };
 
 /** A command of the one who did the work, with what came out. */
-export interface IRan { readonly command: string; readonly output: string; readonly ms: number }
+export interface IRan { readonly command: string; readonly output: string; readonly ms: number; /** Something was changed after it. */ readonly isOlder?: boolean }
 
 /** What the list is written from. */
 export function listRequest(o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly list?: string; readonly language?: string }): string {
@@ -180,13 +190,14 @@ const asked = (o: { readonly message: string; readonly rules?: string; readonly 
 	section('WHAT THINGS ARE CALLED HERE (it asks for nothing)', termsOf(o.known))
 ];
 
-export function lookRequest(o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly diff: string; readonly did: readonly string[]; /** Only when there are no commands to print it with. */ readonly answer?: string; readonly ran?: readonly IRan[]; readonly list?: string; readonly language?: string }): string {
+export function lookRequest(o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly diff: string; readonly did: readonly string[]; /** Only when there are no commands to print it with. */ readonly answer?: string; readonly ran?: readonly IRan[]; /** AI-83 */ readonly shown?: string; readonly list?: string; readonly language?: string }): string {
 	return [
 		...asked(o),
 		section('WHAT WAS CHANGED IN FILES', cutMiddle(o.diff, LIMITS.changes) || 'Nothing.'),
 		section('WHAT ELSE WAS DONE', cutMiddle(bullets(o.did), LIMITS.did)),
 		section('THE FINAL ANSWER OF THE ONE WHO DID IT (the user reads it)', cutMiddle(o.answer ?? '', LIMITS.answer)),
-		section('WHAT THE OTHER ONE RAN ON THESE VERY FILES (it takes long)', cutMiddle((o.ran ?? []).map(r => `$ ${cutMiddle(r.command, 1500)}\n(${Math.round(r.ms / 1000)} s)\n${cutMiddle(r.output, 3000)}`).join('\n\n'), LIMITS.ran)),
+		section('WHAT THE OTHER ONE RAN (how it is run, and how long it takes)', cutMiddle((o.ran ?? []).map(r => `$ ${cutMiddle(r.command, 1500)}\n(${Math.round(r.ms / 1000)} s${r.isOlder ? ', before his last changes' : ''})\n${cutMiddle(r.output, r.isOlder ? 1000 : 3000)}`).join('\n\n'), LIMITS.ran)),
+		section('WHAT HIS OWN RESULTS SHOWED, OTHERWISE THAN ASKED FOR', o.shown ?? ''),
 		section('THE LIST', o.list ?? ''),
 		o.language ? `Write "cases", "as_before", "what" and "why" in ${o.language}: the user reads them.` : ''
 	].filter(x => x).join('\n\n');
@@ -199,6 +210,10 @@ export interface ILookCase {
 	readonly text: string;
 	/** By the words of the request the very same has to come out as before the work: only a try on the old files shows that. */
 	asBefore?: boolean;
+	/** AI-85: it is seen by looking (a text, a file, git), nothing has to run for it. */
+	inFiles?: boolean;
+	/** AI-86: something wrong that no case of the request is about, in the words of whoever found it. */
+	readonly fault?: string;
 }
 export interface ILookPoint { readonly n: number; readonly from: string; readonly point: string; readonly cases: ILookCase[]; /** UI-246: the title of its stage, as it was said. */ stage?: string }
 /** `points`: the numbers of the points in it; `needs`: the places of other stages in the list. */
@@ -211,7 +226,7 @@ export const saysToo = (text: string, what: string) => !!key(what) && key(text).
 /** "2.3 a second booking ..." */
 const OWN_NUMBER = /^\(?\d+\.\d+[.:)]*\s+(?=\S)/;
 /** The list shows it so, and some models copy it. */
-const MARK = /^((?:\(?\d+\.\d+[.:)]*\s+)?)\[as before\]\s*/i;
+const MARK = /^((?:\(?\d+\.\d+[.:)]*\s+)?)\[(as before|in files)\]\s*/i;
 const numberOf = (t: string) => /^\W*((?:[A-Za-z]{1,4}-?)?\d+(?:\.\d+)*)\b/.exec(t)?.[1];
 
 /** Some models send a list as the text of one. */
@@ -224,19 +239,48 @@ function listIn(text: string): unknown {
 	}
 }
 
-const BESIDE = 'Nothing else is wrong';
+/** AI-86: a case in the words the user reads. */
+export const caseWords = (c: ILookCase) => c.fault ? `${ALSO_FOUND}${c.fault}` : c.text;
+/** ... and back again: Continue has only the words. */
+function caseFrom(words: string): Pick<ILookCase, 'text' | 'fault'> {
+	const fault = faultIn(words);
+	return fault ? { text: `${NOT_THIS}${fault}`, fault } : { text: words };
+}
+
+/** The words of a text, and each two signs of one that has no spaces between its words. */
+const piecesOf = (t: string) => new Set([...t.toLowerCase().matchAll(/[\p{L}\p{N}_]+/gu)].flatMap(([w]) => /\p{Script=Han}/u.test(w) ? (w.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? []).flatMap(p => /\p{Script=Han}/u.test(p) ? Array.from({ length: Math.max(1, p.length - 1) }, (_, i) => p.slice(i, i + 2)) : [p]) : w.length > 2 ? [w] : []));
+/** Files, names in the code, and what stands in quotes. */
+const NAMES = /[\w-]+\.[a-z]\w*|\w*[a-z][A-Z]\w*|\w+_\w+|["'`\u201c\u300c][^"'`\u201d\u300d]+["'`\u201d\u300d]/g;
+const namesIn = (t: string) => [...new Set(t.match(NAMES) ?? [])];
+/** How far two texts say the same in the same words, up to 1. Nothing: each is about something the other one does not name. */
+export function alike(a: string, b: string): number {
+	const [x, y] = [piecesOf(a), piecesOf(b)];
+	const least = Math.min(x.size, y.size);
+	const isOther = (s: string, t: string) => namesIn(s).some(n => !t.includes(n));
+	return least < 4 || isOther(a, b) && isOther(b, a) ? 0 : [...x].filter(p => y.has(p)).length / least;
+}
+const ALIKE = 0.6;
 /** Where a point is from that no one asked for: every work is looked at for it. */
 const OWN = 'AnyAgent';
 /** From so many points on a list has stages, and at most so many. */
 const STAGES = { points: 6, most: 8 };
+
+type CaseMark = 'as before' | 'in files' | undefined;
+const marked = (cases: unknown, as?: CaseMark) => saidList(cases).map(c => c.trim()).map(c => ({ text: c.replace(MARK, '$1'), mark: MARK.exec(c)?.[2].toLowerCase() as CaseMark ?? as }));
+function markIt(c: ILookCase, mark: CaseMark): ILookCase {
+	return Object.assign(c, mark === 'as before' ? { asBefore: true } : mark === 'in files' ? { inFiles: true } : {});
+}
 
 export class LookList {
 	readonly points: ILookPoint[] = [];
 	/** As they were said. */
 	private readonly saidStages: { readonly title: string; readonly needs: readonly string[] }[] = [];
 
-	/** What the tool was called with goes in. The text is what the model reads. */
-	add(args: Readonly<Record<string, unknown>>, documents: readonly { readonly name: string; readonly text: string }[]): { readonly text: string; readonly isError?: boolean; /** No numbered point of a document is missing. */ readonly complete?: boolean } {
+	/**
+	 * What the tool was called with goes in. The text is what the model reads. `isSeen`: by somebody who has seen the work. What
+	 * has to run for a case and what is seen by looking was said before that: he cannot make it easier for himself.
+	 */
+	add(args: Readonly<Record<string, unknown>>, documents: readonly { readonly name: string; readonly text: string }[], isSeen = false): { readonly text: string; readonly isError?: boolean; /** No numbered point of a document is missing. */ readonly complete?: boolean } {
 		const before = this.size;
 		const points = typeof args.points === 'string' ? listIn(args.points) : args.points;
 		if (!points) {
@@ -244,14 +288,14 @@ export class LookList {
 		}
 		const stages = typeof args.stages === 'string' ? listIn(args.stages) : args.stages;
 		this.saidStages.push(...saidObjects(stages, 'title').map(s => ({ title: oneLine(said(s.title), 80), needs: saidList(s.needs) })).filter(s => s.title));
-		const given = saidObjects(points, 'point').map(p => ({ from: said(p.from).trim(), point: said(p.point).trim(), stage: oneLine(said(p.stage), 80), cases: [...saidList(p.cases).map(c => ({ text: c.trim().replace(MARK, '$1'), asBefore: MARK.test(c.trim()) })), ...saidList(p.as_before).map(c => ({ text: c.trim().replace(MARK, '$1'), asBefore: true }))].filter(c => c.text) }));
+		const given = saidObjects(points, 'point').map(p => ({ from: said(p.from).trim(), point: said(p.point).trim(), stage: oneLine(said(p.stage), 80), cases: [...marked(p.cases), ...marked(p.in_files, 'in files'), ...marked(p.as_before, 'as before')].filter(c => c.text).map(c => isSeen && c.mark === 'in files' ? { ...c, mark: undefined } : c) }));
 		// (numbers of its own would not fit the ones given here, and a verdict would be about another case)
 		const all = given.flatMap(p => p.cases.map(c => c.text));
 		const own = all.length > 2 && all.filter(c => OWN_NUMBER.test(c)).length > all.length / 2;
 		for (const { from, point, stage, cases } of given) {
 			// (a case that has its number here already is that case, and not a new one)
 			const fresh = cases.filter(c => !this.isListed(c.text));
-			cases.filter(c => c.asBefore && !fresh.includes(c)).forEach(c => { this.caseOf(/\d+\.\d+/.exec(c.text)![0])!.case.asBefore = true; });
+			cases.filter(c => c.mark && !fresh.includes(c)).forEach(c => markIt(this.caseOf(/\d+\.\d+/.exec(c.text)![0])!.case, c.mark));
 			if (!point || (cases.length && !fresh.length)) {
 				continue;
 			}
@@ -262,13 +306,14 @@ export class LookList {
 			}
 			to.stage ??= stage || undefined;
 			const isNumbered = own || fresh.length < cases.length;
-			for (const c of cases.length || had ? fresh : [{ text: point, asBefore: false }]) {
+			for (const c of cases.length || had ? fresh : [{ text: point, mark: undefined }]) {
 				const text = isNumbered ? c.text.replace(OWN_NUMBER, '') : c.text;
-				const same = this.sameWords(text);
+				const own = caseFrom(text);
+				const same = this.sameWords(own.text);
 				if (!same) {
-					to.cases.push({ id: `${to.n}.${to.cases.length + 1}`, text, ...(c.asBefore ? { asBefore: true } : {}) });
-				} else if (c.asBefore) {
-					same.asBefore = true;
+					to.cases.push(markIt({ id: `${to.n}.${to.cases.length + 1}`, ...own }, c.mark));
+				} else {
+					markIt(same, c.mark);
 				}
 			}
 		}
@@ -314,19 +359,29 @@ export class LookList {
 		return !!had && [...a].filter(w => b.has(w)).length * 2 >= Math.min(a.size, b.size);
 	}
 
-	/** Something is wrong that no case is about: it gets one, and its number is given back. */
-	also(what: string): string {
-		const text = `This does not happen: ${oneLine(what, 400)}`;
-		const had = this.sameWords(text);
+	/** The points of the run before, with their numbers. A point can have no case left. */
+	goesOn(points: readonly { readonly point: string; readonly cases: readonly { readonly text: string; readonly asBefore?: boolean; readonly inFiles?: boolean }[] }[]): void {
+		for (const { point, cases } of points) {
+			const n = this.points.length + 1;
+			this.points.push({ n, from: [NOTHING_ELSE, AS_EVER, DATA_STAYS].includes(point) ? OWN : 'request', point, cases: cases.map(({ text, ...is }, i) => ({ id: `${n}.${i + 1}`, ...caseFrom(text), ...is })) });
+		}
+	}
+
+	/** Something is wrong that no case is about: it gets one, and its number is given back. `asked`: the faults he was asked about once more, and says nothing of by their numbers: he may say one of them again in other words. */
+	also(what: string, asked: readonly string[] = []): string {
+		const fault = what.trim();
+		const text = `${NOT_THIS}${fault}`;
+		const again = asked.map(id => ({ id, like: alike(this.caseOf(id)?.case.fault ?? '', fault) })).filter(a => a.like >= ALIKE).sort((a, b) => b.like - a.like).at(0);
+		const had = this.sameWords(text) ?? again;
 		if (had) {
 			return had.id;
 		}
-		let to = this.points.find(p => p.point === BESIDE);
+		let to = this.points.find(p => p.point === NOTHING_ELSE);
 		if (!to) {
-			this.points.push(to = { n: this.points.length + 1, from: OWN, point: BESIDE, cases: [] });
+			this.points.push(to = { n: this.points.length + 1, from: OWN, point: NOTHING_ELSE, cases: [] });
 		}
 		const id = `${to.n}.${to.cases.length + 1}`;
-		to.cases.push({ id, text });
+		to.cases.push({ id, text, fault });
 		return id;
 	}
 
@@ -372,17 +427,21 @@ export class LookList {
 	}
 
 	text(): string {
-		return this.points.map(p => `${p.n}. (${p.from}) ${oneLine(p.point, 300)}\n${p.cases.map(c => `   ${c.id} ${c.asBefore ? '[as before] ' : ''}${c.text}`).join('\n')}`).join('\n');
+		return this.points.map(p => `${p.n}. (${p.from}) ${oneLine(p.point, 300)}\n${p.cases.map(c => `   ${c.id} ${c.asBefore ? '[as before] ' : c.inFiles ? '[in files] ' : ''}${c.fault ? oneLine(c.text, 400) : c.text}`).join('\n')}`).join('\n');
 	}
 }
 
 const DATA_FILE = /\.(?:jsonl?|ndjson|csv|tsv|xml|ya?ml|db|sqlite3?|xlsx?)$/i;
 const NO_DATA = /(?:^|[/\\])(?:package|tsconfig|composer|manifest)[^/\\]*\.json$|\.config\.\w+$|\block\b/i;
-/** Tests, texts and settings: nobody calls them. */
-const NO_CODE = /(?:^|[/\\])(?:tests?|__tests__|specs?|docs?)[/\\]|(?:^|[/\\])test_[^/\\]*$|[._-](?:test|spec)s?\.\w+$|\.(?:md|txt|rst|adoc|log|lock|jsonl?|ya?ml|toml|ini|cfg)$/i;
+/** Tests, texts, settings and pictures: nobody calls them. */
+const NO_CODE = /(?:^|[/\\])(?:tests?|__tests__|specs?|docs?)[/\\]|(?:^|[/\\])test_[^/\\]*$|[._-](?:test|spec)s?\.\w+$|\.(?:md|txt|rst|adoc|log|lock|jsonl?|ya?ml|toml|ini|cfg|png|jpe?g|gif|webp|ico|bmp|tiff?|pdf|woff2?|ttf|otf|mp[34]|wav|ogg|m4a|webm|mov|docx?|pptx?|odt|rtf|tex|srt|vtt)$|(?:^|[/\\])(?:readme|changelog|todo)$/i;
 
+/** It says how something looks, or what belongs to the project, and does nothing itself. */
+const ONLY_THERE = /\.(?:css|scss|sass|less|svg)$|(?:^|[/\\])(?:\.[\w-]+(?:ignore|attributes|config|rc)|licen[cs]e|notice|authors)$/i;
+interface IFileNow { readonly path: string; readonly after?: string }
+const isOnlyThere = ({ path, after }: IFileNow) => ONLY_THERE.test(path) || /\.html?$/i.test(path) && after !== undefined && !/<script\b|\son\w+=/i.test(after);
 /** Somebody calls it, or it runs. */
-export const isCode = (path: string) => !(DATA_FILE.test(path) && !NO_DATA.test(path)) && !NO_CODE.test(path);
+export const isCode = (file: IFileNow) => !(DATA_FILE.test(file.path) && !NO_DATA.test(file.path)) && !NO_CODE.test(file.path) && !isOnlyThere(file);
 
 /** Up to `most` files each for itself, the others together. */
 const upTo = (most: number, files: readonly string[]) => files.length > most ? [...files.slice(0, most - 1), files.slice(most - 1).join(', ')] : files;
@@ -393,24 +452,25 @@ const upTo = (most: number, files: readonly string[]) => files.length > most ? [
  */
 export function pointsOfChanges(changed: readonly { readonly path: string; readonly before?: string; readonly after?: string }[]): Record<string, unknown> | undefined {
 	// (what lies in a temporary folder outside the project is there to try something; the files of the project have no full path here)
-	const files = changed.filter(f => f.before !== undefined && f.after !== undefined && !(isAbsolute(f.path) && isTemporary(f.path))).map(f => f.path);
-	const data = files.filter(f => DATA_FILE.test(f) && !NO_DATA.test(f));
-	const code = files.filter(isCode);
+	const files = changed.filter(f => f.before !== undefined && f.after !== undefined && !(isAbsolute(f.path) && isTemporary(f.path)));
+	const [data, code, still] = [(f: IFileNow) => DATA_FILE.test(f.path) && !NO_DATA.test(f.path), isCode, (f: IFileNow) => !NO_CODE.test(f.path) && isOnlyThere(f)].map(is => files.filter(is).map(f => f.path));
 	const points = [
-		{ from: OWN, point: 'Everything else is as before', cases: upTo(10, code).map(f => `${f}: what the request does not speak of gives the very same as before the work`) },
-		{ from: OWN, point: 'The data of the user is still his', cases: upTo(6, data).map(f => `${f}: everything that was in it before is still in it, and what is new in it the request asks for by its words; nothing was added as an example`) }
-	].filter(p => p.cases.length);
+		{ from: OWN, point: AS_EVER, cases: upTo(10, code).map(f => `${f}: what the request does not speak of gives the very same as before the work`), in_files: upTo(6, still).map(f => `${f}: what the request does not speak of stands in it as before`) },
+		{ from: OWN, point: DATA_STAYS, in_files: upTo(6, data).map(f => `${f}: everything that was in it before is still in it, and what is new in it the request asks for by its words; nothing was added as an example`) }
+	].filter(p => [...p.cases ?? [], ...p.in_files ?? []].length);
 	return points.length ? { points } : undefined;
 }
 
 // ----- the verdict -----
 
-export interface IWrong { readonly id: string; readonly what: string; readonly seen: string; readonly proof?: string }
+export interface IWrong { readonly id: string; readonly what: string; readonly seen: string; readonly proof?: string; /** AI-85: the call and the line that show it, as he names them. */ readonly shown?: IShown }
 export interface IVerdict {
 	/** What was seen, by the number of the case. */
 	readonly right: ReadonlyMap<string, string>;
 	readonly wrong: readonly IWrong[];
 	readonly notTried: readonly { readonly id: string; readonly why: string }[];
+	/** AI-85: what he names for those that are right. */
+	readonly shown?: ReadonlyMap<string, IShown>;
 }
 /** One reply. */
 export interface IVerdictReply extends IVerdict {
@@ -429,20 +489,29 @@ export function readVerdict(reply: string, list: LookList): IVerdictReply | stri
 	}
 	const id = (v: unknown) => /\d+\.\d+/.exec(said(v))?.[0] ?? '';
 	const known = (x: string) => !!list.caseOf(x);
-	const faults = saidObjects(json.wrong, 'case').map(w => ({ id: id(w.case), what: said(w.what).trim(), seen: said(w.seen).trim(), proof: said(w.proof).trim() || undefined })).filter(w => w.what || w.seen);
+	const shownBy = (o: Record<string, unknown>): { readonly shown?: IShown } => said(o.quote).trim() ? { shown: { call: Number(/\d+/.exec(said(o.call))?.[0] ?? NaN), quote: said(o.quote).trim() } } : {};
+	const faults = saidObjects(json.wrong, 'case').map(w => ({ id: id(w.case), what: said(w.what).trim(), seen: said(w.seen).trim() || said(w.quote).trim(), proof: said(w.proof).trim() || undefined, ...shownBy(w) })).filter(w => w.what || w.seen);
 	const wrong = faults.filter(w => known(w.id));
 	const isWrong = new Set(wrong.map(w => w.id));
 	const notTried = saidObjects(json.not_tried, 'case').map(w => ({ id: id(w.case), why: said(w.why).trim() })).filter(w => known(w.id) && !isWrong.has(w.id));
 	const open = new Set([...isWrong, ...notTried.map(w => w.id)]);
-	const right = new Map(saidObjects(json.right, 'case').map(r => [id(r.case), said(r.seen)] as const).filter(([x]) => known(x) && !open.has(x)));
-	return { right, wrong, notTried, beside: faults.filter(w => !known(w.id)).map(w => ({ ...w, what: w.what || w.seen })), says: new Set([...right.keys(), ...open]) };
+	const right = new Map(saidObjects(json.right, 'case').map(r => [id(r.case), said(r.seen) || said(r.quote)] as const).filter(([x]) => known(x) && !open.has(x)));
+	const shown = new Map(saidObjects(json.right, 'case').flatMap(o => {
+		const by = shownBy(o).shown;
+		return by && right.has(id(o.case)) ? [[id(o.case), by] as const] : [];
+	}));
+	return { right, wrong, notTried, shown, beside: faults.filter(w => !known(w.id)).map(w => ({ ...w, what: w.what || w.seen })), says: new Set([...right.keys(), ...open]) };
 }
 
 /** A later verdict on some of the cases, put over the one before. */
 export function laterVerdict(before: IVerdict | undefined, now: IVerdict): IVerdict {
 	const said = new Set([...now.right.keys(), ...now.wrong.map(w => w.id), ...now.notTried.map(w => w.id)]);
 	const stays = <T extends { readonly id: string }>(all: readonly T[] = []) => all.filter(w => !said.has(w.id));
-	return { right: new Map([...[...before?.right ?? []].filter(([id]) => !said.has(id)), ...now.right]), wrong: [...stays(before?.wrong), ...now.wrong], notTried: [...stays(before?.notTried), ...now.notTried] };
+	// (what showed that it is right shows nothing for another verdict)
+	const shown = [...before?.shown ?? []].filter(([id]) => !said.has(id) || now.right.has(id));
+	// (he says it once more without what shows it: he gave that before)
+	const wrong = now.wrong.map(w => w.shown || w.proof ? w : { ...before?.wrong.find(b => b.id === w.id && (b.shown || b.proof)), ...w });
+	return { right: new Map([...[...before?.right ?? []].filter(([id]) => !said.has(id)), ...now.right]), wrong: [...stays(before?.wrong), ...wrong], notTried: [...stays(before?.notTried), ...now.notTried], shown: new Map([...shown, ...now.shown ?? []]) };
 }
 
 /** A case nobody knows to be right after all (`doubt`: why) counts as not tried. */
@@ -555,10 +624,12 @@ function printedText({ now, before, but }: IPrinted): string {
 const COMPARE_AT_ONCE = 12;
 
 /** In groups that are asked at the same time: a long list takes minutes, and more is overlooked in it. */
-export function compareRequests(right: IVerdict['right'], list: LookList, printed: ReadonlyMap<string, readonly IPrinted[]>, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly changed: readonly string[]; /** A file that was there is another one now. */ readonly hasOld: boolean; readonly language?: string }): { readonly ids: readonly string[]; readonly text: string }[] {
+export function compareRequests(right: IVerdict['right'], list: LookList, printed: ReadonlyMap<string, readonly IPrinted[]>, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly changed: readonly string[]; /** A file that was there is another one now. */ readonly hasOld: boolean; /** AI-85: the line that shows it, where nothing was printed under the number of the case. */ readonly shown?: ReadonlyMap<string, IPrinted>; readonly language?: string }): { readonly ids: readonly string[]; readonly text: string }[] {
 	const all = [...right].map(([id, seen]) => {
 		const { point, case: c } = list.caseOf(id)!;
-		const all = printed.get(id) ?? [];
+		const had = printed.get(id) ?? [];
+		const by = o.shown?.get(id);
+		const all = by && (!had.length || c.asBefore && by.before !== undefined && had.every(t => t.before === undefined)) ? [...had, by] : had;
 		const tries = [...all.map(printedText), ...(o.hasOld && c.asBefore && all.every(t => t.before === undefined) ? ['Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
 		return { id, text: `${id}\n   Asked for: ${oneLine(point.point, 300)}\n   Must come out${c.asBefore ? ', the same as before' : ''}: ${c.text}${tries ? `\n   ${tries}` : ''}\n   He says he saw: ${seen || '(nothing was said)'}` };
 	});
@@ -587,10 +658,10 @@ export function bothOutputs(old: { readonly text: string; readonly plain: string
 	const printed = [...printedOf([{ ...output, command }], list)];
 	const [same, other] = [true, false].map(is => printed.filter(([, [p]]) => (p.now === p.before) === is).map(([id]) => id).join(', '));
 	return [
-		old.text === now.text ? `THE SAME CAME OUT ON THE OLD FILES AND ON THE FINISHED WORK:\n${now.text}` : `ON THE OLD FILES:\n${old.text}\n\nON THE FINISHED WORK:\n${now.text}`,
-		same ? `The very same in both: ${same}` : '',
-		other ? `Not the same: ${other}` : '',
-		printed.length || printedOf([output], list).size ? '' : 'No line begins with "case" and the number of one, so this counts for no case.'
+		old.text === now.text ? `${SAME_OUTPUT}\n${now.text}` : `ON THE OLD FILES:\n${old.text}\n\nON THE FINISHED WORK:\n${now.text}`,
+		same ? `${SAME_IN_BOTH}${same}` : '',
+		other ? `${NOT_SAME}${other}` : '',
+		printed.length || printedOf([output], list).size ? '' : 'No line begins with "case" and the number of one. For each case this shows, quote the line that shows it.'
 	].filter(x => x).join('\n\n');
 }
 
@@ -645,14 +716,16 @@ He can be mistaken. Find out for each whether this project really leads there, a
 }
 
 /** What the look is asked for once more: verdicts that are missing, proofs that prove nothing, and what it calls right although that was not seen, or something else was. */
-export function verdictAgain({ missing, noProof, doubts, suspects }: { readonly missing: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string }): string {
+export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], check }: { readonly missing: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string; /** AI-85: verdicts that nothing shows. `fault`: one that has no case in his list. */ readonly bare?: readonly { readonly id: string; readonly why: string; readonly fault?: string }[]; /** The whole check of the work that did not run here. */ readonly check?: IRan }): string {
 	const [unseen, other] = [doubts.filter(d => d.other === undefined), doubts.filter(d => d.other !== undefined)];
 	return [
 		suspects ?? '',
+		check ? `What the work does was not seen yet in many cases, and its own check did not run here. The one who did the work ran it like this, and it took ${Math.round(check.ms / 1000)} s:\n${cutMiddle(check.command, 1500)}\nRun it now, once, whole, with "seconds": ${Math.min(TRY_SECONDS.most, Math.max(TRY_SECONDS.usual, Math.ceil(check.ms / 500)))}. What it wrote before shows nothing. When you have to read its results from a file, do that in the same command. Then quote from it for every case it shows, right or wrong.` : '',
+		bare.length ? `Nothing shows these verdicts:\n${bare.map(b => `- ${b.id}${b.fault ? ` ("${oneLine(b.fault, 120)}")` : ''}: ${b.why}`).join('\n')}\nGive for each the "call" and the "quote" that show it. When there is no such call yet, make it now, one for as many of them as possible. What cannot be tried goes into "not_tried", with the reason.` : '',
 		unseen.length ? `You called these cases right, but nothing that came out shows it: ${unseen.map(d => d.id).join(', ')}. Run a command that prints the result of each on a line that begins with "case" and its number, with "before": true for what has to be as before. When a case cannot be tried, put it into "not_tried" and say why.` : '',
 		other.length ? `You called these cases right, but what came out is not what the case says:\n${other.map(d => `- ${d.id}: ${d.other}`).join('\n')}\nLook at each once more. It is right only when the words of the request ask for what came out, or when it comes along with what they ask for; then say in "seen" which words. Else it is wrong, whatever the reason for it is; then give its proof.` : '',
 		missing.length ? `Your reply says nothing about these cases: ${missing.join(', ')}. Try them now, or say why they cannot be tried.` : '',
-		noProof.length ? `These proofs do not show that something is wrong:\n${noProof.map(w => `- ${w.id} (${oneLine(w.what || w.seen, 120)}): ${w.noProof}`).join('\n')}\nLook at each once more. When it is wrong, give a command that fails now because of it; when it is right, put it into "right".` : '',
+		noProof.length ? `These proofs do not show that something is wrong:\n${noProof.map(w => `- ${w.id} (${oneLine(w.what || w.seen, 120)}): ${w.noProof}`).join('\n')}\nLook at each once more. When it is wrong, give a command that fails now because of it, or the "call" and the "quote" that show it; when it is right, put it into "right".` : '',
 		'Then reply with the same JSON for these cases only. For the others your verdict stays.'
 	].filter(x => x).join('\n');
 }
@@ -663,6 +736,8 @@ export interface IFinding extends IWrong {
 	readonly noProof?: string;
 	/** The one who tried it calls it right; somebody who only read what came out does not. */
 	readonly isDoubt?: boolean;
+	/** AI-85 */
+	readonly evidence?: IEvidence;
 }
 
 /** What goes back to the one who did the work, once. */
@@ -676,7 +751,7 @@ export function findingsMessage(findings: readonly IFinding[], list: LookList): 
 		`${p.n}. ${oneLine(p.point)}${p.from === 'request' ? '' : ` (${p.from})`}`,
 		...fs.flatMap(f => [
 			`   Wrong: ${saysToo(list.caseOf(f.id)!.case.text, f.what) ? '' : `${list.caseOf(f.id)!.case.text}. `}${f.what}${f.seen ? `\n   Seen: ${f.seen}` : ''}${f.isDoubt ? '\n   (The one who tried it calls it right all the same: judge by the words of the request.)' : ''}`,
-			...(f.proof ? [`   This command shows it, it has to end with 0:\n${f.proof.split('\n').map(l => `      ${l}`).join('\n')}${f.output ? `\n   Now it prints: ${cutMiddle(f.output, 600)}` : ''}`] : [])
+			...(f.proof ? [`   This command shows it, it has to end with 0:\n${f.proof.split('\n').map(l => `      ${l}`).join('\n')}${f.output ? `\n   Now it prints: ${cutMiddle(f.output, 600)}` : ''}`] : f.evidence?.call.isCommand ? [`   It came out of this command${saysToo(f.seen, f.evidence.quote) ? '' : `, with the line "${oneLine(f.evidence.quote, 300)}"`}:\n${cutMiddle(f.evidence.call.what, 800).split('\n').map(l => `      ${l}`).join('\n')}`] : [])
 		]),
 		...(p.cases.length > 1 ? [`   All cases of this point: ${p.cases.map(c => c.text).join('; ')}`] : [])
 	].join('\n'));
@@ -696,12 +771,12 @@ export const STILL_WRONG_PROMPT = `Somebody found things that were wrong in a fi
 When you are not sure, it is "wrong".
 Reply with JSON only: {"things":[{"n":1,"is":"wrong","why":"<in a few words>"}]}`;
 
-export interface IStillOpen { readonly finding: IFinding; readonly output?: string }
+export interface IStillOpen { readonly finding: IFinding; readonly output?: string; /** Nobody saw it in a run. */ readonly isThought?: boolean }
 
 export function stillWrongRequest(open: readonly IStillOpen[], list: LookList, corrected: string, answer: string, request: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[] }): string {
 	return [
 		...asked(request),
-		...open.map(({ finding: f, output }, i) => `${i + 1}.${f.isDoubt ? ' (A doubt: the one who tried it called it right.)' : ''}\n   Must be true: ${list.caseOf(f.id)!.case.text}\n   What was wrong: ${[f.what, f.seen].filter(x => x).join(' ')}\n${f.proof ? `   The command:\n${f.proof}\n   It prints now:\n${cutMiddle(output ?? '', 2000)}` : '   There is no command.'}`),
+		...open.map(({ finding: f, output, isThought }, i) => `${i + 1}.${f.isDoubt ? ' (A doubt: the one who tried it called it right.)' : isThought ? ' (A doubt: the one who tried it thinks so, but he never saw it happen. The one who did the work was not told of it.)' : ''}\n   Must be true: ${list.caseOf(f.id)!.case.text}\n   What was wrong: ${[f.what, f.seen].filter(x => x).join(' ')}\n${f.proof ? `   The command:\n${f.proof}\n   It prints now:\n${cutMiddle(output ?? '', 2000)}` : '   There is no command.'}`),
 		section('WHAT WAS CHANGED SINCE', cutMiddle(corrected, LIMITS.changes) || 'No file.'),
 		section('THE NEW FINAL ANSWER', cutMiddle(answer, LIMITS.answer))
 	].join('\n\n');
@@ -713,30 +788,59 @@ export function readStillWrong(reply: string): ReadonlyMap<number, { readonly is
 	return json?.things !== undefined ? new Map(saidObjects(json.things, 'n').map(c => [Number(said(c.n)), { is: said(c.is).trim().toLowerCase(), why: said(c.why).trim() }] as const)) : undefined;
 }
 
+/** AI-85: a verdict from before the last change shows nothing. The same commands run again by themselves, and only where another line comes out somebody reads it. */
+export const AGAIN_PROMPT = `Cases of a finished work were tried. Then the work was corrected, and the same commands ran once more on it. You read what came out now, and say for each case what that shows. Times, numbers of a process and paths of a temporary folder are others in every run: that is no difference.
+Judge by what must be true and by the words of the request, not by what came out the last time. What does not stand in the output is not shown.
+Reply with JSON only, every case with its number, in exactly one of the three lists: {"right":[{"n":1,"quote":"<the line of the new output that shows it, copied exactly, with the name and the value>"}],"wrong":[{"n":2,"what":"<what comes out instead, in plain words>","quote":"<the line that shows it>"}],"not_shown":[{"n":3,"why":"<why the output does not tell>"}]}. In a text write ' for a quotation mark.`;
+
+export interface ISeenAgain { readonly id: string; readonly now: IEvidence['call']; /** The line that showed it before the corrections. */ readonly quote: string; /** What was wrong then. */ readonly wrong?: string }
+
+export function againRequest(cases: readonly ISeenAgain[], list: LookList, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly language?: string }): string {
+	const outputs = [...new Set(cases.map(c => c.now))];
+	return [
+		...asked(o),
+		...outputs.map((c, i) => section(`OUTPUT ${i + 1}`, `$ ${cutMiddle(c.what, 1500)}\n${c.old !== undefined ? `ON THE FILES FROM BEFORE THE WORK:\n${cutMiddle(c.old, 6000)}\n\nNOW:\n` : ''}${cutMiddle(c.text, 16_000)}`)),
+		section('THE CASES', cases.map((c, i) => `${i + 1}. (output ${outputs.indexOf(c.now) + 1})\n   Must come out${list.caseOf(c.id)!.case.asBefore ? ', the same as before the work' : ''}: ${list.caseOf(c.id)!.case.text}\n   Before the corrections: ${c.wrong ? `wrong, ${oneLine(c.wrong, 400)}` : 'right'}, shown by: ${oneLine(c.quote, 400)}`).join('\n')),
+		o.language ? `Write "what" and "why" in ${o.language}: the user reads them.` : ''
+	].filter(x => x).join('\n\n');
+}
+
+/** By the number of the case. Undefined: the reply cannot be read. */
+export function readAgain(reply: string): ReadonlyMap<number, { readonly is: 'right' | 'wrong'; readonly quote: string; readonly what: string }> | undefined {
+	const json = roleJsonIn(reply);
+	if (!json || !['right', 'wrong', 'not_shown'].some(k => json[k] !== undefined)) {
+		return undefined;
+	}
+	return new Map((['right', 'wrong'] as const).flatMap(is => saidObjects(json[is], 'n').map(o => [Number(/\d+/.exec(said(o.n))?.[0]), { is, quote: said(o.quote).trim(), what: said(o.what).trim() }] as const)));
+}
+
+/** Quotes that show nothing: it is asked for them once more. */
+export const quoteAgain = (bare: readonly { readonly n: number; readonly why: string }[]) => `Nothing shows these verdicts:\n${bare.map(b => `- ${b.n}: ${b.why}`).join('\n')}\nReply with the same JSON for these cases only, each with a line of the new output that shows it. When no line shows it, put the case into "not_shown".`;
+
 // ----- the end -----
 
 export const NOBODY_LOOKED = 'Nobody else looked at the finished work';
-/** Said once, when the first command is refused that changes something. */
-export const NO_COMMANDS = 'Run commands is off for this card, and a command that changes something was not allowed. So this run cannot build, test or commit anything. Switch Run commands on in the card to have that done.';
-/** ... and what the AI reads each time. */
+/** What the AI reads each time a command is refused that changes something. */
 export const GO_ON_WITHOUT = 'Run commands is off for this card: a build, a test or a commit does not run here. Do not ask for another one. Write everything that can be written without it, read your changes through once, then give your final answer and say what was not built, tested or committed.';
-export const ONLY_READ = 'The finished work was only read and not tried: Run commands is off for this card';
 /** So many cases are named that were not checked. */
 const NAMED = 8;
 
-const caseOfStep = (c: IJobCase) => oneLine(c.what);
-
-/** The answer the user reads: the text of the AI, and under it what is open and what was not checked. */
+/** The answer the user reads: the text of the AI, and under it what is open and what was not checked. When it failed, that comes first. */
 export function oneAiAnswer(text: string, job: IJob, step: IJobStep): string {
 	// (a run that ended before the second check: what the first one could not try is not checked)
-	const last = step.attempts.findLast(a => a.check.length > 0);
+	const failed = job.end?.state === 'not_done' ? runOutcome(job) : undefined;
+	if (failed) {
+		// (it may say that all is well)
+		return [outcomeText(failed), text.trim() ? `${SAID_LAST}\n${text.trim()}` : ''].filter(x => x).join('\n\n');
+	}
 	const plain = key(text);
 	const isNew = (line: string) => !plain.includes(key(line));
 	const open = openPoints(job).filter(isNew);
-	const unchecked = (last?.check ?? []).filter(r => r.got !== 'pass' && r.got !== 'fail').map(r => {
-		const c = step.cases.find(x => x.id === r.id);
-		return c ? `${caseOfStep(c)}${r.why ? `: ${oneLine(r.why)}` : ''}` : '';
-	}).filter(x => x);
+	const unchecked = (step.attempts.findLast(a => a.check.length > 0)?.check ?? []).flatMap(r => {
+		const c = r.got !== 'pass' && r.got !== 'fail' ? step.cases.find(x => x.id === r.id) : undefined;
+		const said = c && caseInWords(c.what, r.got, r.why);
+		return said ? [oneLine(said.why ? `${said.text}: ${said.why}` : said.text)] : [];
+	});
 	const nobody = step.state === 'unproven' && step.stateWhy ? [step.stateWhy] : [];
 	const more = unchecked.length > NAMED + 2 ? [`and ${unchecked.length - NAMED} more: the list of the task names them all`] : [];
 	return [

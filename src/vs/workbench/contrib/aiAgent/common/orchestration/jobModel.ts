@@ -151,6 +151,8 @@ export interface IJobCase {
 	/** It was written after the work had begun (a corrected case, a checkpoint without a change): shown to the user. */
 	late?: boolean;
 	replaces?: string;
+	/** AI-85: it is seen by looking (a text, a file, git), nothing has to run for it. */
+	inFiles?: boolean;
 	before?: { readonly got: CaseResult; readonly why?: string };
 	/** It counts no more: why, and the words of the request that show it. */
 	out?: { readonly why: string; readonly quote?: string };
@@ -504,7 +506,7 @@ interface IJobEvents {
 	/** A step is added to the newest plan of its task, or said anew (`revised`: why). */
 	step: { id: string; title: string; why?: string; expected: readonly string[]; calledLike?: readonly string[]; files?: readonly string[]; gives?: readonly string[]; revised?: string };
 	step_state: { id: string; state: StepState; why?: string };
-	case: { id: string; covers: string; what: string; how: CaseHow; kind: CaseKind; command?: string; file?: string; contains?: string; by: IJobCase['by']; late?: boolean; replaces?: string };
+	case: { id: string; covers: string; what: string; how: CaseHow; kind: CaseKind; command?: string; file?: string; contains?: string; by: IJobCase['by']; late?: boolean; replaces?: string; inFiles?: boolean };
 	case_before: { id: string; got: CaseResult; why?: string };
 	/** A case counts no more. */
 	case_out: { id: string; why: string; quote?: string };

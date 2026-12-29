@@ -1,0 +1,628 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IJobHost } from '../../../browser/orchestration/jobHost.js';
+import { runOneAi } from '../../../browser/orchestration/oneAi.js';
+import { LOOK_AT_IMAGE_TOOL, RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
+import { JobEvent } from '../../../common/orchestration/jobModel.js';
+import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
+import { act, EngineBench, IScript, read, say, tool, write } from './engineBench.js';
+
+/** What the check of the player prints, by the file of the program: "node check.js". */
+const PLAYER: Readonly<Record<string, string>> = { off: 'plays: false\nstops: true', on: 'plays: true\nstops: true', half: 'plays: true\nstops: false', slow: 'plays: yes, after 8 s\nstops: true' };
+const attempt = (command: string) => ({ name: TRY_COMMAND_TOOL, args: { command } });
+const CHECK = 'node check.js';
+const POINTS = { points: [{ from: 'request', point: 'It plays by itself', cases: ['The player plays by itself'] }, { from: 'request', point: 'It can be stopped', cases: ['The button stops it'], in_files: ['The help says how to stop it'] }] };
+const WORK = act(write('player.js', 'off'), write('help.md', 'Press stop.'));
+/** The case of the program itself: what else the file does is as before. */
+const REST = { case: '3.1', call: 1, quote: 'stops: true' };
+
+suite('AI-85 only what the check saw itself counts', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function bench(script: Omit<IScript, 'work'> & { work?: IScript['work'][string] }, over: Partial<IJobHost> = {}, earlier: readonly JobEvent[] = []): { b: EngineBench; ran: string[] } {
+		const ran: string[] = [];
+		const b: EngineBench = disposables.add(new EngineBench({ 'player.js': 'none', 'help.md': '', 'facts.json': 'plays: true\nstops: true' }, {
+			bare: true, list: () => act({ name: LIST_POINTS_TOOL, args: POINTS }), ...script, work: { T1: script.work ?? [WORK, say('It plays now.')] }
+		}, {
+			request: 'Make it play by itself',
+			runCheck: async command => {
+				ran.push(command);
+				return { exitCode: 0, output: command === CHECK ? PLAYER[b.files.get('player.js')!] ?? 'nothing: 1' : /help/.test(command) ? b.files.get('help.md')! : 'other: 1', ms: 1000, changed: [] };
+			}, ...over
+		}, earlier));
+		return { b, ran };
+	}
+	const NOT_SEEN = 'The check did not see it in a run of its own';
+
+	test('called right from the files the work left behind: asked for once more, then not checked, and never done', async () => {
+		const facts = (call: number) => ({ right: [{ case: '1.1', call, quote: 'plays: true' }, { case: '2.1', call, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, { ...REST, call }] });
+		const { b, ran } = bench({ look: (_user, n) => n ? facts(1) : act(read('facts.json'), read('help.md')) });
+		const r = await b.run(runOneAi);
+		assert.match(b.readBy('look', 2), /^Nothing shows these verdicts:\n- 1\.1: call 1 only reads, and this is about what the work does[^\n]*\n- 2\.1: call 1 only reads[^\n]*\n- 3\.1: [^\n]*\nGive for each the "call" and the "quote"/);
+		assert.deepStrictEqual([b.count('look'), b.story('got', 'end'), ran], [3, ['got T1/S1/C1 not_run', 'got T1/S1/C2 not_run', 'got T1/S1/C3 pass', 'got T1/S1/C4 not_run', 'end done'], []]);
+		assert.match(r.finalText, /Not checked:\n- The player plays by itself\n/);
+		assert.strictEqual(b.store.events.flatMap(e => e.e === 'got' ? [e.why] : [])[0], NOT_SEEN);
+	});
+
+	test('one run of its own shows many cases; with each stands the line, the command, when it ran and how it ended', async () => {
+		const { b, ran } = bench({
+			work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+			look: (_user, n) => n ? { right: [{ case: '1.1', call: 1, quote: 'plays: true' }, { case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, REST] } : act(attempt(CHECK), read('help.md'))
+		});
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([r.finalText, b.count('look'), b.story('end'), ran], ['It plays now.', 2, ['end done'], [CHECK]]);
+		const evidence = b.store.events.flatMap(e => e.e === 'got' ? [e.evidence] : []);
+		assert.match(evidence[0]!, /^plays: true\n\(The check ran this at \d\d:\d\d:\d\d, 1\.0 s, exit code 0\)\n\$ node check\.js$/);
+		assert.match(evidence[2]!, /^Press stop\.\n\(The check ran this at [^)]*\)\nread_file help\.md$/);
+	});
+
+	test('work that is no program: looking at it is enough', async () => {
+		const { b } = bench({
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Write the help', cases: ['It says how to stop it'] }] } }),
+			work: [act(write('help.md', 'Press stop.')), say('It is written.')], look: (_user, n) => n ? { right: [{ case: '1.1', call: 1, quote: 'Press stop.' }] } : act(read('help.md'))
+		});
+		assert.deepStrictEqual([(await b.run(runOneAi)).finalText, b.count('look'), b.story('end')], ['It is written.', 2, ['end done']]);
+	});
+
+	test('called wrong and nothing shows it: it does not go back to work, and the user reads what the check thinks', async () => {
+		const { b } = bench({ look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It may not play' }], right: [{ case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, REST] } : act(attempt(CHECK), read('help.md')) });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([b.count('T1'), b.count('look')], [2, 3]);
+		assert.match(r.finalText, /Not checked:\n- The player plays by itself: not tried in a real run; the AI suspects: It may not play/);
+		assert.doesNotMatch(r.finalText, /Not finished/);
+	});
+
+	const LOOK: IScript['look'] = (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: [{ case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, REST] } : act(attempt(CHECK), read('help.md'));
+	const corrected = (player: string, more: Partial<IScript> = {}, over?: Partial<IJobHost>) => bench({ look: LOOK, ...more, work: [WORK, say('It plays now.'), act(write('player.js', player)), say('Now it really plays.')] }, over);
+
+	test('after the corrections the same commands run once more: the same line shows it again, for another one somebody reads what came out', async () => {
+		const { b, ran } = corrected('on', { seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] }) });
+		const r = await b.run(runOneAi);
+		assert.match(b.readBy('T1', 2), /Wrong: The player plays by itself\. It does not play\n {3}Seen: plays: false\n {3}It came out of this command:\n {6}node check\.js/);
+		assert.match(b.readBy('seenAgain'), /OUTPUT 1 ===\n\$ node check\.js\nexit_code: 0\nplays: true\nstops: true[^]*\n1\. \(output 1\)\n {3}Must come out: The player plays by itself\n {3}Before the corrections: wrong, It does not play, shown by: plays: false(?![^]*\n2\. )/);
+		assert.deepStrictEqual([r.finalText, b.count('look'), b.count('still'), b.story('end'), ran], ['Now it really plays.', 2, 0, ['end done'], [CHECK, CHECK]]);
+	});
+
+	test('a case that was right and is not any more is wrong now', async () => {
+		const { b } = corrected('half', { seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }], wrong: [{ n: 2, what: 'It cannot be stopped', quote: 'stops: false' }, { n: 3, what: 'It cannot be stopped', quote: 'stops: false' }] }) });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([b.story('got').slice(4), b.story('end')], [['got T1/S1/C1 pass', 'got T1/S1/C2 fail', 'got T1/S1/C3 pass', 'got T1/S1/C4 fail'], ['end not_done']]);
+		assert.match(r.finalText, /It was right before the corrections: It cannot be stopped/);
+		assert.match(b.story('judge').at(-1)!, /partial/);
+	});
+
+	test('a verdict on another line that no output shows, and a command that does not end any more: not checked', async () => {
+		const said = corrected('slow', { seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] }) });
+		assert.match((await said.b.run(runOneAi)).finalText, /Not checked:\n- The player plays by itself: It was wrong \(It does not play\)[^\n]*gives something else after the corrections/);
+
+		let n = 0;
+		const hangs = corrected('on', {}, { runCheck: async () => ({ exitCode: n ? 124 : 0, output: PLAYER.off, ms: 1, changed: [], ...(n++ ? { timedOut: true } : {}) }) });
+		const r = await hangs.b.run(runOneAi);
+		assert.match(r.finalText, /Not checked:\n- The player plays by itself: [^\n]*did not come to an end[^\n]*\n- The button stops it: After the corrections the command that showed it did not come to an end/);
+		assert.deepStrictEqual([hangs.b.count('seenAgain'), hangs.b.story('end')], [0, ['end done']]);
+	});
+
+	test('a picture counts when a command of the check made it', async () => {
+		const looks = async (madeAt: () => number) => {
+			const { b } = bench({
+				look: (_user, n) => n ? { right: [{ case: '1.1', call: 2, quote: 'The time goes on' }, { case: '2.1', call: 1, quote: 'other: 1' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, quote: 'other: 1' }] } : act(attempt('node shot.js'), { name: LOOK_AT_IMAGE_TOOL, args: { path: `/tmp/it's.png` } }, read('help.md'))
+			}, {
+				readTools: [tool('read_file'), tool(LOOK_AT_IMAGE_TOOL)], read: async call => ({ text: call.name === LOOK_AT_IMAGE_TOOL ? '(the picture)' : 'Press stop.' }),
+				runCheck: async command => ({ exitCode: 0, output: command.includes('stat -c') ? `${madeAt()}\n` : 'other: 1', ms: 1000, changed: [] })
+			});
+			return { b, r: await b.run(runOneAi) };
+		};
+		const now = await looks(() => Math.floor(Date.now() / 1000));
+		assert.deepStrictEqual([now.r.finalText, now.b.count('look')], ['It plays now.', 2]);
+		const old = await looks(() => Math.floor(Date.now() / 1000) - 3600);
+		assert.match(old.b.sent.join('\n'), /call 2 \(it shows only what stands in the file, nothing of what the work does: no command of yours made this picture\)/);
+		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself$/);
+	});
+
+	test('Continue: a case that is seen by looking stays one', async () => {
+		const first = bench({ look: LOOK, work: [WORK, say('It plays now.'), say('Nothing more.')] });
+		await first.b.run(runOneAi);
+		assert.deepStrictEqual(first.b.store.events.flatMap(e => e.e === 'case' ? [!!e.inFiles] : []), [false, false, true, false]);
+		const { b } = bench({ look: () => ({}), work: [say('It plays now.')] }, {}, first.b.store.events);
+		await b.run(runOneAi);
+		assert.match(b.readBy('look', 0), /2\.1 The button stops it\n {3}2\.2 \[in files\] The help says how to stop it/);
+	});
+
+	const shows = act({ name: RUN_COMMAND_TOOL, args: { command: 'shown-by-the-program plays: false' } });
+
+	test('AI-83: asked about its own values it says that its answer stays: one short reply, and the check is told what it said', async () => {
+		const { b } = bench({ own: () => ({ not_as_asked: [{ n: 1, line: 'plays: false', why: 'It has to play' }] }), look: () => ({ right: [{ case: '1.1', seen: 'The check of the other one measures it wrongly' }] }), work: [WORK, shows, say('It plays now.'), say('STAYS. 1: that was the run before the last change.')] });
+		const r = await b.run(runOneAi);
+		assert.match(r.finalText, /^It plays now\.\n/);
+		assert.match(b.readBy('look', 0), /- Point 1: plays: false \(It has to play\)\nAsked about it, he says: 1: that was the run before the last change\.\nNothing was changed after that: see first whether it comes out right now/);
+		// (a value that says no is named when nobody saw it come out right)
+		assert.match(r.finalText, /The player plays by itself: [^\n]*The results of the work showed: plays: false/);
+	});
+
+	// ----- what two readers found in the first version -----
+
+	const DONE_RIGHT = [{ case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, REST];
+
+	test('a proof that only reads the code neither shows that it is wrong nor, after the corrections, that it is right', async () => {
+		const proof = 'grep -q autoplay player.js';
+		const { b, ran } = corrected('slow', { look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false', proof }], right: DONE_RIGHT } : act(attempt(CHECK), read('help.md')), seenAgain: () => ({ wrong: [{ n: 1, what: 'It plays much too late', quote: 'plays: yes, after 8 s' }] }) }, {
+			runCheck: async command => {
+				ran.push(command);
+				return { exitCode: command === proof && b.count('T1') < 3 ? 1 : 0, output: command === CHECK ? PLAYER[b.files.get('player.js')!] : '', ms: 1, changed: [] };
+			}
+		});
+		const r = await b.run(runOneAi);
+		assert.doesNotMatch(b.readBy('T1', 2), /grep|has to end with 0/);
+		assert.deepStrictEqual([ran, b.story('got').slice(4, 5), b.story('end')], [[CHECK, proof, CHECK], ['got T1/S1/C1 fail'], ['end not_done']]);
+		assert.match(r.finalText, /The player plays by itself: It plays much too late\n/);
+	});
+
+	test('two things wrong with one case: each is shown by its own line, goes back with it, and is seen again', async () => {
+		const out: Record<string, string> = { 'node dark.js': 'dark plays: false', 'node light.js': 'light plays: false' };
+		const { b, ran } = corrected('on', {
+			look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'Not in dark', call: 1, quote: 'dark plays: false' }, { case: '1.1', what: 'Not in light', call: 2, quote: 'light plays: false' }], right: DONE_RIGHT.map(r => ({ ...r, call: 3 + Number(r.case === '2.2') })) } : act(attempt('node dark.js'), attempt('node light.js'), attempt(CHECK), read('help.md')),
+			seenAgain: () => ({ right: [{ n: 2, quote: 'light plays: true' }], wrong: [{ n: 1, what: 'Not in dark', quote: 'dark plays: false' }] })
+		}, {
+			runCheck: async command => {
+				ran.push(command);
+				return { exitCode: 0, output: command === CHECK ? PLAYER.on : b.count('T1') < 3 ? out[command] : out[command].replace(/(?<=light.*)false/, 'true'), ms: 1, changed: [] };
+			}
+		});
+		const r = await b.run(runOneAi);
+		assert.match(b.readBy('T1', 2), /Not in dark\n[^]*?node dark\.js\n[^]*Not in light\n[^]*?node light\.js\n/);
+		assert.deepStrictEqual([ran, b.story('got')[4], b.story('end')], [['node dark.js', 'node light.js', CHECK, 'node dark.js', 'node light.js', CHECK], 'got T1/S1/C1 fail', ['end not_done']]);
+		assert.match(r.finalText, /^Failed\. 1 of the 2 things you asked for does not work\.\n\nDoes not work:\n- It plays by itself\n {2}- The player plays by itself: Not in dark\n/);
+	});
+
+	test('the look cannot say that a case is seen by looking', async () => {
+		const facts = { right: [{ case: '1.1', call: 1, quote: 'plays: true' }, { case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, { ...REST, call: 1 }] };
+		const { b, ran } = bench({ look: (_user, n) => n === 0 ? act(read('facts.json'), read('help.md')) : n === 2 ? act({ name: LIST_POINTS_TOOL, args: { points: [{ point: 'It plays by itself', in_files: ['The player plays by itself', '2.1 The button stops it'] }] } }) : facts });
+		await b.run(runOneAi);
+		assert.deepStrictEqual([ran, b.story('got'), b.story('step_state').at(-1)], [[], ['got T1/S1/C1 not_run', 'got T1/S1/C2 not_run', 'got T1/S1/C3 pass', 'got T1/S1/C4 not_run'], 'T1/S1 unproven']);
+	});
+
+	test('something wrong that has no case keeps its line, and goes back to work', async () => {
+		const { b } = bench({ look: (_user, n) => n ? { wrong: [{ case: 'none', what: 'It cannot be paused', call: 1, quote: 'plays: false' }], right: [{ case: '1.1', call: 1, quote: 'stops: true' }, ...DONE_RIGHT] } : act(attempt(CHECK), read('help.md')), work: [WORK, say('It plays now.'), say('It is so.')] });
+		await b.run(runOneAi);
+		assert.strictEqual(b.count('look'), 2);
+		assert.match(b.readBy('T1', 2), /It cannot be paused\n[^]*It came out of this command:\n {6}node check\.js/);
+	});
+
+	test('after the corrections: one word that was all of the output is the same line, and how the command ended shows nothing', async () => {
+		const looks: IScript['look'] = (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: [{ case: '2.1', call: 2, quote: '3' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2, quote: '3' }] } : act(attempt(CHECK), attempt('node sum.js'), read('help.md'));
+		const { b } = corrected('slow', { look: looks, seenAgain: () => ({ right: [{ n: 1, quote: 'exit_code: 0' }] }) }, { runCheck: async command => ({ exitCode: 0, output: command === CHECK ? PLAYER[b.files.get('player.js')!] : '3', ms: 1, changed: [] }) });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual(b.story('got').slice(4), ['got T1/S1/C1 not_run', 'got T1/S1/C2 pass', 'got T1/S1/C3 pass', 'got T1/S1/C4 pass']);
+		assert.match(r.finalText, /Not checked:\n- The player plays by itself: It was wrong/);
+	});
+
+	test('corrections that change no file (a commit, a ticket): it is looked at again all the same', async () => {
+		let title = 'Old';
+		const { b } = bench({
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Name the ticket New', in_files: ['The ticket is named New'] }] } }),
+			look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It is named Old', call: 1, quote: 'title: Old' }] } : act(read('ticket')), seenAgain: () => ({ right: [{ n: 1, quote: 'title: New' }] }),
+			work: [act({ name: 'set_title', args: { title: 'Old' } }), say('It is named.'), act({ name: 'set_title', args: { title: 'New' } }), say('It is named New.')]
+		}, {
+			changes: call => call.name === 'set_title' ? 'other' : undefined, read: async () => ({ text: `title: ${title}` }), worker: () => ({
+				invokeTool: async call => {
+					title = String(call.args.title);
+					return { text: 'Done.' };
+				},
+				onEvent: () => { }, repeated: () => undefined, approachChanged: () => { }, bind: () => { }, readLast: () => [], dispose: () => { }
+			})
+		});
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([r.finalText, b.count('seenAgain'), b.story('got')], ['It is named New.', 1, ['got T1/S1/C1 fail', 'got T1/S1/C1 pass']]);
+	});
+
+	test('a picture made late in a long try counts; one that lies there is enough for what is seen by looking', async () => {
+		const logo = bench({
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Draw a logo', cases: ['The logo is blue'] }] } }), work: [act(write('logo.png', 'x')), say('It is drawn.')],
+			look: (_user, n) => n ? { right: [{ case: '1.1', call: 1, quote: 'A blue logo' }] } : act({ name: LOOK_AT_IMAGE_TOOL, args: { path: 'logo.png' } })
+		}, { readTools: [tool(LOOK_AT_IMAGE_TOOL)], read: async () => ({ text: '(the picture)' }), runCheck: async () => ({ exitCode: 0, output: '1000000000\n', ms: 1, changed: [] }) });
+		assert.deepStrictEqual([(await logo.b.run(runOneAi)).finalText, logo.b.story('got'), logo.b.count('look')], ['It is drawn.', ['got T1/S1/C1 pass'], 2]);
+	});
+
+	test('a small job on a file that nobody runs is done when it was looked at', async () => {
+		const { b } = bench({
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Leave out the logs', in_files: ['.gitignore has *.log'] }] } }), work: [act(write('style.css', 'a {}'), write('.gitignore', '*.log')), say('They are left out.')],
+			look: (_user, n) => n ? { right: [{ case: '1.1', call: 1, quote: '+*.log' }, { case: '2.1', call: 1, quote: '1 file changed, 1 insertion(+)' }] } : act(attempt('git diff --stat -p'))
+		}, { runCheck: async () => ({ exitCode: 0, output: '+*.log\n 1 file changed, 1 insertion(+)', ms: 1, changed: [] }) });
+		b.files.set('.gitignore', 'out');
+		assert.deepStrictEqual([(await b.run(runOneAi)).finalText, b.count('look'), b.story('end')], ['They are left out.', 2, ['end done']]);
+	});
+
+	test('the same command runs once after the corrections, for all cases and proofs that it shows', async () => {
+		const { b, ran } = corrected('on', {
+			look: (_user, n) => n === 0 ? act(attempt(CHECK), read('help.md')) : n === 1 ? act(attempt(CHECK)) : { wrong: [{ case: '1.1', what: 'It does not play', proof: 'node all.js' }, { case: '1.1', what: 'It never plays', proof: 'node all.js' }], right: DONE_RIGHT.map(r => r.case === '3.1' ? { ...r, call: 1 } : r) }
+		}, {
+			runCheck: async command => {
+				ran.push(command);
+				return { exitCode: command === 'node all.js' && b.count('T1') < 3 ? 1 : 0, output: command === CHECK ? 'stops: true' : 'all: 1', ms: 1, changed: [] };
+			}
+		});
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([r.finalText, ran.slice(-2).sort(), ran.filter(c => c === 'node all.js').length, b.story('end')], ['Now it really plays.', ['node all.js', CHECK], 2, ['end done']]);
+	});
+
+	test('stopped right after the verdict: a fault that a line shows is kept with it', async () => {
+		const { b } = bench({
+			look: LOOK, compare: () => {
+				b.stop.cancel();
+				return { other: [] };
+			}
+		});
+		await b.run(runOneAi);
+		const [first] = b.store.events.flatMap(e => e.e === 'got' ? [e] : []);
+		assert.deepStrictEqual([first.got, /^plays: false\n/.test(first.evidence ?? '')], ['fail', true]);
+	});
+
+	// ----- after the corrections, and what two more readers found -----
+
+	/** The files a command leaves in the temporary folder, by when they were made: `stat` prints that. */
+	const NOW = () => Math.floor(Date.now() / 1000);
+	const looks = (attempts: readonly string[], verdict: Record<string, unknown>): IScript['look'] => (_user, n) => n ? verdict : act(...attempts.map(attempt), read('help.md'));
+
+	test('a command that starts what an earlier one has built runs after that one again', async () => {
+		let built = '';
+		const run = (fails: boolean) => {
+			built = '';
+			const { b, ran } = corrected('on', {
+				look: looks(['npm run build -- --outDir /tmp/x1/out', 'node /tmp/x1/out/check.js'], { wrong: [{ case: '1.1', what: 'It does not play', call: 2, quote: 'plays: false' }], right: [{ case: '2.1', call: 2, quote: 'stops: true' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2 }] }),
+				seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
+			}, {
+				runCheck: async command => {
+					if (command.startsWith('[')) {
+						// (what AnyAgent itself looks at: whether a folder is there)
+						return { exitCode: 0, output: '', ms: 1, changed: [] };
+					}
+					ran.push(command);
+					const isBuild = command.startsWith('npm');
+					if (isBuild && !(fails && built)) {
+						built = b.files.get('player.js')!;
+					}
+					return { exitCode: isBuild && fails && b.count('T1') > 2 ? 2 : 0, output: isBuild ? 'built: 1' : PLAYER[built], ms: 1, changed: [] };
+				}
+			});
+			return b.run(runOneAi).then(r => ({ r, b, ran }));
+		};
+		const good = await run(false);
+		assert.deepStrictEqual([good.r.finalText, good.ran.map(c => c.split(' ')[0]), good.b.story('end')], ['Now it really plays.', ['npm', 'node', 'npm', 'node'], ['end done']]);
+		const bad = await run(true);
+		assert.match(bad.r.finalText, /Not checked:\n- The player plays by itself: [^\n]*which has to run before, ends with 2: built: 1/);
+		assert.strictEqual(bad.ran.length, 3);
+	});
+
+	test('a command that ends with another number now is read all the same: the lines that are the same show it', async () => {
+		const { b } = corrected('half', {
+			look: looks([CHECK], { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: [{ case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, { ...REST, quote: 'size: 3' }] }),
+			seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }], wrong: [{ n: 2, what: 'It cannot be stopped', quote: 'stops: false' }] })
+		}, {
+			runCheck: async command => {
+				const output = command === CHECK ? `${PLAYER[b.files.get('player.js')!]}\nsize: 3` : 'other: 1';
+				return { exitCode: /stops: false/.test(output) ? 1 : 0, output, ms: 1, changed: [] };
+			}
+		});
+		await b.run(runOneAi);
+		assert.deepStrictEqual([b.story('got').slice(4), b.story('end')], [['got T1/S1/C1 pass', 'got T1/S1/C2 fail', 'got T1/S1/C3 pass', 'got T1/S1/C4 pass'], ['end not_done']]);
+	});
+
+	test('work that does not come to an end is wrong, and still is when it does not after the corrections', async () => {
+		const { b } = corrected('on', {
+			look: looks(['node hangs.js', CHECK], { wrong: [{ case: '1.1', what: 'It never ends', call: 1, quote: 'Stopped after 120 seconds.' }], right: DONE_RIGHT.map(r => ({ ...r, call: r.call + 1 })) })
+		}, { runCheck: async command => command === 'node hangs.js' ? { exitCode: 124, output: 'start: 1', ms: 120_000, changed: [], timedOut: true } : { exitCode: 0, output: 'stops: true', ms: 1, changed: [] } });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([b.story('got').slice(4, 5), b.count('seenAgain'), b.story('end')], [['got T1/S1/C1 fail'], 0, ['end not_done']]);
+		assert.match(r.finalText, /It never ends/);
+		assert.match(b.store.events.flatMap(e => e.e === 'got' ? [e.evidence] : [])[4]!, /^Stopped after 120 seconds\.\n\(The check ran this at/);
+	});
+
+	test('what somebody doubts stays not checked when the same line comes out after the corrections', async () => {
+		const { b } = corrected('on', { compare: () => ({ other: [], nothing_seen: ['2.1'] }), seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] }) });
+		await b.run(runOneAi);
+		assert.deepStrictEqual(b.story('got').filter(g => / T1\/S1\/C2 /.test(g)), ['got T1/S1/C2 not_run', 'got T1/S1/C2 not_run']);
+	});
+
+	test('wrong after the corrections: the command and what it printed stand with it, also when it prints nothing', async () => {
+		const { b } = corrected('slow', { look: looks([CHECK], { wrong: [{ case: '1.1', what: 'It does not play', proof: 'node silent.js' }], right: DONE_RIGHT }), still: () => ({ things: [{ n: 1, is: 'wrong', why: 'It is as it was' }] }) }, {
+			runCheck: async command => ({ exitCode: command === CHECK ? 0 : 1, output: command === CHECK ? 'stops: true' : '', ms: 1, changed: [] })
+		});
+		await b.run(runOneAi);
+		const got = b.store.events.flatMap(e => e.e === 'got' && e.id === 'T1/S1/C1' ? [e] : []);
+		assert.deepStrictEqual(got.map(g => [g.got, /^\(it printed nothing\)\n\(The check ran this at [^\n]*exit code 1\)\n\$ node silent\.js$/.test(g.evidence ?? '')]), [['fail', true], ['fail', true]]);
+	});
+
+	test('right after the corrections, and its command prints nothing now: what it said before stands with it', async () => {
+		const { b } = corrected('on', { look: looks([CHECK], { wrong: [{ case: '1.1', what: 'It does not play', proof: 'node proof.js' }], right: DONE_RIGHT }) }, {
+			runCheck: async command => ({ exitCode: command === CHECK || b.count('T1') > 2 ? 0 : 1, output: command === CHECK ? 'stops: true' : b.count('T1') > 2 ? '' : 'plays: false\n', ms: 1, changed: [] })
+		});
+		await b.run(runOneAi);
+		const got = b.store.events.flatMap(e => e.e === 'got' && e.id === 'T1/S1/C1' ? [e] : []);
+		assert.deepStrictEqual(got.map(g => [g.got, g.evidence?.replace(/\d\d:\d\d:\d\d/, 'then')]), [
+			['fail', 'plays: false\n(The check ran this at then, 0.0 s, exit code 1)\n$ node proof.js'],
+			['pass', '(It printed nothing now. Before the corrections the same command ended with exit code 1 and printed: plays: false)\n(The check ran this at then, 0.0 s, exit code 0)\n$ node proof.js']
+		]);
+	});
+
+	test('a doubt about a verdict that nothing showed is gone when he gives the line', async () => {
+		let asked = 0;
+		const { b } = bench({
+			work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+			look: (_user, n) => n === 0 ? act(attempt(CHECK), read('help.md')) : { right: [{ case: '1.1', call: 1, quote: n === 1 ? 'it plays well' : 'plays: true' }, ...DONE_RIGHT] },
+			compare: user => /1\.1\n/.test(user) && !asked++ && !/plays: true/.test(user) ? { other: [], nothing_seen: ['1.1'] } : { other: [], nothing_seen: [] }
+		});
+		assert.deepStrictEqual([(await b.run(runOneAi)).finalText, b.count('look')], ['It plays now.', 3]);
+	});
+
+	test('a picture that is the very same after the corrections still shows it, another one does not', async () => {
+		const after = async (isSame: boolean) => {
+			const { b } = corrected('on', {
+				look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: [{ case: '2.1', call: 3, quote: 'A red button' }, { case: '2.2', call: 4, quote: 'Press stop.' }, REST] } : act(attempt(CHECK), attempt('node shot.js && cp shot.png /tmp/x2/shot.png'), { name: LOOK_AT_IMAGE_TOOL, args: { path: '/tmp/x2/shot.png' } }, read('help.md')),
+				seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
+			}, {
+				readTools: [tool('read_file'), tool(LOOK_AT_IMAGE_TOOL)], read: async call => ({ text: call.name === LOOK_AT_IMAGE_TOOL ? '(the picture)' : b.files.get('help.md')! }),
+				runCheck: async command => ({ exitCode: 0, output: command.startsWith('cksum') ? `${isSame || b.count('T1') < 3 ? 1 : shots} 20\n${NOW()}` : command.includes('stat -c') ? `${NOW()}` : command === CHECK ? PLAYER[b.files.get('player.js')!] : `shot: ${++shots}`, ms: 1, changed: [] })
+			});
+			let shots = 1;
+			await b.run(runOneAi);
+			return b.story('got').at(-3);
+		};
+		assert.deepStrictEqual([await after(true), await after(false)], ['got T1/S1/C2 pass', 'got T1/S1/C2 not_run']);
+	});
+
+	test('what it only thought to be wrong, and nobody asked for, is taken out when the corrections changed that place', async () => {
+		const run = async (is: string) => {
+			const { b } = corrected('on', {
+				look: looks([CHECK], { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }, { case: 'none', what: 'The old timer is never stopped' }], right: DONE_RIGHT }),
+				seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] }), still: () => ({ things: [{ n: 1, is, why: 'The timer is gone' }] })
+			});
+			const r = await b.run(runOneAi);
+			assert.doesNotMatch(b.readBy('T1', 2), /old timer/);
+			assert.match(b.readBy('still'), /1\. \(A doubt: the one who tried it thinks so, but he never saw it happen/);
+			return [r.finalText, b.story('case_out').length];
+		};
+		assert.deepStrictEqual(await run('corrected'), ['Now it really plays.', 1]);
+		const [text, out] = await run('wrong');
+		assert.strictEqual(out, 0);
+		assert.match(String(text), /Not checked:\n- The old timer is never stopped: not tried in a real run; the AI only suspects it$/);
+	});
+
+	test('nothing ran for what the work does: its own check has to run here, once, also when files were changed after it', async () => {
+		const whole = 'has player.js on';
+		let clock = 0;
+		const { b, ran } = bench({
+			look: (user, n) => n === 0 ? act(read('facts.json'), read('help.md')) : /its own check did not run here/.test(user) ? act(attempt(CHECK)) : n > 2 ? { right: [{ case: '1.1', call: 3, quote: 'plays: true' }, { case: '2.1', call: 3, quote: 'stops: true' }, { ...REST, call: 3 }] } : { right: [{ case: '1.1', call: 1, quote: 'plays: true' }, { case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, { ...REST, call: 1 }] },
+			work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), act({ name: RUN_COMMAND_TOOL, args: { command: whole } }), act(write('report.md', 'It plays.')), say('It plays now.')]
+		});
+		const now = Date.now;
+		// (the check of the one who did the work takes 40 seconds)
+		b.meanwhile = () => { clock += 40_000; };
+		Date.now = () => now() + clock;
+		try {
+			const r = await b.run(runOneAi);
+			assert.match(b.readBy('look', 0), /\$ has player\.js on\n\(40 s, before his last changes\)/);
+			assert.match(b.readBy('look', 2), /its own check did not run here\. The one who did the work ran it like this, and it took 40 s:\nhas player\.js on\nRun it now, once, whole, with "seconds": 120\./);
+			assert.deepStrictEqual([r.finalText, ran, b.story('end')], ['It plays now.', [CHECK], ['end done']]);
+		} finally {
+			Date.now = now;
+		}
+	});
+
+	// ----- what the last two readers found -----
+
+	test('a long output that AnyAgent keeps in a file: after the corrections the new file is read, and never the old one', async () => {
+		const run = async (isKept: boolean) => {
+			let runs = 0;
+			const { b, ran } = corrected('on', {
+				look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It does not play', call: 2, quote: 'plays: false' }], right: [{ case: '2.1', call: 2, quote: 'stops: true' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2 }] } : act(attempt('node long.js'), read('/tmp/anyagent-output-1/1.log'), read('help.md')),
+				seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
+			}, {
+				read: async call => ({ text: call.args.path === 'help.md' ? 'Press stop.' : call.args.path === '/tmp/anyagent-output-1/1.log' ? PLAYER.off : PLAYER.on }),
+				runCheck: async command => {
+					if (command.includes('stat -c')) {
+						return { exitCode: 0, output: `${NOW() - (isKept || runs < 2 ? 0 : 3600)}`, ms: 1, changed: [] };
+					}
+					ran.push(command);
+					return { exitCode: 0, output: `the end\n(All of the output: /tmp/anyagent-output-1/${++runs}.log)`, ms: 1, changed: [] };
+				}
+			});
+			return { r: await b.run(runOneAi), b, ran };
+		};
+		const now = await run(true);
+		assert.deepStrictEqual([now.r.finalText, now.ran, now.b.story('end')], ['Now it really plays.', ['node long.js', 'node long.js'], ['end done']]);
+		const old = await run(false);
+		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself: [^\n]*the file that showed it was not written again\n- The button stops it: [^\n]*not written again/);
+	});
+
+	test('a copy of the work in a folder of its own is put aside before the command runs again, on the corrected files and after the old ones', async () => {
+		const command = 'cp -R . /tmp/t85 && node /tmp/t85/check.js';
+		let copy: string | undefined;
+		const seen: string[] = [];
+		const { b } = corrected('on', {
+			look: looks([command], { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: DONE_RIGHT }), seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
+		}, {
+			runCheck: async c => {
+				if (c.startsWith('[ -e') && c.includes(' || echo ')) {
+					return { exitCode: 0, output: copy ? '' : '0\n1', ms: 1, changed: [] };
+				}
+				if (c.startsWith('[ -e')) {
+					seen.push(c);
+					copy = undefined;
+				} else if (c === command) {
+					copy ??= b.files.get('player.js')!;
+				}
+				return { exitCode: 0, output: c === command ? PLAYER[copy!] : '', ms: 1, changed: [] };
+			}
+		});
+		assert.strictEqual((await b.run(runOneAi)).finalText, 'Now it really plays.');
+		assert.deepStrictEqual(seen, [`[ -e '/tmp/t85' ] && mv '/tmp/t85' '/tmp/t85.before-'$$`]);
+	});
+
+	test('two different faults in one reply stay two; the same one in other words, when he is asked for the line, stays one', async () => {
+		const faults = (...all: readonly (readonly [what: string, quote?: string])[]) => ({ wrong: all.map(([what, quote]) => ({ case: 'none', what, ...(quote ? { call: 1, quote } : {}) })), right: [{ case: '1.1', call: 1, quote: 'stops: true' }, ...DONE_RIGHT] });
+		const run = async (first: object, second: object) => {
+			const { b } = bench({ look: (_user, n) => n === 0 ? act(attempt(CHECK), read('help.md')) : n === 1 ? first : second, work: [WORK, say('It plays now.'), say('It is so.')] });
+			await b.run(runOneAi);
+			return b.store.job.tasks[0].steps[0].cases.slice(4).map(c => c.what);
+		};
+		assert.deepStrictEqual(await run(faults(['add.py ends with 1 for a negative number'], ['sub.py ends with 1 for a negative number']), {}), ['Also found: add.py ends with 1 for a negative number', 'Also found: sub.py ends with 1 for a negative number']);
+		assert.deepStrictEqual(await run(faults(['The save button does nothing when the list is empty'], ['The delete button does nothing when the list is empty']), {}), ['Also found: The save button does nothing when the list is empty', 'Also found: The delete button does nothing when the list is empty']);
+		assert.deepStrictEqual(await run(faults(['The save button does nothing when the list is empty']), faults(['The save button still does nothing while the list is empty', 'plays: false'])), ['Also found: The save button does nothing when the list is empty']);
+	});
+
+	test('Continue: a suspected fault that was taken out is not asked for again; when it is found, it is a new case and is named', async () => {
+		const first = corrected('on', {
+			look: looks([CHECK], { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }, { case: 'none', what: 'The old timer is never stopped' }], right: DONE_RIGHT }),
+			seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] }), still: () => ({ things: [{ n: 1, is: 'corrected', why: 'The timer is gone' }] })
+		}).b;
+		await first.run(runOneAi);
+		assert.strictEqual(first.story('case_out').length, 1);
+		const right = [{ case: '1.1', call: 1, quote: 'plays: true' }, ...DONE_RIGHT];
+		const again = async (look: object) => {
+			const { b } = bench({ look: (_user, n) => n ? look : act(attempt(CHECK), read('help.md')), work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.'), say('It is so.')] }, {}, first.store.events);
+			const r = await b.run(runOneAi);
+			assert.doesNotMatch(b.readBy('look', 0), /old timer/);
+			return [r.finalText, b.story('end').at(-1)];
+		};
+		assert.deepStrictEqual(await again({ right }), ['It plays now.', 'end done']);
+		const [text, end] = await again({ right, wrong: [{ case: 'none', what: 'The old timer is never stopped', call: 1, quote: 'stops: true' }] });
+		assert.deepStrictEqual([end, String(text).split('\n\n').slice(0, 2)], ['end not_done', ['Everything you asked for works, but 1 other thing is wrong now.', 'Also wrong now:\n- The old timer is never stopped']]);
+	});
+
+	test('wrong, corrected with Continue, and then nobody could look: that is not checked, and not called wrong', async () => {
+		const first = bench({ look: LOOK, work: [WORK, say('It plays now.'), say('Nothing more.')] }).b;
+		await first.run(runOneAi);
+		const { b } = bench({ look: () => { throw new Error('HTTP 400'); }, work: [act(write('player.js', 'on')), say('It plays now.')] }, {}, first.store.events);
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([b.story('got').slice(-4), b.story('end').at(-1)], [['got T1/S1/C1 not_run', 'got T1/S1/C2 not_run', 'got T1/S1/C3 not_run', 'got T1/S1/C4 not_run'], 'end done']);
+		assert.match(r.finalText, /Not checked:\n- Nobody else looked at the finished work: [^\n]*\n- The player plays by itself: It was wrong before the last changes \(It does not play\), and nobody looked again\n- The button stops it: It was right before the last changes, and nobody looked again/);
+	});
+
+	test('after the corrections he calls it right with a word that shows nothing: he is asked for the line once more', async () => {
+		const says = (...quotes: string[]) => (_user: string, n: number) => ({ right: [{ n: 1, quote: quotes[n] }] });
+		const good = corrected('on', { seenAgain: says('true', 'plays: true') });
+		await good.b.run(runOneAi);
+		assert.match(good.b.readBy('seenAgain', 1), /^Nothing shows these verdicts:\n- 1: "true" stands in nearly every output[^]*put the case into "not_shown"\.$/);
+		assert.deepStrictEqual([good.b.count('seenAgain'), good.b.story('end')], [2, ['end done']]);
+		// (only once. Then nobody has seen it)
+		const never = corrected('on', { seenAgain: says('true', 'true', 'plays: true') });
+		const r = await never.b.run(runOneAi);
+		assert.strictEqual(never.b.count('seenAgain'), 2);
+		assert.match(r.finalText, /Not checked:\n- The player plays by itself/);
+	});
+
+	test('nothing was changed after a fault that a run showed: it is wrong as before, and nobody is asked', async () => {
+		const { b } = bench({ look: LOOK, work: [WORK, say('It plays now.'), say('It is right so: it plays when it is wanted.')] });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([b.count('still'), b.story('end')], [0, ['end not_done']]);
+		assert.doesNotMatch(r.finalText, /Something was changed/);
+	});
+
+	/** Run after run on what the one before has left: what the look sees, what the AI does. */
+	async function goesOn(from: EngineBench, look: IScript['look'], work: IScript['work'][string], over: Partial<IJobHost> = {}) {
+		const { b } = bench({ look, work }, over, from.store.events);
+		return { b, text: (await b.run(runOneAi)).finalText, got: b.story('got').slice(-4).map(g => g.split(' ').at(-1)), end: b.story('end').at(-1) };
+	}
+	const failed = async () => {
+		const { b } = bench({ look: LOOK, work: [WORK, say('It plays now.'), say('Nothing more.')] });
+		await b.run(runOneAi);
+		return b;
+	};
+	const noLook = () => { throw new Error('HTTP 400'); };
+
+	test('what was seen on these very files stands when the next check does not come to it', async () => {
+		const kept = { got: ['fail', 'pass', 'pass', 'pass'], end: 'end not_done' };
+		const of = async (look: IScript['look']) => {
+			const { got, end, text } = await goesOn(await failed(), look, [say('It is right so.'), say('It is right so.')]);
+			assert.match(text, /The player plays by itself: It does not play/);
+			return { got, end };
+		};
+		assert.deepStrictEqual([
+			await of((_user, n) => n ? { right: [{ case: '1.1' }] } : act(read('help.md'))), await of((_user, n) => n ? noLook() : act(read('help.md'))), await of(noLook)
+		], [kept, kept, kept]);
+	});
+
+	test('changed by a commit, or in a run before that was stopped: nobody has seen it as it is now', async () => {
+		const changes: IJobHost['changes'] = call => call.name === 'write_file' || call.name === RUN_COMMAND_TOOL ? 'files' : undefined;
+		const commit = await goesOn(await failed(), noLook, [act({ name: RUN_COMMAND_TOOL, args: { command: 'git commit --amend -m "It plays"' } }), say('It plays now.')], { changes });
+		assert.deepStrictEqual([commit.got, commit.end], [['not_run', 'not_run', 'not_run', 'not_run'], 'end done']);
+		const tested = await goesOn(await failed(), noLook, [act({ name: RUN_COMMAND_TOOL, args: { command: 'npm test' } }), say('It is right so.'), say('It is right so.')], { changes });
+		assert.deepStrictEqual([tested.got[0], tested.end], ['fail', 'end not_done'], 'a test changes nothing');
+
+		const stopped: { b: EngineBench } = bench({
+			look: noLook, work: [act(write('player.js', 'slow')), () => {
+				stopped.b.stop.cancel();
+				return say('...');
+			}]
+		}, {}, (await failed()).store.events);
+		await stopped.b.run(runOneAi);
+		assert.strictEqual(stopped.b.story('end').at(-1), 'end stopped');
+		const last = await goesOn(stopped.b, noLook, [say('It is right so.')]);
+		assert.deepStrictEqual([last.got, last.end], [['not_run', 'not_run', 'not_run', 'not_run'], 'end done']);
+		const { text } = await goesOn(last.b, noLook, [say('It is right so.')]);
+		assert.match(text, /\n- The player plays by itself: It was wrong before the last changes \(It does not play\), and nobody looked again\n- The button stops it: It was right before/);
+	});
+
+	test('the AI breaks off in the middle of its corrections: that is not finished, and Continue goes on', async () => {
+		const { b } = bench({ look: LOOK, work: [WORK, say('It plays now.'), act(write('player.js', 'slow')), say(''), say(''), say(''), say('')] });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([b.story('end'), !!r.progress], [['end not_done'], true]);
+		assert.match(b.store.events.flatMap(e => e.e === 'end' ? [e.why ?? ''] : [])[0], /^The work is not finished: The AI stopped in the middle of its corrections\./);
+	});
+
+	test('after the corrections everything runs in the order it had, and a line that was run at two moments runs twice', async () => {
+		const items: string[] = [];
+		let isMade = false;
+		const [LIST_ALL, ADD, DONE] = ['cat /tmp/l85/items.txt | node show.js', 'mkdir -p /tmp/l85 && node add.js > /tmp/l85/items.txt', 'node done.js > /tmp/l85/items.txt'];
+		const ran: string[] = [];
+		const { b } = bench({
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'A list', cases: ['A new item is open', 'Done marks it', 'The player plays by itself'] }] } }),
+			work: [WORK, say('It works now.'), act(write('player.js', 'on')), say('Now it really works.')],
+			look: (_user, n) => n ? { right: [{ case: '1.1', call: 2, quote: 'item milk: open' }, { case: '1.2', call: 4, quote: 'item milk: done' }, { case: '2.1', call: 5, quote: 'stops: true' }], wrong: [{ case: '1.3', what: 'It does not play', call: 5, quote: 'plays: false' }] } : act(...[ADD, LIST_ALL, DONE, LIST_ALL, CHECK].map(attempt)),
+			seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
+		}, {
+			runCheck: async command => {
+				if ([LIST_ALL, ADD, DONE, CHECK].includes(command)) {
+					ran.push(command);
+				}
+				if (command === ADD || command === DONE) {
+					isMade = true;
+					items.splice(0, 1, command === ADD ? 'open' : 'done');
+				} else if (command.includes('&& mv ')) {
+					isMade = false;
+				}
+				const output = command === LIST_ALL ? `item milk: ${items[0]}` : command === CHECK ? PLAYER[b.files.get('player.js')!] : command.includes(' || echo ') && !isMade ? '0\n1' : '';
+				return { exitCode: 0, output, ms: 1, changed: [] };
+			}
+		});
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([r.finalText, ran.slice(5)], ['Now it really works.', [ADD, LIST_ALL, DONE, LIST_ALL, CHECK]]);
+	});
+
+	test('stopped while he is asked for a line: what was seen and compared before counts', async () => {
+		const { b } = bench({
+			work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+			look: (_user, n) => {
+				if (n > 1) {
+					b.stop.cancel();
+				}
+				return n ? { right: [{ case: '1.1', call: 1, quote: 'plays: true' }, { case: '2.1', call: 1, quote: 'nowhere: 1' }] } : act(attempt(CHECK), read('help.md'));
+			}
+		});
+		await b.run(runOneAi);
+		assert.deepStrictEqual(b.story('got').slice(0, 2), ['got T1/S1/C1 pass', 'got T1/S1/C2 not_run']);
+	});
+
+	test('what a run of its own has written to a temporary file may be read in the next call', async () => {
+		const { b } = bench({
+			work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+			look: looks([`${CHECK} > /tmp/x3/out.txt`, 'grep plays /tmp/x3/out.txt'], { right: [{ case: '1.1', call: 2, quote: 'plays: true' }, { case: '2.1', call: 2, quote: 'plays: true' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2, quote: 'plays: true' }] })
+		}, { runCheck: async command => ({ exitCode: 0, output: command.includes('stat -c') ? `${NOW()}` : command.startsWith('grep') ? 'plays: true' : '', ms: 1, changed: [] }) });
+		assert.deepStrictEqual([(await b.run(runOneAi)).finalText, b.count('look')], ['It plays now.', 2]);
+		assert.match(b.store.events.flatMap(e => e.e === 'got' ? [e.evidence] : [])[0]!, /\$ grep plays \/tmp\/x3\/out\.txt\n\(It reads what this has written at \d\d:\d\d:\d\d, [^)]*exit code 0\)\n\$ node check\.js > \/tmp\/x3\/out\.txt$/);
+	});
+});

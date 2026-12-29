@@ -79,6 +79,7 @@ import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowA
 import { runIdsOfToolResult } from '../../workflowsManager/common/runWaits.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
+import { nextStep, outcomeText, runOutcome } from '../common/orchestration/failureText.js';
 import { IJob, JobEvent, openQuestions } from '../common/orchestration/jobModel.js';
 import { timelineOfJob, withProtected } from '../common/orchestration/jobTimeline.js';
 import { NOTE_TOOL } from '../common/orchestration/aims.js';
@@ -238,8 +239,12 @@ export function goalNotReachedSentence(reason: string): string {
 const ENGINE_TOOLS: ReadonlySet<string> = new Set([SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, SPLIT_TASK_TOOL, REPORT_BLOCKED_TOOL, NOTE_TOOL, GOAL_NOT_REACHED_TOOL]);
 
 /** AI-07: the error of a job that ended by itself with something not done: what the user can do, then `original` (what is not done, and why). */
-export function jobNotDoneError(job: IJob, original: string, saved: boolean): string {
+export function jobNotDoneError(job: IJob, original: string, saved: boolean, notAllowed: readonly string[] = []): string {
 	const asked = openQuestions(job, true).map(q => q.question);
+	const failed = asked.length ? undefined : runOutcome(job);
+	if (failed) {
+		return `${outcomeText(failed)}\n\n${nextStep(failed, saved, notAllowed)}\n\nOriginal error: ${original}`;
+	}
 	const what = !saved ? ' Its answer and what was done are below.'
 		: asked.length ? ' Write your answer under the question and press "Answer and continue": the work goes on from its saved progress.'
 			: ' Its answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.';
@@ -2197,7 +2202,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			if (stopReason !== 'error' && stopReason !== 'done') {
 				const original = stopReason === 'token_budget' ? tokenLimitDetail(towardLimit, c.agentMaxTokens ?? 0, result.usage.cached ?? 0) : (error ?? describeStopReason(stopReason));
-				error = job && noFurther ? jobNotDoneError(job.store.job, original, !!progress) : stoppedRunError(stopReason, original, !!progress);
+				error = job && noFurther ? jobNotDoneError(job.store.job, original, !!progress, notRun) : stoppedRunError(stopReason, original, !!progress);
 			} else if (progress) {
 				notices.push(PROGRESS_SAVED_NOTICE);
 			}

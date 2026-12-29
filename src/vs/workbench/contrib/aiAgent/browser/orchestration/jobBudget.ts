@@ -88,6 +88,11 @@ export class JobBudget {
 				: this.all.turns >= this.limits.maxSteps ? 'max_steps' : undefined;
 	}
 
+	/** Half of a limit is used: what the job can do without does not begin any more, so that enough is left for the rest. */
+	get isShort(): boolean {
+		return this.all.turns >= this.limits.maxSteps / 2 || tokensTowardLimit(this.all) >= this.maxTokens / 2 || this.elapsedMs >= this.maxMs / 2;
+	}
+
 	// Infinity: this limit is not set
 
 	private get maxTokens(): number {

@@ -7,6 +7,7 @@ import { someNames } from '../restorePoints.js';
 import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, ITokenUse, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
 import { casesToRun, decidingNow, listOf, readingNow, testNow } from './atWork.js';
 import { changeOf } from './attemptChange.js';
+import { caseInWords } from './caseWords.js';
 import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
 import { UP_TO_THE_REQUEST, withoutQuestion } from './testResults.js';
 import { inOneLine } from './textParts.js';
@@ -371,7 +372,10 @@ export function notChecked(s: IJobStep): string[] {
 	}
 	const checked = s.attempts.filter(a => a.check.length).at(-1);
 	const open = countedCases(s).map(c => ({ c, r: outcomeOf(checked, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' && !isNoFault(s, checked, c.id) : c.how !== 'auto')
-		.map(({ c, r }) => `${oneLine(c.what)}${r?.got === 'fail' ? DID_NOT_PASS : ''}${r?.why ? ` (${oneLine(withoutQuestion(r.why)).replace(/[.\s]+$/, '')})` : ''}`);
+		.map(({ c, r }) => {
+			const { text, why } = caseInWords(c.what, r?.got ?? 'not_run', r?.why && withoutQuestion(r.why));
+			return `${oneLine(text)}${r?.got === 'fail' ? DID_NOT_PASS : ''}${why ? ` (${oneLine(why).replace(/[.\s]+$/, '')})` : ''}`;
+		});
 	const named = s.stateWhy?.split(JUDGE_NAMED)[1];
 	return open.length ? [...open, ...(named ? [JUDGE_NAMED + oneLine(named)] : [])] : [withoutHead(s.stateWhy) || 'the check could not run'];
 }
@@ -708,7 +712,8 @@ export function answeredAgain(job: IJob, t: IJobTask): IJobTask | undefined {
 
 /** What is done but could not be checked, each in one sentence. */
 export function uncheckedPoints(job: IJob): string[] {
-	return job.tasks.filter(t => t.state === 'completed').flatMap(t => planSteps(t).flatMap(s => notChecked(s).map(x => sentence(`"${s.title}" ${x.includes(DID_NOT_PASS) ? 'is not all done' : 'could not be checked completely'}: ${x}`))));
+	// (one AI does all in one step: its title is the whole request)
+	return job.tasks.filter(t => t.state === 'completed').flatMap(t => planSteps(t).flatMap(s => notChecked(s).map(x => sentence(job.oneAi ? x : `"${s.title}" ${x.includes(DID_NOT_PASS) ? 'is not all done' : 'could not be checked completely'}: ${x}`))));
 }
 
 const bullets = (lines: readonly string[]) => lines.map(l => `- ${l}`);

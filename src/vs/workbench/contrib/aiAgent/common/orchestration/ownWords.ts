@@ -11,29 +11,47 @@ import { classifyCommand, ICommandSegment } from '../commandKind.js';
  */
 
 const CASE_HEAD = /^\W{0,8}case\W{1,4}(\d+\.\d+)[a-z]?(?![\d.]*\d)/i;
-const OPENS = /^(?:if|for|while|until|case|select|\{)$/;
-const CLOSES = /^(?:fi|done|esac|\})$/;
+const OPENS = /^(?:if|for|while|until|case|select)$/;
+const CLOSES = /^(?:fi|done|esac)$/;
+/** "set -e": from here on a line is only printed because everything before it went well. ("set -o pipefail" stops nothing.) */
+const STOPS_AT_ERRORS = /^(?:-(?!o$)[a-z]*e[a-z]*|errexit)$/;
+/** What comes into it comes out again. */
+const passesOn = (s: ICommandSegment | undefined) => !!s && (s.name === 'tee' || s.name === 'cat' && s.words.length === 1) && !s.toPipe && !s.toFile;
 
-/** The lines printed for a case that stand in the command itself, by the number of the case. */
-export function ownWords(command: string): ReadonlyMap<string, readonly string[]> {
+/** What a command does, one after the other: a line it prints whatever happens, or undefined for something that runs. `isSure`: to its end, nothing in it stops it. */
+function doing(command: string): { readonly does: readonly (string | undefined)[]; readonly isSure: boolean } {
 	const text = command.trim();
 	const { segments } = classifyCommand(text);
-	/** What the command does, one after the other: a line it prints, or undefined for something that runs. */
 	const does: (string | undefined)[] = [];
 	let depth = 0;
 	let isChecked = false;
-	for (const [i, s] of segments.entries()) {
-		const isNext = i > 0 && /(?:&&|\|\|)\s*$/.test(text.slice(segments[i - 1].end, s.words[0].s));
+	let isKnown = false;
+	for (const [i, segment] of segments.entries()) {
+		// ("{ node a.js; echo ...; }" only keeps them together)
+		const s = segment.name === '{' ? { ...segment, words: segment.words.slice(1), name: segment.words[1]?.v ?? '' } : segment;
+		const isNext = i > 0 && /(?:&&|\|\|)\s*$/.test(text.slice(segments[i - 1].end, segment.words[0].s));
 		isChecked &&= isNext;
-		// (from here on a line is only printed because everything before it went well)
-		if (s.name === 'set' || (s.name === 'exit' && isChecked)) {
-			return new Map();
+		if (s.name === 'set' && s.words.some(w => STOPS_AT_ERRORS.test(w.v)) || s.name === 'exit' && isChecked) {
+			return { does, isSure: false };
 		}
 		depth += OPENS.test(s.name) ? 1 : 0;
-		const says: string[] | undefined = depth || isChecked || (i > 0 && segments[i - 1].toPipe) ? undefined : saidBy(s, text);
+		const says: string[] | undefined = depth || isChecked ? undefined : i > 0 && segments[i - 1].toPipe ? isKnown && passesOn(s) ? [] : undefined : saidBy(s, text, passesOn(segments[i + 1]));
+		isKnown = !!says;
 		depth = Math.max(0, depth - (CLOSES.test(s.name) ? 1 : 0));
 		isChecked ||= !says;
 		does.push(...says ?? [undefined]);
+	}
+	return { does, isSure: true };
+}
+
+/** AI-85: every line a command prints of itself, whatever came out before it. */
+export const linesOfItsOwn = (command: string): readonly string[] => doing(command).does.filter(l => l !== undefined).map(plain).filter(l => l);
+
+/** The lines printed for a case that stand in the command itself, by the number of the case. */
+export function ownWords(command: string): ReadonlyMap<string, readonly string[]> {
+	const { does, isSure } = doing(command);
+	if (!isSure) {
+		return new Map();
 	}
 	const heads = does.flatMap((line, i) => line !== undefined && CASE_HEAD.test(line) ? [i] : []);
 	const own = new Map<string, string[]>();
@@ -60,13 +78,13 @@ export function isOwnWords(printed: string, own: readonly string[]): boolean {
 const plain = (line: string) => line.replace(/\s+/g, ' ').trim();
 
 /** The lines a part of the command prints that are known before it runs; none for a part that does nothing to be seen. Undefined: it runs something. */
-function saidBy({ name, words, toPipe, toFile }: ICommandSegment, text: string): string[] | undefined {
+function saidBy({ name, words, toPipe, toFile }: ICommandSegment, text: string, isPassedOn: boolean): string[] | undefined {
 	const [, ...args] = words;
-	if (toPipe || toFile || words.some(w => w.dyn)) {
+	if (toPipe && !isPassedOn || toFile || words.some(w => w.dyn)) {
 		return undefined;
 	}
 	switch (name) {
-		case 'cd': case 'true': case ':': case 'exit': case 'export':
+		case 'cd': case 'true': case ':': case 'exit': case 'export': case 'set': case '}': case '':
 			return [];
 		case 'echo': {
 			const from = args.findIndex(w => !/^-[neE]+$/.test(w.v));

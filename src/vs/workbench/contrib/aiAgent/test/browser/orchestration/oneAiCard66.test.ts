@@ -127,7 +127,7 @@ suite('AI-66 a card with One AI on the computer', () => {
 		});
 		const said = (card.transport.requests.at(-1)!.body.messages as { content: unknown }[]).map(m => String(m.content));
 		assert.deepStrictEqual([reads, r.stopReason, r.goalNotReached, said.filter(m => /You have done almost the same thing 1\d times/.test(m)).length, said.filter(m => m.startsWith('CHANGE YOUR APPROACH')).length], [23, 'no_progress', true, 1, 4], 'the answers are word for word the same too: a stall at 6, 12 and 18, and then at 20 and 23');
-		assert.match(String(r.output), /^I could not see it\.\n\nNot finished:\n- "Make it red" is not met/);
+		assert.match(String(r.output), /^Failed\. What you asked for does not work\.\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.$/);
 	});
 
 	// ----- Stop and Continue at every moment -----

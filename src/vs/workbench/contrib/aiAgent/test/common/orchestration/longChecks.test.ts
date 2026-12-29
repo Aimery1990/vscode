@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { failingPlaces } from '../../../common/sameFailure.js';
-import { IWorkNow, LongChecks } from '../../../common/orchestration/longChecks.js';
+import { IWorkNow, LongChecks, runsSomething } from '../../../common/orchestration/longChecks.js';
 
 const MIN = 60_000;
 const RUN = 'node ui/check.mjs dark > /tmp/a.log 2>&1; echo exit=$?; cat /tmp/a.log';
@@ -388,5 +388,11 @@ suite('AI-83 all of a long check once more: asked what is to be seen from it, an
 			server.result(2, 'anyagent_edit_file', { path: 'a.ts' }, '{}', 20, ['a.ts']);
 			assert.deepStrictEqual([!!note, server.before('node server.mjs')], [status !== 'stopped as you asked', undefined], status);
 		}
+	});
+
+	test('AI-85: whether something runs in a line, or it only looks', () => {
+		const runs = ['node check.mjs --all', 'npm test', 'npx mocha out/a.test.js', 'cd /p && python3 app.py add 3', 'python3 -c "import app; print(app.total(3))"', 'bash check.sh 2>&1 | tail -5', 'make && ./prog < in.txt', 'OLD=1 node src/cli.js list', 'node check.mjs > /tmp/out.txt; cat /tmp/out.txt', 'node --test test/a.test.js | grep pass', 'X=$(node src/cli.js list); echo "case 1.1: $X"', 'for i in 1 2; do node a.js $i; done', 'if node a.js; then echo yes; fi'];
+		const looks = ['cat facts.json', 'grep -n "paused" report.md | head', 'cd /p && ls -la shots', 'git diff --stat', 'git show HEAD:a.ts', 'jq .held facts.json', 'sed -n 1,20p a.ts', 'echo "case 1.1: red"', 'printf "%s" "$ANSWER" | grep -c done', 'cat facts.json > /tmp/kept.json', 'cp facts.json /tmp/x; sleep 1; cat /tmp/x', 'X=$(cat facts.json); echo "$X"', 'for f in *.json; do cat $f; done', 'python3 -c "import json; print(json.load(open(\'facts.json\'))[\'held\'])"'];
+		assert.deepStrictEqual([runs.filter(c => !runsSomething(c)), looks.filter(c => runsSomething(c))], [[], []]);
 	});
 });

@@ -67,7 +67,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	plan: { task: 'id', v: 'number', by: wordsOf<EventOf<'plan'>['by']>({ planner: true, program: true }), why: 'text?', differs: 'text?', basis: 'text?', keeps: 'ids?' },
 	step: { id: 'id', title: 'text', why: 'text?', expected: 'texts', calledLike: 'texts?', files: 'texts?', gives: 'texts?', revised: 'text?' },
 	step_state: { id: 'id', state: wordsOf<StepState>({ waiting: true, running: true, checking: true, accepted: true, unproven: true, failed: true, replaced: true }), why: 'text?' },
-	case: { id: 'id', covers: 'text', what: 'text', how: wordsOf<CaseHow>({ command: true, file: true, look: true, answer: true, auto: true }), kind: wordsOf<CaseKind>({ new: true, still: true }), command: 'text?', file: 'text?', contains: 'text?', by: wordsOf<EventOf<'case'>['by']>({ verifier: true, criteria: true, program: true }), late: 'flag?', replaces: 'id?' },
+	case: { id: 'id', covers: 'text', what: 'text', how: wordsOf<CaseHow>({ command: true, file: true, look: true, answer: true, auto: true }), kind: wordsOf<CaseKind>({ new: true, still: true }), command: 'text?', file: 'text?', contains: 'text?', by: wordsOf<EventOf<'case'>['by']>({ verifier: true, criteria: true, program: true }), late: 'flag?', replaces: 'id?', inFiles: 'flag?' },
 	case_before: { id: 'id', got: RESULTS, why: 'text?' },
 	case_out: { id: 'id', why: 'text', quote: 'text?' },
 	attempt: { on: 'id', n: 'number', start: wordsOf<AttemptStart>({ first: true, retry: true, more: true, recheck: true, resume: true }) },

@@ -9,7 +9,8 @@ import { IJobHost, IJobPlace, IJobResult, RunJob } from '../../../browser/orches
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
-import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, ONE_AI_SUMMARY, READ_PROMPT, STILL_WRONG_PROMPT } from '../../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, ONE_AI_SUMMARY, READ_PROMPT, STILL_WRONG_PROMPT, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
+import { OWN_RESULTS_PROMPT } from '../../../common/orchestration/ownResults.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -58,8 +59,34 @@ export interface IScript {
 	/** The notes that take the place of older steps. */
 	readonly summary?: RoleReply;
 	readonly look?: RoleReply;
+	/** AI-85: what the same commands show after the corrections, when another line comes out. */
+	readonly seenAgain?: RoleReply;
+	/** The verdicts of the look go out as they are written here. Else a try before them gives each a line that shows it. */
+	readonly bare?: true;
+	/** AI-83: what the last results of the one who did the work show not to be as asked. */
+	readonly own?: RoleReply;
 	/** The turns of the Executor of each task, over all its conversations. */
 	readonly work: Readonly<Record<string, readonly WorkTurn[]>>;
+}
+
+/** A program that shows a line for each verdict of the look. */
+export const PRINTS = 'shown-by-the-program';
+/** AI-85: the reply of a look with a line for each verdict that names none. Undefined: there is nothing to add. */
+function withLines(said: object | string): { readonly verdict: object; readonly lines: readonly string[] } | undefined {
+	type Said = { readonly case?: string; readonly quote?: string; readonly proof?: string };
+	const { right, wrong } = said as { right?: Said[]; wrong?: Said[] };
+	const lines: string[] = [];
+	const add = (all: Said[] | undefined) => all?.map(v => {
+		// (a command that shows it is enough)
+		if (typeof v !== 'object' || v.quote !== undefined || v.proof !== undefined) {
+			return v;
+		}
+		const quote = `shown for ${v.case}`;
+		lines.push(quote);
+		return { ...v, quote };
+	});
+	const verdict = Array.isArray(right) || Array.isArray(wrong) ? { ...said as object, ...(right ? { right: add(right) } : {}), ...(wrong ? { wrong: add(wrong) } : {}) } : undefined;
+	return verdict && lines.length ? { verdict, lines } : undefined;
 }
 
 export const write = (path: string, content: string) => ({ name: 'write_file', args: { path, content } });
@@ -78,7 +105,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [OWN_RESULTS_PROMPT]: 'own', [AGAIN_PROMPT]: 'seenAgain', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work' | 'bare'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -105,6 +132,7 @@ export class EngineBench {
 	/** Of it read from the cache of the provider (0: it says nothing of a cache). */
 	cached = 0;
 	private readonly counts = new Map<string, number>();
+	private shownNext: string | undefined;
 	/** The files at each restore point. */
 	readonly kept: Map<string, string>[] = [];
 	/** The calls that run now, and the most that ever ran at once, per kind of thing. */
@@ -184,10 +212,16 @@ export class EngineBench {
 		const last = messages[messages.length - 1].content;
 		const role = nameOf(system);
 		const by = role ?? /YOUR TASK \((T[\d.]+)[,:]/.exec(first)?.[1] ?? 'T1';
+		const usage = { input: this.input, output: 10, ...(this.cached ? { cached: this.cached } : {}) };
+		if (role === 'look' && this.shownNext) {
+			// (its try is not a call of the script: it does not count)
+			const text = this.shownNext;
+			this.shownNext = undefined;
+			return { text, usage };
+		}
 		this.asked.push({ by, text: last });
 		const n = this.counts.get(by) ?? 0;
 		this.counts.set(by, n + 1);
-		const usage = { input: this.input, output: 10, ...(this.cached ? { cached: this.cached } : {}) };
 		if (!role) {
 			const turn = this.script.work[by]?.[n];
 			const now = typeof turn === 'function' ? turn(last, first) : turn;
@@ -204,6 +238,11 @@ export class EngineBench {
 			return said as ScriptedReply;
 		}
 		const calls = (said as IWorkTurn).tools;
+		const shown = role === 'look' && !calls && !this.script.bare ? withLines(said) : undefined;
+		if (shown) {
+			this.shownNext = JSON.stringify(shown.verdict);
+			return { tools: [{ id: `e${n}`, name: TRY_COMMAND_TOOL, args: { command: `${PRINTS} ${shown.lines.join(' / ')}` } }], usage };
+		}
 		return calls ? { tools: calls.map((t, i) => ({ ...t, id: `r${n}_${i}` })), usage } : { text: typeof said === 'string' ? said : JSON.stringify(said), usage };
 	}
 
@@ -220,6 +259,8 @@ export class EngineBench {
 			case 'writer': return 'Everything is done.';
 			case 'still': return { things: [] };
 			case 'compare': return { other: [] };
+			case 'own': return { not_as_asked: [] };
+			case 'seenAgain': return { not_shown: [] };
 			case 'faults': return { faults: [] };
 			case 'list': return act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } });
 			case 'look': return { right: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], seen: 'I saw it' })) };
@@ -262,6 +303,9 @@ export class EngineBench {
 	readonly ignoredGone: string[] = [];
 
 	private runCheck(line: string): { exitCode: number; output: string; timedOut?: boolean; changed: string[] } {
+		if (line.startsWith(PRINTS)) {
+			return { exitCode: 0, output: line.slice(PRINTS.length + 1).replaceAll(' / ', '\n'), changed: [] };
+		}
 		this.commands.push(line);
 		const before = new Map(this.files);
 		const r = this.runCommand(line);

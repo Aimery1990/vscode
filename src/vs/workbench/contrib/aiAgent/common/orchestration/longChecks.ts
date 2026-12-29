@@ -419,6 +419,67 @@ function shownCall(check: string, how: readonly string[]): string {
 	return `${short([check, ...how.slice(at + 1)].join(' '), 120)}${at > 0 ? ` (${short(how.slice(0, at).join(' '), 120)})` : ''}`;
 }
 
+/** "npm install", "cargo fetch", "docker compose up": they get something, and try nothing. */
+const GETS = /^\S+ (?:\S+ )?(?:install|i|ci|add|fetch|pull|clone|sync|update|upgrade|venv|up)\b/;
+/** Whether it tries the work, and not only gets what the work needs. */
+export const triesTheWork = (command: string): boolean => runsSomething(command, false) && !(checksIn(command).length && checksIn(command).every(c => GETS.test(c)));
+
+/** AI-85: what of the project a command runs, by its names. A build is none of it. */
+export const checksIn = (command: string): readonly string[] => readRunCommand(command).checks.filter(c => !BUILDS.some(b => b.test(c)));
+
+/** Whether something of the project may run in a line, a test too, and a build when `orBuilds`. Not: it only reads files, or prints what stands in them. */
+export function runsSomething(command: string, orBuilds = true): boolean {
+	let line = command.replace(/\$\(\([^()]*\)\)/g, '1');
+	let isInner = false;
+	// (what runs inside of the line, the innermost first. Code in a document or in single quotes is no line of the shell)
+	for (let before = ''; before !== line && !/<</.test(line);) {
+		before = line;
+		line = line.replace(/'[^']*'|[$<>]\(([^()]*)\)|`([^`\n]*)`/g, (all: string, a: string | undefined, b: string | undefined) => {
+			const inner = a ?? b;
+			isInner ||= inner !== undefined && lineRuns(inner, orBuilds);
+			return inner === undefined ? all : 'X';
+		});
+	}
+	return isInner || lineRuns(line, orBuilds);
+}
+
+/** Words before a command, or of a loop: "OLD=1 node check.mjs", "if node a.js; then ...". */
+const NO_COMMAND = /^(?:\w+=.*|if|elif|then|else|while|until|do|done|fi|esac|!|\{|\})$/;
+/** They wait, read, print, or move files about: nothing of the project runs in them. */
+const NO_PROGRAM = /^(?:for|case|sleep|wait|true|false|:|test|cp|mv|rm|mkdir|rmdir|touch|ln|chmod|ditto|rsync|tee|tar|zip|unzip|gzip|gunzip|git|trap|local|return|read|shift|sips|echo|printf|cat|head|tail|e?grep|rg|wc|ls|sort|uniq|diff|cmp|comm|jq|cut|tr|nl|sed|file|stat|du|tree|basename|dirname|realpath|pwd|date|shasum|md5|md5sum|strings|column|od|xxd|hexdump|which|type|less|more)$/;
+
+/** Where the line has to do with hooks, git runs them. */
+const STARTS_HOOKS = /\s(?:commit|merge|push|rebase|am|checkout|switch)\b/;
+/** A program for one of them, in a file: "awk -f report.awk", "jq -f sum.jq". */
+const RUNS_FILE = { by: /^(?:sed|[gmn]?awk|jq)$/, as: /^(?:-[a-zA-Z]*f|--from-file|--file(?:=.*)?)$/ };
+
+function lineRuns(line: string, orBuilds: boolean): boolean {
+	// (where it writes to does not matter here: what it reads may be kept in a file for the next look)
+	const kept = line.replace(/"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|(?<![<>=])\d?>>?\s*(?:&\d|"[^"\n]*"|'[^'\n]*'|[^\s;&|()<>'"]+)/g, m => /^["']/.test(m) ? m : ' ');
+	const { kind, segments } = classifyCommand(kept);
+	const runsFile = segments.some(({ words }) => words.some((w, i) => RUNS_FILE.by.test(w.v) && words.slice(i + 1).some(x => RUNS_FILE.as.test(x.v))));
+	// (a line that cannot be read may run anything)
+	return runsFile || kind !== 'read' && (!segments.length || segments.some((s, i) => {
+		const from = s.words.findIndex(w => !NO_COMMAND.test(w.v));
+		const words = from < 0 ? [] : s.words.slice(from).map(w => w.v);
+		const name = words[0]?.replace(/^.*\//, '');
+		if (name === 'git' && STARTS_HOOKS.test(words.join(' ')) && /\bhooks(?:Path)?\b/.test(kept)) {
+			return true;
+		}
+		if (!name || SETS.test(name) || NO_PROGRAM.test(name)) {
+			return false;
+		}
+		// (they start what stands behind them)
+		const started = name === 'find' ? words.findIndex(w => /^-(?:exec|ok)(?:dir)?$/.test(w)) + 1 : name === 'xargs' ? words.findIndex((w, k) => k > 0 && !/^(?:-.*|\d+|\{\})$/.test(w)) : 0;
+		if (started > 0) {
+			return lineRuns(words.slice(started).join(' '), orBuilds);
+		}
+		const text = kept.slice(s.words[from].s, s.end);
+		const after = kept.slice(s.end, segments[i + 1]?.words[0]?.s ?? kept.length);
+		return orBuilds && BUILDS.some(b => b.test(words.join(' '))) || !isHarmless(name, words, text, false, codeBehind(kept, s.end, after));
+	}));
+}
+
 /** What cannot make the check do something else: a build, a look at the syntax, and what only reads or prints. */
 function isHarmless(name: string, words: readonly string[], text: string, toFile: boolean, code: string | undefined): boolean {
 	const line = words.slice(Math.max(0, words.findIndex(w => !STARTS_IT.test(w)))).join(' ');
@@ -436,7 +497,7 @@ function isHarmless(name: string, words: readonly string[], text: string, toFile
 	}
 	if (/^(?:node|python[\d.]*)$/.test(name)) {
 		const at = words.findIndex(w => /^(?:-c|-e|-p|-pe|--eval|--print)$/.test(w));
-		const own = at > 0 ? words[at + 1] : words.length === 1 || words[1] === '-' ? code : undefined;
+		const own = at > 0 ? words[at + 1] : words.slice(1).every(w => w.startsWith('-')) ? code : undefined;
 		return own !== undefined && onlyReads(own);
 	}
 	return classifyCommand(text).kind === 'read';
