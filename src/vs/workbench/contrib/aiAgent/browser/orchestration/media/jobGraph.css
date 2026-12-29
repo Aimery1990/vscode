@@ -40,6 +40,24 @@
 	gap: 2px;
 }
 
+/* the same box and icon as the buttons beside it */
+.job-graph-tools > .acc-info-btn {
+	width: 24px;
+	height: 24px;
+	margin: 0;
+	color: var(--acc-icon);
+	opacity: 0.85;
+	vertical-align: baseline;
+}
+
+.job-graph-tools > .acc-info-btn:hover {
+	opacity: 1;
+}
+
+.job-graph-tools > .acc-info-btn .codicon {
+	font-size: 16px;
+}
+
 /* moved by scrolling or by dragging the background */
 .job-graph-scroll {
 	display: flex;
