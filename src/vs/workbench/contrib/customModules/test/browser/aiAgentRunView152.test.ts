@@ -6,6 +6,7 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { failedAiAgentRunRecord, IAiAgentRunRecord, pointsOfError } from '../../../aiAgent/common/aiAgentConfig.js';
+import { SAID_LAST } from '../../../aiAgent/common/orchestration/failureText.js';
 import { renderAiAgentRunView } from '../../browser/aiAgentComponentView.js';
 
 /*
@@ -78,6 +79,22 @@ suite('CI-152 AI Agent run view', () => {
 		assert.ok(original.startsWith('HTTP 401 Error from OpenAI: Incorrect API key provided.'), original);
 		assert.ok(!original.includes('abcdefghijklmnop'), original);
 		assert.ok(/No answer: the run did not finish/.test(el.querySelector('.ai-agent-answer')?.textContent || ''));
+	});
+
+	test('UI-256: a run that failed: the lines of the error stay, the answer shows only what the AI said last, and its button copies all of it', () => {
+		const failed = 'Failed. 1 of the 2 things you asked for does not work.\n\nDoes not work:\n- It plays: silent', next = 'What to do next: press Continue.';
+		const last = `${SAID_LAST}\nAll is done.`, all = `${failed}\n\n${last}`;
+		const show = (output: string, error = `${failed}\n\n${next}\n\nOriginal error: Not finished`) => {
+			const { el, copied } = render({ running: false, maxSteps: 20, trace: [], notices: [], record: { ...doneRecord(output), stopReason: 'no_progress', goalNotReached: true, error } });
+			el.querySelector<HTMLElement>('.ai-agent-copy-answer')?.click();
+			return [el.querySelector('.ai-agent-answer')?.textContent, copied, Array.from(el.querySelector('.acc-error-words')?.children ?? []).map(e => e.textContent)];
+		};
+		const parts = [...failed.split('\n\n'), next];
+		assert.deepStrictEqual(show(all), [last, [all], parts]);
+		// (the AI said nothing of its own)
+		assert.deepStrictEqual(show(failed), ['No answer: the run did not finish. See the error above.', [], parts]);
+		// (another error stands above it: all of the answer is shown)
+		assert.deepStrictEqual(show(all, 'The disk is full'), [all, [all], ['The agent tried every change of approach and could not get further.']]);
 	});
 
 	test('UI-249: a goal that was not reached: one line for each open requirement, closed; the copy button has the whole original error', () => {

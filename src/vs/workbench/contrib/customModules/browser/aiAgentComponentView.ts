@@ -31,7 +31,7 @@ import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accLink, ac
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, callOfSteps, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
-import { renderRunLog } from './componentOutputView.js';
+import { errorWords, renderRunLog } from './componentOutputView.js';
 import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
 import { DELIVERY_CHECK } from '../../aiAgent/common/deliveryCheck.js';
 import { REFERENCE_CHECK } from '../../aiAgent/common/referenceCheck.js';
@@ -45,6 +45,7 @@ import { appendAnswerWithStepLinks, appendWithStepLinks, IStepLinks, linkOwnStep
 import { IOutputFormatHost, OutputFormatView } from './outputFormatView.js';
 import { IIntentTimeline, readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { IJobQuestion, JobStore } from '../../aiAgent/common/orchestration/jobModel.js';
+import { withoutError } from '../../aiAgent/common/orchestration/wholeTexts.js';
 import { IJobRef } from '../../aiAgent/common/aiAgentProgress.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
@@ -1424,7 +1425,7 @@ function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord, copy: ICopy
 function renderErrorBox(parent: HTMLElement, sentence: string, original: string | undefined, copy?: ICopyContext, whole?: (t: string) => string): void {
 	const box = append(parent, $('div.ai-agent-error', { role: 'alert', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px;' }));
 	append(box, $('div.ai-agent-error-sentence', { style: 'display: flex; gap: 6px; align-items: flex-start; color: var(--vscode-errorForeground);' },
-		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px;' }), $('span', undefined, sentence)));
+		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px; color: inherit;' }), errorWords(sentence)));
 	if (original) {
 		appendOriginalError(box, original, copy, whole);
 	}
@@ -1861,6 +1862,8 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	const answer = kept.json || state.running ? kept : { ...kept, text: whole(kept.text) };
 	const hasFailed = isJobShown && jobPanelOf(view).hasFailed;
 	const done = rec?.stopReason === 'done';
+	// UI-256: what the error above says already is not said again (the copy button copies all of the answer)
+	const shownText = !rec || done || state.running || answer.json ? answer.text : whole(withoutError(kept.text, explainAiAgentError(rec.stopReason, rec.error).sentence));
 	const toLook = rec && done && !state.running ? thingsToLookAt(rec.intent) : [];
 	const inJob = toLook.length > 0 && looksAreInJob(view, rec);
 	const looks = !inJob && view.kept.opened.has('look');
@@ -1966,17 +1969,17 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 			if (state.running) {
 				box.style.height = `${LIVE_ANSWER_PX}px`;
 			}
-			if (answer.text) {
+			if (shownText) {
 				if (!state.running) {
 					if (answer.json) {
-						box.textContent = answer.text;
+						box.textContent = shownText;
 					} else {
 						// UI-217: with Markdown it has the button "Format"; the links to steps work in both views
 						const links = stepLinksOf(view);
 						const hint = append(answerWrap, accShortenedHint());
 						view.format.show(box, {
-							text: answer.text, hint,
-							...(links ? { drawPlain: el => appendAnswerWithStepLinks(el, answer.text, links), onFormatted: el => linkOwnStepLines(el, links) } : {})
+							text: shownText, hint,
+							...(links ? { drawPlain: el => appendAnswerWithStepLinks(el, shownText, links), onFormatted: el => linkOwnStepLines(el, links) } : {})
 						});
 					}
 					// UI-175: the answer's copy icon in the top right corner of the answer box (it stays there when the box scrolls)

@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { SAID_LAST } from './failureText.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IJob } from './jobModel.js';
 import { oneLine } from './textParts.js';
@@ -69,4 +70,14 @@ function saidOnce(text: string, said: string): string {
 export function reasonBeside(what: string, why: string): string {
 	const said = withoutEnd(oneLine(what).replace(HEAD, ''));
 	return said && withoutEnd(oneLine(why)) === said ? '' : saidOnce(why, said);
+}
+
+/**
+ * UI-256: the answer of a run that failed begins with what failed. Where the error (`said`) stands above it with the same
+ * words, only what comes after them is shown: what the AI said last. Empty: there is nothing else.
+ */
+export function withoutError(answer: string, said: string): string {
+	const at = answer.indexOf(`\n${SAID_LAST}\n`);
+	const head = (at < 0 ? answer : answer.slice(0, at)).trim();
+	return head && said.startsWith(head) ? at < 0 ? '' : answer.slice(at + 1) : answer;
 }

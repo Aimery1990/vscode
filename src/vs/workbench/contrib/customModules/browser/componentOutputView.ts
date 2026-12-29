@@ -19,11 +19,23 @@ import { IOutputFormatHost, OutputFormatView, plainOutput } from './outputFormat
 const HINT_STYLE = 'font-size: 11px; opacity: 0.7; line-height: 1.4;';
 const MONO = 'font-family: var(--monaco-monospace-font, var(--vscode-editor-font-family, monospace));';
 
+/**
+ * UI-256: what a failure says. Its first lines have the colour of an error. Of an error of several parts, the last one (what
+ * to do next) is always seen; the lists between them scroll in a box of their own, so what stands below is not far away.
+ */
+export function errorWords(sentence: string): HTMLElement {
+	const [head, ...more] = sentence.split('\n\n');
+	const last = more.pop();
+	return $('div.acc-error-words', undefined, $('div', undefined, head),
+		...(more.length ? [$('div.acc-error-list', { tabindex: '0' }, more.join('\n\n'))] : []),
+		...(last ? [$('div.acc-error-next', undefined, last)] : []));
+}
+
 /** A failure: one plain sentence (error icon), then "Original error:" with the error as it came (secrets masked). */
 export function renderPlainError(parent: HTMLElement, sentence: string, original: string | undefined, classPrefix = 'component-output'): HTMLElement {
 	const box = append(parent, $(`div.${classPrefix}-error`, { role: 'alert', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px;' }));
 	append(box, $(`div.${classPrefix}-error-sentence`, { style: 'display: flex; gap: 6px; align-items: flex-start; color: var(--vscode-errorForeground);' },
-		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px;' }), $('span', undefined, sentence)));
+		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px; color: inherit;' }), errorWords(sentence)));
 	if (original) {
 		append(box, $(`div.${classPrefix}-error-original-label`, { style: HINT_STYLE }, 'Original error:'));
 		append(box, $(`pre.${classPrefix}-error-original`, { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, maskSecretsInTextForWeb(original)));
