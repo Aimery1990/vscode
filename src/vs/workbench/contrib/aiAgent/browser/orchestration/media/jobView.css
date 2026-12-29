@@ -1288,3 +1288,27 @@
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
+
+/* UI-253: the words before the command and the time behind it have one size: the command stays at its place */
+.job-try-label {
+	display: inline-block;
+	min-width: 7.3em;
+	color: var(--acc-muted);
+}
+
+.job-try-now .job-aside {
+	min-width: 7.5em;
+	justify-content: flex-end;
+	white-space: nowrap;
+}
+
+.job-try-now > .job-row {
+	padding-left: 18px;
+}
+
+/* (opened: the next command may be longer) */
+.job-try-now > .job-try > .job-body {
+	box-sizing: border-box;
+	height: 110px;
+	overflow-y: auto;
+}

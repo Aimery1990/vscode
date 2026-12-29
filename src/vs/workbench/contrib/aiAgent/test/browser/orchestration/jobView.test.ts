@@ -878,26 +878,44 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'step_state', id: on, state: 'checking' }, { e: 'checking', on, n: 1 }, { e: 'req_now', checking: ['R1', 'R2'] }, tried(1, [1, 2]));
 		v.view.draw(s.source());
 		const [r1, r2, r3] = [1, 2, 3].map(n => `.job-req[data-req="R${n}"]`);
-		assert.deepStrictEqual([rows(r1), rows(r2), rows(r3), rows('.job-try-now'), v.all('.job-checks[open]').length], [[], [], [], ['try number 1 and morerunning0:00'], 0], 'once, not under each requirement');
+		assert.deepStrictEqual([rows(r1), rows(r2), rows(r3), rows('.job-try-now'), v.all('.job-checks[open]').length], [[], [], [], ['Checking now: try number 1 and more0:00'], 0], 'once, not under each requirement');
 		s.add(1, tried(1, [1, 2], { ms: 3000 }), tried(2, [1], { ms: 1, notRun: 'It is not allowed' }), tried(3, []));
 		v.view.draw(s.source());
 		assert.deepStrictEqual([rows(r1), rows(r2)], [[], []]);
 		s.add(1, tried(3, [], { ms: 5 }));
 		v.view.draw(s.source());
-		assert.deepStrictEqual([v.all('.job-try-now').length, rows('.job-try-now')], [1, []], 'the place stays between two commands');
+		assert.deepStrictEqual(rows('.job-try-now'), ['Last check: try number 3 and moredone, 0 s'], 'UI-253: it stays between two commands');
 		s.add(1, tried(3, []));
 		v.view.draw(s.source());
 		v.click(`${r1} > .job-checks > summary`);
 		assert.deepStrictEqual([rows(r1).length, rows(r1)[1], v.one(`${r1} .codicon-terminal`) !== null], [2, 'try number 2 and morenot runIt is not allowed', true]);
 		v.kind('checks');
 		v.click('.job-step > summary');
-		assert.deepStrictEqual(rows('.job-role[data-role="verifier"]'), ['try number 3 and morerunning0:00'], 'one that is for no check is in the block of the check');
+		assert.deepStrictEqual([v.all('.job-try-now').length, v.all('.job-calls-now-list > *').map(el => textOf(el).replace(/\d+(?::\d\d)+$/, '0:00')), rows('.job-role[data-role="verifier"]')],
+			[0, ['try number 1 and more3.0 s', 'try number 2 and morenot run', 'try number 3 and more0:00'], []], 'UI-253: Checks, opened, has all of them, the newest at the bottom, also one that is for no check');
 		s.add(1, tried(4, [2]), { e: 'end', state: 'stopped' });
 		v.view.draw(s.source(false));
 		v.click(`${r2} > .job-checks > summary`);
 		assert.deepStrictEqual([textOf(v.one(`${r2} > .job-checks > summary`)), rows(r2)[1], v.all('.codicon-modifier-spin').length], ['How it was checked1 check1 without a result', 'try number 4 and morestopped before it ended', 0]);
 		v.click(`${r2} .job-try > summary`);
 		assert.strictEqual(v.one(`${r2} .job-try pre`)!.textContent, 'try number 1\nand more');
+	});
+
+	test('UI-253: the line of the check always says something, and a command that is over at once does not flash', async () => {
+		const on = 'T1/S1';
+		const s = new JobScript(id(), 'Make it red', Date.now(), ONE_AI);
+		const all = oneAiJob(false).events.slice(1);
+		all.forEach(({ at: _at, ...ev }) => s.add(0, ev as JobEventInput));
+		const v = show(s.source());
+		const line = () => textOf(v.one('.job-try-now')).replace(/\d+:\d\d$/, '0:00');
+		const tried = (no: number, ms?: number): JobEventInput => ({ e: 'look_try', on, n: 1, no, command: `cd "/a b" && node look${no}.mjs`, cases: [], ...(ms === undefined ? {} : { ms }) });
+		const draw = (...more: JobEventInput[]) => { s.add(0, ...more); v.view.draw(s.source()); return line(); };
+		assert.deepStrictEqual([
+			draw({ e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }), draw(tried(1)), draw(tried(1, 200))
+		], ['Checking now: no command yet', 'Checking now: node look1.mjs0:00', 'Checking now: node look1.mjs0:00']);
+		const row = v.one('.job-try-now > *');
+		await timeout(1150);
+		assert.deepStrictEqual([line(), draw(tried(2)), row === v.one('.job-try-now > *')], ['Last check: node look1.mjsdone, 0.2 s', 'Checking now: node look2.mjs0:00', true]);
 	});
 
 	test('UI-244: what the AI does and says is a list that only grows; the row of the step and the list stay while the words change', () => {

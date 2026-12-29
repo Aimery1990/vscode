@@ -10,7 +10,7 @@ import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../c
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { commandInShort } from '../../common/orchestration/commandInShort.js';
-import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
+import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJobTry, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
 import { changeOf } from '../../common/orchestration/attemptChange.js';
@@ -608,22 +608,28 @@ const stepLine = (w: IWorkStep): IKeyedPart => {
 };
 
 function callsBox(s: IJobScreen, all: readonly ICallsOf[]): IKeyedPart[] {
-	return s.live && all.some(x => x.calls.length) ? [{
-		key: 'calls now', sig: '',
-		create: () => $('div.job-calls-now', { tabindex: '0', role: 'group', 'aria-label': 'What it does now' }, $('div.job-calls-now-list')),
+	return s.live && all.some(x => x.calls.length) ? [
+		listBox(s, 'calls now', 'What it does now', () => all.flatMap(({ step, calls }) => [...(step ? [stepLine(step)] : []), ...calls.flatMap((a): IKeyedPart[] => {
+			const since = a.state === 'running' ? s.callSince(a.no) : undefined;
+			const words = a.why ?? '';
+			return [
+				...(a.said && !(a === step?.actions[0] && a.said.trim().replace(/[.:]$/, '') === step.title) ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
+				...(words ? [{ key: `why ${a.no}`, sig: words, create: () => $('div.job-small', undefined, words) }] : []),
+				callLine(s, a, since)
+			];
+		})]))
+	] : [];
+}
+
+function listBox(s: IJobScreen, key: string, label: string, rows: () => readonly IKeyedPart[]): IKeyedPart {
+	return {
+		key, sig: '',
+		create: () => $('div.job-calls-now', { tabindex: '0', role: 'group', 'aria-label': label }, $('div.job-calls-now-list')),
 		update: el => {
 			s.listNow = el;
-			drawKeyed(el.firstElementChild as HTMLElement, all.flatMap(({ step, calls }) => [...(step ? [stepLine(step)] : []), ...calls.flatMap((a): IKeyedPart[] => {
-				const since = a.state === 'running' ? s.callSince(a.no) : undefined;
-				const words = a.why ?? '';
-				return [
-					...(a.said && !(a === step?.actions[0] && a.said.trim().replace(/[.:]$/, '') === step.title) ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
-					...(words ? [{ key: `why ${a.no}`, sig: words, create: () => $('div.job-small', undefined, words) }] : []),
-					callLine(s, a, since)
-				];
-			})]));
+			drawKeyed(el.firstElementChild as HTMLElement, rows());
 		}
-	}] : [];
+	};
 }
 
 function resultParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, f: IStepField): IKeyedPart[] {
@@ -743,14 +749,45 @@ export function tryRow(s: IJobScreen, step: IJobStep, { a, t, runs }: ITryOf, un
 	});
 }
 
+/**
+ * UI-253: the check while the run goes on, on one line that never goes away: the command that runs, and after it the same one
+ * with how long it took, until the next begins (most take less than a second, and the model thinks between them). What came
+ * out of it nobody wrote down: that is told with the check it was for. `runs`: it is shown as running.
+ */
+export function tryNowRow(s: IJobScreen, now: { readonly t: IJobTry; readonly runs: boolean } | undefined): IKeyedPart {
+	if (!now) {
+		return { key: 'none', sig: '', create: () => $('div.job-row', undefined, jobIcon(TRY_VISUALS.running), rowWords([$('span.job-try-label', undefined, 'Checking now:'), ' no command yet'])) };
+	}
+	const { t, runs } = now;
+	const stands = runs ? '' : t.notRun !== undefined ? 'not run' : t.ms === undefined ? 'stopped' : `done, ${formatRunDuration(t.ms)}`;
+	return fold(s, {
+		key: 'y:now', cls: 'job-try', attrs: { 'data-try': String(t.no) }, sig: sigOf(t.command, t.at, stands),
+		row: () => [jobIcon(TRY_VISUALS[runs ? 'running' : t.notRun !== undefined ? 'not_run' : 'ended']),
+		rowWords([$('span.job-try-label', undefined, runs ? 'Checking now:' : 'Last check:'), $('span', { title: t.command }, ` ${oneLine(commandInShort(t.command), 160)}`)], [runs ? s.clock(Date.parse(t.at)) : stands])],
+		body: () => [boxPart(s, { key: 'command', sig: t.command, copies: 'Copy the command', read: () => t.command }), ...(t.notRun ? [textPart('why', 'job-small', t.notRun)] : [])]
+	});
+}
+
+/** UI-253: the commands of the check so far, the newest at the bottom: a list of one height, as that of the steps. */
+export function triesNow(s: IJobScreen, step: IJobStep): IKeyedPart[] {
+	const all = s.live ? step.attempts.flatMap(a => triesOf(s.job, a, true)).slice(-mostNow(s)) : [];
+	return all.length ? [listBox(s, 'tries now', 'What the check ran', () => all.map(({ a, t, runs }): IKeyedPart => {
+		const stands = runs ? '' : t.notRun !== undefined ? 'not run' : t.ms === undefined ? 'stopped' : formatRunDuration(t.ms);
+		return {
+			key: `${a.n}:${t.no}`, sig: sigOf(stands),
+			create: () => $('div.job-last-call', undefined, jobIcon(TRY_VISUALS[runs ? 'running' : t.notRun !== undefined || t.ms === undefined ? 'not_run' : 'ended']),
+				rowWords([$('span', { title: t.command }, oneLine(commandInShort(t.command), 160))], [runs ? s.clock(Date.parse(t.at)) : stands]))
+		};
+	}))] : [];
+}
+
 /** All commands of the look, also those that are for no check. */
 function tryParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): IKeyedPart[] {
 	const all = a ? triesOf(s.job, a, s.live) : [];
 	const key = `p:${nameOf(step, a)}:tries`;
 	const words = plural(all.length, 'command');
 	return all.length ? [
-		fold(s, { key, cls: 'job-tries', sig: words, row: () => [rowWords(['What it tried'], [words])], body: () => all.map(x => tryRow(s, step, x, key)) }),
-		...(s.isOpen(key) ? [] : all.filter(x => x.runs).map(x => tryRow(s, step, x, `${key}:now`)))
+		fold(s, { key, cls: 'job-tries', sig: words, row: () => [rowWords(['What it tried'], [words])], body: () => all.map(x => tryRow(s, step, x, key)) })
 	] : [];
 }
 

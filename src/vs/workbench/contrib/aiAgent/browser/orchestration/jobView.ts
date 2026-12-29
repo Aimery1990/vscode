@@ -22,7 +22,7 @@ import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { CONDITIONAL, endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, toldTimes, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepKey, workStepRow, workSteps } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, toldTimes, triesNow, tryNowRow, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepKey, workStepRow, workSteps } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -278,6 +278,9 @@ interface IWay {
 	readonly at?: string;
 }
 
+/** A command of the check is shown as running for at least this long. */
+const SHOWN_RUNNING_MS = 1000;
+
 /** So many requirements stand there while the run goes on; of more only those it is at. */
 const FEW_REQUIREMENTS = 5;
 
@@ -293,6 +296,7 @@ export class JobView extends Disposable {
 	private readonly screen: IJobScreen;
 	private readonly seen = new EventFacts();
 	private readonly graph = this._register(new MutableDisposable<JobGraphView>());
+	private readonly tryEnds = this._register(new MutableDisposable());
 	private readonly nextFrame = this._register(new MutableDisposable());
 	private readonly target = this._register(new MutableDisposable());
 	private readonly press = this._register(new MutableDisposable<DisposableStore>());
@@ -751,7 +755,7 @@ export class JobView extends Disposable {
 		const step = oneStep(s.job);
 		const { open } = this.taskWords(t);
 		if (step && s.live) {
-			return [this.kind('checks', 'Checks', checkStands(s, step), () => [resultRow(s, t, step)])];
+			return [this.kind('checks', 'Checks', checkStands(s, step), () => [...triesNow(s, step), resultRow(s, t, step)])];
 		}
 		if (!step && !open) {
 			return [];
@@ -1052,7 +1056,7 @@ export class JobView extends Disposable {
 		return [...this.checksKind(t), ...this.tryNow(), this.kind('steps', 'Steps', this.stepsWords(t), () => this.work(t)), ...this.stepsNow(t), ...this.result(t)];
 	}
 
-	/** UI-252: the command of the check that runs now: once, in a place that is there as long as the check goes on. */
+	/** UI-252: the command of the check that runs now: once, in a place that is there as long as the check goes on. UI-253: it always says something. */
 	private tryNow(): IKeyedPart[] {
 		const s = this.screen;
 		const step = oneStep(s.job);
@@ -1060,8 +1064,11 @@ export class JobView extends Disposable {
 		if (!step || !a || !lookNow(s.job, s.live) || s.isOpen(kindKey('checks'))) {
 			return [];
 		}
-		const now = triesOf(s.job, a, true).findLast(x => x.runs);
-		return [group('try now', 'job-try-now', now ? [tryRow(s, step, now, 'now')] : [])];
+		const last = triesOf(s.job, a, true).at(-1);
+		// (a command of 0.2 s would only flash; the phone gets a picture now and then, not this)
+		const left = last && !last.runs && last.t.notRun === undefined && this.host.place !== 'web' ? Date.parse(last.t.at) + SHOWN_RUNNING_MS - Date.now() : 0;
+		this.tryEnds.value = left > 0 ? disposableTimeout(() => this.inPlace(() => this.paint()), left) : undefined;
+		return [group('try now', 'job-try-now', [tryNowRow(s, last && { t: last.t, runs: last.runs || left > 0 })])];
 	}
 
 	private stageRow(s: IStageNow, rows: (r: IJobRequirement) => IKeyedPart): IKeyedPart {
