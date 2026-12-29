@@ -227,7 +227,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		rules: rulesOf(input), ownRules: input.instructions?.trim() || undefined, asked: askedIn(input), notGoingOn: o.notGoingOn,
 		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => o.earlier!.left[task] && withReadAgain(o.earlier!.left[task]) } : {}),
 		worker: (name, role) => {
-			const w = run.makeWorker(name, role, true);
+			const w = run.makeWorker(name, role, true, inOneConversation(input.config.agentEffort, o.earlier?.events));
 			return o.watch({
 				invokeTool: async (call, t, budget) => {
 					const done = await w.invokeTool(call, t, budget);
@@ -239,7 +239,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 				},
 				onEvent: (event, place) => w.onEvent(event, place), takeToolExchanges: w.takeToolExchanges,
 				...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
-				repeated: w.noProgress.repeated, approachChanged: w.noProgress.restart, bind: w.noProgress.bind,
+				repeated: w.noProgress.repeated, isSpent: w.noProgress.isSpent, approachChanged: w.noProgress.restart, bind: w.noProgress.bind,
 				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), textChecked: w.textChecked, dispose: () => o.onWorkerEnd(w.end())
 			});
 		},

@@ -413,6 +413,10 @@ export interface INoProgressHost {
 	 * Undefined (the AI Agent card): the rounds of approachChange.ts.
 	 */
 	readonly once?: boolean;
+	/** AI-89: a stall of a run without a plan is a question, no order: the AI decides. */
+	readonly asks?: boolean;
+	/** AI-89: it was asked often enough about calls that are almost the same: this stall is the last one. */
+	isSpent?(): boolean;
 }
 
 /** What the caller of a loop provides. */

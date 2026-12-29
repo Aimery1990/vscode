@@ -45,6 +45,8 @@ export interface IJobWorkerHost extends IDisposable {
 	readonly maskSaved?: IAgentLoopCallbacks['maskSaved'];
 	/** The last calls when they only repeat what the model already has; undefined: it moves on. */
 	repeated(): readonly string[] | undefined;
+	/** AI-89: it was asked often enough about calls that are almost the same. */
+	isSpent?(): boolean;
 	/** The work goes another way (a decision of the Judge): count again, and let lost content be read once more. */
 	approachChanged(): void;
 	/** `holds` says whether a tool result is still whole in what the model reads. Called for every new conversation: what was read before it is not in it. */

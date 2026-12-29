@@ -5,7 +5,7 @@
 import { runLogDuration } from '../aiAgentRunLog.js';
 import { classifyCommand } from '../commandKind.js';
 import { isSameFile } from '../fileProgress.js';
-import { failingPlaces, readRunCommand, RunWatch, shownOf } from '../sameFailure.js';
+import { failingPlaces, faultsIn, readRunCommand, RunWatch, shownOf } from '../sameFailure.js';
 import { cutMiddle, inOneLine } from './textParts.js';
 
 /*
@@ -32,6 +32,13 @@ import { cutMiddle, inOneLine } from './textParts.js';
  *
  * And from the second run after a repair on, the advice to look for the cause first. (Seen there too: over 300 lines changed on
  * guesses.)
+ *
+ * AI-89: nothing is an order here, the one who works decides (the user's decision). When the first question did not help, the
+ * next one asks for something concrete: what did each of the last runs show, what will be changed now, why will it come out
+ * otherwise, and with a check of its own: is the work wrong, or the check? The same is asked much earlier when the very same
+ * failure comes out again and again, whatever script or command shows it. (Seen in a real run: one step of a window check failed
+ * 40 times in 55 minutes, called in 30 ways and from three copies of the script. The fault was in the script.) What the lines
+ * say is compared, not what they are about: a run that prints a failure the others did not is on its way, so then nobody asks.
  */
 
 /** From so many runs in a row on, when they took so long together. Told again at twice as much. `long`: a shorter run does not count. */
@@ -77,6 +84,9 @@ const TRIED = { from: 1000, shown: 6, chars: 200 };
 const PART = 0.8;
 /** The runs of a long check, with a repair of the work before each but the first, at which it is told to look for the cause. */
 const CAUSE_AT = [2, 4, 8];
+
+/** AI-89: the same failure, in so many runs that took so long together (each of them longer than `from`). Then again after twice as many. */
+const SAME_FAULT = { runs: 4, ms: 60_000, from: 1000 };
 
 /** What the one who works is told; `why`: the reason in a few words, for whoever follows the work. Without it, it only stands beside the result. */
 export interface IToldAnew { readonly text: string; readonly why?: string }
@@ -128,8 +138,25 @@ interface ISeries {
 	told: number;
 }
 
+/** AI-89: a failure that came out of several runs, of whatever check. */
+interface ISameFault {
+	readonly line: string;
+	runs: number;
+	ms: number;
+	/** From so many runs on it is asked about. */
+	due: number;
+	/** What was changed since the first of these runs, and the scripts that showed it. */
+	readonly changed: Set<string>;
+	readonly checks: Set<string>;
+}
+
 export class LongChecks {
 	private readonly watch = new RunWatch();
+	private readonly faults = new Map<string, ISameFault>();
+	/** What the last run of each check, and the last one of each command, said that failed. */
+	private readonly lastFaults = new Map<string, { readonly count?: number; readonly keys: readonly string[] }>();
+	/** The runs with something failed since it was asked last. */
+	private sinceAsked = SAME_FAULT.runs;
 	private readonly all = new Map<string, ISeries>();
 	/** What the runs of the check gave that the last call ran, from its second run on: whoever repairs in many rounds loses sight of what he tried. */
 	soFar: string | undefined;
@@ -142,6 +169,8 @@ export class LongChecks {
 	private readonly runs = new Map<string, { n: number; longest: number; list: ITriedRun[]; readonly changed: Set<string>; readonly values: Map<string, string> }>();
 	/** The files that were written or changed as work, by their names, and the short scripts of these that ran. */
 	private readonly written = new Set<string>();
+	/** The files that were changed as work, by their names. */
+	private readonly worked = new Set<string>();
 	private ownScript: { readonly name: string; readonly ms: number } | undefined;
 	/** The files that a check wrote itself. */
 	private readonly results = new Set<string>();
@@ -192,7 +221,9 @@ export class LongChecks {
 		const news = this.watch.result(no, tool, args, text);
 		// (one that says nothing at all passed too, when nothing else can have ended with that 0)
 		const isSilentPass = !masked && /(?<!\\)"exit_code"\s*:\s*0\b/.test(text);
-		for (const c of news?.passed?.checks ?? (isSilentPass && check ? [check] : [])) {
+		const passed = news?.passed?.checks ?? (isSilentPass && check ? [check] : []);
+		const asked = goesOn ? undefined : this.sameFault(command, check, ms, text, work, !!check && passed.includes(check));
+		for (const c of passed) {
 			// ("node --check it.mjs" passes in no time: that is not the check)
 			const s = this.all.get(c);
 			if (s && !(command && ms < TOLD_AT.long && ms < s.ms / s.runs / 10)) {
@@ -200,12 +231,12 @@ export class LongChecks {
 			}
 		}
 		if (!check || ms < TOLD_AT.long || goesOn) {
-			return undefined;
+			return asked;
 		}
 		// (one that was stopped gave no values: often it is a server)
 		const part = stopped?.[1] ? undefined : this.causeFirst(check, ms) ?? this.onlyThePart(check, ms);
 		if (news?.passed || isSilentPass) {
-			return part;
+			return asked ?? part;
 		}
 		const { places, count } = failingPlaces(command, text, [check]);
 		const had = this.all.get(check);
@@ -216,13 +247,67 @@ export class LongChecks {
 		s.ms += ms;
 		s.best = count === undefined ? s.best : Math.min(count, s.best ?? count);
 		places.forEach(p => s.places.set(p, (s.places.get(p) ?? 0) + 1));
-		if (s.runs < s.due.runs || s.ms < s.due.ms) {
+		const isDue = s.runs >= s.due.runs && s.ms >= s.due.ms;
+		if (!asked && !isDue) {
 			return part;
 		}
-		s.due = { runs: s.runs * 2, ms: s.ms * 2 };
+		// (one question at a time: what was just asked of one step counts for the check too)
+		s.due = { runs: s.runs * 2, ms: Math.max(TOLD_AT.ms, s.ms * 2) };
 		const isAgain = s.told++ > 0;
-		const say = (isAgain ? leaveIt : judgeAnew)(check, s, now?.());
-		return { text: say, why: `${say.slice(0, say.indexOf(THAT_TOOK))}${isAgain ? '; told to leave it for now' : ''}` };
+		if (!isDue) {
+			return asked;
+		}
+		this.sinceAsked = 0;
+		const say = isAgain ? askedAgain(facts(check, s, now?.()), this.written.has(check) ? check : undefined, onlyThis([...s.changed].map(nameOf), check)) : judgeAnew(check, s, now?.());
+		return { text: say, why: say.slice(0, say.indexOf(THAT_TOOK)) };
+	}
+
+	/** AI-89: a run in which nothing failed but what failed in the very same way often enough: what is asked. */
+	private sameFault(command: string, check = '', ms: number, text: string, work: readonly string[], isPassed: boolean): IToldAnew | undefined {
+		work.map(nameOf).forEach(w => { this.faults.forEach(f => f.changed.add(w)); this.worked.add(w); });
+		if (ms < SAME_FAULT.from || !triesTheWork(command)) {
+			return undefined;
+		}
+		const now = faultsIn(text, check ? [check] : []);
+		const { count } = failingPlaces(command, text, check ? [check] : []);
+		const keys = now.map(f => f.key);
+		const [before, same] = [this.lastFaults.get(check), this.lastFaults.get(command)];
+		// (fewer than in the run before, or everything passed: the work moves)
+		const isFewer = count !== undefined && before?.count !== undefined && count < before.count || !!same && keys.length > 0 && keys.length < same.keys.length && keys.every(k => same.keys.includes(k));
+		// (the very same command showed them before, and now it shows none)
+		const isOver = !now.length && (isPassed || !!same?.keys.length);
+		if (isFewer || isOver) {
+			this.faults.forEach((f, key) => { if (f.checks.has(check)) { this.faults.delete(key); } });
+		}
+		if (now.length || isOver) {
+			[check, command].forEach(c => this.lastFaults.set(c, { count: now.length ? count : 0, keys }));
+		}
+		if (!now.length) {
+			return undefined;
+		}
+		this.sinceAsked++;
+		const all = now.map(({ key, line }) => {
+			const f = this.faults.get(key) ?? { line, runs: 0, ms: 0, due: SAME_FAULT.runs, changed: new Set<string>(), checks: new Set<string>() };
+			this.faults.set(key, f);
+			f.runs++;
+			f.ms += ms;
+			f.checks.add(check);
+			return f;
+		});
+		if (this.sinceAsked < SAME_FAULT.runs || all.some(f => f.runs < f.due || f.ms < SAME_FAULT.ms)) {
+			return undefined;
+		}
+		this.sinceAsked = 0;
+		all.forEach(f => { f.due = f.runs * 2; });
+		const f = all.reduce((a, b) => b.runs > a.runs ? b : a);
+		const changed = [...f.changed];
+		// (a script that is all the work there is, is the work)
+		const own = [...f.checks].filter(c => this.written.has(c) && [...this.worked].some(w => !f.checks.has(w)));
+		const say = askedAgain([
+			`The same failure came out of ${f.runs} runs: ${short(f.line, 200).replace(/[.\s]+$/, '')}${THAT_TOOK}${runLogDuration(f.ms)} together.${all.length > 1 ? ` So did ${someOf(all.filter(o => o !== f).map(o => short(o.line, 80)), 3)}.` : ''}`,
+			`Changed since the first of them: ${changed.length ? someOf(changed, 5) : 'nothing'}.`
+		], own.at(-1), own.length > 0 && changed.length > 0 && changed.every(c => own.includes(c)));
+		return { text: say, why: say.slice(0, say.indexOf(THAT_TOOK)) };
 	}
 
 	private listOf(command: string, ms: number, text: string, work: readonly string[], goesOn: boolean): string | undefined {
@@ -647,6 +732,17 @@ function judgeAnew(check: string, s: ISeries, now: IWorkNow | undefined): string
 	].join('\n');
 }
 
-function leaveIt(check: string, s: ISeries, now: IWorkNow | undefined): string {
-	return [...facts(check, s, now), `Leave it now, also when you have one more idea. Go on with what does not need it${now?.open?.length ? ', first with what is not begun yet' : ''}. ${COME_BACK}`].join('\n');
+/** Whether nothing but the check itself was changed. */
+const onlyThis = (changed: readonly string[], check: string) => changed.length > 0 && changed.every(f => f === check);
+
+/** AI-89: after the first question, or when one step fails in the same way again and again. `own`: the check is a script of his own. */
+function askedAgain(known: readonly string[], own: string | undefined, isOnlyChange: boolean): string {
+	return [
+		...known,
+		'AnyAgent asks. Write the answer as text at the beginning of your next reply, one or two lines for each, and make your next call in the same reply:',
+		'1. What did each of these runs show you?',
+		'2. What will you change now, and why will it come out otherwise this time?',
+		...(own ? [`3. "${own}" is your own script${isOnlyChange ? ', and nothing else was changed' : ''}: is the work wrong, or the script? Which fact shows it? When you do not know, look at the state itself at that moment (a picture, what is there, the values) before you change one of them.`] : []),
+		`You decide. With an answer to 2 go on, any command runs. Without one, go on with what does not need this, and come back to it later. What is still open at the end is told as open in your answer, never as done.`
+	].join('\n');
 }
