@@ -597,10 +597,11 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([seen(), draw({ e: 'stage_now', id: 'S1' }), draw({ e: 'stage_now', id: 'S2' })], [
 			['> Stage 1 The data: 2 requirements', '> Stage 2 The page: 1 requirement', '> For all stages: 1 requirement'],
 			['v Stage 1 The data: Working on it, 2 requirements', '> Stage 2 The page: Not begun, 1 requirement', '> For all stages: 1 requirement'],
-			['> Stage 1 The data: Worked on, not checked yet, 2 requirements', 'v Stage 2 The page: Working on it, 1 requirement', '> For all stages: 1 requirement']
+			['v Stage 1 The data: Worked on, not checked yet, 2 requirements', 'v Stage 2 The page: Working on it, 1 requirement', '> For all stages: 1 requirement']
 		]);
-		v.click('.job-stage[data-stage="Stage 1"] > summary');
+		assert.ok(draw({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S2' }).slice(0, 2).every(x => x.startsWith('v')), 'UI-252: nothing closes itself while the run goes on');
 		v.click('.job-stage[data-stage="Stage 2"] > summary');
+		assert.ok(draw({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S2' })[1].startsWith('>'), 'the user closed it');
 		assert.deepStrictEqual(draw(met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4), { e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' }), [
 			'v Stage 1 The data: Partly met, 1 of 2 met', '> Stage 2 The page: Met, 1 requirement', '> For all stages: Met, 1 requirement'
 		]);
@@ -630,7 +631,7 @@ suite('Agent engine: the view of a job', () => {
 		draw({ e: 'req_now', working: ['R1', 'R2'] }, call(1, 'anyagent_read_file', 'ok'));
 		assert.deepStrictEqual(draw({ e: 'req_now', working: ['R2'] }, call(2, 'anyagent_run_command', 'running')), {
 			now: ['Now: Step 2 Work on R2 \u00b7 running a command for 0:00'], head: ['Requirements1 being worked on, 1 worked on, 2 not begun'],
-			each: ['Worked on, not checked yet | What the AI did for itStep 11 action', 'Working on it | What the AI did for itStep 1, Step 22 actions | run command a.txt0:00', 'Not begun', 'Not begun']
+			each: ['Worked on, not checked yet | What the AI did for itStep 11 action', 'Working on it | What the AI did for itStep 1, Step 22 actions', 'Not begun', 'Not begun']
 		});
 		assert.strictEqual(v.all('.job-done-for .job-call').length, 0, 'nothing is drawn in a closed row');
 		v.click('.job-req[data-req="R2"] > .job-done-for > summary');

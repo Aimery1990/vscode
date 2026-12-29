@@ -11,7 +11,7 @@ import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../..
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
-import { beginningNow, isFinalCheck, isListing, jobNow, oneAiNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
+import { IAtWork, beginningNow, isFinalCheck, isListing, jobNow, oneAiNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
 import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, countedCases, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
@@ -22,7 +22,7 @@ import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { CONDITIONAL, endBoxVisual, IJobVisual, jobIcon, JobTone, requirementVisual, standsVisual, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { CALL_NOT_SAVED, callKey, callLine, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, toldTimes, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepKey, workStepRow, workSteps } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callRow, callsNow, caseRow, callStateWords, checkStands, copyButton, drawLive, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, livePlace, listPart, plural, pointsPart, resultRow, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, toldTimes, tryRow, wayToCall, wayToCase, wayToWork, workNow, workStepKey, workStepRow, workSteps } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -77,6 +77,8 @@ interface IAnswer {
 interface IJobViewState {
 	/** The rows that are not as they were at the start. */
 	readonly turned: Set<string>;
+	/** UI-252: the stages that opened themselves while the run goes on. They do not close themselves: the page would jump with every step. */
+	readonly begun: Set<string>;
 	/** By question. */
 	readonly answers: Map<string, IAnswer>;
 	/** Only tasks in this state. */
@@ -92,7 +94,7 @@ const MAX_STATES = 50;
 
 function stateOf(place: string, job: string): IJobViewState {
 	const key = `${place} ${job}`;
-	const state = states.get(key) ?? { turned: new Set(), answers: new Map() };
+	const state = states.get(key) ?? { turned: new Set(), begun: new Set(), answers: new Map() };
 	// the one used last stands at the end; the one at the front goes when there are too many
 	states.delete(key);
 	states.set(key, state);
@@ -290,7 +292,7 @@ export class JobView extends Disposable {
 	private ticks = false;
 
 	private source: IJobViewSource | undefined;
-	private state: IJobViewState = { turned: new Set(), answers: new Map() };
+	private state: IJobViewState = { turned: new Set(), begun: new Set(), answers: new Map() };
 	/** What was drawn last. */
 	private drawn = '';
 
@@ -407,10 +409,15 @@ export class JobView extends Disposable {
 		const { job, running } = source;
 		this.drawn = drawingOf(source);
 		const { only } = this.host;
-		this.state = only ? { turned: new Set(only.turned), answers: new Map() } : stateOf(this.host.place, job.id);
+		this.state = only ? { turned: new Set(only.turned), begun: new Set(), answers: new Map() } : stateOf(this.host.place, job.id);
 		this.screen.job = job;
 		this.screen.live = running && !job.end;
 		this.screen.budget = budget;
+		if (this.screen.live) {
+			stagesOf(job, true).filter(s => this.isStageAtWork(s)).forEach(s => this.state.begun.add(stageKey(s.id)));
+		} else {
+			this.state.begun.clear();
+		}
 		this.seen.update(job, source.events, !this.host.only);
 		setAttrs(this.root, { 'data-job': job.id, 'data-phase': job.phase, 'data-end': job.end?.state ?? '' });
 		// (named by the job: nothing of one job, such as a half typed answer, stays in the view of another one)
@@ -452,8 +459,12 @@ export class JobView extends Disposable {
 			return turned.has(`${key} open`) || !turned.has(`${key} closed`) && (this.host.place === 'tab' || !!OPENED_IN[key] && [...turned].some(k => OPENED_IN[key].test(k)));
 		}
 		return turned.has(`${key} open`) || !turned.has(`${key} closed`)
-			// (without a word which ones are tried now, all of them are)
-			&& stagesOf(job, live).some(s => stageKey(s.id) === key && (OPEN_STAGES.includes(s.state) || s.state === 'checking' && job.reqsNow.checking.length > 0));
+			&& (live ? this.state.begun.has(key) : stagesOf(job, live).some(s => stageKey(s.id) === key && this.isStageAtWork(s)));
+	}
+
+	private isStageAtWork(s: IStageNow): boolean {
+		// (without a word which ones are tried now, all of them are)
+		return OPEN_STAGES.includes(s.state) || s.state === 'checking' && this.screen.job.reqsNow.checking.length > 0;
 	}
 
 	private turn(key: string, open: boolean): void {
@@ -555,11 +566,23 @@ export class JobView extends Disposable {
 		if (one) {
 			return [group('one', 'job-now', [group('line', 'job-now-line', [
 				{ key: 'icon', sig: '', create: () => jobIcon(WORKS) },
-				{ key: 'text', sig: sigOf(one), create: () => $('span.job-now-text', undefined, $('span.job-id', undefined, 'Now: '), one.step ? `${one.step} \u00b7 ` : '', one.words, ...(one.since === undefined ? [] : [' for ', this.clock(one.since)]), ...(one.place ? [` \u00b7 ${one.place}`] : [])) }
+				{ key: 'text', sig: sigOf(one), create: () => this.nowText(one) }
 			])])];
 		}
 		const whole = !live ? undefined : beginningNow(job, events) ?? jobNow(job, events);
-		return whole ? [{ key: 'whole', sig: sigOf(whole), create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, whole.words), ...(whole.since === undefined ? [] : [this.clock(whole.since)]))) }] : [];
+		return whole ? [{ key: 'whole', sig: sigOf(whole), create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, whole.words), ...(whole.since === undefined ? [] : [this.clock(whole.since)]))) }]
+			// (its place stays when there is nothing to say for a moment)
+			: live && job.oneAi ? [{ key: 'whole', sig: '', create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, 'Now: working'))) }] : [];
+	}
+
+	/** UI-252: one line, however long the words are, with the time always in it; all of it when the mouse is on it. */
+	private nowText({ step, words, since, place }: IAtWork & { readonly step?: string; readonly place?: string }): HTMLElement {
+		const dot = ' \u00b7 ';
+		const at = step ? `${step}${dot}` : '';
+		const where = place ? `${dot}${place}` : '';
+		return $('span.job-now-text.job-now-one', { title: `Now: ${at}${words}${where}` },
+			$('span.job-id', undefined, 'Now: '), ...(step ? [$('span.job-now-step', undefined, step), $('span', undefined, dot)] : []), $('span.job-now-words', undefined, words),
+			...(since === undefined ? [] : [$('span.job-now-time', undefined, ' for ', this.clock(since))]), ...(where ? [$('span.job-now-place', undefined, where)] : []));
 	}
 
 	/** The user's own words, nothing of the AI between them. */
@@ -924,11 +947,11 @@ export class JobView extends Disposable {
 		if (!stages.length && job.requirements.length > FEW_REQUIREMENTS) {
 			// (when it is all of them, the line says so)
 			const now = job.requirements.filter(r => OPEN_STAGES.includes(requirementStands(job, r, live)) || requirementStands(job, r, live) === 'checking');
-			return group('requirements', 'job-tree.job-part', [
+			return group('requirements', 'job-tree.job-part.job-goes-on', [
 				this.requirementsKind(() => job.requirements.map(rows)), ...(!this.screen.isOpen(kindKey('requirements')) && now.length <= FEW_REQUIREMENTS ? now.map(rows) : [])
 			]);
 		}
-		return group('requirements', 'job-tree.job-part', job.requirements.length ? [this.requirementsHead(), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows))]
+		return group('requirements', `job-tree.job-part${live ? '.job-goes-on' : ''}`, job.requirements.length ? [this.requirementsHead(), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows))]
 			: live && isListing(job) ? [textPart('none', 'job-none', 'The list of what you asked for is being written.')] : []);
 	}
 
@@ -942,16 +965,13 @@ export class JobView extends Disposable {
 		], { 'data-req': r.id, 'data-state': requirementStands(s.job, r, s.live), 'data-row': requirementKey(r.id) });
 	}
 
-	/** A step for several requirements stands under each of them. The call that runs now is seen without opening anything. */
+	/** A step for several requirements stands under each of them. The call that runs now is in the list of what goes on, not here too (UI-252). */
 	private doneFor(r: IJobRequirement, steps: readonly IWorkStep[]): IKeyedPart[] {
 		const s = this.screen;
 		const key = actionsKey(r.id);
 		const words = [steps.length > FEW_STEPS ? plural(steps.length, 'step') : steps.map(workStepName).join(', '), plural(steps.reduce((n, w) => n + w.actions.length, 0), 'action')];
-		const last = steps.at(-1);
-		const now = last?.state === 'running' && !s.isOpen(key) ? last.actions.findLast(a => a.state === 'running') : undefined;
 		return steps.length ? [
-			fold(s, { key, cls: 'job-done-for', sig: sigOf(words), row: () => [rowWords(['What the AI did for it'], words)], body: () => steps.map(w => workStepRow(s, w, key)) }),
-			...(now ? [callLine(s, now)] : [])
+			fold(s, { key, cls: 'job-done-for', sig: sigOf(words), row: () => [rowWords(['What the AI did for it'], words)], body: () => steps.map(w => workStepRow(s, w, key)) })
 		] : [];
 	}
 

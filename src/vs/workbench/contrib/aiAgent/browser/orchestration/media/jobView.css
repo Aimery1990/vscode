@@ -349,20 +349,16 @@
 	margin-top: 4px;
 }
 
-/* (it stands under each requirement it is for, too: all of it is in its step) */
-.job-req > .job-last-call .job-words,
 .job-calls-now .job-words {
 	flex-wrap: nowrap;
 }
 
-.job-req > .job-last-call .job-title,
 .job-calls-now .job-title {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
 
-.job-req > .job-last-call .job-aside,
 .job-calls-now .job-aside {
 	flex: none;
 }
@@ -705,6 +701,39 @@
 .job-history-text {
 	flex: 1 1 0;
 	min-width: 0;
+}
+
+/* UI-252: what one AI does now: always one line. The words are cut, never the time */
+.job-now-one {
+	display: flex;
+	overflow: hidden;
+	white-space: pre;
+}
+
+.job-now-one > * {
+	flex: none;
+}
+
+.job-now-one > .job-now-step,
+.job-now-one > .job-now-words,
+.job-now-one > .job-now-place {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.job-now-one > .job-now-words {
+	max-width: 60%;
+}
+
+.job-now-one > .job-now-step {
+	flex-shrink: 1;
+	min-width: 5.5em;
+}
+
+/* (the requirement and the stage stand below too) */
+.job-now-one > .job-now-place {
+	flex-shrink: 4;
 }
 
 .job-clock {
@@ -1179,4 +1208,62 @@
 		grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
 		align-items: start;
 	}
+}
+
+/* ---------------- UI-252: what changes while it runs has a place of one size, so nothing below it moves ---------------- */
+/* how a requirement or a stage stands: as wide as the longest of these words, so the title always breaks at the same place */
+.job-goes-on .job-req > .job-asked-head .job-aside {
+	flex: 0 0 14em;
+	flex-wrap: nowrap;
+	justify-content: flex-end;
+	white-space: nowrap;
+}
+
+.job-goes-on .job-stage > summary .job-aside {
+	flex: 0 0 23em;
+	flex-wrap: nowrap;
+	justify-content: flex-end;
+	max-width: 100%;
+	white-space: nowrap;
+}
+
+.job-goes-on .job-done-for > summary .job-words,
+.job-goes-on .job-checks > summary .job-words,
+.job-goes-on > .job-part-head > .job-words {
+	flex-wrap: nowrap;
+}
+
+.job-goes-on .job-done-for > summary .job-title,
+.job-goes-on .job-checks > summary .job-title,
+.job-goes-on > .job-part-head > .job-words > .job-title {
+	flex: 0 0 auto;
+}
+
+.job-goes-on .job-done-for > summary .job-aside,
+.job-goes-on .job-checks > summary .job-aside,
+.job-goes-on > .job-part-head .job-aside {
+	flex: 1 1 0;
+	flex-wrap: nowrap;
+	justify-content: flex-end;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.job-goes-on .job-done-for > summary .job-aside > *,
+.job-goes-on .job-checks > summary .job-aside > *,
+.job-goes-on > .job-part-head .job-aside > * {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* the step it is at, above the list of what it does: all of its name is in the row when it is open */
+.job-part > .job-work-step:not([open]) > summary .job-title {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.job-part > .job-work-step:not([open]) > summary .job-note {
+	display: none;
 }
