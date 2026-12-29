@@ -387,9 +387,9 @@ suite('UI-178 Reader read aloud', () => {
 		}
 		try {
 			const older = new ReaderAudioPlayer(mkEl('div') as unknown as HTMLElement, { fileName: 'old.wav', text: 'a', createdAt: 1 }, files as unknown as IFileService);
-			await older.load(URI.file('/tickets/T-1')); // an older record loads and waits for a press (no autoplay)
-			const newer = new ReaderAudioPlayer(mkEl('div') as unknown as HTMLElement, { fileName: 'new.wav', text: 'b', createdAt: 2 }, files as unknown as IFileService);
-			await newer.load(URI.file('/tickets/T-1'), true); // the newest one starts by itself
+			await older.load(URI.file('/tickets/T-1')); // a saved record loads and waits for a press (no autoplay mark)
+			const newer = new ReaderAudioPlayer(mkEl('div') as unknown as HTMLElement, { fileName: 'new.wav', text: 'b', createdAt: 2, autoplay: true }, files as unknown as IFileService);
+			await newer.load(URI.file('/tickets/T-1')); // the newest one (the just-made reading) starts by itself
 			assert.ok(older.domNode && newer.domNode, 'both rows are built');
 			older.dispose();
 			newer.dispose();
@@ -458,10 +458,10 @@ suite('UI-178 Reader read aloud', () => {
 		type Row = InstanceType<typeof ReaderAudioPlayer>;
 		const rows: Row[] = [];
 		try {
-			// 1) a row made for a just-made clip starts by itself and shows the pause button
-			const made: Row = new ReaderAudioPlayer(new StandIn('div') as unknown as HTMLElement, { fileName: 'made.wav', text: 'The reading.', createdAt: 1 }, files as unknown as IFileService);
+			// 1) a row made for a just-made clip starts by itself and shows the pause button (the card marks the clip)
+			const made: Row = new ReaderAudioPlayer(new StandIn('div') as unknown as HTMLElement, { fileName: 'made.wav', text: 'The reading.', createdAt: 1, autoplay: true }, files as unknown as IFileService);
 			rows.push(made);
-			await made.load(URI.file('/tickets/T-1'), true);
+			await made.load(URI.file('/tickets/T-1'));
 			const madeTree = made.domNode as unknown as StandIn;
 			const madeAudio = madeTree.tags('audio')[0];
 			const madeButton = madeTree.tags('button')[0];
@@ -475,10 +475,10 @@ suite('UI-178 Reader read aloud', () => {
 			assert.ok(icons.includes('codicon-debug-pause'), `the button shows the pause icon, got: ${icons.join(' | ')}`);
 			assert.ok(!icons.includes('codicon-play'), `the button does not show the play icon, got: ${icons.join(' | ')}`);
 
-			// 2) a saved row (autoplay false) waits for a press and makes no sound by itself
+			// 2) a saved row (no autoplay mark) waits for a press and makes no sound by itself
 			const saved = new ReaderAudioPlayer(new StandIn('div') as unknown as HTMLElement, { fileName: 'saved.wav', text: 'A saved reading.', createdAt: 2 }, files as unknown as IFileService);
 			rows.push(saved);
-			await saved.load(URI.file('/tickets/T-1'), false);
+			await saved.load(URI.file('/tickets/T-1'));
 			const savedTree = saved.domNode as unknown as StandIn;
 			const savedAudio = savedTree.tags('audio')[0] as unknown as HTMLAudioElement; // the row's audio element as the DOM types it
 			const savedButton = savedTree.tags('button')[0];
@@ -502,21 +502,22 @@ suite('UI-178 Reader read aloud', () => {
 			assert.strictEqual(savedAudio.currentTime, 1.5, `the continue starts from the spot, got: ${savedAudio.currentTime}`);
 			assert.strictEqual(saved.domNode.getAttribute('data-reader-audio-playing'), 'true', 'the row states it plays again');
 
-			// 4) a card that draws its rows anew hands the audio element to the new row: no restart, no stop
+			// 4) a card that draws its rows anew hands the audio element to the new row: no restart, no stop (the new
+			//    row of the same clip keeps the autoplay mark, so it keeps the audio playing)
 			const handed: HTMLAudioElement = saved.takeAudio();
 			handed.currentTime = 1.5; // where a real audio element stands when the card hands it over
 			assert.strictEqual(handed, savedAudio, 'the row hands its own audio element to the new row');
-			const redrawn = new ReaderAudioPlayer(new StandIn('div') as unknown as HTMLElement, { fileName: 'saved.wav', text: 'A saved reading.', createdAt: 2, noteTicket: '/tickets/N-1' }, files as unknown as IFileService) as Row;
+			const redrawn = new ReaderAudioPlayer(new StandIn('div') as unknown as HTMLElement, { fileName: 'saved.wav', text: 'A saved reading.', createdAt: 2, noteTicket: '/tickets/N-1', autoplay: true }, files as unknown as IFileService) as Row;
 			rows.push(redrawn);
 			redrawn.adoptAudio(handed);
 			assert.strictEqual(redrawn.isPlaying, true, 'the new row keeps the audio playing');
 			assert.strictEqual((redrawn.domNode as unknown as StandIn).tags('audio').length, 1, 'the new row has one audio element');
 			assert.strictEqual(handed.currentTime, 1.5, `the re-draw does not restart the audio, got: ${handed.currentTime}`);
 			assert.strictEqual(handed.paused, false, 'the re-draw does not stop the audio');
-			// a row the user paused keeps that pause across a re-draw
+			// a row the user paused keeps that pause across a re-draw (the autoplay watch of the row does not resume it)
 			const pausedRow = new ReaderAudioPlayer(new StandIn('div') as unknown as HTMLElement, { fileName: 'saved.wav', text: 'A saved reading.', createdAt: 2 }, files as unknown as IFileService);
 			rows.push(pausedRow);
-			await pausedRow.load(URI.file('/tickets/T-1'), false);
+			await pausedRow.load(URI.file('/tickets/T-1'));
 			const pausedTree = pausedRow.domNode as unknown as StandIn;
 			const pausedAudio = pausedTree.tags('audio')[0];
 			pausedAudio.currentTime = 2;

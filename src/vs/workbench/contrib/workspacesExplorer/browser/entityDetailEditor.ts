@@ -15807,9 +15807,25 @@ ${rawErr}
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const mount = partsOf(card).readerCardMountHost as HTMLElement | null;
 			if (!mount || !fieldKey) { continue; }
-			clearNode(mount);
+			// DEMOW-0147 (the second autoplay round): the card of one ticket is kept (one per ticket page), so a re-draw
+			// of the page - a save of the card value, the Note child ticket of a reading, a tab switch - does not build a
+			// new card and does not lose the autoplay intent of a reading that just started. The mount host is rebuilt
+			// by the page; the card DOM is moved into the new host (the card OBJECT lives on).
+			const key = `${ticketFolder.toString()}|${fieldKey}`;
+			const existing = ReaderWidget.currentFor(key);
+			if (existing && existing.domNode.parentElement === mount) {
+				continue; // the card is already in this host: nothing to build
+			}
+			if (existing) {
+				// a re-draw of the page with a stored value the card did not write: the card keeps its state and
+				// shows the rows of the stored value (every row ready for a press, no sound by itself)
+				clearNode(mount);
+				mount.append(existing.domNode);
+				existing.adoptStoredValue(parseReaderCardValue(card.getAttribute('data-reader-json') || ''));
+				continue;
+			}
 			const stored = parseReaderCardValue(card.getAttribute('data-reader-json') || '');
-			const widget = new ReaderWidget(mount, {
+			ReaderWidget.getOrCreate(key, () => new ReaderWidget(mount, {
 				ticketFolder,
 				workspaceRoot,
 				instantiationService: this._instantiationService,
@@ -15828,8 +15844,8 @@ ${rawErr}
 						void this._persistCustomFieldQuietly(fieldKey, str);
 					}
 				}
-			}, stored);
-			this._mediaCleanupFns.push(() => widget.dispose());
+			}, stored));
+			this._mediaCleanupFns.push(() => ReaderWidget.closeFor(key));
 		}
 	}
 
