@@ -420,6 +420,9 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 				f.calls.recordCall(call.name, text, !!outcome.failed, { args: call.args, files: outcome.made?.changedFiles, commits: outcome.made?.commits });
 			}
 			const made = outcome.failed ? [] : answer.recordsChanged(call.name, call.args, text);
+			if (made.length || !outcome.failed && outcome.made?.changedFiles?.length) {
+				repeats.madeChange();
+			}
 			// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
 			const reminder = repeats.readLoopReminder(call.name, call.args);
 			if (reminder) {

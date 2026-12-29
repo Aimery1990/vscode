@@ -117,12 +117,12 @@ export class AgentCentralRepeatedReads {
 
 	/** UI-187: after each call (blocked or run): whether to give the model a note, or the calls are a stall. */
 	afterCall(toolId: string, resultText: string, blocked: boolean, args?: unknown): NoProgressAction {
-		return this.noProgress.onResult(toolId, resultText, blocked, args);
+		return this.noProgress.onResult(toolId, resultText, blocked, args, isAgentCentralReadTool(toolId));
 	}
 
 	/** The note after calls that brought nothing new, with the answer language: go on; after the change of approach: answer now. */
 	get noProgressReminder(): string {
-		return this.lang(this.changed ? NO_PROGRESS_REMINDER : NO_PROGRESS_NOTE);
+		return this.lang(this.changed && this.noProgress.note === NO_PROGRESS_NOTE ? NO_PROGRESS_REMINDER : this.noProgress.note);
 	}
 
 	/** CI-247: the row the chat shows for that note. */
@@ -224,8 +224,14 @@ export class AgentCentralRepeatedReads {
 	/** AI-07: another conversation of the answer may have changed something: what this one read may be different now. */
 	changedElsewhere(): void {
 		this.changedMeanwhile = true;
+		this.madeChange();
 		this.seen.clear();
 		this.fileReads.record('', undefined, '', 0, false, false);
+	}
+
+	/** AI-82: a call really changed something: what is done again after it is no repeat. */
+	madeChange(): void {
+		this.noProgress.changed();
 	}
 
 	/** Whether this answer is building a workflow or template (it called a build tool). */

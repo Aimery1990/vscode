@@ -118,6 +118,18 @@ suite('AI-66 a card with One AI on the computer', () => {
 		assert.ok(isOneAi(card.now().job!.events));
 	});
 
+	test('AI-82: the same lines of a file again and again, one further each time: it is told, has to go another way, and at the end the run says what is open', async () => {
+		const { card } = await begin({ 'a.txt': 'green', 'long.txt': Array.from({ length: 300 }, (_, i) => `line ${i + 1} is ${(i + 1) * 7}`).join('\n') });
+		let reads = 0;
+		const r = await card.run({
+			config: ONE, goal: 'Make it red.', work: {}, roles: { ...list, look: () => jsonReply({ wrong: [{ case: '1.1', what: 'It is green', seen: 'a.txt says: green', proof: 'has a.txt red' }] }) },
+			model: async req => req.body.tools ? act(['anyagent_read_file', { path: '/p/long.txt', start_line: ++reads, end_line: reads + 60 }]) : say('I could not see it.')
+		});
+		const said = (card.transport.requests.at(-1)!.body.messages as { content: unknown }[]).map(m => String(m.content));
+		assert.deepStrictEqual([reads, r.stopReason, r.goalNotReached, said.filter(m => /You have done almost the same thing 1\d times/.test(m)).length, said.filter(m => m.startsWith('CHANGE YOUR APPROACH')).length], [32, 'no_progress', true, 1, 4]);
+		assert.match(String(r.output), /^I could not see it\.\n\nNot finished:\n- "Make it red" is not met/);
+	});
+
 	// ----- Stop and Continue at every moment -----
 
 	/** Two files, one with a tool and one with a command; it goes on from wherever it was stopped. */

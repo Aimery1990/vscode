@@ -4,6 +4,7 @@
 
 import { toolLabel } from './agentLongRun.js';
 import { LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL } from './codingTools.js';
+import { SameAgain } from './sameAgain.js';
 
 /*
  * UI-187 (ANYAG-0915): repeated file reads and runs of tool calls that bring nothing new.
@@ -21,6 +22,7 @@ import { LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL } from './codingTool
  * 2. {@link NoProgressTracker}: tool calls in a row that bring nothing new (blocked repeats, a result the same as an
  *    earlier one) first get a note, then (CI-247) the agent loop changes the approach and the run goes on
  *    (approachChange.ts). A result the model no longer has in full is not "nothing new" (LOST_REREADS_FREE times).
+ *    AI-82: so do calls that are almost the same, whatever comes in between (sameAgain.ts): first advice, then a stall.
  */
 
 /** Tool calls in a row with nothing new before the model gets a note about it. */
@@ -268,26 +270,49 @@ export class NoProgressTracker {
 	private reminded = false;
 	/** The calls of the run in a row, each with how often it came. */
 	private readonly calls = new Map<string, number>();
+	/** AI-82: calls that are almost the same: what the last call is to be told, and the order that waits for {@link restart}. */
+	private readonly same = new SameAgain();
+	private advice: string | undefined;
+	private order: string | undefined;
 
 	constructor(private readonly remindAfter = NO_PROGRESS_REMIND_AFTER, private readonly stallAfter = NO_PROGRESS_STALL_AFTER) { }
 
 	/** The model only repeats: its approach has to change. */
 	get stalled(): boolean {
-		return this.run >= this.stallAfter;
+		return this.run >= this.stallAfter || !!this.order;
+	}
+
+	/** After 'remind': what the model reads. */
+	get note(): string {
+		return this.advice ?? NO_PROGRESS_NOTE;
 	}
 
 	/** CI-247: `holds` says whether a tool result is still whole in what the model reads. */
 	bind(holds: (resultText: string) => boolean): void {
 		this.holds = holds;
+		this.same.bind(holds);
+	}
+
+	/** AI-82: something was really changed, by this conversation or by another one: the same call may bring something new. */
+	changed(): void {
+		this.same.changed();
 	}
 
 	/** CI-247: a stall: the calls that were repeated ("anyagent_read_file {"path":"a.ts"} (6 times)"); undefined: none. */
 	get repeated(): readonly string[] | undefined {
+		if (this.order) {
+			return [this.order];
+		}
 		return this.stalled ? [...this.calls].map(([call, n]) => n > 1 ? `${call} (${n} times)` : call) : undefined;
 	}
 
 	/** CI-247: the approach was changed: the count starts again (the results seen stay known). */
 	restart(): void {
+		this.order = undefined;
+		this.somethingNew();
+	}
+
+	private somethingNew(): void {
 		this.run = 0;
 		this.reminded = false;
 		this.calls.clear();
@@ -298,16 +323,28 @@ export class NoProgressTracker {
 		return this.run;
 	}
 
-	/** After each tool call: `blocked` (not run as a repeat) or its result text; `args` name it in {@link repeated}. */
-	onResult(toolId: string, text: string, blocked: boolean, args?: unknown): NoProgressAction {
+	/**
+	 * After each tool call: `blocked` (not run as a repeat) or its result text; `args` name it in {@link repeated}.
+	 * AI-82: `onlyReads`: the tool changes nothing (undefined: not a call to compare with others).
+	 */
+	onResult(toolId: string, text: string, blocked: boolean, args?: unknown, onlyReads?: boolean): NoProgressAction {
 		const result = String(text ?? '');
+		const same = blocked || onlyReads === undefined ? undefined : this.same.onResult(toolId, args, result, onlyReads);
+		this.advice = same && !same.order ? same.text : undefined;
+		this.order = same?.order ? same.text : this.order;
+		const action = this.inARow(toolId, result, blocked, args);
+		return same ? same.order ? 'stalled' : 'remind' : action;
+	}
+
+	/** The calls in a row with a result that was there before. */
+	private inARow(toolId: string, result: string, blocked: boolean, args: unknown): NoProgressAction {
 		const key = textKey(toolId, result);
 		const had = this.seen.get(key);
 		if (!blocked) {
 			const lost = !!had && !!this.holds && !this.holds(had.text);
 			this.seen.set(key, { text: result, lost: (had?.lost ?? 0) + (lost ? 1 : 0) });
 			if (!had) {
-				this.restart();
+				this.somethingNew();
 				return undefined;
 			}
 			if (lost && had.lost < LOST_REREADS_FREE) {

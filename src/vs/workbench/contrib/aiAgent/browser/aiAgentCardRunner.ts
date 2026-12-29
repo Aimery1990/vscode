@@ -62,7 +62,7 @@ import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLO
 import { CARD_REACH, reachStatusText, reachStepText } from '../common/modelReach.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, falseClaimSentence, runActivityList, unsureClaimMessage, unsureClaimSentence } from '../common/completionCheck.js';
-import { NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../common/repeatFileReads.js';
+import { NoProgressTracker, RepeatedFileReads } from '../common/repeatFileReads.js';
 import { answerNotIn, decidedAnswerLanguageOf, languageRuleFor, rewriteRequest, rewriteSystemPrompt } from '../common/answerLanguage.js';
 import { aiAgentOpenWork, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
@@ -840,6 +840,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const readFiles = new Set<string>();
 	/** What each conversation read: a change by one makes it out of date in all of them. */
 	const reads = new Set<RepeatedFileReads>();
+	/** AI-82: and what each one does again: after a change by one it is no repeat for any of them. */
+	const repeats = new Set<NoProgressTracker>();
 	/** Each loop counts its turns from 1; in the run (the steps, the log, the screen) every turn has its own number. */
 	let turns = 0;
 	/** The files a command may change: those the run read or changed. */
@@ -896,6 +898,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const filesPutBack = async (files: readonly IFileBeforeAfter[], byTests: ReadonlySet<string>) => {
 		files.forEach(f => shared.noteChanged(changedBy.get(f.path) ?? '', [f.path]));
 		reads.forEach(r => r.record(RESTORE_POINTS_TOOL, {}, '', 0, false, false));
+		repeats.forEach(r => r.changed());
 		for (const file of files.filter(f => !byTests.has(f.path) || filesBefore.has(f.path) || commandChanged.has(f.path))) {
 			await fileChanged(file, RESTORE_POINTS_TOOL, true, add => { live.changes = add(live.changes); });
 		}
@@ -1407,12 +1410,13 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		const fileReads = new RepeatedFileReads({ keepRecent: AGENT_LONG_RUN_STUBS.keepRecent, maxChars: AGENT_LONG_RUN_STUBS.headChars }, languageRule);
 		reads.add(fileReads);
 		const noProgress = new NoProgressTracker();
+		repeats.add(noProgress);
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			const ends = call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL;
 			const repeat = ends ? undefined : fileReads.check(call.name, call.args, step);
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
-				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
+				return { text: remind ? `${repeat.text}\n\n${lang(noProgress.note)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
 			}
 			let outcome = await invokeJudged(call, token, budget);
 			const said = outcome.text;
@@ -1428,10 +1432,11 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				if (outcome.realChange) {
 					// CI-247: something new, also when the tool's own words are the same (an edit of the same file)
 					noProgress.restart();
+					repeats.forEach(r => r.changed());
 				}
 				// CI-247: a re-read of lost content is no repeat
-				const remind = !outcome.realChange && !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args) === 'remind';
-				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_NOTE) : undefined].filter((n): n is string => !!n);
+				const remind = !outcome.realChange && !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args, onlyReads) === 'remind';
+				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(noProgress.note) : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
 					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}` };
 				}
@@ -1915,6 +1920,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			end: () => {
 				ended = true;
 				reads.delete(fileReads);
+				repeats.delete(noProgress);
 				return { notReached, jsonAnswer, schemaProblem, access, accessStopped };
 			}
 		};
