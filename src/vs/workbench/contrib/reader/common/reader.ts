@@ -54,6 +54,14 @@ export interface IReaderCardValue {
 	readonly zoom?: number;
 	/** Reading aloud results of this card. */
 	readonly audioClips?: readonly IReaderAudioClip[];
+	/**
+	 * DEMOW-0147: the clip of the reading that shall start by itself when the card is (drawn anew). It is written
+	 * into the stored value right after a real Read aloud press made the audio, because a save of the card can make
+	 * the ticket page draw itself anew (a new card from the stored value); the in-memory intent of the old card is
+	 * lost then. The card clears it after the row of that clip really started (in memory, for the rows it draws from
+	 * now on), so a card that only OPENS (a re-open, a tab switch back, a restart) autoplays nothing.
+	 */
+	readonly autoplayClip?: IReaderAudioClip;
 }
 
 /** Folder (inside the ticket's `attachments/`) where the Reader puts reading aloud audio. */
@@ -193,6 +201,10 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 		return {};
 	}
 	const source = parsed as Record<string, unknown>;
+	// DEMOW-0147: the clip that shall start by itself when the card is drawn anew (stored with the value by a
+	// Read aloud press; a card that only opens has no such key and autoplays nothing). The key is left out of the
+	// value when there is none, so a round-trip of a value without it stays deep-equal.
+	const autoplayClip = parseReaderClip(source['autoplayClip']);
 	const value: IReaderCardValue = {
 		filePath: typeof source['filePath'] === 'string' ? source['filePath'] : undefined,
 		fileName: typeof source['fileName'] === 'string' ? source['fileName'] : undefined,
@@ -200,6 +212,7 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 		page: positiveInteger(source['page']),
 		zoom: positiveInteger(source['zoom']),
 		audioClips: parseAudioClips(source['audioClips']),
+		...(autoplayClip ? { autoplayClip } : {}),
 	};
 	return value;
 }
@@ -240,6 +253,18 @@ export function stringifyReaderCardValue(value: IReaderCardValue | undefined): s
 			...(clip.noteTicket ? { noteTicket: clip.noteTicket } : {}),
 		}));
 	}
+	// DEMOW-0147: the clip that shall start by itself when the card is drawn anew is stored with the value (a save
+	// can make the ticket page draw itself anew; the in-memory intent of the old card is lost then)
+	if (source.autoplayClip?.fileName) {
+		const clip = source.autoplayClip;
+		result['autoplayClip'] = {
+			fileName: clip.fileName,
+			text: clip.text,
+			...(clip.source ? { source: clip.source } : {}),
+			...(typeof clip.createdAt === 'number' ? { createdAt: clip.createdAt } : {}),
+			...(typeof clip.page === 'number' && clip.page > 0 ? { page: Math.floor(clip.page) } : {}),
+		};
+	}
 	return JSON.stringify(result);
 }
 
@@ -278,4 +303,24 @@ function parseAudioClips(raw: unknown): readonly IReaderAudioClip[] | undefined 
 		}))
 		.filter(clip => !!clip.fileName || !!clip.text); // a browser-voice clip has no file but keeps its text
 	return clips.length ? clips : undefined;
+}
+
+/** DEMOW-0147: one stored clip (the autoplay clip of a card value); undefined when it is not a usable clip with a file. */
+function parseReaderClip(raw: unknown): IReaderAudioClip | undefined {
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+		return undefined;
+	}
+	const item = raw as Record<string, unknown>;
+	const fileName = typeof item['fileName'] === 'string' ? item['fileName'] : '';
+	const text = typeof item['text'] === 'string' ? item['text'] : '';
+	if (!fileName || !text) {
+		return undefined; // the autoplay clip is a real reading with an audio file and its text
+	}
+	return {
+		fileName,
+		text,
+		...(typeof item['source'] === 'string' && item['source'] ? { source: item['source'] } : {}),
+		...(positiveInteger(item['createdAt']) !== undefined ? { createdAt: positiveInteger(item['createdAt']) } : {}),
+		...(positiveInteger(item['page']) !== undefined ? { page: positiveInteger(item['page']) } : {}),
+	};
 }

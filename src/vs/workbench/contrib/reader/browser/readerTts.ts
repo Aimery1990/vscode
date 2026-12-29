@@ -257,10 +257,24 @@ export class ReaderAudioPlayer extends Disposable {
 	 * the card reads it to know which row must keep playing. It follows the audio, NOT a wish, so a pause the
 	 * user makes is kept: the row records the paused state and does not resume by itself. */
 	private playing = false;
+	/** DEMOW-0147 (the row's text follows the audio): the clip has a real audio file (not a browser-voice / failed
+	 * record). The status line writes `Playing <file>` only while the audio element is not paused and did not reach
+	 * its end, so a row that is not playing never writes `Playing` (the text of the line matches the truth). */
+	private hasAudio = false;
 	/** DEMOW-0148: the last currentTime recorded while the audio was paused (undefined: nothing recorded yet). */
 	private recordedPausedTime: number | undefined;
 	/** DEMOW-0148: true once this row was disposed (the autoplay retry stops with it). */
 	private disposed = false;
+	/** DEMOW-0147 (the autoplay of a real Read aloud press): true once this row really started at least once
+	 *  (the audio element left `paused` on its own, after a `play` / `playing` event of it). The start is watched
+	 *  with this flag instead of a `play()` promise: an isolated Electron instance can leave the element paused
+	 *  after a call that resolved, and the element's own events are what say when it really plays. */
+	private startedByItself = false;
+	/** DEMOW-0147: how many times the autoplay of this row was tried (a fact for a check, written on the row). */
+	private startAttempts = 0;
+	/** DEMOW-0147: the element whose `play` / `playing` event means this row really started (the element of this
+	 * row, or the one it took over in `adoptAudio`); the watch below checks it instead of a `play()` promise. */
+	private startWatchElement: HTMLAudioElement | undefined;
 
 	/** DEMOW-0148: the audio elements of the OTHER rows of this card (the card passes them when it draws the rows),
 	 * so a row can stop them when it starts and only one clip plays at a time. */
@@ -385,57 +399,65 @@ export class ReaderAudioPlayer extends Disposable {
 			const blob = new Blob([bytes.slice(0)], { type: 'audio/wav' });
 			this.blobUrl = URL.createObjectURL(blob);
 			this.audio.src = this.blobUrl;
-			this.statusLine.textContent = this.clip.fileName;
+			this.hasAudio = true; // the row has a real audio file: its status line may say `Playing` while it plays
 			// DEMOW-0142 item 2 + DEMOW-0147: with autoplay the audio starts by itself as soon as it is loaded, from
-			// the beginning and ONCE. The play is awaited and the state is read from the audio element itself (its
-			// `paused` flag), not from an event. The listeners (and the time record) are attached right after, so the
-			// row really shows the pause icon while it plays and its time moves forward. Without autoplay (an older
-			// record on a re-rendered card) the row stays ready and its play button starts it.
-			// DEMOW-0148: the play / pause / ended listeners are attached BEFORE the start (the start itself reads
-			// the audio element, not an event), so the row shows the pause icon and the playing state the moment
-			// the browser starts the clip - an isolated Electron instance can refuse a play() that comes before the
-			// element is ready and keep it paused; the start is retried a few times until it really plays. The retry
-			// keeps the USER's intent: once the element played and was paused by a press of the user (a pause the user
-			// made, or a short clip that reached its end), the retry stops - a pause is a pause and an ended clip does
-			// not start again by itself. A row that never played at all (a refused autoplay) keeps retrying.
+			// the beginning and ONCE. The start is watched with the element's OWN events (`play` / `playing`), not with
+			// a `play()` promise: an isolated Electron instance can leave the element paused after a call that resolved,
+			// and then the start is tried again until the element really plays. The listeners (and the time record) are
+			// attached before the start, so the row really shows the pause icon while it plays and its time moves
+			// forward. Without autoplay (an older record on a re-rendered card) the row stays ready and its play button
+			// starts it. A pause or an end the user makes on THIS row stops the tries (a pause is a pause, an ended clip
+			// does not start again by itself).
 			this.attachPlaybackListeners();
 			if (autoplay) {
-				let attempts = 0;
-				let userStopped = false; // a pause or an end the user made on THIS row stops the retry
+				// DEMOW-0147: the element's own events mark that this row really started; the watch below checks them.
+				const markStarted = () => { this.startedByItself = true; this.element.setAttribute('data-reader-audio-started', 'true'); };
+				this._register(addDisposableListener(this.audio, 'play', markStarted));
+				this._register(addDisposableListener(this.audio, 'playing', markStarted));
+				this.startWatchElement = this.audio;
+				// DEMOW-0147: the attempt counter is recorded on the row too (a fact for a check: how many times the
+				// start was tried). It is written on the ROW, not on the audio element, so it does not touch the
+				// element's own state. A user pause / end on this row stops the tries; anything else (the element never
+				// left `paused`) is tried again, at most 20 times (about 5 s), so a refused autoplay still starts.
+				let userStopped = false;
 				const stopRetry = () => { userStopped = true; };
 				this._register(addDisposableListener(this.audio, 'pause', stopRetry));
 				this._register(addDisposableListener(this.audio, 'ended', stopRetry));
-				// DEMOW-0148: the element's own `play` event is recorded too (a fact for a check in the running app:
-				// the element really started at least once). It does NOT drive the start: the start reads the audio
-				// element itself (its `paused` flag), not an event, so a late or missing `play` event cannot keep the
-				// row from playing and cannot queue a second play.
-				this._register(addDisposableListener(this.audio, 'play', () => { this.element.setAttribute('data-reader-audio-started', 'true'); }));
-				// DEMOW-0148: the attempt counter is recorded on the row too (a fact for a check: how many times the
-				// start was tried). It is written on the ROW, not on the audio element, so it does not touch the
-				// element's own state.
-				const startAutoplay = () => {
-					attempts += 1;
-					this.element.setAttribute('data-reader-audio-attempts', String(attempts));
-					try {
-						void this.playAudio(this.otherAudioElements).catch(() => { /* refused for now: the retry below tries again */ });
-					} catch { /* the element is not playable right now */ }
-					if (attempts < 12 && !this.disposed && !userStopped) {
-						mainWindow.setTimeout(() => {
-							if (this.audio.paused && !userStopped) {
-								startAutoplay();
-							}
-						}, 250);
+				const tryStart = () => {
+					if (this.disposed || userStopped || this.startedByItself) {
+						return; // the row is gone, the user paused it, or the element really plays: no more tries
 					}
+					this.startAttempts += 1;
+					this.element.setAttribute('data-reader-audio-attempts', String(this.startAttempts));
+					try {
+						void this.playAudio(this.otherAudioElements).catch(() => { /* refused for now: the watch below tries again */ });
+					} catch { /* the element is not playable right now */ }
 				};
-				try {
-					await this.playAudio(this.otherAudioElements);
-				} catch {
-					// the browser refused the autoplay: the retry below starts it when the element is ready
-				}
-				if (this.audio.paused && !userStopped) {
-					startAutoplay();
-				}
+				tryStart();
+				// the watch: while the watched element is still paused and nothing started, try again (at most 20
+				// tries, about 5 s). The element's own `play` / `playing` event (markStarted) ends the tries; a pause
+				// / end of the user on this row ends them too (userStopped). The watched element can change (a row
+				// that took the audio over keeps the element of the row before it), so it is read every tick.
+				const watch = mainWindow.setInterval(() => {
+					const el = this.startWatchElement ?? this.audio;
+					if (this.startedByItself || this.disposed || userStopped) {
+						mainWindow.clearInterval(watch);
+						return;
+					}
+					if (!el.paused || el.currentTime > 0) {
+						mainWindow.clearInterval(watch); // the element really plays: the row started by itself
+						return;
+					}
+					if (this.startAttempts < 20) {
+						tryStart(); // still paused: try to start again (the element is tried at most 20 times)
+					} else {
+						mainWindow.clearInterval(watch); // 20 tries were not enough: the row stays ready for a press
+					}
+				}, 250);
+				this._register(toDisposable(() => mainWindow.clearInterval(watch)));
 			}
+			// the row shows the state of the audio as it is (the pause icon while it plays); a later `play` / `pause`
+			// event of the element updates it again on its own
 			this.setPlaying(!this.audio.paused);
 		} catch (err) {
 			if (token !== this.loadToken) {
@@ -460,9 +482,12 @@ export class ReaderAudioPlayer extends Disposable {
 		this._register(addDisposableListener(this.audio, 'pause', () => { this.playing = false; this.setPlaying(false); }));
 		this._register(addDisposableListener(this.audio, 'ended', () => { this.playing = false; this.setPlaying(false); }));
 		// B4: while it plays the user sees how far the audio has come, so the row shows the audio is really
-		// playing and not only a static picture (the words above stay visible next to it)
+		// playing and not only a static picture (the words above stay visible next to it). DEMOW-0147: the same
+		// line without `Playing` while the audio is paused or reached its end (the text matches the truth).
 		this._register(addDisposableListener(this.audio, 'timeupdate', () => { this.showTime(); }));
 		this._register(addDisposableListener(this.audio, 'loadedmetadata', () => { this.showTime(); }));
+		this._register(addDisposableListener(this.audio, 'pause', () => { this.showTime(); }));
+		this._register(addDisposableListener(this.audio, 'ended', () => { this.showTime(); }));
 		// DEMOW-0147: the row records its own playback time while its audio plays, also on a row that took the
 		// audio over (adoptAudio). A paused time is recorded once and then stays: the time moves only with the audio.
 		const keep = mainWindow.setInterval(() => {
@@ -503,7 +528,10 @@ export class ReaderAudioPlayer extends Disposable {
 	}
 
 	/** The playback state of this clip: the codicon on the button, the state on the row, the highlight and
-	 * the status line all follow it (B4). */
+	 * the status line all follow it (B4). DEMOW-0147: the status line says `Playing <file>` ONLY while this row's
+	 * audio really plays (the audio element is not paused and did not reach its end), so a row that is not playing
+	 * never writes `Playing` (the text of the line matches the truth); a row with a real audio file that is ready
+	 * for a press shows its file name. */
 	private setPlaying(playing: boolean): void {
 		// the repo's codicon set has `play` and `debugPause` but no `pause` (DEMOW-0129)
 		this.playIcon.className = ThemeIcon.asClassName(playing ? Codicon.debugPause : Codicon.play);
@@ -513,7 +541,7 @@ export class ReaderAudioPlayer extends Disposable {
 		// highlight the words being read while playing, so the user sees the text that is spoken
 		this.audioText.style.background = playing ? 'var(--vscode-editor-hoverHighlightBackground, rgba(148, 163, 184, 0.25))' : 'transparent';
 		this.audioText.style.borderRadius = playing ? '3px' : '0';
-		// the status line says what is happening now, in plain words (B4)
+		// the status line says what is happening now, in plain words (B4): `Playing` only while the audio really plays
 		if (playing) {
 			this.statusLine.textContent = this.clip.browserVoice || !this.clip.fileName
 				? this.noAudioStatus()
@@ -535,16 +563,19 @@ export class ReaderAudioPlayer extends Disposable {
 		return 'No audio file saved (older browser voice record). Read the text aloud again with a speech model set.';
 	}
 
-	/** Shows how far the audio has played (`0:03 / 0:21`), so a real playback is visible in the row. */
+	/** Shows how far the audio has played (`Playing old-one.wav (0:03 / 0:21)`), so a real playback is visible in
+	 * the row. DEMOW-0147: while the audio is NOT playing (paused by the user, or reached its end) the same line is
+	 * written WITHOUT the word `Playing` (`old-one.wav (0:03 / 0:21)`), so the text of the line matches the truth. */
 	private showTime(): void {
-		if (this.clip.browserVoice || !Number.isFinite(this.audio.duration)) {
+		if (!this.hasAudio || !Number.isFinite(this.audio.duration)) {
 			return;
 		}
 		const clock = (seconds: number) => {
 			const total = Math.max(0, Math.round(seconds));
 			return `${Math.floor(total / 60)}:${`${total % 60}`.padStart(2, '0')}`;
 		};
-		this.statusLine.textContent = `Playing ${this.clip.fileName} (${clock(this.audio.currentTime)} / ${clock(this.audio.duration)})`;
+		const playing = !this.audio.paused && this.audio.currentTime < this.audio.duration;
+		this.statusLine.textContent = `${playing ? 'Playing ' : ''}${this.clip.fileName} (${clock(this.audio.currentTime)} / ${clock(this.audio.duration)})`;
 	}
 
 	private releaseBlob(): void {
@@ -569,7 +600,9 @@ export class ReaderAudioPlayer extends Disposable {
 		this.audio.currentTime = a.currentTime;
 		this.audio.volume = a.volume;
 		this.audio.muted = a.muted;
+		this.hasAudio = true; // the row keeps a real audio file (the one it took over)
 		this.playing = !a.paused;
+		this.startWatchElement = a; // DEMOW-0147: the watch of the row that started this audio follows the element it took over
 		this.statusLine.textContent = this.clip.browserVoice || !this.clip.fileName ? this.noAudioStatus() : this.clip.fileName;
 		if (!a.paused) {
 			try {

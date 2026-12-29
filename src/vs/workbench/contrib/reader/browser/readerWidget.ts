@@ -125,12 +125,17 @@ export class ReaderWidget extends Disposable {
 	private readonly audioDisposables = new DisposableStore();
 	/**
 	 * DEMOW-0142 (fix 1): the clip row that was just made by a REAL Read aloud press and that starts from the
-	 * beginning by itself. It is kept in memory only (never in the stored card value), so a card that opens, a
-	 * tab switch back or a program restart shows every saved row ready for a press and makes no sound by itself.
+	 * beginning by itself. It is kept in the card value only while it waits to start (`autoplayClip`, so a page
+	 * re-draw of the ticket does not lose it) and is dropped from the value once its row really started, so a card
+	 * that opens, a tab switch back or a program restart shows every saved row ready for a press and makes no sound
+	 * by itself.
 	 */
 	private autoplayClip: IReaderAudioClip | undefined;
 	/** DEMOW-0142 (fix 1): the row built for the autoplay clip, so a later render keeps the autoplay once. */
 	private autoplayPlayer: ReaderAudioPlayer | undefined;
+	/** DEMOW-0147: true once the row of the autoplay clip really started (its audio left `paused`): the intent is
+	 * then dropped from the card value, so a card that opens from it later makes no sound by itself. */
+	private autoplayStarted = false;
 	/** DEMOW-0142 (fix 2): the place of the card before the last card-value save re-drew the page (the card at the
 	 * top edge of the page and how far it is scrolled in) and the time the place was saved (it is kept for
 	 * READER_PAGE_KEEP_MS after it, until the user scrolls themselves). */
@@ -467,6 +472,9 @@ export class ReaderWidget extends Disposable {
 		}
 		// DEMOW-0142 (fix 1): only a clip the user just had made by a real Read aloud press starts by itself, and
 		// only this one; every saved row is loaded ready for a press (see renderAudioClips).
+		// DEMOW-0147: the intent is kept IN THE STORED VALUE too (`autoplayClip`), because a save of the card can
+		// make the ticket page draw itself anew (a new card from the stored value) and the in-memory intent of the
+		// old card is lost then; a card drawn from a stored value with `autoplayClip` starts that clip by itself.
 		if (clip.fileName) {
 			this.autoplayClip = clip;
 			this.autoplayPlayer = undefined; // the row of the next render is the one that starts by itself
@@ -542,6 +550,14 @@ export class ReaderWidget extends Disposable {
 		// ready for a press. Only the row of the clip a real Read aloud press just made starts by itself, from
 		// the beginning, once (autoplayClip); a re-render keeps that once, so the note refresh of the same clip
 		// does not start it a second time.
+		// DEMOW-0142 (fix 1) + DEMOW-0147: a card that OPENS (a saved card value) autoplays nothing, UNLESS the value
+		// carries the autoplay clip of a reading that waited to start (a page re-draw lost the card that was to start
+		// it): that clip's row starts by itself, from the beginning, once. The key is kept in the value while it
+		// waits and dropped once its row really started, so a later card that only opens autoplays nothing.
+		const storedAutoplay = this.autoplayClip ?? this.value.autoplayClip;
+		if (storedAutoplay && !this.autoplayClip) {
+			this.autoplayClip = storedAutoplay; // a card drawn from a stored value takes its intent from the value
+		}
 		for (let i = 0; i < clips.length; i++) {
 			const clip = clips[i];
 			// DEMOW-0142 (fix 1) + DEMOW-0147: a clip that is playing right now keeps its audio: its new row takes the
@@ -554,7 +570,9 @@ export class ReaderWidget extends Disposable {
 			// DEMOW-0148: a clip this render already drew (the same clip is on the card twice) is drawn WITH
 			// autoplay too, so its own row really starts once; a render keeps that once.
 			const alreadyDrew = this.audioPlayers.some(p => p !== player && p.isPlayingClipOf(clip));
-			const autoplay = (clip === this.autoplayClip && this.autoplayPlayer === undefined) || alreadyDrew;
+			// DEMOW-0147: the autoplay row is the row of the intent clip (the just-made one, or the one the stored
+			// value carries); a row drawn for it once is the one that starts, a re-render does not start it again.
+			const autoplay = (!!this.autoplayClip && clip === this.autoplayClip && this.autoplayPlayer === undefined) || alreadyDrew;
 			if (autoplay && this.autoplayPlayer === undefined) {
 				this.autoplayPlayer = player;
 			}
@@ -562,6 +580,32 @@ export class ReaderWidget extends Disposable {
 				player.adoptAudio(carried);
 			} else {
 				void player.load(this.options.ticketFolder, autoplay);
+			}
+			// DEMOW-0147: the row that starts the autoplay clip is watched here (not in the row): when its audio
+			// really plays (not paused, time past 0), the intent is dropped from the card value, so a card that
+			// opens from the saved value later makes no sound by itself. The watch is a short setTimeout chain (a
+			// check reads the DOM every 0.5 s; a long interval would only slow the page down) and stops with the card.
+			if (autoplay && !this.autoplayStarted) {
+				const intent = this.autoplayClip;
+				let ticks = 0;
+				const watchStarted = () => {
+					if (!this.element.isConnected || this.autoplayStarted) {
+						return; // the card is off the page (closed) or the intent is already dropped
+					}
+					ticks += 1;
+					const a = player.audioNode();
+					if (a && !a.paused && a.currentTime > 0) {
+						this.autoplayStarted = true;
+						if (this.autoplayClip === intent) {
+							this.autoplayClip = undefined; // the next save writes the value without the key
+						}
+						return;
+					}
+					if (ticks < 80) { // 20 s: enough for an isolated instance to start a hidden audio
+						mainWindow.setTimeout(watchStarted, 250);
+					}
+				};
+				mainWindow.setTimeout(watchStarted, 250);
 			}
 			// DEMOW-0148: the row knows the audio elements of the OTHER rows of this card (the card passes them), so
 			// a press on its play button stops the row that plays and only one clip plays at a time.
@@ -593,9 +637,20 @@ export class ReaderWidget extends Disposable {
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {
 		this.value = { ...this.value, ...patch };
-		// DEMOW-0142 (fix 2): remember where the card stands before this save re-draws the page, so the scroll fix
+		// DEMOW-0147 (fix 2): remember where the card stands before this save re-draws the page, so the scroll fix
 		// can put the card back; the place is held for READER_PAGE_KEEP_MS after the save.
 		this.rememberCardPlace();
+		// DEMOW-0147: a save of the card can make the ticket page draw itself anew (a new card from the stored
+		// value), which loses the in-memory autoplay intent of this card. The intent is therefore written into the
+		// stored value with every save while a reading waits to start (`autoplayClip`), and a card drawn from that
+		// value starts that clip by itself. Once its row really started (`autoplayStarted`), the key is dropped from
+		// the value this card hands back, so a card that only OPENS (a re-open, a tab switch back, a restart) from
+		// the saved value makes no sound by itself.
+		if (this.autoplayClip && !this.autoplayStarted && this.value.autoplayClip !== this.autoplayClip) {
+			this.value = { ...this.value, autoplayClip: this.autoplayClip };
+		} else if (!this.autoplayClip && this.autoplayStarted && this.value.autoplayClip) {
+			this.value = { ...this.value, autoplayClip: undefined };
+		}
 		this.options.onSave(this.value);
 	}
 

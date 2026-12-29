@@ -585,6 +585,27 @@ try {
 		// the Node side and each sample is read with one evaluate). The row's "Playing" line is NOT the evidence;
 		// the element's time is. The five acceptance runs of the reading are recorded in `runs` below.
 		const autoplaySamples = [];
+		// DEMOW-0147 (the root cause watch): a page re-draw (the ticket page is drawn anew when the card saves its
+		// value and when the audio / note files are written) builds a NEW ReaderWidget; the in-memory autoplay clip of
+		// the old one is lost then. The observer counts how many times a `.reader-widget` node is added while the
+		// reading is made, so "the card was drawn anew" is a recorded fact next to the samples.
+		await livePage().evaluate(() => { globalThis.__rdr0147Renders = { widgets: 0, rows: 0, started: 0 }; });
+		await livePage().evaluate(ms => {
+			const w = new MutationObserver(records => {
+				for (const rec of records) {
+					rec.addedNodes.forEach(n => {
+						if (n.nodeType !== 1) { return; }
+						if (n.matches && n.matches('.reader-widget')) { globalThis.__rdr0147Renders.widgets += 1; }
+						if (n.matches && n.matches('.reader-audio-clip')) { globalThis.__rdr0147Renders.rows += 1; }
+						const a = n.querySelector && n.querySelector('.reader-audio-clip audio[data-reader-audio-started="true"]');
+						if (a) { globalThis.__rdr0147Renders.started += 1; }
+					});
+				}
+			});
+			const host = document.querySelector('.entity-detail-editor') || document.body;
+			w.observe(host, { childList: true, subtree: true });
+			setTimeout(() => w.disconnect(), ms);
+		}, 9000);
 		const runStart = Date.now();
 		while (Date.now() - runStart < 3500) {
 			const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
@@ -641,6 +662,7 @@ try {
 		// line is NOT evidence). The runs are recorded in `runs`, so "five times, not only the first" is a fact.
 		const runs = [];
 		for (let run = 1; run <= 5; run++) {
+			await livePage().evaluate(() => { globalThis.__rdr0147Renders = { widgets: 0, rows: 0, started: 0 }; });
 			const selR = await readAloud('Read aloud');
 			const runSamples = [];
 			const runStart = Date.now();
@@ -655,7 +677,8 @@ try {
 			const flat = runSamples.flatMap(s => s.rows.map(r => ({ t: s.t, ...r })));
 			const moving = flat.filter(x => !x.paused && x.currentTime > 0);
 			const last = moving.length ? moving[moving.length - 1] : null;
-			runs.push({ run, selected: selR?.text ?? null, samples: flat, timeMovesForward: !!(last && last.currentTime > 0), lastTime: last ? last.currentTime : null });
+			const renders = await livePage().evaluate(() => globalThis.__rdr0147Renders ?? null);
+			runs.push({ run, selected: selR?.text ?? null, samples: flat, timeMovesForward: !!(last && last.currentTime > 0), lastTime: last ? last.currentTime : null, renders });
 		}
 		// the second reading of the same text (inside the wait above): a NEW row with its OWN element starts from 0
 		// and its time moves; the first element is not playing any more (only one clip plays at a time)
@@ -823,17 +846,38 @@ try {
 		await sleep(3000);
 		// every row at the same moment: the saved rows ready (not playing), then a real Read aloud makes ONE new row play
 		const rowsBefore = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
+		// DEMOW-0147: the rows are sampled every 0.5 s for the first 3 s after the press (the rule of the check): the
+		// saved rows stay paused, the new row's audio is not paused and its time moves forward, the old ones are stopped.
+		const samples = [];
+		const runStart = Date.now();
 		const sel = await readAloud('Read aloud');
+		while (Date.now() - runStart < 3000) {
+			const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
+				const a = row.querySelector('audio');
+				return a ? { text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, duration: Number.isFinite(a.duration) ? Number(a.duration.toFixed(2)) : null } : null;
+			}).filter(Boolean));
+			samples.push({ t: Math.round((Date.now() - runStart) / 100) / 10, rows });
+			await sleep(500); // every 0.5 s, as the check rule asks
+		}
 		// DEMOW-0148: the playback of the new row is judged by the audio element's currentTime moving forward (the
-		// row's "Playing" line is NOT evidence): the samples are taken after a 6 s wait on the Node side (a page-side
-		// probe would block the wait it watches); the new row's element must be past 0 and not paused.
-		await sleep(6000);
+		// row's "Playing" line is NOT evidence): a short wait more on the Node side, then the numbers are read once more.
+		await sleep(3000);
 		const timesAfter = await audioTimes(); // only ONE audio element plays at the same moment
 		const playingAudios = timesAfter.filter(s => s && !s.paused).length;
 		const rowsAfter = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
 		await shotOfCard('0142-13-multi-row');
 		const newRowMoves = timesAfter.some(s => s && !s.paused && s.currentTime > 0);
-		return { selected: sel?.text ?? null, rowsBefore, rowsAfter, timesAfter, playingAudios, newRowMoves, onlyNewestPlays: playingAudios <= 1 && newRowMoves, anyPlayed: playingAudios >= 1 };
+		// the sampled facts (DEMOW-0147): the new row (its text is the selection) is the one that is not paused and
+		// whose time moves inside the first 3 s; every saved row (old-a / old-b, 4 s wavs) is paused the whole time.
+		const flat = samples.flatMap(s => s.rows.map(r => ({ t: s.t, ...r })));
+		const newRows = flat.filter(x => x.text === (sel?.text ?? ''));
+		const savedRows = flat.filter(x => !newRows.includes(x));
+		const firstNew = newRows.length ? newRows[0] : null;
+		const lastNew = newRows.length ? newRows[newRows.length - 1] : null;
+		const newRowAutoplays = !!(firstNew && !firstNew.paused && lastNew && lastNew.currentTime > firstNew.currentTime);
+		const savedRowsStayPaused = savedRows.length > 0 && savedRows.every(x => x.paused);
+		const oneAtATime = flat.every(x => { const same = flat.filter(y => y.t === x.t && !y.paused); return same.length <= 1; });
+		return { selected: sel?.text ?? null, rowsBefore, rowsAfter, timesAfter, samples: flat, playingAudios, newRowMoves, newRowAutoplays, savedRowsStayPaused, oneAtATime, onlyNewestPlays: playingAudios <= 1 && newRowMoves, anyPlayed: playingAudios >= 1 };
 	});
 
 	await rec('sameTextSameResultNoticesOnce', async () => {
