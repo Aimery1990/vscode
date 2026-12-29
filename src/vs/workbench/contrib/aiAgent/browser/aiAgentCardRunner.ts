@@ -72,7 +72,7 @@ import { commitName, effectText, IChangeCalls, RunEvidence } from '../common/run
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { DeliveryCheck } from './deliveryCheckRunner.js';
-import { deliveryText, IDeliveryVerdict, runShortfall } from '../common/deliveryState.js';
+import { deliveryText, IDeliveryVerdict, runShortfall, savedShortfall } from '../common/deliveryState.js';
 import { notAllowedForWeb, registerLeftOut, registerNotAllowed } from '../common/leftOutCalls.js';
 import type { OwnApiCheck } from '../common/ownApiCard.js';
 import type { OwnPushCheck } from '../common/ownPushCheck.js';
@@ -2323,7 +2323,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		logged?.(r => {
 			r.sync(end.trace);
 			r.end({
-				reason: end.stopReason, reasonText: describeStopReason(end.stopReason, end.error), openWork: aiAgentOpenWork(end), error: end.error, answer: typeof end.output === 'string' ? end.output : JSON.stringify(end.output),
+				reason: end.stopReason, reasonText: describeStopReason(end.stopReason, end.error), openWork: savedShortfall(aiAgentOpenWork(end)), error: end.error, answer: typeof end.output === 'string' ? end.output : JSON.stringify(end.output),
 				steps: end.steps, toolCalls: end.toolCalls, durationMs: end.durationMs, input: end.usage.input, output: end.usage.output, cached: end.usage.cached, notices: end.notices
 			}, lastThinking?.());
 		});

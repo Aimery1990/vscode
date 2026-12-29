@@ -3,9 +3,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
+import { DONE_CONDITIONALLY, NOT_CHECKED } from '../deliveryState.js';
 import { someNames } from '../restorePoints.js';
 import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, ITokenUse, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
 import { casesToRun, decidingNow, listOf, readingNow, testNow } from './atWork.js';
+import { isNotChecked } from './askedFor.js';
 import { changeOf } from './attemptChange.js';
 import { caseInWords } from './caseWords.js';
 import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
@@ -25,7 +27,7 @@ export const TASK_STATE_LABELS: Readonly<Record<TaskState, string>> = {
 	draft: 'Planned', analyzing: 'Analyzing', blocked: 'Waiting', ready: 'Ready', queued: 'In line', running: 'Running', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled'
 };
 
-export const TASK_GROUP_LABELS: Readonly<Record<TaskGroup, string>> = { ...TASK_STATE_LABELS, retry: 'Retry later', not_done: 'Not done', conditional: 'Done conditionally', partly: 'Failed' };
+export const TASK_GROUP_LABELS: Readonly<Record<TaskGroup, string>> = { ...TASK_STATE_LABELS, retry: 'Retry later', not_done: 'Not done', conditional: DONE_CONDITIONALLY, not_checked: NOT_CHECKED, partly: 'Failed' };
 
 export const CASE_RESULT_LABELS: Readonly<Record<CaseResult, string>> = { pass: 'Passed', fail: 'Failed', unclear: 'Not clear', not_run: 'Not tested' };
 
@@ -69,8 +71,11 @@ const words = (label: string, why: string | undefined): IWords => why?.trim() ? 
 /** It ended by itself, and something of it could not be judged: the same words as in the head of the card (`runShortfall`). */
 export const isDoneConditionally = (job: IJob) => job.end?.state === 'done' && job.tasks.some(t => t.state === 'completed' && planSteps(t).some(s => notChecked(s).length > 0));
 
+/** UI-257: `conditional`, or `not_checked` when that is more than half of what the user asked for. */
+const notAllChecked = (job: IJob) => isNotChecked(job) ? 'not_checked' : 'conditional';
+
 export function jobStateWords(job: IJob): IWords {
-	return isDoneConditionally(job) ? words(TASK_GROUP_LABELS.conditional, job.end!.why) : job.end ? words(END_LABELS[job.end.state], job.end.why) : { label: PHASE_LABELS[job.phase] };
+	return isDoneConditionally(job) ? words(TASK_GROUP_LABELS[notAllChecked(job)], job.end!.why) : job.end ? words(END_LABELS[job.end.state], job.end.why) : { label: PHASE_LABELS[job.phase] };
 }
 
 const REQUIREMENT_NOW: Readonly<Record<NonNullable<IJobRequirement['now']>, string>> = { correcting: 'Being corrected', not_checked: 'Not checked' };
@@ -92,8 +97,8 @@ export function taskStateWords(t: IJobTask): IWords {
 	return isNotNeeded(t) ? words('Not needed', why.replace(NOT_NEEDED, '')) : words(TASK_STATE_LABELS[t.state], why);
 }
 
-/** UI-226: where the user finds a task: its state; `retry`: it was tried without success and is tried again when the other tasks are done; `not_done`: nobody tried it, because what it needs was not finished; `conditional` (UI-229): done, everything that could be checked passed, but something could not be judged; `partly` (AI-64): it was tried often enough and taken, and a test of it did not pass. */
-export type TaskGroup = TaskState | 'retry' | 'not_done' | 'conditional' | 'partly';
+/** UI-226: where the user finds a task: its state; `retry`: it was tried without success and is tried again when the other tasks are done; `not_done`: nobody tried it, because what it needs was not finished; `conditional` (UI-229): done, everything that could be checked passed, but something could not be judged; `not_checked` (UI-257): the same, and more than half of what the user asked for could not be checked in this run; `partly` (AI-64): it was tried often enough and taken, and a test of it did not pass. */
+export type TaskGroup = TaskState | 'retry' | 'not_done' | 'conditional' | 'not_checked' | 'partly';
 
 export interface ITaskNow extends IWords {
 	readonly group: TaskGroup;
@@ -160,7 +165,8 @@ export function taskNow(job: IJob, t: IJobTask, live = !job.end): ITaskNow {
 	if (unjudged.length) {
 		const all = passed + unjudged.length;
 		const failed = planSteps(t).some(s => failedAtLast(s).length);
-		return now(said.label, { group: failed ? 'partly' : 'conditional', detail: `${passed} of ${plural(all, 'check')} passed. ${unjudged.length} ${failed ? 'did not pass or could not be judged' : 'could not be judged'}:`, open: unjudged });
+		const group = failed ? 'partly' : notAllChecked(job);
+		return now(TASK_GROUP_LABELS[group], { group, detail: `${passed} of ${plural(all, 'check')} passed. ${unjudged.length} ${failed ? 'did not pass or could not be judged' : 'could not be judged'}:`, open: unjudged });
 	}
 	if (t.state !== 'blocked') {
 		return { ...now(said.label), ...(said.why ? { why: said.why } : {}) };
@@ -597,7 +603,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 		case 'step':
 			return ev.revised !== undefined ? of('plan', ev.id, sentences(`the step was corrected${ev.revised ? `: ${judged(ev.id, ev.revised)}` : ''}`)) : undefined;
 		case 'step_state':
-			return ev.state === 'unproven' ? of('test', ev.id, `${ev.why?.includes(DID_NOT_PASS) ? 'failed' : 'done conditionally'}${withoutHead(ev.why) ? `: ${withoutHead(ev.why)}` : ''}`)
+			return ev.state === 'unproven' ? of('test', ev.id, `${ev.why?.includes(DID_NOT_PASS) ? 'failed' : TASK_GROUP_LABELS[notAllChecked(job)].toLowerCase()}${withoutHead(ev.why) ? `: ${withoutHead(ev.why)}` : ''}`)
 				: ev.state === 'failed' ? of('state', ev.id, `not finished${ev.why ? `: ${judged(ev.id, ev.why)}` : ''}`) : undefined;
 		case 'case':
 			return of('test', stepOfId(ev.id), `${ev.replaces ? 'test corrected' : ev.late ? 'test added after the work had begun' : isOfText(ev) ? 'what the answer is checked for' : 'test written before the work'}: ${ev.what}`);
@@ -665,10 +671,10 @@ export function jobSummaryLine(job: IJob): string {
 	const { tasks, completed } = jobCounts(job);
 	const groups = leaves.map(t => taskNow(job, t).group);
 	const notNeeded = leaves.filter(isNotNeeded).length;
-	const [conditional, partly] = (['conditional', 'partly'] as const).map(s => groups.filter(g => g === s).length);
-	const rest = (['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_done', 'cancelled'] as const)
+	const [conditional, unchecked, partly] = (['conditional', 'not_checked', 'partly'] as const).map(s => groups.filter(g => g === s).length);
+	const rest = (['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'not_checked', 'not_done', 'cancelled'] as const)
 		.map(s => ({ n: groups.filter(g => g === s).length + (s === 'failed' ? partly : 0) - (s === 'cancelled' ? notNeeded : 0), label: TASK_GROUP_LABELS[s].toLowerCase() })).filter(x => x.n > 0).map(x => `${x.n} ${x.label}`);
-	return [`${completed - partly} of ${tasks} tasks done${conditional ? `, ${conditional} conditionally` : ''}`, ...rest, ...(notNeeded ? [`${notNeeded} not needed`] : [])].join(', ');
+	return [`${completed - partly - unchecked} of ${tasks} tasks done${conditional ? `, ${conditional} conditionally` : ''}`, ...rest, ...(notNeeded ? [`${notNeeded} not needed`] : [])].join(', ');
 }
 
 /** What is not done, each in one sentence (empty: everything is). What is done but could not be checked is in uncheckedPoints(). */

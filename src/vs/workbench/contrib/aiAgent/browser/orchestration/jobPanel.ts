@@ -9,6 +9,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
 import { parseRunLogName, RUN_LOG_FOLDER, runLogFiles } from '../../common/aiAgentRunLog.js';
 import { IAiAgentChange } from '../../common/aiAgentChanges.js';
+import { IAskedCounts } from '../../common/deliveryState.js';
 import { IStartNow } from '../../common/orchestration/jobGraph.js';
 import { IJobQuestion, JobStore } from '../../common/orchestration/jobModel.js';
 import { runLogWriterOf } from '../aiAgentRunLogWriter.js';
@@ -138,6 +139,11 @@ export class JobPanel extends Disposable {
 	/** UI-255: something failed, and nothing put it right. */
 	get hasFailed(): boolean {
 		return this.view.hasFailed;
+	}
+
+	/** UI-257 */
+	get asked(): IAskedCounts | undefined {
+		return this.view.askedNow;
 	}
 
 	get hasChecks(): boolean {

@@ -188,8 +188,8 @@ export function taskVisual(job: IJob, t: IJobTask, live: boolean): IJobVisual {
 	if (group === 'retry' || group === 'not_done') {
 		return group === 'retry' ? RETRY_LATER : NEVER_TRIED;
 	}
-	if (group === 'conditional' || group === 'partly') {
-		return group === 'partly' ? FAILED : CONDITIONAL;
+	if (group === 'conditional' || group === 'not_checked' || group === 'partly') {
+		return group === 'partly' ? FAILED : group === 'not_checked' ? NOT_CHECKED : CONDITIONAL;
 	}
 	return stillOr(TASK_VISUALS[group], live);
 }

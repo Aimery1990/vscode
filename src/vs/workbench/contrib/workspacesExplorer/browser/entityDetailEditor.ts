@@ -105,10 +105,11 @@ import { buildComponentOutputModel } from '../../customModules/common/componentO
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
 import { aiAgentRunStatus, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
-import { DONE_CONDITIONALLY } from '../../aiAgent/common/deliveryState.js';
+import { withAskedOfLog } from '../../aiAgent/browser/orchestration/savedJob.js';
+import { DONE_CONDITIONALLY, NOT_CHECKED } from '../../aiAgent/common/deliveryState.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
-import { AI_AGENT_CONFIG_KEYS, aiAgentRunSettingsOf, aiAgentValueWithoutSettings, buildAiAgentTicketValue, cardAiAgentConfig, effectiveAiAgentConfig, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, setAiAgentSettingsOnField, shownAiAgentMaxSteps, shownAiAgentRecord, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, aiAgentRunSettingsOf, aiAgentValueWithoutSettings, buildAiAgentTicketValue, cardAiAgentConfig, effectiveAiAgentConfig, IAiAgentConfig, IAiAgentRunRecord, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, setAiAgentSettingsOnField, shownAiAgentMaxSteps, shownAiAgentRecord, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
 import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
@@ -8418,7 +8419,7 @@ export class EntityDetailEditor extends EditorPane {
 		refreshParts(card);
 	}
 
-	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'conditional' | 'open' | 'failed' | 'ignored' | 'skipped', text: string, tooltip?: string): void {
+	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'conditional' | 'not_checked' | 'open' | 'failed' | 'ignored' | 'skipped', text: string, tooltip?: string): void {
 		const titleEl = partsOf(cardEl).sectionTitle;
 		if (!titleEl) { return; }
 
@@ -8447,6 +8448,8 @@ export class EntityDetailEditor extends EditorPane {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.check), style: 'font-size: 11px;' });
 		} else if (status === 'conditional') {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.pass), style: 'font-size: 11px;' });
+		} else if (status === 'not_checked') {
+			icon = $('span', { class: ThemeIcon.asClassName(Codicon.question), style: 'font-size: 11px;' });
 		} else if (status === 'open') {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.warning), style: 'font-size: 11px;' });
 		} else if (status === 'ignored') {
@@ -8457,7 +8460,7 @@ export class EntityDetailEditor extends EditorPane {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.error), style: 'font-size: 11px;' });
 		}
 
-		reset(badgeContainer, $('span', { class: `ticket-step-badge ${status === 'open' ? 'ignored' : status === 'conditional' ? 'success' : status}`, title: tooltip ? textOf(tooltip) : undefined },
+		reset(badgeContainer, $('span', { class: `ticket-step-badge ${status === 'open' || status === 'not_checked' ? 'ignored' : status === 'conditional' ? 'success' : status}`, title: tooltip ? textOf(tooltip) : undefined },
 			' ',
 			icon,
 			' ',
@@ -8474,6 +8477,11 @@ export class EntityDetailEditor extends EditorPane {
 			return;
 		}
 		cardEl.classList.remove('ticket-step-success');
+		if (openWork === NOT_CHECKED) {
+			// UI-257
+			this._updateCardStatusBadge(cardEl, 'not_checked', durationMs ? `${openWork} (${durationText(durationMs)})` : openWork, 'More than half of what you asked for could not be checked: see beside the answer');
+			return;
+		}
 		this._updateCardStatusBadge(cardEl, 'open', durationMs ? `${openWork} (${durationText(durationMs)})` : openWork, 'The card ran, but not all of the work is done or checked: see its answer');
 	}
 
@@ -8717,6 +8725,11 @@ export class EntityDetailEditor extends EditorPane {
 							this._updateCardStatusBadge(cardEl, 'skipped', skippedBadgeText(stepSkipReason(stepRes)), 'This card did not run');
 						} else if (stepRes.status === 'success' && typeof stepRes.details?.openWork === 'string') {
 							this._showOpenWork(cardEl, stepRes.details.openWork, stepRes.durationMs);
+							if (stepRes.details.openWork === DONE_CONDITIONALLY) {
+								// UI-257: the saved words; the card knows whether more than half was not checked
+								cardEl.classList.add('ticket-step-success');
+								this._aiAgentStateWords.get(cardEl)?.();
+							}
 						} else if (stepRes.status === 'success') {
 							cardEl.classList.add('ticket-step-success');
 							this._updateCardStatusBadge(cardEl, 'success', `Done (${durationText(stepRes.durationMs)})`);
@@ -20817,6 +20830,24 @@ ${rawErr}
 			const runList = ticketFolder && !this._isPreviewMode ? this._instantiationService.createInstance(AiAgentRunHistory, {
 				folder: ticketFolder, base: runLogBase(fieldId || fieldLabel), card: fieldLabel, ticket: basename(ticketFolder), saved: () => ({ record, interrupted })
 			}) : undefined;
+			/** UI-257: a run from before its count was saved, with the count from its log. It is only shown, never saved. */
+			let counted: { readonly of: IAiAgentRunRecord; readonly shown: IAiAgentRunRecord } | undefined;
+			const shownRecord = () => {
+				if (!record || !ticketFolder) {
+					return record;
+				}
+				if (counted?.of !== record) {
+					const of = record;
+					counted = { of, shown: of };
+					void withAskedOfLog(this._fileService, ticketFolder, of).then(shown => {
+						if (shown !== of && counted?.of === of && card.isConnected) {
+							counted = { of, shown };
+							showRun();
+						}
+					});
+				}
+				return counted.shown;
+			};
 			/** The run view state now (UI-175: the copy buttons of a running card read it when clicked). */
 			const runViewState = (): IAiAgentRunViewState => {
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
@@ -20835,7 +20866,7 @@ ${rawErr}
 				}
 				// CI-245: the limit the run uses (the same rule as a run), not the raw setting
 				const maxSteps = live?.maxSteps ?? shownAiAgentMaxSteps(templateConfig, ticketConfig);
-				return running && live ? { ...liveRunViewState(live, maxSteps), title: fieldLabel } : { running: false, startError: start?.error, maxSteps, trace: [], notices: [], record, interrupted, notAllowed: notAllowedOf(live), emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
+				return running && live ? { ...liveRunViewState(live, maxSteps), title: fieldLabel } : { running: false, startError: start?.error, maxSteps, trace: [], notices: [], record: shownRecord(), interrupted, notAllowed: notAllowedOf(live), emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
 			/** UI-218: the corner of the card while the run it shows is this card's own (a run of the whole ticket writes its progress there itself). */
 			let corner: 'Starting...' | 'Running...' | undefined;
@@ -20883,7 +20914,7 @@ ${rawErr}
 			/** The corner has the words of the answer below it: "Done conditionally", and (UI-249) "Goal not reached" in place of "Failed". */
 			const sayState = () => {
 				const state = runViewState();
-				const status = !state.running && record ? aiAgentRunStatus(record) : undefined;
+				const status = !state.running && state.record ? aiAgentRunStatus(state.record) : undefined;
 				if (status?.partial && card.classList.contains('ticket-step-success')) {
 					this._showOpenWork(card, status.label, record?.durationMs);
 				} else if (status?.state === 'goal_not_reached' && card.classList.contains('ticket-step-failed')) {

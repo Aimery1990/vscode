@@ -8,7 +8,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { drawKeyed, IKeyedPart } from '../../aiAgent/browser/liveDraw.js';
 import { IRunList, IRunListFacts, runListWords, SHORT_RECORD_ONLY } from '../../aiAgent/common/aiAgentRunList.js';
 import { RUN_RESULT_LABELS, RunResult } from '../../aiAgent/common/aiAgentRunRounds.js';
-import { DONE_CONDITIONALLY } from '../../aiAgent/common/deliveryState.js';
+import { DONE_CONDITIONALLY, NOT_CHECKED } from '../../aiAgent/common/deliveryState.js';
 import { showAnchoredPopup } from './componentCardStyles.js';
 
 /*
@@ -86,13 +86,13 @@ function createRow(id: string, round: boolean, onOpen: () => void): IRow {
 			text(short, f.short ? SHORT_RECORD_ONLY : '');
 			const said = f.open ?? (f.state ? RUN_RESULT_LABELS[f.state] : '');
 			const conditional = f.open === DONE_CONDITIONALLY;
-			const kind = conditional ? 'conditional' : f.open ? 'open' : f.state ?? '';
+			const kind = conditional ? 'conditional' : f.open === NOT_CHECKED ? 'not_checked' : f.open ? 'open' : f.state ?? '';
 			text(word, said);
 			text(steps, w.steps);
 			text(time, w.time);
 			if (result.getAttribute('data-result') !== kind) {
 				result.setAttribute('data-result', kind);
-				icon.className = f.state ? `${ThemeIcon.asClassName(conditional ? Codicon.pass : f.open ? Codicon.warning : RESULT_ICONS[f.state])}${f.state === 'running' ? ' codicon-modifier-spin' : ''}` : '';
+				icon.className = f.state ? `${ThemeIcon.asClassName(conditional ? Codicon.pass : f.open === NOT_CHECKED ? Codicon.question : f.open ? Codicon.warning : RESULT_ICONS[f.state])}${f.state === 'running' ? ' codicon-modifier-spin' : ''}` : '';
 			}
 			el.setAttribute('aria-label', [name, w.when, said, w.steps, w.time, f.short ? SHORT_RECORD_ONLY : ''].filter(Boolean).join(', '));
 		}

@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { NOT_CHECKED } from './deliveryState.js';
 import { IAiAgentRunRecord } from './aiAgentConfig.js';
 import { aiAgentOpenWork } from './aiAgentOutput.js';
 import { whatWasDone } from './aiAgentProgress.js';
@@ -147,7 +148,7 @@ export function buildRunList(logs: readonly IRunLogFacts[], saved: readonly (ISa
 			used.add(i);
 			// (a log from before UI-216 does not say it; the card's saved run does)
 			const f = x.d.rows[x.at].f;
-			if (saved[i]!.open && f.state === 'done') {
+			if (saved[i]!.open && f.state === 'done' && f.open !== NOT_CHECKED) {
 				x.d.rows[x.at].f = { ...f, open: saved[i]!.open };
 			}
 		}

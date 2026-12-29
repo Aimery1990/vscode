@@ -6,6 +6,7 @@ import { applyDelivery } from '../deliveryState.js';
 import { buildFinalEval, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, IntentItemState, isChangeTool, IStepDecision, ProgressLevel, StepVerdict } from '../intentPlan.js';
 import { isSameFile } from '../fileProgress.js';
 import { someNames } from '../restorePoints.js';
+import { askedCounts } from './askedFor.js';
 import { IJob, IJobAttempt, IJobStep, IJobTask, IJudgment, planSteps, ProgressClass, taskOf } from './jobModel.js';
 import { actionWords, changedNames, decisionWords, expectedLines, isNotNeeded, notChecked, planWords, taskStateWords, wholeIds, withNames } from './jobText.js';
 import { inOneLine } from './textParts.js';
@@ -210,7 +211,7 @@ export function timelineOfJob(job: IJob): IIntentTimeline {
 	const timeline: IIntentTimeline = {
 		v: 1, items: tasks.map((t, i) => itemOf(job, t, i + 1)), order: tasks.map((_, i) => i + 1),
 		// (the order of the calls over all tasks: a reader that asks for the new ones gets each of them once)
-		entries: placed.sort((a, b) => a.at - b.at).map(x => x.entry), ...(job.end ? { ended: true } : {})
+		entries: placed.sort((a, b) => a.at - b.at).map(x => x.entry), ...(job.end ? { ended: true, asked: askedCounts(job) } : {})
 	};
 	if (job.end) {
 		timeline.final = buildFinalEval(timeline, undefined);

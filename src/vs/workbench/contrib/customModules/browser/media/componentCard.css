@@ -1914,6 +1914,7 @@ button.acc-select {
 	color: var(--vscode-errorForeground, #f48771);
 }
 .ai-agent-run-result[data-result="open"] .codicon,
+.ai-agent-run-result[data-result="not_checked"] .codicon,
 .ai-agent-run-result[data-result="stopped"] .codicon,
 .ai-agent-run-result[data-result="interrupted"] .codicon {
 	color: var(--vscode-editorWarning-foreground, #d7ba7d);

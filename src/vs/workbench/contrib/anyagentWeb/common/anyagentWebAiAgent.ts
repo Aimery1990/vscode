@@ -66,11 +66,21 @@ export function withoutRunDetailsForWeb(ticket: Record<string, unknown>): Record
 	return { ...ticket, self_defined_data: out };
 }
 
+/** UI-257: a card value of a run that is shown as "Not checked": the page gets what comes out of the rule, not a copy of the rule. */
+export function markedNotCheckedForWeb(value: unknown): unknown {
+	const run = parseAiAgentTicketValue(value);
+	if (!isRecord(run) || !isRecord(run.intent)) {
+		return value;
+	}
+	const marked = { ...run, intent: { ...run.intent, notChecked: true } };
+	return typeof value === 'string' ? JSON.stringify(marked) : marked;
+}
+
 /** AI-07: of the overview of a run only the states of its items: without them the page shows "Done" for a run that left tasks open. */
 function openOf(intent: Record<string, unknown>): Record<string, unknown> {
-	const { ended, items, testsNotRun } = intent;
+	const { ended, items, testsNotRun, notChecked } = intent;
 	return {
-		v: intent.v, ended: !!ended, items: (items as unknown[]).filter(isRecord).map(({ n, state, leftOut }) => ({ n, state, ...(leftOut ? { leftOut: true } : {}) })),
+		v: intent.v, ended: !!ended, ...(notChecked ? { notChecked: true } : {}), items: (items as unknown[]).filter(isRecord).map(({ n, state, leftOut }) => ({ n, state, ...(leftOut ? { leftOut: true } : {}) })),
 		...(Array.isArray(testsNotRun) && testsNotRun.length ? { testsNotRun: testsNotRun.slice(0, 1) } : {})
 	};
 }

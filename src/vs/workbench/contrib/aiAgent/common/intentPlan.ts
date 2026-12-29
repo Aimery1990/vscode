@@ -324,6 +324,8 @@ export interface IIntentTimeline {
 	goals?: IGoalRecord[];
 	/** The run ended (the item states are final). */
 	ended?: boolean;
+	/** UI-257: how many things the user asked for, and how many of them could not be checked (askedFor.ts). Runs from before have none. */
+	readonly asked?: { readonly all: number; readonly unseen: number };
 	/** UI-190 */
 	gate?: IGateCounts;
 	final?: IFinalEval;

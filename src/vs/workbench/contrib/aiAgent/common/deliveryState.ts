@@ -107,6 +107,31 @@ export function itemShortfall(it: IIntentItem): string | undefined {
 /** UI-243: everything asked for is done, and a few things could not be checked. It is shown like "Done", in a calmer form: nobody has to repair anything. */
 export const DONE_CONDITIONALLY = 'Done conditionally';
 
+/** UI-257: the same, but more than half of what the user asked for could not be checked: nobody knows whether it is right. */
+export const NOT_CHECKED = 'Not checked';
+
+/** How many things the user asked for, and how many of them could not be checked. */
+export interface IAskedCounts { readonly all: number; readonly unseen: number }
+
+/** The rule, for every place that shows it (the website gets what comes out of it). Exactly half is not more than half. */
+export const isMostlyUnchecked = ({ all, unseen }: IAskedCounts) => unseen * 2 > all;
+
+/** `runShortfall` as the user reads it. What is saved, and what a workflow gets, keeps the words of `runShortfall`. */
+export function shownShortfall({ intent, job }: { readonly intent?: IIntentTimeline; readonly job?: unknown }): string | undefined {
+	const open = runShortfall(intent);
+	// (a run from before the agent engine has no list of what was asked for: its items are it)
+	const asked = intent?.asked ?? (intent && !job ? { all: intent.items.length, unseen: intent.items.filter(it => it.state === 'unchecked').length } : undefined);
+	return open === DONE_CONDITIONALLY && asked && isMostlyUnchecked(asked) ? NOT_CHECKED : open;
+}
+
+/** The words of a run that are saved, for those the user reads. */
+export const savedShortfall = (shown: string | undefined) => shown === NOT_CHECKED ? DONE_CONDITIONALLY : shown;
+
+/** A saved run with the count that runs from before UI-257 do not have (from the log of the run). The saved one stays as it is. */
+export function withAsked<T extends { readonly intent?: IIntentTimeline }>(run: T, asked: IAskedCounts | undefined): T {
+	return asked && run.intent && !run.intent.asked ? { ...run, intent: { ...run.intent, asked } } : run;
+}
+
 /** UI-243: the things to look at of a run that is done conditionally, one line each (ticket.js of the website has the same). */
 export function thingsToLookAt(t: IIntentTimeline | undefined): string[] {
 	return runShortfall(t) !== DONE_CONDITIONALLY ? [] : [

@@ -533,9 +533,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 					if (method === 'getTree') {
 						await this.details.addTreeDetails(answer as Parameters<AnyAgentWebDetails['addTreeDetails']>[0]);
 					} else if (method === 'getTicket' && answer && typeof answer === 'object' && !Array.isArray(answer) && typeof (answer as Record<string, unknown>).ticket_id === 'string') {
-						if ((answer as Record<string, unknown>).overview === true) {
-							answer = await this.details.wholeTicket(answer as Record<string, unknown>);
-						}
+						const ticket = answer as Record<string, unknown>;
+						answer = await (ticket.overview === true ? this.details.wholeTicket(ticket) : this.details.withNotChecked(ticket));
 						await this.details.addTicketDetails(answer as Record<string, unknown>);
 					}
 				} catch {

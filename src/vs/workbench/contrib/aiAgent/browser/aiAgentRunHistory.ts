@@ -17,6 +17,10 @@ import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { buildRunList, IRunList, IRunLogFacts, ISavedRun, savedRunOfProgress, savedRunOfRecord, shortRecordPage } from '../common/aiAgentRunList.js';
 import { parseRunLogLines, parseRunLogName, RUN_LOG_FOLDER, runLogLineOf, shortRecordFile } from '../common/aiAgentRunLog.js';
 import { RunLogRounds, scanRunLog } from '../common/aiAgentRunRounds.js';
+import { DONE_CONDITIONALLY, NOT_CHECKED } from '../common/deliveryState.js';
+import { isNotChecked } from '../common/orchestration/askedFor.js';
+import { jobOfEvents } from '../common/orchestration/jobModel.js';
+import { savedJobOfFile } from './orchestration/savedJob.js';
 import { IAgentPermissionsService } from './agentPermissionsService.js';
 import { hasRunLog, readableLogOfCard, runLogsHeld, runLogText, runLogWriterOf } from './aiAgentRunLogWriter.js';
 import { RunLogProtection } from './runLogProtection.js';
@@ -35,6 +39,32 @@ interface IReadLog {
 	readonly mtime: number;
 }
 const cache = new Map<string, IReadLog>();
+
+/** UI-257: what `shownRounds` read, by file, size and time. */
+const shown = new Map<string, readonly boolean[]>();
+
+/** A round that was done conditionally, as the user reads it: the log has its saved words, and its job says how much was not checked. */
+async function shownRounds(fileService: IFileService, file: URI, size: number, mtime: number, log: RunLogRounds): Promise<RunLogRounds> {
+	if (!log.rounds.some(r => r.open === DONE_CONDITIONALLY)) {
+		return log;
+	}
+	const key = `${file.toString()} ${size} ${mtime}`;
+	let isUnchecked = shown.get(key);
+	if (!isUnchecked) {
+		const events = (await savedJobOfFile(fileService, file).catch(() => undefined))?.events ?? [];
+		isUnchecked = log.rounds.map(r => {
+			const job = r.open === DONE_CONDITIONALLY ? jobOfEvents(events.filter(ev => Date.parse(ev.at) <= Date.parse(r.last))) : undefined;
+			return !!job && isNotChecked(job);
+		});
+		shown.set(key, isUnchecked);
+		if (shown.size > CACHE_MAX) {
+			shown.delete(shown.keys().next().value!);
+		}
+	}
+	const out = log.clone();
+	out.rounds = out.rounds.map((r, i) => isUnchecked[i] ? { ...r, open: NOT_CHECKED } : r);
+	return out;
+}
 
 const message = (err: unknown) => err instanceof Error ? err.message : String(err);
 
@@ -132,7 +162,7 @@ export class AiAgentRunHistory {
 			}
 			const mine = writer?.file === p.stem;
 			try {
-				return { stem: p.stem, order: p.order, running: mine || held(f.resource), rounds: mine ? writer.rounds : await readRunLogRounds(this.fileService, f.resource, f.size, f.mtime) };
+				return { stem: p.stem, order: p.order, running: mine || held(f.resource), rounds: mine ? writer.rounds : await shownRounds(this.fileService, f.resource, f.size, f.mtime, await readRunLogRounds(this.fileService, f.resource, f.size, f.mtime)) };
 			} catch {
 				return undefined; // (it was removed just now)
 			}

@@ -15,6 +15,8 @@ import { IAtWork, beginningNow, isFinalCheck, isListing, jobNow, oneAiNow, stepN
 import { endBoxNow, endBoxOf, IEndBox } from '../../common/orchestration/finalCheck.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, countedCases, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobCase, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
+import { IAskedCounts } from '../../common/deliveryState.js';
+import { askedCounts, isNotChecked } from '../../common/orchestration/askedFor.js';
 import { actionWords, historyLine, IHistoryLine, isDoneConditionally, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
 import { casesFor, countPoints, IPointAtEnd, IStageNow, lastPoint, lookNow, oneStep, POINT_ORDER, pointParts, pointsAtEnd, PointState, pointsFor, pointsOfJob, requirementStands, ITryOf, Stands, STANDS_LABELS, standsCounts, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor, triesOf, worstOf } from '../../common/orchestration/jobStages.js';
 import { isCut, wholeTexts } from '../../common/orchestration/wholeTexts.js';
@@ -239,7 +241,7 @@ const ENDS: Readonly<Record<JobEnd, readonly [IJobVisual, AccPillVariant]>> = {
 	error: [{ icon: Codicon.error, tone: 'bad' }, 'error']
 };
 /** The order of the groups of the list, and of the blocks of a bar with many tasks. */
-const POOL: readonly TaskGroup[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'partly', 'not_done', 'conditional', 'completed', 'cancelled'];
+const POOL: readonly TaskGroup[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'retry', 'draft', 'failed', 'partly', 'not_checked', 'not_done', 'conditional', 'completed', 'cancelled'];
 const NOT_LIVE = 'Interrupted';
 const HISTORY_VISUALS: Readonly<Record<IHistoryLine['kind'], IJobVisual>> = {
 	plan: { icon: Codicon.listTree, tone: 'muted' },
@@ -602,7 +604,7 @@ export class JobView extends Disposable {
 		const { label, why } = jobStateWords(job);
 		const worst = job.end && job.end.state !== 'error' ? worstOf(countPoints(this.atEnd.map(p => p.state))) : undefined;
 		const [visual, variant]: readonly [IJobVisual, AccPillVariant] = worst === 'failed' ? [LEVEL_VISUALS.failed, 'error']
-			: worst === 'not_checked' && job.end!.state !== 'done' ? [LEVEL_VISUALS.not_checked, 'warning'] : isDoneConditionally(job) ? [CONDITIONAL, 'success'] : job.end ? ENDS[job.end.state] : live ? [WORKS, 'accent'] : [INTERRUPTED, 'warning'];
+			: worst === 'not_checked' && job.end!.state !== 'done' || isDoneConditionally(job) && isNotChecked(job) ? [LEVEL_VISUALS.not_checked, 'warning'] : isDoneConditionally(job) ? [CONDITIONAL, 'success'] : job.end ? ENDS[job.end.state] : live ? [WORKS, 'accent'] : [INTERRUPTED, 'warning'];
 		const state = job.end || live ? label : NOT_LIVE;
 		const goal = job.goal || job.request;
 		const { openTab } = this.host;
@@ -626,6 +628,12 @@ export class JobView extends Disposable {
 
 	wholeOfText(text: string): string {
 		return this.wholeOf(text);
+	}
+
+	/** UI-257: how much of what the user asked for could not be checked, when the work is over. */
+	get askedNow(): IAskedCounts | undefined {
+		const job = this.source?.job;
+		return job?.end && askedCounts(job);
 	}
 
 	get hasFailed(): boolean {
@@ -1288,7 +1296,7 @@ export class JobView extends Disposable {
 	private startOf(t: IJobTask): { readonly label: string; readonly note: string; readonly can: boolean } | undefined {
 		const { job, live } = this.screen;
 		const { group } = this.taskWords(t);
-		if (!live || !this.host.startNow || t.startNow || works(t) || ['ready', 'completed', 'conditional', 'partly', 'failed', 'not_done', 'cancelled'].includes(group) || childrenOf(job, t.id).length) {
+		if (!live || !this.host.startNow || t.startNow || works(t) || ['ready', 'completed', 'conditional', 'not_checked', 'partly', 'failed', 'not_done', 'cancelled'].includes(group) || childrenOf(job, t.id).length) {
 			return undefined;
 		}
 		const { why, again } = canStartNow(job, t.id);

@@ -6,8 +6,11 @@ import { timeout } from '../../../../../base/common/async.js';
 import { streamToBuffer } from '../../../../../base/common/buffer.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { IJobRecord, IJobRef } from '../../common/aiAgentProgress.js';
 import { IRunLogLine, LONG_TEXT_LINE, parseRunLogLines, parseRunLogName, RUN_LOG_FOLDER, runLogFiles, withLongTexts } from '../../common/aiAgentRunLog.js';
+import { DONE_CONDITIONALLY, runShortfall, withAsked } from '../../common/deliveryState.js';
+import { askedCounts } from '../../common/orchestration/askedFor.js';
 import { JOB_LINE, jobEventsOf } from '../../common/orchestration/jobLog.js';
 import { IJob, jobCounts, JobEvent, jobOfEvents } from '../../common/orchestration/jobModel.js';
 import { PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
@@ -57,6 +60,15 @@ export async function savedJobOfRun(fileService: IFileService, folder: URI, ref:
 	const name = runLogFiles(ref?.log ?? '').log;
 	// (the name comes from a ticket: it must not lead to a file somewhere else)
 	return ref && parseRunLogName(name) ? savedJobOfFile(fileService, URI.joinPath(folder, ...RUN_LOG_FOLDER, name), ref.id) : undefined;
+}
+
+/** UI-257: a saved run from before its count was saved with it: with the count from its log. Only read when the state it shows depends on it. */
+export async function withAskedOfLog<T extends Pick<IAiAgentRunRecord, 'stopReason' | 'intent' | 'job'>>(fileService: IFileService, folder: URI, run: T): Promise<T> {
+	if (!run.job || run.stopReason !== 'done' || run.intent?.asked || runShortfall(run.intent) !== DONE_CONDITIONALLY) {
+		return run;
+	}
+	const saved = await savedJobOfRun(fileService, folder, run.job).catch(() => undefined);
+	return saved?.job.end ? withAsked(run, askedCounts(saved.job)) : run;
 }
 
 /** The job `id` in a log (undefined: the newest one). */

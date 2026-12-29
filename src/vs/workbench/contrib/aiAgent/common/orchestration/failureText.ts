@@ -3,9 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { STOPPED_REPEATING } from '../approachChange.js';
+import { askedFor, isCaseOf, isOwn, isWrongItself } from './askedFor.js';
 import { caseInWords, faultIn, withoutPlaces } from './caseWords.js';
 import { plain } from './jobGraph.js';
-import { CaseResult, countedCases, IJob, IJobCase, IJobRequirement, outcomeOf } from './jobModel.js';
+import { CaseResult, countedCases, IJob, IJobCase, outcomeOf } from './jobModel.js';
 import { triedIn } from './jobStages.js';
 import { taskStateWords } from './jobText.js';
 import { oneLine } from './textParts.js';
@@ -17,10 +18,7 @@ import { oneLine } from './textParts.js';
  * the saved job, so a card can draw it from there, for older runs too; the error itself stays below it as it was.
  */
 
-/** What every work is looked at for, although nobody asks for it. */
-export const NOTHING_ELSE = 'Nothing else is wrong';
-export const AS_EVER = 'Everything else is as before';
-export const DATA_STAYS = 'The data of the user is still his';
+export { AS_EVER, DATA_STAYS, isCaseOf, NOTHING_ELSE } from './askedFor.js';
 /** Before the reason of the check why it could not try something: the user may have to put that right first. */
 export const COULD_NOT = 'could not be tried: ';
 /** Said once, when the first command is refused that changes something. */
@@ -51,12 +49,6 @@ export interface IRunOutcome {
 	readonly isAllRight?: boolean;
 }
 
-export const isCaseOf = (c: IJobCase, r: IJobRequirement) => {
-	const words = r.quote ?? r.title;
-	// (older runs have only the beginning of a long point)
-	return c.covers === oneLine(words) || c.covers === oneLine(words, 300);
-};
-
 /** Undefined: it is no run of one AI, or it did not begin. */
 export function runOutcome(job: IJob): IRunOutcome | undefined {
 	const [task] = job.tasks;
@@ -64,7 +56,7 @@ export function runOutcome(job: IJob): IRunOutcome | undefined {
 	if (!job.oneAi || !step) {
 		return undefined;
 	}
-	const asked = job.requirements.filter(r => r.state !== 'dropped' && !isOwn(r));
+	const { all: asked, unseen: notSeen } = askedFor(job);
 	// (as on the card: of each case the last time it was tried counts, and what was never tried is not checked)
 	const resultOf = (c: IJobCase) => outcomeOf(triedIn(step, c.id), c.id);
 	const points = (is: (got: CaseResult) => boolean) => job.requirements.filter(r => r.state !== 'dropped').flatMap((r): IOutcomePoint[] => {
@@ -76,7 +68,7 @@ export function runOutcome(job: IJob): IRunOutcome | undefined {
 			return is(got?.got ?? 'not_run') ? [{ id: c.id, text, ...(why ? { why } : {}), ...(isAgain ? { isAgain } : {}) }] : [];
 		});
 		// (no case says anything of it: its own state does)
-		const isWrong = r.state === 'not_met' || r.state === 'partly';
+		const isWrong = isWrongItself(r);
 		if (!all.length && isWrong && is('fail')) {
 			const missing = r.missing ?? r.title;
 			cases.push({ id: r.id, text: withoutPlaces(faultIn(missing) ?? missing) });
@@ -87,7 +79,8 @@ export function runOutcome(job: IJob): IRunOutcome | undefined {
 	const [broken, unchecked] = [points(got => got === 'fail'), points(got => got !== 'fail' && got !== 'pass')];
 	const [wrong, open] = [broken, unchecked].map(all => all.filter(p => p.isAsked));
 	const beside = broken.filter(p => !p.isAsked).reduce((n, p) => n + p.cases.length, 0);
-	const more = open.filter(p => !wrong.some(b => b.id === p.id));
+	// (the same count as in the state of the run)
+	const more = open.filter(p => notSeen.some(r => r.id === p.id));
 	const why = task.state === 'completed' ? undefined : taskStateWords(task).why;
 	const note = step.state === 'unproven' ? step.stateWhy : undefined;
 	const others = `${beside} other ${beside === 1 ? 'thing is' : 'things are'} wrong now.`;
@@ -111,8 +104,6 @@ export function runOutcome(job: IJob): IRunOutcome | undefined {
 	const isStopped = job.notes.some(n => n.text === STOPPED_REPEATING && n.at >= (job.begun ?? ''));
 	return { head, broken, unchecked, missing, ...(note ? { note } : {}), ...(isStopped ? { stopped: STOPPED_REPEATING } : {}), ...(isWithoutCommands ? { isWithoutCommands } : {}), ...(isAllRight ? { isAllRight } : {}) };
 }
-
-const isOwn = (r: IJobRequirement) => [NOTHING_ELSE, AS_EVER, DATA_STAYS].includes(r.quote ?? r.title);
 
 /** So many cases are named one by one; of more, the first of each point. */
 const NAMED = { all: 12, each: 2 };

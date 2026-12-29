@@ -31,8 +31,11 @@ import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifec
 import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
+import { withAskedOfLog } from '../../aiAgent/browser/orchestration/savedJob.js';
+import { pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { aiAgentRunStatus } from '../../aiAgent/common/aiAgentOutput.js';
 import { RUN_LOG_FOLDER } from '../../aiAgent/common/aiAgentRunLog.js';
-import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, copyFieldsWithoutRunDetails, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
+import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, copyFieldsWithoutRunDetails, markedNotCheckedForWeb, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
@@ -275,10 +278,26 @@ export class AnyAgentWebDetails {
 	async wholeTicket(overview: Record<string, unknown>): Promise<Record<string, unknown>> {
 		this.ticketEngine ??= this.instantiationService.createInstance(TicketDataEngine);
 		const data = compactToolData(await this.ticketEngine.getTicketDataForTool(String(overview.workspace_id ?? ''), String(overview.ticket_path ?? overview.ticket_id ?? '')));
-		const whole = withoutRunDetailsForWeb(data as unknown as Record<string, unknown>);
+		const whole = withoutRunDetailsForWeb(await this.withNotChecked({ workspace_id: overview.workspace_id, ticket_path: overview.ticket_path, ...data }));
 		return JSON.stringify(whole).length > MAX_TICKET_CHARS ? overview : whole;
 	}
 	private ticketEngine: TicketDataEngine | undefined;
+
+	/** UI-257: marks the runs of which more than half was not checked. For older runs only their logs say it. */
+	async withNotChecked(ticket: Record<string, unknown>): Promise<Record<string, unknown>> {
+		const { workspace_id, ticket_path, self_defined_data: values } = ticket;
+		const root = await this.workspaceUri(workspace_id);
+		const path = typeof ticket_path === 'string' ? ticket_path : '';
+		if (!root || !path || path.includes('..') || !values || typeof values !== 'object') {
+			return ticket;
+		}
+		const folder = joinPath(root, ...path.split('/').filter(Boolean));
+		const shown = await Promise.all(Object.entries(values).map(async ([name, value]): Promise<[string, unknown]> => {
+			const run = pickAiAgentRunRecord(value);
+			return [name, run && aiAgentRunStatus(await withAskedOfLog(this.fileService, folder, run)).notChecked ? markedNotCheckedForWeb(value) : value];
+		}));
+		return { ...ticket, self_defined_data: Object.fromEntries(shown) };
+	}
 
 	/** Adds the type visual and the Work Log entries (newest first) to a getTicket answer. */
 	async addTicketDetails(result: Record<string, unknown>): Promise<void> {

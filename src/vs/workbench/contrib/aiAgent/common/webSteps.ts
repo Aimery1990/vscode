@@ -45,6 +45,8 @@ export interface IWebStepResult {
 	readonly state: WebResultState;
 	/** UI-229: done, but something of it could not be judged. */
 	readonly conditional?: true;
+	/** UI-257: with `conditional`: more than half of what the user asked for could not be checked. */
+	readonly notChecked?: true;
 	/** UI-230: what is different from the attempt before, in one line. */
 	readonly change?: string;
 	/** 'T3, step 2 "Sign a cookie", attempt 1: 1 of 2 tests passed, 1 failed. Next: Try again' */

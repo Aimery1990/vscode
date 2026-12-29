@@ -22,7 +22,7 @@ import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMe
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
-import { thingsToLookAt } from '../../aiAgent/common/deliveryState.js';
+import { thingsToLookAt, withAsked } from '../../aiAgent/common/deliveryState.js';
 import { NoteTone, noteTone } from '../../aiAgent/common/noteTone.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -1578,7 +1578,7 @@ function jobPanelOf(view: IRunView): JobPanel {
 			runText: () => {
 				const { state } = now();
 				// (its steps are the job)
-				return state.running || !state.record ? '' : formatAiAgentLog({ ...state.record, trace: [] }, state.title);
+				return state.running || !state.record ? '' : formatAiAgentLog({ ...withAsked(state.record, created.asked), trace: [] }, state.title);
 			},
 			read: redraw,
 			shownPath: path => shownPathOf(path, changes()),
@@ -1688,12 +1688,18 @@ function drawRunView(view: IRunView): void {
 	}
 }
 
+/** UI-257: the saved run; what an older one does not say of its checks comes from its log. */
+function shownRecord(view: IRunView): IAiAgentRunRecord | undefined {
+	const { record, running } = view.state;
+	return record && view.job === 'shown' && !running ? withAsked(record, jobPanelOf(view).asked) : record;
+}
+
 function runViewParts(view: IRunView): IKeyedPart[] {
 	const { state } = view;
-	const rec = state.running ? undefined : state.record;
 	const interrupted = state.running ? undefined : state.interrupted;
 	// (first: the step numbers in the answer go to it)
 	const job = view.job = drawJob(view);
+	const rec = state.running ? undefined : shownRecord(view);
 	const parts: IKeyedPart[] = [
 		...(!state.running && state.startError !== undefined ? [stillBy('startError', state.startError, host => renderErrorBox(host, 'The AI Agent could not be started. Please try again.', state.startError))] : []),
 		...(interrupted ? [still('interrupted', job === 'shown', () => interruptedNote(interrupted, !!rec, job === 'shown'))] : []),
@@ -1868,7 +1874,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	const inJob = toLook.length > 0 && looksAreInJob(view, rec);
 	const looks = !inJob && view.kept.opened.has('look');
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob, hasFailed], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob, hasFailed, rec && aiAgentRunStatus(rec).label], () => {
 		let statusPill: HTMLElement;
 		if (state.starting) {
 			statusPill = accPill('Starting', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
@@ -1882,7 +1888,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 			// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
 			const st = aiAgentRunStatus(rec);
 			const good = done && !hasFailed && (!st.partial || !!st.conditional);
-			statusPill = accPill(st.label, good ? 'success' : hasFailed ? 'error' : 'warning', good ? (st.conditional ? Codicon.pass : Codicon.check) : (hasFailed || st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
+			statusPill = accPill(st.label, good ? 'success' : hasFailed ? 'error' : 'warning', good ? (st.conditional ? Codicon.pass : Codicon.check) : st.notChecked && !hasFailed ? Codicon.question : (hasFailed || st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
 		} else {
 			statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 		}
