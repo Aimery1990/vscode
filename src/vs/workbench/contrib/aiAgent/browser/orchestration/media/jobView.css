@@ -337,6 +337,18 @@
 	margin-bottom: auto;
 }
 
+/* UI-251: here a step begins: one line, with its name */
+.job-calls-step {
+	overflow: hidden;
+	font-weight: 600;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.job-calls-step:not(:first-child) {
+	margin-top: 4px;
+}
+
 /* (it stands under each requirement it is for, too: all of it is in its step) */
 .job-req > .job-last-call .job-words,
 .job-calls-now .job-words {

@@ -668,11 +668,11 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, part(1, 'Look at the code', ['R1', 'R2', 'R3', 'R4']), act(1, 1), part(2, 'Build it', ['R1', 'R3']), act(1, 2, 'failed'), act(1, 3, 'failed'), act(1, 4), act(1, 5, 'running'));
 		v.view.draw(s.source());
 		// (closed: only the step it is at, with what it does)
-		assert.deepStrictEqual([v.texts('.job-kind'), v.all('.job-work-step').map(el => el.dataset.workStep), v.all('.job-calls-now .job-last-call').length], [['Checksnot yet', 'Steps2 steps5 actions2 actions failed'], ['2'], 4]);
+		assert.deepStrictEqual([v.texts('.job-kind'), v.all('.job-work-step').map(el => el.dataset.workStep), v.all('.job-calls-now .job-last-call').length], [['Checksnot yet', 'Steps2 steps5 actions2 actions failed'], ['2'], 5]);
 		v.kind('steps');
 		v.kind('checks');
 		assert.deepStrictEqual([rows(), v.texts(`${below}.job-calls-now .job-last-call .job-title`).length, v.all('.job-work-step .job-tone-ok').length], [
-			['Step 1 Look at the codedone1 action2.0 s', 'Step 2 Build itrunning 0:004 actionsnpm run build ran 3 times, 2 of them failed'], 4, 0
+			['Step 1 Look at the codedone1 action2.0 s', 'Step 2 Build itrunning 0:004 actionsnpm run build ran 3 times, 2 of them failed'], 5, 0
 		]);
 		assert.match(plain(v.one('.job-now-line')!), /^Now: Step 2 Build it \u00b7 running a command for 0:00 \u00b7 R1 and R3$/);
 		assert.deepStrictEqual([1, 2, 3].map(n => v.texts(`.job-req[data-req="R${n}"] > .job-done-for .job-aside`)), [['Step 24 actions'], [], ['Step 24 actions']], 'a step for all of them stands only below');
@@ -684,7 +684,7 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, act(1, 5), { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'retry', why: 'x' }, { e: 'attempt', on, n: 2, start: 'retry' }, act(2, 6, 'running', 'npm test'));
 		v.view.draw(s.source());
 		assert.ok(row === v.one(`${below}.job-work-step[data-work-step="2"]`) && (row as HTMLDetailsElement).open);
-		assert.deepStrictEqual(v.all('.job-plan > *').map(el => el.dataset.workStep ?? el.dataset.n ?? el.dataset.step ?? plain(el).replace(/after the check, since .*/, '')), ['1', '2', '1', 'Corrections', '3', 'run command npm test0:00']);
+		assert.deepStrictEqual(v.all('.job-plan > *').map(el => el.dataset.workStep ?? el.dataset.n ?? el.dataset.step ?? plain(el).replace(/after the check, since .*/, '')), ['1', '2', '1', 'Corrections', '3', 'Step 1 Look at the coderun command npm run buildStep 2 Build itrun command npm run buildfailedrun command npm run buildfailedrun command npm run buildrun command npm run buildStep 3 Corrections after the checkrun command npm test0:00']);
 		assert.match(rows()[2], /^Step 3 Corrections after the check/);
 		// a call that is looked for is found in its step
 		assert.ok(v.view.revealCall(1));
@@ -692,6 +692,37 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, { e: 'end', state: 'stopped' });
 		v.view.draw(s.source(false));
 		assert.deepStrictEqual([/stopped/.test(rows()[2]), v.all('.codicon-modifier-spin').length], [true, 0]);
+	});
+
+	test('UI-251: the list of what goes on goes on over the steps, with a line where a step begins; it stays the same list and has the newest calls', () => {
+		const on = 'T1/S1';
+		const s = oneAiJob(false);
+		const v = show(s.source());
+		const act = (n: number, no: number, said?: string): JobEventInput => ({ e: 'action', on, n, no, tool: 'anyagent_read_file', target: `f${no}.ts`, state: 'ok', ...(said ? { said } : {}) });
+		const part = (id: number): JobEventInput => ({ e: 'part', id: `P${id}`, title: `Part ${id}` });
+		const list = () => v.all('.job-calls-now-list > *').map(textOf);
+		s.add(1, part(1), act(1, 1));
+		v.view.draw(s.source());
+		const [box, line] = ['.job-calls-now', '.job-last-call'].map(x => v.one(x));
+		s.add(1, part(2), act(1, 2, 'Part 2.'), act(1, 3, 'And this.'), part(3), act(1, 4));
+		v.view.draw(s.source());
+		assert.ok(box && line && box === v.one('.job-calls-now') && line === v.one('.job-last-call'), 'nothing in it is made again');
+		assert.deepStrictEqual(list(), ['Step 1 Part 1', 'read file f1.ts', 'Step 2 Part 2', 'read file f2.ts', 'And this.', 'read file f3.ts', 'Step 3 Part 3', 'read file f4.ts']);
+		v.kind('steps');
+		assert.strictEqual(list().length, 8, 'the same with the list of the steps open');
+		v.kind('steps');
+		s.add(1, { e: 'report', on, n: 1, by: 'text', text: 'done' }, { e: 'checking', on, n: 1 }, { e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'retry', why: 'x' }, { e: 'attempt', on, n: 2, start: 'retry' }, part(4), act(2, 5));
+		v.view.draw(s.source());
+		assert.deepStrictEqual([list().length, list().slice(-2)], [10, ['Step 4 Part 4', 'read file f5.ts']], 'the corrections come behind the work before');
+		assert.deepStrictEqual(v.all('.job-calls-now').length, 1);
+		for (let no = 6; no <= 206; no++) {
+			s.add(1, part(no), act(2, no));
+		}
+		v.view.draw(s.source());
+		assert.deepStrictEqual([list().length, list()[0], list().at(-1)], [400, 'Step 6 Part 7', 'read file f206.ts'], 'the newest 200 calls');
+		s.add(1, { e: 'end', state: 'stopped' });
+		v.view.draw(s.source(false));
+		assert.strictEqual(v.all('.job-calls-now').length, 0);
 	});
 
 	test('UI-250: where the AI was told to judge its way anew, and what was corrected after the check with what came of it', () => {

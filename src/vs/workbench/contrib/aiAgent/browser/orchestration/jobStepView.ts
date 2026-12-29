@@ -529,7 +529,7 @@ export function workSteps(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyed
 			})] : []),
 			...rows(mine.slice(hidden)),
 			...told.filter(t => !t.steps.length).map(t => toldMark(s, a, t)),
-			...(now && isNewest && !s.isOpen(workStepKey(now.no)) ? callsNow(s, now.actions) : []),
+			...(now && isNewest && !s.isOpen(workStepKey(now.no)) ? workCallsNow(s, all) : []),
 			...(isNewest ? [] : [earlierAttempt(s, task, step, a)])
 		];
 	});
@@ -539,8 +539,9 @@ export const toldTimes = (n: number) => `told to rethink${n > 1 ? ` ${n} times` 
 
 /** UI-248: the step one AI is at, with what it does: seen while the list of the steps is closed. */
 export function workNow(s: IJobScreen): IKeyedPart[] {
-	const now = stepAtWork(stepsOfWork(s.job, s.live));
-	return now ? [workStepRow(s, now), ...(s.isOpen(workStepKey(now.no)) ? [] : callsNow(s, now.actions))] : [];
+	const all = stepsOfWork(s.job, s.live);
+	const now = stepAtWork(all);
+	return now ? [workStepRow(s, now), ...(s.isOpen(workStepKey(now.no)) ? [] : workCallsNow(s, all))] : [];
 }
 
 /** What came out of the work of one AI, and its last check. */
@@ -564,25 +565,47 @@ export const callLine = (s: IJobScreen, a: IJobAction, since = s.callSince(a.no)
 /** So many of the newest calls (all of them are in the row that opens). */
 const NOW_CALLS = 200;
 const NOW_CALLS_SHORT = 30;
+const mostNow = (s: IJobScreen) => s.short ? NOW_CALLS_SHORT : NOW_CALLS;
+
+/** `step`: a line with its name stands above its calls (what it said is not repeated when that is the name). */
+interface ICallsOf { readonly step?: IWorkStep; readonly calls: readonly IJobAction[] }
 
 /**
  * What it does now is seen without opening anything. UI-244: a list that only grows, in a box of one height, so nothing
  * below it moves: what the AI said, and each call on one line. It stays at its end unless the user scrolled up
  * (by its style: column-reverse).
  */
-export function callsNow(s: IJobScreen, calls: readonly IJobAction[]): IKeyedPart[] {
-	return s.live && calls.length ? [{
+export const callsNow = (s: IJobScreen, calls: readonly IJobAction[]) => callsBox(s, [{ calls: calls.slice(-mostNow(s)) }]);
+
+/** UI-251: one AI begins a new step after a call or two, so its list goes on over the steps. */
+function workCallsNow(s: IJobScreen, steps: readonly IWorkStep[]): IKeyedPart[] {
+	const newest: ICallsOf[] = [];
+	for (let i = steps.length - 1, left = mostNow(s); i >= 0 && left > 0; i--) {
+		const calls = steps[i].actions.slice(-left);
+		newest.unshift({ step: steps[i], calls });
+		left -= calls.length;
+	}
+	return callsBox(s, newest);
+}
+
+const stepLine = (w: IWorkStep): IKeyedPart => {
+	const words = `${workStepName(w)} ${w.title}`;
+	return { key: `step ${w.no}`, sig: words, create: () => $('div.job-small.job-calls-step', undefined, words) };
+};
+
+function callsBox(s: IJobScreen, all: readonly ICallsOf[]): IKeyedPart[] {
+	return s.live && all.some(x => x.calls.length) ? [{
 		key: 'calls now', sig: '',
 		create: () => $('div.job-calls-now', { tabindex: '0', role: 'group', 'aria-label': 'What it does now' }, $('div.job-calls-now-list')),
-		update: el => drawKeyed(el.firstElementChild as HTMLElement, calls.slice(-(s.short ? NOW_CALLS_SHORT : NOW_CALLS)).flatMap((a): IKeyedPart[] => {
+		update: el => drawKeyed(el.firstElementChild as HTMLElement, all.flatMap(({ step, calls }) => [...(step ? [stepLine(step)] : []), ...calls.flatMap((a): IKeyedPart[] => {
 			const since = a.state === 'running' ? s.callSince(a.no) : undefined;
 			const words = a.why ?? '';
 			return [
-				...(a.said ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
+				...(a.said && !(a === step?.actions[0] && a.said.trim().replace(/[.:]$/, '') === step.title) ? [{ key: `said ${a.no}`, sig: a.said, create: () => $('div.job-said', undefined, a.said!) }] : []),
 				...(words ? [{ key: `why ${a.no}`, sig: words, create: () => $('div.job-small', undefined, words) }] : []),
 				callLine(s, a, since)
 			];
-		}))
+		})]))
 	}] : [];
 }
 
