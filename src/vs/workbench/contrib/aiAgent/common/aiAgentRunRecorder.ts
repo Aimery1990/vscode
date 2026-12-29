@@ -151,6 +151,11 @@ export class AiAgentRunRecorder {
 		}
 	}
 
+	/** AI-98: something about the run that is no step of it, for whoever reads the log. */
+	note(text: string): void {
+		this.add('notice', { after_step: this.n, text });
+	}
+
 	private talk(place: IRunLogPlace | undefined): ITalk {
 		const key = place ? `${place.role} ${place.task ?? ''}` : '';
 		let t = this.talks.get(key);

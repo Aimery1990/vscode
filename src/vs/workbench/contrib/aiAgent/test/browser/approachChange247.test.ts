@@ -14,6 +14,7 @@ import { effectiveAiAgentConfig, IAiAgentConfig, pickAiAgentRunRecord } from '..
 import { aiAgentRunStatus } from '../../common/aiAgentOutput.js';
 import { IAiAgentProgress, pickAiAgentProgress } from '../../common/aiAgentProgress.js';
 import { IIntentTimeline, IntentTracker, MAX_STALLS_PER_ITEM, timelineText } from '../../common/intentPlan.js';
+import { IRunLogRaw } from '../../common/aiAgentRunRecorder.js';
 import { FileProgress } from '../../common/fileProgress.js';
 import { LOST_REREADS_FREE, NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../../common/repeatFileReads.js';
 import { createLlmAdapter, runAgentLoop } from '../../browser/agentLoopEngine.js';
@@ -53,6 +54,7 @@ suite('CI-247 change the approach and go on', () => {
 		const cred: IAgentCredential = { id: 'c1', name: 'K', providerId: 'custom-openai', customUrl: o.own ? 'http://127.0.0.1:9/v1' : 'https://llm.example.com/v1', createdAt: 0, cachedModels: ['big'] };
 		const calls: string[] = [];
 		const disk = new Map<string, string>();
+		const logged: IRunLogRaw[] = [];
 		const record = await runAiAgentCard({
 			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
@@ -84,9 +86,10 @@ suite('CI-247 change the approach and go on', () => {
 			cardLabel: 'AI Agent', cardKey: `/ws/U1-0001#agent-${Math.random()}`,
 			ticket: { id: 'U1-0001', title: 'T', path: '/U1-0001', folder: '/ws/U1-0001' }, workspace: { folder: '/ws', code: 'U1' },
 			goal: o.goal ?? 'Write out.txt from a.txt.', instructions: '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [], token: CancellationToken.None,
+			runLog: { add: raw => { logged.push(raw); }, setSecret: () => { } },
 			...(o.resume ? { resume: o.resume } : {})
 		});
-		return { record, transport, calls };
+		return { record, transport, calls, logged };
 	}
 	const replans = (t: IIntentTimeline | undefined) => (t?.entries ?? []).flatMap(e => e.k === 'replan' ? [e] : []);
 
@@ -371,7 +374,7 @@ suite('CI-247 change the approach and go on', () => {
 		let folded = 0;
 		const after: string[] = [];
 		const { record, calls, transport } = await runCard({
-			fileChars: 17000,
+			own: true, models: [{ id: 'big', max_model_len: 64000 }], fileChars: 17000,
 			replies: (r, n) => {
 				if (isNotes(r)) {
 					folded++;
@@ -427,26 +430,52 @@ suite('CI-247 change the approach and go on', () => {
 		assert.deepStrictEqual([charsPerToken(3500, 1000), charsPerToken(100, 1000), charsPerToken(9000, 1000), charsPerToken(9000, 0)], [3.5, 1, 4, 1.5]);
 	});
 
-	test('a 1M-context model on the own server does not fold (nor cut) at 160k or 400k characters; a paid one and one of unknown size fold as today', async () => {
-		const many = (r: IRecordedRequest, n: number): ScriptedReply => isNotes(r) ? { text: 'NOTES' } : n < 30 ? { ...read(`/proj/f${n}.txt`, met), usage: { input: Math.ceil(JSON.stringify(r.body).length / 3.5), output: 5 } } as ScriptedReply : { text: 'END' };
-		const models = [{ id: 'big', max_model_len: 1000000 }];
-		const own = await runCard({ own: true, models, fileChars: 17000, replies: many });
-		assert.strictEqual(own.transport.requests.filter(isNotes).length, 0);
-		const size = JSON.stringify(own.transport.requests.at(-1)!.body).length;
-		assert.ok(size > 450000 && size > AGENT_LONG_RUN_STUBS.minRequestChars!, `${size}`);
-		assert.ok(!own.record.notices.some(n => n.includes('shortened')), own.record.notices.join('|'));
-		const paid = await runCard({ models, fileChars: 17000, replies: many });
-		assert.ok(paid.transport.requests.filter(isNotes).length >= 1);
-		const unknown = await runCard({ own: true, fileChars: 17000, replies: many });
-		assert.ok(unknown.transport.requests.filter(isNotes).length >= 1);
-	});
-
 	test('the own server folds when its real context is nearly used', async () => {
 		const { transport } = await runCard({ own: true, models: [{ id: 'big', max_model_len: 100000 }], fileChars: 17000, replies: (r, n) => isNotes(r) ? { text: 'NOTES' } : n < 25 ? { ...read(`/proj/f${n}.txt`, met), usage: { input: Math.ceil(JSON.stringify(r.body).length / 3.5), output: 5 } } as ScriptedReply : { text: 'END' } });
 		const at = transport.requests.findIndex(isNotes);
 		assert.ok(at > 0);
 		const before = JSON.stringify(transport.requests[at - 1].body).length;
 		assert.ok(before > 180000 && before < 230000, `folds after 0.6 x 100k tokens x 3.5 = 210k characters: ${before}`);
+	});
+
+	// ----- AI-98: one size for every model -----
+
+	/** Reads so many files of 17,000 characters (about 4,900 tokens) one after the other; the notes are written when asked for. */
+	const readsFiles = (many: number, refuse?: (tokens: number) => boolean) => (r: IRecordedRequest, n: number): ScriptedReply => {
+		const tokens = Math.ceil(JSON.stringify(r.body).length / 3.5);
+		return refuse?.(tokens) ? { status: 400, error: `prompt is too long: ${tokens} tokens` } : isNotes(r) ? { text: 'NOTES' } : n < many ? { ...read(`/proj/f${n}.txt`, met), usage: { input: tokens, output: 5 } } as ScriptedReply : { text: 'END' };
+	};
+	const sizeOf = (r: IRecordedRequest) => Math.ceil(JSON.stringify(r.body).length / 3.5);
+	const foldedAt = (transport: FakeLlmTransport) => transport.requests.flatMap((r, i) => isNotes(r) && i ? [sizeOf(transport.requests[i - 1])] : []);
+
+	test('AI-98: every model folds at 150k tokens, paid or on the own server, however much it can read; a server that reports less: inside that; its log says so', async () => {
+		const line = (logged: readonly IRunLogRaw[]) => logged.map(l => String(l.line.text ?? '')).filter(text => text.startsWith('Context size'));
+		for (const [o, most, says] of [
+			[{}, 150_000, 'Context size: 150,000 tokens (Default).'],
+			[{ own: true }, 150_000, 'Context size: 150,000 tokens (Default).'],
+			[{ own: true, models: [{ id: 'big', max_model_len: 1_000_000 }] }, 150_000, 'Context size: 150,000 tokens (Default).'],
+			[{ own: true, models: [{ id: 'big', max_model_len: 128_000 }] }, 76_800, 'Context size: inside the 128,000 tokens that the model can read, as its server says.']
+		] as const) {
+			const { transport, logged, record } = await runCard({ ...o, fileChars: 17000, replies: readsFiles(Math.ceil(most / 4500)) });
+			const at = foldedAt(transport);
+			assert.ok(at.length > 0 && at.every(t => t > most - 6000 && t <= most + 6000), `${most}: ${at}`);
+			assert.deepStrictEqual(line(logged), [says]);
+			assert.ok(!record.notices.some(n => n.includes('shortened')), record.notices.join('|'));
+			const notes = transport.requests.findIndex(isNotes);
+			assert.strictEqual(transport.requests[notes].body.model, 'big', 'the picked model writes the notes');
+			// the files read last are whole in the request after the fold
+			const after = JSON.stringify(transport.requests[notes + 1].body);
+			const whole = transport.requests.slice(0, notes).map((_, i) => `/proj/f${i}.txt`).filter(p => after.split(`${p} `).length > 500);
+			assert.ok(whole.length >= 3 && whole.at(-1) === `/proj/f${notes - 1}.txt`, `${whole}`);
+		}
+	});
+
+	test('AI-98: a provider that refuses a request as too long: the run goes on and folds before that size from then on', async () => {
+		const { transport, record } = await runCard({ fileChars: 17000, replies: readsFiles(60, tokens => tokens > 64_000) });
+		assert.strictEqual(record.stopReason, 'done');
+		const refused = transport.requests.filter(r => sizeOf(r) > 64_000);
+		assert.strictEqual(refused.length, 1, `refused once, not at every fold: ${refused.length}`);
+		assert.ok(foldedAt(transport).slice(1).every(t => t < 48_000), `${foldedAt(transport)}`);
 	});
 
 	// ----- Continue -----

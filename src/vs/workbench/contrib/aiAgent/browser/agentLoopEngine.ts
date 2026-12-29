@@ -14,7 +14,7 @@ import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool,
 import { cutMiddle } from '../common/orchestration/textParts.js';
 import { WRITTEN_CALL_LAST, WRITTEN_CALL_NOTICE, WRITTEN_CALLS_ASKED, writtenCallIn, writtenCallMessage, writtenCallsError } from '../common/writtenCalls.js';
 import { hash } from '../../../../base/common/hash.js';
-import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
+import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, foldAtMost, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
 import { askedNotice, ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_NEW, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText, STOPPED_REPEATING, whatDoTheyBringMessage } from '../common/approachChange.js';
 import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, jsonObjectIn, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
 import { commitReminder } from '../common/restorePoints.js';
@@ -126,7 +126,6 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		const c = (had?.cached ?? 0) + (usage.cached ?? 0);
 		byModel[model] = { input: (had?.input ?? 0) + usage.input, output: (had?.output ?? 0) + usage.output, ...(c ? { cached: c } : {}), ...(had?.estimated || usage.estimated ? { estimated: true } : {}) };
 	};
-	const systemProvider = request.systemProvider ?? request.provider;
 	// CI-191: long runs (AI Agent card): stubs, notes, wrap-up and the progress of a run that did not finish
 	const long = request.longRun;
 	const startedAt = Date.now();
@@ -190,7 +189,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let perToken = CHARS_PER_TOKEN_UNKNOWN;
 	const usualInputChars = request.maxInputChars ?? agentInputCharLimit(request.provider.providerId, request.provider.model);
 	const maxInputChars = () => contextChars(usualInputChars, contextTokens, REQUEST_MAX_CONTEXT, perToken);
-	const foldAtChars = () => contextChars(long?.foldAtChars ?? 0, contextTokens, FOLD_AT_CONTEXT, perToken);
+	/** AI-98: the shortest request the provider refused as too long. */
+	let refusedChars = Number.POSITIVE_INFINITY;
+	const foldAtChars = () => Math.min(contextChars(long?.foldAtChars ?? 0, contextTokens, FOLD_AT_CONTEXT, perToken), foldAtMost(refusedChars));
 	const toolResultLimit = request.toolResultLimit ?? AGENT_TOOL_RESULT_MAX_CHARS;
 	/** CI-247: the results of the step that is running: the model gets them whole with the next request. */
 	const stepResults: string[] = [];
@@ -263,20 +264,18 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	const foldIntoNotes = async (): Promise<boolean> => {
 		const base = (long?.baseUserMessage ?? request.userMessage) + planText + (tracker ? tracker.splitPlanBlock() + tracker.goalsBlock() : '');
 		const items = log.slice(foldedUpTo);
-		// CI-247: a late fold is a long one: the model whose context size is known writes its notes itself
-		const notesProvider = contextTokens ? request.provider : systemProvider;
 		const transcript = renderTranscript(items, notesTranscriptFor(foldAtChars()));
 		const notesPrompt = long?.notes?.prompt ?? AGENT_NOTES_SYSTEM_PROMPT;
 		try {
-			const writer = createLlmAdapter({ transport, provider: notesProvider, systemPrompt: notesPrompt, userMessage: buildNotesRequest(base, notes, transcript), tools: [], effort: 'default' });
+			const writer = createLlmAdapter({ transport, provider: request.provider, systemPrompt: notesPrompt, userMessage: buildNotesRequest(base, notes, transcript), tools: [], effort: 'default' });
 			const turn = await writer.runTurn({ token: cts.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } });
 			const usage: IAgentUsage = turn.usage ? { input: turn.usage.input, output: turn.usage.output, ...(turn.usage.cached ? { cached: turn.usage.cached } : {}) } : { input: estimateTokens(notesPrompt) + estimateTokens(transcript), output: estimateTokens(turn.text), estimated: true };
 			input += usage.input;
 			output += usage.output;
 			cached += usage.cached ?? 0;
 			estimated = estimated || !!usage.estimated;
-			countFor(notesProvider.model, usage);
-			emit({ kind: 'usage', step: steps, usage, total: total(), model: notesProvider.model, byModel: { ...byModel } });
+			countFor(request.provider.model, usage);
+			emit({ kind: 'usage', step: steps, usage, total: total(), model: request.provider.model, byModel: { ...byModel } });
 			const text = finalizeNotes(turn.text, long?.notes && long.notes.maxChars * 1.5);
 			if (!text) {
 				throw new Error('The AI model returned empty notes.');
@@ -308,10 +307,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			if (cts.token.isCancellationRequested) {
 				throw err;
 			}
-			countFailed(err, notesProvider.model);
+			countFailed(err, request.provider.model);
 			// (what is refused is usually refused again, but later the steps are other ones: it is asked less and less often)
 			foldBlockedUntil = steps + (err instanceof RefusedError ? 10 * 2 ** refusedNotes++ : 10);
-			notice(`Could not summarize the earlier steps into notes, so the run goes on with the shortened steps.\n\nOriginal error: ${redactSecret(redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey), notesProvider.apiKey)}`);
+			notice(`Could not summarize the earlier steps into notes, so the run goes on with the shortened steps.\n\nOriginal error: ${redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey)}`);
 			return false;
 		}
 	};
@@ -721,6 +720,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (!(err instanceof LlmHttpError) || !isInputTooLongError(err.message, err.status) || cts.token.isCancellationRequested) {
 					throw err;
 				}
+				refusedChars = Math.min(refusedChars, fitted.after);
 				if (fit(Math.floor(fitted.after / 2)).after >= fitted.after) {
 					// nothing left to shorten: another try would be refused the same way
 					throw new InputTooLongError(err.message);

@@ -219,7 +219,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			systemPrompt: run.systemPrompt, tools, toolGroups: run.toolGroups, effort: strengthOf(c.agentEffort), reach: CARD_REACH, toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
 			...(languageRule ? { languageRule } : {}),
 			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, ...(o.contextTokens ? { contextTokens: o.contextTokens } : {}), wrapUp: AGENT_WRAP_UP },
-			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
+			...(routing.active ? { parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 		},
 		limits: { maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY, timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined, maxTotalTokens: c.agentMaxTokens },
 		options: { maxWorkers: c.agentConcurrentTasks, verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },

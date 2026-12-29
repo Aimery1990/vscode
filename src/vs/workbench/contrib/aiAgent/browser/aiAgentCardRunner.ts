@@ -58,6 +58,7 @@ import { agentRoutingFor, defaultModelIdOf } from './agentModelRouting.js';
 import { tierModelsOf } from '../common/modelRouting.js';
 import { runExplore } from './exploreRunner.js';
 import { classifyCommand } from '../common/commandKind.js';
+import { contextSizeOf } from '../common/contextLimits.js';
 import { FileProgress, IFileBeforeAfter, recordChanges, WATCHED_FILES_MAX } from '../common/fileProgress.js';
 import { serverContextTokens } from './modelContext.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
@@ -2012,8 +2013,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		} = run;
 		logged = run.log;
 		lastThinking = run.lastThinking;
-		// CI-247: a model on the user's own server folds its steps into notes only near its real context size
-		const contextTokens = isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined;
+		// CI-247, AI-98: when the steps are folded into notes: the same for every model, but the user's own server may say that it can read less
+		const { tokens: contextTokens, says } = contextSizeOf(model.provider, isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined);
+		run.log(r => r.note(says));
 		/** AI-07: Continue finds the job in the log: a run of a second had ended before its first lines were written and the log had a name. */
 		const logNamed = async () => input.runLog?.name?.() ? undefined : input.runLog?.flush?.();
 		// (how the agent talks to the engine is nothing it did for the user)
@@ -2057,7 +2059,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
 				longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, ...(contextTokens ? { contextTokens } : {}), wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) },
 				// CI-193: the run's own notes are written by the Fast model; several explore calls of a step run together
-				...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
+				...(routing.active ? { parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 			}, {
 				invokeTool: worker.invokeTool,
 				takeToolExchanges: worker.takeToolExchanges,

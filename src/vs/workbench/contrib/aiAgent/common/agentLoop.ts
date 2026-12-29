@@ -202,11 +202,6 @@ export interface IAgentLoopRequest {
 	/** CI-191: long runs (AI Agent card); see agentLongRun.ts. Undefined: none of it (Agent Central). */
 	readonly longRun?: IAgentLongRunOptions;
 	/**
-	 * CI-193: the provider and model of the run's own housekeeping calls (CI-191 notes): the key's Fast model when the
-	 * model is chosen automatically. Undefined: `provider` (as before).
-	 */
-	readonly systemProvider?: IAgentLoopProvider;
-	/**
 	 * CI-193: tools whose calls in one step run at the same time (at most `maxParallel`, default 3), e.g. several
 	 * anyagent_explore calls. Their results go back in the order the model asked. Every other tool runs one by one.
 	 */
@@ -262,7 +257,7 @@ export interface IAgentLongRunOptions {
 	readonly stubs?: IStubOlderToolResults;
 	/** When a request is longer than this (characters) after the stubs, the older steps are folded into notes. */
 	readonly foldAtChars?: number;
-	/** CI-247: the context size (tokens) of a model on the user's own server: it folds much later (contextLimits.ts). */
+	/** CI-247, AI-98: the context (tokens) the limits of the run are parts of: it folds much later than without it (contextLimits.ts). */
 	readonly contextTokens?: number;
 	/** Close to a limit, the model is told to finish now. */
 	readonly wrapUp?: IWrapUpOptions;

@@ -11,7 +11,7 @@ import { cleanOpenAiBase } from './llmProviders/openaiAdapter.js';
  * CI-247: how much a model on the user's own server can read. Its model list says it (vLLM and SGLang: max_model_len;
  * LM Studio: loaded_context_length / max_context_length; llama.cpp: meta.n_ctx; others: context_length or
  * context_window). A server that does not say it (Ollama, which silently drops what does not fit) is unknown, and the
- * run keeps the limits every model has.
+ * run has the limits every model has.
  */
 
 const TIMEOUT_MS = 5000;

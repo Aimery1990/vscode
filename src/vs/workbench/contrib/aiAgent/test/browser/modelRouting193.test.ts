@@ -257,21 +257,12 @@ suite('CI-193 model routing', () => {
 		assert.strictEqual(tokens.steps, 2);
 	});
 
-	test('engine: the notes of a long run are written by systemProvider (the Fast model); without it by the run\'s model', async () => {
-		const main: IAgentLoopProvider = { ...fastProvider, model: STRONG };
-		const script = (r: IRecordedRequest, i: number): ScriptedReply => systemOf(r) === AGENT_NOTES_SYSTEM_PROMPT ? { text: 'NOTES', usage: { input: 500, output: 50 } } : i < 9 ? { tools: [{ name: 'anyagent_read_file', args: { path: `f${i}` }, id: `c${i}` }], usage: { input: 1000, output: 10 } } : { text: 'final', usage: { input: 10, output: 1 } };
-		const long = (n: number) => `file ${n}\n${'x'.repeat(3000)}`;
-		for (const routed of [true, false]) {
-			const transport = new FakeLlmTransport(script);
-			let n = 0;
-			const result = await runAgentLoop(transport, { provider: main, systemPrompt: 'S', userMessage: 'G', tools: [readTool], effort: 'default', maxSteps: 30, longRun: { foldAtChars: 12000 }, ...(routed ? { systemProvider: fastProvider } : {}) }, { invokeTool: async () => ({ text: long(n++) }) }, CancellationToken.None);
-			const notes = transport.requests.filter(r => systemOf(r) === AGENT_NOTES_SYSTEM_PROMPT);
-			assert.ok(notes.length >= 1);
-			assert.ok(notes.every(r => modelOf(r) === (routed ? FAST : STRONG)), `notes on ${routed ? 'the Fast model' : 'the selected model'}`);
-			assert.ok(transport.requests.filter(r => systemOf(r) !== AGENT_NOTES_SYSTEM_PROMPT).every(r => modelOf(r) === STRONG));
-			assert.strictEqual(!!result.usageByModel?.[FAST], routed);
-			assert.strictEqual(result.usageByModel?.[FAST]?.input ?? 0, routed ? 500 * notes.length : 0);
-		}
+	test('engine: the notes of a long run are written by the model of the run, whatever it is (AI-98)', async () => {
+		const script = (r: IRecordedRequest, i: number): ScriptedReply => systemOf(r) === AGENT_NOTES_SYSTEM_PROMPT ? { text: 'NOTES', usage: { input: 500, output: 50 } } : i < 9 ? { tools: [{ name: 'anyagent_read_file', args: { path: `f${i}` }, id: `c${i}` }], usage: { input: 1000, output: 10 } } : { text: 'final', usage: { input: 1000, output: 10 } };
+		const transport = new FakeLlmTransport(script);
+		await runAgentLoop(transport, { provider: { ...fastProvider, model: STRONG }, systemPrompt: 'S', userMessage: 'G', tools: [readTool], effort: 'default', maxSteps: 30, longRun: { foldAtChars: 12000 } }, { invokeTool: async () => ({ text: 'x'.repeat(3000) }) }, CancellationToken.None);
+		assert.ok(transport.requests.some(r => systemOf(r) === AGENT_NOTES_SYSTEM_PROMPT));
+		assert.ok(transport.requests.every(r => modelOf(r) === STRONG));
 	});
 
 	// ---------------------------------------------------------------------------------------------------------

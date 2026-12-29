@@ -145,7 +145,7 @@ suite('AI-66 a card with One AI on the computer', () => {
 		assert.deepStrictEqual([first.looked, first.now], [[26], [26, 'no_progress', true, 1, 4, false]], 'the answers are word for word the same too: it is asked at 6, 12, 18 and 20, and the fifth time is the end');
 		assert.match(String(first.r.output), /^Failed\. What you asked for does not work\.\nAnyAgent stopped the AI: its last calls only repeated what was there before\. [^\n]+\n\nDoes not work:\n- [^]*\n\nWhat the AI said last \(the check did not confirm it\):\nI could not see it\.(?:\n|$)/);
 		const later = await run(['{"new": "line 2 was found", "same": [], "further": true}', 'I cannot say.', 'I cannot say.', NO]);
-		assert.deepStrictEqual([later.looked, later.now.slice(0, 2)], [[26, 33, 33, 39], [39, 'no_progress']], 'a yes, and a reply nobody can read (it is asked for the JSON once more): it goes on, and is looked at again at the next stall');
+		assert.deepStrictEqual([later.looked, later.now.slice(0, 2)], [[26, 32, 32, 38], [38, 'no_progress']], 'a yes, and a reply nobody can read (it is asked for the JSON once more): it goes on, and is looked at again at the next stall');
 	});
 
 	test('AI-89: calls that are never run, for their arguments are no JSON, count as repeats: whoever looks at the last calls sees them too', async () => {

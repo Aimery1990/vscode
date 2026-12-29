@@ -241,7 +241,7 @@ export function messageWithNotes(userMessage: string, notes: string, recentSteps
 
 /**
  * When the request (characters as sent) is longer than this after the stubs, the older part is folded into notes. About
- * 40k tokens: well below every model's input limit, and a step costs at most this much.
+ * 40k tokens: well below every model's input limit. A model whose context size is known folds later (contextLimits.ts).
  */
 export const AGENT_FOLD_AT_CHARS = 160000;
 
