@@ -124,6 +124,47 @@ suite('AI-68 a check that takes long fails again and again', () => {
 	});
 });
 
+suite('AI-83 what the runs of a check gave so far stands beside its result', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const CHECK = 'node ui/check.mjs';
+	const plays = (first: boolean, second: boolean, at: number) => printed(`firstReading {"plays":${first},"currentTime":${at}}\nsecondReading {"plays":${second},"status":"ready"}\nmenu {"items":4}`);
+	const run = (l: LongChecks, text: string, seconds: number, command = CHECK, changed: readonly string[] = []) => { l.result(1, 'anyagent_run_command', { command }, text, seconds * 1000, changed); return l.soFar; };
+	const edit = (l: LongChecks, path: string) => l.result(1, 'anyagent_edit_file', { path }, '{"success":true}', 20, [path]);
+
+	test('from the second run on: what was changed before each, and which values are others than the time before', () => {
+		const l = new LongChecks();
+		assert.strictEqual(run(l, plays(false, false, 0), 200), undefined);
+		edit(l, '/p/src/tts.ts');
+		assert.strictEqual(run(l, plays(true, false, 1.02), 210), [
+			'(AnyAgent note: what the runs of "check.mjs" gave so far, this one at the end, so that nothing is tried twice:',
+			'- run 1, 3 min 20 s: secondReading {"plays":false,"status":"ready"} / menu {"items":4}',
+			'- run 2, 3 min 30 s, after a change of tts.ts: now otherwise: firstReading.plays false -> true, firstReading.currentTime 0 -> not 0)'
+		].join('\n'));
+		edit(l, '/p/src/tts.ts');
+		edit(l, '/p/ui/check.mjs');
+		// (a time or a size is another one in each run)
+		assert.match(run(l, plays(true, false, 1.31), 20, `ONLY=second ${CHECK}`)!, /\n- run 3, check\.mjs \(ONLY=second\), 20 s, after a change of tts\.ts, check\.mjs: the same 4 values as before\)$/);
+	});
+
+	test('nothing for a quick check, a build, a look at whether it can be read, one that goes on, or another check', () => {
+		const l = new LongChecks();
+		const twice = (text: string, seconds: number, command?: string) => [run(l, text, seconds, command), run(l, text, seconds, command)].map(t => !!t);
+		assert.deepStrictEqual([
+			twice(plays(true, true, 1), 12), twice(printed('done'), 60, 'npm run compile'), twice(printed(''), 0.3, 'node --check ui/other.mjs'),
+			twice(JSON.stringify({ success: true, background_id: 'bg1', status: 'running' }), 60, 'node ui/server.mjs')
+		], Array(4).fill([false, false]));
+		assert.strictEqual(run(l, plays(true, true, 1), 60, 'node ui/other.mjs'), undefined);
+	});
+
+	test('it stays short: the last six runs, each in one line', () => {
+		const l = new LongChecks();
+		const all = Array.from({ length: 12 }, (_, i) => { edit(l, `/p/${'x'.repeat(60)}${i}.ts`); return run(l, failsAt(...Array.from({ length: 30 }, (_, k) => `step ${'y'.repeat(200)} ${String.fromCharCode(97 + k % 26)}`)), 100); });
+		assert.deepStrictEqual([all.at(-1)!.split('\n').length, /^- run (\d+)/m.exec(all.at(-1)!)?.[1]], [7, '7']);
+		assert.ok(all.every(t => (t?.length ?? 0) < 2400), String(all.map(t => t?.length)));
+	});
+});
+
 suite('AI-83 for one repair not the whole of a check that takes long', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 

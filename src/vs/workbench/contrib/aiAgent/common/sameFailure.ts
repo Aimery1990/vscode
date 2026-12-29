@@ -252,7 +252,7 @@ export function failingPlaces(command: string, text: string, scripts: readonly s
 }
 
 /** Everything a run printed, as far as its result has it. */
-function shownOf(text: string): string {
+export function shownOf(text: string): string {
 	try {
 		const { stdout, stderr, output_in_files: files } = JSON.parse(text) as Record<string, unknown>;
 		return [stdout, stderr, ...Object.values(files ?? {})].filter(t => typeof t === 'string').join('\n');

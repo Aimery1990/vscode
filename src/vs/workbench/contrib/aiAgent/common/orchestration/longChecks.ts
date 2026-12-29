@@ -5,7 +5,7 @@
 import { runLogDuration } from '../aiAgentRunLog.js';
 import { classifyCommand } from '../commandKind.js';
 import { isSameFile } from '../fileProgress.js';
-import { failingPlaces, readRunCommand, RunWatch } from '../sameFailure.js';
+import { failingPlaces, readRunCommand, RunWatch, shownOf } from '../sameFailure.js';
 import { cutMiddle, inOneLine } from './textParts.js';
 
 /*
@@ -71,6 +71,8 @@ const OWN_LINES = { by: /^(?:node|deno|bun|tsx|python[\d.]*|ruby|php)$/i, ms: 30
 
 /** AI-83: a check that takes so long is not run as a whole for one repair. Told at these runs (one that takes less than half as long is a part, and does not count). `asked`: from this time on it is worth a question. */
 const WHOLE = { long: 30_000, told: [1, 3, 6, 12, 24], asked: 60_000 };
+/** The list of earlier runs: one that takes less than `from` is none (it only reads the check); so many of them are shown, the new one counted too. */
+const TRIED = { from: 1000, shown: 6, chars: 200 };
 /** One that takes less than this share of the whole is a part of it. */
 const PART = 0.8;
 /** The runs of a long check, with a repair of the work before each but the first, at which it is told to look for the cause. */
@@ -105,6 +107,9 @@ interface ILastRun {
 	line: ILine;
 }
 
+/** One run of a check: how it was called, what was changed since the one before it, and what came out. */
+interface ITriedRun { readonly n: number; readonly called: string; readonly ms: number; readonly after: readonly string[]; readonly came: string }
+
 interface ILine { readonly before: readonly string[]; readonly behind: readonly string[] }
 
 /** `key`: with everything that may make it do something else. `called`: for whoever reads it. `beside`: the builds in the line. */
@@ -126,11 +131,15 @@ interface ISeries {
 export class LongChecks {
 	private readonly watch = new RunWatch();
 	private readonly all = new Map<string, ISeries>();
+	/** What the runs of the check gave that the last call ran, from its second run on: whoever repairs in many rounds loses sight of what he tried. */
+	soFar: string | undefined;
 	/** How often a check ran for its whole time, and how long that is. */
 	private readonly whole = new Map<string, { runs: number; ms: number; readonly longest: number }>();
 	/** How often such a check, or a part of it, ran after a repair of the work, the first run counted too. */
 	private readonly tries = new Map<string, { n: number; ms: number; readonly changed: Set<string> }>();
 	private readonly last = new Map<string, ILastRun>();
+	/** The runs of each check, a part of it too, the newest at the end, and what was changed since. */
+	private readonly runs = new Map<string, { n: number; longest: number; list: ITriedRun[]; readonly changed: Set<string>; readonly values: Map<string, string> }>();
 	/** The files that were written or changed as work, by their names, and the short scripts of these that ran. */
 	private readonly written = new Set<string>();
 	private ownScript: { readonly name: string; readonly ms: number } | undefined;
@@ -176,6 +185,7 @@ export class LongChecks {
 	/** The result of a call. `tookMs`: with the time the user took to allow it; `changed`: the files that are different after it. Undefined: there is nothing to say. */
 	result(no: number, tool: string, args: Record<string, unknown>, text: string, tookMs: number, changed: readonly string[], now?: () => IWorkNow): IToldAnew | undefined {
 		const { command, ms, work, goesOn, stopped } = this.note(args, text, tookMs, changed);
+		this.soFar = this.listOf(command, ms, text, work, goesOn);
 		const { masked } = readRunCommand(command);
 		this.all.forEach(s => work.forEach(f => s.changed.add(f)));
 		const check = this.checkOf(command);
@@ -213,6 +223,24 @@ export class LongChecks {
 		const isAgain = s.told++ > 0;
 		const say = (isAgain ? leaveIt : judgeAnew)(check, s, now?.());
 		return { text: say, why: `${say.slice(0, say.indexOf(THAT_TOOK))}${isAgain ? '; told to leave it for now' : ''}` };
+	}
+
+	private listOf(command: string, ms: number, text: string, work: readonly string[], goesOn: boolean): string | undefined {
+		this.runs.forEach(r => work.forEach(f => r.changed.add(nameOf(f))));
+		const check = goesOn || ms < TRIED.from ? undefined : this.checkOf(command);
+		if (!check || BUILDS.some(b => b.test(check))) {
+			return undefined;
+		}
+		const r = this.runs.get(check) ?? { n: 0, longest: 0, list: [], changed: new Set<string>(), values: new Map<string, string>() };
+		this.runs.set(check, r);
+		r.longest = Math.max(r.longest, ms);
+		r.list = [...r.list, { n: ++r.n, called: this.callOf(command, undefined)?.called ?? check, ms, after: [...r.changed], came: cameOut(command, text, check, r.values) }].slice(-TRIED.shown);
+		r.changed.clear();
+		return r.list.length < 2 || r.longest < WHOLE.long ? undefined : [
+			`(AnyAgent note: what the runs of "${check}" gave so far, this one at the end, so that nothing is tried twice:`,
+			// (how it was called only where that is another way than the run before)
+			...r.list.map((t, i) => `- run ${t.n}${t.called === (r.list[i - 1]?.called ?? check) ? '' : `, ${short(t.called.replace(/(?<==)\S*\//g, '.../'), 110)}`}, ${runLogDuration(t.ms)}${t.after.length ? `, after a change of ${someOf(t.after, 3)}` : ''}: ${t.came}`)
+		].join('\n') + ')';
 	}
 
 	/** AI-83: what a call that ran means for the next run of all of a check. */
@@ -536,6 +564,40 @@ function differenceOf(then: ILine, now: ILine): string {
 		return [more.length ? `${at} it there is now ${someOf(more, 3)}` : '', gone.length ? `${at} it there is no more ${someOf(gone, 3)}` : ''].filter(t => t);
 	});
 	return parts.length ? `What differs in the line: ${parts.join('; ')}.` : 'The line is the same as the last time.';
+}
+
+/** "playing": [false, true], paused=0. The numbers count only as nothing or something: times and sizes are others in each run. */
+const VALUE = /(?<![\w.-])["']?([A-Za-z_][\w.-]*)["']?\s*[:=]\s*(\[[^[\]{}]*\]|true\b|false\b|-?\d+(?:\.\d+)?(?![\w.:/-]))/gi;
+const valueOf = (text: string): string | undefined => /^(?:true|false)$/i.test(text) ? text.toLowerCase() : /^-?\d/.test(text) ? Number(text) ? 'not 0' : '0' : undefined;
+
+/** The yes/no values and numbers of an output by their names, each with the first word of its line in front. */
+function valuesIn(lines: readonly string[]): Map<string, string> {
+	const all = new Map<string, string[]>();
+	for (const line of lines) {
+		const label = /^[A-Za-z_][\w.-]*(?=\s*[ {[:])/.exec(line)?.[0];
+		for (const [, name, value] of line.matchAll(VALUE)) {
+			const values = (value.startsWith('[') ? value.slice(1, -1).split(',').map(v => v.trim().replace(/^["']|["']$/g, '')) : [value]).flatMap(v => valueOf(v) ?? []);
+			const key = label && label !== name ? `${label}.${name}` : name;
+			if (values.length) {
+				all.set(key, [...all.get(key) ?? [], ...values]);
+			}
+		}
+	}
+	return new Map([...all].map(([key, values]) => [key, short(values.join(','), 40)]));
+}
+
+/** What came out of a run, as far as the program can read it: which values are others than the last time, else what failed, else its last lines. `known`: the newest value of each name. */
+function cameOut(command: string, text: string, check: string, known: Map<string, string>): string {
+	const exit = /(?<!\\)"exit_code"\s*:\s*(-?\d+)/.exec(text)?.[1];
+	const end = /(?<!\\)"status"\s*:\s*"stopped/.test(text) ? 'stopped before its end' : exit && exit !== '0' ? `ended with ${exit}` : '';
+	const lines = shownOf(text).split(/\r?\n/).map(l => l.trim()).filter(l => /[\p{L}\p{N}]/u.test(l));
+	const values = valuesIn(lines);
+	const both = [...values].filter(([key]) => known.has(key));
+	const others = both.filter(([key, value]) => known.get(key) !== value).map(([key, value]) => `${key} ${known.get(key)} -> ${value}`);
+	values.forEach((value, key) => known.set(key, value));
+	const { places } = failingPlaces(command, text, [check]);
+	const said = others.length ? `now otherwise: ${someOf(others, 4)}` : both.length > 2 ? `the same ${both.length} values as before` : places.length ? someOf(places.map(p => short(p, 80)), 3) : lines.slice(-2).map(l => short(l, 90)).join(' / ');
+	return short([end, said].filter(t => t).join(', ') || 'nothing was printed', TRIED.chars);
 }
 
 /** On a Mac /tmp is /private/tmp, and both names are told. */

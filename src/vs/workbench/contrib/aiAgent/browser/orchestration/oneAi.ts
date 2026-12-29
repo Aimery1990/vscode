@@ -527,7 +527,8 @@ class OneAi {
 			store.add({ e: 'note', text: host.mask(`Deleted while a command ran (${inOneLine([String(call.args.command ?? '')])}): ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`) });
 		}
 		// (AI-83: only a word beside the result, nothing to stop for)
-		return again && again.why === undefined ? { ...outcome, told: [outcome.told, again.text].filter(t => t).join('\n') } : outcome;
+		const beside = outcome.blocked || outcome.notRun ? [] : [again?.why === undefined ? again?.text : undefined, this.longChecks.soFar].filter(t => t);
+		return beside.length ? { ...outcome, told: [outcome.told, ...beside].filter(t => t).join('\n') } : outcome;
 	}
 
 	/** What nobody has begun is known only when the calls say which points they are for. */
