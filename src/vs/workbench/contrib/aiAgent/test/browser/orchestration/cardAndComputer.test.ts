@@ -242,6 +242,18 @@ suite('AI-07 the card and the computer', () => {
 		assert.deepStrictEqual([r.stopReason, card.asked.map(q => q.missing), await on.text('/work/out/a.txt'), await on.text('/work/out/b.txt')], ['done', ['/work/out'], 'red', 'blue']);
 	});
 
+	test('AI-84: code sent as a component goes to the command tool without a question; there a command that leaves the folders is asked about as always', async () => {
+		const on = await computer();
+		const card = store.add(new Card(on));
+		const component: [string, Record<string, unknown>] = ['anyagent_run_component', { type: 'python', config: { pythonCode: 'print(open("a.txt").read())' } }];
+		const r = await card.run({
+			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']) }, answer: () => ({ answer: 'deny' }),
+			work: { T1: [act(component), act(...rewrite('a.txt', 'red')), act(command('put /work/out/a.txt red')), say('It is red.')] }
+		});
+		assert.match(card.readBy('T1', 1), /run this code with anyagent_run_command \(python3 - <<'EOF' \.\.\. EOF\)/);
+		assert.deepStrictEqual([r.stopReason, card.asked.map(q => [q.kind, q.missing]), await on.text('/work/out/a.txt')], ['done', [['folder', '/work/out']], undefined]);
+	});
+
 	test('a test command that leaves the folders is stopped and nobody is asked; it says nothing about the work', async () => {
 		const on = await computer();
 		const card = store.add(new Card(on));

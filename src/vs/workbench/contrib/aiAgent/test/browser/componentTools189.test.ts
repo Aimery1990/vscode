@@ -112,6 +112,23 @@ suite('CI-189 components as tools, one tool list', () => {
 		assert.strictEqual(seen.length, 1, 'refused runs never reach the runtime');
 	});
 
+	test('AI-84: who may run commands is told at once to run its own code as a command; nobody is asked for "Run components"', async () => {
+		const seen: IComponentRunRequest[] = [];
+		store.add(setComponentRunHost({ runComponent: async r => { seen.push(r); return { status: 'success', output: 'ran', durationMs: 3 }; } }));
+		const run = async (type: string, config: Record<string, unknown>, permissions: string[]) => {
+			const c: ICodingToolContext = { allowedFolders: ['/proj'], permissions, who: 'This AI Agent', whereToAdd: 'the card' };
+			const r = JSON.parse((await runComponent({ type, config }, c, (raw, what) => resolveAllowedPath(posix, c, raw, async p => p, what), CancellationToken.None)).text);
+			return [r.missing_permission, r.success, r.error];
+		};
+		const python = { pythonCode: 'import json\nprint(json.load(open("facts.json"))["a"])' };
+		const card = ['files.read', 'files.change', 'commands.run', 'tickets.read'];
+		assert.deepStrictEqual(await run('python', python, card), [undefined, false, 'Not run yet: run this code with anyagent_run_command (python3 - <<\'EOF\' ... EOF). This AI Agent may run commands, so no other permission is needed and nobody has to be asked.']);
+		assert.deepStrictEqual(await run('shell', { shellScript: 'npm test' }, card), [undefined, false, 'Not run yet: run this code with anyagent_run_command. This AI Agent may run commands, so no other permission is needed and nobody has to be asked.']);
+		// (without "Run commands", and for what is no code of its own, it is a missing permission as before)
+		assert.deepStrictEqual((await Promise.all([run('python', python, ['tickets.read']), run('ssh', { sshHost: 'h', sshCommands: ['ls'] }, card), run('git', { gitOperation: 'status' }, card), run('tts', {}, card)])).map(r => r[0]), ['components.run', 'components.run', 'components.run', 'components.run']);
+		assert.deepStrictEqual([seen.length, (await run('python', python, [...card, 'components.run']))[1], seen.length], [0, true, 1]);
+	});
+
 	test('Stop: the token of the call reaches the runtime, which stops only that component', async () => {
 		const cts = store.add(new CancellationTokenSource());
 		let seenToken: CancellationToken | undefined;

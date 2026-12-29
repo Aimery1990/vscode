@@ -461,7 +461,7 @@ export function deniedResultText(r: IPermissionRequest): string {
 }
 
 /** CI-284: what the AI does after a request nobody answered (not a "no" of the user). */
-const NO_ANSWER_ADVICE = 'Go on with the task without it, or in another way that does not need this permission. Do not do the same thing with other tools, Shell, Python or other components, and do not make this call again in this run. At the end, say what you could not do because nobody answered.';
+const NO_ANSWER_ADVICE = 'Go on with the task without it, or in another way that you are allowed to use anyway. Do not get around what is not allowed (with other tools, Shell, Python or other components), and do not make this call again in this run. At the end, say what you could not do because nobody answered.';
 
 /**
  * CI-246: the tool result when nobody answered in time (a protected location): not run, and not a "no" of the user. Like

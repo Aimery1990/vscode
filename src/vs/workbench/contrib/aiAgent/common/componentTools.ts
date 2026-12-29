@@ -178,13 +178,22 @@ export function componentReadsFilesOnly(type: string, config: Readonly<Record<st
 }
 
 /**
+ * AI-84: a Shell or Python run is code written in the call, and the command tool runs it just as well. Whoever may run commands
+ * needs no "Run components" for it: nobody is asked, and the model is told at once which tool to take. The command then goes
+ * through the checks of every command. (A component of a ticket is run with its ticket, never here.)
+ */
+function isForCommandTool(type: string, permissions: readonly string[]): boolean {
+	return /^(?:shell|python)$/i.test(type.trim()) && permissions.includes('commands.run') && !permissions.includes('components.run');
+}
+
+/**
  * CI-202: the permission a refused component run is missing, as the refusal names it: "Read files" for a Shell / Python
  * run that only reads files (none when Read files is ticked: the file tools are the way, nothing is missing), else the
  * first permission that is not ticked. Undefined: it is allowed, or nothing to add.
  */
 export function componentRunMissingPermission(type: string, config: Readonly<Record<string, unknown>>, permissions: readonly string[]): string | undefined {
 	const p = componentRunPolicy(type, config);
-	if (!p.runnable) {
+	if (!p.runnable || isForCommandTool(type, permissions)) {
 		return undefined;
 	}
 	if (permissions.includes('components.run') && !permissions.includes('commands.run') && p.needs.includes('commands.run') && componentReadsFilesOnly(type, config)) {
@@ -198,6 +207,9 @@ export function componentRunProblem(type: string, config: Readonly<Record<string
 	const p = componentRunPolicy(type, config);
 	if (!p.runnable) {
 		return `Not run: the ${type} component cannot run directly: ${p.why}.`;
+	}
+	if (isForCommandTool(type, permissions)) {
+		return `Not run yet: run this code with anyagent_run_command${/python/i.test(type) ? ' (python3 - <<\'EOF\' ... EOF)' : ''}. ${who} may run commands, so no other permission is needed and nobody has to be asked.`;
 	}
 	if (permissions.includes('components.run') && !permissions.includes('commands.run') && p.needs.includes('commands.run') && componentReadsFilesOnly(type, config)) {
 		// CI-202: reading files never needs "Run commands": name "Read files" / the file tools, not commands
