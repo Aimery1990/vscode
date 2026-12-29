@@ -433,8 +433,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			const noProgress = repeated && !repeated.counts ? undefined : noProgressReminder(call.name, text, !!repeated?.counts, !!reminder, call.args);
 			// UI-187: a re-read of a shortened result says so
 			const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
-			const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-			return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.images ? { images: outcome.images } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.protected !== undefined ? { protected: outcome.protected } : {}), ...(outcome.failed ? {} : outcome.made), ...(made.length ? { made } : {}) };
+			return { text, ...(notes.length ? { told: notes.join('\n\n') } : {}), ...(outcome.failed ? { isError: true } : {}), ...(outcome.images ? { images: outcome.images } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.protected !== undefined ? { protected: outcome.protected } : {}), ...(outcome.failed ? {} : outcome.made), ...(made.length ? { made } : {}) };
 		},
 		onEvent: (e, at) => {
 			inJob = !!at;

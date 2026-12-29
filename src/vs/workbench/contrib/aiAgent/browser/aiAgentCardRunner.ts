@@ -1438,7 +1438,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				const remind = !outcome.realChange && !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args, onlyReads) === 'remind';
 				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(noProgress.note) : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
-					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}` };
+					outcome = { ...outcome, told: notes.join('\n\n') };
 				}
 			} else if (!outcome.final) {
 				// CI-247: a submitted answer that was not accepted brings the run no further

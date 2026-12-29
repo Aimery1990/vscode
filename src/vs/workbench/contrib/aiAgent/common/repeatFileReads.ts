@@ -295,6 +295,7 @@ export class NoProgressTracker {
 
 	/** AI-82: something was really changed, by this conversation or by another one: the same call may bring something new. */
 	changed(): void {
+		this.order = undefined;
 		this.same.changed();
 	}
 

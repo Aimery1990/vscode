@@ -971,8 +971,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				// CI-148: binary / cached data left out, long results cut with a note (a no-op on an already prepared text)
 				const prepared = prepareToolResultForModel(outcome.text, toolResultLimit);
-				if (prepared.text !== outcome.text) {
-					outcome = { ...outcome, text: prepared.text };
+				if (prepared.text !== outcome.text || outcome.told) {
+					outcome = { ...outcome, text: outcome.told ? `${prepared.text}\n\n${outcome.told}` : prepared.text, told: undefined };
 				}
 				// CI-218: the first failed call of a tool with a full guide gets that guide once (what it needs, when it needs it)
 				const guide = groupOpts && !call.argsProblem && !outcome.blocked && !outcome.notRun && failedResult(outcome) && !guidesGiven.has(call.name) ? request.tools.find(t => t.name === call.name)?.guide : undefined;

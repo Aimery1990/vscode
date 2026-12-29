@@ -72,7 +72,7 @@ suite('AI-82 almost the same thing again and again', () => {
 				invokeTool: async c => {
 					calls++;
 					const text = picture(c.args as { path: string });
-					return { text: t.onResult(c.name, text, false, c.args, true) === 'remind' ? `${text}\n\n${t.note}` : text };
+					return { text, ...(t.onResult(c.name, text, false, c.args, true) === 'remind' ? { told: t.note } : {}) };
 				},
 				noProgress: { repeated: () => t.repeated, restart: () => t.restart(), bind: h => t.bind(h) }
 			}, CancellationToken.None);
@@ -94,23 +94,47 @@ suite('AI-82 almost the same thing again and again', () => {
 		assert.deepStrictEqual(said(LOOKS.map((a, i) => [LOOK_AT_IMAGE_TOOL, a, picture(a, `2026-12-29T02:${10 + Math.floor(i / 5)}:22.305Z`, `${1600 + Math.floor(i / 5)} x 1000`), true])), [], 'taken again after every fifth look');
 	});
 
-	test('any tool: the lines of a file with another first or last line', () => {
-		assert.deepStrictEqual(said(ranges(20, i => [100 + i, 160 + i])), [[10, 'remind'], [20, 'stalled']]);
+	test('any tool: a part of what was read before, in whatever quotes the numbers stand', () => {
 		const lines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, k) => `${from + k}: line ${(from + k) * 31}`).join('\n');
-		assert.deepStrictEqual(said(Array.from({ length: 23 }, (_, i) => ran(`sed -n '83,93p;153,${200 - i}p' /proj/a.txt | cat -n`, `${lines(83, 93)}\n${lines(153, 200 - i)}`, i))), [[10, 'remind'], [20, 'stalled'], [23, 'stalled']]);
+		const parts = (command: (to: number) => string) => said(Array.from({ length: 23 }, (_, i) => ran(command(200 - i), lines(153, 200 - i), i)));
+		const expected = [[10, 'remind'], [20, 'stalled'], [23, 'stalled']];
+		assert.deepStrictEqual(parts(to => `sed -n '153,${to}p' /proj/a.txt`), expected);
+		assert.deepStrictEqual(parts(to => `sed -n "153,${to}p" /proj/a.txt`), expected);
+		assert.deepStrictEqual(parts(to => `sed -n 153,${to}p /proj/a.txt`), expected);
+		assert.deepStrictEqual(said(Array.from({ length: 23 }, (_, i) => ['show', { path: '/proj/a.txt', text: `from = 153\nto = ${200 - i}\nprint` }, lines(153, 200 - i), true])), expected);
 	});
 
-	test('calls that do something, and short answers: another number may be another piece of work, so it is said later, and it still ends', () => {
+	test('one line further each time brings one new line: it is said late, and it ends', () => {
+		assert.deepStrictEqual(said(ranges(192, i => [100 + i, 160 + i])), [[91, 'remind'], [191, 'stalled']]);
+	});
+
+	test('items one after the other that look nearly the same: another number is another item', () => {
+		const card = (i: number) => JSON.stringify({ title: `Card ${'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[i]}`, ...Object.fromEntries(Array.from({ length: 40 }, (_, k) => [`setting${k}`, k * 3])) }, null, 2);
+		assert.deepStrictEqual(said(Array.from({ length: 25 }, (_, i) => ran(`jq '.cards[${i}]' template.json`, card(i), i))), []);
+		assert.deepStrictEqual(said(Array.from({ length: 40 }, (_, i) => ['get_order', { id: i }, JSON.stringify({ id: i, status: 'open', currency: 'EUR', country: 'DE', paid: false, items: 1, weight: 'light' }), true])), []);
+		const usual = Array.from({ length: 60 }, (_, k) => `"setting${k}": "on",`);
+		assert.deepStrictEqual(said(Array.from({ length: 30 }, (_, i) => ran(`sed -n '${1 + i * 61},${61 + i * 61}p' big.json`, [`"name": "part ${i * 7919}",`, ...usual].join('\n'), i))), []);
+	});
+
+	test('calls that do something, and short answers: another number may be another item, so it is said late, and it still ends', () => {
 		const press = (n: number) => Array.from({ length: n }, (_, i) => ['press_at', { x: 700 + i, y: 294 }, `{"success": true, "pressed": "${700 + i},294"}`] as const);
-		assert.deepStrictEqual(said(press(96)), [[46, 'remind'], [96, 'stalled']]);
-		assert.deepStrictEqual(said(Array.from({ length: 45 }, (_, i) => ran(`node import.mjs --page ${i}`, `page ${i} is in`, i))), []);
-		assert.deepStrictEqual(said(Array.from({ length: 45 }, (_, i) => ran(`grep -c "case ${i} passed" run.log`, '1', i))), []);
+		assert.deepStrictEqual(said(press(191)), [[91, 'remind'], [191, 'stalled']]);
+		assert.deepStrictEqual(said(Array.from({ length: 90 }, (_, i) => ran(`node import.mjs --page ${i}`, `page ${i} is in`, i))), []);
+		assert.deepStrictEqual(said(Array.from({ length: 90 }, (_, i) => ran(`grep -c "case ${i} passed" run.log`, '1', i))), []);
 		assert.deepStrictEqual(said(Array.from({ length: 40 }, (_, i) => ran(`grep -c "case ${i} passed" run.log`, String(i % 7 + 40), i))), [], 'answers that are only a number');
+	});
+
+	test('the same command between things that are new: 60 slides, one after the other', () => {
+		assert.deepStrictEqual(said(Array.from({ length: 60 }, (_, i) => {
+			const shot = { path: '/tmp/s.png' };
+			return [ran('agent-browser press Right', '{"success": true}', i), ran('agent-browser screenshot /tmp/s.png', 'saved', i), [LOOK_AT_IMAGE_TOOL, shot, picture(shot, `2026-12-29T02:08:${i}.305Z`), true] as const];
+		}).flat()), []);
+		assert.deepStrictEqual(said(Array.from({ length: 20 }, (_, i) => ran('agent-browser press Right', '{"success": true}', i))), [[10, 'remind'], [20, 'stalled']], 'and with nothing in between');
 	});
 
 	test('something is done, and the same check looks at it each time: the acts are work', () => {
 		const t = new NoProgressTracker();
-		const calls = Array.from({ length: 9 }, (_, i) => [
+		const calls = Array.from({ length: 30 }, (_, i) => [
 			['set_row', { table: 'T', row: i + 1, state: 'Done' }, `{"success": true, "row": ${i + 1}}`] as const,
 			ran('node check.mjs', 'the table is well formed', i)
 		]).flat();
@@ -120,8 +144,8 @@ suite('AI-82 almost the same thing again and again', () => {
 	test('waiting for something is asked often', () => {
 		const wait = (n: number, command: string, of: (i: number) => string) => Array.from({ length: n }, (_, i) => ran(command, of(i), i));
 		const head = Array.from({ length: 50 }, (_, i) => `loaded part-${i}`).join('\n');
-		assert.deepStrictEqual(said(wait(45, 'sleep 60; tail -50 /tmp/build.log', () => head)), []);
-		assert.deepStrictEqual(said(Array.from({ length: 45 }, (_, i) => [RUN_COMMAND_TOOL, { background_id: 'bg-1', wait_sec: 60 + i }, JSON.stringify({ background_id: 'bg-1', status: 'running', running_sec: 60 * i, stdout: '' }, null, 2)])), []);
+		assert.deepStrictEqual(said(wait(90, 'sleep 60; tail -50 /tmp/build.log', () => head)), []);
+		assert.deepStrictEqual(said(Array.from({ length: 90 }, (_, i) => [RUN_COMMAND_TOOL, { background_id: 'bg-1', wait_sec: 60 + i }, JSON.stringify({ background_id: 'bg-1', status: 'running', running_sec: 60 * i, stdout: '' }, null, 2)])), []);
 	});
 
 	test('the very same command again and again (2026-12-26: 19 times): the name of its output file is nothing new', () => {
@@ -149,6 +173,29 @@ suite('AI-82 almost the same thing again and again', () => {
 		assert.deepStrictEqual(said(Array.from({ length: 40 }, (_, i) => ['get_ticket', { id: `T-${i}` }, `{"id": "T-${i}", "title": "Same title", "status": "To Do"}`, true])), []);
 	});
 
+	test('something new came: from then on only what differs after it is said', () => {
+		const t = new NoProgressTracker();
+		const line = (n: number, i: number) => ran(`sed -n '${n}p' /proj/a.txt`, `line ${n * 31}`, i);
+		assert.deepStrictEqual(said([line(5, 0), ...Array.from({ length: 10 }, (_, i) => line(7, i))], t), [[11, 'remind']]);
+		assert.match(t.note, /You have done the same thing 10 times: .*'7p'/);
+	});
+
+	test('a long result that is cut: the advice stands behind the cut, and the order comes', async () => {
+		const t = new NoProgressTracker();
+		const long = Array.from({ length: 2000 }, (_, i) => `row ${i} of the table`).join('\n');
+		let calls = 0;
+		const transport = new FakeLlmTransport(r => r.body.tools ? { tools: [{ name: 'list_rows', args: { table: 'T', offset: 100 + calls } }] } : { text: 'Done.' });
+		const result = await runAgentLoop(transport, { provider: { providerId: 'custom-openai', model: 'm', apiKey: 'k', baseUrl: 'http://127.0.0.1:1/v1' }, systemPrompt: 'S', userMessage: 'Q', tools: [{ name: 'list_rows', description: 'l', inputSchema: { type: 'object', properties: {} } }], effort: 'default', maxSteps: Infinity, toolResultLimit: 20_000 }, {
+			invokeTool: async c => {
+				calls++;
+				return { text: long, ...(t.onResult(c.name, long, false, c.args, true) === 'remind' ? { told: t.note } : {}) };
+			},
+			noProgress: { repeated: () => t.repeated, restart: () => t.restart(), bind: h => t.bind(h) }
+		}, CancellationToken.None);
+		const told = transport.requests.flatMap(r => r.body.messages as { content: unknown }[]).map(m => String(m.content)).find(m => m.includes('We strongly recommend another way'));
+		assert.deepStrictEqual([result.stopReason, !!told && told.length < 21_000 && told.endsWith('go on.)')], ['no_progress', true]);
+	});
+
 	test('after a real change the same calls are new again', () => {
 		const t = new NoProgressTracker();
 		let n = 10;
@@ -165,12 +212,13 @@ suite('AI-82 almost the same thing again and again', () => {
 		const calls = (from: number, to: number) => LOOKS.slice(from, to).map(a => r.afterCall(LOOK_AT_IMAGE_TOOL, picture(a), false, a));
 		assert.deepStrictEqual([calls(0, 10).indexOf('remind'), /^\(AnyAgent note: You have done almost the same thing 10 times: .* Answer in Chinese\.$/s.test(r.noProgressReminder)], [9, true]);
 		assert.deepStrictEqual([calls(10, 20).indexOf('stalled'), r.repeated?.length], [9, 1]);
-		r.approachChanged();
-		assert.strictEqual(r.repeated, undefined);
 		r.madeChange();
+		assert.strictEqual(r.repeated, undefined, 'a real change takes a waiting order back');
+		r.approachChanged();
 		assert.deepStrictEqual(calls(20, 29), Array.from({ length: 9 }, () => undefined));
 		r.changedElsewhere();
-		assert.deepStrictEqual(calls(29, 38), Array.from({ length: 9 }, () => undefined));
+		assert.deepStrictEqual(calls(29, 39).lastIndexOf('remind'), 9);
+		assert.deepStrictEqual([r.noProgressRow, /If the repeats are needed for this work, go on\.\)/.test(r.noProgressReminder)], ['Note to the AI: its last calls repeated what it already has', true], 'also after the change of approach');
 		const reads = new RepeatedFileReads();
 		const t = new NoProgressTracker();
 		const args = { path: '/proj/a.ts', start_line: 1, end_line: 5 };

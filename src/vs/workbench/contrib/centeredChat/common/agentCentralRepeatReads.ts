@@ -120,14 +120,19 @@ export class AgentCentralRepeatedReads {
 		return this.noProgress.onResult(toolId, resultText, blocked, args, isAgentCentralReadTool(toolId));
 	}
 
+	/** (AI-82: advice about calls that are almost the same leaves it free to go on) */
+	private get hasToAnswer(): boolean {
+		return this.changed && this.noProgress.note === NO_PROGRESS_NOTE;
+	}
+
 	/** The note after calls that brought nothing new, with the answer language: go on; after the change of approach: answer now. */
 	get noProgressReminder(): string {
-		return this.lang(this.changed && this.noProgress.note === NO_PROGRESS_NOTE ? NO_PROGRESS_REMINDER : this.noProgress.note);
+		return this.lang(this.hasToAnswer ? NO_PROGRESS_REMINDER : this.noProgress.note);
 	}
 
 	/** CI-247: the row the chat shows for that note. */
 	get noProgressRow(): string {
-		return this.changed ? 'Reminder to the AI: its last calls brought nothing new, answer now' : 'Note to the AI: its last calls repeated what it already has';
+		return this.hasToAnswer ? 'Reminder to the AI: its last calls brought nothing new, answer now' : 'Note to the AI: its last calls repeated what it already has';
 	}
 
 	/**

@@ -68,6 +68,8 @@ export interface IAgentToolCall {
 /** What a tool call gave back (the text the model reads). */
 export interface IAgentToolOutcome {
 	readonly text: string;
+	/** AI-82: what AnyAgent tells the model about this call: it stands behind the result, also behind one that is cut. */
+	readonly told?: string;
 	readonly isError?: boolean;
 	/** AI-35: pictures the model gets after the results of the step (one it looks at itself). */
 	readonly images?: readonly IAgentImage[];
