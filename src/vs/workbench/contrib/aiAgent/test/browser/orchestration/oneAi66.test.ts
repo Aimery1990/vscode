@@ -620,7 +620,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const runs = b.store.events.flatMap(e => e.e === 'action' && e.tool === RUN_COMMAND_TOOL && e.state !== 'running' ? [[e.state === 'blocked', e.notRun]] : []);
 		assert.deepStrictEqual(runs, [[false, undefined], [true, 'Not run yet (first only the part that is needed)'], [false, undefined]]);
 		assert.strictEqual(b.commands.length, 2);
-		assert.ok(b.sent.some(t => /Not started yet[^]*the whole check once more \(\\"check\.mjs\\", 1 min 0 s, run 2\)/.test(t)));
+		assert.ok(b.sent.some(t => /Not started yet[^]*it is all of \\"check\.mjs[^]* once more \(run 2, 1 min 0 s the last time\)/.test(t)));
 	});
 
 	test('whoever asks for it again after that gets it: a server may only be ready now', async () => {

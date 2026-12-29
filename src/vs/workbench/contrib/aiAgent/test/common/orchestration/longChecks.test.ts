@@ -143,7 +143,7 @@ suite('AI-83 for one repair not the whole of a check that takes long', () => {
 		const all = parts(Array.from({ length: 13 }, () => [195]));
 		// (the fourth and the eighth have the longer word: judge it anew, leave it)
 		assert.deepStrictEqual(at(all), [1, 3, 6, 12]);
-		assert.strictEqual(all[0][1], '(AnyAgent note: "check.mjs" took 3 min 15 s. Read each value it gave beside what was asked for: what it ended with does not show that. When a value is wrong, do not run all of it again while you repair that, run only the part that shows it: an option of the check, one test, or a few lines of your own that do just this step and print its values. All of it runs once more at the end.)');
+		assert.strictEqual(all[0][1], '(AnyAgent note: "check.mjs" took 3 min 15 s. Read each value it gave beside what was asked for: what it ended with does not show that. When a value is wrong, do not run all of it again while you repair that, run only the part that shows it: an option of the check, or a few lines of your own that do just this step and print its values. All of it runs once more at the end.)');
 		assert.match(all[1][1], /^\(AnyAgent note: "check\.mjs" ran 3 times now, 9 min 45 s together\. While you repair one thing, run only the part that shows it: /);
 		assert.ok(all.every(([, t]) => !/fail|did not pass/.test(t)), 'nobody knows here whether it did');
 	});
@@ -170,7 +170,7 @@ suite('AI-83 for one repair not the whole of a check that takes long', () => {
 	});
 });
 
-suite('AI-83 all of a long check once more: asked once whether one step of it is enough', () => {
+suite('AI-83 all of a long check once more: asked what is to be seen from it, and sent again it always runs', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const RUN_IT = 'cd /p && APP=/p node ui/check.mjs dark 2>&1';
@@ -198,14 +198,17 @@ suite('AI-83 all of a long check once more: asked once whether one step of it is
 		const run = (command: string, seconds: number) => l.result(1, 'anyagent_run_command', { command }, done(seconds), seconds * 1000, []);
 		run(RUN_IT, 213);
 		l.result(2, 'anyagent_edit_file', { path: 'a.ts' }, '{}', 20, ['a.ts']);
-		assert.strictEqual(l.before(RUN_IT), 'Not started yet, and nothing else of this command line either: it is the whole check once more ("check.mjs", 3 min 33 s, run 2). What do you want to see from it now? If it is one step, see only that: add an option to the check that runs just this step (a few lines, and from then on each try takes seconds, not 3 min 33 s), or use a short script of your own. Only when everything is repaired and all steps have to be seen, or when the step cannot run alone, send the same command again, with the reason in one line. Then it runs.');
+		assert.strictEqual(l.before(RUN_IT), [
+			'Not started yet, and nothing else of this command line either: it is all of "check.mjs dark (APP=/p)" once more (run 2, 3 min 33 s the last time), after a change of a.ts. What do you want to see from it now? If it is one step, see only that: add an option to the check that runs just this step (a few lines, and from then on each try takes seconds, not 3 min 33 s), or use a short script of your own. Only when everything is repaired and all steps have to be seen, or when the step cannot run alone, send the same command again, with the reason in one line. Then it runs.',
+			'(AnyAgent knows it by the script and its arguments. The line is the same as the last time. If this line is for something else than this check, just send it again.)'
+		].join('\n'));
 		assert.strictEqual(l.before(RUN_IT), undefined);
 		// a short script it wrote itself is named the next time
 		run(RUN_IT, 213);
 		l.result(3, 'anyagent_write_file', { path: '/tmp/one_step.mjs' }, '{}', 20, ['/tmp/one_step.mjs']);
 		run('node /tmp/one_step.mjs', 3);
 		l.result(4, 'anyagent_edit_file', { path: 'a.ts' }, '{}', 20, ['a.ts']);
-		assert.match(l.before(RUN_IT) ?? '', /, run 3\)[^]*, or use a short script of your own, like "one_step\.mjs" \(3\.0 s\) before\. Only when/);
+		assert.match(l.before(RUN_IT) ?? '', /\(run 3, 3 min 33 s the last time\)[^]*, or use a short script of your own, like "one_step\.mjs" \(3\.0 s\) before\. Only when/);
 		run(RUN_IT, 213);
 		l.result(4, 'anyagent_edit_file', { path: 'ui/check.mjs' }, '{}', 20, ['ui/check.mjs']);
 		run(`${RUN_IT} --only autoplay`, 9);
@@ -230,7 +233,7 @@ suite('AI-83 all of a long check once more: asked once whether one step of it is
 	test('a build, an install, a server, a loop that waits and a line that does more work are no script with steps', () => {
 		for (const command of ['make all', 'npm run build', 'npm install', 'npx tsc -p .', 'npm run dev', 'until curl -sf localhost:3000; do sleep 1; done', 'docker compose up -d --build', 'mvn package',
 			'npx playwright test tests/menu.spec.ts', 'python -m pytest tests/test_api.py', 'node --test menu.test.mjs', 'npx eslint check.mjs', 'sleep 90; node status.mjs',
-			'sed -i "" s/a/b/ a.ts && node check.mjs', 'cp b.ts a.ts && node check.mjs', 'echo "{}" > config.json && node check.mjs', 'node check.mjs && git commit -am done', 'cat > check.mjs <<E\nrun()\nE\nnode check.mjs', 'psql shop <<E\nselect 1\nE']) {
+			'sed -i "" s/a/b/ a.ts && node check.mjs', 'cp b.ts a.ts && node check.mjs', 'echo "{}" > config.json && node check.mjs', 'cat > check.mjs <<E\nrun()\nE\nnode check.mjs', 'psql shop <<E\nselect 1\nE']) {
 			assert.deepStrictEqual(askedAt([command, 90], 'a.ts', [command, 90]), [], command);
 		}
 	});
@@ -241,8 +244,9 @@ suite('AI-83 all of a long check once more: asked once whether one step of it is
 		assert.deepStrictEqual(askedAt([RUN_IT, 213], 'a.ts', ['cd /p && export ONLY=autoplay; APP=/p node ui/check.mjs dark', 9]), []);
 		assert.deepStrictEqual(askedAt(['cd /p/a && node test.mjs', 80], 'a.ts', ['cd /p/b && node test.mjs', 80]), []);
 		assert.deepStrictEqual(askedAt(['node test.mjs', 80, '/p/a'], 'a.ts', ['node test.mjs', 80, '/p/b'], 'a.ts', ['node test.mjs', 80, '/p/a']), [5]);
-		// a build in the same line: the time may be that of the build, as long as nobody knows how long that takes
-		assert.deepStrictEqual(askedAt(['npm run build && node quick.mjs', 120], 'a.ts', ['node quick.mjs', 2], 'a.ts', ['npm run build && node quick.mjs', 120]), []);
+		// a build in the same line: its time is taken off when it is known, and what is known of the script alone stays
+		assert.deepStrictEqual(askedAt(['node quick.mjs', 2], 'a.ts', ['npm run build && node quick.mjs', 120], 'a.ts', ['npm run build && node quick.mjs', 120]), []);
+		assert.deepStrictEqual(askedAt(['npm run build && node quick.mjs', 120], 'a.ts', ['npm run build && node quick.mjs', 120], ['npm run build && node quick.mjs', 120], 'a.ts', ['node quick.mjs', 2], ['node quick.mjs', 2], 'a.ts', ['npm run build && node quick.mjs', 120]), [3, 6]);
 		assert.deepStrictEqual(askedAt(['npm run build', 5], ['npm run build && node check.mjs', 120], 'a.ts', ['npm run build && node check.mjs', 120]), [4]);
 		assert.deepStrictEqual(askedAt(['node check.mjs', 212], 'a.ts', ['npm run build && node check.mjs', 225], ['npm run build && node check.mjs', 225], 'a.ts', ['node check.mjs', 212]), [3, 6]);
 		// only a look at whether the script can be read
@@ -264,11 +268,101 @@ suite('AI-83 all of a long check once more: asked once whether one step of it is
 		assert.deepStrictEqual(askedAt([RUN_IT, 213], part, 'a.ts', [RUN_IT, 213]), [4]);
 	});
 
-	test('sent again twice without a part: there is none, and it is not asked any more', () => {
-		const cycle = ['a.ts', ['./build.sh', 90], ['./build.sh', 90]] as const;
-		assert.deepStrictEqual(askedAt(['./build.sh', 90], ...cycle, ...cycle, ...cycle, ...cycle), [3, 6]);
-		const part = ['./build.sh --only css', 4] as const;
-		assert.deepStrictEqual(askedAt(['./build.sh', 90], ...cycle, 'a.ts', ['./build.sh', 90], part, 'a.ts', ['./build.sh', 90], ...cycle, ...cycle), [3, 6, 11, 14]);
+	test('sent again it always runs, also when that was so the last time; after the next change it is asked again', () => {
+		const whole = [RUN_IT, 213] as const;
+		const again = ['a.ts', whole, whole, whole] as const;
+		assert.deepStrictEqual(askedAt(whole, 'ui/check.mjs', whole, whole, ...again, ...again), [3, 6, 10]);
+		// neither to wait for a run nor the tests that ran before anyway are a look at the step
+		for (const no of ['sleep 5; node -e "read()"', 'node --test ui/check.test.mjs', 'npm test', 'tail -5 /tmp/run.log']) {
+			assert.deepStrictEqual(askedAt(whole, 'a.ts', 'ui/check.test.mjs', [no, 6], whole), [5], no);
+		}
+		// (a file that was only looked at is no script of its own)
+		assert.deepStrictEqual(askedAt(whole, 'src/a.ts', ['npx eslint src/a.ts', 4], whole), [4]);
+	});
+
+	test('only when all the rest of the line is known as harmless; what it does not know runs without a word', () => {
+		const CHECK = 'node ui/check.mjs dark';
+		const read = `python3 -c "\nimport json\nd=json.load(open('results/facts.json'))\nfor x in d['savedRuns']: print(x['written'], x['timeMovesForward'])\n"`;
+		const asked = (line: string) => askedAt([line, 220], 'a.ts', [line, 220]).length === 1;
+		for (const line of [
+			`cd /p && ${CHECK}`, `export APP=/p; ${CHECK} | tail -3`, `set -o pipefail; ${CHECK} 2>&1 | tee /tmp/run.log | tail -20`, `${CHECK} > /tmp/a.log 2>&1; echo "EXIT $?" >> /tmp/a.log; tail -4 /tmp/a.log`,
+			`npm run -s build && ${CHECK}`, `npx tsc --noEmit -p . > /tmp/types.txt; ${CHECK}`, `make && ${CHECK}`, `npx eslint ui/check.mjs && ${CHECK}`, `node --check ui/check.mjs && echo OK && ${CHECK}`, `python3 -m py_compile a.py && ${CHECK}`,
+			`${CHECK}; ${read}`, `${CHECK}; python3 - <<'E'\nimport json, re\nprint(json.load(open("facts.json"))["a"])\nE`, `${CHECK} | python3 -m json.tool`, `${CHECK}; node -e 'const f=require("fs");console.log(JSON.parse(f.readFileSync("facts.json","utf8")).a)'`,
+			`${CHECK}; jq .a facts.json; git diff --stat; ls out; awk '{print $1}' /tmp/a.log; pgrep -fl check; exit $?`, `source .venv/bin/activate && ${CHECK}`, `${CHECK}; node ui/check.mjs light`, `(cd /p && ${CHECK})`
+		]) {
+			assert.ok(asked(line), line);
+		}
+		for (const line of [
+			`node seed.mjs && ${CHECK}`, `${CHECK}; node report.mjs`, `node --test a.test.mjs; ${CHECK}`, `npm test && ${CHECK}`, `npm install && ${CHECK}`, `npm run dev & ${CHECK}`, `${CHECK} & echo started`, `sleep 5; ${CHECK}`,
+			`cp b.json a.json && ${CHECK}`, `rm -rf results && ${CHECK}`, `mkdir -p out; ${CHECK}`, `echo '{}' > config.json && ${CHECK}`, `echo '{}' | tee config.json; ${CHECK}`, `${CHECK}; echo done >> notes.md`, `grep a b > c.txt; ${CHECK}`,
+			`curl -s localhost:3000/reset; ${CHECK}`, `docker compose restart; ${CHECK}`, `${CHECK} && git commit -am done`, `for t in dark light; do node ui/check.mjs $t; done`, `node ui/check.mjs $(cat which.txt)`, `source ./settings.sh && ${CHECK}`, `npx eslint --fix ui && ${CHECK}`,
+			`python3 -c "open('a.json','w').write('{}')"; ${CHECK}`, `python3 - <<'E'\nimport subprocess\nsubprocess.run(['x'])\nE\n${CHECK}`, `${CHECK}; python3 -c "import os; os.remove('a')"`, `${CHECK}; node -e 'require("./reset.js")'`, `${CHECK}; node -e 'fetch("http://localhost/reset")'`
+		]) {
+			assert.ok(!asked(line), line);
+		}
+		// one of them ran the check too: nobody can say how much of it was seen, so there is no question before the next run
+		assert.deepStrictEqual(askedAt([CHECK, 220], 'a.ts', [`npm test; ${CHECK}`, 230], [CHECK, 220], 'a.ts', [CHECK, 220]), [6]);
+	});
+
+	test('it says what differs in the line, and what was changed as work: not what the check wrote itself', () => {
+		const l = new LongChecks();
+		const run = (command: string, changed: readonly string[] = []) => l.result(1, 'anyagent_run_command', { command }, done(213), 213_000, changed);
+		run('cd /p && node ui/check.mjs dark 2>&1 | tail -20; cat out/facts.json', ['/p/out/facts.json', '/p/out/1.png']);
+		['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'].forEach(path => l.result(2, 'anyagent_edit_file', { path }, '{}', 20, [path]));
+		l.result(3, 'anyagent_run_command', { command: 'touch out/facts.json' }, printed('', 0, { duration_ms: 5 }), 5, ['/p/out/facts.json']);
+		assert.match(l.before(`cd /p && npm run build && node ui/check.mjs dark 2>&1 | tail -5; cat out/facts.json`) ?? '', /after a change of a\.ts, b\.ts, c\.ts, d\.ts and 1 more\. [^]*What differs in the line: before it there is now npm run build; behind it there is now tail -5; behind it there is no more tail -20\. If this line/);
+	});
+
+	test('the same check in ever new lines, as in a real run: asked about at each whole run after a change', () => {
+		const RUN = 'APP=/p node ui/check.mjs dark 2>&1';
+		const BUILD = 'npm run build 2>&1 | tail -1';
+		const lines = [
+			`cd /p && ${RUN} | tail -20`,
+			`cd /p && ${BUILD} && ${RUN} | tail -6`,
+			`cd /p && node --check ui/check.mjs && echo OK && ${RUN} | tail -3`,
+			`cd /p && ${BUILD} && ${RUN} | tail -3; grep -c "drawn" results/console.log; grep "drawn" results/console.log | tail -12`,
+			`cd /p && ${BUILD} && npm run types 2>&1 | grep -cE "error TS"; node --test out/a.test.js 2>&1 | grep -E "^. (pass|fail)"; ${RUN} | tail -2; echo ---; grep -E "row (draw|load)" results/console.log | tail -25`,
+			`cd /p && ${RUN} | tail -2; python3 -c "\nimport json\nd=json.load(open('results/facts.json'))\nfor x in d['samples']: print(x['t'])\n"`,
+			`cd /p && ${RUN} > /tmp/run.log 2>&1; echo "EXIT $?" >> /tmp/run.log; python3 - <<'E'\nprint(open('results/facts.json').read())\nE`
+		];
+		// (the fifth one runs the unit tests too: that is more than the check, so it runs without a question)
+		for (const first of lines) {
+			const calls = lines.flatMap((line): Call[] => ['ui/check.mjs', 'a.ts', [line, 220], [line, 220]]);
+			assert.deepStrictEqual(askedAt([first, 220], ...calls).map(no => Math.floor((no - 2) / 4)), first === lines[4] ? [1, 2, 3, 5, 6] : [0, 1, 2, 3, 5, 6], first);
+		}
+	});
+
+	test('Continue: what ran before is known, and how long it took', () => {
+		const command = (state: string, ms?: number) => ({ tool: 'anyagent_run_command', target: RUN_IT, state, ...(ms !== undefined ? { ms } : {}) });
+		const edit = (path: string) => ({ tool: 'anyagent_edit_file', target: path, state: 'ok', ms: 20, changed: [path] });
+		const ran = [command('running'), command('ok', 213_000)];
+		const goesOn = (...earlier: { tool: string; target: string; state: string; ms?: number; changed?: string[] }[]) => { const l = new LongChecks(); l.goesOn(earlier); return l; };
+		assert.strictEqual(goesOn(...ran).before(RUN_IT), undefined, 'nothing was changed');
+		assert.match(goesOn(...ran, edit('a.ts')).before(RUN_IT) ?? '', /^Not started yet[^]*\(run 2, 3 min 33 s the last time\), after a change of a\.ts\./);
+		assert.match(goesOn(...ran, edit('ui/check.mjs'), command('blocked'), ...ran, edit('a.ts')).before(RUN_IT) ?? '', /\(run 3, /);
+		assert.strictEqual(goesOn(command('running'), command('failed')).before(RUN_IT), undefined, 'it was stopped: nobody knows how long it takes');
+	});
+
+	test('the first run after a repair, then the third: the advice to look for the cause first, with the numbers', () => {
+		const l = new LongChecks();
+		const run = (command = RUN_IT, seconds = 213) => l.result(1, 'anyagent_run_command', { command }, done(seconds), seconds * 1000, [])?.text ?? '';
+		const edit = (path: string) => l.result(2, 'anyagent_edit_file', { path }, '{}', 20, [path]);
+		assert.match(run(), /Read each value it gave/);
+		edit('ui/check.mjs');
+		assert.strictEqual(run(), '', 'only the check was changed');
+		edit('a.ts');
+		assert.strictEqual(run(`${RUN_IT} --only autoplay`, 20), '(AnyAgent note: "check.mjs" ran again after a repair now, 7 min 26 s together, the last time after a change of a.ts. If what you repaired is still wrong, it is strongly advised to look for the cause before the next repair: let just this step print, in their order, the events, the values before and after them, and every error, also those that the code catches and drops. The fact that shows the cause says what to repair.)');
+		assert.strictEqual(run(`${RUN_IT} --only autoplay`, 20), '', 'nothing was changed since');
+		edit('a.ts');
+		assert.doesNotMatch(run(), /after a repair/);
+		edit('b.ts');
+		assert.match(run(), /ran 3 times after a repair now, .* after a change of b\.ts\./);
+		// quick checks are no matter
+		const quick = new LongChecks();
+		for (let i = 0; i < 5; i++) {
+			assert.strictEqual(quick.result(1, 'anyagent_run_command', { command: 'npm test' }, done(12), 12_000, []), undefined);
+			quick.result(2, 'anyagent_edit_file', { path: 'a.ts' }, '{}', 20, ['a.ts']);
+		}
 	});
 
 	test('in the background: what was changed while it ran counts too, but not what it wrote itself; one that was ended from outside is no run', () => {
@@ -285,7 +379,7 @@ suite('AI-83 all of a long check once more: asked once whether one step of it is
 		run({ command: START, background: true, cwd: '/p' }, goesOn('bg2'));
 		edit();
 		run({ background_id: 'bg2' }, done(213, { background_id: 'bg2', command: START }));
-		assert.match(l.before(START, '/p') ?? '', /^Not started yet[^]*, run 3\)/);
+		assert.match(l.before(START, '/p') ?? '', /^Not started yet[^]*\(run 3, /);
 
 		for (const [exit, status] of [[143, 'failed with exit code 143'], [1, 'stopped as you asked'], [1, 'stopped after the time limit of 300 s']] as const) {
 			const server = new LongChecks();
