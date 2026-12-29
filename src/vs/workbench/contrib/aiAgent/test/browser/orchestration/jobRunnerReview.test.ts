@@ -127,7 +127,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 		const told = () => planOf([
 			{ title: 'Write a', for: ['R1'], done_when: ['a.txt says one'], changes: ['a.txt'] }, { title: 'Name the files', for: ['R2'], output: 'answer', done_when: ['the answer names every changed file'], changes: [] }
 		], { requirements: [{ id: 'R1', title: 'It is red', quote: '', done_when: ['a.txt says one'] }, { id: 'R2', title: 'The changed files', quote: '', done_when: ['the answer names every changed file'] }] });
-		const run = async (writer: readonly (string | object)[], missing = 'ANSWER: b.txt was changed too') => {
+		const run = async (writer: readonly (string | object)[], missing = 'ANSWER: b.txt was changed too', options?: IJobHost['options']) => {
 			const b = bench({}, {
 				planner: told, cases: byLine, writer: (_u, n) => writer[Math.min(n, writer.length - 1)],
 				check: user => {
@@ -137,7 +137,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 				},
 				accept: (_u, n) => ({ requirements: [{ id: 'R1', state: n ? 'met' : 'partly', missing: n ? '' : 'the second page', quote: n ? '' : 'Make it red' }, { id: 'R2', state: n ? 'not_met' : 'partly', missing, quote: 'Say which files you changed' }], left_out: [{ what: 'The final answer with the files', quote: 'Say which files you changed.' }] }),
 				work: { T1: [act(write('a.txt', 'one')), say('a.txt is written.')], T2: [say('I changed a.txt.')], T3: [act(write('a.txt', 'one two')), say('Both are written.')], T4: [say('I changed a.txt and b.txt.')] }
-			}, { request });
+			}, { request, ...(options ? { options } : {}) });
 			return { b, r: await b.run() };
 		};
 
@@ -157,8 +157,11 @@ suite('AI-07 the closed loop: what the review found', () => {
 		assert.ok(/Not finished:[^]*the answer names every changed file/.test(never.r.finalText), never.r.finalText);
 
 		// (AI-81: the model did not answer when it was sent back: the reason is said)
-		const refused = await run(['Nothing special.', { status: 400, error: '{"error":{"message":"I refuse to answer this"}}' }]);
-		assert.match(refused.b.story('note').join('\n'), /The answer could not be corrected: [^]*I refuse to answer this/);
+		const refuses = { status: 400, error: '{"error":{"message":"I refuse to answer this"}}' };
+		const form = { maxWorkers: 1, verifyAnswersByReading: false, answerTool: 'answer' };
+		for (const refused of [await run(['Nothing special.', refuses]), await run([act({ name: 'answer', args: { answer: { text: 'Nothing special.' } } }), refuses], undefined, form)]) {
+			assert.match(refused.b.story('note').join('\n'), /The answer could not be corrected: [^]*I refuse to answer this/);
+		}
 
 		// something in the files is missing: that is work, whatever kind of task the plan had for it
 		const work = await run(['a.txt and b.txt were changed.'], 'the list of the files in a.txt');

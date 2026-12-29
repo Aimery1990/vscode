@@ -9,7 +9,7 @@ import { IAgentLoopProvider, IAgentUsage } from '../common/agentLoop.js';
 import { cleanRequestWords, IRequestWordsInput, REQUEST_WORDS_SYSTEM_PROMPT, REQUEST_WORDS_TIMEOUT_MS, requestWordsMessage, wordsNameTheList } from '../common/requestWords.js';
 import { countsDown } from '../common/permissionRequest.js';
 import { createLlmAdapter } from './agentLoopEngine.js';
-import { ILlmTransport } from './llmProviders/llmHttp.js';
+import { ILlmTransport, paidFor } from './llmProviders/llmHttp.js';
 import { permissionRequests } from './permissionRequests.js';
 
 /*
@@ -53,8 +53,9 @@ export async function fillRequestWords(transport: ILlmTransport, provider: IAgen
 				? { input: turn.usage.input, output: turn.usage.output, ...(turn.usage.cached ? { cached: turn.usage.cached } : {}) }
 				: { input: sent, output: Math.ceil((turn.text || '').length / 4), estimated: true }
 		};
-	} catch {
-		return undefined;
+	} catch (err) {
+		const usage = paidFor(err);
+		return usage ? { provider, usage } : undefined;
 	} finally {
 		mainWindow.clearTimeout(timer);
 		answered.dispose();

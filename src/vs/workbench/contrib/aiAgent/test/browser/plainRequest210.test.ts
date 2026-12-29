@@ -16,6 +16,7 @@ import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
 import { buildOnceRequest, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildRiskRequest, buildShellConfirmRequest, buildWaitRequest, IPermissionRequest } from '../../common/permissionRequest.js';
 import { FACTS_COUNT, placeLine, plainRequest, shortPlace, UNCLEAR_FILES } from '../../common/plainRequest.js';
 import { cleanRequestWords, requestWordsMessage, wordsNameTheList } from '../../common/requestWords.js';
+import { FakeLlmTransport } from './fakeLlmTransport.js';
 
 suite('UI-210 permission requests in plain words', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -156,6 +157,12 @@ suite('UI-210 permission requests in plain words', () => {
 		} finally {
 			host.remove();
 		}
+	});
+
+	test('AI-81: Claude refuses to write the sentence: AnyAgent\'s own title stays, and what it cost counts', async () => {
+		const claude = new FakeLlmTransport([], { words: () => ({ text: 'I would', refused: null, usage: { input: 900, output: 40 } }) });
+		const run = await fillRequestWords(claude, { providerId: 'anthropic', model: 'claude-opus-5-5', apiKey: 'k' }, { request: { ...project('cat a.txt'), id: 'refused1' }, task: 't' }, CancellationToken.None);
+		assert.deepStrictEqual([run?.usage, permissionRequests.aiWords('refused1')], [{ input: 900, output: 40 }, undefined]);
 	});
 
 	test('AnyAgent Web: the same words, made safe; a protected place is not named; the old fields stay', () => {
