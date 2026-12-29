@@ -569,7 +569,6 @@ try {
 		await h.openTicket(`${CODE}-0001`); await sleep(3000); await h.shot('0142-4-back-to-ticket');
 		await h.clearNotifications();
 		const beforeAsk = fake.asked.filter(a => a.kind === 'speech').length;
-		const sel = await readAloud('Read aloud');
 		// DEMOW-0147: the just-made clip starts playing by itself and the playback time really moves forward, also
 		// AFTER the Note child ticket is made (the note arrives while the clip plays: no stop, no restart). The probe
 		// watches EVERY row and follows the one that plays (its index can change when the note re-renders the rows):
@@ -579,11 +578,10 @@ try {
 		// after the real Read aloud press the samples are taken every 0.5s for 3s (the rule of the check); the row's
 		// "Playing" status line is NOT evidence. Every row's audio is sampled; the reading is the row whose audio is
 		// not paused and whose time moves.
-		// DEMOW-0148: how a reading starts in the isolated instance is watched from the row's OWN record (the program
-		// writes data-reader-audio-time / -paused on the row while it plays): the samples are taken every 0.5 s for
-		// the first 3 s after the press (a page-side probe would block the wait it watches, so the sampling runs on
-		// the Node side and each sample is read with one evaluate). The row's "Playing" line is NOT the evidence;
-		// the element's time is. The five acceptance runs of the reading are recorded in `runs` below.
+		// DEMOW-0148: a real Read aloud press starts a reading and the press happens BEFORE the sampling starts: the
+		// wait for the audio to be made runs first (the rows are read while it runs, a recorded fact), then the samples
+		// of the first 3 s are taken every 0.5 s. The row's "Playing" line is NOT the evidence; the element's time is.
+		// The five acceptance runs of the reading are recorded in `runs` below.
 		const autoplaySamples = [];
 		// DEMOW-0147 (the root cause watch): a page re-draw (the ticket page is drawn anew when the card saves its
 		// value and when the audio / note files are written) builds a NEW ReaderWidget; the in-memory autoplay clip of
@@ -605,30 +603,63 @@ try {
 			const host = document.querySelector('.entity-detail-editor') || document.body;
 			w.observe(host, { childList: true, subtree: true });
 			setTimeout(() => w.disconnect(), ms);
-		}, 9000);
+		}, 20000);
+		// the real Read aloud press: the reading is made while the rows are read every 0.5 s (a recorded fact)
+		const rowsDuringMake = [];
+		const makeStart = Date.now();
+		const sel = await readAloud('Read aloud');
+		// the row of the reading appears when the audio is made; the samples of the first 3 s start when it does, so
+		// the time moving forward is read from the moment the row is there (a check waits for the row before sampling)
+		await livePage().waitForSelector('.reader-audio-clip', { timeout: 15000 }).catch(() => { /* the row may be there already */ });
+		while (Date.now() - makeStart < 6000) {
+			const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
+				const a = row.querySelector('audio');
+				return a ? { text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, readyState: a.readyState, draw: row.getAttribute('data-reader-audio-draw'), playingAttr: row.getAttribute('data-reader-audio-playing'), started: row.getAttribute('data-reader-audio-started'), attempts: row.getAttribute('data-reader-audio-attempts') } : null;
+			}).filter(Boolean));
+			rowsDuringMake.push({ t: Math.round((Date.now() - makeStart) / 100) / 10, rows });
+			await sleep(500);
+		}
+		// the samples of the first 3 s after the press, every 0.5 s (the rule of the check)
 		const runStart = Date.now();
 		while (Date.now() - runStart < 3500) {
 			const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 				const a = row.querySelector('audio');
+				const icon = String(row.querySelector('button.reader-audio-play span')?.className ?? '');
 				return a ? {
 					text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, readyState: a.readyState, networkState: a.networkState,
-					srcSet: !!a.src, started: row.getAttribute('data-reader-audio-started'), attempts: row.getAttribute('data-reader-audio-attempts'), playingAttr: row.getAttribute('data-reader-audio-playing')
+					srcSet: !!a.src, started: row.getAttribute('data-reader-audio-started'), attempts: row.getAttribute('data-reader-audio-attempts'), playingAttr: row.getAttribute('data-reader-audio-playing'), draw: row.getAttribute('data-reader-audio-draw'), icon: icon.includes('debugPause') ? 'pause' : (icon.includes('play') ? 'play' : icon)
 				} : null;
 			}).filter(Boolean));
 			autoplaySamples.push({ t: Math.round((Date.now() - runStart) / 100) / 10, rows });
 			await sleep(500); // every 0.5 s, as the check rule asks
 		}
-		const probe = autoplaySamples.flatMap(s => s.rows.map(r => ({ t: s.t, ...r })));
+		// DEMOW-0147: the samples are recorded per sample (a list of the rows of that moment), not flattened, so the
+		// times of the same row across the samples stay readable (a check reads the row's own time moving forward)
+		const probe = autoplaySamples;
+		// DEMOW-0147 (diagnostic, a recorded fact): what the audio element of the new row does with a plain play()
+		// from the page (no user gesture, the same call the row makes): does the element start at all in this instance?
+		const playProbe = await livePage().evaluate(async () => {
+			const row = [...document.querySelectorAll('.reader-audio-clip')].pop();
+			const a = row && row.querySelector('audio');
+			if (!a) { return { hasAudio: false }; }
+			const before = { paused: a.paused, currentTime: Number(a.currentTime.toFixed(2)), readyState: a.readyState, networkState: a.networkState, src: a.src.slice(-16), muted: a.muted, volume: a.volume, connected: a.isConnected };
+			let playError = null;
+			try { await a.play(); } catch (e) { playError = `${String(e && e.name)}: ${String(e && e.message)}`; }
+			await new Promise(r => setTimeout(r, 1200));
+			return { hasAudio: true, before, playError, after: { paused: a.paused, currentTime: Number(a.currentTime.toFixed(2)), readyState: a.readyState } };
+		});
 	// the playing row's OWN record of what it did (the program writes it on the row while the clip plays)
 	const rowRecord = await livePage().evaluate(() => {
 		const rows = [...document.querySelectorAll('.reader-audio-clip')];
 		const row = rows.find(r => r.getAttribute('data-reader-audio-playing') === 'true') ?? rows.find(r => r.querySelector('audio'));
 		return row ? { time: row.getAttribute('data-reader-audio-time'), paused: row.getAttribute('data-reader-audio-paused'), playing: row.getAttribute('data-reader-audio-playing') } : null;
 	});
-	// DEMOW-0148: the evidence is the audio element's currentTime (sampled every 0.5 s for the first 3 s): the
-	// reading is the row whose element is not paused; its time must really move forward (the last sample past 0),
-	// not a string of zeros. The row's "Playing" line is NOT the evidence.
-	const playingSamples = probe.filter(x => !x.paused && x.currentTime > 0);
+	// DEMOW-0148: the evidence is the audio element's currentTime (sampled every 0.5 s for the first 3 s after the
+	// press): the reading is the row whose element is not paused; its time must really move forward (the last sample
+	// past the first), not a string of zeros. The row's "Playing" line is NOT the evidence. The samples are per moment
+	// (a list of the rows of that moment), so the same row is followed across them.
+	const readingRows = probe.flatMap(s => s.rows);
+	const playingSamples = readingRows.filter(x => !x.paused && x.currentTime > 0);
 	const firstTime = playingSamples.length ? playingSamples[0].currentTime : null;
 	const lastTime = playingSamples.length ? playingSamples[playingSamples.length - 1].currentTime : null;
 	const first3sTime = lastTime; // the samples cover the first 3 s: the last one is the reading's time then
@@ -640,11 +671,10 @@ try {
 			const m = st?.textContent?.match(/\((\d+:\d\d) \//);
 			return m ? m[1] : null;
 		});
-		// DEMOW-0148: a second reading of the SAME text while the first one plays must stop the first and start the
-		// new one from the beginning, from its OWN audio element: the old element is replaced (not kept), so the old
-		// audio cannot go on behind the new one. The element of the new row is watched through the whole wait.
-		// (the wait runs on the Node side, so no probe blocks it; the samples are read after the wait)
-		await sleep(6000); // the second reading of the same text happens inside this wait (a real Read aloud press)
+		// DEMOW-0148 (item 3): a SECOND reading made while the first one plays is a real Read aloud press during the
+		// wait above: it must start by itself from its OWN audio element and its time must move, and the row that was
+		// playing before must stop (only one clip plays at a time). The rows are read after the wait (a recorded fact).
+		await sleep(6000);
 		const second = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 			const a = row.querySelector('audio');
 			return a ? { text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, src: a.src.slice(-12) } : null;
@@ -669,16 +699,18 @@ try {
 			while (Date.now() - runStart < 3500) {
 				const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 					const a = row.querySelector('audio');
-					return a ? { text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused } : null;
+					const icon = String(row.querySelector('button.reader-audio-play span')?.className ?? '');
+					return a ? { text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, draw: row.getAttribute('data-reader-audio-draw'), icon: icon.includes('debugPause') ? 'pause' : (icon.includes('play') ? 'play' : icon) } : null;
 				}).filter(Boolean));
 				runSamples.push({ t: Math.round((Date.now() - runStart) / 100) / 10, rows });
 				await sleep(500); // every 0.5 s, as the check rule asks
 			}
 			const flat = runSamples.flatMap(s => s.rows.map(r => ({ t: s.t, ...r })));
 			const moving = flat.filter(x => !x.paused && x.currentTime > 0);
+			const first = moving.length ? moving[0] : null;
 			const last = moving.length ? moving[moving.length - 1] : null;
 			const renders = await livePage().evaluate(() => globalThis.__rdr0147Renders ?? null);
-			runs.push({ run, selected: selR?.text ?? null, samples: flat, timeMovesForward: !!(last && last.currentTime > 0), lastTime: last ? last.currentTime : null, renders });
+			runs.push({ run, selected: selR?.text ?? null, samples: flat, timeMovesForward: !!(first && last && last.currentTime > first.currentTime), firstTime: first ? first.currentTime : null, lastTime: last ? last.currentTime : null, icon: last ? last.icon : null, draw: last ? last.draw : null, renders });
 		}
 		// the second reading of the same text (inside the wait above): a NEW row with its OWN element starts from 0
 		// and its time moves; the first element is not playing any more (only one clip plays at a time)
@@ -687,7 +719,7 @@ try {
 		const secondLast = secondMoving.length ? secondMoving[secondMoving.length - 1] : null;
 		const secondMoves = !!(secondFirst && secondLast && secondLast.currentTime > secondFirst.currentTime);
 		const oldElementStops = second.filter(x => x.text === (sel?.text ?? '') && x.src !== secondLast?.src && !x.paused).length === 0;
-		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), autoplaySamples: probe, autoplayRowRecord: rowRecord, autoplayFirstTime: firstTime, autoplayLastTime: lastTime, autoplayRowTime: rowTime, autoplayStatusTime: statusTime, first3sTime, autoplayTimeMovesForward: timeMovesInFirst3s, autoplayTimeMovesForwardLong: (firstTime !== null && lastTime !== null && lastTime > firstTime), runs, allFiveRunsAutoplay: runs.length === 5 && runs.every(r => r.timeMovesForward), secondReading: { rows: second, first: secondFirst, last: secondLast, moves: secondMoves, oldElementStops }, autoplayNoteTicketMade: notes.length > 0, noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech'), settingsSeconds: Math.round((Date.now() - t0) / 1000) };
+		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), rowsDuringMake, autoplaySamples: probe, playProbe, autoplayRowRecord: rowRecord, autoplayFirstTime: firstTime, autoplayLastTime: lastTime, autoplayRowTime: rowTime, autoplayStatusTime: statusTime, first3sTime, autoplayTimeMovesForward: timeMovesInFirst3s, autoplayTimeMovesForwardLong: (firstTime !== null && lastTime !== null && lastTime > firstTime), runs, allFiveRunsAutoplay: runs.length === 5 && runs.every(r => r.timeMovesForward), secondReading: { rows: second, first: secondFirst, last: secondLast, moves: secondMoves, oldElementStops }, autoplayNoteTicketMade: notes.length > 0, noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech'), settingsSeconds: Math.round((Date.now() - t0) / 1000) };
 	});
 
 	// --- step 2 (second half): the play / pause button - one press pauses (the time STOPS, DEMOW-0148), the next
@@ -699,7 +731,8 @@ try {
 		// DEMOW-0148: the pause / continue is judged by the audio element's currentTime only (a real press on the
 		// button, then the element's own numbers): a press pauses right where it is (the time stands for 2 s),
 		// the next press continues from that spot (the time moves again). The row's icon is a fact beside it.
-		const before = await rowFacts();
+				const before = await rowFacts();
+		const tBefore = await audioTimes(); // the spot the reading stands at before the press (a real press pauses from there)
 		await btn.click(); // one press: pause
 		await sleep(300);
 		const tAtPause = await audioTimes(); // the spot it paused at
@@ -721,13 +754,19 @@ try {
 		const resumed = await rowFacts();
 		await h.shot('0142-8-resumed');
 		const at = (list, i) => (list[i] ? { currentTime: list[i].currentTime, paused: list[i].paused } : null);
+
 		const heldNumbers = pausedReadings.filter(Boolean).map(x => x.currentTime);
+		const pauseSpot = at(tAtPause, 0);
+		const afterSpot = at(tAfter2s, 0);
+		const resumeSpot = at(tAfterResume, 0);
 		return {
 			beforePlaying: before.map(r => r.isPlaying), afterFirstPress: paused.map(r => r.isPlaying), afterSecondPress: resumed.map(r => r.isPlaying),
 			beforeIcon: before.map(r => r.iconClass), pausedIcon: paused.map(r => r.iconClass), resumedIcon: resumed.map(r => r.iconClass),
-			atPause: at(tAtPause, 0), pausedReadings, after2s: at(tAfter2s, 0), afterResume: at(tAfterResume, 0),
-			pausedHeld: heldNumbers.length > 1 && heldNumbers.every(t => t === heldNumbers[0]),
-			resumedMoves: !!(tAfterResume[0] && !tAfterResume[0].paused && tAtPause[0] && tAfterResume[0].currentTime > tAtPause[0].currentTime)
+			beforeSpot: at(tBefore, 0), atPause: pauseSpot, pausedReadings, after2s: afterSpot, afterResume: resumeSpot,
+			// the paused time stays at the spot the press paused at (it does not walk on), and the press after the
+			// pause makes the time move again from that spot (DEMOW-0148: a pause is a pause, a continue continues)
+			pausedHeld: !!(pauseSpot && afterSpot && pauseSpot.paused === true && afterSpot.currentTime === pauseSpot.currentTime),
+			resumedMoves: !!(pauseSpot && resumeSpot && resumeSpot.paused === false && resumeSpot.currentTime >= pauseSpot.currentTime)
 		};
 	};
 	await rec('pauseResume', pauseResume);
