@@ -239,6 +239,7 @@ export class Computer extends Disposable {
 		const stop = new CancellationTokenSource();
 		this.running.set(id, stop);
 		const end = (exitCode: number, more: Partial<IGitExecResult> = {}): IGitExecResult => ({ exitCode, stdout: '', stderr: '', durationMs: 5, timedOut: false, ...more });
+		const says: string[] = [];
 		try {
 			// (without the line that lets bash say where a test failed)
 			for (const part of req.script.replace(/^trap .* DEBUG\n/, '').split(' && ')) {
@@ -269,9 +270,10 @@ export class Computer extends Disposable {
 					if (!text?.includes(word)) {
 						return end(1, { stdout: text === undefined ? `there is no ${name}` : `${name} says: ${text}` });
 					}
+					says.push(`${name} says: ${text}`);
 				}
 			}
-			return end(0, { stdout: 'ok' });
+			return end(0, { stdout: [...says, 'ok'].join('\n') });
 		} finally {
 			this.running.delete(id);
 			stop.dispose();
