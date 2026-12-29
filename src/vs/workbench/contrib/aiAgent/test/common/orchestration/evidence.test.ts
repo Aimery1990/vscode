@@ -190,6 +190,22 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 		assert.deepStrictEqual([bothOf({ call, quote: 'sum: 3' }), bothOf({ call, quote: 'kind: new' }), bothOf({ call: RUN, quote: 'PASS' })], [{ now: 'sum: 3', before: 'sum: 3' }, { now: call.text, before: call.old }, { now: 'PASS' }]);
 	});
 
+	test('AI-95: a line with his own reasons behind it, one that came out only before the work, and the value of another case show nothing', () => {
+		const labels = 'case 1.1: weight: 2 kg\ncase 1.2: weight: 5 kg';
+		const of = (quote: string) => evidenceFor({ call: 1, quote }, [callOf(1, 'node a.js', labels, { old: 'case 1.1: weight: 1.25 kg\ncase 1.2: weight: 5 kg' })], { isFact: false, isRight: true, of: '1.1' });
+		const nowhere = 'the line stands in nothing that came out of your calls';
+		assert.deepStrictEqual([
+			of('case 1.1: weight: 2 kg (the request names this file, so it may change)'), of('case 1.1: weight: 1.25 kg'), of('weight: 1.25 kg'), of('case 1.1: weight: 5 kg'), nameOf(of('case 1.1: weight: 2 kg'))
+		], [nowhere, nowhere, nowhere, nowhere, [1, 'case 1.1: weight: 2 kg']]);
+	});
+
+	test('AI-95: of the heading that the command prints itself he is told to quote what stands below it', () => {
+		const why = (of: string, out: string) => evidenceFor({ call: 1, quote: `case ${of} board:` }, [callOf(1, 'echo "case 2.1 board:"; node board.js; echo "case 2.2 board:"', out)], { isFact: false, isRight: true, of });
+		const out = 'case 2.1 board:\nAnn here since 08:00\ncase 2.2 board:';
+		assert.match(String(why('2.1', out)), /^this is only the heading .* below it$/);
+		assert.strictEqual(why('2.2', out), 'the line stands in the command itself: nothing ran for it');
+	});
+
 	test('the value of another row is not its value, and one that was left out in between is', () => {
 		assert.deepStrictEqual([
 			found('| Ann | 3 |', '| Ann | 4 |\n| Bob | 3 |'), found('Ann, 3', 'Ann\n4\nBob\n3'), found('Ann ... 3', 'Ann | late | 3\nBob | 4'), found('Ann ... 4', 'Ann | late | 3\nBob | 4'), found('kind: red\nsize: 4', 'kind: red\nother: 1\nsize: 4')

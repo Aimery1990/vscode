@@ -92,7 +92,8 @@ One run may show many cases. When the project has a check or tests that cover ma
 The pictures a command makes are put back with everything else: copy them to a temporary folder in the same command, look at them there, and give the number of that look.
 `;
 const RIGHT = `{"right":[{"case":"1.1","seen":"<what came out, copied, in a few words; when it has to be as before: what came out before and what comes out now>"}],`;
-const SHOWN = `"call":3,"quote":"<one line of what came out there, copied exactly, with the name and the value>"`;
+/** AI-95: without the last words of it the model writes its reasons behind the line. Such a line stands nowhere, so the case was not checked, and nobody compared what came out. */
+const SHOWN = `"call":3,"quote":"<one line of what came out there, copied exactly, with the name and the value, and no word of your own>"`;
 
 export const LOOK_REPLY = `When you are through, reply with JSON only, no other text. Every case number of your list is in exactly one of the three lists:
 {"right":[{"case":"1.1",${SHOWN}}],

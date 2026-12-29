@@ -359,6 +359,10 @@ function isOwn(lines: string, call: ILookCall, output: string): boolean {
 	return own.length > 0 && lines.split('\n').map(squash).every(l => !l || countOf(own, l) > 0 && countOf(out, l) <= countOf(own, l));
 }
 
+const ONLY_HEAD = 'this is only the heading your command prints itself: quote a line that came out below it';
+/** AI-95: the command says which case comes, and what ran for it stands below. */
+const isHeadOnly = (lines: string, out: string, of: string | undefined) => of !== undefined && CASE_HEAD.exec(lines)?.[1] === of && !lines.includes('\n') && printedFor(out, of).length > 1;
+
 /** Whether every line comes out of what was there before the call began, and never of something that ran: then it stands there more often. */
 function wasThere(lines: string, { had, what, isCommand }: ILookCall, output: string): boolean {
 	if (!had) {
@@ -398,7 +402,7 @@ export function evidenceFor(shown: IShown | undefined, calls: readonly ILookCall
 			continue;
 		}
 		const { lines = '', out = outputOf(call).text } = found;
-		const not = found.why ?? (isOwn(lines, call, out) ? 'the line stands in the command itself: nothing ran for it'
+		const not = found.why ?? (isOwn(lines, call, out) ? isHeadOnly(lines, out, o.of) ? ONLY_HEAD : 'the line stands in the command itself: nothing ran for it'
 			: o.isRight && (!SAYS_NO.test(line) && SAYS_NO.test(lines) || saysNoAfter(line, lines, out)) ? `the line says that something went wrong: "${oneLine(lines, 200)}"`
 				: whyNot(call) ?? (STOPPED_HEAD.test(lines) && (call.seconds ?? 0) < ENOUGH_SECONDS ? `call ${call.no} had only ${call.seconds} seconds: that says nothing. Give it more` : !isFact(call) && wasThere(lines, call, out) ? `the line comes out of ${call.had!.from}, and that was there before call ${call.no}: it does not show what the work does now` : undefined));
 		if (!not) {
