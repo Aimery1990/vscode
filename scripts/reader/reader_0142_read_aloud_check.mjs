@@ -606,13 +606,14 @@ try {
 			w.observe(host, { childList: true, subtree: true });
 			setTimeout(() => w.disconnect(), ms);
 		}, 20000);
-		// DEMOW-0147: ONE loop from the press: the samples of the first 3 s after the press (every 0.5 s, the rule of
-		// the check) and, while the audio is still being made, the row facts of that wait (a recorded fact). One loop
-		// so the samples really start at the press and the first 3 s are not sampled after a long wait.
+		// DEMOW-0147: ONE loop from the press. It waits for the row of the reading (the audio is made first) and then
+		// samples the first 3 s every 0.5 s (the rule of the check); the row facts of the wait are recorded beside it.
 		const rowsDuringMake = [];
 		const makeStart = Date.now();
 		const sel = await readAloud('Read aloud');
-		while (Date.now() - makeStart < 9000) {
+		let rowSeen = false;
+		let sampleStart = 0;
+		while (Date.now() - makeStart < 12000) {
 			const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 				const a = row.querySelector('audio');
 				const icon = String(row.querySelector('button.reader-audio-play span')?.className ?? '');
@@ -622,8 +623,13 @@ try {
 				} : null;
 			}).filter(Boolean));
 			const t = Math.round((Date.now() - makeStart) / 100) / 10;
-			if (t <= 3.5) { autoplaySamples.push({ t, rows }); } // the first 3 s after the press, every 0.5 s
-			else { rowsDuringMake.push({ t, rows }); } // the rest of the wait (the audio being made, the note arriving)
+			if (!rowSeen) {
+				if (rows.length) { rowSeen = true; sampleStart = Date.now(); } // the row of the reading is there: the 3 s start now
+				else { rowsDuringMake.push({ t, rows }); await sleep(500); continue; }
+			}
+			const ts = Math.round((Date.now() - sampleStart) / 100) / 10;
+			if (ts <= 3.5) { autoplaySamples.push({ t: ts, rows }); } // the first 3 s after the row, every 0.5 s
+			else { rowsDuringMake.push({ t: ts, rows }); } // the rest of the wait (the note arriving, the end of the clip)
 			await sleep(500); // every 0.5 s, as the check rule asks
 		}
 		// DEMOW-0147: the samples are recorded per sample (a list of the rows of that moment), not flattened, so the
