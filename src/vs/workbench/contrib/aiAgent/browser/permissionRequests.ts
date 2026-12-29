@@ -181,6 +181,14 @@ export const permissionRequests = new PermissionRequests();
 const BTN = 'font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--vscode-button-border, transparent); max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left;';
 const PRIMARY = `${BTN} background: var(--vscode-button-background); color: var(--vscode-button-foreground);`;
 const SECONDARY = `${BTN} background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);`;
+/** CI-310: "Always allow" of an MCP tool is for that one tool. */
+function alwaysButtonText(r: IPermissionRequest): string {
+	return r.mcp && !r.mcp.reads ? 'Always allow this tool' : 'Always allow';
+}
+/** How many lines a notification shows; the values a tool of an MCP server gets are what the user says yes to. */
+function placesInNote(r: IPermissionRequest): number {
+	return r.mcp ? 12 : PLACES_IN_NOTE;
+}
 /** CI-223: the same secondary text button elsewhere in Agent Central (the Stop of an answer to AnyAgent Web). */
 export const SECONDARY_BUTTON_STYLE = SECONDARY;
 
@@ -258,7 +266,7 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
 	if (r.alwaysLabel) {
 		// CI-203: a request for one call only (another workspace, unlocking a canvas ...) has no Always button
-		button('anyagent-permission-always', 'Always allow', r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
+		button('anyagent-permission-always', alwaysButtonText(r), r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
 	}
 	button('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => ({ answer: 'deny' }));
 	if (countdown) {
@@ -439,7 +447,7 @@ export function openPermissionRequestDialog(request: IPermissionRequest, open?: 
 	state.details ||= open === 'details';
 	if (open === 'places') {
 		// "Show the whole path" of one or two places
-		plainRequest(request).places.slice(0, PLACES_IN_NOTE).forEach((_p, i, all) => plainRequest(request).places.length === all.length && state.whole.add(i));
+		plainRequest(request).places.slice(0, placesInNote(request)).forEach((_p, i, all) => plainRequest(request).places.length === all.length && state.whole.add(i));
 	}
 	// CI-233: inside the workbench container (the theme colours are set there, not on the body)
 	const overlay = append(overlayHostOf(mainWindow), $('div.anyagent-permission-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': plainRequest(request).asks, style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
@@ -537,7 +545,7 @@ export function askCardPermission(notifications: INotificationService | undefine
 	const plain = plainRequest(request);
 	const noteLine = (x: IPlainPlace) => placeLine({ ...x, text: shortPlace(x.text, 46) });
 	// (a path is shortened in a notification: one click shows it whole)
-	const showAll = plain.places.length > PLACES_IN_NOTE ? showAllLabel(plain.places.length) : plain.places.some(x => noteLine(x) !== placeLine(x)) ? 'Show the whole path' : undefined;
+	const showAll = plain.places.length > placesInNote(request) ? showAllLabel(plain.places.length) : plain.places.some(x => noteLine(x) !== placeLine(x)) ? 'Show the whole path' : undefined;
 	/** UI-210: the same order as the card, one thing per line; the whole call is in "Details" */
 	const message = () => {
 		const said = permissionRequests.aiWords(request.id);
@@ -545,7 +553,7 @@ export function askCardPermission(notifications: INotificationService | undefine
 			`${plain.asks}.`,
 			said ? `The AI says: ${said}` : `${plain.title}.`,
 			`Checked by AnyAgent: ${plain.does.join(' ')}`,
-			...plain.places.slice(0, PLACES_IN_NOTE).map(noteLine),
+			...plain.places.slice(0, placesInNote(request)).map(noteLine),
 			...(showAll ? [showAll] : []),
 			...(plain.unclear ? [plain.unclear] : []),
 			plain.covers,
@@ -607,7 +615,7 @@ export function askCardPermission(notifications: INotificationService | undefine
 				{ label: 'Allow access…', run: review }
 			] : [
 				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
-				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
+				...(request.alwaysLabel ? [{ label: alwaysButtonText(request), run: answer({ answer: 'always' }) }] : []),
 				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },
 				{ label: 'Details', keepOpen: true, run: () => { permissionRequests.holdCountdown(request.id); showPaused(); openPermissionRequestDialog(request, 'details'); } }
 			];
@@ -674,7 +682,7 @@ function renderNotAllowedNote(parent: HTMLElement, key: string): HTMLElement {
 	const main = append(box, $('span', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0;' }));
 	const text = append(main, $('span.anyagent-not-allowed-text', { style: 'opacity: 0.85; overflow-wrap: anywhere; min-width: 0;' }));
 	const b = append(main, $<HTMLButtonElement>('button.anyagent-not-allowed-allow', { type: 'button', title: `${call.request.alwaysLabel}. ${call.request.alwaysTitle}`, style: `${SECONDARY} font-size: 11.5px; padding: 1px 8px;` }));
-	append(b, $('span', undefined, 'Always allow'));
+	append(b, $('span', undefined, alwaysButtonText(call.request)));
 	// UI-233: how much it allows, in the words of the request
 	const covers = append(main, $('div.anyagent-permission-request-covers', { style: 'flex: 1 1 100%; line-height: 1.45; opacity: 0.9; overflow-wrap: anywhere;' }, plainRequest(call.request).covers));
 	const draw = () => {

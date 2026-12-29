@@ -17,6 +17,7 @@ import { watchFileContents } from '../../platform/files/node/watcher/nodejs/node
 import { NativeParsedArgs } from '../../platform/environment/common/argv.js';
 import { buildHelpMessage, buildStdinMessage, buildVersionMessage, NATIVE_CLI_COMMANDS, OPTIONS } from '../../platform/environment/node/argv.js';
 import { addArg, parseCLIProcessArgv } from '../../platform/environment/node/argvHelper.js';
+import { splitMcpArgs, startMcpCommand } from './anyagentMcpCli.js';
 import { combineUriFlags } from './cliArgs.js';
 import { getStdinFilePath, hasStdinWithoutTty, readFromStdin, stdinDataListener } from '../../platform/environment/node/stdin.js';
 import { createWaitMarkerFileSync } from '../../platform/environment/node/wait.js';
@@ -41,7 +42,27 @@ function shouldSpawnCliProcess(argv: NativeParsedArgs): boolean {
 		|| !!argv['telemetry'];
 }
 
+/** CI-310: `anyagent mcp ...`. True when it was one. The words after `mcp` can hold keys: they are never logged. */
+async function runMcp(argv: string[]): Promise<boolean> {
+	const args = argv.slice(2);
+	const appPath = process.env['VSCODE_DEV'] ? args.splice(args.findIndex(a => !a.startsWith('-')), 1) : [];
+	const mcp = splitMcpArgs(args);
+	if (!mcp) {
+		return false;
+	}
+	const command = startMcpCommand(mcp.words, `${product.applicationName} mcp`);
+	if (command) {
+		const cli = await import(process.env['VSCODE_DEV'] ? './cliProcessMain.js' : './vs/code/node/cliProcessMain.js');
+		await cli.main(parseCLIProcessArgv([...argv.slice(0, 2), ...appPath, ...mcp.before]), command);
+	}
+	return true;
+}
+
 export async function main(argv: string[]): Promise<void> {
+	if (await runMcp(argv)) {
+		return;
+	}
+
 	let args: NativeParsedArgs;
 
 	try {
@@ -93,6 +114,7 @@ export async function main(argv: string[]): Promise<void> {
 	if (args.help) {
 		const executable = `${product.applicationName}${isWindows ? '.exe' : ''}`;
 		console.log(buildHelpMessage(product.nameLong, executable, product.version, OPTIONS));
+		console.log(`\nMCP servers\n  mcp  Add, list and remove MCP servers. See '${executable} mcp help'.`);
 	}
 
 	// Help (chat)
@@ -590,7 +612,7 @@ function eventuallyExit(code: number): void {
 }
 
 main(process.argv)
-	.then(() => eventuallyExit(0))
+	.then(() => eventuallyExit(typeof process.exitCode === 'number' ? process.exitCode : 0))
 	.then(null, err => {
 		console.error(err.message || err.stack || err);
 		eventuallyExit(1);

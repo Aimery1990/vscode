@@ -251,6 +251,9 @@ import './contrib/customModules/browser/customModules.contribution.js';
 // Market (UI-53)
 import './contrib/market/browser/market.contribution.js';
 
+// MCP servers: settings page, commands and links (CI-310)
+import './contrib/anyagentMcp/browser/anyagentMcp.contribution.js';
+
 
 // Interactive
 import './contrib/interactive/browser/interactive.contribution.js';

@@ -74,6 +74,10 @@ class MainThreadAuthenticationProvider extends Disposable implements IAuthentica
 		return this._proxy.$createSession(this.id, scopes, options);
 	}
 
+	cancelCreateSession(): void {
+		void this._proxy.$cancelCreateSession(this.id);
+	}
+
 	async removeSession(sessionId: string): Promise<void> {
 		await this._proxy.$removeSession(this.id, sessionId);
 	}
@@ -630,7 +634,7 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 	}
 
 	async $promptForClientRegistration(authorizationServerUrl: string): Promise<{ clientId: string; clientSecret?: string } | undefined> {
-		const redirectUrls = 'http://127.0.0.1:33418\nhttps://vscode.dev/redirect';
+		const redirectUrls = 'http://127.0.0.1:33418/';
 
 		// Show modal dialog first to explain the situation and get user consent
 		const result = await this.dialogService.prompt({
@@ -664,7 +668,7 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 
 		const clientId = await this.quickInputService.input({
 			title: sharedTitle,
-			prompt: nls.localize('clientIdPrompt', "Enter an existing client ID that has been registered with the following redirect URIs: http://127.0.0.1:33418, https://vscode.dev/redirect"),
+			prompt: nls.localize('clientIdPrompt', "Enter an existing client ID that has been registered with this redirect URI: http://127.0.0.1:33418/"),
 			placeHolder: nls.localize('clientIdPlaceholder', "OAuth client ID (azye39d...)"),
 			ignoreFocusLost: true,
 			validateInput: async (value: string) => {

@@ -24,9 +24,9 @@ import { IExtHostUrlsService } from './extHostUrls.js';
 import { encodeBase64, VSBuffer } from '../../../base/common/buffer.js';
 import { equals as arraysEqual } from '../../../base/common/arrays.js';
 import { IExtHostProgress } from './extHostProgress.js';
-import { IProgressStep } from '../../../platform/progress/common/progress.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
-import { raceCancellationError, SequencerByKey } from '../../../base/common/async.js';
+import { SequencerByKey } from '../../../base/common/async.js';
 import { XaaifyAuthProvider } from './extHostXaaAuthProvider.js';
 
 export interface IExtHostAuthentication extends ExtHostAuthentication { }
@@ -177,6 +177,14 @@ export class ExtHostAuthentication implements ExtHostAuthenticationShape {
 
 			throw new Error(`Unable to find authentication provider with handle: ${providerId}`);
 		});
+	}
+
+	/** Not queued on purpose: the sign-in that has to end is what the queue of this provider waits for. */
+	async $cancelCreateSession(providerId: string): Promise<void> {
+		const provider = this._authenticationProviders.get(providerId)?.provider;
+		if (provider instanceof DynamicAuthProvider) {
+			provider.cancelCreateSession();
+		}
 	}
 
 	$removeSession(providerId: string, sessionId: string): Promise<void> {
@@ -443,6 +451,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	readonly onDidChangeClientId = this._onDidChangeClientId.event;
 
 	private readonly _tokenStore: TokenStore;
+	/** The sign-in that waits for the user now, if any. */
+	private _createCancellation: CancellationTokenSource | undefined;
 
 	protected readonly _createFlows: Array<{
 		label: string;
@@ -495,12 +505,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		this._disposable.add(this._tokenStore.onDidChangeSessions(e => this._onDidChangeSessions.fire(e)));
 		// Will be extended later to support other flows
 		this._createFlows = [];
-		if (_serverMetadata.authorization_endpoint) {
-			this._createFlows.push({
-				label: nls.localize('url handler', "URL Handler"),
-				handler: (scopes, progress, token) => this._createWithUrlHandler(scopes, progress, token)
-			});
-		}
+		// CI-310: no flow through vscode.dev here. That page belongs to another product and would receive the sign-in
+		// code of the user. The desktop app adds its own flow with an address on this computer.
 	}
 
 	get clientId(): string {
@@ -570,7 +576,21 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		return [];
 	}
 
+	cancelCreateSession(): void {
+		this._createCancellation?.cancel();
+	}
+
 	async createSession(scopes: string[], _options: vscode.AuthenticationProviderSessionOptions): Promise<vscode.AuthenticationSession> {
+		const cancellation = this._createCancellation = new CancellationTokenSource();
+		try {
+			return await this._createSession(scopes, cancellation.token);
+		} finally {
+			this._createCancellation = undefined;
+			cancellation.dispose();
+		}
+	}
+
+	private async _createSession(scopes: string[], cancelled: CancellationToken): Promise<vscode.AuthenticationSession> {
 		this._logger.info(`Creating session for scopes: ${scopes.join(' ')}`);
 		let token: IAuthorizationTokenResponse | undefined;
 		for (let i = 0; i < this._createFlows.length; i++) {
@@ -583,11 +603,27 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 						title: nls.localize('authenticatingTo', "Authenticating to '{0}'", this.label),
 						cancellable: true
 					},
-					(progress, token) => handler(scopes, progress, token));
+					async (progress, token) => {
+						// Ended by the Cancel of the notification or by the app.
+						const either = new CancellationTokenSource(token);
+						const listener = cancelled.onCancellationRequested(() => either.cancel());
+						try {
+							if (cancelled.isCancellationRequested) {
+								throw new CancellationError();
+							}
+							return await handler(scopes, progress, either.token);
+						} finally {
+							listener.dispose();
+							either.dispose();
+						}
+					});
 				if (token) {
 					break;
 				}
 			} catch (err) {
+				if (cancelled.isCancellationRequested) {
+					throw new CancellationError();
+				}
 				const nextMode = this._createFlows[i + 1]?.label;
 				if (!nextMode) {
 					break; // No more flows to try
@@ -638,82 +674,6 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		this._disposable.dispose();
 	}
 
-	private async _createWithUrlHandler(scopes: string[], progress: vscode.Progress<IProgressStep>, token: vscode.CancellationToken): Promise<IAuthorizationTokenResponse> {
-		if (!this._serverMetadata.authorization_endpoint) {
-			throw new Error('Authorization Endpoint required');
-		}
-		if (!this._serverMetadata.token_endpoint) {
-			throw new Error('Token endpoint not available in server metadata');
-		}
-
-		// Generate PKCE code verifier (random string) and code challenge (SHA-256 hash of verifier)
-		const codeVerifier = this.generateRandomString(64);
-		const codeChallenge = await this.generateCodeChallenge(codeVerifier);
-
-		// Generate a random state value to prevent CSRF
-		const nonce = this.generateRandomString(32);
-		const callbackUri = URI.parse(`${this._initData.environment.appUriScheme}://dynamicauthprovider/${this.authorizationServer.authority}/authorize?nonce=${nonce}`);
-		let state: URI;
-		try {
-			state = await this._extHostUrls.createAppUri(callbackUri);
-		} catch (error) {
-			throw new Error(`Failed to create external URI: ${error}`);
-		}
-
-		// Prepare the authorization request URL
-		const authorizationUrl = new URL(this._serverMetadata.authorization_endpoint);
-		authorizationUrl.searchParams.append('client_id', this._clientId);
-		authorizationUrl.searchParams.append('response_type', 'code');
-		authorizationUrl.searchParams.append('state', state.toString());
-		authorizationUrl.searchParams.append('code_challenge', codeChallenge);
-		authorizationUrl.searchParams.append('code_challenge_method', 'S256');
-		const scopeString = scopes.join(' ');
-		if (scopeString) {
-			// If non-empty scopes are provided, include scope parameter in the request
-			authorizationUrl.searchParams.append('scope', scopeString);
-		}
-		if (this._resourceMetadata?.resource) {
-			// If a resource is specified, include it in the request
-			authorizationUrl.searchParams.append('resource', this._resourceMetadata.resource);
-		}
-
-		// Use a redirect URI that matches what was registered during dynamic registration
-		const redirectUri = 'https://vscode.dev/redirect';
-		authorizationUrl.searchParams.append('redirect_uri', redirectUri);
-
-		const promise = this.waitForAuthorizationCode(callbackUri);
-
-		// Open the browser for user authorization
-		this._logger.info(`Opening authorization URL for scopes: ${scopeString}`);
-		this._logger.trace(`Authorization URL: ${authorizationUrl.toString()}`);
-		const opened = await this._extHostWindow.openUri(authorizationUrl.toString(), {});
-		if (!opened) {
-			throw new CancellationError();
-		}
-		progress.report({
-			message: nls.localize('completeAuth', "Complete the authentication in the browser window that has opened."),
-		});
-
-		// Wait for the authorization code via a redirect
-		let code: string | undefined;
-		try {
-			const response = await raceCancellationError(promise, token);
-			code = response.code;
-		} catch (err) {
-			if (isCancellationError(err)) {
-				this._logger.info('Authorization code request was cancelled by the user.');
-				throw err;
-			}
-			this._logger.error(`Failed to receive authorization code: ${err}`);
-			throw new Error(`Failed to receive authorization code: ${err}`);
-		}
-		this._logger.info(`Authorization code received for scopes: ${scopeString}`);
-
-		// Exchange the authorization code for tokens
-		const tokenResponse = await this.exchangeCodeForToken(code, codeVerifier, redirectUri);
-		return tokenResponse;
-	}
-
 	protected generateRandomString(length: number): string {
 		const array = new Uint8Array(length);
 		crypto.getRandomValues(array);
@@ -733,18 +693,6 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			.replace(/\+/g, '-')
 			.replace(/\//g, '_')
 			.replace(/=+$/, '');
-	}
-
-	private async waitForAuthorizationCode(expectedState: URI): Promise<{ code: string }> {
-		const result = await this._proxy.$waitForUriHandler(expectedState);
-		// Extract the code parameter directly from the query string. NOTE, URLSearchParams does not work here because
-		// it will decode the query string and we need to keep it encoded.
-		const codeMatch = /[?&]code=([^&]+)/.exec(result.query || '');
-		if (!codeMatch || codeMatch.length < 2) {
-			// No code parameter found in the query string
-			throw new Error('Authentication failed: No authorization code received');
-		}
-		return { code: codeMatch[1] };
 	}
 
 	protected async exchangeCodeForToken(code: string, codeVerifier: string, redirectUri: string): Promise<IAuthorizationTokenResponse> {
@@ -771,7 +719,6 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 
 		this._logger.info('Exchanging authorization code for token...');
 		this._logger.trace(`Url: ${this._serverMetadata.token_endpoint}`);
-		this._logger.trace(`Token request body: ${tokenRequest.toString()}`);
 		let response: Response;
 		try {
 			response = await this._fetch(this._serverMetadata.token_endpoint, {
@@ -801,7 +748,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			await this._generateNewClientId();
 			throw new Error(`Client ID was invalid, generated a new one. Please try again.`);
 		}
-		throw new Error(`Invalid authorization token response: ${JSON.stringify(result)}`);
+		// The values can be tokens: name the fields only.
+		throw new Error(`Invalid authorization token response. It has these fields: ${Object.keys(result ?? {}).join(', ')}`);
 	}
 
 	protected async exchangeRefreshTokenForToken(refreshToken: string, allowClientRegistration: boolean): Promise<IAuthorizationToken> {
@@ -848,7 +796,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			await this._generateNewClientId();
 			throw new Error(`Client ID was invalid, generated a new one. Please try again.`);
 		}
-		throw new Error(`Invalid authorization token response: ${JSON.stringify(result)}`);
+		// The values can be tokens: name the fields only.
+		throw new Error(`Invalid authorization token response. It has these fields: ${Object.keys(result ?? {}).join(', ')}`);
 	}
 
 	protected async _generateNewClientId(): Promise<void> {

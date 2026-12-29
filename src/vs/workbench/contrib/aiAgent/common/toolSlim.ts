@@ -21,7 +21,9 @@ import { agentToolEntry, IAgentToolEntry } from './agentToolRegistry.js';
  *    in the user's text (no keyword triggers).
  */
 
-export type AgentToolGroup = 'core' | 'tickets' | 'workflow' | 'templates' | 'workspaces' | 'files' | 'components';
+export type AgentToolGroup = 'core' | 'tickets' | 'workflow' | 'templates' | 'workspaces' | 'files' | 'components'
+	// CI-310: one group per MCP server (mcpTools.ts mcpGroupOf)
+	| `mcp_${string}`;
 
 /** The groups in the order they are named, with the plain words anyagent_tool_help shows for each. */
 export const AGENT_TOOL_GROUPS: readonly { readonly id: AgentToolGroup; readonly what: string }[] = [
@@ -184,16 +186,23 @@ export function slimAgentTool(tool: ISlimToolSource): IAgentLoopTool {
 	};
 }
 
+/** The groups `tools` can have: AGENT_TOOL_GROUPS, then those the tools bring with them (CI-310: one per MCP server). */
+function knownGroups(tools: readonly IAgentLoopTool[]): readonly { readonly id: AgentToolGroup; readonly what: string }[] {
+	const own = new Map(tools.filter(t => t.group && t.groupWhat).map(t => [t.group as AgentToolGroup, t.groupWhat!]));
+	return own.size ? [...AGENT_TOOL_GROUPS, ...[...own].map(([id, what]) => ({ id, what }))] : AGENT_TOOL_GROUPS;
+}
+
 /** The groups of `tools` that are not in `sent` (in AGENT_TOOL_GROUPS order). */
 export function groupsNotSent(tools: readonly IAgentLoopTool[], sent: ReadonlySet<string>): AgentToolGroup[] {
 	const have = new Set(tools.map(t => t.group).filter((g): g is string => !!g));
-	return AGENT_TOOL_GROUPS.filter(g => have.has(g.id) && !sent.has(g.id)).map(g => g.id);
+	return knownGroups(tools).filter(g => have.has(g.id) && !sent.has(g.id)).map(g => g.id);
 }
 
-/** CI-218: the help tool; `notSent`: the groups it names as "more tools you can ask for". */
-export function toolHelpTool(notSent: readonly AgentToolGroup[]): IAgentLoopTool {
+/** CI-218: the help tool; `notSent`: the groups it names as "more tools you can ask for"; `pool`: every tool (what is in a group of its own). */
+export function toolHelpTool(notSent: readonly AgentToolGroup[], pool: readonly IAgentLoopTool[] = []): IAgentLoopTool {
+	const groups = knownGroups(pool);
 	const more = notSent.length
-		? ` More tools, not sent now (ask with groups; they are then sent for the rest of this chat): ${notSent.map(id => `${id} (${AGENT_TOOL_GROUPS.find(g => g.id === id)!.what})`).join('; ')}.`
+		? ` More tools, not sent now (ask with groups; they are then sent for the rest of this chat): ${notSent.map(id => `${id} (${groups.find(g => g.id === id)?.what ?? 'more tools'})`).join('; ')}.`
 		: '';
 	return {
 		name: TOOL_HELP_TOOL,
@@ -236,7 +245,7 @@ export function runToolHelp(args: Record<string, unknown>, pool: readonly IAgent
 	const unknownGroups: string[] = [];
 	const already: string[] = [];
 	for (const g of asked) {
-		const id = AGENT_TOOL_GROUPS.find(x => x.id === g.toLowerCase())?.id;
+		const id = knownGroups(pool).find(x => x.id === g.toLowerCase())?.id;
 		if (!id || !pool.some(t => t.group === id)) {
 			unknownGroups.push(g);
 		} else if (sent.has(id)) {

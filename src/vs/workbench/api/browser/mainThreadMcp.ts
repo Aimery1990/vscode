@@ -42,6 +42,8 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 	private _serverIdCounter = 0;
 
 	private readonly _servers = new Map<number, ExtHostMcpServerLaunch>();
+	/** Sign-ins that wait for the user: server to authentication provider. */
+	private readonly _pendingSignIns = new Map<number, string>();
 	private readonly _serverDefinitions = new Map<number, McpServerDefinition>();
 	private readonly _serverAuthTracking = new McpServerAuthTracker();
 	private readonly _proxy: Proxied<ExtHostMcpShape>;
@@ -93,7 +95,10 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 				const id = ++this._serverIdCounter;
 				const launch = new ExtHostMcpServerLaunch(
 					_extHostContext.extensionHostKind,
-					() => proxy.$stopMcp(id),
+					() => {
+						this._cancelSignIn(id);
+						proxy.$stopMcp(id);
+					},
 					msg => proxy.$sendMessage(id, JSON.stringify(msg)),
 				);
 				this._servers.set(id, launch);
@@ -351,6 +356,15 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 		return parsed;
 	}
 
+	/** A stopped server must not keep its sign-in waiting: the next sign-in would wait behind it. */
+	private _cancelSignIn(serverId: number): void {
+		const providerId = this._pendingSignIns.get(serverId);
+		this._pendingSignIns.delete(serverId);
+		if (providerId && ![...this._pendingSignIns.values()].includes(providerId) && this._authenticationService.isAuthenticationProviderRegistered(providerId)) {
+			this._authenticationService.getProvider(providerId).cancelCreateSession?.();
+		}
+	}
+
 	private async _getSessionForProvider(
 		serverId: number,
 		server: McpServerDefinition,
@@ -416,24 +430,29 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 				throw new UserInteractionRequiredError('authentication');
 			}
 			const accountToCreate: AuthenticationSessionAccount | undefined = matchingAccountPreferenceSession?.account;
-			do {
-				session = await this._authenticationService.createSession(
-					providerId,
-					scopes,
-					{
-						activateImmediate: true,
-						account: accountToCreate,
-						authorizationServer,
-						clientId,
-						clientSecret,
-						resource,
-						audience
-					});
-			} while (
-				accountToCreate
-				&& accountToCreate.label !== session.account.label
-				&& !await this.continueWithIncorrectAccountPrompt(session.account.label, accountToCreate.label)
-			);
+			this._pendingSignIns.set(serverId, providerId);
+			try {
+				do {
+					session = await this._authenticationService.createSession(
+						providerId,
+						scopes,
+						{
+							activateImmediate: true,
+							account: accountToCreate,
+							authorizationServer,
+							clientId,
+							clientSecret,
+							resource,
+							audience
+						});
+				} while (
+					accountToCreate
+					&& accountToCreate.label !== session.account.label
+					&& !await this.continueWithIncorrectAccountPrompt(session.account.label, accountToCreate.label)
+				);
+			} finally {
+				this._pendingSignIns.delete(serverId);
+			}
 		}
 
 		this.authenticationMCPServerAccessService.updateAllowedMcpServers(providerId, session.account.label, [{ id: server.id, name: server.label, allowed: true, url: mcpServerUrl }]);
@@ -550,8 +569,8 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 
 	private async loginPrompt(mcpLabel: string, providerLabel: string, recreatingSession: boolean): Promise<boolean> {
 		const message = recreatingSession
-			? nls.localize('confirmRelogin', "The MCP Server Definition '{0}' wants you to authenticate to {1}.", mcpLabel, providerLabel)
-			: nls.localize('confirmLogin', "The MCP Server Definition '{0}' wants to authenticate to {1}.", mcpLabel, providerLabel);
+			? nls.localize('confirmRelogin', "The MCP server '{0}' asks you to sign in to {1} again.", mcpLabel, providerLabel)
+			: nls.localize('confirmLogin', "The MCP server '{0}' wants to sign in to {1}.", mcpLabel, providerLabel);
 
 		const buttons: IPromptButton<boolean | undefined>[] = [
 			{

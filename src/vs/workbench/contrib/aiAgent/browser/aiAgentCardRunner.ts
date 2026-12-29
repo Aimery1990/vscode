@@ -49,6 +49,8 @@ import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
 import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
+import type { IMcpToolsService } from './mcpToolsService.js';
+import { isMcpToolName, MCP_USE_PERMISSION } from '../common/mcpTools.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnverifiedNotice, ANSWER_ACCURACY_ROUNDS, ANSWER_CHECK, ChangeEvidence, checkAnswerAccuracy, ESTIMATE_RULE, EVIDENCE_RULE, modelIdentityLine } from '../common/answerAccuracy.js';
 // CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
@@ -186,6 +188,8 @@ export interface IAiAgentCardDeps {
 	readonly copySources?: { read(source: TicketCopySource): Promise<CopyRead> };
 	/** CI-202: "Always allow": tick the permission / add the folder on the card (saved with the run). */
 	readonly persistGrant?: (request: IPermissionRequest) => Promise<void> | void;
+	/** CI-310: the tools of the user's MCP servers. Undefined: none here. */
+	readonly mcp?: Pick<IMcpToolsService, 'prepare' | 'run' | 'allowAlways'>;
 }
 
 /** CI-191: the notice of a run that answered early because it was close to a limit (its progress is saved). */
@@ -544,7 +548,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
 	// CI-218: short descriptions and slim schemas; the full guides come from anyagent_tool_help
 	const tools: IAgentLoopTool[] = toolData.map(slimAgentTool);
-	const toolGroups = { sent: cardToolGroups(tools, ticked) };
+	// CI-310: the tools of the user's MCP servers. The servers are started only for a card with "Use MCP tools"; a card
+	// without it knows what is known of them already, and its call asks
+	const mcpTicked = c.agentTools.includes(MCP_USE_PERMISSION);
+	const mcp = mcpTicked || deps.askPermission ? await deps.mcp?.prepare({ asker: 'card', start: mcpTicked }, live.cts.token) : undefined;
+	tools.push(...mcp?.tools.map(t => t.tool) ?? []);
+	const toolGroups = { sent: [...cardToolGroups(tools, ticked), ...mcpTicked ? mcp?.groupsAtStart() ?? [] : []] };
 	if (!c.targetModel?.trim() && c.agentAutoModel) {
 		// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
 		// belongs to the key; CI-195: not when the Default Model is a small one like a flash model, then the key's
@@ -600,9 +609,10 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	if (restore) {
 		tools.push({ ...RESTORE_POINTS_TOOL_DEF, group: 'files' });
 	}
-	const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
+	const ownSystemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
 		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
 		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
+	const systemPrompt = mcp?.prompt ? `${ownSystemPrompt}\n\n${mcp.prompt}` : ownSystemPrompt;
 	// (a round that never got them does not lose them for the next Continue)
 	const pointsId = restore?.id ?? input.resume?.restorePoints;
 	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && pointsId ? { ...p, restorePoints: pointsId } : p;
@@ -766,7 +776,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		const key = registerNotAllowed({
 			request,
 			allow: async () => {
-				if (!(await deps.coding?.applySharedAnswer?.(request, { answer: 'always' }))) {
+				if (request.mcp && !request.mcp.reads) {
+					deps.mcp?.allowAlways(request);
+				} else if (!(await deps.coding?.applySharedAnswer?.(request, { answer: 'always' }))) {
 					await deps.persistGrant?.(request);
 				}
 				if (grant) {
@@ -1601,6 +1613,25 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 			return { ...o, protected: await judge(call, sentParameters.get(call.id) ?? call.args, o.text, !!o.blocked || !!o.notRun) };
 		};
+		/** CI-310: a call of a tool of an MCP server: it asks on the card (also when "Use MCP tools" is not ticked). */
+		const runMcp = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+			if (!deps.mcp || !mcp) {
+				return { text: notAllowedToolText(call.name), blocked: notAllowedToolText(call.name), isError: true, notRun: { by: 'setting' } };
+			}
+			sentParameters.set(call.id, call.args);
+			const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
+			const grant: GuardGrant = { kind: 'permission', permission: MCP_USE_PERMISSION };
+			return deps.mcp.run({
+				set: mcp, name: call.name, args: call.args, token, asker: 'card', key: input.cardKey, who, why: call.why,
+				...(deps.askPermission ? { ask: request => askOnCard(request, token, call.why, turn, placeOf.get(call.id), request.kind === 'permission' ? grant : undefined) } : {}),
+				...(guardCtx.permissions.includes(MCP_USE_PERMISSION) ? {} : {
+					unticked: {
+						request: () => guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: '' }),
+						allowed: async request => { await deps.persistGrant?.(request); guardCtx = withGuardGrant(guardCtx, grant); }
+					}
+				})
+			});
+		};
 		const invokeToolOnce = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			// CI-284: how the repositories are set up is noted before the first call
 			await pushRules?.start();
@@ -1631,6 +1662,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			if (call.name === RESTORE_POINTS_TOOL) {
 				// CI-259: it checks the permission and each path itself, like an edit
 				return runCoding(call, token);
+			}
+			if (isMcpToolName(call.name)) {
+				return runMcp(call, token);
 			}
 			const g = await guardCall(call, token);
 			if (!g.ok) {

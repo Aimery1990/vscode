@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { localize } from '../../../../nls.js';
 import './media/centeredChat.css';
 import { $, append, addDisposableListener, clearNode, getActiveElement, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -43,12 +44,15 @@ import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
-import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { IMcpToolSet, IMcpToolsService, NO_MCP_TOOLS } from '../../aiAgent/browser/mcpToolsService.js';
+import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
+import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { PROTECTED_PLACE_TEXT } from '../../aiAgent/common/aiAgentGuard.js';
 import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain, withAiRunLimit } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { IAnyAgentMcpService } from '../../anyagentMcp/common/anyagentMcpService.js';
 import { ICodingToolRun, ICodingToolsService, requestForAsk, writtenBy } from '../../aiAgent/browser/codingToolsService.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { IAiRunLimit, limitsOfToolCalls, runNoting } from '../../aiAgent/common/aiRunLimit.js';
@@ -540,6 +544,8 @@ interface ICentralCaller {
 	/** CI-264: whether a call that ended touched something protected; texts that repeat it are masked from then on. */
 	readonly judge: (call: IRunLogCall) => Promise<boolean>;
 	readonly protection: AnswerProtection;
+	/** CI-310: the tools of the user's MCP servers in this answer. */
+	readonly mcp?: IMcpToolSet;
 }
 
 interface IAnswerExtras {
@@ -5428,7 +5434,7 @@ Whenever text you write contains several items (numbered steps 1. 2. 3., bullets
 CUSTOM MODULES (TICKET TEMPLATES):
 When the user asks for a new template, form, entity type or approval flow (e.g. expense reimbursement, contract review, a V-model document), create it with 'anyagent_generate_custom_module':
 1. module_id (kebab-case or snake_case), module_name, a fitting color, type_definition (what it is and why it is used), type_prompt (how an AI processes its tickets) and fields: cards chosen from the component types (anyagent_list_components; anyagent_get_component_spec for one). auto_open is true by default (the Schema Designer opens). To add, change or remove a single card later, use anyagent_edit_components.
-2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (${AI_AGENT_PERMISSIONS.map(p => p.id).join(', ')}; a new card has ${DEFAULT_AI_AGENT_PERMISSIONS.join(', ')}; the file and command permissions work in agentFolders; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
+2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (${PERMISSION_IDS_FOR_AI.join(', ')}; a new card has ${DEFAULT_AI_AGENT_PERMISSIONS.join(', ')}; the file and command permissions work in agentFolders; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
 3. INPUTS AND OUTPUT: a template is like a function. Give every NEW template an Inputs card (type 'parameters': the values a ticket of it needs, each a {variable}) and an Output card (type 'output': its result, e.g. {"label": "spec", "fieldKey": "<main card id>"} plus {"label": "success", "sourceExpression": "True"}). Leave one out only with a reason in 'no_inputs_reason' / 'no_output_reason'; otherwise they are added for you (default_cards and tell_the_user say so: tell the user).
 4. Changing only the '/Type Definition' or '/Type Prompt' of a template (e.g. via [Pre-Injected Template Instruction]): keep type_definition to 1 or 2 sentences and type_prompt directional, without field names, SQLite column names or {Variable} tokens; call 'anyagent_generate_custom_module' with module_id, the new text and 'auto_open': false, and omit 'fields' so every card is kept.
 
@@ -5618,6 +5624,29 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return !!this.inputField?.value.trim() || this.activeAttachments.length > 0 || this.isRecording || this.isTranscribing;
 	}
 
+	/**
+	 * CI-310: `/mcp ...` typed by the user is a command, not a message. It may hold a key, so it is not sent to the model
+	 * and neither it nor its result is kept in the chat.
+	 */
+	private async runTypedMcpCommand(text: string): Promise<void> {
+		if (!this.messagesContainer || !this.inputField) {
+			return;
+		}
+		this.inputField.value = '';
+		this.inputField.dispatchEvent(new Event('input', { bubbles: true }));
+		const box = append(this.messagesContainer, $('.centered-chat-mcp-result', { role: 'status' }));
+		append(box, $('.centered-chat-mcp-result-title')).textContent = localize('agentCentral.mcpResult', "MCP servers (not sent to the AI, not saved in this chat)");
+		const output = append(box, $('.centered-chat-mcp-result-text'));
+		output.textContent = localize('agentCentral.mcpRunning', "Working...");
+		box.scrollIntoView({ block: 'nearest' });
+		try {
+			output.textContent = await this.instantiationService.invokeFunction(a => a.get(IAnyAgentMcpService)).runMcpCommand(text);
+		} catch (err) {
+			output.textContent = localize('agentCentral.mcpFailed', "The command did not work. Original error: {0}", err instanceof Error ? err.message : String(err));
+		}
+		box.scrollIntoView({ block: 'nearest' });
+	}
+
 	private async sendMessageNow(): Promise<void> {
 
 		let text = this.inputField?.value.trim() || '';
@@ -5635,6 +5664,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			this.activeContextLocator.ticketId
 		));
 		if (!text && this.activeAttachments.length === 0 && !hasModifiedLocator) {
+			return;
+		}
+		if (/^\/mcp(\s|$)/.test(text)) {
+			await this.runTypedMcpCommand(text);
 			return;
 		}
 		// UI-191: a voice note that was not transcribed is never sent, so it alone is nothing to send
@@ -6433,7 +6466,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					const key = registerNotAllowed({
 						request,
 						allow: async () => {
-							if (!(await service.applySharedAnswer(request, { answer: 'always' }))) {
+							if (request.mcp && !request.mcp.reads) {
+								this.instantiationService.invokeFunction(x => x.get(IMcpToolsService)).allowAlways(request);
+							} else if (!(await service.applySharedAnswer(request, { answer: 'always' }))) {
 								await service.applyCentralAnswer(request, { answer: 'always' });
 							}
 							return 'Allowed for the next time. Write "go on" to let the AI try again.';
@@ -6479,7 +6514,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				copyNotes = prepared.notes;
 				args = prepared.args;
 			}
-			const result: IToolResult & Pick<ICodingToolRun, 'images'> = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
+			const result: IToolResult & Pick<ICodingToolRun, 'images'> = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller)
+				: this.isMcpTool(toolId) ? await this.runCentralMcpTool(caller.mcp, toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			if (outcome && result.images) {
@@ -7512,6 +7548,37 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		void this.memoryChip?.refresh();
 	}
 
+	/** CI-310: the tools of the user's MCP servers for an answer: their servers are started now, for a limited time. */
+	private async centralMcpTools(token: CancellationToken): Promise<IMcpToolSet | undefined> {
+		if (!this.centralPermissions().includes(MCP_USE_PERMISSION)) {
+			return undefined;
+		}
+		try {
+			return await this.instantiationService.invokeFunction(a => a.get(IMcpToolsService)).prepare({ asker: 'central', start: true }, token);
+		} catch {
+			return undefined; // no MCP servers in this window
+		}
+	}
+
+	/** An MCP tool never goes to the tools service itself: that would run it without a question. */
+	private isMcpTool(toolId: string): boolean {
+		return isMcpToolName(toolId) || this.languageModelToolsService.getTool(toolId)?.source.type === 'mcp';
+	}
+
+	/** CI-310: a call of a tool of an MCP server; it asks in this answer, also for AnyAgent Web. */
+	private async runCentralMcpTool(set: IMcpToolSet | undefined, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined): Promise<IToolResult & Pick<ICodingToolRun, 'images'>> {
+		const r = await this.instantiationService.invokeFunction(a => a.get(IMcpToolsService)).run({
+			set: set ?? NO_MCP_TOOLS, name: toolId, args, token, asker: 'central', key: ask ? `central:${ask.sessionId}` : '', who: 'Agent Central', why: ask?.why,
+			...(ask ? { ask: request => this.askInChat(ask, request, token) } : {})
+		});
+		ask?.onNotRun?.(r.notRun);
+		let error: string | undefined;
+		if (r.isError) {
+			try { error = String(JSON.parse(r.text).error ?? 'The tool failed.'); } catch { error = 'The tool failed.'; }
+		}
+		return { content: [{ kind: 'text', value: r.text }], ...(r.images ? { images: r.images } : {}), ...(error ? { toolResultError: error } : {}) };
+	}
+
 	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */
 	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: ICentralAsk, allowOnce?: readonly string[], sessionId = ask?.sessionId, caller?: ICentralCaller): Promise<IToolResult & Pick<ICodingToolRun, 'images'>> {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
@@ -7744,7 +7811,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const centralMaxSteps = agentCentralMaxSteps(options.ownServer ?? isOwnServerKey(options.credential), this.centralMaxStepsForTests());
 		// CI-218: short descriptions and slim schemas (the full guide of each tool comes from anyagent_tool_help);
 		// UI-196: Quick sends no tools at all
-		const allTools = (think.tools ? this.chatToolData() : []).map(slimAgentTool);
+		const ownTools = (think.tools ? this.chatToolData() : []).map(slimAgentTool);
+		// CI-310: and those of the user's MCP servers (none: everything below is as without them)
+		const mcp = think.tools ? await this.centralMcpTools(cancellationTokenSource.token) : undefined;
+		const allTools = mcp?.tools.length ? [...ownTools, ...mcp.tools.map(t => t.tool)] : ownTools;
 		// CI-218: the tool groups this answer sends (the focus, the settings, the groups this chat asked for or used); not
 		// for Quick (no tools, so no anyagent_tool_help either)
 		const chatSession = options.chatSessionId ? this.sessions.find(s => s.id === options.chatSessionId) : undefined;
@@ -7754,7 +7824,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 		// CI-223: a chat from AnyAgent Web too (without this window's tab focus)
-		const toolGroups = !think.tools ? undefined : { sent: this.centralToolGroupsNow(chatSession?.toolGroups, web), onAdded: rememberGroups };
+		const toolGroups = !think.tools ? undefined : { sent: [...this.centralToolGroupsNow(chatSession?.toolGroups, web), ...mcp?.groupsAtStart(chatSession?.toolGroups) ?? []], onAdded: rememberGroups };
 		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
 		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
 		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
@@ -7834,9 +7904,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			},
 			runTool: (call, token, block, outcome, name, conversation) => {
 				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
-				rememberGroups(groupsOfTools([call.name]));
+				const mcpGroup = mcp?.find(call.name)?.tool.group;
+				rememberGroups(mcpGroup ? [mcpGroup] : groupsOfTools([call.name]));
 				// (the ids of the model's calls are its own: a call of another chat, or of another answer, can have the same one)
-				return this._runChatToolCall({ worker: name, reader: `${answerKey}/${conversation}`, files, asks, judge, protection }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
+				return this._runChatToolCall({ worker: name, reader: `${answerKey}/${conversation}`, files, asks, judge, protection, ...(mcp ? { mcp } : {}) }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 			},
 			// CI-217: calls the user ran again after opening access reach the AI as normal tool results
 			keepToolExchanges: exchanges => {
@@ -7856,6 +7927,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		});
 		if (canExplore) {
 			systemPrompt += `\n\n${EXPLORE_GUIDANCE}`;
+		}
+		if (mcp?.prompt) {
+			systemPrompt += `\n\n${mcp.prompt}`;
 		}
 		const loop: ICentralJobDeps['loop'] = {
 			systemPrompt,
@@ -8078,6 +8152,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** CI-282: nobody is asked here, so a place outside of all workspaces is not read. */
 	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
+		if (this.isMcpTool(toolId)) {
+			return this.runCentralMcpTool(undefined, toolId, args, token, undefined);
+		}
 		const place = await this.centralPlace(toolId, args);
 		const no = place.refused ?? (place.folder ? NOT_IN_A_WORKSPACE : undefined);
 		return no ? { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: no }) }], toolResultError: no }

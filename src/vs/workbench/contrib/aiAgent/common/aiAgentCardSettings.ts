@@ -5,7 +5,7 @@
 import { CARD_MODES, parseCardEffort } from './thinkingLevels.js';
 import { AGENT_EFFORTS } from './agentLoop.js';
 import { AI_AGENT_ANSWER_FORMATS, AI_AGENT_NO_LIMIT, AI_AGENT_SCOPES, concurrentTasksOf } from './aiAgentConfig.js';
-import { AI_AGENT_PERMISSIONS } from './aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI } from './aiAgentToolGroups.js';
 
 /*
  * ANYAG-0882: the settings of an AI Agent card as an AI gives them to anyagent_edit_components, in plain names (goal,
@@ -111,7 +111,7 @@ export function aiAgentSettingsFromAi(raw: Readonly<Record<string, unknown>>): {
 						ids.push(p.id);
 					}
 				} else {
-					problems.push(`'${item}' is not a permission (use: ${AI_AGENT_PERMISSIONS.map(x => x.id).join(', ')})`);
+					problems.push(`'${item}' is not a permission (use: ${PERMISSION_IDS_FOR_AI.join(', ')})`);
 				}
 			}
 			out[k] = ids;

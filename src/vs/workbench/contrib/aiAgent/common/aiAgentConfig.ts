@@ -8,7 +8,7 @@ import { AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { INotRun } from './notRun.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, IJobRecord, pickAiAgentProgress, pickJobRecord, pickTotals, progressOfRecord } from './aiAgentProgress.js';
-import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions, PERMISSION_IDS_FOR_AI } from './aiAgentToolGroups.js';
 import { durationText } from '../../workspacesExplorer/common/durationText.js';
 import { isWrittenCallsError, withoutBlock } from './writtenCalls.js';
 
@@ -1130,7 +1130,7 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 	}
 	if (value.agentTools !== undefined && value.agentTools !== null) {
 		// CI-143: the permission IDs of the grid (tickets.read ...); anything else is an error that lists them
-		const known = AI_AGENT_PERMISSION_IDS.join(', ');
+		const known = PERMISSION_IDS_FOR_AI.join(', ');
 		if (!Array.isArray(value.agentTools)) {
 			problems.push(`'agentTools' must be a list of permission IDs (${known})`);
 		} else {
