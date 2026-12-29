@@ -723,6 +723,13 @@ suite('Agent engine: the view of a job', () => {
 		s.add(1, { e: 'end', state: 'stopped' });
 		v.view.draw(s.source(false));
 		assert.strictEqual(v.all('.job-calls-now').length, 0);
+		// Continue: the calls of the round before are there before the first new one
+		s.add(60, { e: 'start', id: s.job.id, round: 2, request: s.job.request, model: 'gpu-llm', flow: ONE_AI }, { e: 'attempt', on, n: 3, start: 'resume' });
+		v.view.draw(s.source());
+		assert.deepStrictEqual([list().length, list().at(-1), v.all('.job-calls-now').length], [400, 'read file f206.ts', 1]);
+		s.add(1, part(207), act(3, 207));
+		v.view.draw(s.source());
+		assert.deepStrictEqual(list().slice(-3), ['read file f206.ts', 'Step 206 Part 207', 'read file f207.ts']);
 	});
 
 	test('UI-250: where the AI was told to judge its way anew, and what was corrected after the check with what came of it', () => {

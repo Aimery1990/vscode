@@ -529,7 +529,7 @@ export function workSteps(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyed
 			})] : []),
 			...rows(mine.slice(hidden)),
 			...told.filter(t => !t.steps.length).map(t => toldMark(s, a, t)),
-			...(now && isNewest && !s.isOpen(workStepKey(now.no)) ? workCallsNow(s, all) : []),
+			...(isNewest && listGoesOn(s, a, now) ? workCallsNow(s, all) : []),
 			...(isNewest ? [] : [earlierAttempt(s, task, step, a)])
 		];
 	});
@@ -541,8 +541,14 @@ export const toldTimes = (n: number) => `told to rethink${n > 1 ? ` ${n} times` 
 export function workNow(s: IJobScreen): IKeyedPart[] {
 	const all = stepsOfWork(s.job, s.live);
 	const now = stepAtWork(all);
-	return now ? [workStepRow(s, now), ...(s.isOpen(workStepKey(now.no)) ? [] : workCallsNow(s, all))] : [];
+	const a = currentAttempt(oneStep(s.job));
+	const last = a && isAtIt(a) ? all.at(-1) : undefined;
+	return last ? [workStepRow(s, now ?? last), ...(listGoesOn(s, a!, now) ? workCallsNow(s, all) : [])] : [];
 }
+
+const isAtIt = (a: IJobAttempt) => !a.report && !a.checking && !a.endedAt;
+/** Also before the first call after Continue, or of the corrections. Not when the step it is at is open: its calls are there already. */
+const listGoesOn = (s: IJobScreen, a: IJobAttempt, now: IWorkStep | undefined) => isAtIt(a) && !(now && s.isOpen(workStepKey(now.no)));
 
 /** What came out of the work of one AI, and its last check. */
 export const resultRow = (s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart => stepRow(s, task, step, RESULT_AND_CHECK, '');
