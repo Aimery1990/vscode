@@ -210,6 +210,27 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.match(r.finalText, /Not checked:\n- a\.txt says red/);
 	});
 
+	test('AI-94: one quotation mark is missing in the reply of the look: the other verdicts count, and a fault is not lost with it', async () => {
+		const [fault, cut] = [{ case: '1.1', what: 'It is green too', quote: 'a.txt says: red green' }, '{"case":"new","what":"b.txt was left there","quote":"b.txt says: x,"call":2}'];
+		const slip = `{"right":[],"wrong":[${JSON.stringify({ ...fault, call: 1 })},${cut}],"not_tried":[]}`;
+		const script = (again: object | string): IScript => ({
+			look: (_user, n) => n === 0 ? act(attempt('has a.txt blue'), attempt('has b.txt y')) : n === 1 ? slip : n === 2 ? again : RIGHT,
+			work: { T1: [act(write('a.txt', 'red green'), write('b.txt', 'x')), say('It is red now.'), act(write('a.txt', 'red')), say('Only red now.')] }
+		});
+		// (said again, whole: both go back)
+		const whole = bench({ 'a.txt': 'blue' }, script({ wrong: [{ case: 'new', what: 'b.txt was left there', call: 2, quote: 'b.txt says: x' }] }));
+		await whole.run(runOneAi);
+		assert.match(whole.readBy('look', 2), /These entries of your reply are no JSON[^\n]*\n- \{"case":"new","what":"b\.txt was left there"/);
+		assert.doesNotMatch(whole.readBy('look', 2), /says nothing about these cases/);
+		assert.match(whole.readBy('T1', 2), /Wrong: [^]*green[^]*Wrong: b\.txt was left there/);
+		// (the same slip again: what can be read goes back, and the other fault is told as one that nobody saw)
+		const never = bench({ 'a.txt': 'blue' }, script(slip));
+		const r = await never.run(runOneAi);
+		assert.match(never.readBy('T1', 2), /Wrong: [^]*green/);
+		assert.doesNotMatch(never.readBy('T1', 2), /b\.txt was left there/);
+		assert.match(r.finalText, /Not checked:\n[^]*b\.txt was left there/);
+	});
+
 	test('AI-81: the look ends in an error after its first verdict: the case it did not come to is not checked for that reason', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? { status: 400, error: '{"error":{"message":"I refuse to answer this"}}' } : { right: [] }, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
 		const r = await b.run(runOneAi);

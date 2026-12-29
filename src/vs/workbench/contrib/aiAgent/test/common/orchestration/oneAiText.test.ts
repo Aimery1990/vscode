@@ -95,6 +95,16 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.strictEqual(typeof readVerdict('It is fine.', list), 'string');
 	});
 
+	test('AI-94: an entry with a slip takes no other one with it: a fault in it stays one that nothing shows yet, what it calls right is said again', () => {
+		const list = listOf({ point: 'Red', cases: ['one', 'two', 'three', 'four'] });
+		// (a quotation mark is missing in the middle of three of them)
+		const v = readVerdict('{"right":[{"case":"1.1","call":1,"quote":"red"},{"case":"1.2","quote":"red,"call":1}],"wrong":[{"case":"1.3","what":"It is blue","call":2,"quote":"blue"},{"case":"1.4","what":"The "round" one is flat","quote":"flat,"call":2},{"case":"new","what":"A file is left,"call":2,"quote":"x.tmp"}],"not_tried":[]}', list);
+		assert.ok(typeof v !== 'string');
+		assert.deepStrictEqual([[...v.right], v.wrong.map(w => [w.id, w.what, w.shown?.quote]), v.beside.map(w => [w.id, w.what, w.shown?.quote]), withoutVerdict(v, list), v.broken.length],
+			[[['1.1', 'red']], [['1.3', 'It is blue', 'blue'], ['1.4', 'The "round" one is flat', undefined]], [['', 'A file is left,"call":2,"quote":"x.tmp', undefined]], ['1.2'], 3]);
+		assert.match(verdictAgain({ missing: ['1.2'], broken: v.broken, noProof: [], doubts: [] }), /^These entries of your reply are no JSON[^\n]*whole:\n- \{"case":"1\.2","quote":"red,"call":1\}\],[^\n]*\n- \{"case":"1\.4"[^\n]*\n- \{"case":"new"[^\n]*\nYour reply says nothing about these cases: 1\.2\./);
+	});
+
 	test('what was called right is compared in groups, each case once', () => {
 		const list = listOf({ point: 'Red', cases: Array.from({ length: 30 }, (_, i) => `case number ${i}`) });
 		const v = readVerdict(JSON.stringify({ right: list.ids().map(id => ({ case: id, seen: 'red' })) }), list);

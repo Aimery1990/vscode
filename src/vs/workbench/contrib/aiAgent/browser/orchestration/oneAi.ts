@@ -843,6 +843,7 @@ class OneAi {
 		const proofs = new Map<string, IProofRun | undefined>();
 		const toldBare = new Set<string>();
 		const askedProof = new Set<string>();
+		let isBrokenAsked = false;
 		/** What somebody who did not try them says of the cases that were called right; `of`: what he read. */
 		const compared = new Map<string, { readonly of: string; readonly doubt?: IDoubt; /** What he says of the case now. */ readonly isLast?: boolean }>();
 		/** The cases called right that are not, or that nobody saw. It is told of each once, and may show that it is right all the same. */
@@ -1025,6 +1026,10 @@ class OneAi {
 					// (a proof is put right once. After that the finding goes back without one, and whether it is right then is not checked)
 					const noProof = findings.filter(f => f.noProof && !f.evidence && !askedProof.has(f.id));
 					noProof.forEach(f => askedProof.add(f.id));
+					// AI-94: asked once for the entries that are no JSON, with one more answer: it takes none from what is asked of the others
+					const broken = isBrokenAsked ? [] : now.broken;
+					isBrokenAsked ||= broken.length > 0;
+					mostAnswers += broken.length ? 1 : 0;
 					const missing = withoutVerdict(read, list);
 					const printed = printedOf(outputs, list);
 					const of = (id: string) => {
@@ -1060,7 +1065,7 @@ class OneAi {
 					const check = commands && !isCheckAsked && unseen.some(id => !isFact(id)) ? checkOf(ranBefore, calls) : undefined;
 					isCheckAsked ||= !!check;
 					mostAnswers += check ? 1 : 0;
-					return say || missing.length || noProof.length || seenAsk.length || bare.length || check ? verdictAgain({ missing, noProof, doubts: seenAsk, suspects: say, bare, check }) : undefined;
+					return say || broken.length || missing.length || noProof.length || seenAsk.length || bare.length || check ? verdictAgain({ missing, broken, noProof, doubts: seenAsk, suspects: say, bare, check }) : undefined;
 				}
 			}, token);
 		} finally {

@@ -12,7 +12,7 @@ import { AS_EVER, DATA_STAYS, NOTHING_ELSE, outcomeText, runOutcome, SAID_LAST }
 import { openPoints } from './jobText.js';
 import { IEvidence, IShown, NOT_SAME, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
 import { isOwnWords, ownWords } from './ownWords.js';
-import { roleJsonIn } from './roleJson.js';
+import { listsIn, roleJsonIn } from './roleJson.js';
 import { NEW_PART } from './saidPoints.js';
 import { bullets, cutMiddle, numberedPoints, oneLine, said, saidList, saidObjects, section } from './textParts.js';
 
@@ -480,12 +480,18 @@ export interface IVerdictReply extends IVerdict {
 	readonly beside: readonly IWrong[];
 	/** Every case it names. */
 	readonly says: ReadonlySet<string>;
+	/** AI-94: the entries that are no JSON, as they stand there. */
+	readonly broken: readonly string[];
 }
 
 /** The reply as a verdict on every case; a text: what is wrong with the reply. */
 export function readVerdict(reply: string, list: LookList): IVerdictReply | string {
-	const json = roleJsonIn(reply);
-	if (!json || !['right', 'wrong', 'not_tried'].some(k => json[k] !== undefined)) {
+	const keys = ['right', 'wrong', 'not_tried'];
+	const whole = roleJsonIn(reply);
+	const parts = whole ? undefined : listsIn(reply, keys, 'case');
+	// (what he calls wrong there is not lost, but nothing shows it yet)
+	const json: Record<string, unknown> | undefined = whole ?? (parts && { ...parts.lists, wrong: [...parts.lists.wrong ?? [], ...parts.broken.filter(b => b.of === 'wrong').map(b => brokenFault(b.text))] });
+	if (!json || !keys.some(k => json[k] !== undefined)) {
 		return 'That was not the JSON asked for.';
 	}
 	const id = (v: unknown) => /\d+\.\d+/.exec(said(v))?.[0] ?? '';
@@ -501,7 +507,13 @@ export function readVerdict(reply: string, list: LookList): IVerdictReply | stri
 		const by = shownBy(o).shown;
 		return by && right.has(id(o.case)) ? [[id(o.case), by] as const] : [];
 	}));
-	return { right, wrong, notTried, shown, beside: faults.filter(w => !known(w.id)).map(w => ({ ...w, what: w.what || w.seen })), says: new Set([...right.keys(), ...open]) };
+	return { right, wrong, notTried, shown, beside: faults.filter(w => !known(w.id)).map(w => ({ ...w, what: w.what || w.seen })), says: new Set([...right.keys(), ...open]), broken: parts?.broken.map(b => b.text) ?? [] };
+}
+
+/** AI-94: of an entry that is no JSON only which case it is about and what is wrong there; what came out may be cut anywhere. */
+function brokenFault(entry: string): { readonly case: string; readonly what: string } {
+	const text = (key: string) => new RegExp(`"${key}"\\s*:\\s*"(.+?)(?="\\s*(?:,\\s*"|[}\\]])|$)`, 's').exec(entry)?.[1];
+	return { case: text('case') ?? '', what: oneLine(text('what') ?? entry, 300) };
 }
 
 /** A later verdict on some of the cases, put over the one before. */
@@ -717,10 +729,11 @@ He can be mistaken. Find out for each whether this project really leads there, a
 }
 
 /** What the look is asked for once more: verdicts that are missing, proofs that prove nothing, and what it calls right although that was not seen, or something else was. */
-export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], check }: { readonly missing: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string; /** AI-85: verdicts that nothing shows. `fault`: one that has no case in his list. */ readonly bare?: readonly { readonly id: string; readonly why: string; readonly fault?: string }[]; /** The whole check of the work that did not run here. */ readonly check?: IRan }): string {
+export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], check, broken = [] }: { readonly missing: readonly string[]; /** AI-94: entries of his reply that are no JSON. */ readonly broken?: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string; /** AI-85: verdicts that nothing shows. `fault`: one that has no case in his list. */ readonly bare?: readonly { readonly id: string; readonly why: string; readonly fault?: string }[]; /** The whole check of the work that did not run here. */ readonly check?: IRan }): string {
 	const [unseen, other] = [doubts.filter(d => d.other === undefined), doubts.filter(d => d.other !== undefined)];
 	return [
 		suspects ?? '',
+		broken.length ? `These entries of your reply are no JSON (a quotation mark or a bracket is missing, or stands where it must not). Give each of them again, whole:\n${broken.map(b => `- ${oneLine(b, 160)}`).join('\n')}` : '',
 		check ? `What the work does was not seen yet in many cases, and its own check did not run here. The one who did the work ran it like this, and it took ${Math.round(check.ms / 1000)} s:\n${cutMiddle(check.command, 1500)}\nRun it now, once, whole, with "seconds": ${Math.min(TRY_SECONDS.most, Math.max(TRY_SECONDS.usual, Math.ceil(check.ms / 500)))}. What it wrote before shows nothing. When you have to read its results from a file, do that in the same command. Then quote from it for every case it shows, right or wrong.` : '',
 		bare.length ? `Nothing shows these verdicts:\n${bare.map(b => `- ${b.id}${b.fault ? ` ("${oneLine(b.fault, 120)}")` : ''}: ${b.why}`).join('\n')}\nGive for each the "call" and the "quote" that show it. When there is no such call yet, make it now, one for as many of them as possible. What cannot be tried goes into "not_tried", with the reason.` : '',
 		unseen.length ? `You called these cases right, but nothing that came out shows it: ${unseen.map(d => d.id).join(', ')}. Run a command that prints the result of each on a line that begins with "case" and its number, with "before": true for what has to be as before. When a case cannot be tried, put it into "not_tried" and say why.` : '',
