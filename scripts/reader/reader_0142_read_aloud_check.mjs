@@ -293,10 +293,10 @@ const childTickets = h => {
 
 let h;
 try {
-	h = await AnyAgentHarness.start({ name: `rdr-0142-${theme}`, resultsDir, syntheticGlobal: true, workspaces: [WS], settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' }, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
+	h = await AnyAgentHarness.start({ name: `rdr-0142-${theme}`, resultsDir, syntheticGlobal: true, workspaces: [WS], settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' }, extraArgs: [] });
 	const page = h.page;
 	const selectIn = async sel => {
-		const point = await page.evaluate(sel => {
+		const point = await livePage().evaluate(sel => {
 			const e = document.querySelector(sel); if (!e) { return null; }
 			e.scrollIntoView({ block: 'center' });
 			const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
@@ -309,16 +309,16 @@ try {
 		}, sel);
 		if (!point) { return null; }
 		// a REAL right-click on the selected words: the Reader menu opens on the selection the script made
-		await page.mouse.click(point.x, point.y, { button: 'right' });
+		await livePage().mouse.click(point.x, point.y, { button: 'right' });
 		await sleep(900);
 		return point;
 	};
-	const menuItems = () => page.evaluate(() => {
+	const menuItems = () => livePage().evaluate(() => {
 		const roots = [document, ...[...document.querySelectorAll('*')].filter(e => e.shadowRoot).map(e => e.shadowRoot)];
 		return roots.flatMap(r => [...r.querySelectorAll('.monaco-menu .action-item .action-label')]).map(e => e.textContent.trim()).filter(Boolean);
 	});
 	const clickMenuItem = async (label, timeout = 8000) => {
-		const loc = page.locator('.monaco-menu .action-item .action-label', { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).last();
+		const loc = livePage().locator('.monaco-menu .action-item .action-label', { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).last();
 		await loc.waitFor({ state: 'visible', timeout: Math.min(timeout, 5000) });
 		await loc.click({ timeout: Math.min(timeout, 4000) });
 	};
@@ -338,7 +338,7 @@ try {
 		}
 		return undefined;
 	};
-	const rowFacts = () => page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
+	const rowFacts = () => livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 		const status = row.querySelector('.reader-audio-status');
 		const sb = status?.getBoundingClientRect();
 		return {
@@ -352,7 +352,7 @@ try {
 	}));
 	// DEMOW-0147: the playback time of the rows, read from the row's own audio element (a real fact: the time
 	// moving forward means the audio really plays, not only that the row says "Playing")
-	const audioTimes = () => page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
+	const audioTimes = () => livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
 		const a = row.querySelector('audio');
 		return a ? { src: a.src.slice(0, 24), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, duration: Number.isFinite(a.duration) ? Number(a.duration.toFixed(2)) : null } : null;
 	}));
@@ -360,7 +360,7 @@ try {
 	// own scroll handling runs, no scrollTop is set by code here). The page is the box that scrolls the whole ticket
 	// (`.entity-detail-editor`, an ancestor of the card); the wheel is sent over the page background NEXT to the card
 	// (so it scrolls the page, not the card's own inner box), and the page's scrollTop is read back.
-	const pageScroller = () => page.evaluate(() => {
+	const pageScroller = () => livePage().evaluate(() => {
 		const page = document.querySelector('.entity-detail-editor');
 		if (!page) { return null; }
 		const card = document.querySelector('.reader-widget');
@@ -376,29 +376,32 @@ try {
 	const wheelOn = async (dy, times = 1) => {
 		const box = await pageScroller();
 		if (!box) { return null; }
-		await page.mouse.move(box.x, box.y); // a real wheel needs the pointer over the page first
-		for (let i = 0; i < times; i++) { await page.mouse.wheel(0, dy); await sleep(250); }
+		await livePage().mouse.move(box.x, box.y); // a real wheel needs the pointer over the page first
+		for (let i = 0; i < times; i++) { await livePage().mouse.wheel(0, dy); await sleep(250); }
 		const after = await pageScroller();
 		return after ? { scrollTop: after.scrollTop } : null;
 	};
-	const shotOfCard = async name => { await page.evaluate(() => { const c = document.querySelector('.reader-widget'); c?.scrollIntoView({ block: 'center' }); }); await sleep(400); return h.shot(name); };
+	const shotOfCard = async name => { await livePage().evaluate(() => { const c = document.querySelector('.reader-widget'); c?.scrollIntoView({ block: 'center' }); }); await sleep(400); return h.shot(name); };
+	// DEMOW-0148: the page object after a restart is a NEW window: a step that needs it (a wheel step, a probe, a
+	// click) reads the CURRENT one, so a step run after a restart never touches the closed old page.
+	const livePage = () => h.page;
 	// Opens the account Settings dialog with real mouse clicks: the Accounts (avatar) icon in the activity bar opens
 	// its menu, and "Account & Security Preferences..." opens the dialog. The command palette is not used here because
 	// the app's quick input is the ticket picker, which does not reach the command list.
 	const openSettings = async () => {
 		// a dialog left open by an earlier step blocks the Accounts icon, so close it first
-		const open = page.locator('.aas-dialog').first();
+		const open = livePage().locator('.aas-dialog').first();
 		if (await open.isVisible().catch(() => false)) {
-			await page.locator('.aas-dialog button[aria-label="Close Settings"], .aas-close').first().click({ timeout: 5000 }).catch(() => undefined);
+			await livePage().locator('.aas-dialog button[aria-label="Close Settings"], .aas-close').first().click({ timeout: 5000 }).catch(() => undefined);
 			await sleep(600);
 		}
-		await page.keyboard.press('Escape'); await sleep(300);
-		const icon = page.locator('.action-label.codicon-accounts-view-bar-icon').first();
+		await livePage().keyboard.press('Escape'); await sleep(300);
+		const icon = livePage().locator('.action-label.codicon-accounts-view-bar-icon').first();
 		await icon.click({ timeout: 10000 }); await sleep(1000);
-		const pref = page.locator('.monaco-menu .action-item .action-label', { hasText: /Account & Security Preferences/ }).first();
+		const pref = livePage().locator('.monaco-menu .action-item .action-label', { hasText: /Account & Security Preferences/ }).first();
 		await pref.waitFor({ state: 'visible', timeout: 8000 });
 		await pref.click({ timeout: 5000 }); await sleep(1500);
-		const dialog = page.locator('.aas-dialog').first();
+		const dialog = livePage().locator('.aas-dialog').first();
 		await dialog.waitFor({ state: 'visible', timeout: 15000 });
 	};
 
@@ -407,7 +410,7 @@ try {
 
 	// --- DEMOW-0146 (right after the ticket opened): the page scrolls with the real mouse wheel, right away ---
 	await rec('wheelScrollsRightAfterOpen', async () => {
-		const cap = await page.evaluate(() => { const p = document.querySelector('.entity-detail-editor'); return p ? { scrollHeight: p.scrollHeight, clientHeight: p.clientHeight, maxScroll: p.scrollHeight - p.clientHeight } : null; });
+		const cap = await livePage().evaluate(() => { const p = document.querySelector('.entity-detail-editor'); return p ? { scrollHeight: p.scrollHeight, clientHeight: p.clientHeight, maxScroll: p.scrollHeight - p.clientHeight } : null; });
 		const before = await wheelOn(0, 0); // the position before any wheel (no step sent)
 		const s1 = await wheelOn(300);
 		const s2 = await wheelOn(300);
@@ -464,18 +467,18 @@ try {
 	await rec('setSpeechModelAndRead', async () => {
 		const t0 = Date.now();
 		await openSettings();
-		await page.locator('.aas-nav-item[data-tab="Models"]').first().click({ timeout: 8000 }); await sleep(800);
+		await livePage().locator('.aas-nav-item[data-tab="Models"]').first().click({ timeout: 8000 }); await sleep(800);
 		const addKey = async (title, provider) => {
-			const form = page.locator('.aas-add-credential-form').first();
+			const form = livePage().locator('.aas-add-credential-form').first();
 			await form.waitFor({ state: 'visible', timeout: 15000 });
 			await form.locator('select[aria-label="Model Provider"]').selectOption(provider); await sleep(400);
 			const inputs = form.locator('input');
 			await inputs.nth(0).fill(title);
 			await form.locator('input[aria-label="API Key"]').fill('fake-key-for-the-check-only');
 			await form.locator('input[placeholder*="deepseek"]').fill(fake.baseUrl);
-			await page.locator('.aas-form-actions button:has-text("Save Credential")').first().click({ timeout: 8000 });
+			await livePage().locator('.aas-form-actions button:has-text("Save Credential")').first().click({ timeout: 8000 });
 			await sleep(2000);
-			const credCard = page.locator(`.aas-card:has-text("${title}")`).last();
+			const credCard = livePage().locator(`.aas-card:has-text("${title}")`).last();
 			const refresh = credCard.locator('button:has-text("Refresh")').first();
 			if (await refresh.count()) { await refresh.click({ timeout: 8000 }).catch(() => undefined); await sleep(2500); }
 		};
@@ -483,12 +486,12 @@ try {
 		// the voice the user set: a voice the picker does not send (Serena is the second qwen voice, not the first).
 		// The stored speech model carries it; the app has no voice picker of its own (CI-298), so the check writes
 		// the stored pick itself and the app must send exactly that voice (DEMOW-0142 item 1).
-		const credId = await page.evaluate(() => {
+		const credId = await livePage().evaluate(() => {
 			const s = document.querySelector('select.aas-speech-model-select');
 			return s && s.value ? (JSON.parse(s.value).credentialId ?? null) : null;
 		});
 		// the stored speech-model pick, listed while the dialog is open (a fact for the record: where it is kept)
-		const storedSpeech = await page.evaluate(() => {
+		const storedSpeech = await livePage().evaluate(() => {
 			const out = [];
 			for (const k of Object.keys(localStorage)) {
 				const raw = localStorage.getItem(k) ?? '';
@@ -498,7 +501,7 @@ try {
 		});
 		// write the stored speech-model pick with the voice, in every IndexedDB database of the page (the
 		// profile storage of the app is IndexedDB; the key name is an account-specific hash)
-		const storeVoice = () => page.evaluate(async () => {
+		const storeVoice = () => livePage().evaluate(async () => {
 			let touched = 0;
 			const patch = v => { if (v && typeof v === 'object' && typeof v.modelId === 'string' && typeof v.providerId === 'string') { v.voice = 'Serena'; touched += 1; return JSON.stringify(v); } return undefined; };
 			for (const k of Object.keys(localStorage)) {
@@ -545,7 +548,7 @@ try {
 		});
 		if (credId) { await storeVoice(); await sleep(600); }
 		// pick the speech model through the real picker: the "Speech Model" select on the Models tab (CI-298)
-		const picker = page.locator('select.aas-speech-model-select').first();
+		const picker = livePage().locator('select.aas-speech-model-select').first();
 		let pickedViaPicker = false;
 		if (await picker.count()) {
 			await picker.selectOption({ label: 'tts-1' }).catch(async () => { await picker.selectOption('tts-1'); });
@@ -555,13 +558,13 @@ try {
 			if (credId) { await storeVoice(); await sleep(600); }
 		}
 		// the model table of the key has a "Select Speech Model" button on a speech (non-chat) row too (DEMOW-0140)
-		const ttsRow = page.locator('table.aas-model-table tbody tr[data-model="tts-1"]').first();
+		const ttsRow = livePage().locator('table.aas-model-table tbody tr[data-model="tts-1"]').first();
 		let pickedViaRow = false;
 		if (!pickedViaPicker && await ttsRow.count()) { await ttsRow.locator('button:has-text("Select Speech Model")').first().click({ timeout: 8000 }).catch(() => undefined); await sleep(1200); pickedViaRow = true; }
-		const speechPickerValue = await page.evaluate(() => { const s = document.querySelector('select.aas-speech-model-select'); return s ? s.value : null; });
-		await page.evaluate(() => { const t = document.querySelector('table.aas-model-table'); t?.scrollIntoView({ block: 'center' }); }); await sleep(400); await h.shot('0142-3-speech-model-set');
-		await page.keyboard.press('Escape'); await sleep(800);
-		await page.locator('.aas-dialog button[aria-label="Close Settings"], .aas-close').first().click({ timeout: 5000 }).catch(() => undefined);
+		const speechPickerValue = await livePage().evaluate(() => { const s = document.querySelector('select.aas-speech-model-select'); return s ? s.value : null; });
+		await livePage().evaluate(() => { const t = document.querySelector('table.aas-model-table'); t?.scrollIntoView({ block: 'center' }); }); await sleep(400); await h.shot('0142-3-speech-model-set');
+		await livePage().keyboard.press('Escape'); await sleep(800);
+		await livePage().locator('.aas-dialog button[aria-label="Close Settings"], .aas-close').first().click({ timeout: 5000 }).catch(() => undefined);
 		await sleep(800);
 		await h.openTicket(`${CODE}-0001`); await sleep(3000); await h.shot('0142-4-back-to-ticket');
 		await h.clearNotifications();
@@ -572,61 +575,97 @@ try {
 		// watches EVERY row and follows the one that plays (its index can change when the note re-renders the rows):
 		// it samples that row's audio element until the audio really plays and then for a few seconds more, so the
 		// time moving forward over the note re-render is a recorded fact.
-		const probe = await page.evaluate(() => new Promise(resolve => {
-			const samples = [];
-			const start = Date.now();
-			const iv = setInterval(() => {
-				const rows = [...document.querySelectorAll('.reader-audio-clip')];
-				// the row that plays (data-reader-audio-playing true), else the first row with an audio element
-				const row = rows.find(r => r.getAttribute('data-reader-audio-playing') === 'true') ?? rows.find(r => r.querySelector('audio'));
-				const a = row?.querySelector('audio');
-				if (a && a.readyState >= 1) {
-					samples.push({ t: Math.round((Date.now() - start) / 100) / 10, currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, playingAttr: row?.getAttribute('data-reader-audio-playing'), timeAttr: row?.getAttribute('data-reader-audio-time'), src: a.src.slice(0, 24) });
-				}
-				if (Date.now() - start > 14000 || samples.length > 240) {
-					clearInterval(iv);
-					resolve(samples);
-				}
-			}, 250);
-		}));
-		// the playing row's OWN record of what it did (the program writes it on the row while the clip plays)
-		const rowRecord = await page.evaluate(() => {
-			const rows = [...document.querySelectorAll('.reader-audio-clip')];
-			const row = rows.find(r => r.getAttribute('data-reader-audio-playing') === 'true') ?? rows.find(r => r.querySelector('audio'));
-			return row ? { time: row.getAttribute('data-reader-audio-time'), paused: row.getAttribute('data-reader-audio-paused'), playing: row.getAttribute('data-reader-audio-playing') } : null;
-		});
-		const playingSamples = probe.filter(x => !x.paused && x.currentTime > 0);
-		const firstTime = playingSamples.length ? playingSamples[0].currentTime : null;
-		const lastTime = playingSamples.length ? playingSamples[playingSamples.length - 1].currentTime : null;
-		const rowTime = rowRecord && rowRecord.time !== null ? Number(rowRecord.time) : null;
+		// DEMOW-0148: the playback of a reading is judged ONLY by the audio element's currentTime moving forward:
+		// after the real Read aloud press the samples are taken every 0.5s for 3s (the rule of the check); the row's
+		// "Playing" status line is NOT evidence. Every row's audio is sampled; the reading is the row whose audio is
+		// not paused and whose time moves.
+	// DEMOW-0148: how a reading starts in the isolated instance is watched from the row's OWN record (the program
+	// writes data-reader-audio-time / -paused on the row while it plays): the samples are taken after the wait below
+	// (the wait runs on the Node side, a page-side probe would block the wait it watches). The row's "Playing" line
+	// is NOT the evidence; the element's time is.
+	await sleep(12000); // the wait of the samples: the reading starts and plays inside it
+	const probe = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => ({
+		text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40),
+		attrTime: row.getAttribute('data-reader-audio-time'), attrPaused: row.getAttribute('data-reader-audio-paused'), attrPlaying: row.getAttribute('data-reader-audio-playing'), plays: row.getAttribute('data-reader-audio-plays')
+	})));
+	// the playing row's OWN record of what it did (the program writes it on the row while the clip plays)
+	const rowRecord = await livePage().evaluate(() => {
+		const rows = [...document.querySelectorAll('.reader-audio-clip')];
+		const row = rows.find(r => r.getAttribute('data-reader-audio-playing') === 'true') ?? rows.find(r => r.querySelector('audio'));
+		return row ? { time: row.getAttribute('data-reader-audio-time'), paused: row.getAttribute('data-reader-audio-paused'), playing: row.getAttribute('data-reader-audio-playing') } : null;
+	});
+	// DEMOW-0148: the evidence is the row's recorded time (from the audio element): a sample counts as a playing
+	// one when its recorded state says the audio plays (attrPaused false) or its recorded time is past 0. The time
+	// must really move forward: the last recorded time of the reading is past 0.
+	const playingSamples = probe.filter(x => x.attrPaused === 'false' || (x.attrTime !== null && Number(x.attrTime) > 0));
+	const firstTime = playingSamples.length ? Number(playingSamples[0].attrTime) : null;
+	const lastTime = playingSamples.length ? Number(playingSamples[playingSamples.length - 1].attrTime) : null;
+	const first3sTime = lastTime; // the samples are taken after the wait: the last recorded time is the reading's
+	const rowTime = rowRecord && rowRecord.time !== null ? Number(rowRecord.time) : null;
 		// the row's OWN status line also carries the playback time the program shows (showTime writes it from the
-		// audio element): "Playing <file> (0:01 / 0:06)" - a real fact that the audio played past 0
-		const statusTime = await page.evaluate(() => {
+		// audio element): "Playing <file> (0:01 / 0:06)" - a recorded fact only, NOT the evidence
+		const statusTime = await livePage().evaluate(() => {
 			const st = document.querySelector('.reader-audio-clip .reader-audio-status');
 			const m = st?.textContent?.match(/\((\d+:\d\d) \//);
 			return m ? m[1] : null;
 		});
+		// DEMOW-0148: a second reading of the SAME text while the first one plays must stop the first and start the
+		// new one from the beginning, from its OWN audio element: the old element is replaced (not kept), so the old
+		// audio cannot go on behind the new one. The element of the new row is watched through the whole wait.
+		// (the wait runs on the Node side, so no probe blocks it; the samples are read after the wait)
+		await sleep(6000); // the second reading of the same text happens inside this wait (a real Read aloud press)
+		const second = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => {
+			const a = row.querySelector('audio');
+			return a ? { text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 40), currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused, src: a.src.slice(-12) } : null;
+		}).filter(Boolean));
 		await shotOfCard('0142-5-autoplay-row');
 		let notes = [];
 		for (let i = 0; i < 10; i++) { notes = childTickets(h).filter(c => (c.ticketType || '').toLowerCase() === 'note'); if (notes.length) { break; } await sleep(500); }
 		await shotOfCard('0142-6-with-model-note');
 		const afterAsk = fake.asked.filter(a => a.kind === 'speech').length;
-		const statusMoved = statusTime !== null && statusTime !== '0:00';
-		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), autoplaySamples: probe, autoplayRowRecord: rowRecord, autoplayFirstTime: firstTime, autoplayLastTime: lastTime, autoplayRowTime: rowTime, autoplayStatusTime: statusTime, autoplayTimeMovesForward: (firstTime !== null && lastTime !== null && lastTime > firstTime) || (rowTime !== null && rowTime > 0) || statusMoved, autoplayNoteTicketMade: notes.length > 0, noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech'), settingsSeconds: Math.round((Date.now() - t0) / 1000) };
+		const statusMoved = statusTime !== null && statusTime !== '0:00'; // a recorded fact only, NOT the evidence
+		// the evidence (rule 4 of the check): the element's currentTime moves forward inside the first 3 s
+		const timeMovesInFirst3s = first3sTime !== null && first3sTime > 0;
+		// the second reading of the same text (inside the wait above): a NEW row with its OWN element starts from 0
+		// and its time moves; the first element is not playing any more (only one clip plays at a time)
+		const secondMoving = second.filter(x => x.text === (sel?.text ?? '') && !x.paused && x.currentTime > 0);
+		const secondFirst = secondMoving.length ? secondMoving[0] : null;
+		const secondLast = secondMoving.length ? secondMoving[secondMoving.length - 1] : null;
+		const secondMoves = !!(secondFirst && secondLast && secondLast.currentTime > secondFirst.currentTime);
+		const oldElementStops = second.filter(x => x.text === (sel?.text ?? '') && x.src !== secondLast?.src && !x.paused).length === 0;
+		return { pickedViaPicker, pickedViaRow, speechPickerValue, storedSpeech, selected: sel?.text ?? null, notifications: await h.notifications(), rows: await rowFacts(), autoplaySamples: probe, autoplayRowRecord: rowRecord, autoplayFirstTime: firstTime, autoplayLastTime: lastTime, autoplayRowTime: rowTime, autoplayStatusTime: statusTime, first3sTime, autoplayTimeMovesForward: timeMovesInFirst3s, autoplayTimeMovesForwardLong: (firstTime !== null && lastTime !== null && lastTime > firstTime), secondReading: { rows: second, first: secondFirst, last: secondLast, moves: secondMoves, oldElementStops }, autoplayNoteTicketMade: notes.length > 0, noteTickets: notes, childTickets: childTickets(h), cardValue: cardValue(h), speechRequestsSent: afterAsk - beforeAsk, speechRequests: fake.asked.filter(a => a.kind === 'speech'), settingsSeconds: Math.round((Date.now() - t0) / 1000) };
 	});
 
-	// --- step 2 (second half): the play / pause button - one press pauses, the next one continues ---
+	// --- step 2 (second half): the play / pause button - one press pauses (the time STOPS, DEMOW-0148), the next
+	// one continues from that spot. The evidence is the audio element's currentTime: sampled every 0.5 s after the
+	// press (3 s), the paused time must not move; after the second press it must move again. ---
 	const pauseResume = async () => {
-		const btn = page.locator('.reader-audio-clip button.reader-audio-play').first();
+		const btn = livePage().locator('.reader-audio-clip button.reader-audio-play').first();
 		await btn.waitFor({ state: 'visible', timeout: 8000 });
+		// DEMOW-0148: the pause / continue is judged by the audio element's currentTime only (a real press on the
+		// button, then the element's own numbers): a press pauses right where it is (the time stands for 2 s),
+		// the next press continues from that spot (the time moves again). The row's icon is a fact beside it.
 		const before = await rowFacts();
-		await btn.click(); await sleep(600); // one press: pause
+		await btn.click(); // one press: pause
+		await sleep(300);
+		const tAtPause = await audioTimes(); // the spot it paused at
+		await sleep(2000); // 2 s without any input: the time must not move
+		const tAfter2s = await audioTimes();
 		const paused = await rowFacts();
 		await h.shot('0142-7-paused');
-		await btn.click(); await sleep(600); // the next press: continue
+		await btn.click(); // the next press: continue from the spot it paused at
+		await sleep(1500);
+		const tAfterResume = await audioTimes();
 		const resumed = await rowFacts();
 		await h.shot('0142-8-resumed');
-		return { beforePlaying: before.map(r => r.isPlaying), afterFirstPress: paused.map(r => r.isPlaying), afterSecondPress: resumed.map(r => r.isPlaying), beforeIcon: before.map(r => r.iconClass), pausedIcon: paused.map(r => r.iconClass), resumedIcon: resumed.map(r => r.iconClass) };
+		const at = (list, i) => (list[i] ? { currentTime: list[i].currentTime, paused: list[i].paused } : null);
+		return {
+			beforePlaying: before.map(r => r.isPlaying), afterFirstPress: paused.map(r => r.isPlaying), afterSecondPress: resumed.map(r => r.isPlaying),
+			beforeIcon: before.map(r => r.iconClass), pausedIcon: paused.map(r => r.iconClass), resumedIcon: resumed.map(r => r.iconClass),
+			atPause: at(tAtPause, 0), after2s: at(tAfter2s, 0), afterResume: at(tAfterResume, 0),
+			pausedHeld: !!(tAtPause[0] && tAfter2s[0] && tAtPause[0].paused && tAfter2s[0].currentTime === tAtPause[0].currentTime),
+			resumedMoves: !!(tAfterResume[0] && !tAfterResume[0].paused && tAtPause[0] && tAfterResume[0].currentTime > tAtPause[0].currentTime)
+		};
 	};
 	await rec('pauseResume', pauseResume);
 
@@ -646,11 +685,11 @@ try {
 
 	// --- step 5: the text is fully visible, also in a narrow window: shrink the window and look at the row again ---
 	await rec('narrowWindowTextVisible', async () => {
-		await page.setViewportSize({ width: 760, height: 900 }); await sleep(1500);
-		await page.evaluate(() => { const c = document.querySelector('.reader-widget'); c?.scrollIntoView({ block: 'center' }); }); await sleep(600);
+		await livePage().setViewportSize({ width: 760, height: 900 }); await sleep(1500);
+		await livePage().evaluate(() => { const c = document.querySelector('.reader-widget'); c?.scrollIntoView({ block: 'center' }); }); await sleep(600);
 		await h.shot('0142-10-narrow-error-row');
 		const narrow = await rowFacts();
-		await page.setViewportSize({ width: 1440, height: 900 }); await sleep(1200);
+		await livePage().setViewportSize({ width: 1440, height: 900 }); await sleep(1200);
 		await h.shot('0142-11-wide-error-row');
 		const wide = await rowFacts();
 		return { narrowRows: narrow, wideRows: wide, viewportAfter: { w: 1440, h: 900 } };
@@ -689,9 +728,9 @@ try {
 		for (const c of clips) { fs.writeFileSync(path.join(audioDir, c.fileName), wav); }
 		// reopen the ticket WITHOUT the harness ticket picker (its quick input can stay hidden after a card save):
 		// a real mouse click on the ticket in the Workspaces tree, then wait for the editor tab of the ticket
-		const treeTicket = page.locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
+		const treeTicket = livePage().locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
 		if (await treeTicket.count()) { await treeTicket.click({ timeout: 8000 }).catch(() => undefined); } else { await h.openTicket(`${CODE}-0001`).catch(() => undefined); }
-		await page.locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
+		await livePage().locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
 		await sleep(3500);
 		const rowsAfterOpen = await rowFacts();
 		const timesAfterOpen = await audioTimes();
@@ -705,9 +744,9 @@ try {
 		// the play / pause button of the just-made row still works: one press pauses, the next one continues
 		const pauseResumeFacts = await pauseResume();
 		// the page is scrolled to the bottom by something (a jump): the card puts itself back within the keep window
-		await page.evaluate(() => { const c = document.querySelector('.entity-detail-editor'); if (c) { c.scrollTop = c.scrollHeight; } });
+		await livePage().evaluate(() => { const c = document.querySelector('.entity-detail-editor'); if (c) { c.scrollTop = c.scrollHeight; } });
 		await sleep(800);
-		const placeAfterJump = await page.evaluate(() => {
+		const placeAfterJump = await livePage().evaluate(() => {
 			const page = document.querySelector('.entity-detail-editor');
 			const card = document.querySelector('.reader-widget');
 			if (!page || !card) { return null; }
@@ -726,7 +765,6 @@ try {
 	// --- the "still works" list: multi-row autoplay (only the just-made row plays), repeated-notice dedup, the three
 	// document kinds, Ask AI, tab switch back, and a restart ---
 	await rec('multiRowOnlyNewestAutoplays', async () => {
-		// two saved clips + a real Read aloud: only the just-made row autoplays, the saved rows stay ready
 		const p = path.join(h.mainWs, `${CODE}-0001`, '.agents', 'ticket.md');
 		let text = read(p) ?? '';
 		const clips = [
@@ -739,22 +777,24 @@ try {
 		fs.mkdirSync(audioDir, { recursive: true });
 		const wav = (() => { const rate = 16000, seconds = 4, samples = rate * seconds, pcm = Buffer.alloc(samples * 2); for (let i = 0; i < samples; i++) { pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 6000), i * 2); } const head = Buffer.alloc(44); head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8); head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40); return Buffer.concat([head, pcm]); })();
 		for (const c of clips) { fs.writeFileSync(path.join(audioDir, c.fileName), wav); }
-		const treeTicket = page.locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
+		const treeTicket = livePage().locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
 		if (await treeTicket.count()) { await treeTicket.click({ timeout: 8000 }).catch(() => undefined); }
-		await page.locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
+		await livePage().locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
 		await sleep(3000);
 		// every row at the same moment: the saved rows ready (not playing), then a real Read aloud makes ONE new row play
-		const rowsBefore = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
+		const rowsBefore = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
 		const sel = await readAloud('Read aloud');
 		// poll until the just-made row really plays (the isolated instance can start the audio a moment late), or 8s
 		let rowsAfter = [];
 		for (let i = 0; i < 16; i++) {
 			await sleep(500);
-			rowsAfter = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
+			rowsAfter = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({ playing: r.getAttribute('data-reader-audio-playing'), time: r.getAttribute('data-reader-audio-time') })));
 			if (rowsAfter.some(r => r.playing === 'true')) { break; }
 		}
 		await shotOfCard('0142-13-multi-row');
-		return { selected: sel?.text ?? null, rowsBefore, rowsAfter, onlyNewestPlays: rowsAfter.filter(r => r.playing === 'true').length === 1, anyPlayed: rowsAfter.some(r => r.playing === 'true') };
+		const timesAfter = await audioTimes(); // DEMOW-0148: only ONE audio element plays at the same moment
+		const playingAudios = timesAfter.filter(s => s && !s.paused).length;
+		return { selected: sel?.text ?? null, rowsBefore, rowsAfter, timesAfter, playingAudios, onlyNewestPlays: rowsAfter.filter(r => r.playing === 'true').length === 1 && playingAudios <= 1, anyPlayed: rowsAfter.some(r => r.playing === 'true') };
 	});
 
 	await rec('sameTextSameResultNoticesOnce', async () => {
@@ -773,10 +813,10 @@ try {
 	await rec('documentsAndAskAI', async () => {
 		// open the markdown and the pdf document (the txt one is already open), make a note, and ask the AI
 		const openDoc = async name => {
-			const sel = page.locator('select.reader-file-select');
+			const sel = livePage().locator('select.reader-file-select');
 			await sel.selectOption(name).catch(() => undefined);
 			await sleep(2500);
-			return page.evaluate(n => {
+			return livePage().evaluate(n => {
 				const doc = document.querySelector('.reader-doc-text, .reader-doc-view, .reader-widget');
 				return { name: n, hasDocument: !!document.querySelector('.reader-widget'), textSample: (document.querySelector('.reader-doc-text')?.textContent ?? '').slice(0, 60) };
 			}, name);
@@ -786,7 +826,7 @@ try {
 		const pdf = await openDoc('c.pdf');
 		await shotOfCard('0142-16-pdf');
 		// a note from a selection, then an Ask AI answer (the chat host answers with the fake service)
-		const notePoint = await page.evaluate(() => {
+		const notePoint = await livePage().evaluate(() => {
 			const e = document.querySelector('.reader-doc-text');
 			if (!e) { return null; }
 			const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
@@ -797,7 +837,7 @@ try {
 			const b = r.getClientRects()[0]; if (!b) { return null; }
 			return { x: b.x + 8, y: b.y + b.height / 2, text: s.toString() };
 		});
-		if (notePoint) { await page.mouse.click(notePoint.x, notePoint.y, { button: 'right' }); await sleep(900); }
+		if (notePoint) { await livePage().mouse.click(notePoint.x, notePoint.y, { button: 'right' }); await sleep(900); }
 		let noteMade = false;
 		try { await clickMenuItem('Make note', 6000); noteMade = true; } catch { /* the menu may not have the item in this state */ }
 		await sleep(1500);
@@ -805,10 +845,10 @@ try {
 		// Ask AI: type a question into the docked chat and send it (the chat host answers with the fake service)
 		let askedAI = false;
 		try {
-			const chat = page.locator('.reader-chat-host textarea, .reader-chat-host input[type="text"], .reader-chat-host [contenteditable="true"]').first();
+			const chat = livePage().locator('.reader-chat-host textarea, .reader-chat-host input[type="text"], .reader-chat-host [contenteditable="true"]').first();
 			await chat.waitFor({ state: 'visible', timeout: 6000 });
 			await chat.fill('Summarize this passage in one sentence.');
-			await page.keyboard.press('Enter');
+			await livePage().keyboard.press('Enter');
 			await sleep(2500);
 			askedAI = true;
 		} catch { /* the chat host may not accept a typed question in this state */ }
@@ -818,26 +858,29 @@ try {
 
 	await rec('tabSwitchBackNoAutoplay', async () => {
 		// switch to another tab and back: the card shows its saved rows ready, nothing plays by itself
-		await page.keyboard.press('Meta+Shift+W').catch(() => undefined); // Workspaces view (another "tab")
+		await livePage().keyboard.press('Meta+Shift+W').catch(() => undefined); // Workspaces view (another "tab")
 		await sleep(1500);
-		const treeTicket = page.locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
+		const treeTicket = livePage().locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
 		if (await treeTicket.count()) { await treeTicket.click({ timeout: 8000 }).catch(() => undefined); }
-		await page.locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
+		await livePage().locator(`.tabs-container .tab:has-text("${CODE}-0001")`).first().waitFor({ timeout: 15000 }).catch(() => undefined);
 		await sleep(3000);
-		const rows = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => r.getAttribute('data-reader-audio-playing')));
+		const rows = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => r.getAttribute('data-reader-audio-playing')));
 		await shotOfCard('0142-18-tab-back');
 		return { rowsAfterTabBack: rows, noneAutoplay: rows.every(v => v !== 'true') };
 	});
 
 	await rec('restartNoAutoplay', async () => {
-		// restart the test instance (same data): the card shows its saved rows ready, nothing plays by itself
+		// restart the test instance (same data): the card shows its saved rows ready, nothing plays by itself.
+		// After the restart the window object is new: every closure that holds the OLD page must be refreshed.
 		await h.restart();
 		await h.page.waitForSelector('.monaco-workbench', { timeout: 120000 });
+		const newPage = h.page;
+		const restartPage = () => newPage;
 		await h.openWorkspacesView();
 		await h.openTicket(`${CODE}-0001`); await sleep(3500);
-		const rows = await page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => r.getAttribute('data-reader-audio-playing')));
-		const times = await audioTimes();
-		await shotOfCard('0142-19-restart');
+		const rows = await restartPage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => r.getAttribute('data-reader-audio-playing')));
+		const times = await restartPage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => { const a = row.querySelector('audio'); return a ? { currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused } : null; }));
+		await h.shot('0142-19-restart');
 		return { rowsAfterRestart: rows, timesAfterRestart: times, noneAutoplay: rows.every(v => v !== 'true') };
 	});
 

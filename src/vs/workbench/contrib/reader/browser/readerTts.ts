@@ -248,14 +248,23 @@ export class ReaderAudioPlayer extends Disposable {
 	private readonly statusLine: HTMLElement;
 	private blobUrl: string | undefined;
 	private loadToken = 0;
-	/** DEMOW-0147: the play / pause / time listeners of the audio element are attached once, when the clip is
-	 * loaded (after the first autoplay start), so the `play` event of that start does not queue a second play. */
-	private playbackListeners = false;
 	/** How many times the play button of this row started a playback (a real, app-recorded fact for a check). */
 	private plays = 0;
-	/** DEMOW-0142 (fix 1) + DEMOW-0147: true while this row's audio plays (play, paused, not ended); a render of
-	 * the card reads it to know which row must keep playing. */
+	/** DEMOW-0148: true once the play / pause / time listeners of the audio element are attached (load or
+	 * adoptAudio), so they are attached only once and the `play` event of the first start does not queue a second. */
+	private playbackListeners = false;
+	/** DEMOW-0148: true while this row's audio really plays (read from the audio element itself); a render of
+	 * the card reads it to know which row must keep playing. It follows the audio, NOT a wish, so a pause the
+	 * user makes is kept: the row records the paused state and does not resume by itself. */
 	private playing = false;
+	/** DEMOW-0148: the last currentTime recorded while the audio was paused (undefined: nothing recorded yet). */
+	private recordedPausedTime: number | undefined;
+	/** DEMOW-0148: true once this row was disposed (the autoplay retry stops with it). */
+	private disposed = false;
+
+	/** DEMOW-0148: the audio elements of the OTHER rows of this card (the card passes them when it draws the rows),
+	 * so a row can stop them when it starts and only one clip plays at a time. */
+	private otherAudioElements: HTMLAudioElement[] = [];
 
 	/** The clip this row shows (read by the card: which clip is playing, which one carries a note). */
 	get clipValue(): IReaderAudioClip {
@@ -328,18 +337,30 @@ export class ReaderAudioPlayer extends Disposable {
 				this.statusLine.textContent = this.noAudioStatus();
 				return;
 			}
+			// DEMOW-0148: one press plays this clip (and only this one: the card's other rows are stopped, the
+			// widget passes their audio elements), the next press pauses it right where it is, the one after
+			// continues from there. The state is read from the audio element itself, so a pause stays a pause.
 			if (this.audio.paused) {
-				void this.audio.play(); // one press plays, the next one pauses, the next one continues (B4)
+				this.playAudio(this.otherAudioElements);
 			} else {
 				this.audio.pause();
 			}
 		}));
-		// DEMOW-0147: the play / pause / time listeners are attached when the clip is loaded (attachPlaybackListeners),
-		// AFTER the first autoplay start, so the `play` event of that first start does not queue a second play.
 	}
 
 	get domNode(): HTMLElement {
 		return this.element;
+	}
+
+	/** DEMOW-0148: the audio element of this row (the card passes it to the other rows, so a row can stop it when
+	 * it starts and only one clip plays at a time). */
+	audioNode(): HTMLAudioElement {
+		return this.audio;
+	}
+
+	/** DEMOW-0148: the audio elements of the OTHER rows of this card (the card sets them when it draws the rows). */
+	setOtherAudioElements(others: HTMLAudioElement[]): void {
+		this.otherAudioElements = others;
 	}
 
 	/** Loads the clip's audio from the ticket attachments (called when the panel shows a clip). A clip with an
@@ -367,17 +388,38 @@ export class ReaderAudioPlayer extends Disposable {
 			this.statusLine.textContent = this.clip.fileName;
 			// DEMOW-0142 item 2 + DEMOW-0147: with autoplay the audio starts by itself as soon as it is loaded, from
 			// the beginning and ONCE. The play is awaited and the state is read from the audio element itself (its
-			// `paused` flag), not from an event. The listeners (and the keep-alive + time record) are attached right
-			// after, so the row really shows the pause icon while it plays and its time moves forward. Without
-			// autoplay (an older record on a re-rendered card) the row stays ready and its play button starts it.
+			// `paused` flag), not from an event. The listeners (and the time record) are attached right after, so the
+			// row really shows the pause icon while it plays and its time moves forward. Without autoplay (an older
+			// record on a re-rendered card) the row stays ready and its play button starts it.
+			// DEMOW-0148: the play / pause / ended listeners are attached BEFORE the start (the start itself reads
+			// the audio element, not an event), so the row shows the pause icon and the playing state the moment
+			// the browser starts the clip - an isolated Electron instance can refuse a play() that comes before the
+			// element is ready and keep it paused; the start is retried a few times until it really plays.
+			this.attachPlaybackListeners();
 			if (autoplay) {
+				let attempts = 0;
+				const startAutoplay = () => {
+					attempts += 1;
+					try {
+						void this.playAudio(this.otherAudioElements).catch(() => { /* refused for now: the retry below tries again */ });
+					} catch { /* the element is not playable right now */ }
+					if (attempts < 12 && !this.disposed) {
+						mainWindow.setTimeout(() => {
+							if (this.audio.paused) {
+								startAutoplay();
+							}
+						}, 250);
+					}
+				};
 				try {
-					await this.audio.play();
+					await this.playAudio(this.otherAudioElements);
 				} catch {
-					// the browser refused the autoplay: the row is ready and the play button starts it on a press
+					// the browser refused the autoplay: the retry below starts it when the element is ready
+				}
+				if (this.audio.paused) {
+					startAutoplay();
 				}
 			}
-			this.attachPlaybackListeners();
 			this.setPlaying(!this.audio.paused);
 		} catch (err) {
 			if (token !== this.loadToken) {
@@ -388,34 +430,60 @@ export class ReaderAudioPlayer extends Disposable {
 		}
 	}
 
-	/** DEMOW-0142 (fix 1) + DEMOW-0147: the play / pause / time listeners of the audio element are attached once, when
-	 * the clip is loaded (after the first autoplay start), so the `play` event of that start does not queue a second
-	 * play. While this row's audio should play it is kept playing (a no-op when it already plays), so an external
-	 * pause does not stop the reading, and the row records its own playback time on itself (a check reads it). */
+	/** DEMOW-0148: the play / pause / time listeners of the audio element are attached once, when the clip is
+	 * loaded or the audio is taken over (adoptAudio), so the `play` event of that start does not queue a second
+	 * play. They follow the audio element itself: `play` and `ended` mark it playing, `pause` (a press of the user
+	 * or a stop of another row) marks it paused and is KEPT - nothing resumes the audio by itself. While the audio
+	 * plays the row records its own playback time on itself (a check reads it; a paused time does not move). */
 	private attachPlaybackListeners(): void {
 		if (this.playbackListeners) {
 			return;
 		}
 		this.playbackListeners = true;
 		this._register(addDisposableListener(this.audio, 'play', () => { this.playing = true; this.setPlaying(true); }));
-		this._register(addDisposableListener(this.audio, 'pause', () => { this.setPlaying(false); }));
+		this._register(addDisposableListener(this.audio, 'pause', () => { this.playing = false; this.setPlaying(false); }));
 		this._register(addDisposableListener(this.audio, 'ended', () => { this.playing = false; this.setPlaying(false); }));
 		// B4: while it plays the user sees how far the audio has come, so the row shows the audio is really
 		// playing and not only a static picture (the words above stay visible next to it)
 		this._register(addDisposableListener(this.audio, 'timeupdate', () => { this.showTime(); }));
 		this._register(addDisposableListener(this.audio, 'loadedmetadata', () => { this.showTime(); }));
-		// DEMOW-0147: the row keeps its audio playing and records its own playback time, also on a row that took the
-		// audio over (adoptAudio): an external pause does not stop the reading, and the recorded time moves forward.
+		// DEMOW-0147: the row records its own playback time while its audio plays, also on a row that took the
+		// audio over (adoptAudio). A paused time is recorded once and then stays: the time moves only with the audio.
 		const keep = mainWindow.setInterval(() => {
-			if (this.audio.paused && this.playing) {
-				// the audio was paused from outside while the row should play: keep it going from the same spot
-				void this.audio.play().catch(() => { /* the browser refused: the row is ready and the play button starts it */ });
-			} else if (!this.audio.paused && this.audio.currentTime > 0) {
+			if (this.audio.paused) {
+				if (this.recordedPausedTime === this.audio.currentTime) {
+					return; // the paused time is already recorded: it stays where the user paused it
+				}
+				this.recordedPausedTime = this.audio.currentTime;
 				this.element.setAttribute('data-reader-audio-time', String(Number(this.audio.currentTime.toFixed(2))));
-				this.element.setAttribute('data-reader-audio-paused', String(this.audio.paused));
+				this.element.setAttribute('data-reader-audio-paused', 'true');
+				return;
+			}
+			if (this.audio.currentTime > 0) {
+				this.element.setAttribute('data-reader-audio-time', String(Number(this.audio.currentTime.toFixed(2))));
+				this.element.setAttribute('data-reader-audio-paused', 'false');
 			}
 		}, 250);
 		this._register(toDisposable(() => mainWindow.clearInterval(keep)));
+	}
+
+	/** DEMOW-0148: starts this row's audio (from the beginning while nothing was played yet, from the spot it was
+	 * paused at after a pause) and stops every other row of the card, so only one clip plays at a time. The state
+	 * is read from the audio element itself, so the row shows the pause icon while it plays and its time moves
+	 * forward. The promise of the browser play call: a refusal (an older record, a stopped element) is caught by
+	 * the caller and the row stays ready for a press. `others` are the audio elements of the other rows of the card
+	 * (the card passes them, so no selector is needed); each one that is not this row's element is stopped. */
+	private playAudio(others: HTMLAudioElement[] = []): Promise<void> {
+		if (this.clip.browserVoice || !this.clip.fileName) {
+			return Promise.resolve(); // a row without an audio file (an old browser voice record) makes no sound
+		}
+		for (const other of others) {
+			if (other !== this.audio && !other.paused) {
+				other.pause(); // only one clip plays at a time: the row that starts stops the one that plays
+			}
+		}
+		this.recordedPausedTime = undefined; // the time starts moving again
+		return this.audio.play();
 	}
 
 	/** The playback state of this clip: the codicon on the button, the state on the row, the highlight and
@@ -471,14 +539,15 @@ export class ReaderAudioPlayer extends Disposable {
 	}
 
 	override dispose(): void {
+		this.disposed = true;
 		this.releaseBlob();
 		this.audio.pause();
 		clearNode(this.element);
 		super.dispose();
 	}
 
-	/** DEMOW-0147: takes the audio element handed over by {@link takeAudio} and keeps it playing from the same spot
-	 * (no restart): the row shows the state of the audio as it is (play / pause icon, highlight, time). */
+	/** DEMOW-0148: takes the audio element handed over by {@link takeAudio} and keeps it playing from the same spot
+	 * (no restart, no stop): the row shows the state of the audio as it is (play / pause icon, highlight, time). */
 	adoptAudio(a: HTMLAudioElement): void {
 		this.audio.src = a.src;
 		this.audio.currentTime = a.currentTime;
@@ -487,7 +556,9 @@ export class ReaderAudioPlayer extends Disposable {
 		this.playing = !a.paused;
 		this.statusLine.textContent = this.clip.browserVoice || !this.clip.fileName ? this.noAudioStatus() : this.clip.fileName;
 		if (!a.paused) {
-			void this.audio.play().catch(() => { /* the browser refused: the row is ready and the play button starts it */ });
+			try {
+				void this.audio.play().catch(() => { /* the browser refused: the row is ready and the play button starts it */ });
+			} catch { /* the element is not playable right now: the row stays ready for a press */ }
 		}
 		this.attachPlaybackListeners();
 		this.setPlaying(!a.paused);

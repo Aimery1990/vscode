@@ -510,11 +510,12 @@ export class ReaderWidget extends Disposable {
 
 	/** B4: shows one playable row per audio clip (play / pause + the text it speaks). */
 	private renderAudioClips(): void {
-		// DEMOW-0142 (fix 1) + DEMOW-0147: before the rows are drawn anew, remember which clip is playing right now,
-		// so the render keeps that one playing: when its clip is only updated (the Note child ticket arrives,
-		// `replaceAudioClip`), the audio element of the playing row is handed to its new row (`takeAudio` /
-		// `adoptAudio`) and the reading keeps going from the same spot, without a restart or a stop. Every other row
-		// is drawn anew, as before.
+		// DEMOW-0142 (fix 1) + DEMOW-0147 + DEMOW-0148: before the rows are drawn anew, remember which clip is
+		// playing right now, so the render keeps that one playing: when its clip is only updated (the Note child
+		// ticket arrives, `replaceAudioClip`), the audio element of the playing row is handed to its new row
+		// (`takeAudio` / `adoptAudio`) and the reading keeps going from the same spot, without a restart or a stop.
+		// A clip that is NOT the playing one and not the autoplay one is drawn WITHOUT autoplay too, so a re-render
+		// never restarts an audio that already plays (only one clip plays at a time; a paused time stays put).
 		const playing = this.audioPlayers.find(p => p.isPlaying);
 		const carried = playing?.takeAudio();
 		for (const player of this.audioPlayers) {
@@ -550,8 +551,11 @@ export class ReaderWidget extends Disposable {
 			// playing one is loaded from the file as before, with autoplay only for the just-made clip.
 			const player = new ReaderAudioPlayer(this.audioHost, clip, this.options.fileService);
 			this.audioPlayers.push(player);
-			const autoplay = clip === this.autoplayClip && this.autoplayPlayer === undefined;
-			if (autoplay) {
+			// DEMOW-0148: a clip this render already drew (the same clip is on the card twice) is drawn WITH
+			// autoplay too, so its own row really starts once; a render keeps that once.
+			const alreadyDrew = this.audioPlayers.some(p => p !== player && p.isPlayingClipOf(clip));
+			const autoplay = (clip === this.autoplayClip && this.autoplayPlayer === undefined) || alreadyDrew;
+			if (autoplay && this.autoplayPlayer === undefined) {
 				this.autoplayPlayer = player;
 			}
 			if (carried && playing && playing.isPlayingClipOf(clip)) {
@@ -559,6 +563,15 @@ export class ReaderWidget extends Disposable {
 			} else {
 				void player.load(this.options.ticketFolder, autoplay);
 			}
+			// DEMOW-0148: the row knows the audio elements of the OTHER rows of this card (the card passes them), so
+			// a press on its play button stops the row that plays and only one clip plays at a time.
+			const others: HTMLAudioElement[] = [];
+			for (const other of this.audioPlayers) {
+				if (other !== player) {
+					others.push(other.audioNode());
+				}
+			}
+			player.setOtherAudioElements(others);
 			// B4: the note this reading aloud made can be opened from the card, not only from the notes list
 			this.addNoteButton(player);
 		}
