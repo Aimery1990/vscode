@@ -30,7 +30,7 @@ suite('AI Agent settings form: Concurrent tasks', () => {
 		withForm({ agentGoal: 'x' }, {}, (form, box, changes) => {
 			assert.deepStrictEqual([box.type, box.min, box.max, box.value, box.getAttribute('aria-label')], ['number', '1', '', '2', 'Concurrent tasks']);
 			const labels = [...form.querySelectorAll('.ai-agent-field > .ai-agent-field-head > label')].map(l => l.textContent);
-			assert.deepStrictEqual(labels.slice(labels.indexOf('Limits')), ['Limits', 'Concurrent tasks', 'Answer format']);
+			assert.deepStrictEqual(labels.slice(labels.indexOf('Limits')), ['Limits', 'Context size', 'Concurrent tasks', 'Answer format']);
 			assert.deepStrictEqual(changes, []);
 		});
 	});

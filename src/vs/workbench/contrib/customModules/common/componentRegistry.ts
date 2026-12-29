@@ -8,6 +8,8 @@ import { CustomFieldType, ICustomField } from '../../entityPersistence/common/en
 import { QWEN_TTS_LANGUAGES } from '../../agentsManager/common/qwenTts.js';
 import { sortByComponentLabel } from './componentSort.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { CONTEXT_TOKENS_MIN } from '../../aiAgent/common/aiAgentConfig.js';
+import { DEFAULT_FOLD_AT_TOKENS } from '../../aiAgent/common/contextLimits.js';
 import { COMPONENT_USER_GUIDES } from './componentUserGuide.js';
 
 /**
@@ -433,6 +435,7 @@ export const COMPONENT_SPECS = {
 				{ name: 'Thinking strength', desc: 'Model default, Low, Medium (default) or High.' },
 				{ name: 'Tools the agent may use', desc: 'A grid: Tickets and Templates by Read / Create / Change / Delete / Run, plus Add workspaces. Default: read tickets and templates. Ticket changes stay inside the change scope.' },
 				{ name: 'Limits', desc: 'Max steps, time limit and token limit; each can be No limit. Steps and tokens have no limit by default. The time: no limit on your own server, 2 hours on a paid model (you can set up to 24 hours).' },
+				{ name: 'Context size', desc: `How much the AI keeps in mind before it shortens the earlier steps to notes. Default: ${DEFAULT_FOLD_AT_TOKENS.toLocaleString('en-US')} tokens, the same for every model; or type a number, at least ${CONTEXT_TOKENS_MIN.toLocaleString('en-US')}. Larger: it remembers more, but each step costs more or takes longer.` },
 				{ name: 'Concurrent tasks', desc: 'A larger goal is split into tasks. Tasks that do not wait for each other can run at the same time: type how many at most (default 2; 1 = one after the other).' },
 				{ name: 'Answer format', desc: 'Text (a written summary) or JSON (a structured result, checked against the JSON Schema).' }
 			],

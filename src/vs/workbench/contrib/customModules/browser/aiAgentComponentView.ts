@@ -20,8 +20,9 @@ import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, CONTEXT_TOKENS_MIN, contextTokensOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { DEFAULT_FOLD_AT_TOKENS } from '../../aiAgent/common/contextLimits.js';
 import { thingsToLookAt, withAsked } from '../../aiAgent/common/deliveryState.js';
 import { NoteTone, noteTone } from '../../aiAgent/common/noteTone.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
@@ -95,6 +96,14 @@ const CONCURRENT_EXPLAINED: readonly string[] = [
 	'A small goal is one task: this setting changes nothing for it.',
 	'The limits above count for the whole run.',
 	'1 = one after the other. A larger number is only faster when the model server answers that many requests at once.'
+];
+const tokensInWords = (n: number) => n.toLocaleString('en-US');
+/** CI-311: "Context size" (agentContextTokens): the sentence on the panel, and what is behind its "i". */
+const CONTEXT_SIZE_HINT = 'How much the AI keeps in mind before it shortens the earlier steps to notes. Larger: it remembers more, but each step costs more or takes longer.';
+const CONTEXT_SIZE_EXPLAINED: readonly string[] = [
+	`Default is ${tokensInWords(DEFAULT_FOLD_AT_TOKENS)} tokens, the same for every model. A token is a piece of a word: 1,000 tokens are about 750 English words.`,
+	`For another size type a number, for example 300000 or 1000000: at least ${tokensInWords(CONTEXT_TOKENS_MIN)}, as large as you like. Tick Default to go back.`,
+	'When your own server says that the model can read less than that, the run uses what the model can read, and its log says so.'
 ];
 const FORMAT_EXPLAINED: readonly AccInfoLine[] = [
 	'The answer is what later cards get from {variable}. The agent does the real work with its tools; the card lists what they changed.',
@@ -924,6 +933,46 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		return [...LIMITS_EXPLAINED, rangeText, ...(setBy ? [setBy] : [])];
 	};
 	refreshCoding();
+
+	// 6a. CI-311: "Context size": at how many tokens the earlier steps are folded into notes. 0 or not set: Default
+	const contextBox = field(root, 'Context size', CONTEXT_SIZE_HINT, { label: 'About the context size', role: 'ai-agent-context-info', lines: () => CONTEXT_SIZE_EXPLAINED });
+	const contextRow = append(contextBox, $('div', { style: 'display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; font-size: 11px;' }));
+	const context = append(contextRow, $('input.acc-input.ai-agent-context-input', { type: 'number', min: String(CONTEXT_TOKENS_MIN), step: '10000', style: 'width: 130px;', placeholder: String(DEFAULT_FOLD_AT_TOKENS), title: `At least ${tokensInWords(CONTEXT_TOKENS_MIN)} tokens`, 'aria-label': 'Context size in tokens' })) as HTMLInputElement;
+	const contextDefaultRow = append(contextRow, $('label.ai-agent-no-limit', { style: 'display: flex; align-items: center; gap: 4px; cursor: pointer; opacity: 0.9;' }));
+	const contextDefault = append(contextDefaultRow, $('input.ai-agent-context-default', { type: 'checkbox', style: 'width: 13px; height: 13px; margin: 0; accent-color: var(--vscode-button-background);' })) as HTMLInputElement;
+	append(contextDefaultRow, $('span', undefined, `Default (${tokensInWords(DEFAULT_FOLD_AT_TOKENS)} tokens)`));
+	// (the same place says the least, and that a number was raised to it: words that come and go would move all below them)
+	const contextLeast = append(contextRow, $('span.ai-agent-context-least', { style: 'min-width: 150px; white-space: nowrap;' }));
+	const showContext = (raised: boolean) => {
+		const size = config.agentContextTokens ?? fb.agentContextTokens ?? AI_AGENT_DEFAULTS.agentContextTokens;
+		context.value = size ? String(size) : '';
+		contextDefault.checked = !size;
+		contextLeast.textContent = raised ? `Too small. Set to ${tokensInWords(CONTEXT_TOKENS_MIN)}.` : `At least ${tokensInWords(CONTEXT_TOKENS_MIN)}.`;
+		contextLeast.style.color = raised ? 'var(--vscode-errorForeground)' : 'var(--vscode-descriptionForeground)';
+	};
+	/** `size` undefined: what the template says, else Default. */
+	const setContext = (size: number | undefined, raised = false) => {
+		config.agentContextTokens = size;
+		showContext(raised);
+		emit('agentContextTokens');
+	};
+	showContext(false);
+	context.disabled = contextDefault.disabled = ro;
+	context.onchange = () => {
+		const typed = context.value.trim();
+		const size = typed ? contextTokensOf(typed) ?? CONTEXT_TOKENS_MIN : undefined;
+		setContext(size, !!size && Number(typed) < CONTEXT_TOKENS_MIN);
+	};
+	contextDefault.onchange = () => {
+		if (contextDefault.checked) {
+			// (a ticket says it itself when its template has a number)
+			setContext(fb.agentContextTokens ? 0 : undefined);
+		} else {
+			setContext(fb.agentContextTokens ? undefined : DEFAULT_FOLD_AT_TOKENS);
+			context.focus();
+			context.select();
+		}
+	};
 
 	// 6b. AI-07: how many tasks of the run may be worked on at the same time
 	const concurrentBox = field(root, 'Concurrent tasks', undefined, { label: 'About concurrent tasks', role: 'ai-agent-concurrent-info', lines: () => CONCURRENT_EXPLAINED });
