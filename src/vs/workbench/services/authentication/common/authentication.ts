@@ -513,6 +513,11 @@ export interface IAuthenticationProvider {
 	createSession(scopes: string[], options: IAuthenticationProviderSessionOptions): Promise<AuthenticationSession>;
 
 	/**
+	 * CI-310: ends a sign-in that still waits for the browser. Only providers of MCP servers can do this.
+	 */
+	cancelCreateSession?(): void;
+
+	/**
 	 * Get existing sessions that match the given authentication constraints.
 	 *
 	 * @param constraint The authentication constraint containing challenges and optional scopes

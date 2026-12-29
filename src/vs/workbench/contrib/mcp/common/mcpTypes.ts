@@ -225,7 +225,7 @@ export namespace McpServerDefinition {
 			&& a.label === b.label
 			&& a.cacheNonce === b.cacheNonce
 			&& arraysEqual(a.roots, b.roots, (a, b) => a.toString() === b.toString())
-			&& objectsEqual(a.launch, b.launch)
+			&& McpServerLaunch.equals(a.launch, b.launch)
 			&& objectsEqual(a.presentation, b.presentation)
 			&& objectsEqual(a.variableReplacement, b.variableReplacement)
 			&& objectsEqual(a.devMode, b.devMode)
@@ -662,6 +662,14 @@ export namespace McpServerLaunch {
 					sandbox: launch.sandbox
 				};
 		}
+	}
+
+	export function equals(a: McpServerLaunch, b: McpServerLaunch): boolean {
+		if (a.type === McpServerTransportType.HTTP && b.type === McpServerTransportType.HTTP) {
+			// A URI keeps texts it was asked for before, so two equal addresses can differ as objects.
+			return a.uri.toString() === b.uri.toString() && objectsEqual({ ...a, uri: undefined }, { ...b, uri: undefined });
+		}
+		return objectsEqual(a, b);
 	}
 
 	export async function hash(launch: McpServerLaunch): Promise<string> {

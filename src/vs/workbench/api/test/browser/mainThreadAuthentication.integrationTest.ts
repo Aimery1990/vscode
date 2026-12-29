@@ -119,6 +119,7 @@ suite('MainThreadAuthentication', () => {
 			// eslint-disable-next-line local/code-no-any-casts
 			$createSession: () => Promise.resolve({} as any),
 			$removeSession: () => Promise.resolve(),
+			$cancelCreateSession: () => Promise.resolve(),
 			$onDidChangeAuthenticationSessions: () => Promise.resolve(),
 			$registerDynamicAuthProvider: () => Promise.resolve('test'),
 			$registerXaaAuthProvider: () => Promise.resolve('test'),

@@ -4,12 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { raceCancellationError } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ILogger, ILoggerService, NullLogger } from '../../../../platform/log/common/log.js';
+import { IProgressStep, Progress } from '../../../../platform/progress/common/progress.js';
 import { IAuthenticationProviderSessionOptions } from '../../../services/authentication/common/authentication.js';
 import { DynamicAuthProvider, IAuthorizationToken, TokenStore } from '../../common/extHostAuthentication.js';
 import { MainThreadAuthenticationShape } from '../../common/extHost.protocol.js';
@@ -126,5 +130,44 @@ suite('DynamicAuthProvider', () => {
 			generateNewClientIdCalls: 0,
 			clientId: 'client-id',
 		});
+	});
+
+	test('a sign-in that waits for the browser can be ended, and the next one starts at once', async () => {
+		let calls = 0;
+		class WaitingProvider extends DynamicAuthProvider {
+			waitForever(): void {
+				this._createFlows.push({
+					label: 'browser',
+					handler: (_scopes, _progress, token) => {
+						calls++;
+						return calls === 1
+							? raceCancellationError(new Promise<never>(() => { }), token as CancellationToken)
+							: Promise.resolve({ access_token: jwt({ sub: 'account' }), token_type: 'Bearer', scope: 'read' });
+					}
+				}, { label: 'another way', handler: () => { throw new Error('must not be offered after a cancel'); } });
+			}
+		}
+		const provider = disposables.add(new WaitingProvider(
+			new class extends mock<IExtHostWindow>() { }(),
+			new class extends mock<IExtHostUrlsService>() { }(),
+			new class extends mock<IExtHostInitDataService>() { }(),
+			new class extends mock<IExtHostProgress>() {
+				override async withProgressFromSource<R>(_source: unknown, _options: unknown, task: (progress: Progress<IProgressStep>, token: CancellationToken) => Thenable<R>): Promise<R> {
+					return task(new Progress<IProgressStep>(() => { }), CancellationToken.None);
+				}
+			}(),
+			new class extends mock<ILoggerService>() { override createLogger(): ILogger { return new NullLogger(); } }(),
+			new class extends mock<MainThreadAuthenticationShape>() { override async $setSessionsForDynamicAuthProvider(): Promise<void> { } }(),
+			URI.parse('https://mcp.example.com'),
+			{ issuer: 'https://mcp.example.com', response_types_supported: ['code'] },
+			undefined, 'client-id', undefined, disposables.add(new Emitter()), [],
+		));
+		provider.waitForever();
+
+		const first = provider.createSession(['read'], {});
+		provider.cancelCreateSession();
+		await assert.rejects(first, isCancellationError);
+		const second = await provider.createSession(['read'], {});
+		assert.deepStrictEqual([calls, second.scopes], [2, ['read']]);
 	});
 });

@@ -16,6 +16,7 @@ import { vArray, vNumber, vObj, vObjAny, vOptionalProp, vString } from '../../..
 import { ConfigurationTarget } from '../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier, IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
+import { maskSecrets } from '../../../platform/anyagentMcp/common/anyagentMcpSecrets.js';
 import { canLog, ILogService, LogLevel } from '../../../platform/log/common/log.js';
 import product from '../../../platform/product/common/product.js';
 import { StorageScope } from '../../../platform/storage/common/storage.js';
@@ -390,7 +391,7 @@ export class McpHTTPHandle extends Disposable {
 				await this._send(message);
 			}
 		} catch (err) {
-			const msg = `Error sending message to ${this._launch.uri}: ${stringifyError(err)}`;
+			const msg = maskSecrets(`Error sending message to ${this._launch.uri}: ${stringifyError(err)}`);
 			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: msg });
 		}
 	}
@@ -495,7 +496,7 @@ export class McpHTTPHandle extends Disposable {
 
 			this._proxy.$onDidChangeState(this._id, {
 				state: McpConnectionState.Kind.Error,
-				message: `${res.status} status sending message to ${this._launch.uri}: ${await this._getErrText(res)}` + (retryWithSessionId ? `; will retry with new session ID` : ''),
+				message: maskSecrets(`${res.status} status sending message to ${this._launch.uri}: ${await this._getErrText(res)}`) + (retryWithSessionId ? `; will retry with new session ID` : ''),
 				shouldRetry: retryWithSessionId,
 			});
 			return;
@@ -652,11 +653,11 @@ export class McpHTTPHandle extends Disposable {
 				headers
 			);
 			if (res.status >= 300) {
-				this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: `${res.status} status connecting to ${this._launch.uri} as SSE: ${await this._getErrText(res)}` });
+				this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: maskSecrets(`${res.status} status connecting to ${this._launch.uri} as SSE: ${await this._getErrText(res)}`) });
 				return;
 			}
 		} catch (e) {
-			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: `Error connecting to ${this._launch.uri} as SSE: ${e}` });
+			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: maskSecrets(`Error connecting to ${this._launch.uri} as SSE: ${e}`) });
 			return;
 		}
 
@@ -670,7 +671,7 @@ export class McpHTTPHandle extends Disposable {
 
 		this._register(toDisposable(() => postEndpoint.cancel()));
 		this._doSSE(parser, res).catch(err => {
-			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: `Error reading SSE stream: ${stringifyError(err)}` });
+			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: maskSecrets(`Error reading SSE stream: ${stringifyError(err)}`) });
 		});
 
 		return postEndpoint.p;
@@ -784,7 +785,8 @@ export class McpHTTPHandle extends Disposable {
 
 	private _log(level: LogLevel, message: string) {
 		if (!this._store.isDisposed) {
-			this._proxy.$onDidPublishLog(this._id, level, message);
+			// CI-310: keys in headers, addresses and answers never reach the log.
+			this._proxy.$onDidPublishLog(this._id, level, maskSecrets(message));
 		}
 	}
 

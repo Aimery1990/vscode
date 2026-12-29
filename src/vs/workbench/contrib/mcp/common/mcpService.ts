@@ -190,7 +190,9 @@ export class McpService extends Disposable implements IMcpService {
 			nextServers.push(rec);
 			const connection = rec.object.connection.get();
 			// if the definition was modified, stop the server; it'll be restarted again on-demand
-			if (connection && !McpServerDefinition.equals(connection.definition, match.serverDefinition)) {
+			// CI-310: `presentation` is only the place in the file. It moves when another server is added or removed, and
+			// that must not stop this one.
+			if (connection && !McpServerDefinition.equals({ ...connection.definition, presentation: undefined }, { ...match.serverDefinition, presentation: undefined })) {
 				rec.object.stop();
 				this._logService.debug(`MCP server ${rec.object.definition.id} stopped because the definition changed`);
 			}

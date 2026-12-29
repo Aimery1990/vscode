@@ -16,6 +16,15 @@ import { IMcpRegistry } from '../mcpRegistryTypes.js';
 import { McpCollectionSortOrder, McpServerDefinition, McpServerTrust } from '../mcpTypes.js';
 import { IMcpDiscovery } from './mcpDiscovery.js';
 import { claudeConfigToServerDefinition } from './nativeMcpDiscoveryAdapters.js';
+import { toClientVariables } from '../../../../../platform/anyagentMcp/common/anyagentMcpFormats.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { mcpConfigurationSection } from '../mcpConfiguration.js';
+
+/** Only environment variables are filled in: a file of a folder must not run app commands or read saved inputs. */
+function usesOnlyEnvironmentVariables(definition: McpServerDefinition): boolean {
+	const references = JSON.stringify(definition.launch).match(/\$\{[^}]*\}/g);
+	return !!references && references.every(r => /^\$\{env:[A-Za-z_][A-Za-z0-9_]*\}$/.test(r));
+}
 
 /**
  * Discovers MCP servers defined in `.mcp.json` files at workspace folder roots.
@@ -76,10 +85,15 @@ export class WorkspaceDotMcpDiscovery extends Disposable implements IMcpDiscover
 			let definitions: McpServerDefinition[] = [];
 			try {
 				const contents = await this._fileService.readFile(configFile);
-				const defs = await claudeConfigToServerDefinition(collectionId, contents.value, folder.uri);
+				// CI-310: Claude writes ${NAME} for an environment variable. The values are read when the server
+				// starts, which happens only after the user trusted the folder and the server.
+				const defs = await claudeConfigToServerDefinition(collectionId, VSBuffer.fromString(toClientVariables(contents.value.toString())), folder.uri);
 				if (defs) {
 					for (const d of defs) {
 						d.roots = [folder.uri];
+						if (usesOnlyEnvironmentVariables(d)) {
+							d.variableReplacement = { folder, section: mcpConfigurationSection, target: ConfigurationTarget.WORKSPACE_FOLDER };
+						}
 					}
 					definitions = defs;
 				}

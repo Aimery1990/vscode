@@ -223,6 +223,9 @@ export class TestMcpRegistry implements IMcpRegistry {
 	setSavedInput(inputId: string, target: ConfigurationTarget, value: string): Promise<void> {
 		throw new Error('Method not implemented.');
 	}
+	setSecretInput(id: string, target: ConfigurationTarget, value: string, description: string): Promise<void> {
+		throw new Error('Method not implemented.');
+	}
 	getSavedInputs(scope: StorageScope): Promise<{ [id: string]: IResolvedValue }> {
 		throw new Error('Method not implemented.');
 	}

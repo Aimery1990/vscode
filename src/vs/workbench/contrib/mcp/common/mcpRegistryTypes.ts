@@ -93,6 +93,11 @@ export interface IMcpRegistry {
 	editSavedInput(inputId: string, folderData: IWorkspaceFolderData | undefined, configSection: string, target: ConfigurationTarget): Promise<void>;
 	/** Updates a saved input. */
 	setSavedInput(inputId: string, target: ConfigurationTarget, value: string): Promise<void>;
+	/**
+	 * CI-310: saves the value of a password input encrypted, before anything asked for it.
+	 * @param id the id of the input, without `${input:}`
+	 */
+	setSecretInput(id: string, target: ConfigurationTarget, value: string, description: string): Promise<void>;
 	/** Gets saved inputs from storage. */
 	getSavedInputs(scope: StorageScope): Promise<{ [id: string]: IResolvedValue }>;
 	/** Creates a connection for the collection and definition. */

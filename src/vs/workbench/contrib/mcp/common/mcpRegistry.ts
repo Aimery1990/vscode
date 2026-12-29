@@ -207,6 +207,13 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 		await this._updateStorageWithExpressionInputs(storage, expr);
 	}
 
+	public async setSecretInput(id: string, target: ConfigurationTarget, value: string, description: string): Promise<void> {
+		await this._getInputStorageInConfigTarget(target).setSecrets({
+			[`\${input:${id}}`]: { value, input: { id, type: 'promptString', description, password: true } }
+		});
+		this._onDidChangeInputs.fire();
+	}
+
 	public getSavedInputs(scope: StorageScope): Promise<{ [id: string]: IResolvedValue }> {
 		return this._getInputStorage(scope).getMap();
 	}

@@ -77,11 +77,15 @@ import { AllowedMcpServersService } from '../../platform/mcp/common/allowedMcpSe
 import { IMcpGalleryManifestService } from '../../platform/mcp/common/mcpGalleryManifest.js';
 import { McpGalleryManifestService } from '../../platform/mcp/common/mcpGalleryManifestService.js';
 import { LINUX_SYSTEM_POLICY_FILE_PATH } from '../../base/common/policy.js';
+import { McpCommand } from '../../platform/anyagentMcp/common/anyagentMcpCommand.js';
+import { AnyAgentMcpCli } from './anyagentMcpCli.js';
 
 class CliMain extends Disposable {
 
 	constructor(
-		private argv: NativeParsedArgs
+		private argv: NativeParsedArgs,
+		/** CI-310: kept apart from `argv`, which is logged. */
+		private readonly mcpCommand?: McpCommand
 	) {
 		super();
 
@@ -312,6 +316,11 @@ class CliMain extends Disposable {
 		}
 		const profileLocation = (profile ?? userDataProfilesService.defaultProfile).extensionsResource;
 
+		// MCP servers (`mcp add`, `mcp list`, ...)
+		if (this.mcpCommand) {
+			return instantiationService.createInstance(AnyAgentMcpCli, (profile ?? userDataProfilesService.defaultProfile).mcpResource).run(this.mcpCommand);
+		}
+
 		// List Extensions
 		if (this.argv['list-extensions']) {
 			return instantiationService.createInstance(ExtensionManagementCLI, [], new ConsoleLogger(LogLevel.Info, false)).listExtensions(!!this.argv['show-versions'], this.argv['category'], profileLocation);
@@ -353,8 +362,8 @@ class CliMain extends Disposable {
 	}
 }
 
-export async function main(argv: NativeParsedArgs): Promise<void> {
-	const cliMain = new CliMain(argv);
+export async function main(argv: NativeParsedArgs, mcpCommand?: McpCommand): Promise<void> {
+	const cliMain = new CliMain(argv, mcpCommand);
 
 	try {
 		await cliMain.run();
