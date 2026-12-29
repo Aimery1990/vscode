@@ -7,7 +7,9 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../../browser/copyIconButton.js';
 import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../customModules/browser/componentCardStyles.js';
+import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
+import { commandInShort } from '../../common/orchestration/commandInShort.js';
 import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
 import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
@@ -368,7 +370,11 @@ export function filesPart(s: IJobScreen, key: string, files: readonly IJobFile[]
 
 const toolName = (tool: string) => tool.replace(/^anyagent_/, '').replace(/_/g, ' ');
 const callSig = (s: IJobScreen, a: IJobAction) => sigOf(a.tool, a.on, a.why, a.said, a.state, a.ms, a.notRun, s.live);
-const callWords = (a: IJobAction): Words => [$('span.job-tool', undefined, toolName(a.tool)), ` ${a.on}`];
+/** Of a command what really runs; all of it when the mouse is on it, and in the row that opens. */
+const callWords = (a: IJobAction): Words => {
+	const on = a.tool === RUN_COMMAND_TOOL ? commandInShort(a.on) : a.on;
+	return [$('span.job-tool', undefined, toolName(a.tool)), on === a.on ? ` ${on}` : $('span', { title: a.on }, ` ${on}`)];
+};
 
 function callIcon(s: IJobScreen, a: IJobAction): HTMLElement {
 	const looks = a.state === 'running' && !s.live ? CASE_VISUALS.not_run : ACTION_VISUALS[a.state];
@@ -727,7 +733,7 @@ export function tryRow(s: IJobScreen, step: IJobStep, { a, t, runs }: ITryOf, un
 	return fold(s, {
 		key: `y:${under}:${a.n}:${t.no}`, cls: 'job-try', attrs: { 'data-try': `${a.n}/${t.no}` }, sig: sigOf(t.command, stands, t.notRun, step.attempts.length > 1),
 		row: () => [jobIcon(TRY_VISUALS[runs ? 'running' : cut || t.notRun !== undefined ? 'not_run' : 'ended']),
-		rowWords([oneLine(t.command, 160)], [...(runs ? ['running', s.clock(Date.parse(t.at))] : said(stands)), ...said(step.attempts.length < 2 ? '' : a.start === 'retry' ? 'after the corrections' : 'first check')], said(t.notRun ?? ''))],
+		rowWords([$('span', { title: t.command }, oneLine(commandInShort(t.command), 160))], [...(runs ? ['running', s.clock(Date.parse(t.at))] : said(stands)), ...said(step.attempts.length < 2 ? '' : a.start === 'retry' ? 'after the corrections' : 'first check')], said(t.notRun ?? ''))],
 		body: () => [boxPart(s, { key: 'command', sig: t.command, copies: 'Copy the command', read: () => t.command })]
 	});
 }
