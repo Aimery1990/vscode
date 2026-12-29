@@ -12,7 +12,7 @@ import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNot
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool, withGuideAfterFailure } from '../common/toolSlim.js';
 import { cutMiddle } from '../common/orchestration/textParts.js';
-import { WRITTEN_CALL_LAST, WRITTEN_CALL_NOTICE, WRITTEN_CALLS_ASKED, writtenCallIn, writtenCallMessage, writtenCallsError } from '../common/writtenCalls.js';
+import { WRITTEN_CALL_LAST, WRITTEN_CALL_NOTICE, WRITTEN_CALLS_ASKED, writtenCallIn, writtenCallInThoughts, writtenCallMessage, writtenCallsError } from '../common/writtenCalls.js';
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, foldAtMost, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
 import { askedNotice, ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_NEW, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText, STOPPED_REPEATING, whatDoTheyBringMessage } from '../common/approachChange.js';
@@ -705,9 +705,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				log.push({ kind: 'tool', name: call.name, args: call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}), ...(x.protected ? { protected: true } : {}) });
 			}
 			const reply = writing(step);
+			let thoughts = '';
 			const turnContext = {
 				onText: (text: string) => emit({ kind: 'text_delta', step, text }),
-				onThinking: (text: string) => emit({ kind: 'thinking', step, text }),
+				onThinking: (text: string) => { thoughts += text; emit({ kind: 'thinking', step, text }); },
 				onNotice: notice,
 				onWriting: reply.came,
 				onDropped: () => emit({ kind: 'reply_dropped', step })
@@ -776,7 +777,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			} else {
 				wentRound = toldToGoOn = false;
 			}
-			const written = turn.toolCalls.length ? undefined : writtenCallIn(turn.text, modelTools.map(t => t.name));
+			// (AI-97: a reply that says nothing has its call in its thoughts sometimes)
+			const isThought = !turn.text.trim() && !turn.endless;
+			const written = turn.toolCalls.length ? undefined : isThought ? writtenCallInThoughts(thoughts) : writtenCallIn(turn.text, modelTools.map(t => t.name));
 			if (written) {
 				// AI-76: that is no answer, whatever stands around it, and nothing read out of it is run: it is asked for the call again
 				stepsBack = Math.min(stepsBack + 1, WRITTEN_CALLS_ASKED);
@@ -786,7 +789,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (!isLast && !limit) {
 					notices.push(...notices.includes(WRITTEN_CALL_NOTICE) ? [] : [WRITTEN_CALL_NOTICE]);
 					emit({ kind: 'notice', text: WRITTEN_CALL_NOTICE });
-					addUserMessage(lang(writtenCallMessage(written, !toolsOff && modelTools.length > 0)));
+					addUserMessage(lang(writtenCallMessage(written, !toolsOff && modelTools.length > 0, isThought)));
 					continue;
 				}
 				if (!isLast) {
@@ -797,7 +800,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					endedAskingTools = true;
 				} else {
 					stopReason = 'error';
-					error = redactSecret(writtenCallsError(cutMiddle(turn.text, WRITTEN_SHOWN)), request.provider.apiKey);
+					error = redactSecret(writtenCallsError(cutMiddle(isThought ? thoughts : turn.text, WRITTEN_SHOWN)), request.provider.apiKey);
 				}
 				break;
 			}

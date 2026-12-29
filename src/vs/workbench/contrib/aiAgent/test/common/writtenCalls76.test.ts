@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { explainAiAgentError } from '../../common/aiAgentConfig.js';
-import { errorAsReason, isWrittenCallsError, writtenCallIn, writtenCallMessage, writtenCallsError } from '../../common/writtenCalls.js';
+import { errorAsReason, isWrittenCallsError, writtenCallIn, writtenCallInThoughts, writtenCallMessage, writtenCallsError } from '../../common/writtenCalls.js';
 
 suite('AI-76 a tool call that came as text', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -107,6 +107,15 @@ suite('AI-76 a tool call that came as text', () => {
 			writtenCallIn(text);
 			assert.ok(Date.now() - at < 500, `text ${i}: ${Date.now() - at} ms`);
 		}
+	});
+
+	test('AI-97: a call in the thoughts, also when what they show before it has no end', () => {
+		const call = '<tool_call>\n<function=read_file>\n<parameter=path>\na.md\n</parameter>\n</function>\n</tool_call>';
+		assert.deepStrictEqual([`I read it.${call}`, `It begins with\n\`\`\`js\nlet a;\nand goes on.\n${call}\n`, 'I read it. What a <tool_call> is stands there.', '```\nlet a;', ''].map(writtenCallInThoughts), ['<tool_call> <function=', '</tool_call>', undefined, undefined, undefined]);
+		assert.deepStrictEqual([true, false].map(hasTools => writtenCallMessage('<tool_call>', hasTools, true)), [
+			'Your last reply was not used. It had the markup of a tool call in its thoughts (<tool_call>), so no call arrived, nothing was run, and you have no result. End your thoughts, then make the call again as a real tool call, or give your final answer.',
+			'Your last reply was not used. It had the markup of a tool call in its thoughts (<tool_call>), so no call arrived, nothing was run, and you have no result. There are no tools now: give your answer in words, in the form that was asked for, with what you know.'
+		]);
 	});
 
 	test('what the model and the user read', () => {

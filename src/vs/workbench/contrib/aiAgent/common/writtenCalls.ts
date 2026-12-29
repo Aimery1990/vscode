@@ -86,12 +86,18 @@ export function writtenCallIn(reply: string, tools: readonly string[] = []): str
 	return (found?.[0] ?? restOfCall(plain))?.replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * AI-97: the same in the thoughts of a reply that says nothing and calls nothing. A model that thinks begins its call sometimes before
+ * its thoughts have ended, and all of it counts as thoughts. (Code with a mark of a block in it may stand before the call: then its end tells.)
+ */
+export const writtenCallInThoughts = (thoughts: string): string | undefined => writtenCallIn(thoughts) ?? writtenCallIn(thoughts.trimEnd().split('\n').pop()!);
+
 /** So often in a row the model is asked for the call again. */
 export const WRITTEN_CALLS_ASKED = 2;
 
-/** `hasTools`: the model can call one now. */
-export const writtenCallMessage = (markup: string, hasTools: boolean): string =>
-	`Your last reply was not used. It had the markup of a tool call in its text (${markup}), so no call arrived, nothing was run, and you have no result. ${hasTools ? 'Make the call again as a real tool call, or give your final answer.' : 'There are no tools now: give your answer in words, in the form that was asked for, with what you know.'} When an answer has to show such markup, put it into a code block.`;
+/** `hasTools`: the model can call one now; `isThought`: it stood in its thoughts, and the reply said nothing. */
+export const writtenCallMessage = (markup: string, hasTools: boolean, isThought = false): string =>
+	`Your last reply was not used. It had the markup of a tool call in its ${isThought ? 'thoughts' : 'text'} (${markup}), so no call arrived, nothing was run, and you have no result. ${hasTools ? `${isThought ? 'End your thoughts, then make' : 'Make'} the call again as a real tool call, or give your final answer.` : 'There are no tools now: give your answer in words, in the form that was asked for, with what you know.'}${isThought ? '' : ' When an answer has to show such markup, put it into a code block.'}`;
 
 /** For the user. */
 export const WRITTEN_CALL_NOTICE = 'The AI wrote a tool call as text instead of making it. Nothing was run, and it was asked again.';

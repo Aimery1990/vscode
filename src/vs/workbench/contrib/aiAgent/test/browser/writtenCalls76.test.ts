@@ -74,6 +74,24 @@ suite('AI-76 a tool call that came as text, in a run', () => {
 		assert.deepStrictEqual([result.stopReason, result.stalled, result.endedAskingTools, result.finalText, sent.length], ['done', true, true, '', 5]);
 	});
 
+	const thought = (before: string): ScriptedReply => ({ thinking: `${before}<tool_call>${WRITTEN}` });
+
+	test('AI-97: a reply that says nothing has its call in its thoughts: it is asked for the call again, however often that comes in a run', async () => {
+		const { result, ran, sent } = await run([thought('Now the file.'), call, thought('It is blue still.'), call, thought('Once more.'), call, { text: 'It is red.' }]);
+		assert.deepStrictEqual([result.finalText, result.stopReason, result.emptyAnswer, result.notices, ran.length, sent.length], ['It is red.', 'done', undefined, [WRITTEN_CALL_NOTICE], 3, 7]);
+		assert.ok(sent[1].includes('the markup of a tool call in its thoughts (<tool_call> <function=)') && sent[1].includes('End your thoughts, then make the call again as a real tool call'), sent[1]);
+		const { result: failed, sent: asked } = await run([call, thought('a'), thought('b'), thought('The last one.'), { text: 'Nobody asks for this one.' }]);
+		assert.deepStrictEqual([failed.stopReason, asked.length], ['error', 4]);
+		assert.match(failed.error!, /^The AI wrote its tool calls as text 3 times in a row[^]*was\n```\nThe last one\.<tool_call>\n<function=write_file>/);
+	});
+
+	test('AI-97: what stands in the thoughts counts only when the reply says nothing, and only for that reply', async () => {
+		const answer = await run([{ ...thought('How do I say it?'), text: 'It is red.' }]);
+		assert.deepStrictEqual([answer.result.finalText, answer.result.notices, answer.sent.length], ['It is red.', [], 1]);
+		const both = await run([{ ...thought('Now the file.'), ...call }, { text: '' }, { text: 'It is red.' }]);
+		assert.deepStrictEqual([both.result.finalText, both.result.notices, both.ran.length, both.sent[2].includes('You stopped without giving an answer')], ['It is red.', [], 1, true]);
+	});
+
 	test('its reply does nothing, so it takes no step from a run that has few: twice, then the steps count', async () => {
 		const written = { text: WRITTEN };
 		const one = await run([written, written, { text: 'It is red.' }], chat, { maxSteps: 1 });
