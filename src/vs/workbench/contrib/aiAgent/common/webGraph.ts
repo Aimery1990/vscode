@@ -33,6 +33,10 @@ export type WebPart = string | {
 	readonly since?: number;
 	/** The share of a piece of the progress bar. */
 	readonly grow?: number;
+	/** A button that copies this text (UI-254). */
+	readonly copies?: string;
+	/** What such a button says. */
+	readonly say?: string;
 	readonly n?: readonly WebPart[];
 };
 

@@ -150,8 +150,11 @@ function partOf(el: HTMLElement, safe: Safe): WebPart[] {
 		// (the hint speaks of the copy button of this computer)
 		return [];
 	}
-	const { since, turns, task, row } = el.dataset;
+	const { since, turns, task, row, copies } = el.dataset;
 	const tag = el.localName;
+	if (tag === 'button' && copies !== undefined) {
+		return [{ t: 'button', c: 'job-copy', copies: safe(copies), say: el.title }];
+	}
 	if (tag === 'button' && turns === undefined && !el.classList.contains('job-now-line')) {
 		// (a link to another place of the view is a word here; an icon to copy is nothing)
 		return el.classList.contains('acc-link') && el.textContent ? [{ t: 'span', n: [safe(el.textContent)] }] : [];
