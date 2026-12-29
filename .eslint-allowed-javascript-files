@@ -181,6 +181,5 @@ scripts/reader/reader_t6_phase5_regression_check.mjs
 scripts/reader/reader_t8_unit_view_check.mjs
 scripts/reader/reader_0142_read_aloud_check.mjs
 scripts/reader/reader_0149_note_text_check.mjs
-scripts/reader/reader_0150_chat_buttons_check.mjs
 # T9 (UI-178 reader): the Reader card is registered in the four shared common tables; the real-app
 # check scripts above (reader_t3_check.mjs in particular) prove the card still works after T9.

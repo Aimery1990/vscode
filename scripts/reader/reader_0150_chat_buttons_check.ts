@@ -9,7 +9,8 @@
 // widths 1600 / 1200 / 1000 all work.
 //
 //   ANYAG_DESKTOP=/Users/aimery/repos/any_agent_wt/one/reader \
-//     node scripts/reader/reader_0150_chat_buttons_check.mjs [dark|light]
+//     node scripts/reader/reader_0150_chat_buttons_check.ts [dark|light]
+//   (TypeScript without type annotations: Node 24 runs it directly, like build/hygiene.ts)
 //
 //   RDR_0150_ONLY=<step[,step]>  runs only these steps (a short try of some steps)
 //   RDR_0150_RESULTS=<folder>    where facts.json and the screenshots go (default: results/reader_review/<theme>-0150)
