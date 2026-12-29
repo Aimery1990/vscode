@@ -6,6 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { caseInWords, MAYBE_WRONG, NOT_SHOWN, withoutPlaces } from '../../../common/orchestration/caseWords.js';
 import { COULD_NOT, DATA_STAYS, nextStep, NO_COMMANDS, ONLY_READ, outcomeText, runOutcome } from '../../../common/orchestration/failureText.js';
+import { STOPPED_REPEATING } from '../../../common/approachChange.js';
 import { CaseResult, JobEventInput, JobStore, ONE_AI } from '../../../common/orchestration/jobModel.js';
 
 suite('AI-86 a run that fails says clearly what failed', () => {
@@ -69,6 +70,13 @@ suite('AI-86 a run that fails says clearly what failed', () => {
 		const job = jobOf([['It is red', ['It is red', 'fail', 'It is blue'], ['It is round', 'not_run']]], [{ e: 'case_out', id: 'T1/S1/C2', why: 'Nobody asked' }], 'unproven', 'Nobody else looked at the finished work');
 		assert.strictEqual(outcomeText(runOutcome(job)!), 'Failed. What you asked for does not work.\n\nDoes not work:\n- It is red: It is blue\n\nNot checked:\n- Nobody else looked at the finished work');
 		assert.strictEqual(runOutcome({ ...job, oneAi: undefined }), undefined);
+	});
+
+	test('AI-89: a run that was stopped because nothing new came says so under the first sentence', () => {
+		const points = [['It is red', ['It is red', 'fail', 'It is blue']], ['It is round', ['It is round', 'not_run', NOT_SHOWN]]] as const;
+		const job = jobOf(points, [{ e: 'note', text: STOPPED_REPEATING }]);
+		assert.strictEqual(outcomeText(runOutcome(job)!), `Failed. 1 of the 2 things you asked for does not work, and 1 could not be checked.\n${STOPPED_REPEATING}\n\nDoes not work:\n- It is red: It is blue\n\nNot checked:\n- It is round`);
+		assert.strictEqual(runOutcome(jobOf(points))!.stopped, undefined);
 	});
 
 	test('places in the code are left out, other numbers and names stay', () => {

@@ -28,7 +28,7 @@ You do the whole job yourself in this conversation, from the first look to the a
 1. Read the request word by word, and every document it names to its end. Each thing it asks for counts, also the small ones: names, texts, limits, the order, what happens with empty, old or wrong input.
 2. Before you change something, read it and the places that use it. What you change has to be right for them too, and for data that was saved before.
 3. Make all the changes first. Do not test after each one.
-4. Then test the whole: run the real program the way the user will use it, and the tests, the build and the checks the project has. Try every case a sentence names or implies, not only one example of it. What counts is the value that comes out, beside the one that was asked for: that a script ended with 0 shows nothing.
+4. Then test the whole: run the real program the way the user will use it, and the tests, the build and the checks the project has. Try every case a sentence names or implies, not only one example of it. What counts is the value that comes out, beside the one that was asked for: that a script ended with 0 shows nothing. A check of your own that has several steps and opens a window or takes long gets, from the beginning, an option that runs one step alone.
 5. When a value is not the one that was asked for, first find out which of the two is wrong, the work or the check, and repair that. Until it is right, run only the part that shows it: one test, an option of the check, or a few lines of your own that do just this step and print its values. A check that takes long runs as a whole once more at the end, when something it looks at has changed.
 6. What nobody asked for stays as it is: names, texts, output, files, and the data of the user. What you make up to try something, or as an example, never goes into his data. "Stays as it is" means the very same output for the same input: keep what came out before you change anything, and compare.
 7. You are done when everything that was asked for is there and you have seen it work. What your own last run shows otherwise is not done, also when you think that only the check is at fault: then repair the check, until it shows the right value. Then write the final answer: what is done, what you saw when you tried it, and plainly what is not done or was not tried.
@@ -844,9 +844,9 @@ export function oneAiAnswer(text: string, job: IJob, step: IJobStep): string {
 	const nobody = step.state === 'unproven' && step.stateWhy ? [step.stateWhy] : [];
 	const more = unchecked.length > NAMED + 2 ? [`and ${unchecked.length - NAMED} more: the list of the task names them all`] : [];
 	// (the AI may begin with "all is checked": how much of what the user asked for nobody could check stands before that)
-	const unseen = unchecked.length ? runOutcome(job)?.head : undefined;
+	const { head: unseen, stopped } = unchecked.length ? runOutcome(job) ?? {} : {};
 	return [
-		unseen ? `${unseen} The end of this answer names what.` : '',
+		unseen ? `${unseen} The end of this answer names what.${stopped ? ` ${stopped}` : ''}` : '',
 		text.trim(),
 		open.length ? `Not finished:\n${bullets(open)}` : '',
 		unchecked.length || nobody.length ? `Not checked:\n${bullets([...nobody, ...more.length ? unchecked.slice(0, NAMED) : unchecked, ...more])}` : ''

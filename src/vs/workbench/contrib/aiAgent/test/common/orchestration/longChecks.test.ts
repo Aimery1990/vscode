@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { failingPlaces } from '../../../common/sameFailure.js';
+import { failingPlaces, faultsIn } from '../../../common/sameFailure.js';
 import { IWorkNow, LongChecks, runsSomething } from '../../../common/orchestration/longChecks.js';
 
 const MIN = 60_000;
@@ -18,7 +18,8 @@ suite('AI-68 a check that takes long fails again and again', () => {
 	/** One call after the other: what is told at each of them. */
 	const told = (calls: readonly (readonly [text: string, minutes: number, changed?: readonly string[], command?: string])[], now?: () => IWorkNow) => {
 		const l = new LongChecks();
-		return calls.map(([text, minutes, changed = [], command = RUN], i) => l.result(i + 1, 'anyagent_run_command', { command }, text, minutes * MIN, changed, now)).map(t => t?.why && t.text);
+		// (what was waited for is another thing each time: AI-89 asks about one error that comes again and again)
+		return calls.map(([text, minutes, changed = [], command = RUN], i) => l.result(i + 1, 'anyagent_run_command', { command }, text.replaceAll('waited ', `waited for ${'abcdefghijklmnopqrstuvwxyzabcdefghij'[i]} `), minutes * MIN, changed, now)).map(t => t?.why && t.text);
 	};
 	const at = (says: readonly (string | undefined)[]) => says.flatMap((s, i) => s ? [i + 1] : []);
 	const same = failsAt('opens', 'saves');
@@ -38,13 +39,21 @@ suite('AI-68 a check that takes long fails again and again', () => {
 			'- The work itself is missing or wrong: leave what needs it.',
 			'When the rest is done, come back to it once. What is still open then goes into your answer as "not tried" or "not done, because it needs ...", never as done.'
 		].join('\n'));
-		assert.match(all[7]!, /8 times in a row, [^.]*\. That took 24 minutes[^]*\nLeave it now, also when you have one more idea\. Go on with what does not need it\. When the rest is done, come back to it once\./);
+		assert.strictEqual(all[7], [
+			'"check.mjs" ran 8 times in a row, and it was not seen here that one of them passed. That took 24 minutes.',
+			'What failed: opens (in 8 of 8), saves (in 8 of 8).',
+			'Nothing was changed in between.',
+			'AnyAgent asks. Write the answer as text at the beginning of your next reply, one or two lines for each, and make your next call in the same reply:',
+			'1. What did each of these runs show you?',
+			'2. What will you change now, and why will it come out otherwise this time?',
+			'You decide. With an answer to 2 go on, any command runs. Without one, go on with what does not need this, and come back to it later. What is still open at the end is told as open in your answer, never as done.'
+		].join('\n'));
 	});
 
-	test('UI-250: why it is told is the first sentence of the text, and the second time that it was told to leave it', () => {
+	test('UI-250: why it is told is the first sentence of the text', () => {
 		const l = new LongChecks();
 		const why = Array.from({ length: 8 }, (_, i) => l.result(i + 1, 'anyagent_run_command', { command: RUN }, same, 3 * MIN, [])).flatMap(t => t?.why ? [[t.why, t.text.startsWith(t.why.split(';')[0])]] : []);
-		assert.deepStrictEqual(why, [['"check.mjs" ran 4 times in a row, and it was not seen here that one of them passed', true], ['"check.mjs" ran 8 times in a row, and it was not seen here that one of them passed; told to leave it for now', true]]);
+		assert.deepStrictEqual(why, [['"check.mjs" ran 4 times in a row, and it was not seen here that one of them passed', true], ['"check.mjs" ran 8 times in a row, and it was not seen here that one of them passed', true]]);
 	});
 
 	test('everything that was counted is told: how often each place failed, the part of the whole time, what is not begun', () => {
@@ -121,6 +130,150 @@ suite('AI-68 a check that takes long fails again and again', () => {
 		assert.deepStrictEqual(of('FAIL the page grows - widths 234 -> 327\nFAIL the page grows - widths 1 -> 2').places, ['fail the page grows']);
 		assert.strictEqual(of('src/a.ts(1,2): error TS1: x\nsrc/a.ts(3,4): error TS2: y').count, 2, 'two errors in one file');
 		assert.strictEqual(of('12 passing\n3 failing\n0 errors', 'npm test | tail -5').count, 3);
+	});
+});
+
+suite('AI-89 the same failure comes out again and again', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const WAITS = 'saves "ERROR TimeoutError: locator.waitFor: Timeout 10000ms exceeded.\\nCall log:\\n  - waiting for locator(\'.box input\')"';
+	const NO_TEXT = 'saves "ERROR Error: no text in the document"';
+	const PASSES = 'saves {"text":"a"}';
+	/** [what it printed, the command, the seconds, what was changed before it] */
+	type Run = readonly [stdout: string, command?: string, seconds?: number, before?: string];
+	const asked = (runs: readonly Run[]) => {
+		const l = new LongChecks();
+		return runs.map(([stdout, command = 'ONLY=saves node ui/check.mjs', seconds = 25, before]) => {
+			if (before) {
+				l.result(1, 'anyagent_edit_file', { path: before }, '{"success":true}', 20, [before]);
+			}
+			return l.result(2, 'anyagent_run_command', { command }, printed(stdout), seconds * 1000, [])?.why ? l : undefined;
+		}).flatMap((x, i) => x ? [i + 1] : []);
+	};
+	const same = (n: number, text = WAITS): Run[] => Array.from({ length: n }, () => [text]);
+
+	test('the command and the script are a little different each time (2026-12-29: 40 runs of one step): asked at the fourth, and then after twice as many', () => {
+		const ways = ['ONLY=saves node ui/check.mjs dark 2>&1 | tail -30', 'node --check ui/check.mjs && ONLY=saves node ui/check.mjs dark; echo "exit=$?"', 'cp ui/check.mjs /tmp/copy.mjs && ONLY=saves node /tmp/copy.mjs dark', 'sed -i "" "s/VERSION 3/VERSION 4/" ui/check.mjs && ONLY=saves node ui/check.mjs dark'];
+		assert.deepStrictEqual(asked(Array.from({ length: 28 }, (_, i) => [`STEP saves\n${WAITS}\n== ${WAITS}`, ways[i % 4], 25, i % 3 ? undefined : '/p/ui/check.mjs'] as const)), [4, 8, 16]);
+	});
+
+	test('what is asked: what each run showed, what will be changed and why; with a script of its own: is the work wrong, or the script', () => {
+		const l = new LongChecks();
+		const run = (n: number) => l.result(n, 'anyagent_run_command', { command: 'ONLY=saves node ui/check.mjs' }, printed(WAITS), 25_000, []);
+		const edit = (path: string) => l.result(1, 'anyagent_edit_file', { path }, '{"success":true}', 20, [path]);
+		edit('/p/src/a.ts');
+		edit('/p/ui/check.mjs');
+		run(1);
+		edit('/p/ui/check.mjs');
+		run(2);
+		run(3);
+		const told = run(4)!;
+		assert.strictEqual(told.text, [
+			'The same failure came out of 4 runs: saves "ERROR TimeoutError: locator.waitFor: Timeout 10000ms exceeded. That took 1 min 40 s together.',
+			'Changed since the first of them: check.mjs.',
+			'AnyAgent asks. Write the answer as text at the beginning of your next reply, one or two lines for each, and make your next call in the same reply:',
+			'1. What did each of these runs show you?',
+			'2. What will you change now, and why will it come out otherwise this time?',
+			'3. "check.mjs" is your own script, and nothing else was changed: is the work wrong, or the script? Which fact shows it? When you do not know, look at the state itself at that moment (a picture, what is there, the values) before you change one of them.',
+			'You decide. With an answer to 2 go on, any command runs. Without one, go on with what does not need this, and come back to it later. What is still open at the end is told as open in your answer, never as done.'
+		].join('\n'));
+		assert.strictEqual(told.why, 'The same failure came out of 4 runs: saves "ERROR TimeoutError: locator.waitFor: Timeout 10000ms exceeded');
+	});
+
+	test('the work was changed too: the script is not called the only change; a check that was there before is not its own', () => {
+		const text = (files: readonly string[]) => {
+			const l = new LongChecks();
+			return [1, 2, 3, 4].map(n => {
+				files.forEach(path => l.result(1, 'anyagent_edit_file', { path }, '{"success":true}', 20, [path]));
+				return l.result(n, 'anyagent_run_command', { command: 'node ui/check.mjs' }, printed(WAITS), 25_000, []);
+			}).at(-1)!.text;
+		};
+		assert.match(text(['/p/ui/check.mjs', '/p/src/a.ts']), /\nChanged since the first of them: check\.mjs, a\.ts\.\n[^]*\n3\. "check\.mjs" is your own script: is the work wrong/);
+		assert.doesNotMatch(text(['/p/src/a.ts']), /your own script/);
+		assert.match(text([]), /\nChanged since the first of them: nothing\.\n/);
+		assert.doesNotMatch(text(['/p/ui/check.mjs']), /your own script/, 'a script that is all the work there is, is the work');
+	});
+
+	test('no needless question: quick ones, another error, something else that fails, a step that passed in between, a look at the log', () => {
+		assert.deepStrictEqual(asked(Array.from({ length: 12 }, () => [WAITS, undefined, 2] as const)), [], 'together less than a minute');
+		assert.deepStrictEqual(asked([...same(3), ...same(3, NO_TEXT)]), [], 'another error is another failure');
+		assert.deepStrictEqual(asked(Array.from({ length: 8 }, (_, i) => [`${WAITS}\nopens${i} "ERROR Error: no"`] as const)), [], 'the work is about something else');
+		assert.deepStrictEqual(asked([...same(3), ...same(1, PASSES), ...same(3)]), []);
+		assert.deepStrictEqual(asked(Array.from({ length: 12 }, () => [WAITS, 'sleep 20; grep -E "ERROR|saves" results/console.log | tail -5'] as const)), [], 'reading the log is no run');
+		assert.deepStrictEqual(asked(Array.from({ length: 12 }, () => ['consoleErrors ["[error] Failed to load: net::ERR_FAILED"]\nopens {"errors":["Error: x"]}'] as const)), [], 'lists with an error in them are values');
+	});
+
+	test('after it passed, the count begins anew', () => {
+		assert.deepStrictEqual(asked([...same(4), ...same(1, PASSES), ...same(4)]), [4, 9]);
+	});
+
+	test('one question at a time: what was asked about a step counts for its whole check too', () => {
+		const l = new LongChecks();
+		const why = Array.from({ length: 16 }, (_, i) => l.result(i + 1, 'anyagent_run_command', { command: 'node ui/check.mjs dark' }, printed(WAITS, 1), 200_000, [])?.why?.slice(0, 24));
+		assert.deepStrictEqual(why.flatMap((w, i) => w ? [[i + 1, w]] : []), [[4, '"check.mjs" ran 4 times '], [8, '"check.mjs" ran 8 times '], [16, '"check.mjs" ran 16 times']]);
+	});
+
+	test('with one more repaired in each run, or another error each time, nobody asks; nor when it passed in between', () => {
+		const seven = ['adds a row', 'saves', 'sorts', 'undoes', 'prints', 'closes', 'opens'];
+		const left = (i: number) => seven.slice(i);
+		const runs = (command: string, text: (i: number) => string) => asked(Array.from({ length: 7 }, (_, i) => [text(i), command] as const));
+		assert.deepStrictEqual([
+			runs('node ui/check.mjs 2>&1 | tail -30', i => left(i).map(n => `${n}: ERROR Error: no`).join('\n')),
+			runs('node --test ui 2>&1 | tail -40', i => `${left(i).map(n => `\u2716 ${n} (1.5ms)\n  Error: no`).join('\n')}\n\u2139 fail ${7 - i}`),
+			runs('npx jest', i => `  \u25CF shows the total\n\n    TypeError: ${seven[i]} is not a function\n\nTests: 1 failed, 3 passed`),
+			runs('python -m pytest -x -q', i => `E   assert 1 == 2\ntests/test_a.py:${8 + i}: AssertionError\nFAILED tests/test_a.py::test_${seven[i].replace(/ /g, '_')} - assert 1 == 2\n1 failed`),
+			asked([...same(3).map(r => [r[0], 'python -m pytest -q'] as const), ['5 passed in 1.02s', 'python -m pytest -q'], ...same(3).map(r => [r[0], 'python -m pytest -q'] as const)])
+		], [[], [], [], [], []]);
+	});
+
+	test('what a run printed that went well is no failure, and neither is a title without its error', () => {
+		const of = (text: string) => faultsIn(printed(text, 1)).map(f => f.line);
+		assert.deepStrictEqual(of('=== RUN   TestParseError\n--- PASS: TestParseError (0.00s)\ntests/test_errors.py::TestParseError::test_bad_input PASSED\nPASS\nok  example.com/calc 0.3s'), []);
+		assert.deepStrictEqual(of('\u2716 a scroll draws the pages (12.5ms)\n  1) a drag keeps the text\n3 failing'), []);
+		assert.deepStrictEqual(of('\u2716 a scroll draws the pages\n  TypeError: x is not a function\n    at run (a.ts:3:4)\n  code: \'ERR\''), ['\u2716 a scroll draws the pages', 'TypeError: x is not a function']);
+		assert.deepStrictEqual(of('FAIL: login page shows the form\nOVERALL: FAIL\ntest tests::sub ... FAILED\n--- FAIL: TestSub (0.00s)'), ['FAIL: login page shows the form', 'test tests::sub ... FAILED', 'FAIL: TestSub (0.00s)']);
+		assert.deepStrictEqual(faultsIn(printed('saves "ERROR Error: no.\\nCall log:\\n - waiting"\n== saves ERROR Error: no.', 1)).length, 1, 'the same step printed twice is one');
+	});
+});
+
+suite('AI-83 what the runs of a check gave so far stands beside its result', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const CHECK = 'node ui/check.mjs';
+	const plays = (first: boolean, second: boolean, at: number) => printed(`firstReading {"plays":${first},"currentTime":${at}}\nsecondReading {"plays":${second},"status":"ready"}\nmenu {"items":4}`);
+	const run = (l: LongChecks, text: string, seconds: number, command = CHECK, changed: readonly string[] = []) => { l.result(1, 'anyagent_run_command', { command }, text, seconds * 1000, changed); return l.soFar; };
+	const edit = (l: LongChecks, path: string) => l.result(1, 'anyagent_edit_file', { path }, '{"success":true}', 20, [path]);
+
+	test('from the second run on: what was changed before each, and which values are others than the time before', () => {
+		const l = new LongChecks();
+		assert.strictEqual(run(l, plays(false, false, 0), 200), undefined);
+		edit(l, '/p/src/tts.ts');
+		assert.strictEqual(run(l, plays(true, false, 1.02), 210), [
+			'(AnyAgent note: what the runs of "check.mjs" gave so far, this one at the end, so that nothing is tried twice:',
+			'- run 1, 3 min 20 s: secondReading {"plays":false,"status":"ready"} / menu {"items":4}',
+			'- run 2, 3 min 30 s, after a change of tts.ts: now otherwise: firstReading.plays false -> true, firstReading.currentTime 0 -> not 0)'
+		].join('\n'));
+		edit(l, '/p/src/tts.ts');
+		edit(l, '/p/ui/check.mjs');
+		// (a time or a size is another one in each run)
+		assert.match(run(l, plays(true, false, 1.31), 20, `ONLY=second ${CHECK}`)!, /\n- run 3, check\.mjs \(ONLY=second\), 20 s, after a change of tts\.ts, check\.mjs: the same 4 values as before\)$/);
+	});
+
+	test('nothing for a quick check, a build, a look at whether it can be read, one that goes on, or another check', () => {
+		const l = new LongChecks();
+		const twice = (text: string, seconds: number, command?: string) => [run(l, text, seconds, command), run(l, text, seconds, command)].map(t => !!t);
+		assert.deepStrictEqual([
+			twice(plays(true, true, 1), 12), twice(printed('done'), 60, 'npm run compile'), twice(printed(''), 0.3, 'node --check ui/other.mjs'),
+			twice(JSON.stringify({ success: true, background_id: 'bg1', status: 'running' }), 60, 'node ui/server.mjs')
+		], Array(4).fill([false, false]));
+		assert.strictEqual(run(l, plays(true, true, 1), 60, 'node ui/other.mjs'), undefined);
+	});
+
+	test('it stays short: the last six runs, each in one line', () => {
+		const l = new LongChecks();
+		const all = Array.from({ length: 12 }, (_, i) => { edit(l, `/p/${'x'.repeat(60)}${i}.ts`); return run(l, failsAt(...Array.from({ length: 30 }, (_, k) => `step ${'y'.repeat(200)} ${String.fromCharCode(97 + k % 26)}`)), 100); });
+		assert.deepStrictEqual([all.at(-1)!.split('\n').length, /^- run (\d+)/m.exec(all.at(-1)!)?.[1]], [7, '7']);
+		assert.ok(all.every(t => (t?.length ?? 0) < 2400), String(all.map(t => t?.length)));
 	});
 });
 

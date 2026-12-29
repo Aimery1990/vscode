@@ -86,6 +86,78 @@ suite('AI-82 almost the same thing again and again', () => {
 		assert.deepStrictEqual(await run(Infinity), [32, 'no_progress', 1, 4]);
 	});
 
+	test('AI-89: where it decides itself, it is asked after 20, 40 and 80, never told to stop; and a real endless loop still ends at 100', async () => {
+		const t = new NoProgressTracker(true);
+		const asked: [number, string, boolean][] = [];
+		LOOKS.slice(0, 130).forEach((a, i) => {
+			if (t.onResult(LOOK_AT_IMAGE_TOOL, picture(a), false, a, true) === 'stalled') {
+				asked.push([i + 1, t.repeated![0].slice(-31), t.isSpent]);
+				t.restart();
+			}
+		});
+		assert.deepStrictEqual(asked, [[20, ': almost the same thing 20 times', false], [40, ': almost the same thing 40 times', false], [80, ': almost the same thing 80 times', false], [100, 'almost the same thing 100 times', true], [120, 'almost the same thing 120 times', true]].map(([n, text, last]) => [n, String(text).slice(-31), last]));
+		t.changed();
+		assert.strictEqual(t.isSpent, false, 'after a real change it may look again');
+
+		const loop = new NoProgressTracker(true);
+		let calls = 0;
+		const transport = new FakeLlmTransport(r => r.body.tools ? { tools: [{ name: LOOK_AT_IMAGE_TOOL, args: LOOKS[calls % LOOKS.length] }] } : { text: 'It could not be seen.' });
+		const result = await runAgentLoop(transport, { provider: { providerId: 'custom-openai', model: 'm', apiKey: 'k', baseUrl: 'http://127.0.0.1:1/v1' }, systemPrompt: 'S', userMessage: 'Q', tools: [{ name: LOOK_AT_IMAGE_TOOL, description: 'l', inputSchema: { type: 'object', properties: {} } }], effort: 'default', maxSteps: Infinity }, {
+			invokeTool: async c => {
+				calls++;
+				const text = picture(c.args as { path: string });
+				return { text, ...(loop.onResult(c.name, text, false, c.args, true) === 'remind' ? { told: loop.note } : {}) };
+			},
+			noProgress: { asks: true, isSpent: () => loop.isSpent, repeated: () => loop.repeated, restart: () => loop.restart(), bind: h => loop.bind(h) }
+		}, CancellationToken.None);
+		const last = (transport.requests.at(-1)!.body.messages as { role: string; content: unknown }[]).map(m => String(m.content));
+		assert.deepStrictEqual([calls, result.stopReason, last.filter(m => m.startsWith('AnyAgent asks')).length, last.some(m => /CHANGE YOUR APPROACH|Not once more|Do not repeat/.test(m))], [100, 'no_progress', 3, false]);
+		assert.strictEqual(last.find(m => m.startsWith('AnyAgent asks')), [
+			'AnyAgent asks, because these calls brought nothing new:',
+			`- ${SHOWN}: almost the same thing 20 times`,
+			'Write the answer as text at the beginning of your next reply, in two or three lines, and make your next call in the same reply:',
+			'1. What did they show you that you did not know before?',
+			'2. What do you do next, and what will that show that they did not?',
+			'With an answer to 2 go on; the same call runs too. Without one, write down what could not be seen or done, and go on with the next step of the task.'
+		].join('\n'));
+	});
+
+	test('AI-89: another call with the same few words may well be something new: it counts only a tenth; the very same call counts', () => {
+		const searches = (n: number) => Array.from({ length: n }, (_, i) => ['anyagent_search_files', { folder: '/p', query: `name${'abcdefghijklmnopqrstuvwxyz'[i % 26]}${'xyz'[Math.floor(i / 26)]}` }, '{"success":true,"matches":[]}', true] as const);
+		assert.deepStrictEqual(said(searches(7), new NoProgressTracker()), [[4, 'remind'], [7, 'stalled']], 'as it was');
+		assert.deepStrictEqual(said(searches(30), new NoProgressTracker(true)), []);
+		const found = JSON.stringify({ success: true, folder: '/p', matches: [], total_matches: 0, note: 'No matches. Searched for this text in the files.', engine: 'ripgrep' }, null, 2);
+		assert.deepStrictEqual(said(searches(30).map(([tool, a, , only]) => [tool, a, found, only] as const), new NoProgressTracker(true)), [], 'as the tool says it');
+		assert.deepStrictEqual(said(searches(61), new NoProgressTracker(true)), [[31, 'remind'], [61, 'stalled']], 'without end it still ends');
+		assert.deepStrictEqual(said(Array.from({ length: 7 }, () => searches(1)[0]), new NoProgressTracker(true)), [[4, 'remind'], [7, 'stalled']]);
+	});
+
+	test('AI-89: a file that was read: told once where it is, and the same call sent again reads it', () => {
+		const args = { path: '/proj/a.ts', start_line: 1, end_line: 5 };
+		const [, , text] = ranges(1, () => [1, 5])[0];
+		const read = (isAsked: boolean) => {
+			const r = new RepeatedFileReads(undefined, '', isAsked);
+			r.record(READ_FILE_TOOL, args, text, 1, false, true);
+			const check = () => { const c = r.check(READ_FILE_TOOL, args, 2); return c && [c.kind, c.text]; };
+			const all = [check(), check(), check()];
+			r.record('anyagent_edit_file', { path: '/proj/a.ts' }, '{}', 3, false, false);
+			r.record(READ_FILE_TOOL, args, text, 4, false, true);
+			return [...all, check()];
+		};
+		const before = 'Not run again: you already read lines 1-5 of /proj/a.ts (this range is inside them) at step 1 of this answer, and nothing was changed since, so the content is the same. Its content is in that earlier result.';
+		const [first, second, third, afterChange] = read(true);
+		assert.deepStrictEqual(first, ['block', `${before} When you need it once more all the same, send the same call again: then it is read.`]);
+		assert.deepStrictEqual([second, third], Array.from({ length: 2 }, () => ['reread', '(AnyAgent note: read again as you asked. It is the same content as at step 1.)']));
+		assert.strictEqual(afterChange![0], 'block', 'after a change it is told once more');
+		assert.deepStrictEqual(read(false).map(c => c![0]), ['block', 'block', 'block', 'block'], 'elsewhere as it was');
+
+		const r = new RepeatedFileReads(undefined, '', true);
+		r.record(READ_FILE_TOOL, args, text, 1, false, true);
+		r.check(READ_FILE_TOOL, args, 2);
+		const { isSame } = r.check(READ_FILE_TOOL, args, 3)!;
+		assert.deepStrictEqual([isSame!(text), isSame!(text.replace(/(\d+: )[^"\\]+/, '$1something else')), isSame!(text.replace(/of \d+"/, 'of 900"'))], [true, false, false], 'somebody else wrote it meanwhile: then it is new');
+	});
+
 	test('a file read part by part, several pictures, a picture taken again: nothing is said', () => {
 		assert.deepStrictEqual(said(ranges(60, i => [1 + i * 100, 100 + i * 100])), []);
 		assert.deepStrictEqual(said(ranges(60, i => [1 + i * 80, 100 + i * 80])), [], 'parts that lap over');

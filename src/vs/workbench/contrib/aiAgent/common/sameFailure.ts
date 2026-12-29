@@ -222,7 +222,7 @@ export function failureIn(o: IRunOutput, scripts: readonly string[] = [], noise:
 /** What stands behind the name of a test is what was measured this time: "FAIL the page grows - widths 234 -> 327". */
 const MEASURED = /\s+(?:\u2014|\u2013|--?|::|=>|->)\s.*$/;
 /** "3 failed, 2 passed" says how many, not what. */
-const HOW_MANY = /(?:^|[^\w.])(\d+) (?:failing|failed|failures?|errors?)\b|(?:^|\s)# fail (\d+)/gi;
+const HOW_MANY = /(?:^|[^\w.])(\d+) (?:failing|failed|failures?|errors?)\b|(?:^|\s)[#\u2139] fail (\d+)/gi;
 /** Only a part of what a run printed is shown. */
 const SHOWS_PART = /\b(?:tail|head|grep|egrep|rg|awk|cut)\b|\bsed\s+-n\b/;
 
@@ -251,8 +251,45 @@ export function failingPlaces(command: string, text: string, scripts: readonly s
 	return { places: [...places].slice(0, MAX_LINES), count: said.length ? said.at(-1) : places.size && !isPart ? places.size : undefined };
 }
 
+/** "loginWorks "ERROR Timeout ..."", "TypeError: x is not a function", "FAIL: the menu opens". In a test's own name ("TestParseError::test_it") it is no error. */
+const SAYS_ERROR = /(?<![\w:.])[A-Z]\w*(?:Error|Exception)(?=\s*(?::(?!:)|$))|\bERROR\b(?!\w)|\bpanic:/;
+const SAYS_FAIL = /^\W*(?:FAIL(?:ED)?|FATAL)\b[\]:\s]+\S|\w.*(?::|\.\.\.)\s*FAILED$/;
+/** What went well, the sum of all, where it was, and the fields of an error that is printed as a whole: the line with its text says more. */
+const NO_FAULT = /\bPASS(?:ED)?\b|^\s*=== |^\W*(?:overall|total|summary|results?|status)\b|^\s*at\s|^\s*(?:name|code|type|kind|stack|cause|generatedMessage|operator)\s*:/i;
+
+/** AI-89: one failure a run printed. `line`: for whoever reads it. */
+export interface IFault { readonly key: string; readonly line: string }
+
+/**
+ * AI-89: the failures a run printed, each by the words of its line, without what is another one in every run. What is not surely a
+ * failure is left out, and when only the titles of tests are to be seen and no error, it is not known how they failed: then none.
+ */
+export function faultsIn(text: string, scripts: readonly string[] = []): readonly IFault[] {
+	const all = new Map<string, IFault>();
+	let isTold = false;
+	for (const line of shownOf(text).split(/\r?\n/)) {
+		// (its text goes on in the same line, often with written line breaks and what it waited for behind them)
+		const l = line.split(/\\n|Call log:/)[0].replace(/\x1b\[[\d;]*[A-Za-z]/g, '').trim();
+		const at = SAYS_ERROR.exec(l);
+		const isFail = SAYS_FAIL.test(l);
+		if (PASS_LINE.test(l) || /[\u2713\u2714\u221A]/.test(l) || NO_FAULT.test(l) || NOTHING_FAILED.test(l) || l.replace(HOW_MANY, '') !== l || !at && !isFail && !TEST_TITLE.test(l)) {
+			continue;
+		}
+		// (behind a bracket it is a list with an error somewhere in it: what a page said, not what the check says)
+		if (at && /[[{]/.test(l.slice(0, at.index).replace(/^\W+/, ''))) {
+			continue;
+		}
+		isTold ||= !!at || isFail;
+		const key = plainErrorLine(l, scripts).replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
+		if (key.length > 2 && !all.has(key)) {
+			all.set(key, { key, line: l.replace(/^[\s"'`=>*#-]+|["'`}\] ]+$/g, '').replace(/\s+/g, ' ') });
+		}
+	}
+	return isTold ? [...all.values()].slice(0, MAX_LINES) : [];
+}
+
 /** Everything a run printed, as far as its result has it. */
-function shownOf(text: string): string {
+export function shownOf(text: string): string {
 	try {
 		const { stdout, stderr, output_in_files: files } = JSON.parse(text) as Record<string, unknown>;
 		return [stdout, stderr, ...Object.values(files ?? {})].filter(t => typeof t === 'string').join('\n');

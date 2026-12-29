@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { STOPPED_REPEATING } from '../approachChange.js';
 import { caseInWords, faultIn, withoutPlaces } from './caseWords.js';
 import { plain } from './jobGraph.js';
 import { CaseResult, countedCases, IJob, IJobCase, IJobRequirement, outcomeOf } from './jobModel.js';
@@ -40,6 +41,8 @@ export interface IRunOutcome {
 	readonly unchecked: readonly IOutcomePoint[];
 	/** Why nobody could check the work as a whole. */
 	readonly note?: string;
+	/** Why the AI did not go on, when it was stopped. */
+	readonly stopped?: string;
 	/** What was in the way of the check, in its words. */
 	readonly missing: readonly string[];
 	/** The card does not let the AI run commands. */
@@ -105,7 +108,8 @@ export function runOutcome(job: IJob): IRunOutcome | undefined {
 	].filter(x => x).join(' ');
 	const missing = [...new Set(countedCases(step).flatMap(c => { const said = resultOf(c); return said?.got === 'not_run' && said.why?.startsWith(COULD_NOT) ? [withoutPlaces(said.why.slice(COULD_NOT.length))] : []; }))].filter(x => x);
 	const isWithoutCommands = note === ONLY_READ || job.notes.some(n => n.text === NO_COMMANDS && n.at >= (job.begun ?? ''));
-	return { head, broken, unchecked, missing, ...(note ? { note } : {}), ...(isWithoutCommands ? { isWithoutCommands } : {}), ...(isAllRight ? { isAllRight } : {}) };
+	const isStopped = job.notes.some(n => n.text === STOPPED_REPEATING && n.at >= (job.begun ?? ''));
+	return { head, broken, unchecked, missing, ...(note ? { note } : {}), ...(isStopped ? { stopped: STOPPED_REPEATING } : {}), ...(isWithoutCommands ? { isWithoutCommands } : {}), ...(isAllRight ? { isAllRight } : {}) };
 }
 
 const isOwn = (r: IJobRequirement) => [NOTHING_ELSE, AS_EVER, DATA_STAYS].includes(r.quote ?? r.title);
@@ -130,10 +134,11 @@ function linesOf(points: readonly IOutcomePoint[]): string[] {
 }
 
 /** The first thing the user reads of a run that failed. */
-export function outcomeText({ head, broken, unchecked, note, isAllRight }: IRunOutcome): string {
+export function outcomeText({ head, broken, unchecked, note, stopped, isAllRight }: IRunOutcome): string {
 	const part = (title: string, lines: readonly string[]) => lines.length ? `${title}:\n${lines.join('\n')}` : '';
 	return [
-		isAllRight ? head : `Failed. ${head}`.trim(),
+		// (right under it, in the same part: the page keeps the first part in sight and lets the middle ones scroll)
+		[isAllRight ? head : `Failed. ${head}`.trim(), ...(stopped ? [stopped] : [])].join('\n'),
 		part('Does not work', linesOf(broken.filter(p => p.isAsked))),
 		part('Also wrong now', linesOf(broken.filter(p => !p.isAsked))),
 		part('Not checked', [...(note ? [`- ${note}`] : []), ...linesOf(unchecked)])

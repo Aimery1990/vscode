@@ -19,6 +19,10 @@ import { MAX_REPLANS_PER_ITEM, PLAN_ROUNDS } from './intentPlan.js';
  * CI-249: a plan has up to MAX_RUN_PIECES items, so at most 50 stalls when nothing really changes; the pieces of a split go
  * on with the stalls of their item. A real change of a ticket or template counts like one of a file.
  * After the last one the tools are turned off and the model writes an answer that says what was not done.
+ *
+ * AI-89 (the user's decision): the program only notices and asks, the AI decides. So One AI gets no order any more: it is
+ * asked what its last calls brought and what the next one will bring, and with an answer it goes on, with the same call too.
+ * The end stays as it was, so that a real endless loop ends.
  */
 
 /** Changes of approach of a run without a plan before it ends (the same number as one item of a plan has). */
@@ -40,6 +44,18 @@ export function changeWithoutPlanMessage(repeated: readonly string[]): string {
 	return `CHANGE YOUR APPROACH: your last calls brought nothing new. Go on with the task in another way: use what you already have and take the next step that is still missing. Do not repeat these calls.${repeatedCallsText(repeated)}`;
 }
 
+/** AI-89: the same as a question. Whoever is asked decides: nothing is forbidden. */
+export function whatDoTheyBringMessage(repeated: readonly string[]): string {
+	return [
+		'AnyAgent asks, because these calls brought nothing new:',
+		...repeated.map(r => `- ${r}`),
+		'Write the answer as text at the beginning of your next reply, in two or three lines, and make your next call in the same reply:',
+		'1. What did they show you that you did not know before?',
+		'2. What do you do next, and what will that show that they did not?',
+		'With an answer to 2 go on; the same call runs too. Without one, write down what could not be seen or done, and go on with the next step of the task.'
+	].join('\n');
+}
+
 /** Why, in a few words, for whoever follows the work (UI-250). */
 export const NOTHING_NEW = 'The last calls brought nothing new';
 
@@ -48,12 +64,21 @@ export function changedApproachNotice(n: number): string {
 	return `${NOTHING_NEW}, so the AI was told to change its approach and go on (change ${n}).`;
 }
 
+/** AI-89: the notice when it was only asked. */
+export function askedNotice(n: number): string {
+	return `${NOTHING_NEW}, so AnyAgent asked the AI what the next one will bring (question ${n}). The AI decides and goes on.`;
+}
+
 /** What the model is told when nothing is left to try (`notDone`: the items, each with why). */
-export function nothingLeftToTryMessage(notDone: readonly string[]): string {
-	return `Your tools are now turned off: every change of approach was used and the work still did not get further.${notDone.length ? `\nNot finished:\n${notDone.map(x => `- ${x}`).join('\n')}` : ''}\nWrite your final answer now: what was done, what was not done and why. Do not say that the request is complete.`;
+export function nothingLeftToTryMessage(notDone: readonly string[], wasAsked?: boolean): string {
+	const why = wasAsked ? 'your last calls brought nothing new, also after you were asked several times what the next one would bring' : 'every change of approach was used and the work still did not get further';
+	return `Your tools are now turned off: ${why}.${notDone.length ? `\nNot finished:\n${notDone.map(x => `- ${x}`).join('\n')}` : ''}\nWrite your final answer now: what was done, what was not done and why. Do not say that the request is complete.`;
 }
 
 export const NOTHING_LEFT_TO_TRY_NOTICE = 'The AI tried every change of approach and still got no further, so its tools were turned off and it writes what was done and what was not.';
+
+/** AI-89: the same of one that was only asked. Its answer says it too, where it failed. */
+export const STOPPED_REPEATING = 'AnyAgent stopped the AI: its last calls brought nothing new, also after it was asked several times what the next one would bring.';
 
 /** The part under the answer of such a run (always there, whatever the model wrote). */
 export function notFinishedText(notDone: readonly string[]): string {

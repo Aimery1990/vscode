@@ -19,6 +19,8 @@ import { leadingSleep } from './slowCommands.js';
  * a log that has grown and everything after a real change are new.
  * - After SAME_AGAIN such calls: advice, since some work needs many repeats (the user's decision).
  * - After as many again: an order. The run has to change its approach like at every other stall, and so it ends some time.
+ * - AI-89: One AI gets no order. It is asked after 20, 40 and 80 of them, and it decides (approachChange.ts). A real endless
+ *   loop still ends: at 100 its tools go off.
  *
  * What may well be work counts only a tenth: another number may be another item (`import.mjs --page 7`, card 7 of a list), and
  * whoever waits asks often. What does something ("next slide") is no repeat at all when something new was seen since the last time.
@@ -31,11 +33,13 @@ import { leadingSleep } from './slowCommands.js';
 export const SAME_AGAIN = 10;
 /** After the order: so many more are the next stall. */
 const AFTER_ORDER = 3;
+/** AI-89: so often the AI is asked, each time after twice as many (20, 40, 80). As many again after the last question are the end. */
+const ASKED = 3;
 /** What a call counts, and one that may well be work. */
 const FULL = 10;
 const MAY_BE_WORK = 1;
 /** An answer with fewer lines may be about another item ("passed"), and is not a part of something that was read before. */
-const PART_LINES = 5;
+export const PART_LINES = 5;
 /** What was read is something new from this share of new lines on; with fewer it is the same but for a little. */
 const NEW_SHARE = 0.05;
 
@@ -64,7 +68,7 @@ function withoutNumbers(args: unknown): { readonly call: string; readonly number
 }
 
 /** The lines of a result; of a command only what it printed and how it ended. */
-function linesOf(toolId: string, result: string): string[] {
+export function linesOf(toolId: string, result: string): string[] {
 	let text = result;
 	try {
 		const r: unknown = JSON.parse(result);
@@ -96,10 +100,11 @@ interface IThing {
 	since: { times: number; weight: number; orders: number; readonly numbers: readonly string[]; readonly differs: boolean[] };
 }
 
-/** What to tell the AI: advice, or (`order`) the line about these calls in the change of approach (approachChange.ts). */
+/** What to tell the AI: advice, or (`order`) the line about these calls in the change of approach (approachChange.ts). `isLast`: it was asked often enough. */
 export interface ISameAgain {
 	readonly order: boolean;
 	readonly text: string;
+	readonly isLast?: boolean;
 }
 
 /** The calls of one answer or run that are almost the same (see the header). */
@@ -110,7 +115,8 @@ export class SameAgain {
 	/** How often something new came, from whatever call. */
 	private news = 0;
 
-	constructor(private readonly most = SAME_AGAIN) { }
+	/** `asks`: the AI is asked and decides, it gets no order. */
+	constructor(private readonly asks = false, private readonly most = SAME_AGAIN) { }
 
 	/** A new conversation: nothing was done in it yet. `holds` says whether a tool result is still whole in it. */
 	bind(holds: (resultText: string) => boolean): void {
@@ -165,7 +171,7 @@ export class SameAgain {
 		s.times++;
 		// (the first call is one of them)
 		const reached = (times: number) => before < (times - 1) * FULL && s.weight >= (times - 1) * FULL;
-		const order = reached(2 * this.most + s.orders * AFTER_ORDER);
+		const order = reached(this.asks ? 2 * this.most * (s.orders < ASKED ? 2 ** s.orders : 2 ** (ASKED - 1) + s.orders - ASKED + 1) : 2 * this.most + s.orders * AFTER_ORDER);
 		if (!order && !reached(this.most)) {
 			return undefined;
 		}
@@ -175,6 +181,9 @@ export class SameAgain {
 		const almost = s.differs.includes(true);
 		const what = `${shown}${almost ? ' (only the numbers shown as "..." differed)' : ''}`;
 		const thing = almost ? 'almost the same thing' : 'the same thing';
+		if (order && this.asks) {
+			return { order, text: `${what}: ${thing} ${s.times} times`, ...(s.orders > ASKED ? { isLast: true } : {}) };
+		}
 		return {
 			order, text: order
 				? `${what}: ${thing} ${s.times} times. Not once more${almost ? ', also not with other numbers' : ''}: if it did not show what you need, write that down and go on with the next step${isRead ? '' : '. If it is work on many items, do all the others in one call'}.`

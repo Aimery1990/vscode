@@ -17,7 +17,7 @@ const ONLY_SAYS: readonly RegExp[] = [
 	/^The conversation was shortened to fit the model's input limit /,
 	/^The earlier steps were summarized into notes for the AI, /,
 	// it went on in another way (approachChange.ts, finalAnswer.ts)
-	/^The last calls brought nothing new, so the AI was told to change its approach and go on /,
+	/^The last calls brought nothing new, so (?:the AI was told to change its approach and go on|AnyAgent asked the AI what the next one will bring) /,
 	/^The answer was written again\. /,
 	// an exact copy in place of a retyped text (aiAgentCardRunner.ts)
 	/^(?:Copied|Replaced a retyped text at) /,

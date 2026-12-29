@@ -923,11 +923,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	};
 	/**
 	 * A conversation of this run. `name`: its own ('' for the only one). `inJob` (AI-07): a worker of the agent engine; its
-	 * call ids are unique already, and the engine checks its work and its answer.
+	 * call ids are unique already, and the engine checks its work and its answer. `asks` (AI-89): a call that brings nothing new
+	 * is only asked about, and it decides (One AI; a worker of Thorough has its Judge, the others their plan).
 	 */
 	/** AI-07: how many conversations there were: what one read is not in another one, also of the same task (ICodingToolContext.reader). */
 	let conversations = 0;
-	const makeWorker = (name: string, role: string, inJob = false): ICardWorker => {
+	const makeWorker = (name: string, role: string, inJob = false, asks = false): ICardWorker => {
 		/** The Planner, the Verifier, the Judge: their turns are no steps of the work, and their text is for the engine. */
 		const beside = inJob && role !== 'executor';
 		let conversation = ++conversations;
@@ -1424,9 +1425,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		// UI-187 (ANYAG-0915): a file range inside one already read (or the same list / search) is not run again (it is
 		// when the model no longer has the earlier result in full); calls in a row that bring nothing new get a note, then the loop changes the
 		// approach (CI-247, approachChange.ts)
-		const fileReads = new RepeatedFileReads({ keepRecent: AGENT_LONG_RUN_STUBS.keepRecent, maxChars: AGENT_LONG_RUN_STUBS.headChars }, languageRule);
+		const fileReads = new RepeatedFileReads({ keepRecent: AGENT_LONG_RUN_STUBS.keepRecent, maxChars: AGENT_LONG_RUN_STUBS.headChars }, languageRule, asks);
 		reads.add(fileReads);
-		const noProgress = new NoProgressTracker();
+		const noProgress = new NoProgressTracker(asks);
 		repeats.add(noProgress);
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			const ends = call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL;
@@ -1452,8 +1453,10 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					repeats.forEach(r => r.changed());
 				}
 				// CI-247: a re-read of lost content is no repeat
-				const remind = !outcome.realChange && !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args, onlyReads) === 'remind';
-				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(noProgress.note) : undefined].filter((n): n is string => !!n);
+				const isOther = repeat?.isSame?.(outcome.text) === false;
+				const again = isOther ? undefined : repeat;
+				const remind = !outcome.realChange && !(again && !again.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!again?.counts, call.args, onlyReads) === 'remind';
+				const notes = [again?.kind === 'reread' ? again.text : undefined, remind ? lang(noProgress.note) : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
 					outcome = { ...outcome, told: notes.join('\n\n') };
 				}
@@ -1824,6 +1827,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				repeated: () => noProgress.repeated,
 				restart: () => { noProgress.restart(); fileReads.approachChanged(); },
 				repeating: () => noProgress.repeatsInARow > 0,
+				asks,
+				isSpent: () => noProgress.isSpent,
 				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); conversation = ++conversations; }
 			},
 			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps

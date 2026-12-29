@@ -15,7 +15,7 @@ import { cutMiddle } from '../common/orchestration/textParts.js';
 import { WRITTEN_CALL_LAST, WRITTEN_CALL_NOTICE, WRITTEN_CALLS_ASKED, writtenCallIn, writtenCallMessage, writtenCallsError } from '../common/writtenCalls.js';
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
-import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_NEW, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
+import { askedNotice, ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_NEW, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText, STOPPED_REPEATING, whatDoTheyBringMessage } from '../common/approachChange.js';
 import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, jsonObjectIn, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
 import { commitReminder } from '../common/restorePoints.js';
 import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
@@ -601,7 +601,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				return undefined;
 			}
 			stalls++;
-			if (!tracker && rounds && (changesMade >= MAX_CHANGES_WITHOUT_PLAN || stalls >= MAX_STALLS_PER_ITEM)) {
+			if (!tracker && rounds && (changesMade >= MAX_CHANGES_WITHOUT_PLAN || stalls >= MAX_STALLS_PER_ITEM || callbacks.noProgress?.isSpent?.())) {
 				stallEnd = nothingLeft = true;
 				return undefined;
 			}
@@ -615,8 +615,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			message = rounds ? await backToAside() : undefined;
 			stallEnd = !message;
 		} else {
-			message = lang(changeWithoutPlanMessage(repeated!));
-			notice(changedApproachNotice(stalls), NOTHING_NEW);
+			const { asks } = callbacks.noProgress ?? {};
+			message = lang((asks ? whatDoTheyBringMessage : changeWithoutPlanMessage)(repeated!));
+			notice((asks ? askedNotice : changedApproachNotice)(stalls), NOTHING_NEW);
 		}
 		callbacks.noProgress?.restart();
 		return message;
@@ -672,10 +673,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				toolsOff = true;
 				stalled = true;
 				nothingLeft ||= rounds && !!tracker?.notDone().length;
-				toolsOffText = nothingLeft ? nothingLeftToTryMessage(tracker?.notDone() ?? []) : NO_PROGRESS_TOOLS_OFF_MESSAGE;
+				toolsOffText = nothingLeft ? nothingLeftToTryMessage(tracker?.notDone() ?? [], callbacks.noProgress?.asks) : NO_PROGRESS_TOOLS_OFF_MESSAGE;
 				adapter.setToolsOff(true);
 				addUserMessage(lang(toolsOffText), true);
-				notice(nothingLeft ? NOTHING_LEFT_TO_TRY_NOTICE : NO_PROGRESS_TOOLS_OFF_NOTICE);
+				notice(!nothingLeft ? NO_PROGRESS_TOOLS_OFF_NOTICE : callbacks.noProgress?.asks ? STOPPED_REPEATING : NOTHING_LEFT_TO_TRY_NOTICE);
 			}
 			if (!toolsOff && steps > 0 && toolsOffDue(long?.wrapUp, Number.isFinite(maxSteps) ? maxSteps - steps - subSteps : undefined, wrappedUp)) {
 				// UI-185: the last steps go without tools: the model must write its answer with what it has

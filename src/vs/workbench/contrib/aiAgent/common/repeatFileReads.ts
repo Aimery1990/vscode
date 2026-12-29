@@ -4,7 +4,7 @@
 
 import { toolLabel } from './agentLongRun.js';
 import { LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL } from './codingTools.js';
-import { SameAgain } from './sameAgain.js';
+import { linesOf, PART_LINES, SameAgain } from './sameAgain.js';
 
 /*
  * UI-187 (ANYAG-0915): repeated file reads and runs of tool calls that bring nothing new.
@@ -18,11 +18,14 @@ import { SameAgain } from './sameAgain.js';
  * 1. {@link RepeatedFileReads}: anyagent_read_file of a range already read in this answer (or inside one; a whole-file
  *    read covers every range) is not run again; the model is told where the content is. Same for anyagent_search_files
  *    and anyagent_list_files with the same arguments. When the earlier result was shortened since (older tool results are
- *    cut to save room, CI-188 / CI-191; folded into notes), it is read again, with a note (CI-247).
+ *    cut to save room, CI-188 / CI-191; folded into notes), it is read again, with a note (CI-247). AI-89: in One AI the
+ *    model decides: it is told once where the content is, and the same call sent again runs.
  * 2. {@link NoProgressTracker}: tool calls in a row that bring nothing new (blocked repeats, a result the same as an
  *    earlier one) first get a note, then (CI-247) the agent loop changes the approach and the run goes on
  *    (approachChange.ts). A result the model no longer has in full is not "nothing new" (LOST_REREADS_FREE times).
  *    AI-82: so do calls that are almost the same, whatever comes in between (sameAgain.ts): first advice, then a stall.
+ *    AI-89: where the model is asked and decides: another call with the same few words as an earlier one ("no matches", a
+ *    command that prints nothing) may well have brought something new, so it counts only a tenth.
  */
 
 /** Tool calls in a row with nothing new before the model gets a note about it. */
@@ -31,6 +34,8 @@ export const NO_PROGRESS_REMIND_AFTER = 3;
 export const NO_PROGRESS_STALL_AFTER = 6;
 /** CI-247: what the model reads after {@link NO_PROGRESS_REMIND_AFTER} calls in a row that brought nothing new. */
 export const NO_PROGRESS_NOTE = '(AnyAgent note: your last tool calls repeated what you already have. Use it and go on with the next step of the task.)';
+/** AI-89: the same where the model decides. */
+const NO_PROGRESS_ASKED = '(AnyAgent note: your last tool calls repeated what you already have. What will the next one show that they did not?)';
 /** Agent Central after its one change of approach: the next stall turns the tools off. */
 export const NO_PROGRESS_REMINDER = 'You have enough to answer; answer now. (AnyAgent note: your last tool calls brought nothing new, they repeated what you already read. Write your answer with what you have; if you go on repeating, your tools will be turned off.)';
 
@@ -40,6 +45,12 @@ export const NO_PROGRESS_REMINDER = 'You have enough to answer; answer now. (Any
  * must not go on for ever.
  */
 export const LOST_REREADS_FREE = 3;
+
+/** What a call without anything new counts, and (AI-89) one of which that is not certain: another call with the same short result. */
+const FULL = 10;
+/** A list with nothing in it: another search that finds nothing either is another search. */
+const FOUND_NOTHING = /"total_matches"\s*:\s*0\b|"(?:matches|entries|files|results|definitions|items)"\s*:\s*\[\s*\]/;
+const IN_DOUBT = 1;
 
 /** The tools whose repeats {@link RepeatedFileReads} handles. */
 export const FILE_READ_TOOLS: readonly string[] = [READ_FILE_TOOL, SEARCH_FILES_TOOL, LIST_FILES_TOOL];
@@ -106,8 +117,13 @@ export function readRangeOf(resultText: string): { path?: string; from: number; 
 	return { ...(p ? { path: p } : {}), from: Number(lines[1]), to: Number(lines[2]), total: Number(lines[3]) };
 }
 
+/** Whether a read shows nothing else than an earlier one of the same lines, or of more. */
+function isIn(now: string, before: string): boolean {
+	return now === before || !!readRangeOf(now) && readRangeOf(now)!.total === readRangeOf(before)?.total && now.split(/\\n|\n|"content"\s*:\s*"/).every(l => !/^\d+: /.test(l) || before.includes(l.replace(/"[,}]?\s*$/, '')));
+}
+
 /** The outcome of {@link RepeatedFileReads.check}: `block` (do not run, give `text`) or `reread` (run, add `text` as a note). */
-export type FileReadCheck = { readonly kind: 'block' | 'reread'; readonly text: string; /** CI-247: this re-read counts as a call that brought nothing new. */ readonly counts?: boolean } | undefined;
+export type FileReadCheck = { readonly kind: 'block' | 'reread'; readonly text: string; /** CI-247: this re-read counts as a call that brought nothing new. */ readonly counts?: boolean; /** AI-89: whether the new result says the same: `text` and `counts` are true only then. */ readonly isSame?: (resultText: string) => boolean } | undefined;
 
 /** The repeated file reads of one answer or run (create one per answer). */
 export class RepeatedFileReads {
@@ -119,8 +135,12 @@ export class RepeatedFileReads {
 	/**
 	 * @param shortened which older results were shortened (undefined: none are, so no re-read is ever allowed)
 	 * @param languageRule the sentence every text for the model ends with (UI-187: the answer language)
+	 * @param isAsked AI-89: the same call sent again runs
 	 */
-	constructor(private readonly shortened?: IShortenedResults, private readonly languageRule = '') { }
+	constructor(private readonly shortened?: IShortenedResults, private readonly languageRule = '', private readonly isAsked = false) { }
+
+	/** AI-89: the calls that were told once where the content is. After a change of anything they are new. */
+	private readonly told = new Set<string>();
 
 	private wasShortened(r: IRead): boolean {
 		// CI-247: the loop knows exactly (bind); without it, by how old and long the result is
@@ -191,10 +211,17 @@ export class RepeatedFileReads {
 			prev.rereads++;
 			return { kind: 'reread', ...(prev.rereads > LOST_REREADS_FREE ? { counts: true } : {}), text: this.end(`(AnyAgent note: you already read this at step ${prev.step} of this answer, but that earlier result was shortened to save room, so it was read again. Take what you need from it now and go on with the task.)`) };
 		}
+		const call = `${toolId} ${canonical(a)}`;
+		if (this.isAsked && this.told.has(call)) {
+			const { text } = prev;
+			return { kind: 'reread', counts: true, isSame: now => isIn(now, text), text: this.end(`(AnyAgent note: read again as you asked. It is the same content as at step ${prev.step}.)`) };
+		}
+		this.told.add(call);
 		this.results++;
+		const before = `Not run again: you already read ${what} at step ${prev.step} of this answer, and nothing was changed since, so the content is the same. Its content is in that earlier result.`;
 		return {
 			kind: 'block',
-			text: this.end(`Not run again: you already read ${what} at step ${prev.step} of this answer, and nothing was changed since, so the content is the same. Its content is in that earlier result. Use the earlier result and go on with the task; do not read it again.`)
+			text: this.end(this.isAsked ? `${before} When you need it once more all the same, send the same call again: then it is read.` : `${before} Use the earlier result and go on with the task; do not read it again.`)
 		};
 	}
 
@@ -209,6 +236,7 @@ export class RepeatedFileReads {
 		if (!isRead) {
 			this.ranges = [];
 			this.exact.clear();
+			this.told.clear();
 			return;
 		}
 		const a = args ?? {};
@@ -264,27 +292,32 @@ export type NoProgressAction = 'remind' | 'stalled' | undefined;
 /** The calls in a row that brought nothing new (see the header). One per answer or run. */
 export class NoProgressTracker {
 	/** The results seen: the newest copy of each, and how often it came again after it was lost. */
-	private readonly seen = new Map<string, { text: string; lost: number }>();
+	private readonly seen = new Map<string, { text: string; lost: number; readonly calls: Set<string> }>();
 	private holds: ((resultText: string) => boolean) | undefined;
 	private run = 0;
 	private reminded = false;
 	/** The calls of the run in a row, each with how often it came. */
 	private readonly calls = new Map<string, number>();
 	/** AI-82: calls that are almost the same: what the last call is to be told, and the order that waits for {@link restart}. */
-	private readonly same = new SameAgain();
+	private readonly same: SameAgain;
 	private advice: string | undefined;
 	private order: string | undefined;
+	/** AI-89: it was asked often enough about calls that are almost the same. */
+	isSpent = false;
 
-	constructor(private readonly remindAfter = NO_PROGRESS_REMIND_AFTER, private readonly stallAfter = NO_PROGRESS_STALL_AFTER) { }
+	/** `asks` (AI-89): the model is asked and decides, it gets no order. */
+	constructor(private readonly asks = false, private readonly remindAfter = NO_PROGRESS_REMIND_AFTER, private readonly stallAfter = NO_PROGRESS_STALL_AFTER) {
+		this.same = new SameAgain(asks);
+	}
 
 	/** The model only repeats: its approach has to change. */
 	get stalled(): boolean {
-		return this.run >= this.stallAfter || !!this.order;
+		return this.run >= this.stallAfter * FULL || !!this.order;
 	}
 
 	/** After 'remind': what the model reads. */
 	get note(): string {
-		return this.advice ?? NO_PROGRESS_NOTE;
+		return this.advice ?? (this.asks ? NO_PROGRESS_ASKED : NO_PROGRESS_NOTE);
 	}
 
 	/** CI-247: `holds` says whether a tool result is still whole in what the model reads. */
@@ -296,6 +329,7 @@ export class NoProgressTracker {
 	/** AI-82: something was really changed, by this conversation or by another one: the same call may bring something new. */
 	changed(): void {
 		this.order = undefined;
+		this.isSpent = false;
 		this.same.changed();
 	}
 
@@ -321,7 +355,7 @@ export class NoProgressTracker {
 
 	/** Calls in a row with nothing new so far. */
 	get repeatsInARow(): number {
-		return this.run;
+		return Math.floor(this.run / FULL);
 	}
 
 	/**
@@ -333,6 +367,7 @@ export class NoProgressTracker {
 		const same = blocked || onlyReads === undefined ? undefined : this.same.onResult(toolId, args, result, onlyReads);
 		this.advice = same && !same.order ? same.text : undefined;
 		this.order = same?.order ? same.text : this.order;
+		this.isSpent ||= !!same?.isLast;
 		const action = this.inARow(toolId, result, blocked, args);
 		return same ? same.order ? 'stalled' : 'remind' : action;
 	}
@@ -341,9 +376,11 @@ export class NoProgressTracker {
 	private inARow(toolId: string, result: string, blocked: boolean, args: unknown): NoProgressAction {
 		const key = textKey(toolId, result);
 		const had = this.seen.get(key);
+		const asked = args === undefined ? toolId : canonical(args);
+		const isCertain = !this.asks || blocked || !had || had.calls.has(asked) || linesOf(toolId, result).length >= PART_LINES && !FOUND_NOTHING.test(result);
 		if (!blocked) {
 			const lost = !!had && !!this.holds && !this.holds(had.text);
-			this.seen.set(key, { text: result, lost: (had?.lost ?? 0) + (lost ? 1 : 0) });
+			this.seen.set(key, { text: result, lost: (had?.lost ?? 0) + (lost ? 1 : 0), calls: (had?.calls ?? new Set()).add(asked) });
 			if (!had) {
 				this.somethingNew();
 				return undefined;
@@ -353,13 +390,14 @@ export class NoProgressTracker {
 				return undefined;
 			}
 		}
-		this.run++;
+		const before = this.run;
+		this.run += isCertain ? FULL : IN_DOUBT;
 		const call = args === undefined ? toolId : toolLabel(toolId, args);
 		this.calls.set(call, (this.calls.get(call) ?? 0) + 1);
-		if (this.run === this.stallAfter) {
+		if (before < this.stallAfter * FULL && this.run >= this.stallAfter * FULL) {
 			return 'stalled';
 		}
-		if (this.run >= this.remindAfter && !this.reminded) {
+		if (this.run >= this.remindAfter * FULL && !this.reminded) {
 			this.reminded = true;
 			return 'remind';
 		}

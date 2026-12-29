@@ -8,6 +8,7 @@ import { isEqualOrParent } from '../../../../../base/common/extpath.js';
 import { relative } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
+import { STOPPED_REPEATING } from '../../common/approachChange.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
@@ -155,7 +156,7 @@ class SlowCommands {
 			return undefined;
 		}
 		this.told.add(had.command);
-		return `Not run again: this command ran before (${Math.round(had.ms / 1000)} s), and no file was changed since. What came out then counts. Run it once more only when something else is different now.\n${had.output}`;
+		return `Not run again: this command ran before (${Math.round(had.ms / 1000)} s), and no file was changed since. What came out then counts. When you want to see it once more all the same, send the same command again: then it runs.\n${had.output}`;
 	}
 
 	/** What came out, when it ran on these files. */
@@ -287,6 +288,9 @@ class OneAi {
 			this.listing = this.writeList().then(() => { this.isListed = true; });
 			result = await this.converse(goesOn ? goOnText(host.leftAt?.(TASK), openBefore) : host.context ? `What was before:\n${host.context}` : undefined);
 			result.notices.forEach(n => this.loopNotices.add(n));
+			if (result.notices.includes(STOPPED_REPEATING)) {
+				store.add({ e: 'note', text: STOPPED_REPEATING });
+			}
 			if (this.inHand && !this.looked && this.notReached === undefined && !this.token.isCancellationRequested) {
 				// (AI-83: no second answer came, for it had no turns left: the first one counts, and somebody looks at the work as ever)
 				this.answer ??= this.inHand.answer;
@@ -364,7 +368,7 @@ class OneAi {
 			tokenLimit: () => budget.tokenLimitFor(TASK),
 			takeToolExchanges: worker.takeToolExchanges,
 			maskSaved: worker.maskSaved,
-			noProgress: { repeated: () => worker.repeated(), restart: () => worker.approachChanged(), bind: holds => worker.bind(holds) },
+			noProgress: { asks: true, isSpent: () => !!worker.isSpent?.(), repeated: () => worker.repeated(), restart: () => worker.approachChanged(), bind: holds => worker.bind(holds) },
 			onStepDone: host.onProgress ? state => host.onProgress!(TASK, () => {
 				const p = state().progress;
 				return [p.notes, p.recentSaved ?? p.recent].filter(x => !!x).join('\n\n');
@@ -527,7 +531,8 @@ class OneAi {
 			store.add({ e: 'note', text: host.mask(`Deleted while a command ran (${inOneLine([String(call.args.command ?? '')])}): ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`) });
 		}
 		// (AI-83: only a word beside the result, nothing to stop for)
-		return again && again.why === undefined ? { ...outcome, told: [outcome.told, again.text].filter(t => t).join('\n') } : outcome;
+		const beside = outcome.blocked || outcome.notRun ? [] : [again?.why === undefined ? again?.text : undefined, this.longChecks.soFar].filter(t => t);
+		return beside.length ? { ...outcome, told: [outcome.told, ...beside].filter(t => t).join('\n') } : outcome;
 	}
 
 	/** What nobody has begun is known only when the calls say which points they are for. */
@@ -1791,7 +1796,7 @@ class OneAi {
 			finalText: oneAiAnswer(host.mask(this.text || result.finalText), job, step),
 			stopReason: reason ?? (state === 'not_done' ? 'no_progress' : 'done'),
 			steps: use.turns, toolCalls: this.calls - this.callsBefore, usage: use.usage, usageByModel: use.byModel,
-			notices: [...this.loopNotices, ...job.notes.slice(this.notesBefore).map(n => n.text)],
+			notices: [...new Set([...this.loopNotices, ...job.notes.slice(this.notesBefore).map(n => n.text)])],
 			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {}),
 			...(reason && result.error ? { error: host.mask(result.error) } : {}),
 			...(result.unreachable ? { unreachable: true } : {}),
