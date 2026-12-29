@@ -82,6 +82,8 @@ export interface IPermissionRequest {
 	readonly push?: boolean;
 	/** CI-217 risk: the high-risk kinds of the command (Always allow grants each of them in the project). */
 	readonly risks?: readonly RiskKind[];
+	/** CI-310 once: a tool of an MCP server; `choice`: what "Always allow" is stored under (mcpTools.ts), `place`: its web address or command; `reads`: it only reads, asked only because the card lacks the permission. */
+	readonly mcp?: { readonly server: string; readonly tool: string; readonly place: string; readonly choice: string; readonly destructive?: boolean; readonly reads?: boolean };
 	/** CI-216 protected: what was hit (the window keeps it; never sent to the model). */
 	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean; readonly access?: 'read' | 'change'; readonly readOnly?: boolean };
 	/** UI-210: where the call runs, and the programs it would close (for the plain words of the request; never sent to the model). */
@@ -245,7 +247,7 @@ export function permissionActionText(tool: string, args: Readonly<Record<string,
 /** Plain words of a permission for the Always button ("reading files"). */
 const ALWAYS_WORDS: Readonly<Record<string, string>> = {
 	'files.read': 'reading files', 'files.create': 'creating files', 'files.change': 'changing files', 'files.delete': 'deleting files',
-	'commands.run': 'running commands', 'ssh.run': 'SSH components', 'web.request': 'web requests that send data', 'components.run': 'running components'
+	'commands.run': 'running commands', 'ssh.run': 'SSH components', 'web.request': 'web requests that send data', 'components.run': 'running components', 'mcp.use': 'MCP tools'
 };
 
 /** CI-216: the tools that only read (a folder request of theirs is a read outside the project). */

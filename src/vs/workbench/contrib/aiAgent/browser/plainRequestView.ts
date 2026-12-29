@@ -142,7 +142,8 @@ export function renderFacts(box: HTMLElement, r: IPermissionRequest): void {
 	const rows = append(list, $('div', { style: 'display: flex; flex-direction: column; gap: 3px; min-width: 0;' }));
 	const draw = () => {
 		rows.textContent = '';
-		const all = state.all || p.places.length <= PLACES_IN_CARD + 1;
+		// (CI-310: every value a tool of an MCP server gets is on the card)
+		const all = state.all || r.mcp || p.places.length <= PLACES_IN_CARD + 1;
 		(all ? p.places : p.places.slice(0, PLACES_IN_CARD)).forEach(row);
 		if (!all) {
 			const more = append(rows, $<HTMLButtonElement>('button.anyagent-permission-show-all', { type: 'button', style: `${TEXT_BUTTON} color: var(--vscode-textLink-foreground); text-decoration: underline; align-self: flex-start;` }, showAllLabel(p.places.length)));

@@ -21,7 +21,7 @@ import { ILimitRequest, runsAgainWords } from './aiRunLimit.js';
  * Pure. A protected location is named here with its path (this computer only); see webPlainRequest for the website.
  */
 
-export type PlaceVerb = 'Look at' | 'Change' | 'Delete' | 'Delete in' | 'Send' | 'Send to' | 'Get from' | 'Work on' | 'Close' | 'Run' | 'Run in' | 'Make';
+export type PlaceVerb = 'Look at' | 'Change' | 'Delete' | 'Delete in' | 'Send' | 'Send to' | 'Get from' | 'Work on' | 'Close' | 'Run' | 'Run in' | 'Make' | 'With';
 
 /** One thing the call touches: a file, a folder, a ticket, a program, a web address. */
 export interface IPlainPlace {
@@ -68,7 +68,7 @@ export const FACTS_COUNT = 'AnyAgent checked this itself. It counts, whatever th
 export const ONLY_LOOKS = 'Only looks. Nothing is changed.';
 
 const VERB_ICONS: Readonly<Record<PlaceVerb, string>> = {
-	'Look at': 'eye', 'Change': 'edit', 'Delete': 'trash', 'Delete in': 'trash', 'Send': 'cloud-upload', 'Send to': 'cloud-upload', 'Get from': 'cloud-download', 'Work on': 'remote', 'Close': 'close', 'Run': 'play', 'Run in': 'play', 'Make': 'add'
+	'Look at': 'eye', 'Change': 'edit', 'Delete': 'trash', 'Delete in': 'trash', 'Send': 'cloud-upload', 'Send to': 'cloud-upload', 'Get from': 'cloud-download', 'Work on': 'remote', 'Close': 'close', 'Run': 'play', 'Run in': 'play', 'Make': 'add', 'With': 'symbol-parameter'
 };
 const place = (verb: PlaceVerb, text: string): IPlainPlace => ({ verb, icon: VERB_ICONS[verb], text });
 
@@ -151,7 +151,7 @@ function unique(places: readonly IPlainPlace[]): IPlainPlace[] {
 		}
 	}
 	// the worst first, each kind in the order of the call
-	const order: readonly PlaceVerb[] = ['Delete', 'Delete in', 'Close', 'Send', 'Send to', 'Work on', 'Change', 'Make', 'Run', 'Run in', 'Get from', 'Look at'];
+	const order: readonly PlaceVerb[] = ['Delete', 'Delete in', 'Close', 'Send', 'Send to', 'Work on', 'Change', 'Make', 'Run', 'Run in', 'Get from', 'Look at', 'With'];
 	return [...out.values()].map((p, i) => ({ p, i })).sort((a, b) => order.indexOf(a.p.verb) - order.indexOf(b.p.verb) || a.i - b.i).map(x => x.p);
 }
 
@@ -225,6 +225,12 @@ function str(v: unknown): string {
 	return typeof v === 'string' ? v.trim() : '';
 }
 
+/** The values of a call, one per line: 'count: 17'. */
+function valuesOf(r: Pick<IPermissionRequest, 'args'>): string[] {
+	const values = Object.entries(argsOf(r)).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
+	return values.length || /^\s*(?:\{\s*\})?\s*$/.test(r.args) ? values : [r.args];
+}
+
 function argsOf(r: Pick<IPermissionRequest, 'args'>): Record<string, unknown> {
 	try {
 		const v = JSON.parse(r.args);
@@ -275,6 +281,19 @@ function toolFacts(r: IPermissionRequest): IFacts {
 	const ticket = str(args.ticket_id);
 	const workspace = str(args.workspace_id);
 	const inWorkspace = workspace ? ` (workspace ${workspace})` : '';
+	if (r.mcp) {
+		return {
+			effects: new Set(), programs: [], blind: false, level: r.mcp.destructive ? 'danger' : 'care',
+			// (above the buttons: what the user says yes to are these values)
+			places: [...(/^https?:/i.test(r.mcp.place) ? [place('Send to', r.mcp.place)] : []), ...valuesOf(r).map(v => place('With', v))],
+			title: `Wants to use the tool "${r.mcp.tool}" of the MCP server "${r.mcp.server}"`,
+			does: [
+				r.mcp.reads ? 'The server says that this tool only reads, but "Use MCP tools" is not ticked on this card.'
+					: 'The server does the work with the values below. AnyAgent cannot see what it does.',
+				...r.mcp.reads ? [] : [r.mcp.destructive ? 'The server says that this tool can delete or overwrite things.' : 'The server does not say that this tool only reads, so it may change something.']
+			]
+		};
+	}
 	const own = (title: string, does: string, level: PlainLevel, places: IPlainPlace[]): IFacts => ({ effects: new Set(), programs: [], places, blind: false, title, does: [does], level });
 	if (r.kind === 'private') {
 		return own(`Wants to r${r.action.slice(1)}`, 'Only looks at memories you marked as private. Nothing is changed.', 'care', [place('Look at', `private memories in ${r.missing}`)]);
@@ -353,11 +372,14 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 		}
 		case 'permission': {
 			const what: Readonly<Record<string, string>> = {
-				'files.read': 'looking at files', 'files.create': 'making new files', 'files.change': 'changing files', 'files.delete': 'deleting files', 'commands.run': 'running every command', 'ssh.run': 'working on other computers (SSH)', 'web.request': 'sending data to web addresses', 'components.run': 'running components', 'workspaces.read': 'looking at the tickets and templates of all your other workspaces'
+				'files.read': 'looking at files', 'files.create': 'making new files', 'files.change': 'changing files', 'files.delete': 'deleting files', 'commands.run': 'running every command', 'ssh.run': 'working on other computers (SSH)', 'web.request': 'sending data to web addresses', 'mcp.use': 'using MCP tools that only read (the others still ask)', 'components.run': 'running components', 'workspaces.read': 'looking at the tickets and templates of all your other workspaces'
 			};
 			const where = r.missing.startsWith('files.') ? ' in the folders it may use' : '';
 			return `"Always allow" covers: ${what[r.missing] ?? `"${r.label ?? r.missing}"`}${where}, not only this time. For ${whom}, until you turn it off in its settings.`;
 		}
+	}
+	if (r.mcp && !r.mcp.reads) {
+		return `"Always allow this tool" covers: every call of "${r.mcp.tool}" of the MCP server "${r.mcp.server}", with any values. For ${both}. It asks again when the address or the command of the server changes.`;
 	}
 	return `"Always allow" covers: ${facts.places.length ? 'the same for these places' : 'the same call'}. For ${whom}.`;
 }
@@ -372,6 +394,8 @@ function detailsOf(r: IPermissionRequest): IPlainDetail[] {
 		if (r.place?.cwd) {
 			out.push({ label: 'It runs in', text: r.place.cwd });
 		}
+	} else if (r.mcp) {
+		out.push({ label: 'The values it sends', text: r.args });
 	} else {
 		out.push({ label: 'The whole call', text: `${r.tool}\n${r.args}` });
 	}

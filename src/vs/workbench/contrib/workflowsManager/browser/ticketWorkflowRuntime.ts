@@ -10,6 +10,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { IAiRunLimit, ILimitedStart, limitedStart, limitsOfTicketRuns, withLimitNote } from '../../aiAgent/common/aiRunLimit.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
+import { IMcpToolsService } from '../../aiAgent/browser/mcpToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
 import { IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
@@ -7148,6 +7149,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} catch (err) {
 			this.logService.warn(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': the file, command and component tools are not available: ${err instanceof Error ? err.message : String(err)}`);
 		}
+		// CI-310: the tools of the MCP servers the user added (none in a host without them)
+		let mcp: IMcpToolsService | undefined;
+		try {
+			mcp = this.instantiationService.invokeFunction(a => a.get(IMcpToolsService));
+		} catch {
+			mcp = undefined;
+		}
 		// CI-196: the permission hint of the card is judged by meaning when it runs (cached by the text; never blocks the run)
 		void checkPermissionHint({ credentials: services.credentials, transport: this._aiAgentTransport(), priceOf }, {
 			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
@@ -7167,6 +7175,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-202: loaded on first use, so the runtime still loads without a window (headless ticket runs)
 				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token, undefined, this.instantiationService.invokeFunction(a => a.get(IHostService))),
 				persistGrant,
+				...(mcp ? { mcp } : {}),
 				// CI-208: the ticket sources of {"copy": ...} values (loaded on first use: the engine imports this runtime)
 				copySources: { read: async source => (await this._copySourceReader()).read(source) },
 				// CI-196: the final answer is checked by meaning; helper models stay cheaper than the picked model

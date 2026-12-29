@@ -4,7 +4,7 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
-import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, normalizePermissions, DEFAULT_AI_AGENT_PERMISSIONS } from '../common/aiAgentToolGroups.js';
+import { AiAgentPermissionId, PERMISSION_IDS_FOR_AI, normalizePermissions, DEFAULT_AI_AGENT_PERMISSIONS } from '../common/aiAgentToolGroups.js';
 import { cachedPermissionHint, IPermissionHint, parsePermissionHint, PERMISSION_HINT_SYSTEM_PROMPT, permissionHintKey, permissionHintRequest, storePermissionHint } from '../common/permissionHint.js';
 import { createLlmAdapter } from './agentLoopEngine.js';
 import { IAiJudgeStore } from '../common/aiJudgeCache.js';
@@ -47,7 +47,7 @@ export interface IPermissionHintDeps {
 /** The permissions a card does not have (what the check may name). */
 export function untickedPermissions(tools: unknown): AiAgentPermissionId[] {
 	const ticked = tools === undefined || tools === null ? [...DEFAULT_AI_AGENT_PERMISSIONS] : normalizePermissions(tools);
-	return AI_AGENT_PERMISSION_IDS.filter(id => !ticked.includes(id) && !(id === 'templates.create' && ticked.includes('templates.change')));
+	return PERMISSION_IDS_FOR_AI.filter(id => !ticked.includes(id) && !(id === 'templates.create' && ticked.includes('templates.change')));
 }
 
 /** The cached hint of a card (undefined: not checked yet for this text). */
