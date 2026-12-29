@@ -115,9 +115,18 @@ suite('UI-257 more than half of what was asked for is not checked', () => {
 	test('it counts what was asked for, not the checks, and not what nobody asked for', () => {
 		// one point with ten checks that were not made, three points that are right
 		assert.strictEqual(aiAgentRunStatus(recordOf(oneAi([Array.from({ length: 10 }, (): CaseResult => 'not_run'), ['pass'], ['pass'], ['pass']]))).label, 'Done conditionally');
-		// two of three points are not checked completely, though most checks passed
-		const many: CaseResult[] = [...Array.from({ length: 9 }, (): CaseResult => 'pass'), 'unclear'];
-		assert.strictEqual(aiAgentRunStatus(recordOf(oneAi([many, many, ['pass']]))).label, 'Not checked');
+		// a point of which only some checks are missing is not "not checked"; the first sentence names it all the same
+		const some: readonly CaseResult[] = [...Array.from({ length: 9 }, (): CaseResult => 'pass'), 'not_run'], none = some.map((): CaseResult => 'not_run');
+		const of = (n: number, got: readonly CaseResult[]): Points => Array.from({ length: 11 }, (_, i) => i < n ? got : ['pass']);
+		const both: readonly (readonly [asked: Points, unseen: number, label: string, head: string])[] = [
+			[[some], 0, 'Done conditionally', 'What you asked for could not be checked completely.'], [[none], 1, 'Not checked', 'What you asked for could not be checked.'],
+			[of(6, some), 0, 'Done conditionally', '6 of the 11 things you asked for could not be checked completely.'], [of(6, none), 6, 'Not checked', '6 of the 11 things you asked for could not be checked.'],
+			[[some, none, none, ['pass']], 2, 'Done conditionally', '3 of the 4 things you asked for could not be checked completely.']
+		];
+		for (const [asked, unseen, label, head] of both) {
+			const store = oneAi(asked), rec = recordOf(store);
+			assert.deepStrictEqual([rec.intent?.asked, aiAgentRunStatus(rec).label, jobStateWords(store.job).label, runOutcome(store.job)!.head], [{ all: asked.length, unseen }, label, label, head]);
+		}
 		// what every work is looked at for does not count
 		const own = oneAi(points(2, 1), ['not_run', 'not_run']);
 		assert.deepStrictEqual([askedCounts(own.job), jobStateWords(own.job).label], [{ all: 2, unseen: 1 }, 'Done conditionally']);

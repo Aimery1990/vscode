@@ -7,8 +7,9 @@ import { countedCases, FINISHED_STEPS, IJob, IJobCase, IJobRequirement, IJobStep
 import { oneLine } from './textParts.js';
 
 /*
- * UI-257: how many of the things the user asked for could not be checked. The first sentence of the answer (failureText.ts)
- * and the state of a run ("Done conditionally" or "Not checked") use this one count, so they never say different things.
+ * UI-257: how many of the things the user asked for could not be checked, counted here only. The state of a run ("Done
+ * conditionally" or "Not checked") counts those nothing is known of; the first sentence of the answer (failureText.ts)
+ * names those too of which only some checks are missing.
  */
 
 /** What every work is looked at for, although nobody asks for it. */
@@ -32,20 +33,22 @@ export interface IAskedFor {
 	readonly all: readonly IJobRequirement[];
 	/** Something of it does not work. */
 	readonly wrong: readonly IJobRequirement[];
-	/** Nothing of it is wrong, but it was not checked, or not completely. */
+	/** Nothing of it was checked: no check passed, and none failed. */
 	readonly unseen: readonly IJobRequirement[];
+	/** Some of its checks passed, and others gave no result. */
+	readonly partly: readonly IJobRequirement[];
 }
 
 export function askedFor(job: IJob): IAskedFor {
 	const all = job.requirements.filter(r => r.state !== 'dropped' && !isOwn(r));
 	const came = new Map(all.map(r => [r, cameOut(job, r)]));
-	return { all, wrong: all.filter(r => came.get(r) === 'wrong'), unseen: all.filter(r => came.get(r) === 'unseen') };
+	return { all, wrong: all.filter(r => came.get(r) === 'wrong'), unseen: all.filter(r => came.get(r) === 'unseen'), partly: all.filter(r => came.get(r) === 'partly') };
 }
 
 /** Of each case the last time it was tried counts, and what was never tried is not checked. */
 const lastOf = (step: IJobStep, id: string) => outcomeOf(step.attempts.findLast(a => outcomeOf(a, id)), id)?.got;
 
-function cameOut(job: IJob, r: IJobRequirement): 'wrong' | 'unseen' | 'right' {
+function cameOut(job: IJob, r: IJobRequirement): 'wrong' | 'unseen' | 'partly' | 'right' {
 	const step = job.oneAi ? job.tasks[0]?.steps[0] : undefined;
 	if (!step) {
 		// (split into tasks: a check belongs to a task, and nothing says which of its requirements it is for. So one passed check is enough, as for "met" on the card)
@@ -54,7 +57,7 @@ function cameOut(job: IJob, r: IJobRequirement): 'wrong' | 'unseen' | 'right' {
 		return isWrongItself(r) ? 'wrong' : isUnseen ? 'unseen' : 'right';
 	}
 	const got = countedCases(step).filter(c => isCaseOf(c, r)).map(c => lastOf(step, c.id));
-	return got.length ? got.includes('fail') ? 'wrong' : got.every(g => g === 'pass') ? 'right' : 'unseen'
+	return got.length ? got.includes('fail') ? 'wrong' : got.every(g => g === 'pass') ? 'right' : got.includes('pass') ? 'partly' : 'unseen'
 		: isWrongItself(r) ? 'wrong' : r.state === 'met' ? 'right' : 'unseen';
 }
 

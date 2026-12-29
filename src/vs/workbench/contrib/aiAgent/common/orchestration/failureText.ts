@@ -56,7 +56,7 @@ export function runOutcome(job: IJob): IRunOutcome | undefined {
 	if (!job.oneAi || !step) {
 		return undefined;
 	}
-	const { all: asked, unseen: notSeen } = askedFor(job);
+	const { all: asked, unseen, partly } = askedFor(job), notSeen = [...unseen, ...partly];
 	// (as on the card: of each case the last time it was tried counts, and what was never tried is not checked)
 	const resultOf = (c: IJobCase) => outcomeOf(triedIn(step, c.id), c.id);
 	const points = (is: (got: CaseResult) => boolean) => job.requirements.filter(r => r.state !== 'dropped').flatMap((r): IOutcomePoint[] => {
@@ -79,23 +79,23 @@ export function runOutcome(job: IJob): IRunOutcome | undefined {
 	const [broken, unchecked] = [points(got => got === 'fail'), points(got => got !== 'fail' && got !== 'pass')];
 	const [wrong, open] = [broken, unchecked].map(all => all.filter(p => p.isAsked));
 	const beside = broken.filter(p => !p.isAsked).reduce((n, p) => n + p.cases.length, 0);
-	// (the same count as in the state of the run)
+	// (also what was not checked completely; the state of the run counts only what was not checked at all)
 	const more = open.filter(p => notSeen.some(r => r.id === p.id));
 	const why = task.state === 'completed' ? undefined : taskStateWords(task).why;
 	const note = step.state === 'unproven' ? step.stateWhy : undefined;
 	const others = `${beside} other ${beside === 1 ? 'thing is' : 'things are'} wrong now.`;
-	const unseen = more.every(p => p.cases.length >= p.of) ? 'could not be checked' : 'could not be checked completely';
+	const inWords = more.every(p => p.cases.length >= p.of) ? 'could not be checked' : 'could not be checked completely';
 	const of = `of the ${asked.length} things you asked for`;
 	const one = asked.length === 1;
 	const isPart = wrong.every(p => p.cases.length < p.of);
 	const [only] = wrong;
 	const unsaid = open.find(p => p.id === only?.id)?.cases.length;
 	const doesNot = one ? `What you asked for does not work${isPart ? ` completely: ${only?.cases.length} of ${only?.of} cases ${only?.cases.length === 1 ? 'is' : 'are'} wrong${unsaid ? `, and ${unsaid} could not be checked` : ''}` : ''}.`
-		: `${wrong.length} ${of} ${wrong.length === 1 ? 'does' : 'do'} not work${isPart ? ' completely' : ''}${more.length ? `, and ${more.length} ${unseen}` : ''}.`;
+		: `${wrong.length} ${of} ${wrong.length === 1 ? 'does' : 'do'} not work${isPart ? ' completely' : ''}${more.length ? `, and ${more.length} ${inWords}` : ''}.`;
 	const isAllRight = task.state === 'completed' && !note && asked.length > 0 && !wrong.length && !more.length;
 	const head = [
 		task.state === 'completed' ? '' : `The work is not finished${why ? `: ${withoutPlaces(why).replace(/[.\s]+$/, '')}` : ''}.`,
-		wrong.length ? doesNot : more.length ? one ? `What you asked for ${unseen}.` : `${more.length} ${of} ${unseen}.` : '',
+		wrong.length ? doesNot : more.length ? one ? `What you asked for ${inWords}.` : `${more.length} ${of} ${inWords}.` : '',
 		// (its own faults are not what the user asked for: he must not think that his wish failed)
 		!beside ? '' : isAllRight ? `Everything you asked for works, but ${others}` : others
 	].filter(x => x).join(' ');
