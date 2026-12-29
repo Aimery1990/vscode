@@ -228,6 +228,7 @@ class OneAi {
 		let result: IAgentLoopResult | undefined;
 		try {
 			this.known = await host.gather(this.token).catch(() => []);
+			this.longChecks.goesOn(store.events.filter(e => e.e === 'action'));
 			this.begin(goesOn);
 			this.listing = this.writeList().then(() => { this.isListed = true; });
 			result = await this.converse(goesOn ? goOnText(host.leftAt?.(TASK), openBefore) : host.context ? `What was before:\n${host.context}` : undefined);
