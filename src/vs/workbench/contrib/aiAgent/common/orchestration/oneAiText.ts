@@ -843,7 +843,10 @@ export function oneAiAnswer(text: string, job: IJob, step: IJobStep): string {
 	});
 	const nobody = step.state === 'unproven' && step.stateWhy ? [step.stateWhy] : [];
 	const more = unchecked.length > NAMED + 2 ? [`and ${unchecked.length - NAMED} more: the list of the task names them all`] : [];
+	// (the AI may begin with "all is checked": how much of what the user asked for nobody could check stands before that)
+	const unseen = unchecked.length ? runOutcome(job)?.head : undefined;
 	return [
+		unseen ? `${unseen} The end of this answer names what.` : '',
 		text.trim(),
 		open.length ? `Not finished:\n${bullets(open)}` : '',
 		unchecked.length || nobody.length ? `Not checked:\n${bullets([...nobody, ...more.length ? unchecked.slice(0, NAMED) : unchecked, ...more])}` : ''

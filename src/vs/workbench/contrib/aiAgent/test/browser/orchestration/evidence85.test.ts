@@ -137,7 +137,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 	test('AI-83: asked about its own values it says that its answer stays: one short reply, and the check is told what it said', async () => {
 		const { b } = bench({ own: () => ({ not_as_asked: [{ n: 1, line: 'plays: false', why: 'It has to play' }] }), look: () => ({ right: [{ case: '1.1', seen: 'The check of the other one measures it wrongly' }] }), work: [WORK, shows, say('It plays now.'), say('STAYS. 1: that was the run before the last change.')] });
 		const r = await b.run(runOneAi);
-		assert.match(r.finalText, /^It plays now\.\n/);
+		assert.match(r.finalText, /^2 of the 2 things you asked for could not be checked\. The end of this answer names what\.\n\nIt plays now\.\n/);
 		assert.match(b.readBy('look', 0), /- Point 1: plays: false \(It has to play\)\nAsked about it, he says: 1: that was the run before the last change\.\nNothing was changed after that: see first whether it comes out right now/);
 		// (a value that says no is named when nobody saw it come out right)
 		assert.match(r.finalText, /The player plays by itself: [^\n]*The results of the work showed: plays: false/);
