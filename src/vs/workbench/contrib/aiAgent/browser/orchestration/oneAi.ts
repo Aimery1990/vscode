@@ -3,8 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { equals } from '../../../../../base/common/arrays.js';
+import { disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { relative } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
@@ -39,6 +41,7 @@ import {
 	pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
+import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { JobBudget } from './jobBudget.js';
 import { ICheckCommandResult, IJobHost, IJobPlace, IJobResult, IJobWorkerHost, RunJob } from './jobHost.js';
@@ -65,6 +68,8 @@ const FURTHER = `${TASK}-gets-further`;
 const AGAIN = `${TASK}-seen-again`;
 /** The model turns of the list: it may have to read what the request names. */
 const LIST_TURNS = 20;
+/** ... and the time he has to go through the sentences that are not in it. The work never waits longer for that. */
+const UNSAID_MS = 120_000;
 /** The model turns of the one who reads the changes. */
 const READ_TURNS = 10;
 /** The model turns of the look. Close to them it is told to give its verdict. */
@@ -770,7 +775,10 @@ class OneAi {
 		const { list, documents } = this;
 		await this.listing;
 		const commands = !!host.runCheck;
-		const tools = [...host.readTools, ...lookTools({ commands, shell: host.shell, programs: host.programs })];
+		const unsaid = list.isWritten ? undefined : new Unsaid(host.request, list);
+		/** Something was written into the list in this turn. */
+		let wrote = false;
+		const tools = [...host.readTools, ...lookTools({ commands, told: !!unsaid, shell: host.shell, programs: host.programs })];
 		const what = 'try the finished work';
 		const place: IJobPlace = { role: 'verifier', task: TASK, step: STEP, attempt: this.attempt.n };
 		const screen = host.worker(LOOK, 'verifier');
@@ -858,7 +866,12 @@ class OneAi {
 				invokeTool: async (sent, t) => {
 					const call = own(sent);
 					if (call.name === LIST_POINTS_TOOL) {
-						return list.add(call.args, documents, list.isWritten);
+						const got = list.add(call.args, documents, list.isWritten);
+						if (!got.isError) {
+							unsaid?.read(call.args);
+							wrote = true;
+						}
+						return got;
 					}
 					if (call.name === TRY_COMMAND_TOOL && host.runCheck) {
 						if (!list.isWritten) {
@@ -938,7 +951,13 @@ class OneAi {
 					screen.onEvent(ev.kind === 'tool_call' || ev.kind === 'tool_result' || ev.kind === 'sent_back' ? { ...ev, call: own(ev.call) } : ev, place);
 				},
 				onWriting: reply => screen.onWriting?.(reply, place),
-				onTurnEnd: async () => ({ say: tellSuspects() }),
+				onTurnEnd: async () => {
+					const { size } = list;
+					const ask = wrote ? unsaid?.ask() : undefined;
+					wrote = false;
+					// (what nobody accounted for went in with the words of the user: it has to try that too)
+					return { say: [ask ?? (list.size > size ? `Your list now:\n${list.text()}` : undefined), tellSuspects()].filter(t => !!t).join('\n\n') || undefined };
+				},
 				onAnswer: async (reply, _left, t) => {
 					answers++;
 					if (!list.isWritten) {
@@ -1020,6 +1039,9 @@ class OneAi {
 				verdict = { ...verdict, notTried: [...verdict.notTried, ...withoutVerdict(verdict, list).map(id => ({ id, why: `The check ended before it came to this: ${error}` }))] };
 			}
 		}
+		if (unsaid) {
+			this.noteLeft(unsaid);
+		}
 		if (!verdict) {
 			return undefined;
 		}
@@ -1079,21 +1101,53 @@ class OneAi {
 		}
 		let more = 1;
 		let again = 2;
+		let written: { readonly complete?: boolean } | undefined;
+		const unsaid = new Unsaid(host.request, list);
+		const stop = new CancellationTokenSource(this.listStop.token);
+		let time: IDisposable | undefined;
+		const askUnsaid = () => {
+			const question = unsaid.ask();
+			time ??= question ? disposableTimeout(() => stop.cancel(), UNSAID_MS) : undefined;
+			return question;
+		};
 		await this.aside(LIST, 'write down what was asked for', {
-			systemPrompt: LIST_PROMPT, userMessage: listRequest({ message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [...host.readTools, ...lookTools({ commands: false, stages: true })], maxSteps: LIST_TURNS
+			systemPrompt: LIST_PROMPT, userMessage: listRequest({ message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [...host.readTools, ...lookTools({ commands: false, stages: true, told: true })], maxSteps: LIST_TURNS
 		}, {
 			invokeTool: async (call, t) => {
 				if (call.name !== LIST_POINTS_TOOL) {
 					return host.readTools.some(x => x.name === call.name) ? host.read({ ...call, id: `${LIST}/${call.id}` }, t) : { text: `There is no tool ${call.name} here.`, isError: true };
 				}
 				const got = list.add(call.args, this.documents);
-				return got.isError ? { text: got.text, isError: true } : { text: got.text, ...(got.complete || !more-- ? { final: true } : {}) };
+				if (got.isError) {
+					return { text: got.text, isError: true };
+				}
+				unsaid.read(call.args);
+				written = got;
+				return { text: got.text };
 			},
-			onAnswer: () => list.isWritten || !again-- ? undefined : LIST_FIRST
-		}, () => list.isWritten ? undefined : 'It wrote no list', this.listStop.token);
+			// (he may write it with several calls: he is asked when all of them are in)
+			onTurnEnd: async () => {
+				const now = written;
+				written = undefined;
+				const say = now && askUnsaid();
+				return say ? { say } : { stop: !!now && (now.complete || !more--) };
+			},
+			onAnswer: () => list.isWritten ? askUnsaid() : again-- ? LIST_FIRST : undefined
+		}, () => list.isWritten ? undefined : 'It wrote no list', stop.token);
+		time?.dispose();
+		stop.dispose();
+		this.noteLeft(unsaid);
 		if (!store.job.end) {
 			this.noteStages();
 			this.noteList();
+		}
+	}
+
+	/** AI-92: the record says what of the request is not in the list without anybody having said that it asks for nothing. */
+	private noteLeft({ left }: Unsaid): void {
+		if (left.length) {
+			const some = left.slice(0, 5).map(s => `"${oneLine(this.host.mask(s), 120)}"`);
+			this.store.add({ e: 'note', text: `The list was not compared with every sentence of the request. Nobody said whether these are in it or ask for nothing (${left.length}): ${some.join(', ')}${left.length > some.length ? ', ...' : ''}` });
 		}
 	}
 
@@ -1151,7 +1205,7 @@ class OneAi {
 	}
 
 	/** A short question to the model beside the conversation. Never throws: `problem` says what it came to, and the run goes on without it. */
-	private async aside(who: string, what: string, request: Pick<IAgentLoopRequest, 'systemPrompt' | 'userMessage' | 'tools' | 'maxSteps' | 'longRun' | 'languageRule'>, callbacks: Pick<IAgentLoopCallbacks, 'invokeTool' | 'onAnswer'>, problem: () => string | undefined, token: CancellationToken): Promise<void> {
+	private async aside(who: string, what: string, request: Pick<IAgentLoopRequest, 'systemPrompt' | 'userMessage' | 'tools' | 'maxSteps' | 'longRun' | 'languageRule'>, callbacks: Pick<IAgentLoopCallbacks, 'invokeTool' | 'onAnswer' | 'onTurnEnd'>, problem: () => string | undefined, token: CancellationToken): Promise<void> {
 		const { host, store, budget } = this;
 		const { loop } = host;
 		const startedAt = Date.now();

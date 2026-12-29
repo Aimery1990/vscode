@@ -192,7 +192,7 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 		case 'scope': return jsonReply({ points: 'all', why: 'All of it was asked for' });
 		case 'points': return jsonReply({ points: idsIn(sectionOf(read, 'YOUR POINTS'), /^\[(\d+)\]/gm).map(n => ({ n: Number(n), state: 'right', why: 'It does it' })) });
 		case 'writer': return { text: 'Everything is done.', usage: { input: 100, output: 10 } };
-		case 'list': return { tools: [{ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'The request', cases: ['it is answered'] }] }, id: 'list' }], usage: { input: 100, output: 10 } };
+		case 'list': return { tools: [{ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: sectionOf(read, 'THE REQUEST').trim() || 'The request', cases: ['it is answered'] }] }, id: 'list' }], usage: { input: 100, output: 10 } };
 		case 'look': return jsonReply({ right: idsIn(sectionOf(read, 'THE LIST'), /^ {3}(\d+\.\d+) /gm).map(n => ({ case: n, seen: 'It is so' })) });
 		case 'compare': return jsonReply({ other: [] });
 		case 'faults': return jsonReply({ faults: [] });

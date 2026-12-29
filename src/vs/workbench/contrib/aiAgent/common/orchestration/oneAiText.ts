@@ -121,7 +121,7 @@ What the list says must come out was fixed before the work: do not make it weake
 ${commands ? EVIDENCE : ''}Only what you saw counts, for both: wrong is what you saw to be otherwise than asked for. What nobody could try or run, you or the other one, is not wrong, it goes into "not_tried". A case that does not apply here is right; ${commands ? 'quote what shows that' : 'say so in "seen"'}. No wishes of your own, no style, no tests or notes that nobody asked for. A test or a description that was asked for is right when it is there and says nothing wrong, whatever else it could cover or say.
 ${commands ? `${ANSWER_ASIDE}\n` : ''}${lookReply(commands)}`;
 
-export function lookTools(o: { readonly commands: boolean; /** Of the one who writes the list first. */ readonly stages?: boolean; readonly shell?: string; readonly programs?: string }): IAgentLoopTool[] {
+export function lookTools(o: { readonly commands: boolean; /** Of the one who writes the list first. */ readonly stages?: boolean; /** AI-92: he may be asked about sentences of the request. */ readonly told?: boolean; readonly shell?: string; readonly programs?: string }): IAgentLoopTool[] {
 	return [{
 		name: LIST_POINTS_TOOL,
 		description: 'Writes the points of the request and the cases of each into the list. It gives every case its number. Can be called again to add points or cases.',
@@ -149,7 +149,8 @@ export function lookTools(o: { readonly commands: boolean; /** Of the one who wr
 						description: 'Only with six points or more: 2 to 6 parts of the work, in the order in which they build on each other.',
 						items: { type: 'object', properties: { title: { type: 'string', description: 'A few words.' }, needs: { type: 'array', items: { type: 'string' }, description: 'The titles of the stages it builds on.' } }, required: ['title'] }
 					}
-				} : {})
+				} : {}),
+				...(o.told ? { only_told: { type: 'array', items: { type: 'integer' }, description: 'Only when you were asked about sentences of the request: the numbers of those that become no point.' } } : {})
 			},
 			required: ['points']
 		}
@@ -248,7 +249,7 @@ function caseFrom(words: string): Pick<ILookCase, 'text' | 'fault'> {
 }
 
 /** The words of a text, and each two signs of one that has no spaces between its words. */
-const piecesOf = (t: string) => new Set([...t.toLowerCase().matchAll(/[\p{L}\p{N}_]+/gu)].flatMap(([w]) => /\p{Script=Han}/u.test(w) ? (w.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? []).flatMap(p => /\p{Script=Han}/u.test(p) ? Array.from({ length: Math.max(1, p.length - 1) }, (_, i) => p.slice(i, i + 2)) : [p]) : w.length > 2 ? [w] : []));
+export const piecesOf = (t: string) => new Set([...t.toLowerCase().matchAll(/[\p{L}\p{N}_]+/gu)].flatMap(([w]) => /\p{Script=Han}/u.test(w) ? (w.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? []).flatMap(p => /\p{Script=Han}/u.test(p) ? Array.from({ length: Math.max(1, p.length - 1) }, (_, i) => p.slice(i, i + 2)) : [p]) : w.length > 2 ? [w] : []));
 /** Files, names in the code, and what stands in quotes. */
 const NAMES = /[\w-]+\.[a-z]\w*|\w*[a-z][A-Z]\w*|\w+_\w+|["'`\u201c\u300c][^"'`\u201d\u300d]+["'`\u201d\u300d]/g;
 const namesIn = (t: string) => [...new Set(t.match(NAMES) ?? [])];
@@ -283,7 +284,7 @@ export class LookList {
 	add(args: Readonly<Record<string, unknown>>, documents: readonly { readonly name: string; readonly text: string }[], isSeen = false): { readonly text: string; readonly isError?: boolean; /** No numbered point of a document is missing. */ readonly complete?: boolean } {
 		const before = this.size;
 		const points = typeof args.points === 'string' ? listIn(args.points) : args.points;
-		if (!points) {
+		if (!points && args.points) {
 			return { text: 'Nothing was added: "points" was a text that is no valid JSON. Send it again as a list, not as a text; quotation marks inside a text need a backslash.', isError: true };
 		}
 		const stages = typeof args.stages === 'string' ? listIn(args.stages) : args.stages;
@@ -317,13 +318,13 @@ export class LookList {
 				}
 			}
 		}
+		const missing = this.missing(documents);
 		if (this.size === before && all.some(c => this.isListed(c) || this.sameWords(c))) {
-			return { text: `These cases are in your list already. Your list:\n${this.text()}` };
+			return { text: `These cases are in your list already. Your list:\n${this.text()}`, ...(missing.length ? {} : { complete: true }) };
 		}
-		if (this.size === before) {
+		if (this.size === before && !saidList(args.only_told).length) {
 			return { text: 'Nothing was added. Give "points", each with its words ("point") and its "cases".', isError: true };
 		}
-		const missing = this.missing(documents);
 		return { text: `Your list:\n${this.text()}${missing.length ? `\n\nNot in your list yet: ${missing.join('; ')}. Add each of them that this request asks for, then go on.` : ''}`, ...(missing.length ? {} : { complete: true }) };
 	}
 

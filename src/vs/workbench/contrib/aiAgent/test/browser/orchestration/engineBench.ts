@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceCancellationError, raceTimeout } from '../../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { runJob } from '../../../browser/orchestration/jobRunner.js';
@@ -271,7 +272,7 @@ export class EngineBench {
 
 	/** The server of the model as the script has it. */
 	readonly server: IJobHost['transport'] = {
-		request: async options => {
+		request: async (options, token) => {
 			this.most.requests = Math.max(this.most.requests, ++this.now);
 			// (the others get their turn, as with a real server)
 			await new Promise<void>(done => setTimeout(done, 1));
@@ -281,7 +282,9 @@ export class EngineBench {
 			this.sent.push(options.data as string);
 			const textOf = (content: string | IPart[] | null) => Array.isArray(content) ? content.map(p => p.text ?? `[picture ${p.image_url?.url}]`).join('\n') : content ?? '';
 			const by = nameOf(textOf(system.content));
-			const said = await this.reply(by ? textOf(system.content) : '', messages.map(m => ({ role: m.role, content: textOf(m.content) })));
+			const reply = this.reply(by ? textOf(system.content) : '', messages.map(m => ({ role: m.role, content: textOf(m.content) })));
+			// (a reply that is on its way when the run is stopped still comes, but nobody waits for one that never does)
+			const said = await raceCancellationError(reply, token).catch(async e => await raceTimeout(reply, 1000) ?? Promise.reject(e));
 			if (typeof (said as { status?: number }).status === 'number') {
 				const { status, error } = said as { status: number; error: string };
 				return { res: { statusCode: status, headers: {} }, stream: bufferToStream(VSBuffer.fromString(error)) };

@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
@@ -449,7 +450,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			list: () => act({ name: LIST_POINTS_TOOL, args: { points, stages: [{ title: 'Red' }, { title: 'Rest' }] } }),
 			look: () => ({ right: ['1.1', '3.1', '4.1', '5.1', '6.1'].map(c => ({ case: c, seen: 'right' })), wrong: [{ case: '2.1', what: 'It says green', seen: 'green' }] }),
 			work: { T1: [act(read('a.txt')), act(all), act(on('a.txt', 1)), act(on('b.txt', 9, 3, 2)), act(read('b.txt')), act(all), say('Both are red.'), act(on('b.txt')), say('Now it is.')] }
-		});
+		}, { request: points.map(p => p.point).join('\n') });
 		const now: string[] = [];
 		disposables.add(b.store.onDidAdd(e => {
 			if (e.e === 'req_now' || e.e === 'stage_now') {
@@ -905,6 +906,73 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const b = bench({ 'a.js': 'blue' }, { list: () => ({}), look: (_user, n) => n === 1 ? act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.js says red'] }] } }) : n ? { right: [{ case: '2.1', seen: 'red' }] } : { right: [{ case: '1.1', seen: 'as before' }] }, work: { T1: [act(write('a.js', 'red')), say('It is red now.')] } });
 		await b.run(runOneAi);
 		assert.match(b.readBy('look', 1), /First write your list with list_points/);
+	});
+
+	test('AI-92: a sentence of the request that is in no point is asked about by its number; what is added then is tried like the rest', async () => {
+		const points = (point: string, text: string, more = {}) => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point, cases: [text] }], ...more } });
+		const request = 'Make it red.\nThis must not break:\n- The second file stays small.\n- Its title was green once.';
+		const world = (...then: (object | string)[]) => bench({ 'a.txt': 'blue' }, { list: (_user, n) => n ? then[n - 1] : points('Make it red', 'a.txt says red'), look: () => RIGHT, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { request, userMessage: request });
+		const cases = (b: EngineBench) => b.store.job.requirements.map(r => r.doneWhen[0]);
+		const added = world(points('The second file stays small', 'the second file is small', { only_told: [2] }));
+		await added.run(runOneAi);
+		assert.match(added.readBy('list', 1), /nowhere in your list:\n\nThis must not break:\n1\. The second file stays small\.\n2\. Its title was green once\.\n\nCall/);
+		assert.deepStrictEqual([added.count('list'), cases(added)], [2, ['a.txt says red', 'the second file is small']]);
+		assert.match(added.readBy('look', 0), /2\.1 the second file is small/);
+		// "complete" is no answer: it is asked once more, and then the list stays as it is
+		const lazy = world('complete', 'complete');
+		await lazy.run(runOneAi);
+		assert.match(lazy.readBy('list', 2), /1\. The second file stays small\.\n2\. Its title/);
+		assert.deepStrictEqual([lazy.count('list'), cases(lazy)], [3, ['a.txt says red']]);
+		const late = world('complete', points('The second file stays small', 'the second file is small', { only_told: [2] }));
+		await late.run(runOneAi);
+		assert.deepStrictEqual([late.count('list'), cases(late)], [3, ['a.txt says red', 'the second file is small']]);
+		// two calls in one turn: he is asked when both are in, and the second is no answer to a question he has not read
+		const two = bench({ 'a.txt': 'blue' }, { list: (_user, n) => n ? act({ name: LIST_POINTS_TOOL, args: { points: [], only_told: [1] } }) : act(...['Make it red', 'The second file stays small'].map(point => ({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point, cases: [] }] } }))), look: () => RIGHT, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { request, userMessage: request });
+		await two.run(runOneAi);
+		assert.match(two.readBy('list', 1), /^The words[^\n]*\n\nThis must not break:\n1\. Its title was green once\.\n\nCall/);
+		assert.deepStrictEqual([two.count('list'), two.store.job.requirements.length, two.story('note')], [2, 2, []]);
+	});
+
+	test('AI-92: no answer about these sentences, an error of the server or no end of it: the run goes on, and the record says that nobody went through them', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const request = 'Make it red.\n- The second file stays small.';
+		const after = async (second: () => object | string | Promise<string>) => {
+			const b = bench({ 'a.txt': 'blue' }, { list: (_user, n) => n ? second() as object : act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } }), look: () => RIGHT, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { request, userMessage: request });
+			const from = Date.now();
+			const r = await b.run(runOneAi);
+			assert.ok(Date.now() - from < 200_000);
+			return [r.stopReason, b.store.job.end?.state, b.store.job.requirements.map(x => x.state), b.count('look') > 0, b.story('note')];
+		};
+		const goesOn = (note: string[]) => ['done', 'done', ['met'], true, note];
+		const said = ['note: The list was not compared with every sentence of the request. Nobody said whether these are in it or ask for nothing (1): "The second file stays small."'];
+		assert.deepStrictEqual(await after(() => ({ status: 400, error: 'no' })), goesOn(said));
+		assert.deepStrictEqual(await after(() => new Promise<string>(() => { })), goesOn(said));
+		assert.deepStrictEqual(await after(() => 'complete'), goesOn(said));
+		assert.deepStrictEqual(await after(() => act({ name: LIST_POINTS_TOOL, args: { points: [], only_told: [1] } })), goesOn([]));
+	}));
+
+	test('AI-92: Stop while he is asked: the record says it too', async () => {
+		const request = 'Make it red.\n- The second file stays small.';
+		const b: EngineBench = bench({ 'a.txt': 'blue' }, { list: (_user, n) => { if (n) { b.stop.cancel(); return new Promise<string>(() => { }); } return act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } }); }, work: { T1: Array.from({ length: 40 }, () => act(read('a.txt'))) } }, { request, userMessage: request });
+		const r = await b.run(runOneAi);
+		assert.deepStrictEqual([r.stopReason, b.store.job.requirements.length, b.story('note').length], ['cancelled', 1, 1]);
+	});
+
+	test('AI-92: what goes into the list of the look with the words of the user is shown to it', async () => {
+		const request = 'Make it red.\n- The second file stays small.\n- Its title was green once.';
+		const points = (args: Record<string, unknown>) => act({ name: LIST_POINTS_TOOL, args });
+		const red = [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }];
+		const b = bench({ 'a.txt': 'blue' }, { list: () => ({ status: 400, error: 'no' }), look: (_user, n) => n === 0 ? points({ points: red }) : n === 1 ? points({ points: [], only_told: [2] }) : n === 2 ? points({ points: red }) : RIGHT, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { request, userMessage: request });
+		await b.run(runOneAi);
+		assert.match(b.readBy('look', 3), /^Your list now:\n1\. \(request\) Make it red\n[^]*2\.1 What the request asks for with these words is so: "The second file stays small\."/);
+	});
+
+	test('AI-92: the look that has to write the list itself is asked too, and goes on', async () => {
+		const request = 'Make it red.\n- The second file stays small.';
+		const b = bench({ 'a.txt': 'blue' }, { list: () => 'I would rather not.', look: (_user, n) => n > 1 ? RIGHT : act({ name: LIST_POINTS_TOOL, args: n ? { points: [], only_told: [1] } : { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } }), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { request, userMessage: request });
+		const r = await b.run(runOneAi);
+		assert.match(b.readBy('look', 1), /\n1\. The second file stays small\.\n\nCall/);
+		assert.doesNotMatch(b.readBy('look', 2), /The second file stays small/);
+		assert.strictEqual(r.finalText, 'It is red now.');
 	});
 
 	test('nobody reads the changes when there are none, and a reply nobody can read stops nothing', async () => {
