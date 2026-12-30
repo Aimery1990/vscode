@@ -26,7 +26,7 @@ import { IWorkspacesService } from '../../../../platform/workspaces/common/works
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { countNoun, formatBulkProgress, formatBulkResult, IBulkFailure, IBulkResultMessage } from '../common/bulkActionReport.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -43,7 +43,7 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, WORKSPACES_TICKET_DRAG_MIME } from '../common/workspacesExplorer.js';
+import { ADD_EXISTING_WORKSPACE_COMMAND_ID, PROCESS_WORKSPACE_REQUESTS_COMMAND_ID, REFRESH_WORKSPACES_COMMAND_ID, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, WORKSPACES_TICKET_DRAG_MIME } from '../common/workspacesExplorer.js';
 import { attachQuickNoteDropTarget, isQuickNoteDrag } from './quickNoteDropTarget.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
@@ -90,7 +90,8 @@ import { recordTicketChangeEntry, writeTicketFile } from './ticketChangeRecorder
 import { readIndependentFromParent, setIndependentFromParentLine } from '../common/ticketFollowChildren.js';
 import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
-import { appendTicketLabelChips, appendTicketMarker, appendTicketNoStatusChip, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual } from './ticketRowVisuals.js';
+import { appendTicketLabelChips, appendTicketMarker, appendTicketNoStatusChip, appendTicketResultMarker, appendTicketRunningChip, appendTicketStatusChip, buildCustomModulesVisualMap, hexToRgba, resolveTicketTypeVisual, ticketResultMarkerSignature } from './ticketRowVisuals.js';
+import { DRAGGING, KEEP_SIG, OWN_HANDLERS, reconcileChildren, REST_OPACITY, SYNC_KEY, VISUAL_SIG } from './treeRowPatch.js';
 import { ITicketRunActivityService, liveRunChipInput } from '../../workflowsManager/common/ticketRunActivity.js';
 import { describeRunFolder, isRunFolderName } from '../../workflowsManager/common/workflowRunFolder.js';
 import { renderLabelDefinitionsEditor } from './workspaceLabelsEditor.js';
@@ -168,6 +169,18 @@ interface IRenderedRowEntry {
 	parentWsId: string;
 	parentFolderUri: URI;
 	rowEl: HTMLElement;
+	/** The category of its status in its own template. */
+	statusCategory?: string;
+}
+
+/** UI-265: what an expanded folder holds, as it was read last; read again only when something in it has changed. */
+interface IFolderContent {
+	readonly limit: number | undefined;
+	readonly showRemoved: boolean;
+	readonly at: number;
+	readonly page: IWorkspaceChildrenPage;
+	readonly statusInfos: ReadonlyMap<IWorkspaceChildItem, ITicketStatusInfo>;
+	readonly labels: Awaited<ReturnType<IWorkspacesExplorerService['getWorkspaceLabels']>>;
 }
 
 /** Editor panes that can reload their content (e.g. the entity detail editor). */
@@ -292,13 +305,26 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private selectedItemIds = new Set<string>();
 	private lastSelectedAnchorId?: string;
 	private renderedOrder: IRenderedRowEntry[] = [];
+	/** UI-265: the contents of the expanded folders, by {@link getCanonicalId}. */
+	private readonly _folderContents = new Map<string, IFolderContent>();
+	private static readonly FOLDER_CONTENT_TTL = 300000;
+	/** UI-265: the folders to read again with the next update; `_allChanged`: all of them. */
+	private readonly _changedFolders = new Set<string>();
+	private _allChanged = false;
+	private _updateTimer: ReturnType<typeof setTimeout> | undefined;
+	/** UI-265: the workspaces of the tree on screen. */
+	private _shownWorkspaceKeys: readonly string[] = [];
+	private _batchBarFor = '';
+	private _treeScrollTop = 0;
+	private readonly _innerScrollTops = new Map<string, number>();
 	/** Render entry of each tree row element (rows are reused across renders by `_reconcileDomChildren`). */
 	private readonly rowRenderEntries = new WeakMap<HTMLElement, IRenderedRowEntry>();
+	/** UI-265: the rows on screen by their keys. */
+	private readonly _liveRows = new Map<string, HTMLElement>();
 	private createWorkspaceModalOverlay?: HTMLElement;
 	private static createResourceModalOverlay?: HTMLElement;
 	private batchActionBarEl?: HTMLElement;
 	private treeBoxEl?: HTMLElement;
-	private targetSelectedElement?: HTMLElement;
 
 	private getCanonicalId(target: string | URI): string {
 		const str = typeof target === 'string' ? target : target.toString();
@@ -376,32 +402,17 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this._restoreViewState();
 		this._register(this._storageService.onWillSaveState(() => this._saveViewState()));
 
-		let renderTimer: ReturnType<typeof setTimeout> | undefined;
-		this._register({
-			dispose: () => {
-				if (renderTimer) {
-					clearTimeout(renderTimer);
-					renderTimer = undefined;
-				}
+		this._register(toDisposable(() => {
+			if (this._updateTimer) {
+				clearTimeout(this._updateTimer);
+				this._updateTimer = undefined;
 			}
-		});
-		const scheduleRender = () => {
-			if (!this.isBodyVisible()) {
-				return;
-			}
-			if (renderTimer) {
-				clearTimeout(renderTimer);
-			}
-			renderTimer = setTimeout(() => {
-				renderTimer = undefined;
-				if (this.isBodyVisible()) {
-					this.renderContent();
-				}
-			}, 60);
-		};
-		this._register(this.workspacesExplorerService.onDidChangeWorkspaces(scheduleRender));
-		// UI-50: a running ticket shows "Running" instead of its status until its run ends
-		this._register(this.runActivityService.onDidChangeRunState(scheduleRender));
+		}));
+		const everything = () => this._scheduleUpdate(undefined);
+		// UI-265: only the folders that hold a changed ticket are read again, and only the rows that changed are touched
+		this._register(this.workspacesExplorerService.onDidChangeWorkspaces(e => this._scheduleUpdate(e?.tickets)));
+		// UI-50: a running ticket shows "Running" instead of its status until its run ends (nothing is read again)
+		this._register(this.runActivityService.onDidChangeRunState(() => this._scheduleUpdate([])));
 		this._lastIdentityState = this.identityService.identityState;
 		this._register(this.identityService.onDidChangeIdentity(e => {
 			// UI-40: another (or no) account: its workspaces are listed again
@@ -413,21 +424,100 @@ export class MainWorkspaceViewPane extends ViewPane {
 				this._signedInSuccessHold.start(() => this._syncIdentityPlaceholder());
 			}
 			this._syncIdentityPlaceholder();
-			scheduleRender();
+			everything();
 		}));
-		this._register(this.customModulesService.onDidChangeModules(scheduleRender));
+		this._register(this.customModulesService.onDidChangeModules(e => e?.templates?.length === 0 ? undefined : everything()));
 		this._register(this.fileService.onDidFilesChange(e => {
 			if (e.rawUpdated.some(u => u.path.includes('/entity_type/') || u.path.includes('/entity_types/'))) {
-				scheduleRender();
+				everything();
+			}
+			this._onFilesOfTree([...e.rawAdded, ...e.rawDeleted], e.rawUpdated);
+		}));
+		this._register(this.fileService.onDidRunOperation(e => {
+			if (e.isOperation(FileOperation.MOVE) && e.target) {
+				this._followMove(e.resource, e.target.resource);
+			}
+			if (e.operation !== FileOperation.WRITE) {
+				this._onFilesOfTree([e.resource, ...(e.target ? [e.target.resource] : [])], []);
 			}
 		}));
-		this._register(this.workspaceContextService.onDidChangeWorkspaceFolders(scheduleRender));
+		this._register(this.workspaceContextService.onDidChangeWorkspaceFolders(everything));
 		this._register(this.onDidChangeBodyVisibility(visible => {
 			if (visible) {
+				this._restoreScroll();
 				this.renderContent();
 			}
 		}));
 		this._registerAutoReveal();
+	}
+
+	/** UI-265: takes changes over soon (`tickets`: only these; not given: anything can have changed). They never push each other back. */
+	private _scheduleUpdate(tickets: readonly URI[] | undefined): void {
+		if (!this.isBodyVisible()) {
+			return; // (it is brought up to date when it is shown)
+		}
+		const keys = tickets?.map(t => this.getCanonicalId(t).replace(/\/+$/, ''));
+		if (!keys || !this._shownWorkspaceKeys.length || keys.some(k => this._shownWorkspaceKeys.includes(k))) {
+			this._allChanged = true; // (the name, the labels of a workspace: they show on every row)
+		} else {
+			const shown = keys.filter(k => this._shownWorkspaceKeys.some(w => k.startsWith(`${w}/`)));
+			if (keys.length && !shown.length) {
+				return; // nothing of it is in the tree
+			}
+			for (const key of shown) {
+				this._changedFolders.add(key.slice(0, key.lastIndexOf('/')));
+			}
+		}
+		this._updateTimer ??= setTimeout(() => {
+			this._updateTimer = undefined;
+			if (this._rendersInFlight > 0) {
+				this._childCountRenderPending = true; // once more after the one that is being built
+			} else if (this.isBodyVisible()) {
+				void this.renderContent(true);
+			}
+		}, 60);
+	}
+
+	/** UI-265: a file or folder came or went in an expanded folder, or the statuses of a Freestyle ticket in it changed. */
+	private _onFilesOfTree(listed: readonly URI[], updated: readonly URI[]): void {
+		const folders = [
+			...listed.filter(u => !u.path.includes('/.agents')).map(u => this.getCanonicalId(dirname(u))),
+			...updated.filter(u => u.path.endsWith('/.agents/freestyle_schema.json')).map(u => this.getCanonicalId(dirname(dirname(dirname(u)))))
+		].filter(k => this._folderContents.has(k));
+		if (folders.length) {
+			folders.forEach(k => this._changedFolders.add(k));
+			this._scheduleUpdate([]);
+		}
+	}
+
+	/** UI-265: a ticket was moved: it stays expanded and selected in its new place, and so does what is below it. */
+	private _followMove(from: URI, to: URI): void {
+		const [old, now] = [from, to].map(u => this.getCanonicalId(u));
+		const moved = (key: string) => key === old ? now : key.startsWith(`${old}/`) ? now + key.slice(old.length) : undefined;
+		for (const set of [this.expandedWorkspaces, this.selectedItemIds]) {
+			for (const key of [...set]) {
+				const next = moved(key);
+				if (next !== undefined) {
+					set.delete(key);
+					set.add(next);
+				}
+			}
+		}
+		this.selectedItemId = this.selectedItemId && moved(this.selectedItemId) || this.selectedItemId;
+		this.lastSelectedAnchorId = this.lastSelectedAnchorId && moved(this.lastSelectedAnchorId) || this.lastSelectedAnchorId;
+	}
+
+	/** UI-265: a hidden view loses its scroll positions when it is taken out of the window. */
+	private _restoreScroll(): void {
+		if (this.treeBoxEl && !this.treeBoxEl.scrollTop && this._treeScrollTop) {
+			this.treeBoxEl.scrollTop = this._treeScrollTop;
+		}
+		for (const [key, top] of this._innerScrollTops) {
+			const el = Array.from(this.treeBoxEl?.children ?? []).flatMap(c => Array.from(c.children)).find(c => c.getAttribute(SYNC_KEY) === key);
+			if (el && !el.scrollTop) {
+				el.scrollTop = top;
+			}
+		}
 	}
 
 	async showInExplorer(resourceUri: URI): Promise<void> {
@@ -631,7 +721,19 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 	}
 
+	/** The look {@link updateSelectionVisuals} gave an element last. */
+	private readonly _looks = new WeakMap<HTMLElement, string>();
+
 	private updateSelectionVisuals(): void {
+		// (UI-265: a style is written only when it is another one, and the row under the pointer keeps its look)
+		const look = (el: HTMLElement, background: string, border: string) => {
+			const sig = `${background}|${border}`;
+			if (this._looks.get(el) !== sig) {
+				this._looks.set(el, sig);
+				el.style.backgroundColor = background;
+				el.style.border = border;
+			}
+		};
 		if (this.treeBoxEl) {
 			// Workspace cards are the direct children of the tree box
 			const wsCards = Array.from(this.treeBoxEl.children).filter(el => el.classList.contains('workspace-item-card'));
@@ -639,11 +741,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				const card = wsCards[i] as HTMLElement;
 				const wsId = card.getAttribute('data-ws-id');
 				if (wsId && wsId === this.selectedWorkspaceId) {
-					card.style.backgroundColor = 'rgba(56, 189, 248, 0.12)';
-					card.style.border = '1px solid #38bdf8';
+					look(card, 'rgba(56, 189, 248, 0.12)', '1px solid #38bdf8');
 				} else {
-					card.style.backgroundColor = 'rgba(255, 255, 255, 0.03)';
-					card.style.border = '1px solid rgba(255, 255, 255, 0.07)';
+					look(card, 'rgba(255, 255, 255, 0.03)', '1px solid rgba(255, 255, 255, 0.07)');
 				}
 			}
 		}
@@ -651,18 +751,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 		for (const entry of this.renderedOrder) {
 			const isSelected = this.selectedItemIds.has(entry.canonicalId);
 			if (isSelected) {
-				entry.rowEl.style.backgroundColor = 'rgba(56, 189, 248, 0.25)';
-				entry.rowEl.style.border = '1px solid #38bdf8';
+				look(entry.rowEl, 'rgba(56, 189, 248, 0.25)', '1px solid #38bdf8');
 			} else {
-				entry.rowEl.style.backgroundColor = 'transparent';
-				entry.rowEl.style.border = '1px solid transparent';
+				look(entry.rowEl, 'transparent', '1px solid transparent');
 			}
 		}
 
 		if (!this.batchActionBarEl) {
 			return;
 		}
-		const selectedEntries = this.renderedOrder.filter(r => this.selectedItemIds.has(r.canonicalId));
+		const selectedNow = () => this.renderedOrder.filter(r => this.selectedItemIds.has(r.canonicalId));
+		const selectedEntries = selectedNow();
+		const barFor = selectedEntries.length > 1 ? selectedEntries.map(r => r.canonicalId).join('\n') : '';
+		if (barFor === this._batchBarFor) {
+			return; // the same selection: its buttons stay
+		}
+		this._batchBarFor = barFor;
 		if (selectedEntries.length <= 1) {
 			this.batchActionBarEl.style.display = 'none';
 			clearNode(this.batchActionBarEl);
@@ -687,7 +791,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		selectSiblingsBtn.title = 'Select all sibling tickets in the same folder';
 		selectSiblingsBtn.onclick = (e) => {
 			e.stopPropagation();
-			const parentPaths = new Set(selectedEntries.map(s => s.parentFolderUri.toString()));
+			const parentPaths = new Set(selectedNow().map(s => s.parentFolderUri.toString()));
 			for (const entry of this.renderedOrder) {
 				if (parentPaths.has(entry.parentFolderUri.toString()) && entry.child.type !== 'file') {
 					this.selectedItemIds.add(entry.canonicalId);
@@ -705,7 +809,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		delBtn.title = 'Delete all selected tickets/items (Move to Trash)';
 		delBtn.onclick = async (e) => {
 			e.stopPropagation();
-			await this.deleteSelectedItems(selectedEntries.map(s => s.child));
+			await this.deleteSelectedItems(selectedNow().map(s => s.child));
 		};
 
 		// Clear selection button
@@ -1383,7 +1487,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 	 * row's visual signature. Rendering never waits for the scan: a cached (possibly stale) summary is used right away,
 	 * and the tree re-renders once a newer summary is ready.
 	 */
-	private _appendChildCountPill(container: HTMLElement, folderUri: URI, scopeName: string): string {
+	private _describeChildCountPill(folderUri: URI, scopeName: string): { readonly sig: string; append(container: HTMLElement): void } {
+		const nothing = () => { };
 		// the summary is loaded even when the count is off: failing (UI-20) / blocked (UI-34) descendants still show as a red dot
 		const summary = this.workspacesExplorerService.peekTicketSubtreeSummary(folderUri);
 		this.workspacesExplorerService.getTicketSubtreeSummary(folderUri).then(fresh => {
@@ -1392,7 +1497,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 		}, () => { /* unreadable folder: no pill */ });
 		if (!summary) {
-			return 'pending';
+			return { sig: 'pending', append: nothing };
 		}
 		const filterKey = `${this._hiddenStatusCategories.signature}|${this._showRemovedItems ? '1' : '0'}`;
 		let memo = this._childCountMemo.get(summary);
@@ -1412,29 +1517,40 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const pill = describeChildCountPill(memo.counts, this._childCountMode);
 		if (!pill) {
 			if (!problemText) {
-				return 'none';
+				return { sig: 'none', append: nothing };
 			}
-			const dot = append(container, $('span.ticket-failing-dot', {
-				style: 'flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));'
-			}));
-			dot.title = `${problemText}\n\n${PROBLEM_LIST_HINT}`;
-			this._makeProblemCountClickable(dot, folderUri, scopeName);
-			return `dot:${problemText}`;
+			return {
+				sig: `dot:${problemText}`, append: container => {
+					const dot = append(container, $('span.ticket-failing-dot', {
+						style: 'flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));'
+					}));
+					dot.title = `${problemText}\n\n${PROBLEM_LIST_HINT}`;
+					this._makeProblemCountClickable(dot, folderUri, scopeName);
+				}
+			};
 		}
 		const fraction = problemText ? describeFailingFraction(memo.failingCounts, this._childCountMode, memo.counts) : undefined;
-		const style = 'flex-shrink: 0; font-size: 8.5px; line-height: 12px; padding: 0 5px; border-radius: 6px; font-variant-numeric: tabular-nums; color: var(--vscode-descriptionForeground); background: rgba(128, 128, 128, 0.14); border: 1px solid rgba(128, 128, 128, 0.28);';
-		const pillEl = append(container, $(fraction ? 'span.ticket-child-count.ticket-child-count-failing' : 'span.ticket-child-count', { style }));
-		if (fraction) {
-			append(pillEl, $('span.ticket-child-count-failing-num', { style: 'font-weight: 700; color: var(--vscode-errorForeground);' }, fraction.numerator));
-			append(pillEl, $('span.ticket-child-count-total', undefined, `/${fraction.denominator}`));
-			pillEl.title = `${fraction.summary}\n\n${problemText}\n\n${PROBLEM_LIST_HINT}\n\n${pill.tooltip}`;
-			this._makeProblemCountClickable(pillEl, folderUri, scopeName);
-		} else {
-			pillEl.textContent = pill.text;
-			pillEl.title = problemText ? `${problemText}\n\n${pill.tooltip}` : pill.tooltip;
-		}
+		const title = fraction
+			? `${fraction.summary}\n\n${problemText}\n\n${PROBLEM_LIST_HINT}\n\n${pill.tooltip}`
+			: problemText ? `${problemText}\n\n${pill.tooltip}` : pill.tooltip;
 		const { allBlocked = 0, directBlocked = 0 } = memo.failingCounts;
-		return `${this._childCountMode}:${fraction ? `${fraction.numerator}/${fraction.denominator}` : pill.text}:b${allBlocked}.${directBlocked}:${pillEl.title}`;
+		return {
+			sig: `${this._childCountMode}:${fraction ? `${fraction.numerator}/${fraction.denominator}` : pill.text}:b${allBlocked}.${directBlocked}:${title}`,
+			append: container => {
+				const style = 'flex-shrink: 0; font-size: 8.5px; line-height: 12px; padding: 0 5px; border-radius: 6px; font-variant-numeric: tabular-nums; color: var(--vscode-descriptionForeground); background: rgba(128, 128, 128, 0.14); border: 1px solid rgba(128, 128, 128, 0.28);';
+				const pillEl = append(container, $(fraction ? 'span.ticket-child-count.ticket-child-count-failing' : 'span.ticket-child-count', { style }));
+				if (fraction) {
+					append(pillEl, $('span.ticket-child-count-failing-num', { style: 'font-weight: 700; color: var(--vscode-errorForeground);' }, fraction.numerator));
+					append(pillEl, $('span.ticket-child-count-total', undefined, `/${fraction.denominator}`));
+				} else {
+					pillEl.textContent = pill.text;
+				}
+				pillEl.title = title;
+				if (fraction) {
+					this._makeProblemCountClickable(pillEl, folderUri, scopeName);
+				}
+			}
+		};
 	}
 
 	/**
@@ -1443,6 +1559,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 	 */
 	private _makeProblemCountClickable(el: HTMLElement, folderUri: URI, scopeName: string): void {
 		el.classList.add('ticket-problem-count-button');
+		el.setAttribute(OWN_HANDLERS, '1');
 		this._problemCountEls.set(this.getCanonicalId(folderUri), el);
 		el.style.cursor = 'pointer';
 		el.tabIndex = 0;
@@ -1466,7 +1583,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 	/** UI-170: the live red number of a row / workspace (rows are re-rendered), else the row itself. */
 	private _findProblemCountAnchor(folderUri: URI, fallback: HTMLElement): HTMLElement | undefined {
 		const el = this._problemCountEls.get(this.getCanonicalId(folderUri));
-		return el?.isConnected ? el : fallback.isConnected ? fallback : undefined;
+		// (UI-265: a number that stayed on screen when its row changed is found in the row)
+		// eslint-disable-next-line no-restricted-syntax
+		return el?.isConnected ? el : fallback.isConnected ? fallback.querySelector<HTMLElement>('.ticket-problem-count-button') ?? fallback : undefined;
 	}
 
 	/** UI-170: the problem tickets below `folderUri` under the current filter, from the (cached) sub-tree scan. */
@@ -1773,18 +1892,20 @@ export class MainWorkspaceViewPane extends ViewPane {
 	 * cleared). A field value never marks a ticket; no names are involved. Only failures propagate to the ancestors (see
 	 * {@link _appendChildCountPill}).
 	 */
-	private _appendTicketFailureMarker(container: HTMLElement, ticketUri: URI): string {
+	private _describeTicketFailureMarker(ticketUri: URI): { readonly sig: string; append(container: HTMLElement): void } {
 		const failure = this.workspacesExplorerService.peekTicketFailure(ticketUri);
-		return appendTicketResultMarker(container, failure ? describeTicketFailure(failure) : undefined, failure ? undefined : this.workspacesExplorerService.peekTicketCheckRun(ticketUri));
+		const text = failure ? describeTicketFailure(failure) : undefined;
+		const checkRun = failure ? undefined : this.workspacesExplorerService.peekTicketCheckRun(ticketUri);
+		return { sig: ticketResultMarkerSignature(text, checkRun), append: container => { appendTicketResultMarker(container, text, checkRun); } };
 	}
 
 	/** CI-64: a small muted icon after the title of a ticket that does not count toward its parent. */
-	private _appendIndependentMarker(container: HTMLElement, child: IWorkspaceChildItem): string {
-		if (String(child.type).toLowerCase() === 'workspace' || !this.workspacesExplorerService.peekTicketIndependentFromParent(child.uri)) {
-			return '';
-		}
+	private _showsIndependent(child: IWorkspaceChildItem): boolean {
+		return String(child.type).toLowerCase() !== 'workspace' && this.workspacesExplorerService.peekTicketIndependentFromParent(child.uri);
+	}
+
+	private _appendIndependentMarker(container: HTMLElement): void {
 		this._appendTicketMarker(container, 'span.ticket-independent-marker', Codicon.debugDisconnect, 'var(--vscode-descriptionForeground)', 'Independent from Parent: this ticket does not count toward its parent\'s completion');
-		return 'independent';
 	}
 
 	private _appendTicketMarker(container: HTMLElement, selector: string, icon: ThemeIcon, color: string, text: string, fontSize = '11px'): void {
@@ -1804,7 +1925,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				return;
 			}
 			if (this.isBodyVisible()) {
-				this.renderContent();
+				void this.renderContent(true);
 			}
 		}, 100);
 	}
@@ -2405,65 +2526,27 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this.treeBoxEl.style.gap = '6px';
 		this.treeBoxEl.style.minHeight = '0';
 		this.treeBoxEl.style.paddingRight = '2px';
+		this._register(addDisposableListener(this.treeBoxEl, 'scroll', e => {
+			const el = e.target as HTMLElement;
+			if (!el.isConnected || !el.clientHeight) {
+				return;
+			}
+			const key = el.getAttribute(SYNC_KEY);
+			if (key) {
+				this._innerScrollTops.set(key, el.scrollTop);
+			} else {
+				this._treeScrollTop = el.scrollTop;
+			}
+		}, true));
 	}
 
 	private _reconcileDomChildren(liveParent: HTMLElement, stagingParent: HTMLElement): void {
-		const desiredNodes = Array.from(stagingParent.children) as HTMLElement[];
-		const desiredKeys = new Set<string>();
-		for (const node of desiredNodes) {
-			const k = node.getAttribute('data-sync-key');
-			if (k) {
-				desiredKeys.add(k);
+		reconcileChildren(liveParent, stagingParent, (live, wanted) => {
+			const entry = this.rowRenderEntries.get(wanted);
+			if (entry) {
+				this.rowRenderEntries.set(live, { ...entry, rowEl: live });
 			}
-		}
-
-		// 1. Remove any stale nodes in liveParent that are no longer in desiredNodes
-		const existingByKey = new Map<string, HTMLElement>();
-		const currentChildren = Array.from(liveParent.children) as HTMLElement[];
-		for (const child of currentChildren) {
-			const k = child.getAttribute('data-sync-key');
-			if (!k || !desiredKeys.has(k)) {
-				child.remove();
-			} else {
-				existingByKey.set(k, child);
-			}
-		}
-
-		// 2. Reconcile in-order without disturbing unchanged nodes or scroll positions
-		for (let i = 0; i < desiredNodes.length; i++) {
-			const desired = desiredNodes[i];
-			const key = desired.getAttribute('data-sync-key');
-			const existing = key ? existingByKey.get(key) : undefined;
-			const isContainer = desired.getAttribute('data-sync-container') === '1';
-
-			if (existing) {
-				if (isContainer) {
-					if (liveParent.children[i] !== existing) {
-						liveParent.insertBefore(existing, liveParent.children[i] || null);
-					}
-					this._reconcileDomChildren(existing, desired);
-				} else {
-					const existingSig = existing.getAttribute('data-visual-sig');
-					const desiredSig = desired.getAttribute('data-visual-sig');
-					if (existingSig !== null && existingSig === desiredSig) {
-						const desiredEntry = this.rowRenderEntries.get(desired);
-						if (desiredEntry) {
-							this.rowRenderEntries.set(existing, {
-								...desiredEntry,
-								rowEl: existing
-							});
-						}
-						if (liveParent.children[i] !== existing) {
-							liveParent.insertBefore(existing, liveParent.children[i] || null);
-						}
-					} else {
-						liveParent.replaceChild(desired, existing);
-					}
-				}
-			} else {
-				liveParent.insertBefore(desired, liveParent.children[i] || null);
-			}
-		}
+		});
 	}
 
 	/**
@@ -2520,10 +2603,17 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 	}
 
-	private async renderContent(): Promise<void> {
+	/** Brings the tree up to date. `onlyChanged`: only what is known to have changed is read again (UI-265). */
+	private async renderContent(onlyChanged = false): Promise<void> {
 		if (!this.containerEl) {
 			return;
 		}
+		if (!onlyChanged || this._allChanged) {
+			this._folderContents.clear();
+		}
+		this._changedFolders.forEach(key => this._folderContents.delete(key));
+		this._changedFolders.clear();
+		this._allChanged = false;
 
 		this._ensureStaticChrome();
 		const currentVersion = ++this.renderVersion;
@@ -2630,8 +2720,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			this.selectedItemId = undefined;
 		}
 		this._saveViewState();
-
-		this.targetSelectedElement = undefined;
 
 		if (search?.problems) {
 			// UI-170: the "Showing problem tickets only" bar with its way back
@@ -2775,9 +2863,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 				cardHeader.style.cursor = 'pointer';
 				cardHeader.title = `${ws.name} - ${ws.uri.fsPath} (Right click for menu, drag to reorder, double click to open in window)`;
 
-				if (isWorkspaceSelected && !this.selectedItemId) {
-					this.targetSelectedElement = cardHeader;
-				}
 
 				// Native VS Code Context Menu on Right Click
 				cardHeader.oncontextmenu = (e) => {
@@ -2939,7 +3024,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				// UI-17: visible descendant tickets of the whole workspace
 				let wsChildCountSig = 'missing';
 				if (!ws.isMissing) {
-					wsChildCountSig = this._appendChildCountPill(headerLeft, ws.uri, wsDisplayText);
+					const pill = this._describeChildCountPill(ws.uri, wsDisplayText);
+					wsChildCountSig = pill.sig;
+					pill.append(headerLeft);
 					if (headerLeft.lastElementChild !== wsTitleSpan) {
 						wsTitleSpan.style.flex = '0 1 auto';
 					}
@@ -2959,8 +3046,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				cardHeader.setAttribute(
 					'data-visual-sig',
-					`${isExpanded ? '1' : '0'}|${isPinned ? 'P' : ''}|${ws.detectedType || ''}|${wsDisplayText}|${badgeText}|${badgeBg}|${badgeFg}|${wsIcon.className}|${wsIcon.style.color}|${wsChildCountSig}`
+					`${isExpanded ? '1' : '0'}|${isPinned ? 'P' : ''}|${ws.detectedType || ''}|${wsDisplayText}|${badgeText}|${badgeBg}|${badgeFg}|${wsIcon.className}|${wsIcon.style.color}|${wsChildCountSig}|${ws.name}`
 				);
+
+				cardHeader.setAttribute(KEEP_SIG, `${isPinned ? 'P' : ''}|${ws.detectedType || ''}|${ws.name}|${ws.uri.toString()}`);
 
 				// Header Actions
 				const headerActions = append(headerRight, $('.header-actions'));
@@ -3046,7 +3135,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 		this._reconcileDomChildren(this.treeBoxEl, treeBox);
 		this.renderedOrder = [];
+		this._liveRows.clear();
 		this._collectRenderedRows(this.treeBoxEl);
+		this._shownWorkspaceKeys = workspaces.map(w => this.getCanonicalId(w.uri.path.endsWith('.code-workspace') ? dirname(w.uri) : w.uri).replace(/\/+$/, ''));
+		for (const card of Array.from(this.treeBoxEl.children)) {
+			const header = card.children[0] as HTMLElement | undefined;
+			if (header?.matches(':hover')) {
+				header.onmouseenter?.call(header, new MouseEvent('mouseenter')); // (its pin button shows while the pointer is on it)
+			}
+		}
 		this.updateSelectionVisuals();
 		if (this._scrollToSelectionPending) {
 			const selectedRow = this.renderedOrder.find(r => r.canonicalId === this.selectedItemId)?.rowEl;
@@ -3067,9 +3164,29 @@ export class MainWorkspaceViewPane extends ViewPane {
 			if (entry) {
 				entry.rowEl = el as HTMLElement;
 				this.renderedOrder.push(entry);
+				this._liveRows.set(`row:${entry.canonicalId}`, entry.rowEl);
 			}
 			this._collectRenderedRows(el);
 		}
+	}
+
+	/** What an expanded folder holds: as it was read last, or read now. */
+	private async _readFolder(folderUri: URI, key: string, limit: number | undefined): Promise<IFolderContent> {
+		const known = this._folderContents.get(key);
+		if (known && known.limit === limit && known.showRemoved === this._showRemovedItems && Date.now() - known.at < MainWorkspaceViewPane.FOLDER_CONTENT_TTL) {
+			return known;
+		}
+		const [at, showRemoved, version] = [Date.now(), this._showRemovedItems, this.renderVersion];
+		const page = await this.workspacesExplorerService.scanWorkspaceChildrenPaginated(folderUri, showRemoved, limit);
+		// CI-95: each ticket's status category and color come from its own template
+		const statusInfos = new Map<IWorkspaceChildItem, ITicketStatusInfo>(await Promise.all(page.items.map(async c =>
+			[c, c.type !== 'folder' && c.type !== 'file' ? await this.workspacesExplorerService.getStatusInfoForTicket(c.uri, c.type) : DEFAULT_TICKET_STATUS_INFO] as const)));
+		const content: IFolderContent = { limit, showRemoved, at, page, statusInfos, labels: await this.workspacesExplorerService.getWorkspaceLabels(folderUri) };
+		// (a change that came while it was read has marked it: it is read again with the next update)
+		if (this.renderVersion === version) {
+			this._folderContents.set(key, content);
+		}
+		return content;
 	}
 
 	private async renderChildrenTree(
@@ -3090,12 +3207,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 			? undefined
 			: (this.nodeVisibleLimitMap.get(parentCanonicalKey) || MainWorkspaceViewPane.INITIAL_CHILDREN_BATCH_SIZE);
 
-		const page = await this.workspacesExplorerService.scanWorkspaceChildrenPaginated(folderUri, this._showRemovedItems, visibleLimit);
-		// CI-95: each ticket's status category and color come from its own template
-		const statusInfos = new Map<IWorkspaceChildItem, ITicketStatusInfo>(await Promise.all(page.items.map(async c =>
-			[c, c.type !== 'folder' && c.type !== 'file' ? await this.workspacesExplorerService.getStatusInfoForTicket(c.uri, c.type) : DEFAULT_TICKET_STATUS_INFO] as const)));
+		const { page, statusInfos, labels: workspaceLabels } = await this._readFolder(folderUri, parentCanonicalKey, visibleLimit);
 		const categoryOf = (c: IWorkspaceChildItem, status: string) => (statusInfos.get(c) ?? DEFAULT_TICKET_STATUS_INFO).getCategory(status);
-		const workspaceLabels = await this.workspacesExplorerService.getWorkspaceLabels(folderUri);
 		if (this.renderVersion !== currentVersion || !this.containerEl) {
 			return;
 		}
@@ -3182,8 +3295,78 @@ export class MainWorkspaceViewPane extends ViewPane {
 				child.status.toLowerCase() === 'cancelled'
 			));
 
+			// what the row shows (UI-265: a row that shows it already is not built again)
+			let isDraggable = true;
+			if (child.type === 'file' || child.type === 'folder' || isRemoved) {
+				isDraggable = false;
+			}
+			const activeInput = this.editorService.activeEditor;
+			if (activeInput instanceof WorkflowEditorInput) {
+				const activeWorkflowUriStr = activeInput.workflowUri.toString().toLowerCase();
+				if (child.uri.toString().toLowerCase() === activeWorkflowUriStr) {
+					isDraggable = false;
+				}
+			}
+
+			const childSnapshot = this.workspacesExplorerService.getMetadataSnapshot(child.uri);
+			const childTicketId = child.ticketId || childSnapshot?.ticketId || child.code || child.name;
+			const childTitle = child.title || childSnapshot?.title || '';
+			const isTicketEntity = child.type !== 'folder' && child.type !== 'file';
+			const childDisplayText = isTicketEntity
+				? (childTitle || childTicketId || child.name)
+				: ((childTitle && childTitle !== childTicketId) ? `${childTicketId} ${childTitle}` : (childTicketId || child.name));
+			const typeVisual = isTicketEntity && child.type !== 'workspace' ? resolveTicketTypeVisual(child.type, customModulesMap) : undefined;
+			const filterPathText = isFilterPath ? describeFilterPathRow(child.status, filterVerdict.matchingBelow) : undefined;
+			const failureMarker = isTicketEntity && isDirectory ? this._describeTicketFailureMarker(child.uri) : undefined;
+			const showsIndependent = isTicketEntity && isDirectory && this._showsIndependent(child);
+			const countPill = isTicketEntity && isDirectory ? this._describeChildCountPill(child.uri, childTicketId && childTicketId !== childDisplayText ? `${childTicketId} ${childDisplayText}` : childDisplayText) : undefined;
+			// UI-170: also a problem ticket (or its path) in "Show only these", and a ticket shown for now from a problem list
+			const isRevealed = filterVerdict?.role === 'revealed';
+			// UI-21: a search result whose status category is hidden by the funnel is still shown, with a hint
+			const hiddenByFilterHint = !!(search || isRevealed) && isTicketEntity && !!child.status && isHiddenByStatusFilter(this._hiddenStatusCategories, child.status, categoryOf(child, child.status));
+			const childLabels = isTicketEntity ? (child.labels || []) : [];
+			// UI-15: the ticket's status as a compact chip colored by its category; UI-65: every ticket row has a chip
+			// (no Status line: an explicit "No status")
+			const statusChipModel = isTicketEntity ? resolveTicketStatusChip(child.status, { getCategory: s => categoryOf(child, s ?? '') }) : undefined;
+			const statusCategory = statusChipModel?.category;
+			// UI-50: while the ticket runs, the Running chip replaces the status chip (live, never written to ticket.md)
+			const liveRun = isTicketEntity ? this.runActivityService.getLiveRun(child.uri) : undefined;
+			const liveChip = liveRun ? liveRunChipInput(liveRun, true) : undefined;
+
+			const rowKey = `row:${canonicalChildId}`;
+			const keepSig = `${depth}|${child.type}|${isDirectory ? 'd' : ''}${isDraggable ? 'g' : ''}${isRemoved ? 'x' : ''}${isFilterPath ? 'p' : ''}${searchMatch ? 'm' : ''}|${child.name}`;
+			const visualSig = JSON.stringify([
+				keepSig, isDirectory && isExpanded, childDisplayText, childTicketId, typeVisual ? [typeVisual.icon.id, typeVisual.color, typeVisual.badgeText, typeVisual.badgeBg, typeVisual.badgeFg] : 0,
+				childLabels.map(l => [l, getLabelColor(workspaceLabels, l)]), child.status || '', statusChipModel?.text, statusCategory, liveChip ? [liveChip.state, liveChip.text, liveChip.tooltip] : 0,
+				failureMarker?.sig, showsIndependent, countPill?.sig, searchMatch ? search!.result.query : search ? 0 : '', hiddenByFilterHint ? [isRevealed, this._hiddenStatusCategories.signature] : 0, search?.problems ?? 0, filterPathText
+			]);
+			const liveRow = this._liveRows.get(rowKey);
+			const entry: IRenderedRowEntry = { canonicalId: canonicalChildId, child, parentWsId, parentFolderUri: folderUri, rowEl: parentContainer, statusCategory: child.status && isTicketEntity ? categoryOf(child, child.status) : undefined };
+			const renderBelow = async () => {
+				// If directory is expanded, recursively render sub-tree container
+				if (isExpanded) {
+					const subContainer = append(parentContainer, $('.sub-children-container'));
+					subContainer.setAttribute('data-sync-key', `sub:${canonicalChildId}`);
+					subContainer.setAttribute('data-sync-container', '1');
+					subContainer.style.display = 'flex';
+					subContainer.style.flexDirection = 'column';
+					subContainer.style.gap = '2px';
+					await this.renderChildrenTree(subContainer, child.uri, parentWsId, depth + 1, currentVersion, customModulesMap);
+				}
+			};
+			if (liveRow?.getAttribute(VISUAL_SIG) === visualSig) {
+				const same = append(parentContainer, $('div'));
+				same.setAttribute(SYNC_KEY, rowKey);
+				same.setAttribute(VISUAL_SIG, visualSig);
+				this.rowRenderEntries.set(same, entry);
+				await renderBelow();
+				continue;
+			}
+
 			const childRow = append(parentContainer, $('.child-item-row'));
-			childRow.setAttribute('data-sync-key', `row:${canonicalChildId}`);
+			childRow.setAttribute(SYNC_KEY, rowKey);
+			childRow.setAttribute(KEEP_SIG, keepSig);
+			childRow.setAttribute(VISUAL_SIG, visualSig);
 			childRow.style.display = 'flex';
 			childRow.style.alignItems = 'center';
 			childRow.style.justifyContent = 'space-between';
@@ -3209,25 +3392,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 				childRow.style.boxShadow = 'inset 2px 0 0 var(--vscode-list-highlightForeground)';
 			}
 
-			this.rowRenderEntries.set(childRow, {
-				canonicalId: canonicalChildId,
-				child,
-				parentWsId,
-				parentFolderUri: folderUri,
-				rowEl: childRow
-			});
-
-			let isDraggable = true;
-			if (child.type === 'file' || child.type === 'folder' || isRemoved) {
-				isDraggable = false;
-			}
-			const activeInput = this.editorService.activeEditor;
-			if (activeInput instanceof WorkflowEditorInput) {
-				const activeWorkflowUriStr = activeInput.workflowUri.toString().toLowerCase();
-				if (child.uri.toString().toLowerCase() === activeWorkflowUriStr) {
-					isDraggable = false;
-				}
-			}
+			childRow.setAttribute(REST_OPACITY, childRow.style.opacity);
+			this.rowRenderEntries.set(childRow, { ...entry, rowEl: childRow });
+			/** The ticket as the row shows it now (the row stays when its ticket changes). */
+			const shownChild = () => this.rowRenderEntries.get(childRow)?.child ?? child;
 
 			if (isDraggable) {
 				childRow.draggable = true;
@@ -3240,10 +3408,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 						e.dataTransfer.effectAllowed = 'copy';
 					}
 					childRow.style.opacity = '0.5';
+					childRow.setAttribute(DRAGGING, '1');
 				};
-				const restingOpacity = childRow.style.opacity;
 				childRow.ondragend = () => {
-					childRow.style.opacity = restingOpacity;
+					childRow.removeAttribute(DRAGGING);
+					childRow.style.opacity = childRow.getAttribute(REST_OPACITY) ?? '';
 				};
 			}
 
@@ -3251,18 +3420,20 @@ export class MainWorkspaceViewPane extends ViewPane {
 			// ticket goes to the folder's nearest ticket); removed tickets take no drops
 			if (!isRemoved) {
 				const dropKind = child.type === 'file' ? 'file' : child.type === 'folder' ? 'folder' : 'ticket';
-				attachQuickNoteDropTarget(childRow, () => ({
-					uri: child.uri.toString(),
-					kind: dropKind,
-					ticketType: dropKind === 'ticket' ? child.type : undefined,
-					label: dropKind === 'ticket' ? (child.ticketId || child.code || child.name) : child.name
-				}), this.commandService);
+				attachQuickNoteDropTarget(childRow, () => {
+					const child = shownChild();
+					return {
+						uri: child.uri.toString(),
+						kind: dropKind,
+						ticketType: dropKind === 'ticket' ? child.type : undefined,
+						label: dropKind === 'ticket' ? (child.ticketId || child.code || child.name) : child.name
+					};
+				}, this.commandService);
 			}
 
 			if (isChildSelected) {
 				childRow.style.backgroundColor = 'rgba(56, 189, 248, 0.25)';
 				childRow.style.border = '1px solid #38bdf8';
-				this.targetSelectedElement = childRow;
 			} else {
 				childRow.style.backgroundColor = 'transparent';
 				childRow.style.border = '1px solid transparent';
@@ -3283,6 +3454,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			childRow.oncontextmenu = async (e) => {
 				e.preventDefault();
 				e.stopPropagation();
+				const child = shownChild();
+				const categoryNow = (item: IWorkspaceChildItem) => this.renderedOrder.find(r => r.child === item)?.statusCategory;
+				const isRemovedNow = categoryNow(child) === 'Removed';
 
 				if (!this.selectedItemIds.has(canonicalChildId)) {
 					this.selectedWorkspaceId = parentWsId;
@@ -3334,7 +3508,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				// CI-75: run a ticket (like its Run button) or a ticket and its children (deepest first), as the User
 				const childTypeLower = String(child.type).toLowerCase();
-				if (selectedChildren.length <= 1 && isDirectory && child.type !== 'file' && child.type !== 'folder' && childTypeLower !== 'workspace' && childTypeLower !== 'workflow' && !isSubWorkflowTicketType(child.type) && !isRemoved && !(child.status && categoryOf(child, child.status) === 'Removed')) {
+				if (selectedChildren.length <= 1 && isDirectory && child.type !== 'file' && child.type !== 'folder' && childTypeLower !== 'workspace' && childTypeLower !== 'workflow' && !isSubWorkflowTicketType(child.type) && !isRemoved && !isRemovedNow) {
 					const runOne = new Action('run_ticket', 'Run Ticket', ThemeIcon.asClassName(Codicon.play), true, async () => {
 						await this.commandService.executeCommand('anyagent.workspacesExplorer.runTicket', child.uri, realTicketId);
 					});
@@ -3435,7 +3609,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					);
 				}
 
-				const isRemovedTicket = (item: IWorkspaceChildItem) => item.type !== 'file' && item.type !== 'folder' && !!item.status && categoryOf(item, item.status) === 'Removed';
+				const isRemovedTicket = (item: IWorkspaceChildItem) => item.type !== 'file' && item.type !== 'folder' && categoryNow(item) === 'Removed';
 				if (isRemoved || isRemovedTicket(child)) {
 					const restoreTargets = selectedChildren.length > 1 ? selectedChildren.filter(isRemovedTicket) : [child];
 					const restoreLabel = restoreTargets.length > 1 ? `Restore Selected (${restoreTargets.length} Tickets)` : 'Restore Ticket (Reactivate to Active)';
@@ -3543,21 +3717,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 				childIcon.style.opacity = '0.7';
 			} else {
 				// UI-48: the type visual is shared with the "Run Ticket and Its Children" tab
-				const visual = resolveTicketTypeVisual(child.type, customModulesMap);
+				const visual = typeVisual!;
 				childIcon = append(childLeft, $('span' + ThemeIcon.asCSSSelector(visual.icon)));
 				childIcon.style.color = visual.color;
 				badgeText = visual.badgeText;
 				badgeBg = visual.badgeBg;
 				badgeFg = visual.badgeFg;
 			}
-
-			const childSnapshot = this.workspacesExplorerService.getMetadataSnapshot(child.uri);
-			const childTicketId = child.ticketId || childSnapshot?.ticketId || child.code || child.name;
-			const childTitle = child.title || childSnapshot?.title || '';
-			const isTicketEntity = child.type !== 'folder' && child.type !== 'file';
-			const childDisplayText = isTicketEntity
-				? (childTitle || childTicketId || child.name)
-				: ((childTitle && childTitle !== childTicketId) ? `${childTicketId} ${childTitle}` : (childTicketId || child.name));
 
 			const childTitleSpan = append(childLeft, $('span', {
 				style: 'font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0;'
@@ -3569,27 +3735,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 				: runFolderText
 					? `Run folder: ${runFolderText}. The tickets and files this run of the workflow produced. (${child.uri.fsPath})`
 					: `${childDisplayText} (${child.uri.fsPath})`;
-			const filterPathText = isFilterPath ? describeFilterPathRow(child.status, filterVerdict.matchingBelow) : undefined;
 			if (filterPathText) {
 				childTitleSpan.title = `${filterPathText}\n${childTitleSpan.title}`;
 				childRow.title = filterPathText;
 			}
 
 			// UI-17: visible descendant tickets of this ticket, as a muted pill right after the title
-			let childCountSig = '';
-			if (isTicketEntity && isDirectory) {
-				childCountSig = `${this._appendTicketFailureMarker(childLeft, child.uri)}|${this._appendIndependentMarker(childLeft, child)}|${this._appendChildCountPill(childLeft, child.uri, childTicketId && childTicketId !== childDisplayText ? `${childTicketId} ${childDisplayText}` : childDisplayText)}`;
-				if (childLeft.lastElementChild !== childTitleSpan) {
-					childTitleSpan.style.flex = '0 1 auto';
-				}
+			failureMarker?.append(childLeft);
+			if (showsIndependent) {
+				this._appendIndependentMarker(childLeft);
+			}
+			countPill?.append(childLeft);
+			if (childLeft.lastElementChild !== childTitleSpan) {
+				childTitleSpan.style.flex = '0 1 auto';
 			}
 
-			// UI-21: a search result whose status category is hidden by the funnel is still shown, with a hint
-			let hiddenByFilterHint = false;
-			// UI-170: also a problem ticket (or its path) in "Show only these", and a ticket shown for now from a problem list
-			const isRevealed = filterVerdict?.role === 'revealed';
-			if ((search || isRevealed) && isTicketEntity && child.status && isHiddenByStatusFilter(this._hiddenStatusCategories, child.status, categoryOf(child, child.status))) {
-				hiddenByFilterHint = true;
+			if (hiddenByFilterHint) {
 				// UI-170: the hint gives way first in a narrow tree (the title keeps its room); the full text is in the tooltip
 				const hint = append(childLeft, $(isRevealed ? 'span.ticket-search-hidden-hint.ticket-revealed-hint' : 'span.ticket-search-hidden-hint', { style: 'flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-style: italic; color: var(--vscode-descriptionForeground);' }, isRevealed ? '(shown for now)' : '(hidden by filter)'));
 				hint.title = `${describeStatusFilter(this._hiddenStatusCategories)}. ${isRevealed
@@ -3601,7 +3762,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			// Ticket labels (UI-13): small colored chips after the title; the title keeps priority when space is short
-			const childLabels = isTicketEntity ? (child.labels || []) : [];
 			if (childLabels.length > 0) {
 				childTitleSpan.style.flex = '0 1 auto';
 				appendTicketLabelChips(childLeft, childLabels, workspaceLabels);
@@ -3614,13 +3774,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			childRight.style.gap = '4px';
 			childRight.style.flexShrink = '0';
 
-			// UI-15: the ticket's status as a compact chip colored by its category; UI-65: every ticket row has a chip
-			// (no Status line: an explicit "No status")
-			const statusChipModel = isTicketEntity ? resolveTicketStatusChip(child.status, { getCategory: s => categoryOf(child, s ?? '') }) : undefined;
-			const statusCategory = statusChipModel?.category;
-			// UI-50: while the ticket runs, the Running chip replaces the status chip (live, never written to ticket.md)
-			const liveRun = isTicketEntity ? this.runActivityService.getLiveRun(child.uri) : undefined;
-			const liveChip = liveRun ? liveRunChipInput(liveRun, true) : undefined;
 			if (liveChip) {
 				appendTicketRunningChip(childRight, liveChip);
 			} else if (statusChipModel && statusCategory) {
@@ -3656,11 +3809,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 					this.showCreateResourceModal(child.uri, child.name);
 				};
 			}
-
-			childRow.setAttribute(
-				'data-visual-sig',
-				`${isDirectory ? (isExpanded ? 'exp' : 'col') : 'leaf'}|${depth}|${child.type}|${childDisplayText}|${childTicketId}|${badgeText}|${badgeBg}|${badgeFg}|${childIcon.className}|${childIcon.style.color}|${isRemoved ? '1' : '0'}|${isDraggable ? '1' : '0'}|${childLabels.map(l => `${l}:${getLabelColor(workspaceLabels, l)}`).join(',')}|${child.status || ''}:${statusCategory || ''}|${liveChip ? `run:${liveChip.text}:${liveChip.tooltip}` : ''}|${childCountSig}|${searchMatch ? `m:${search!.result.query}` : search ? 'a' : ''}${hiddenByFilterHint ? (filterVerdict?.role === 'revealed' ? ':r' : ':h') : ''}|${search?.problems ? 'p' : ''}|${filterPathText ?? ''}`
-			);
 
 			// Single Click / Cmd+Click (multi-select) / Shift+Click (range-select)
 			childRow.onclick = async (e: MouseEvent) => {
@@ -3762,16 +3910,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				}
 			};
 
-			// If directory is expanded, recursively render sub-tree container
-			if (isExpanded) {
-				const subContainer = append(parentContainer, $('.sub-children-container'));
-				subContainer.setAttribute('data-sync-key', `sub:${canonicalChildId}`);
-				subContainer.setAttribute('data-sync-container', '1');
-				subContainer.style.display = 'flex';
-				subContainer.style.flexDirection = 'column';
-				subContainer.style.gap = '2px';
-				await this.renderChildrenTree(subContainer, child.uri, parentWsId, depth + 1, currentVersion, customModulesMap);
-			}
+			await renderBelow();
 		}
 
 		appendHiddenLine();

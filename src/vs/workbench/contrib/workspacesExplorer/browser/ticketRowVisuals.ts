@@ -170,6 +170,11 @@ export function appendTicketMarker(container: HTMLElement, selector: string, ico
 	return marker;
 }
 
+/** The signature {@link appendTicketResultMarker} returns, without building anything. */
+export function ticketResultMarkerSignature(failureText: string | undefined, checkRun: { readonly state: 'passed' | 'failed' | 'notRun'; readonly tooltip: string } | undefined): string {
+	return failureText ? `fail:${failureText}` : !checkRun || checkRun.state === 'failed' ? '' : `check:${checkRun.state}:${checkRun.tooltip}`;
+}
+
 /** UI-20 / UI-23: the failure marker, else the Check result (passed check / not-run circle). Returns a signature. */
 export function appendTicketResultMarker(container: HTMLElement, failureText: string | undefined, checkRun: { readonly state: 'passed' | 'failed' | 'notRun'; readonly tooltip: string } | undefined): string {
 	if (failureText) {
