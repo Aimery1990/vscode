@@ -38,7 +38,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 		}, earlier));
 		return { b, ran };
 	}
-	const NOT_SEEN = 'The check did not see it in a run of its own';
+	const NOT_SEEN = 'The check has nothing that shows this';
 
 	test('called right from the files the work left behind: asked for once more, then not checked, and never done', async () => {
 		const facts = (call: number) => ({ right: [{ case: '1.1', call, quote: 'plays: true' }, { case: '2.1', call, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, { ...REST, call }] });
@@ -100,7 +100,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 		const { b } = bench({ look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It may not play' }], right: [{ case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, REST] } : act(attempt(CHECK), read('help.md')) });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([b.count('T1'), b.count('look')], [2, 3]);
-		assert.match(r.finalText, /Not checked:\n- The player plays by itself: not tried in a real run; the AI suspects: It may not play/);
+		assert.match(r.finalText, /Not checked:\n- The player plays by itself: the check did not see this happen, it only suspects: It may not play/);
 		assert.doesNotMatch(r.finalText, /Not finished/);
 	});
 
@@ -145,13 +145,13 @@ suite('AI-85 only what the check saw itself counts', () => {
 		const { b } = corrected('half', { seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }], wrong: [{ n: 2, what: 'It cannot be stopped', quote: 'stops: false' }, { n: 3, what: 'It cannot be stopped', quote: 'stops: false' }] }) });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([b.story('got').slice(4), b.story('end')], [['got T1/S1/C1 pass', 'got T1/S1/C2 fail', 'got T1/S1/C3 pass', 'got T1/S1/C4 fail'], ['end not_done']]);
-		assert.match(r.finalText, /It was right before the corrections: It cannot be stopped/);
+		assert.match(r.finalText, /The first check passed this\. After the corrections: It cannot be stopped/);
 		assert.match(b.story('judge').at(-1)!, /partial/);
 	});
 
 	test('a verdict on another line that no output shows, and a command that does not end any more: not checked', async () => {
 		const said = corrected('slow', { seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] }) });
-		assert.match((await said.b.run(runOneAi)).finalText, /Not checked:\n- The player plays by itself: It was wrong \(It does not play\)[^\n]*gives something else after the corrections/);
+		assert.match((await said.b.run(runOneAi)).finalText, /Not checked:\n- The player plays by itself: It was wrong \(It does not play\)[^\n]*the new result does not show whether this is right/);
 
 		let n = 0;
 		const hangs = corrected('on', {}, { runCheck: async () => ({ exitCode: n ? 124 : 0, output: PLAYER.off, ms: 1, changed: [], ...(n++ ? { timedOut: true } : {}) }) });
@@ -174,7 +174,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.deepStrictEqual([now.r.finalText, now.b.count('look')], ['It plays now.', 2]);
 		const old = await looks(() => Math.floor(Date.now() / 1000) - 3600);
 		assert.match(old.b.sent.join('\n'), /call 2 \(it shows only what stands in the file, nothing of what the work does: no command of yours made this picture\)/);
-		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself$/);
+		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself\n\n"Not checked"/);
 	});
 
 	test('Continue: a case that is seen by looking stays one', async () => {
@@ -442,7 +442,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.deepStrictEqual(await run('corrected'), ['Now it really plays.', 1]);
 		const [text, out] = await run('wrong');
 		assert.strictEqual(out, 0);
-		assert.match(String(text), /Not checked:\n- The old timer is never stopped: not tried in a real run; the AI only suspects it$/);
+		assert.match(String(text), /Not checked:\n- The old timer is never stopped: the check only suspects this, it did not see it happen\n/);
 	});
 
 	test('nothing ran for what the work does: its own check has to run here, once, also when files were changed after it', async () => {
@@ -594,7 +594,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 		const { b } = bench({ look: () => { throw new Error('HTTP 400'); }, work: [act(write('player.js', 'on')), say('It plays now.')] }, {}, first.store.events);
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([b.story('got').slice(-4), b.story('end').at(-1)], [['got T1/S1/C1 not_run', 'got T1/S1/C2 not_run', 'got T1/S1/C3 not_run', 'got T1/S1/C4 not_run'], 'end done']);
-		assert.match(r.finalText, /Not checked:\n- Nobody else looked at the finished work: [^\n]*\n- The player plays by itself: It was wrong before the last changes \(It does not play\), and nobody looked again\n- The button stops it: It was right before the last changes, and nobody looked again/);
+		assert.match(r.finalText, /Not checked:\n- Nobody else looked at the finished work: [^\n]*\n- The player plays by itself: It was wrong before the last changes \(It does not play\), and it was not checked again\n- The button stops it: It was right before the last changes, and it was not checked again/);
 	});
 
 	test('after the corrections he calls it right with a word that shows nothing: he is asked for the line once more', async () => {
@@ -659,7 +659,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 		const last = await goesOn(stopped.b, noLook, [say('It is right so.')]);
 		assert.deepStrictEqual([last.got, last.end], [['not_run', 'not_run', 'not_run', 'not_run'], 'end done']);
 		const { text } = await goesOn(last.b, noLook, [say('It is right so.')]);
-		assert.match(text, /\n- The player plays by itself: It was wrong before the last changes \(It does not play\), and nobody looked again\n- The button stops it: It was right before/);
+		assert.match(text, /\n- The player plays by itself: It was wrong before the last changes \(It does not play\), and it was not checked again\n- The button stops it: It was right before/);
 	});
 
 	test('the AI breaks off in the middle of its corrections: that is not finished, and Continue goes on', async () => {

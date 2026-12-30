@@ -85,17 +85,17 @@ const DIFF_CHARS = 60_000;
 const NOTE_CHANGES_MS = 120_000;
 /** A command that took so long is not run a second time on the same files: what came out the first time counts. */
 const SLOW_MS = 10_000;
-const NO_OLD = 'Nobody saw what came out before the work, so nobody knows whether it is the same';
-const NOT_SEEN = 'It was only read, and nothing that came out shows it';
+const NO_OLD = 'The check did not compare this with the version from before the work';
+const NOT_SEEN = 'The check only read about this, it did not see it happen';
 /** AI-85 */
-const CHANGED_SINCE = 'The check thought that this is wrong, but it did not see it in a run of its own, and it was changed after that';
-const OLD_PICTURE = 'It was seen in a picture from before the corrections';
-const STOPPED = 'Stopped before anybody could tell';
+const CHANGED_SINCE = 'The check thought this was wrong, but it did not see it happen, and it was changed after that';
+const OLD_PICTURE = 'The check saw this only in a picture from before the corrections';
+const STOPPED = 'The run stopped before this was checked';
 /** AI-86 */
 const CUT_OFF = 'The AI stopped in the middle of its corrections';
 const wasWrong = (r: IJobRequirement) => r.now === 'not_checked' && !!r.why?.startsWith(WAS_WRONG);
 /** What is said of a result from before the last changes. */
-const outdated = (isWrong: boolean, why: string | undefined) => `${isWrong ? WAS_WRONG : 'It was right before the last changes'}${why ? ` (${why})` : ''}, and nobody looked again`;
+const outdated = (isWrong: boolean, why: string | undefined) => `${isWrong ? WAS_WRONG : 'It was right before the last changes'}${why ? ` (${why})` : ''}, and it was not checked again`;
 /** A commit, a tag: no file of the project shows it. */
 const writesGit = (command: string) => classifyCommand(command).segments.some(s => s.name === 'git' && classifyCommand(command.slice(s.words[0].s, s.end)).kind !== 'read');
 const hasChanged = (a: IJobAttempt) => a.files.length > 0 || a.actions.some(x => !!x.changed?.length || x.tool === RUN_COMMAND_TOOL && (x.state === 'ok' || x.state === 'failed') && writesGit(x.on));
@@ -1704,7 +1704,7 @@ class OneAi {
 				t.why = now === undefined || now.is === 'wrong' ? this.maybe(t.finding) : CHANGED_SINCE;
 			} else if (t.is === 'wrong') {
 				t.is = now?.is === 'command' ? 'open' : 'wrong';
-				t.why = now?.is === 'command' ? `the command that showed it cannot tell${now.why ? `: ${now.why}` : ''}` : undefined;
+				t.why = now?.is === 'command' ? `the command that showed the fault does not test this${now.why ? `: ${now.why}` : ''}` : undefined;
 			} else if (t.finding.isDoubt) {
 				t.is = now?.is === 'corrected' || now?.is === 'right' ? 'right' : 'open';
 				t.why = t.is === 'right' ? now?.why : DISAGREE;
@@ -1741,11 +1741,11 @@ class OneAi {
 			const [now, by] = [again.get(id), evidence.get(id)];
 			if (now) {
 				broken += now.is === 'wrong' ? 1 : 0;
-				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `It was right before the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
+				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `The first check passed this. After the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
 			} else if (wrong.length) {
 				this.got(id, 'fail', what(wrong), shown(wrong));
 			} else if (open.length) {
-				this.got(id, 'not_run', open.every(t => t.why === DISAGREE) ? `${DISAGREE}: ${what(open)}` : `It was wrong${isFault ? '' : ` (${what(open)})`}. ${isChanged ? 'Something was changed after that, and nobody' : 'Nobody'} could try whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
+				this.got(id, 'not_run', open.every(t => t.why === DISAGREE) ? `${DISAGREE}: ${what(open)}` : `It was wrong${isFault ? '' : ` (${what(open)})`}. ${isChanged ? 'Something was changed after that, but the' : 'The'} check could not see whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
 			} else if (mine.length) {
 				this.got(id, 'pass', undefined, shown(mine));
 			} else if (seen !== undefined) {
@@ -1834,7 +1834,7 @@ class OneAi {
 		ask.forEach(({ at }, i) => {
 			const [v, by] = [said?.get(i + 1), shownBy(i)];
 			all[at] = v && v.is !== 'not_shown' && typeof by === 'object' ? { is: v.is, evidence: by, ...(v.is === 'wrong' ? { why: v.what || by.quote } : {}) }
-				: { is: 'open', why: token.isCancellationRequested ? STOPPED : 'The same command gives something else after the corrections, and it does not show whether this is right' + (v?.is === 'not_shown' && v.what ? `: ${v.what}` : '') };
+				: { is: 'open', why: token.isCancellationRequested ? STOPPED : 'The corrections changed what the check saw here, and the new result does not show whether this is right' + (v?.is === 'not_shown' && v.what ? `: ${v.what}` : '') };
 		});
 		return all;
 	}
@@ -1903,7 +1903,7 @@ class OneAi {
 			return await this.isSamePicture(call, calls, ran, token) ? call : OLD_PICTURE;
 		}
 		if (!call.from && printedFolder(call, calls, p => this.isInWork(p)) !== undefined) {
-			return 'It ran in a temporary folder from before the corrections';
+			return 'The check saw this in a temporary copy from before the corrections';
 		}
 		const not = await this.prepare(call, calls, ran, token);
 		if (not !== undefined) {
@@ -1927,7 +1927,7 @@ class OneAi {
 		if (!call.isCommand) {
 			const at = Date.now();
 			const read = await this.host.read({ id: this.newId(AGAIN, `${call.no}`), name: call.tool!, args: Object.fromEntries(Object.entries(call.args ?? {}).map(([k, v]) => [k, typeof v === 'string' ? here(v) : v])) }, token);
-			return read.isError || read.blocked ? `After the corrections nobody could look there: ${oneLine(read.text, 200)}` : { ...call, text: lookedAt(read.text), at, ms: Date.now() - at };
+			return read.isError || read.blocked ? `This could not be read again after the corrections: ${oneLine(read.text, 200)}` : { ...call, text: lookedAt(read.text), at, ms: Date.now() - at };
 		}
 		const once = await this.withItsFiles(call, here(call.what), call.text, cases, seconds, calls, ran, token);
 		if (typeof once === 'string') {

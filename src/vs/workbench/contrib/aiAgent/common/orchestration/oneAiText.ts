@@ -916,6 +916,8 @@ export const quoteAgain = (bare: readonly { readonly n: number; readonly why: st
 export const NOBODY_LOOKED = 'Nobody else looked at the finished work';
 /** What the AI reads each time a command is refused that changes something. */
 export const GO_ON_WITHOUT = 'Run commands is off for this card: a build, a test or a commit does not run here. Do not ask for another one. Write everything that can be written without it, read your changes through once, then give your final answer and say what was not built, tested or committed.';
+/** What the user can do about it. */
+const TRY_IT = '"Not checked" does not mean wrong. Try what matters to you.';
 /** So many cases are named that were not checked. */
 const NAMED = 8;
 
@@ -943,6 +945,6 @@ export function oneAiAnswer(text: string, job: IJob, step: IJobStep): string {
 		unseen ? `${unseen} The end of this answer names what.${stopped ? ` ${stopped}` : ''}` : '',
 		text.trim(),
 		open.length ? `Not finished:\n${bullets(open)}` : '',
-		unchecked.length || nobody.length ? `Not checked:\n${bullets([...nobody, ...more.length ? unchecked.slice(0, NAMED) : unchecked, ...more])}` : ''
+		unchecked.length || nobody.length ? `Not checked:\n${bullets([...nobody, ...more.length ? unchecked.slice(0, NAMED) : unchecked, ...more])}\n\n${TRY_IT}` : ''
 	].filter(x => x).join('\n\n');
 }

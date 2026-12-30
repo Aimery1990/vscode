@@ -53,7 +53,7 @@ suite('AI-86 a run that fails says clearly what failed', () => {
 			'Failed. 1 of the 3 things you asked for does not work completely, and 1 could not be checked. 1 other thing is wrong now.', '',
 			'Does not work:', '- The first reading plays by itself (1 of 3 cases)', '  - A second reading in the same window plays: It stays at 0:00', '',
 			'Also wrong now:', '- The old timer is never stopped', '',
-			'Not checked:', '- The first reading plays by itself (1 of 3 cases)', '  - A clip that is ready after 8 s plays', '- Opening it again plays nothing', '  - After a restart nothing plays: not tried in a real run; the AI suspects: it plays from 4.68 s'
+			'Not checked:', '- The first reading plays by itself (1 of 3 cases)', '  - A clip that is ready after 8 s plays', '- Opening it again plays nothing', '  - After a restart nothing plays: the check did not see this happen, it only suspects: it plays from 4.68 s'
 		].join('\n'));
 	});
 
@@ -122,15 +122,15 @@ suite('AI-86 a run that fails says clearly what failed', () => {
 			caseInWords('Also found: The timer ticks on', 'not_run', MAYBE_WRONG), caseInWords('Also found: The timer ticks on', 'not_run', `${MAYBE_WRONG}: The timer ticks on`), caseInWords('This does not happen: The timer ticks on', 'fail', 'It still ticks'),
 			caseInWords('This does not happen: The timer ...', 'fail', 'The timer ticks on for ever'), caseInWords('It plays', 'not_run', `${MAYBE_WRONG}: It is silent`), caseInWords('It plays', 'not_run', NOT_SHOWN),
 			caseInWords('Also found: It crashes when the file is empty', 'fail', 'It crashes when the file is missing'), caseInWords('Also found: It crashes when the file is empty', 'not_run', 'could not be tried: there is no such file'),
-			caseInWords('Also found: It crashes', 'not_run', 'It was wrong before the last changes, and nobody looked again')
+			caseInWords('Also found: It crashes', 'not_run', 'It was wrong before the last changes, and it was not checked again')
 		], [
-			{ text: 'The timer ticks on', why: 'not tried in a real run; the AI only suspects it' }, { text: 'The timer ticks on', why: 'not tried in a real run; the AI only suspects it' }, { text: 'The timer ticks on', why: 'It still ticks' },
-			{ text: 'The timer ticks on for ever' }, { text: 'It plays', why: 'not tried in a real run; the AI suspects: It is silent' }, { text: 'It plays' },
-			{ text: 'It crashes when the file is missing' }, { text: 'It crashes when the file is empty', why: 'not tried in a real run; the AI only suspects it' },
-			{ text: 'It crashes', why: 'It was wrong before the last changes, and nobody looked again' }
+			{ text: 'The timer ticks on', why: 'the check only suspects this, it did not see it happen' }, { text: 'The timer ticks on', why: 'the check only suspects this, it did not see it happen' }, { text: 'The timer ticks on', why: 'It still ticks' },
+			{ text: 'The timer ticks on for ever' }, { text: 'It plays', why: 'the check did not see this happen, it only suspects: It is silent' }, { text: 'It plays' },
+			{ text: 'It crashes when the file is missing' }, { text: 'It crashes when the file is empty', why: 'the check only suspects this, it did not see it happen' },
+			{ text: 'It crashes', why: 'It was wrong before the last changes, and it was not checked again' }
 		]);
 		const long = 'The timer ticks on '.repeat(40).trim();
-		assert.match(outcomeText(runOutcome(jobOf([['One', ['It is red', 'fail', 'It is blue']], ['Nothing else is wrong', [`Also found: ${long}`, 'not_run', MAYBE_WRONG]]]))!), /ticks[^\n]*\.\.\.: not tried in a real run; the AI only suspects it$/);
+		assert.match(outcomeText(runOutcome(jobOf([['One', ['It is red', 'fail', 'It is blue']], ['Nothing else is wrong', [`Also found: ${long}`, 'not_run', MAYBE_WRONG]]]))!), /ticks[^\n]*\.\.\.: the check only suspects this, it did not see it happen$/);
 	});
 
 	test('a requirement that is not met without a case that says so is named all the same', () => {

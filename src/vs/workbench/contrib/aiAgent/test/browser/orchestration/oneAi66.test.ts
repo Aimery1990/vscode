@@ -355,7 +355,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		};
 		assert.deepStrictEqual(await run({ other: [], nothing_seen: [], unchanged: [{ case: '1.2', files: ['sum.txt'] }] }), { finalText: 'It is red now.', looks: 2, compared: 1 });
 		const open = await run({ other: [], nothing_seen: ['1.2'] });
-		assert.deepStrictEqual([open.looks, open.finalText], [3, '1 of the 2 things you asked for could not be checked completely. The end of this answer names what.\n\nIt is red now.\n\nNot checked:\n- the sum of two: Nobody saw what came out before the work, so nobody knows whether it is the same']);
+		assert.deepStrictEqual([open.looks, open.finalText], [3, '1 of the 2 things you asked for could not be checked completely. The end of this answer names what.\n\nIt is red now.\n\nNot checked:\n- the sum of two: The check did not compare this with the version from before the work\n\n"Not checked" does not mean wrong. Try what matters to you.']);
 		// (AI-104: only called right, or with a file that was changed)
 		for (const says of [{ other: [] }, { other: [], unchanged: [{ case: '1.2', files: ['src/sum.py'] }] }]) {
 			assert.strictEqual((await run(says)).finalText, open.finalText);
@@ -368,14 +368,14 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases }] } }), look: () => ({ not_tried: cases.map((_, i) => ({ case: `1.${i + 1}`, why: 'it needs a screen' })) }), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] }
 		});
 		const lines = (await b.run(runOneAi)).finalText.split('\n');
-		assert.deepStrictEqual([lines.length, lines[5], lines.at(-1)], [14, '- button number 0: could not be tried: it needs a screen', '- and 22 more: the list of the task names them all']);
+		assert.deepStrictEqual([lines.length, lines[5], lines.at(-3)], [16, '- button number 0: could not be tried: it needs a screen', '- and 22 more: the list of the task names them all']);
 	});
 
 	test('only read in the code: it is tried once more, else it was not checked', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: () => ({ right: [{ case: '1.1', seen: 'the code sets it' }] }), compare: () => ({ other: [], nothing_seen: [{ case: '1.1' }] }), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
 		const r = await b.run(runOneAi);
 		assert.match(b.readBy('look', 1), /nothing that came out shows it: 1\.1\. /);
-		assert.deepStrictEqual([b.count('look'), r.finalText], [2, `${UNSEEN}It is red now.\n\nNot checked:\n- a.txt says red: It was only read, and nothing that came out shows it`]);
+		assert.deepStrictEqual([b.count('look'), r.finalText], [2, `${UNSEEN}It is red now.\n\nNot checked:\n- a.txt says red: The check only read about this, it did not see it happen\n\n"Not checked" does not mean wrong. Try what matters to you.`]);
 	});
 
 	test('AI-71: a command that only prints what it thinks: that is said at once, the one who compares reads no output, and it was not checked', async () => {
@@ -388,7 +388,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const { b, r } = await run(thinks);
 		assert.match(b.readBy('look', 1), /case 1\.1: the code sets it to red\n\nFor 1\.1 this command only printed words that stand in the command itself: nothing ran for it, /);
 		assert.match(b.readBy('look', 2), /Nothing shows these verdicts:[^]*- 1\.1: the line stands in the command itself: nothing ran for it/);
-		assert.strictEqual(r.finalText, `${UNSEEN}It is red now.\n\nNot checked:\n- a.txt says red`);
+		assert.strictEqual(r.finalText, `${UNSEEN}It is red now.\n\nNot checked:\n- a.txt says red\n\n"Not checked" does not mean wrong. Try what matters to you.`);
 		const ran = await run(`cat a.txt; ${thinks}`);
 		assert.doesNotMatch(ran.b.readBy('look', 1), /only printed words/);
 		assert.match(ran.b.readBy('look', 2), /- 1\.1: the line stands in the command itself/, 'what ran beside it says something else, or nothing');
@@ -407,9 +407,9 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual(await run([act(write('b.txt', 'new'))]), ['Well.', 1]);
 		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], { runCheck: undefined }, () => ({ right: [...looked.right, { case: '3.1', seen: 'x' }] })), ['Well.', 1]);
 		const all = { right: [...looked.right, { case: '3.1', seen: 'x' }] };
-		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, (_user, n) => n ? all : act(attempt('has a.txt red', true)), 'a.txt'), [`${UNSEEN2}Well.\n\nNot checked:\n- the sum of two: Nobody saw what came out before the work, so nobody knows whether it is the same`, 3], 'no copy: nobody saw it');
+		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, (_user, n) => n ? all : act(attempt('has a.txt red', true)), 'a.txt'), [`${UNSEEN2}Well.\n\nNot checked:\n- the sum of two: The check did not compare this with the version from before the work\n\n"Not checked" does not mean wrong. Try what matters to you.`, 3], 'no copy: nobody saw it');
 		const honest = { right: all.right.filter(x => x.case !== '1.2'), not_tried: [{ case: '1.2', why: 'it needs a screen' }] };
-		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, () => honest), [`${UNSEEN2}Well.\n\nNot checked:\n- the sum of two: could not be tried: it needs a screen`, 1]);
+		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, () => honest), [`${UNSEEN2}Well.\n\nNot checked:\n- the sum of two: could not be tried: it needs a screen\n\n"Not checked" does not mean wrong. Try what matters to you.`, 1]);
 	});
 
 	test('a file no copy is kept of was the new one all the time: the one who compares is told, and it is not called the same', async () => {
@@ -831,7 +831,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: () => wrong('has a.txt green'), work: { T1: [act(write('a.txt', 'green')), say('It is done.')] } });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([b.count('look'), b.count('T1')], [2, 2]);
-		assert.match(r.finalText, /Not checked:\n- a\.txt says red: not tried in a real run; the AI suspects: It says green/);
+		assert.match(r.finalText, /Not checked:\n- a\.txt says red: the check did not see this happen, it only suspects: It says green/);
 		assert.deepStrictEqual(b.commands, ['has a.txt green'], 'the same proof on the same files runs once');
 	});
 
@@ -883,7 +883,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual(states(b), ['not_met | a.txt says red: It says green', 'open | correcting | a.txt says red: It says green', 'met']);
 		const stopped: EngineBench = bench({ 'a.txt': 'blue' }, script(() => { stopped.stop.cancel(); return say('It is red now.'); }));
 		await stopped.run(runOneAi);
-		const outdated = 'It was wrong before the last changes (a.txt says red: It says green), and nobody looked again';
+		const outdated = 'It was wrong before the last changes (a.txt says red: It says green), and it was not checked again';
 		assert.deepStrictEqual([states(stopped).at(-1), stopped.story('end')], [`open | not_checked | ${outdated}`, ['end stopped']]);
 		// what was open goes on being corrected with Continue
 		const two = bench({ 'a.txt': 'green' }, { work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, {}, stopped.store.events);
@@ -1099,7 +1099,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? RIGHT : act(read('a.txt')), compare: () => ({ other: [], nothing_seen: ['1.1'] }), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } }, { runCheck: undefined });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([r.stopReason, b.commands, b.count('look'), b.story('step_state').at(-1)], ['done', [], 2, 'T1/S1 unproven']);
-		assert.strictEqual(r.finalText, 'It is red now.\n\nNot checked:\n- The finished work was only read and not tried: Run commands is off for this card');
+		assert.strictEqual(r.finalText, 'It is red now.\n\nNot checked:\n- The finished work was only read and not tried: Run commands is off for this card\n\n"Not checked" does not mean wrong. Try what matters to you.');
 		assert.match(b.sent.find(t => /HOW YOU LOOK/.test(t))!, /Everything that only shows when it is run, or that only a command can do/);
 		assert.match(b.readBy('look', 1), /red/);
 		assert.match(b.readBy('look', 0), /It is red now/);

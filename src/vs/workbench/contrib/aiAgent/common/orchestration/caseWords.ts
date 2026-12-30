@@ -16,13 +16,13 @@ export const ALSO_FOUND = 'Also found: ';
 export const NOT_THIS = 'This does not happen: ';
 /** What is wrong, when the words of a case are about a fault without a case of its own. */
 export const faultIn = (words: string) => [ALSO_FOUND, NOT_THIS].flatMap(h => words.startsWith(h) ? [words.slice(h.length)] : []).at(0);
-export const NOT_SHOWN = 'The check did not see it in a run of its own';
-export const MAYBE_WRONG = 'The check thinks that this is wrong, but it did not see it in a run of its own';
-export const SAYS_NOTHING = 'The check says nothing about it';
+export const NOT_SHOWN = 'The check has nothing that shows this';
+export const MAYBE_WRONG = 'The check thinks this is wrong, but it did not see it happen';
+export const SAYS_NOTHING = 'The check did not say anything about this';
 export const DISAGREE = 'One AI calls it right, another one does not';
 const IT_WAS = 'It was wrong';
 export const WAS_WRONG = `${IT_WAS} before the last changes`;
-const ONLY_SUSPECTED = 'not tried in a real run; the AI only suspects it';
+const ONLY_SUSPECTED = 'the check only suspects this, it did not see it happen';
 
 const TO = String.raw`(?:\s*[-\u2013]\s*\d+)?`;
 const FILE = String.raw`(?:[\w.-]*[/\\])*([\w.-]*\w\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kts?|swift|cs|cpp|cc|hp?p?|php|vue|svelte|s?css|html?|sh))`;
@@ -44,7 +44,7 @@ function whyOf(got: CaseResult, text: string, why: string | undefined): string |
 	}
 	// (never in words that read like something that was found)
 	const [is, thought] = said.startsWith(MAYBE_WRONG) ? [true, said.slice(MAYBE_WRONG.length).replace(/^:\s*/, '')] : [false, ''];
-	return !is ? said : !thought || plain(text).includes(plain(thought)) ? ONLY_SUSPECTED : `not tried in a real run; the AI suspects: ${thought}`;
+	return !is ? said : !thought || plain(text).includes(plain(thought)) ? ONLY_SUSPECTED : `the check did not see this happen, it only suspects: ${thought}`;
 }
 
 /** `got`: how it ended. No reason: it was just not tried, or the case says it already. A fault is said in the words of whoever found it. */
