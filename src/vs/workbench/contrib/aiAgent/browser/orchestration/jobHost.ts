@@ -7,6 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { AgentLoopEvent, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, IReplyWriting } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
+import { IKnownProblem, IOtherProblem } from '../../common/otherProblems.js';
 import { IJob, JobEvent, JobRole, JobStore } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { ITemporaryPlaces } from '../../common/orchestration/ownTemporary.js';
@@ -231,6 +232,8 @@ export interface IJobHost {
 	maskSecrets(text: string): string;
 	/** For checks: a look at the work after so many model turns without a report (else CONTROL.checkpointTurns). */
 	readonly lookAfterTurns?: number;
+	/** CI-313: problems beside the task that have an open ticket already, so that `sameAs` can name one. Undefined: this run makes no tickets for them. */
+	knownProblems?(): Promise<readonly IKnownProblem[]>;
 	/** The state of the work so that it can be saved while it runs (after every model turn of a worker). */
 	onProgress?(task: string, left: () => string): void;
 }
@@ -244,6 +247,8 @@ export interface IJobResult extends IAgentLoopResult {
 	readonly notReached?: string;
 	/** The accepted value of `options.answerTool`. */
 	readonly answer?: unknown;
+	/** CI-313: problems that were not asked for and that this work did not cause; masked. The card makes tickets of them. */
+	readonly otherProblems?: readonly IOtherProblem[];
 }
 
 export type RunJob = (host: IJobHost, store: JobStore, token: CancellationToken) => Promise<IJobResult>;

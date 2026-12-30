@@ -21,6 +21,8 @@ import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, CONTEXT_TOKENS_MIN, contextTokensOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { IOtherProblemsRecord, OTHER_PROBLEMS_HERE, OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
+import { cardEffortLabel, ONE_AI_MODE } from '../../aiAgent/common/thinkingLevels.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { DEFAULT_FOLD_AT_TOKENS } from '../../aiAgent/common/contextLimits.js';
 import { thingsToLookAt, withAsked } from '../../aiAgent/common/deliveryState.js';
@@ -90,6 +92,16 @@ const LIMITS_EXPLAINED: readonly string[] = [
 	'When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there.',
 	'With no limits, the run goes on until the goal is done or you press Stop.'
 ];
+/** CI-313 */
+const OTHER_PROBLEMS_EXPLAINED: readonly string[] = [
+	'1. When the agent finds a problem that is not its task, it does not repair it. When the run ends, a ticket is created for it.',
+	'2. A problem that your task asks for, or that this run caused, is still repaired.',
+	'3. Under another ticket: each new ticket gets a link (Link To) back to the ticket of this card.',
+	'4. When a later run finds the same problem again, a line is added to its ticket. No second ticket is created.',
+	'5. This works only with the thinking strength "One AI (Beta)".'
+];
+const OTHER_PROBLEMS_FIELD = 'Create tickets for other problems under';
+
 const CONCURRENT_EXPLAINED: readonly string[] = [
 	'How many tasks of one run the agent works on at the same time, at most. A larger goal is split into tasks; tasks that do not wait for each other can run together.',
 	'Tasks that change the same files are done one after the other.',
@@ -164,6 +176,14 @@ export interface IAiAgentConfigFormOptions {
 	readonly projectMap?: IProjectMapFormHost;
 	/** CI-196: the permission hint judged by meaning (cached; checked again when the goal, rules or permissions change). */
 	readonly permissionHint?: IAiAgentPermissionHintHost;
+	/** CI-313: chooses the ticket the tickets for other problems go under; undefined: there is no workspace to choose from. */
+	readonly ticketChoice?: ITicketChoiceHost;
+}
+
+/** CI-313 */
+export interface ITicketChoiceHost {
+	open(anchor: HTMLElement, current: string, picked: (ref: string) => void): void;
+	titleOf(ref: string): Promise<string | undefined>;
 }
 
 /** CI-196: what the form needs to show the permission hint. */
@@ -528,6 +548,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	}
 	refreshAutoModel();
 
+	let refreshOtherProblems = () => { };
 	// 4. Thinking strength (CI-143: the app's select, like Model and the change scope)
 	const effortBox = field(root, 'Thinking strength');
 	const effortSelect = select(effortBox, 'ai-agent-effort-select', 'Thinking strength');
@@ -542,7 +563,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		withTools: true,
 		modes: true,
 		readOnly: ro,
-		set: value => { config.agentEffort = value; emit('agentEffort'); }
+		set: value => { config.agentEffort = value; emit('agentEffort'); refreshOtherProblems(); }
 	}).refresh;
 
 	// 5. Tools the agent may use (CI-143: an inline collapsible section, collapsed by default: one header row with the
@@ -992,6 +1013,59 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		emit('agentConcurrentTasks');
 	};
 
+	// 6c. CI-313: where the tickets for problems that are not the task go
+	const problemsBox = field(root, OTHER_PROBLEMS_FIELD, undefined, { label: 'About tickets for other problems', role: 'ai-agent-other-problems-info', lines: () => OTHER_PROBLEMS_EXPLAINED });
+	const problemsSelect = select(problemsBox, 'ai-agent-other-problems-select', OTHER_PROBLEMS_FIELD);
+	const CHOOSE = 'choose';
+	let chosenTitle = '';
+	refreshOtherProblems = () => {
+		const place = config.agentOtherProblems ?? fb.agentOtherProblems ?? AI_AGENT_DEFAULTS.agentOtherProblems;
+		const isTicket = place !== OTHER_PROBLEMS_HERE && place !== OTHER_PROBLEMS_OFF;
+		clearNode(problemsSelect);
+		append(problemsSelect, $('option', { value: OTHER_PROBLEMS_HERE }, options.inWorkflowNode ? 'The ticket of this workflow' : 'This ticket'));
+		if (isTicket) {
+			append(problemsSelect, $('option', { value: place }, `${place}${chosenTitle ? ` · ${chosenTitle}` : ''}`));
+		}
+		if (options.ticketChoice) {
+			append(problemsSelect, $('option', { value: CHOOSE }, isTicket ? 'Choose a different ticket...' : 'Choose another ticket...'));
+		}
+		append(problemsSelect, $('option', { value: OTHER_PROBLEMS_OFF }, 'Do not create'));
+		problemsSelect.value = place;
+		const usable = (config.agentEffort ?? fb.agentEffort ?? AI_AGENT_DEFAULTS.agentEffort) === ONE_AI_MODE;
+		problemsSelect.disabled = ro || !usable;
+		problemsSelect.title = usable ? '' : `Works only with the thinking strength "${cardEffortLabel(ONE_AI_MODE)}".`;
+	};
+	const loadChosenTitle = () => {
+		const place = config.agentOtherProblems ?? fb.agentOtherProblems;
+		chosenTitle = '';
+		if (place && place !== OTHER_PROBLEMS_HERE && place !== OTHER_PROBLEMS_OFF) {
+			options.ticketChoice?.titleOf(place).then(title => {
+				if (title && (config.agentOtherProblems ?? fb.agentOtherProblems) === place) {
+					chosenTitle = title;
+					refreshOtherProblems();
+				}
+			}, () => { /* the ID says enough */ });
+		}
+	};
+	const setProblemsPlace = (place: string) => {
+		config.agentOtherProblems = place;
+		loadChosenTitle();
+		refreshOtherProblems();
+		emit('agentOtherProblems');
+	};
+	problemsSelect.onchange = () => {
+		const picked = problemsSelect.value;
+		if (picked === CHOOSE) {
+			// (the list shows the saved choice until another one is made)
+			refreshOtherProblems();
+			options.ticketChoice?.open(problemsSelect, problemsSelect.value === OTHER_PROBLEMS_HERE || problemsSelect.value === OTHER_PROBLEMS_OFF ? '' : problemsSelect.value, setProblemsPlace);
+			return;
+		}
+		setProblemsPlace(picked);
+	};
+	loadChosenTitle();
+	refreshOtherProblems();
+
 	// 7. Answer format (CI-143: the app's select)
 	const formatBox = field(root, 'Answer format', undefined, { label: 'About the answer format', role: 'ai-agent-format-info', lines: () => FORMAT_EXPLAINED });
 	const formatSelect = select(formatBox, 'ai-agent-format-select', 'Answer format');
@@ -1218,6 +1292,21 @@ function changesPart(view: IRunView, changes: readonly IAiAgentChange[]): IKeyed
 			}
 		}
 	};
+}
+
+/** CI-313: the tickets made for problems that were not the task, each opens its ticket; and what did not go as the setting says. */
+function otherProblemsPart(view: IRunView, found: IOtherProblemsRecord): HTMLElement {
+	const box = $('div.ai-agent-other-problems', { style: 'display: flex; flex-direction: column; gap: 3px; min-width: 0;' });
+	append(box, $('div', { style: LABEL_STYLE }, `Tickets for other problems (${found.tickets.length})`));
+	append(box, $('div', { style: HINT_STYLE }, 'Problems that were not the task. The agent did not repair them.'));
+	for (const t of found.tickets) {
+		append(box, changeRow(view, { kind: 'created', id: t.id, title: t.title, open: 'ticket', target: t.path, tool: '', what: t.again ? 'found again' : 'created' }));
+	}
+	for (const note of found.notes ?? []) {
+		append(box, $('div.ai-agent-other-problems-note', { style: 'display: flex; align-items: flex-start; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0; overflow-wrap: anywhere;' },
+			$(`span${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #d7ba7d); flex: none;' }), $('span', { style: 'min-width: 0;' }, note)));
+	}
+	return box;
 }
 
 function showAllPart(view: IRunView, kind: string, count: number, open: boolean): IKeyedPart {
@@ -1776,6 +1865,12 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 				running: state.running
 			})
 		});
+	}
+
+	// CI-313: the tickets for the problems that were not the task (an own part below the job: nothing above it moves)
+	const other = rec?.otherProblems;
+	if (other) {
+		parts.push(still('otherProblems', objectSig(other), () => otherProblemsPart(view, other)));
 	}
 
 	// 2. the notes

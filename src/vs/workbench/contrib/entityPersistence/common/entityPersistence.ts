@@ -841,6 +841,8 @@ export interface ICustomField {
 	agentConcurrentTasks?: number;
 	/** AI-98: AI Agent: "Context size": the tokens at which its earlier steps are folded into notes (0 or missing: Default). */
 	agentContextTokens?: number;
+	/** CI-313: AI Agent: "Create tickets for other problems under": 'this' (or missing), 'none', or a ticket ID. */
+	agentOtherProblems?: string;
 	/**
 	 * AI Prompt card: "Use memory" (default off; CI-197: the full text of the saved memories is sent before the prompt).
 	 * AI Agent card: the old "Use workspace memory" switch (CI-163 / CI-194), only read: CI-197 turns it into the "Read
