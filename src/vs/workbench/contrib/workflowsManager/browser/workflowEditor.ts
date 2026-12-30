@@ -25,6 +25,8 @@ import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../co
 import { canvasFileOpenErrorMessage } from '../common/workflowCanvasFile.js';
 import { clearComponentResults, COMPONENT_RESULT_MERGE_KEYS, dropResultsOfRemovedRuns } from '../common/componentLastResults.js';
 import { serializeFlowchart } from '../common/workflowTransientFields.js';
+import { adoptInPlace, applyOutsideChange, CanvasHistoryStack, hasStep, isUnedited, noteOutsideChange, sameContent, takeStep } from '../common/canvasHistory.js';
+import { drawInPlace, placeKept, takeOverAll, takeOverLook } from './keepElements.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
@@ -309,6 +311,18 @@ interface IWfNodeDom {
 	readonly pills: HTMLElement[];
 	/** Pipeline capsules (the elements carrying `data-pipeline-step-idx`), in document order. */
 	readonly capsules: HTMLElement[];
+	/** UI-265: what the handlers of this element work with; the element can stay only while these are the same. */
+	sources: readonly unknown[];
+	/** Its run badges (failed, waiting for a person). */
+	badges: readonly HTMLElement[];
+}
+
+/** The elements of one line on the canvas, and what their handlers work with (UI-265). */
+interface IWfLinkDom {
+	readonly sources: readonly unknown[];
+	readonly lines: readonly SVGPathElement[];
+	readonly overlays: readonly HTMLElement[];
+	readonly label?: HTMLElement;
 }
 
 /** Rendered node DOM by node element, across all open workflow editors (drag & drop between split editors). */
@@ -721,8 +735,16 @@ export class WorkflowEditor extends EditorPane {
 	private _isPureDiagram: boolean = false;
 
 	// Undo / Redo History Stack
-	private _undoStack: string[] = [];
-	private _redoStack: string[] = [];
+	private _undoStack: CanvasHistoryStack = [];
+	private _redoStack: CanvasHistoryStack = [];
+	/** UI-265: the steps of the workflows whose tab is open but not shown here, by the input of the tab. */
+	private readonly _stepsOfInput = new WeakMap<EditorInput, { readonly undo: CanvasHistoryStack; readonly redo: CanvasHistoryStack; readonly state: string }>();
+	private _stepsInput: EditorInput | undefined;
+	/** The lines as drawn, by link (UI-265). */
+	private _linkDoms = new Map<string, IWfLinkDom>();
+	private _toolbarShown = '';
+	private _inspectorShown = '';
+	private _logsShown: { readonly runId: string; readonly logs: IWorkflowLogEntry[] } | undefined;
 	private _isUndoingOrRedoing: boolean = false;
 	private _lastSavedStateJson: string = '';
 
@@ -923,8 +945,10 @@ export class WorkflowEditor extends EditorPane {
 			fileUri: () => this._isPureDiagram ? undefined : this._flowchartJsonUri,
 			isSubWorkflow: () => !!this._subWorkflowTicket,
 			data: () => this._data,
-			hasPendingSave: () => this._saveFlowchartTimer !== null || this._hasUnsavedCanvasEdits,
+			// UI-265: a save that would write what the file already holds (drawing or opening the panel of a node fills in defaults) is no edit
+			hasPendingSave: () => (this._saveFlowchartTimer !== null || this._hasUnsavedCanvasEdits) && !isUnedited(this._lastSavedStateJson, serializeFlowchart(this._data)),
 			hasActiveInlineEditor: () => this._hasActiveInlineNodeEditor(),
+			inlineEditedNodeIds: () => this._inlineEditedNodeIds(),
 			reloadFromDisk: () => this._reloadCanvasFromDisk(),
 			saveNow: async force => {
 				this._forceNextCanvasSave = force;
@@ -1022,6 +1046,7 @@ export class WorkflowEditor extends EditorPane {
 			this._saveFlowchartTimer = null;
 			await this._flushSaveFlowchartData();
 		}
+		this._rememberHistory();
 		await super.setInput(input, options, context, token);
 		// UI-40: wait for the signed-in account (the gate loads the canvas once access is granted)
 		if (!await this._accessGate.ensureAccess(WorkflowEditor._accessResourceOf(input)) || this.input !== input) {
@@ -1116,11 +1141,9 @@ export class WorkflowEditor extends EditorPane {
 		}
 		this._peerRenderTimer = setTimeout(() => {
 			this._peerRenderTimer = undefined;
-			if (!this._canvas || this._hasActiveInlineNodeEditor()) {
-				return;
+			if (this._canvas) {
+				this._refreshCanvas();
 			}
-			this._renderNodes();
-			this._drawLinks();
 		}, 150);
 	}
 
@@ -1128,7 +1151,28 @@ export class WorkflowEditor extends EditorPane {
 		return this._workflowUri?.toString() || '';
 	}
 
-	private async _loadFlowchartData(fromDisk: boolean = false): Promise<void> {
+	/** The steps start with the canvas as loaded; back on a tab that is still open, its steps are there again (UI-265). */
+	private _startHistory(): void {
+		this._lastSavedStateJson = serializeFlowchart(this._data);
+		this._stepsInput = this.input;
+		const steps = this.input && this._stepsOfInput.get(this.input);
+		this._undoStack = steps?.undo ?? [];
+		this._redoStack = steps?.redo ?? [];
+		if (steps && !sameContent(JSON.parse(steps.state), JSON.parse(this._lastSavedStateJson))) {
+			const change = { before: steps.state, after: this._lastSavedStateJson };
+			noteOutsideChange(this._undoStack, change);
+			noteOutsideChange(this._redoStack, change);
+		}
+	}
+
+	private _rememberHistory(): void {
+		if (this._stepsInput && this._lastSavedStateJson) {
+			this._stepsOfInput.set(this._stepsInput, { undo: this._undoStack, redo: this._redoStack, state: this._lastSavedStateJson });
+			this._stepsInput = undefined;
+		}
+	}
+
+	private async _loadFlowchartData(fromDisk: boolean = false, keep?: WorkflowEditor['_data']): Promise<void> {
 		if (this._workflowUri) {
 			try {
 				await this._workflowExecutionService.loadRunsForWorkflow(this._workflowUri);
@@ -1144,9 +1188,7 @@ export class WorkflowEditor extends EditorPane {
 		if (loadedPeer) {
 			this._data = loadedPeer._data;
 			this._activeRoutingMode = this._data.routingMode || 'orthogonal';
-			this._undoStack = [];
-			this._redoStack = [];
-			this._lastSavedStateJson = serializeFlowchart(this._data);
+			this._startHistory();
 			this._rebindOpenNodeSchemaEditors();
 			return;
 		}
@@ -1293,10 +1335,22 @@ export class WorkflowEditor extends EditorPane {
 			// Migrate renamed component types (e.g. legacy 'result' -> 'output') before anything reads the graph
 			normalizeLegacyFieldTypes(this._data);
 
-			// Initialize history baseline
-			this._undoStack = [];
-			this._redoStack = [];
-			this._lastSavedStateJson = serializeFlowchart(this._data);
+			if (keep) {
+				// UI-265: what did not change stays the very object it is; the person's steps stay, with this change between them
+				const change = { before: this._lastSavedStateJson, after: serializeFlowchart(this._data) };
+				let next = this._data;
+				if (this._isDragging || this._isResizing || this._isResizingLinkLabel || this._isDraggingLinkLabel || this._isDraggingLinkSegment) {
+					// what the mouse is moving right now is not saved yet: it stays under the mouse
+					next = applyOutsideChange(next, JSON.parse(change.before), JSON.parse(serializeFlowchart(keep))) as WorkflowEditor['_data'];
+				}
+				this._data = keep;
+				adoptInPlace(keep as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+				noteOutsideChange(this._undoStack, change);
+				noteOutsideChange(this._redoStack, change);
+				this._lastSavedStateJson = change.after;
+			} else {
+				this._startHistory();
+			}
 			if (loadedFromDisk !== undefined) {
 				// CI-100: what this canvas knows of its file (its own later writes are recognised by content)
 				this._canvasSync.recordLoaded(loadedFromDisk);
@@ -1422,10 +1476,8 @@ export class WorkflowEditor extends EditorPane {
 				return;
 			}
 
-			await this._fileService.writeFile(this._flowchartJsonUri, VSBuffer.fromString(jsonStr));
-			if (!this._isPureDiagram) {
-				this._canvasSync.recordOwnWrite();
-			}
+			const fileUri = this._flowchartJsonUri;
+			await this._canvasSync.writeOwn(() => this._fileService.writeFile(fileUri, VSBuffer.fromString(jsonStr)));
 			this._hasUnsavedCanvasEdits = false;
 			// Keep other open canvases of this workflow on the same data and redraw them
 			this._syncPeerEditors();
@@ -1453,8 +1505,82 @@ export class WorkflowEditor extends EditorPane {
 			// the execution service's copy of the definition (used for runs and saves) follows the file too
 			await this._workflowExecutionService.loadSubWorkflowTicket(this._workflowUri);
 		}
-		await this._loadFlowchartData(true);
-		this._renderEditor();
+		const shown = this._canvas?.isConnected && this._lastSavedStateJson && Array.isArray(this._data?.nodes) ? this._data : undefined;
+		await this._loadFlowchartData(true, shown);
+		if (shown && this._data === shown) {
+			this._showOutsideChange();
+		} else {
+			this._renderEditor();
+		}
+	}
+
+	/** UI-265: the canvas was changed outside: what is different is put right, everything else stays where and what it is. */
+	private _showOutsideChange(): void {
+		const nodes = new Set(this._data.nodes.map(n => n.id)), links = new Set(this._data.links.map(l => l.id));
+		[...this._selectedNodeIds].filter(id => !nodes.has(id)).forEach(id => this._selectedNodeIds.delete(id));
+		[...this._selectedLinkIds].filter(id => !links.has(id)).forEach(id => this._selectedLinkIds.delete(id));
+		if (!this._isPureDiagram) {
+			this._canvasSync.refreshLockUi(this._container);
+		}
+		this._refreshToolbar();
+		this._refreshCanvas();
+		if (this._isLogDrawerOpen && this._activeDrawerTab === 'vars') {
+			this._redrawVariablesDrawer();
+		}
+	}
+
+	/** Shows the nodes and lines as they are now; for everything that happens in the background (UI-265). */
+	private _refreshCanvas(): void {
+		if (!this._hasActiveInlineNodeEditor() || this._inlineEditedNodeIds()) {
+			this._renderNodes(true);
+			this._drawLinks(true);
+		}
+	}
+
+	/** The nodes somebody is typing in; undefined when an editor is not inside a node. */
+	private _inlineEditedNodeIds(): string[] | undefined {
+		const ids: string[] = [];
+		for (const el of this._inlineNodeEditorEls) {
+			if (this._nodesContainer?.contains(el)) {
+				const dom = this._nodeDoms.find(d => d.nodeEl.contains(el));
+				if (!dom) {
+					return undefined;
+				}
+				ids.push(dom.nodeId);
+			}
+		}
+		return ids;
+	}
+
+	private _toolbarState(): string {
+		const own = this._getOwnSubWorkflowRun();
+		const active = (run: IWorkflowExecutionRun | undefined) => run && (run.status === 'running' || run.status === 'waiting_human' || run.status === 'paused') ? [run.runId, run.status === 'paused', run.fullSpeed] : undefined;
+		const run = active(own) ?? active(this._workflowUri ? this._workflowExecutionService.getActiveRun(this._workflowUri) : undefined);
+		return JSON.stringify([this._isToolbarCompact, run, this._isLogDrawerOpen, this._selectedNodeIds.size, this._canvasSync.isLocked(), this._data?.runFolders === true, this._activeLinkStyle, this._activeRoutingMode, this._activeBranchDirection]);
+	}
+
+	/** The toolbox is drawn again only when it would look different (UI-265). */
+	private _refreshToolbar(): void {
+		if (this._toolbarEl && this._toolbarShown !== this._toolbarState()) {
+			this._renderToolbar(this._toolbarEl);
+		}
+	}
+
+	private _refreshInspector(): void {
+		if (!this._inspectorEl) {
+			return;
+		}
+		const next = $('div');
+		this._renderInspector(next);
+		if (next.innerHTML !== this._inspectorShown) {
+			this._renderInspector(this._inspectorEl);
+		}
+	}
+
+	private _redrawVariablesDrawer(): void {
+		if (this._varsBodyEl) {
+			drawInPlace(this._varsBodyEl, () => this._refreshVariablesDrawer());
+		}
 	}
 
 	/** Last call-cycle error shown for this workflow (CI-38), so auto-save does not repeat it on every edit. */
@@ -1483,6 +1609,7 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	override clearInput(): void {
+		this._rememberHistory();
 		this._agentSelection.setFolder(undefined);
 		if (this._saveFlowchartTimer) {
 			clearTimeout(this._saveFlowchartTimer);
@@ -1573,7 +1700,7 @@ export class WorkflowEditor extends EditorPane {
 				const active = run.status === 'running' || run.status === 'waiting_human' || run.status === 'paused';
 				if (this._toolbarEl && active !== this._ownSubRunToolbarActive) {
 					this._ownSubRunToolbarActive = active;
-					this._renderToolbar(this._toolbarEl);
+					this._refreshToolbar();
 				}
 			}
 		}));
@@ -1581,7 +1708,7 @@ export class WorkflowEditor extends EditorPane {
 			if (run.isSubWorkflowRun) {
 				return;
 			}
-			if (this._workflowUri && (run.workflowUri === this._workflowUri.toString() || run.workflowName === this._inputNameProperty())) {
+			if (this._workflowUri && (run.workflowUri ? run.workflowUri === this._workflowUri.toString() : run.workflowName === this._inputNameProperty())) {
 				if (run.status === 'running' && this._activeDisplayRunId !== run.runId) {
 					this._activeDisplayRunId = run.runId;
 					this._clearDisplayInspectorCards();
@@ -1599,13 +1726,8 @@ export class WorkflowEditor extends EditorPane {
 
 				const isTerminalState = run.status === 'completed' || run.status === 'failed' || run.status === 'stopped' || run.status === 'idle';
 				const syncCanvasAndToolbar = () => {
-					if (!this._hasActiveInlineNodeEditor()) {
-						this._renderNodes();
-						this._drawLinks();
-					}
-					if (this._toolbarEl) {
-						this._renderToolbar(this._toolbarEl);
-					}
+					this._refreshCanvas();
+					this._refreshToolbar();
 					if (this._pipelinePanelEl && this._activePipelineNodeId) {
 						const activePipelineNode = this._nodes.find(n => n.id === this._activePipelineNodeId);
 						if (activePipelineNode) {
@@ -1632,9 +1754,9 @@ export class WorkflowEditor extends EditorPane {
 						this._refreshLogs(run);
 					}
 					if (this._activeDrawerTab === 'vars') {
-						this._refreshVariablesDrawer();
+						this._redrawVariablesDrawer();
 					} else if (this._activeDrawerTab === 'history') {
-						this._refreshHistoryDrawer();
+						this._redrawHistoryDrawer();
 					}
 				}
 			}
@@ -1663,11 +1785,7 @@ export class WorkflowEditor extends EditorPane {
 			if (!this._canvasSync.isLocked()) {
 				this._saveFlowchartData(true);
 			}
-			this._renderNodes();
-			this._drawLinks();
-			if (this._inspectorEl) {
-				this._renderInspector(this._inspectorEl);
-			}
+			this._refreshCanvas();
 		}));
 
 		this._contentDisposables.add(this._workflowExecutionService.onDidUpdateNodeComponents(({ workflowUri, nodeId, node }) => {
@@ -1713,13 +1831,7 @@ export class WorkflowEditor extends EditorPane {
 				if (this._nodeComponentRenderRaf === null) {
 					this._nodeComponentRenderRaf = this._targetWindow.requestAnimationFrame(() => {
 						this._nodeComponentRenderRaf = null;
-						if (!this._hasActiveInlineNodeEditor()) {
-							this._renderNodes();
-							this._drawLinks();
-						}
-						if (this._inspectorEl) {
-							this._renderInspector(this._inspectorEl);
-						}
+						this._refreshCanvas();
 					});
 				}
 				const schemaInput = this._nodeEditorInputsByNodeId.get(nodeId);
@@ -1763,12 +1875,12 @@ export class WorkflowEditor extends EditorPane {
 			};
 			this._contentDisposables.add(this._editorService.onDidEditorsChange(scheduleOutlineRerender));
 			this._contentDisposables.add(this._workflowExecutionService.onDidChangeSubWorkflows(() => {
-				this._renderSubWorkflowDropdown();
-				if (this._isSavingSubWorkflowCanvas || this._hasActiveInlineNodeEditor()) {
-					return;
+				if (this._subWorkflowWidgetEl && this._subWorkflowsShown !== this._subWorkflowsState()) {
+					drawInPlace(this._subWorkflowWidgetEl, () => this._renderSubWorkflowDropdown());
 				}
-				this._renderNodes();
-				this._drawLinks();
+				if (!this._isSavingSubWorkflowCanvas) {
+					this._refreshCanvas();
+				}
 			}));
 		}
 
@@ -2629,14 +2741,28 @@ export class WorkflowEditor extends EditorPane {
 			this._logCountBadgeEl.textContent = `${run.logs.length} events`;
 		}
 		if (!this._logBodyEl) { return; }
-		clearNode(this._logBodyEl);
 		const recentLogs = run.logs.length > 500 ? run.logs.slice(-500) : run.logs;
-		for (const log of recentLogs) {
+		// UI-265: lines already shown stay (with the text selected in them); only the new ones are added
+		const shown = this._logsShown?.runId === run.runId && this._logBodyEl.childElementCount === this._logsShown.logs.length ? this._logsShown.logs : undefined;
+		const from = shown?.length ? shown.indexOf(recentLogs[0]) : -1;
+		const added = shown && from >= 0 && shown.slice(from).every((log, i) => log === recentLogs[i]) ? recentLogs.slice(shown.length - from) : undefined;
+		const follow = this._autoScrollLogs && (!added || this._logsAtEnd());
+		if (!added) {
+			clearNode(this._logBodyEl);
+			this._logsShown = { runId: run.runId, logs: [] };
+		}
+		for (const log of added ?? recentLogs) {
 			this._appendLogEntry(log, false);
 		}
-		if (this._autoScrollLogs) {
+		if (follow) {
 			this._logBodyEl.scrollTop = this._logBodyEl.scrollHeight;
 		}
+	}
+
+	/** The end of the log is in view: only then new lines move it (whoever reads further up stays there). */
+	private _logsAtEnd(): boolean {
+		const body = this._logBodyEl;
+		return !!body && body.scrollHeight - body.scrollTop - body.clientHeight < 40;
 	}
 
 	private _getNodeVariables(node: IFlowchartNode): INodeVariable[] {
@@ -3495,6 +3621,25 @@ export class WorkflowEditor extends EditorPane {
 		if (this._historyCountBadgeEl && this._workflowUri) {
 			const runs = this._workflowExecutionService.getRunsForWorkflow(this._workflowUri);
 			this._historyCountBadgeEl.textContent = `${runs.length} run${runs.length === 1 ? '' : 's'}`;
+		}
+	}
+
+	/** In the background: only what is different is put right; the scrolled place and selected text stay (UI-265). */
+	private _redrawHistoryDrawer(): void {
+		const body = this._historyBodyEl;
+		if (!body) {
+			return;
+		}
+		const next = $('div');
+		this._historyBodyEl = next;
+		try {
+			this._refreshHistoryDrawer();
+		} finally {
+			this._historyBodyEl = body;
+		}
+		const same = next.childElementCount === body.childElementCount && [...next.children].every((e, i) => e.isEqualNode(body.children[i]));
+		if (!same) {
+			drawInPlace(body, () => this._refreshHistoryDrawer());
 		}
 	}
 
@@ -4404,6 +4549,8 @@ export class WorkflowEditor extends EditorPane {
 
 	private _appendLogEntry(log: IWorkflowLogEntry, shouldScroll = true): void {
 		if (!this._logBodyEl) { return; }
+		const follow = shouldScroll && this._autoScrollLogs && this._logsAtEnd();
+		this._logsShown?.logs.push(log);
 		const line = append(this._logBodyEl, $(`.workflow-log-line.level-${log.level}`));
 		const timeStr = new Date(log.timestamp).toLocaleTimeString();
 		const timeEl = append(line, $('.log-time'));
@@ -4431,7 +4578,7 @@ export class WorkflowEditor extends EditorPane {
 			this._logCountBadgeEl.textContent = `${count} events`;
 		}
 
-		if (shouldScroll && this._autoScrollLogs) {
+		if (follow) {
 			this._logBodyEl.scrollTop = this._logBodyEl.scrollHeight;
 		}
 	}
@@ -4765,6 +4912,7 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	private _renderToolbar(parent: HTMLElement): void {
+		this._toolbarShown = this._toolbarState();
 		clearNode(parent);
 		// Items that get the instant floating tooltip below (`.workflow-toolbar-item` / `.workflow-format-btn`), in document order.
 		const toolbarTooltipItems: HTMLElement[] = [];
@@ -4845,8 +4993,8 @@ export class WorkflowEditor extends EditorPane {
 					entryNodeId,
 					selectedNodeIds
 				});
-				this._renderToolbar(parent);
-				this._renderNodes();
+				this._refreshToolbar();
+				this._refreshCanvas();
 			} catch (e) {
 				this._notificationService.error(e.message || String(e));
 			}
@@ -4885,8 +5033,8 @@ export class WorkflowEditor extends EditorPane {
 					entryNodeId,
 					selectedNodeIds
 				});
-				this._renderToolbar(parent);
-				this._renderNodes();
+				this._refreshToolbar();
+				this._refreshCanvas();
 			} catch (e) {
 				this._notificationService.error(e.message || String(e));
 			}
@@ -4917,8 +5065,8 @@ export class WorkflowEditor extends EditorPane {
 					entryNodeId,
 					selectedNodeIds
 				});
-				this._renderToolbar(parent);
-				this._renderNodes();
+				this._refreshToolbar();
+				this._refreshCanvas();
 			} catch (e) {
 				this._notificationService.error(e.message || String(e));
 			}
@@ -4939,8 +5087,8 @@ export class WorkflowEditor extends EditorPane {
 				} else {
 					await this._workflowExecutionService.pauseWorkflow(activeRun.runId);
 				}
-				this._renderToolbar(parent);
-				this._renderNodes();
+				this._refreshToolbar();
+				this._refreshCanvas();
 			};
 
 			// 4. Stop Button
@@ -4958,9 +5106,8 @@ export class WorkflowEditor extends EditorPane {
 					this._logStatusBadgeEl.className = 'log-status-badge status-stopped';
 				}
 				await this._workflowExecutionService.stopWorkflow(activeRun.runId);
-				this._renderToolbar(parent);
-				this._renderNodes();
-				this._drawLinks();
+				this._refreshToolbar();
+				this._refreshCanvas();
 			};
 		}
 
@@ -7725,6 +7872,13 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	private _renderInspector(parent: HTMLElement): void {
+		this._drawInspector(parent);
+		if (parent === this._inspectorEl) {
+			this._inspectorShown = parent.innerHTML;
+		}
+	}
+
+	private _drawInspector(parent: HTMLElement): void {
 		clearNode(parent);
 		if (!this._data || !Array.isArray(this._data.nodes)) {
 			return;
@@ -9459,7 +9613,7 @@ export class WorkflowEditor extends EditorPane {
 		node: IFlowchartNode,
 		step: INodePipelineStep,
 		stepIndex?: number
-	): { pill: HTMLElement; textEl: HTMLElement } {
+	): { pill: HTMLElement; textEl: HTMLElement; text: string } {
 		if (step.component) {
 			this._syncComponentStepMetadata(step);
 		}
@@ -9818,7 +9972,7 @@ export class WorkflowEditor extends EditorPane {
 			}
 		};
 
-		return { pill: fnPill, textEl: pillContent };
+		return { pill: fnPill, textEl: pillContent, text: `${rawExpr}\n${rawFnRtStr}` };
 	}
 
 	/**
@@ -10760,10 +10914,17 @@ export class WorkflowEditor extends EditorPane {
 		this._openNodeComponentsInSideEditor(node, newComp.id);
 	}
 
+	private _subWorkflowsShown = '';
+
+	private _subWorkflowsState(): string {
+		return JSON.stringify(this._workflowExecutionService.getSubWorkflows().map(sw => [sw.id, sw.name, sw.sourceWorkflowUri, sw.sourceWorkflowName, sw.inputs.length, sw.outputs.length]));
+	}
+
 	private _renderSubWorkflowDropdown(): void {
 		if (!this._subWorkflowWidgetEl) {
 			return;
 		}
+		this._subWorkflowsShown = this._subWorkflowsState();
 		clearNode(this._subWorkflowWidgetEl);
 		this._outlineOverscrollDisposables.clear();
 		this._outlineOverscrollLists = [];
@@ -11875,7 +12036,8 @@ export class WorkflowEditor extends EditorPane {
 		return WF_COMPONENT_CAPSULE_THEMES[type || ''] || { icon: getComponentSpec(type || '')?.icon ?? Codicon.symbolField, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.12)', border: 'rgba(148, 163, 184, 0.38)', textColor: '#e2e8f0' };
 	}
 
-	private _renderNodes(): void {
+	/** `keep` (UI-265, for the background): a node that did not change stays the very element it is. */
+	private _renderNodes(keep = false): void {
 		this._publishAgentSelection();
 		if (
 			this._activePythonPopoverStep &&
@@ -11885,12 +12047,17 @@ export class WorkflowEditor extends EditorPane {
 		}
 		this._updateCanvasDimensions();
 		if (!this._nodesContainer) { return; }
+		const typedIn = new Set(keep ? this._inlineEditedNodeIds() : undefined);
 		for (const el of this._inlineNodeEditorEls) {
-			if (this._nodesContainer.contains(el)) {
+			if (!keep && this._nodesContainer.contains(el)) {
 				this._inlineNodeEditorEls.delete(el); // discarded together with the nodes below
 			}
 		}
-		clearNode(this._nodesContainer);
+		const before = keep ? this._nodeDoms.filter(d => d.nodeEl.parentElement === this._nodesContainer) : [];
+		const target = keep ? $('div') : this._nodesContainer;
+		if (!keep) {
+			clearNode(this._nodesContainer);
+		}
 		this._nodeDoms = [];
 		this._nodeRunBadgeEls = [];
 
@@ -11912,10 +12079,12 @@ export class WorkflowEditor extends EditorPane {
 				this._saveFlowchartData();
 			}
 			this._ensureNodeFitsPipeline(node);
-			const nodeEl = append(this._nodesContainer, $(`.workflow-node.${node.type}${node.groupId ? '.grouped' : ''}`));
+			const nodeEl = append(target, $(`.workflow-node.${node.type}${node.groupId ? '.grouped' : ''}`));
 			nodeEl.setAttribute('data-node-id', node.id);
-			const nodeDom: IWfNodeDom = { nodeId: node.id, nodeEl, pills: [], capsules: [] };
+			const sources: unknown[] = [node, ...(node.pipeline ?? []).flatMap(step => [step, step.component]), ...(node.imports ?? [])];
+			const nodeDom: IWfNodeDom = { nodeId: node.id, nodeEl, pills: [], capsules: [], sources, badges: [] };
 			this._nodeDoms.push(nodeDom);
+			const badgesBefore = this._nodeRunBadgeEls.length;
 			wfNodeDomByElement.set(nodeEl, nodeDom);
 			if (node.groupId) {
 				nodeEl.setAttribute('data-group-id', node.groupId);
@@ -11988,6 +12157,7 @@ export class WorkflowEditor extends EditorPane {
 					const humanPrompt = nodeRunState.waitingHumanPrompt;
 					if (humanPrompt?.decisionId && humanPrompt.options?.length) {
 						// Button Group gate (CI-25): offer the gate's own buttons
+						sources.push(activeRun!.runId);
 						const decisionCard = append(nodeEl, $('.node-human-approval-card.node-human-decision-card', { style: 'display: flex; flex-direction: column; gap: 4px; cursor: default;' }));
 						this._nodeRunBadgeEls.push(decisionCard);
 						decisionCard.title = humanPrompt.prompt;
@@ -12412,7 +12582,8 @@ export class WorkflowEditor extends EditorPane {
 							this._attachCapsuleDragReorder(badge, badgesContainer, node, i, badgeText);
 							this._applyCapsuleRunState(badge, node, step, i);
 						} else if (step.type === 'call_function' || step.type === 'set_variable' || step.type === 'component' || step.component || step.expression) {
-							const { pill: fnPillEl, textEl: fnPillTextEl } = this._renderFunctionPill(badgesContainer, node, step, stepNumber);
+							const { pill: fnPillEl, textEl: fnPillTextEl, text: fnPillText } = this._renderFunctionPill(badgesContainer, node, step, stepNumber);
+							sources.push(fnPillText);
 							nodeDom.pills.push(fnPillEl);
 							nodeDom.capsules.push(fnPillEl);
 							this._attachCapsuleDragReorder(fnPillEl, badgesContainer, node, i, fnPillTextEl);
@@ -12702,9 +12873,22 @@ export class WorkflowEditor extends EditorPane {
 					}
 				}
 			};
-		}
 
-		if (this._inspectorEl) {
+			nodeDom.badges = this._nodeRunBadgeEls.slice(badgesBefore);
+			const shown = before.find(d => d.nodeId === node.id);
+			if (shown && typedIn.has(node.id)) {
+				// somebody is typing in it: it is drawn when that is over
+				this._nodeDoms[this._nodeDoms.length - 1] = shown;
+				this._nodeRunBadgeEls.splice(badgesBefore, nodeDom.badges.length, ...shown.badges);
+			} else if (shown && shown.sources.length === sources.length && shown.sources.every((v, i) => v === sources[i]) && takeOverLook(shown.nodeEl, nodeEl)) {
+				this._nodeDoms[this._nodeDoms.length - 1] = shown;
+				this._nodeRunBadgeEls.splice(badgesBefore, nodeDom.badges.length, ...shown.badges);
+			}
+		}
+		if (keep) {
+			placeKept(this._nodesContainer, before.map(d => d.nodeEl), this._nodeDoms.map(d => d.nodeEl));
+			this._refreshInspector();
+		} else if (this._inspectorEl) {
 			this._renderInspector(this._inspectorEl);
 		}
 		this._updateRunButtonSelectionBadge();
@@ -16805,23 +16989,29 @@ export class WorkflowEditor extends EditorPane {
 		this._agentSelection.publish(() => canvasSelectionOf(this._data?.nodes ?? [], this._data?.links ?? [], this._selectedNodeIds, this._selectedLinkIds));
 	}
 
-	private _drawLinks(): void {
+	/** `keep` (UI-265, for the background): a line that did not change stays the very elements it is. */
+	private _drawLinks(keep = false): void {
 		this._publishAgentSelection();
 		if (!this._svgOverlay || !this._linkDeletesContainer) { return; }
 
 		// Clear previous lines and handles (preserve any open inline link condition editor)
 		const svgOverlay = this._svgOverlay;
-		const lines = [...this._connectionLineEls].filter(l => svgOverlay.contains(l));
-		lines.forEach(l => {
-			l.remove();
-			this._connectionLineEls.delete(l);
-		});
-		const activeLinkEditor = this._getLinkLabelEditorWrapper();
-		clearNode(this._linkDeletesContainer);
-		this._linkLabelEls = new Map();
-		if (activeLinkEditor) {
-			this._linkDeletesContainer.appendChild(activeLinkEditor);
+		const before = keep ? this._linkDoms : new Map<string, IWfLinkDom>();
+		if (!keep) {
+			const lines = [...this._connectionLineEls].filter(l => svgOverlay.contains(l));
+			lines.forEach(l => {
+				l.remove();
+				this._connectionLineEls.delete(l);
+			});
+			const activeLinkEditor = this._getLinkLabelEditorWrapper();
+			clearNode(this._linkDeletesContainer);
+			if (activeLinkEditor) {
+				this._linkDeletesContainer.appendChild(activeLinkEditor);
+			}
 		}
+		const overlays = keep ? $('div') : this._linkDeletesContainer;
+		this._linkLabelEls = new Map();
+		this._linkDoms = new Map();
 
 		if (!this._data || !Array.isArray(this._data.links) || !Array.isArray(this._data.nodes)) {
 			return;
@@ -16954,8 +17144,10 @@ export class WorkflowEditor extends EditorPane {
 			hitPath.setAttribute('d', d);
 			hitPath.setAttribute('data-link-id', link.id);
 
-			this._svgOverlay.appendChild(path);
-			this._svgOverlay.appendChild(hitPath);
+			if (!keep) {
+				this._svgOverlay.appendChild(path);
+				this._svgOverlay.appendChild(hitPath);
+			}
 
 			// Calculate midpoint for labels and double click editor
 			const midPoint = this._computeMidpointFromCoords(startCoords.x, startCoords.y, fromPort, endCoords.x, endCoords.y, toPort, routingMode, this._linkWaypoints(link));
@@ -17045,7 +17237,7 @@ export class WorkflowEditor extends EditorPane {
 				// Generous default max width so condition expressions display more content without prematurely wrapping/truncating
 				const maxLabelWidth = Math.max(220, Math.min(360, Math.round(linkDist * 0.9)));
 
-				const labelEl = append(this._linkDeletesContainer, $('.workflow-link-label'));
+				const labelEl = append(overlays, $('.workflow-link-label'));
 				this._renderLinkLabelContent(labelEl, link.label, linkState?.status);
 				labelEl.setAttribute('data-link-id', link.id);
 				if (!this._linkLabelEls.has(link.id)) {
@@ -17180,7 +17372,7 @@ export class WorkflowEditor extends EditorPane {
 						hy = Math.round(pA.y + (pB.y - pA.y) * 0.22);
 					}
 
-					const segHandle = append(this._linkDeletesContainer, $(`.workflow-link-segment-handle.${isVert ? 'vertical' : 'horizontal'}`));
+					const segHandle = append(overlays, $(`.workflow-link-segment-handle.${isVert ? 'vertical' : 'horizontal'}`));
 					segHandle.style.left = `${hx}px`;
 					segHandle.style.top = `${hy}px`;
 					segHandle.title = isVert
@@ -17233,7 +17425,7 @@ export class WorkflowEditor extends EditorPane {
 			}
 
 			// Reconnection handles (rendered at x1, y1 and x2, y2)
-			const handleStart = append(this._linkDeletesContainer, $(`.workflow-link-endpoint-handle.start.handle-${link.id}`));
+			const handleStart = append(overlays, $(`.workflow-link-endpoint-handle.start.handle-${link.id}`));
 			handleStart.style.left = `${x1}px`;
 			handleStart.style.top = `${y1}px`;
 			handleStart.title = 'Drag to reconnect start';
@@ -17241,7 +17433,7 @@ export class WorkflowEditor extends EditorPane {
 				handleStart.classList.add('selected');
 			}
 
-			const handleEnd = append(this._linkDeletesContainer, $(`.workflow-link-endpoint-handle.end.handle-${link.id}`));
+			const handleEnd = append(overlays, $(`.workflow-link-endpoint-handle.end.handle-${link.id}`));
 			handleEnd.style.left = `${x2}px`;
 			handleEnd.style.top = `${y2}px`;
 			handleEnd.title = 'Drag to reconnect end';
@@ -17286,8 +17478,35 @@ export class WorkflowEditor extends EditorPane {
 				this._tempLinkFixedX = x1;
 				this._tempLinkFixedY = y1;
 			};
+
+			const label = this._linkLabelEls.get(link.id);
+			const drawn: IWfLinkDom = {
+				sources: [link, routingMode, d, startCoords.x, startCoords.y, endCoords.x, endCoords.y, x1, y1, x2, y2],
+				lines: [path, hitPath],
+				overlays: [...(label ? [label] : []), ...segmentHandles, handleStart, handleEnd],
+				label
+			};
+			const shown = before.get(link.id);
+			const pairs = shown && [...shown.lines.map((e, i) => [e, drawn.lines[i]] as const), ...shown.overlays.map((e, i) => [e, drawn.overlays[i]] as const)];
+			if (shown && pairs && shown.overlays.length === drawn.overlays.length && !!shown.label === !!label
+				&& shown.sources.every((v, i) => v === drawn.sources[i]) && shown.lines.every(l => l.isConnected) && takeOverAll(pairs)) {
+				this._linkDoms.set(link.id, shown);
+				this._connectionLineEls.delete(path);
+				this._connectionLineEls.delete(hitPath);
+				if (shown.label) {
+					this._linkLabelEls.set(link.id, shown.label);
+				}
+			} else {
+				this._linkDoms.set(link.id, drawn);
+			}
 		}
 
+		if (keep) {
+			const were = [...before.values()], are = [...this._linkDoms.values()];
+			were.filter(l => !are.includes(l)).forEach(l => l.lines.forEach(line => this._connectionLineEls.delete(line)));
+			placeKept(this._svgOverlay, were.flatMap(l => l.lines), are.flatMap(l => l.lines));
+			placeKept(this._linkDeletesContainer, were.flatMap(l => l.overlays), are.flatMap(l => l.overlays));
+		}
 		this._measureLinkLabels();
 	}
 
@@ -17467,7 +17686,7 @@ export class WorkflowEditor extends EditorPane {
 			}
 		}
 
-		if (this._undoStack.length > 0) {
+		if (hasStep(this._undoStack)) {
 			const undoItem = append(menu, $('.context-menu-item'));
 			undoItem.textContent = 'Undo (Ctrl+Z)';
 			undoItem.onclick = () => {
@@ -17476,7 +17695,7 @@ export class WorkflowEditor extends EditorPane {
 			};
 		}
 
-		if (this._redoStack.length > 0) {
+		if (hasStep(this._redoStack)) {
 			const redoItem = append(menu, $('.context-menu-item'));
 			redoItem.textContent = 'Redo (Ctrl+Y)';
 			redoItem.onclick = () => {
@@ -19856,12 +20075,11 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	private async _undo(): Promise<void> {
-		if (this._undoStack.length === 0) {
+		const currentStateJson = serializeFlowchart(this._data);
+		const prevStateJson = takeStep(this._undoStack, currentStateJson);
+		if (prevStateJson === undefined) {
 			return; // UI-120: like VS Code, nothing to undo / redo shows nothing
 		}
-
-		const prevStateJson = this._undoStack.pop()!;
-		const currentStateJson = serializeFlowchart(this._data);
 		this._redoStack.push(currentStateJson);
 
 		this._isUndoingOrRedoing = true;
@@ -19899,12 +20117,11 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	private async _redo(): Promise<void> {
-		if (this._redoStack.length === 0) {
+		const currentStateJson = serializeFlowchart(this._data);
+		const nextStateJson = takeStep(this._redoStack, currentStateJson);
+		if (nextStateJson === undefined) {
 			return; // UI-120: like VS Code, nothing to undo / redo shows nothing
 		}
-
-		const nextStateJson = this._redoStack.pop()!;
-		const currentStateJson = serializeFlowchart(this._data);
 		this._undoStack.push(currentStateJson);
 
 		this._isUndoingOrRedoing = true;
