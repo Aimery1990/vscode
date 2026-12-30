@@ -141,6 +141,7 @@ import './contrib/processExplorer/electron-browser/processExplorer.contribution.
 
 // AnyAgent Web (ANYAG-0573): connect this computer to the AnyAgent website
 import './contrib/anyagentWeb/electron-browser/anyagentWeb.contribution.js';
+import './contrib/anyagentMcpServer/electron-browser/anyagentMcpServer.contribution.js';
 
 // AnyAgent Schedule cards (CI-179): start the scheduled ticket / workflow runs
 import './contrib/workflowsManager/electron-browser/ticketScheduler.contribution.js';

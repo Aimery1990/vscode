@@ -214,6 +214,7 @@ export function helpText(prefix: string): string {
 		`${prefix} disable <name>                          ${localize('anyagentMcp.helpDisable', "Turn a server off")}`,
 		`${prefix} import                                  ${localize('anyagentMcp.helpImport', "Show the servers of Claude Desktop, Claude Code and Codex on this computer")}`,
 		`${prefix} import <program> <name...>              ${localize('anyagentMcp.helpImportNames', "Add the ones you name (program: claude-desktop, claude-code or codex; --all for every one)")}`,
+		`${prefix} serve                                   ${localize('anyagentMcp.helpServe', "For other AI apps: they start this to use AnyAgent. Copy the setup in Settings > MCP Servers")}`,
 		'',
 		localize('anyagentMcp.helpOptions', "Options of \"add\":"),
 		`  -t, --transport http|sse|stdio     ${localize('anyagentMcp.helpTransport', "How to connect. Not needed when you give an address or a command")}`,
