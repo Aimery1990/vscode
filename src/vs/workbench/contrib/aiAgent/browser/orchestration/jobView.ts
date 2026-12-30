@@ -22,6 +22,7 @@ import { isOneAi } from '../../common/orchestration/oneAiStages.js';
 import { casesFor, countPoints, IPointAtEnd, IStageNow, lastPoint, lookNow, oneStep, POINT_ORDER, pointParts, pointsAtEnd, PointState, pointsFor, pointsOfJob, requirementStands, ITryOf, Stands, STANDS_LABELS, standsCounts, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor, triesOf, worstOf } from '../../common/orchestration/jobStages.js';
 import { isCut, wholeTexts } from '../../common/orchestration/wholeTexts.js';
 import { IWorkStep, stepsFor, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
+import { stageLines } from '../../common/orchestration/oneAiRunStages.js';
 import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
@@ -1609,7 +1610,7 @@ export class JobView extends Disposable {
 	private async wholeText(): Promise<string> {
 		const calls = this.seen.calls.count ? await this.callsText() : '';
 		const run = this.host.runText?.();
-		return [jobPlainText(this.screen.job), ...(run ? ['', 'The run', run] : []), ...(calls ? ['', 'All steps', calls] : [])].join('\n');
+		return [jobPlainText(this.screen.job, stageLines(this.source?.events ?? [], this.screen.live)), ...(run ? ['', 'The run', run] : []), ...(calls ? ['', 'All steps', calls] : [])].join('\n');
 	}
 
 	/** The newest ones of a long list, and a button for the ones before. */

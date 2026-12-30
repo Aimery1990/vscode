@@ -7,6 +7,7 @@ import { RunLogRounds } from './aiAgentRunRounds.js';
 import { JOB_LINE, JobLogReader, jobMarkdown } from './orchestration/jobLog.js';
 import { JOB_ROLES, totalUse } from './orchestration/jobModel.js';
 import { historyLine, ROLE_LABELS, stepName } from './orchestration/jobText.js';
+import { OneAiRunStages, STAGE_COLUMNS, stageCells } from './orchestration/oneAiRunStages.js';
 
 /*
  * CI-254 (ANYAG-1035): the log of an AI Agent run, written while it runs, so a person or another AI can check a long run
@@ -293,8 +294,15 @@ function stepNumbers(steps: readonly IViewStep[], after = ''): string {
 	return `${calls ? 'call' : 'step'}${after} ${steps.map(s => calls ? s.no : s.n).join(', ')}`;
 }
 
+/** UI-260: a stage of the run begins or ends. */
+interface IViewHeading {
+	readonly heading: () => string;
+}
+
 /** What the page shows below the plan, in time order: a step, or one line about what happened between two steps (of a job: in the words of the job as it is when the page is made). */
-type ViewEntry = IViewStep | string | (() => string | undefined);
+type ViewEntry = IViewStep | string | (() => string | undefined) | IViewHeading;
+
+const isHeading = (e: IViewStep | IViewHeading): e is IViewHeading => (e as Partial<IViewHeading>).heading !== undefined;
 
 interface IViewItem {
 	readonly n: number;
@@ -407,6 +415,8 @@ export class RunLogView {
 	private waiting: string | undefined;
 	/** AI-07: the job of the run. */
 	private readonly jobLines = new JobLogReader();
+	/** UI-260: the stages it went through, when one AI does it. */
+	private readonly stages = new OneAiRunStages();
 	private hasPlan = false;
 	/** The last line said the run ended. */
 	ended = false;
@@ -445,6 +455,11 @@ export class RunLogView {
 					const h = historyLine(job, ev);
 					return h && `${clock(ev.at)} ${plain(h.text, 500)}`;
 				});
+			}
+			for (const { at, text } of job ? this.stages.add(job, ev) : []) {
+				this.day(at);
+				// (a long outcome stands whole under "What happened")
+				this.timeline.push({ heading: () => `${clock(at)} ${plain(typeof text === 'string' ? text : text(), 400)}` });
 			}
 		}
 		switch (l.t) {
@@ -589,7 +604,7 @@ export class RunLogView {
 		let s = this.steps.get(n);
 		if (!s) {
 			const item = num(l.item);
-			s = { n, tool: str(l.tool), at: l.at, status: 'running', subs: 0, ...(item !== undefined ? { item } : {}), itemTitle: str(l.item_title), ...(num(l.no) !== undefined ? { no: num(l.no), place: this.placeOf(l) } : {}) };
+			s = { n, tool: str(l.tool), at: l.at, status: 'running', subs: 0, ...(item !== undefined ? { item } : {}), itemTitle: str(l.item_title), ...(num(l.no) !== undefined ? { no: num(l.no), place: this.placeOf(l) } : this.helperOf(l)) };
 			this.steps.set(n, s);
 			this.lastStep = Math.max(this.lastStep, n);
 			const of = item !== undefined ? this.item(item, s.itemTitle) : undefined;
@@ -624,6 +639,13 @@ export class RunLogView {
 		const role = JOB_ROLES.find(r => r === l.role);
 		const attempt = num(l.n) ?? 1;
 		return () => [role ? ROLE_LABELS[role] : '', (job && str(l.on) ? stepName(job, str(l.on)) : '') || str(l.task), attempt > 1 ? `attempt ${attempt}` : ''].filter(Boolean).join(', ');
+	}
+
+	/** UI-260: a call of another role that is no call of the job: of one AI the stage it belongs to ("Check"), else the role. */
+	private helperOf(l: IRunLogLine): Pick<IViewStep, 'place'> {
+		const role = JOB_ROLES.find(r => r === l.role);
+		const name = role && (role === 'verifier' && this.jobLines.job?.oneAi ? this.stages.nameNow() : ROLE_LABELS[role]);
+		return name ? { place: () => name } : {};
 	}
 
 	private planChange(l: IRunLogLine): void {
@@ -729,10 +751,14 @@ export class RunLogView {
 		const output = Math.max(use?.output ?? 0, this.tokens.reduce((a, r) => a + r.output, 0));
 		out.push(`- Tokens so far: ${input.toLocaleString('en-US')} in, ${output.toLocaleString('en-US')} out; model: ${plain(str(h?.model) || '-', 80)}`);
 		if (h?.goal) {
-			out.push(`- Goal: ${plain(str(h.goal), 500)}`);
+			out.push(`- Goal: ${plain(str(h.goal), 500)}${job?.oneAi ? ` (${str(h.goal).length > 500 ? 'Shortened here. ' : ''}Given to the AI as a whole with its first request.)` : ''}`);
 		}
 		out.push(`- Full record: ${code(logName, 200)} in the same folder, one JSON object per line. Look up a ${job ? 'call' : 'step'} there by its number, for example ${code(job ? `"no":${last?.no ?? 1},` : `"step":${last?.n ?? 1},`, 40)}. Texts are shortened here; protected content is left out of both files.`, '');
 
+		const stages = job ? this.stages.all(job, state === 'running') : [];
+		if (stages.length) {
+			out.push('## What happened', '', `| ${STAGE_COLUMNS.join(' | ')} |`, `|${STAGE_COLUMNS.map(() => '---|').join('')}`, ...stageCells(stages).map(cells => `| ${cells.map(c => plain(c, 4000)).join(' | ')} |`), '');
+		}
 		out.push(...(job ? jobMarkdown(job) : []));
 		if (!job || items.length) {
 			out.push('## Plan', '');
@@ -757,6 +783,8 @@ export class RunLogView {
 			const e = typeof entry === 'function' ? entry() : entry;
 			if (typeof e === 'string') {
 				out.push(`> ${e}`, '');
+			} else if (e && isHeading(e)) {
+				out.push(`### ${e.heading()}`, '');
 			} else if (e) {
 				this.renderStep(out, e, now);
 			}
