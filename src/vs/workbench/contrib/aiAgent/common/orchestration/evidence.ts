@@ -118,11 +118,38 @@ function hasName(quote: string): boolean {
 
 /** What AnyAgent itself writes beside the outputs of a command that ran on the old files and on the finished work. */
 export const SAME_OUTPUT = 'THE SAME CAME OUT ON THE OLD FILES AND ON THE FINISHED WORK:';
+export const ON_OLD_FILES = 'ON THE OLD FILES:';
 export const SAME_IN_BOTH = 'The very same in both: ';
 export const NOT_SAME = 'Not the same: ';
 /** Whoever quotes that means what the command printed for the case. */
 const OF_ANYAGENT = new RegExp(`^\\W*(?:${[SAME_OUTPUT.slice(0, -1), SAME_IN_BOTH, NOT_SAME].map(t => t.trim()).join('|')}).*$`, 'gim');
 const NO_LINE_OF_IT = 'these are the words of AnyAgent about the output: quote a line your command printed for this case';
+
+/** AI-104: the head of a call as the look reads it. */
+const CALL_HEAD = /^call \d+[^\n]*:$/;
+const LEFT_OUT = '[This was left out here to save room. AnyAgent still has all of it: a line of it counts with the number of this call, and nothing has to run again for that. To read it once more, send the very same call: a slow command does not run again then.';
+const LEFT_OUT_CHARS = 3000;
+
+/**
+ * AI-104: what stays of a result of the look when there is no more room for it: the lines of its cases, which are what it
+ * has to quote in the end. (Seen in a real run: "Call the tool again if you still need it" stood there, and a check of 3
+ * minutes ran three times more only to read its lines once more.)
+ */
+export function leftOutOfLook(text: string): string | undefined {
+	const [head, ...lines] = text.split('\n');
+	if (!CALL_HEAD.test(head)) {
+		return undefined;
+	}
+	const kept: string[] = [];
+	// (with two outputs in it nobody could tell from which of them a line is)
+	for (const line of text.includes(`\n${ON_OLD_FILES}\n`) ? [] : lines.filter(l => CASE_HEAD.test(l))) {
+		if (kept.reduce((n, l) => n + l.length, line.length) > LEFT_OUT_CHARS) {
+			break;
+		}
+		kept.push(cutMiddle(line, 300));
+	}
+	return [head, `${LEFT_OUT}${kept.length ? ' Its lines for the cases:' : ''}]`, ...kept].join('\n');
+}
 
 /** What stands in the output of a command that prints nothing. */
 export const PRINTED_NOTHING = '(it printed nothing)';

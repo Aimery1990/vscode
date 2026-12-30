@@ -298,6 +298,8 @@ export const EARLIER_TURN_NOTE = '[An earlier message was left out here to keep 
 export interface ICompactOlderToolResults {
 	readonly keepRecent: number;
 	readonly maxChars: number;
+	/** AI-104: what stands in the place of a result that has to go, when that is more than {@link EARLIER_TOOL_RESULT_NOTE}. Of its own text it gives the same again. */
+	readonly leftOut?: (text: string) => string | undefined;
 }
 
 const OLDER_NOTE_MARK = '[This older tool result was shortened';
@@ -346,8 +348,9 @@ export function shrinkToFit(parts: readonly IShrinkableText[], overhead: number,
 		if (total <= maxChars) {
 			break;
 		}
-		if (p.kind === 'tool_result' && !p.latest && p.get().length > EARLIER_TOOL_RESULT_NOTE.length + 50) {
-			replace(p, EARLIER_TOOL_RESULT_NOTE);
+		const note = p.kind === 'tool_result' && compact?.leftOut?.(p.get()) || EARLIER_TOOL_RESULT_NOTE;
+		if (p.kind === 'tool_result' && !p.latest && p.get().length > note.length + 50) {
+			replace(p, note);
 			toolResultsShortened++;
 		}
 	}

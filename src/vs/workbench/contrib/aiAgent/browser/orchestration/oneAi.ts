@@ -21,7 +21,7 @@ import { someNames } from '../../common/restorePoints.js';
 import { errorAsReason } from '../../common/writtenCalls.js';
 import { buildsProgram, inFolder } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
-import { bothOf, evidenceFor, evidenceText, IEvidence, ILookCall, IShown, keptIn, lookedAt, nothingNow, PRINTED_CHARS, PRINTED_NOTHING, saysTheSame, textsNamed } from '../../common/orchestration/evidence.js';
+import { bothOf, evidenceFor, evidenceText, IEvidence, ILookCall, IShown, keptIn, leftOutOfLook, lookedAt, nothingNow, PRINTED_CHARS, PRINTED_NOTHING, saysTheSame, textsNamed } from '../../common/orchestration/evidence.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
 import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, CaseResult, countedCases, currentAttempt, ICaseOutcome, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, outcomeOf, SILENT, stepId, stepOf, taskOf, tokensOf } from '../../common/orchestration/jobModel.js';
@@ -906,6 +906,7 @@ class OneAi {
 				systemPrompt: `${loop.systemPrompt}\n\n${lookPrompt(commands)}`,
 				userMessage: lookRequest({ message: host.userMessage, rules: host.rules, known: this.known, diff, did: this.did, ...(commands ? { ran: ranBefore } : { answer: text }), list: list.isWritten ? list.text() : undefined, ...(this.shown?.found.length ? { shown: shownBefore(this.shown.found, this.shown.at === this.ownResults.count, this.shown.why) } : {}), language: host.language }),
 				tools, maxSteps: LOOK_TURNS, ...(time !== undefined ? { timeLimitMs: time } : {}),
+				compactOlderToolResults: { keepRecent: Infinity, maxChars: Infinity, leftOut: leftOutOfLook },
 				longRun: { contextTokens: loop.longRun?.contextTokens, wrapUp: { fraction: 0.85, reserveSteps: 3, toolsOffAtStepsLeft: 1 } },
 				languageRule: 'Reply with the JSON only, as described at the start.'
 			}, {

@@ -7,8 +7,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
 import { LOOK_AT_IMAGE_TOOL, RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
+import { leftOutOfLook } from '../../../common/orchestration/evidence.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
+import { EARLIER_TOOL_RESULT_NOTE, shrinkToFit } from '../../../common/toolResultFit.js';
 import { act, EngineBench, IScript, read, say, tool, write } from './engineBench.js';
 
 /** What the check of the player prints, by the file of the program: "node check.js". */
@@ -641,6 +643,20 @@ suite('AI-85 only what the check saw itself counts', () => {
 		const r = await b.run(runOneAi);
 		const [made, none] = ['script: measure()', 'script: undefined'];
 		assert.deepStrictEqual([ran, r.finalText, b.count('look'), b.files.has(PROBE)], [[`writes, ${none}`, `runs, ${made}`, `runs, ${made}`, `corrected, ${made}`, `writes, ${none}`, `runs, ${made}`, `runs, ${made}`], 'Now it really plays.', 3, false]);
+	});
+
+	test('AI-104: what has to go for room keeps its number and the lines of its cases, says that it still counts, and is not cut twice', () => {
+		const long = `call 12 (it ran in /tmp/v):\nexit_code: 0\nstarted\n${'x'.repeat(5000)}\ncase 1.1: plays: true\ncase 2.1: stops: true`;
+		const kept = leftOutOfLook(long)!;
+		assert.match(kept, /^call 12 \(it ran in \/tmp\/v\):\n\[This was left out here to save room\. AnyAgent still has all of it: a line of it counts with the number of this call, and nothing has to run again for that\.[^\n]* Its lines for the cases:\]\ncase 1\.1: plays: true\ncase 2\.1: stops: true$/);
+		assert.strictEqual(leftOutOfLook(kept), kept);
+		// (of two outputs nobody could tell which one a line is from; the result of the list is no call)
+		assert.doesNotMatch(leftOutOfLook('call 3:\nON THE OLD FILES:\ncase 1.1: plays: false\n\nON THE FINISHED WORK:\ncase 1.1: plays: true')!, /plays/);
+		assert.strictEqual(leftOutOfLook('1.1 It plays by itself'), undefined);
+		const part = (text: string, latest = false) => ({ kind: 'tool_result' as const, latest, get: () => text, set: (t: string) => { text = t; } });
+		const parts = [part(long), part('y'.repeat(4000)), part('the newest', true)];
+		const report = shrinkToFit(parts, 0, 1000, { keepRecent: Infinity, maxChars: Infinity, leftOut: leftOutOfLook });
+		assert.deepStrictEqual([report.toolResultsShortened, report.fits, parts.map(p => p.get())], [2, true, [kept, EARLIER_TOOL_RESULT_NOTE, 'the newest']]);
 	});
 
 	test('what a run of its own has written to a temporary file may be read in the next call', async () => {

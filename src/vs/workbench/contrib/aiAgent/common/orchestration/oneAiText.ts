@@ -10,7 +10,7 @@ import { IJobSource, partOfRequest, termsOf } from './jobPrompts.js';
 import { ALSO_FOUND, caseInWords, faultIn, NOT_THIS } from './caseWords.js';
 import { AS_EVER, DATA_STAYS, NOTHING_ELSE, outcomeText, runOutcome, SAID_LAST } from './failureText.js';
 import { openPoints } from './jobText.js';
-import { IEvidence, IShown, NOT_SAME, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
+import { IEvidence, IShown, NOT_SAME, ON_OLD_FILES, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
 import { isOwnWords, ownWords } from './ownWords.js';
 import { listsIn, roleJsonIn } from './roleJson.js';
 import { NEW_PART } from './saidPoints.js';
@@ -88,7 +88,7 @@ const AS_BEFORE_READING = `For a case marked [as before], and for the changed fi
 
 /** AI-85 */
 const EVIDENCE = `Every verdict, right or wrong, is shown by a call of your own: "call" is the number that stands before its result, "quote" is a line of what came out there, copied exactly, with the name and the value ("paused: true, time: 2.4"), never only "true" or "ok". AnyAgent looks for this line in that result, and a verdict it cannot find counts for nothing. What the work does has to run in the call. Reading the code, the files and pictures his runs have left behind, and what he wrote shows nothing of it, whatever it says. Only a case marked [in files] is shown by looking.
-One run may show many cases. When the project has a check or tests that cover many of them, that comes first: run them once, whole, with enough "seconds", before you write a try of your own, and quote from that for each. What the other one ran, when there is such a list, only tells you how it is run and how long it takes. What a case says of the real program is seen in the real program. A part of it that you start alone, with stand-ins for the rest, shows only what this part does with them.
+One run may show many cases. When the project has a check or tests that cover many of them, that comes first: run them once, whole, with enough "seconds", before you write a try of your own, and quote from that for each. What each of your calls showed counts until the end, also what a run of yours wrote into a file that you read later: give the number of that call, and run nothing a second time only to collect its lines. What the other one ran, when there is such a list, only tells you how it is run and how long it takes. What a case says of the real program is seen in the real program. A part of it that you start alone, with stand-ins for the rest, shows only what this part does with them.
 The pictures a command makes are put back with everything else: copy them to a temporary folder in the same command, look at them there, and give the number of that look.
 `;
 const RIGHT = `{"right":[{"case":"1.1","seen":"<what came out, copied, in a few words; when it has to be as before: what came out before and what comes out now>"}],`;
@@ -672,7 +672,7 @@ export function bothOutputs(old: { readonly text: string; readonly plain: string
 	const printed = [...printedOf([{ ...output, command }], list)];
 	const [same, other] = [true, false].map(is => printed.filter(([, [p]]) => (p.now === p.before) === is).map(([id]) => id).join(', '));
 	return [
-		old.text === now.text ? `${SAME_OUTPUT}\n${now.text}` : `ON THE OLD FILES:\n${old.text}\n\nON THE FINISHED WORK:\n${now.text}`,
+		old.text === now.text ? `${SAME_OUTPUT}\n${now.text}` : `${ON_OLD_FILES}\n${old.text}\n\nON THE FINISHED WORK:\n${now.text}`,
 		same ? `${SAME_IN_BOTH}${same}` : '',
 		other ? `${NOT_SAME}${other}` : '',
 		printed.length || printedOf([output], list).size ? '' : 'No line begins with "case" and the number of one. For each case this shows, quote the line that shows it.'
