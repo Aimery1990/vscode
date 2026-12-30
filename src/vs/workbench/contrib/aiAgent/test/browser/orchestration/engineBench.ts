@@ -124,6 +124,8 @@ export class EngineBench {
 	/** What each role (and each task's Executor) read, in the order of the calls. */
 	readonly asked: { readonly by: string; readonly text: string }[] = [];
 	readonly commands: string[] = [];
+	/** AI-114: those that ran on the files from before the work. */
+	readonly commandsOnOld: string[] = [];
 	/** Every request as a whole. */
 	readonly sent: string[] = [];
 	/** What somebody else does while a command runs (`n`: the how many-th one). */
@@ -131,6 +133,8 @@ export class EngineBench {
 	/** No command of the Executor is allowed: this is what it reads. */
 	refuse: string | undefined;
 	readonly store: JobStore;
+	/** A command runs on the files from before the work now. */
+	onOldFiles = false;
 	readonly stop = new CancellationTokenSource();
 	readonly events: { readonly event: AgentLoopEvent; readonly place: IJobPlace }[] = [];
 	/** The tokens the model reads in every turn. */
@@ -316,10 +320,10 @@ export class EngineBench {
 		if (line.startsWith(PRINTS)) {
 			return { exitCode: 0, output: line.slice(PRINTS.length + 1).replaceAll(' / ', '\n'), changed: [] };
 		}
-		this.commands.push(line);
+		(this.onOldFiles ? this.commandsOnOld : this.commands).push(line);
 		const before = new Map(this.files);
 		const r = this.runCommand(line);
-		this.meanwhile?.(line, this.commands.length);
+		this.meanwhile?.(line, this.commands.length + this.commandsOnOld.length);
 		const changed = [...new Set([...before.keys(), ...this.files.keys()])].filter(p => before.get(p) !== this.files.get(p));
 		changed.filter(p => !line.includes(p)).forEach(p => this.unsure.add(p));
 		return { ...r, changed };
@@ -430,7 +434,10 @@ export class EngineBench {
 					return left.length ? `Not put back: ${left.join(', ')}.` : undefined;
 				},
 				release: async point => Number(point),
-				tryOut: async () => async () => { }
+				tryOut: async () => {
+					this.onOldFiles = true;
+					return async () => { this.onOldFiles = false; };
+				}
 			},
 			mask: text => text, maskSecrets: text => text,
 			...this.over

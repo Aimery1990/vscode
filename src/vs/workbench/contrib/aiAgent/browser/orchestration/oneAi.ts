@@ -38,7 +38,7 @@ import { Circles, ICircle } from '../../common/orchestration/circles.js';
 import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/orchestration/getsFurther.js';
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
-import { beforeToo, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld } from '../../common/orchestration/olderFaults.js';
+import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld } from '../../common/orchestration/olderFaults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
@@ -911,8 +911,6 @@ class OneAi {
 		const toldBare = new Set<string>();
 		const givenAgain = new Set<string>();
 		const askedProof = new Set<string>();
-		/** AI-114: what the commands that show the faults print on the files from before the work. Undefined: they cannot run there by themselves. */
-		const olds = new Map<string, string | undefined>();
 		let isOldAsked = false;
 		let isOld = false;
 		let isBrokenAsked = false;
@@ -1134,7 +1132,7 @@ class OneAi {
 						return call && { what: call.what, before: neededBefore(call, calls).map(c => c.what), printed: call.text };
 					};
 					const lines = new Map([...shownBy].flatMap(([id, by]) => typeof by === 'object' && by.call.picture === undefined ? [[id, { ...bothOf(by), ...(by.call.isCommand ? { no: by.call.no } : {}) }] as const] : []));
-					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines, commandOf }, t), reading, commands && isOld && !open ? this.onOldFiles(findings.filter(f => list.caseOf(f.id)!.case.fault), calls, olds, text, t) : undefined]);
+					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines, commandOf }, t), reading, commands && isOld && !open ? this.onOldFiles(findings, list, calls, text, t) : undefined]);
 					const say = tellSuspects();
 					mostAnswers += say ? 1 : 0;
 					says.forEach((said, id) => compared.set(id, { of: of(id), ...said }));
@@ -1160,7 +1158,7 @@ class OneAi {
 					const check = commands && !isCheckAsked && unseen.some(id => !isFact(id)) ? checkOf(ranBefore, calls) : undefined;
 					isCheckAsked ||= !!check;
 					mostAnswers += check ? 1 : 0;
-					const older = !commands || !isOld || open || isOldAsked ? '' : beforeToo(findings.flatMap(f => list.caseOf(f.id)!.case.fault && f.evidence && !f.before && olds.get(f.evidence.call.what) === undefined ? [{ id: f.id, what: f.what }] : []));
+					const older = !commands || !isOld || open || isOldAsked ? '' : beforeToo(findings.flatMap(f => list.caseOf(f.id)!.case.fault && f.evidence && !f.before && this.olds.get(f.evidence.call.what) === undefined ? [{ id: f.id, what: f.what }] : []));
 					isOldAsked ||= !!older;
 					mostAnswers += older ? 1 : 0;
 					return older || say || broken.length || missing.length || noProof.length || seenAsk.length || bare.length || check ? verdictAgain({ missing, broken, noProof, doubts: seenAsk, suspects: say, bare, check, printed, older }) : undefined;
@@ -1217,7 +1215,7 @@ class OneAi {
 			const unsure = [...verdict.right.keys()].filter(id => !compared.get(id)?.isLast || compared.get(id)!.doubt);
 			return { list, verdict: notSeen(verdict, new Map(unsure.map(id => [id, STOPPED]))), findings: findings.filter(f => f.evidence), evidence, thought, calls, text, older: new Map(), changing: this.changing };
 		}
-		const older = commands && isOld && !open ? await this.wasOlder(findings, list, calls, olds, token) : new Map<string, IOtherProblem>();
+		const older = commands && isOld && !open ? await this.wasOlder(findings, list, calls, token) : new Map<string, IOtherProblem>();
 		findings = findings.filter(f => !older.has(f.id));
 		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
 		const other = doubts.flatMap((d): IFinding[] => d.other === undefined || !verdict!.right.has(d.id) ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true, evidence: evidence.get(d.id) }]);
@@ -1351,61 +1349,75 @@ class OneAi {
 		return all;
 	}
 
-	/** AI-114: runs what shows a fault that no case of the list is about on the files from before the work, each command once. */
-	private async onOldFiles(findings: readonly IFinding[], calls: readonly ILookCall[], olds: Map<string, string | undefined>, answer: string, token: CancellationToken): Promise<void> {
+	/** What each command printed on the files from before the work. They stay as they are, so it runs there once. Undefined: not known. */
+	private readonly olds = new Map<string, string | undefined>();
+
+	/** AI-114: runs what shows a fault on the files from before the work, each command once. For a case of the list only when that is quick: most of them are about something new. */
+	private async onOldFiles(findings: readonly IFinding[], list: LookList, calls: readonly ILookCall[], answer: string, token: CancellationToken): Promise<void> {
 		let left = OLD_RUN_MS.all;
 		for (const { id, evidence } of findings) {
 			const call = evidence?.call;
-			if (!call || olds.has(call.what) || token.isCancellationRequested) {
+			if (!call || this.olds.has(call.what) || token.isCancellationRequested) {
 				continue;
 			}
-			if (call.old !== undefined || !tellsOfOld(call, calls) || call.ms > left) {
-				olds.set(call.what, call.old);
+			if (call.old !== undefined || !tellsOfOld(call, calls) || call.ms > (list.caseOf(id)!.case.fault ? left : Math.min(left, OLD_RUN_MS.listed))) {
+				this.olds.set(call.what, call.old);
 				continue;
 			}
 			const at = Date.now();
 			const old = await this.alone(() => {
-				const over = this.tries(call.what, [id]);
+				const over = this.tries(`${call.what}  # on the files from before the work`, [id]);
 				return this.tryBefore(call.what, answer, OLD_RUN_MS.one / 1000, token).finally(() => over([]));
 			});
 			left -= Date.now() - at;
-			olds.set(call.what, typeof old === 'string' || old.but ? undefined : old.plain);
+			this.olds.set(call.what, typeof old === 'string' || old.but ? undefined : old.plain);
 			if (typeof old !== 'string' && old.built.length) {
 				this.store.add({ e: 'note', text: this.host.mask(`A try on the files from before the work built ${someNames(old.built)} from them. Build the program again before you use it.`) });
 			}
 		}
 	}
 
-	/** AI-114: the faults that were there before the work and that the request does not name. Without anything that shows it a fault counts as broken by the work. */
-	private async wasOlder(findings: readonly IFinding[], list: LookList, calls: readonly ILookCall[], olds: ReadonlyMap<string, string | undefined>, token: CancellationToken): Promise<ReadonlyMap<string, IOtherProblem>> {
+	/** AI-114: the faults that were there before the work and that the request does not name. Without anything that shows it a fault counts as broken by the work, and a case of the list stands. */
+	private async wasOlder(findings: readonly IFinding[], list: LookList, calls: readonly ILookCall[], token: CancellationToken): Promise<ReadonlyMap<string, IOtherProblem>> {
 		const { host } = this;
 		const things = findings.flatMap((f): IMaybeOlder[] => {
-			// (what stands in the list was asked for)
-			if (!f.evidence || !list.caseOf(f.id)!.case.fault || findings.some(x => x !== f && x.id === f.id)) {
+			if (!f.evidence || findings.some(x => x !== f && x.id === f.id)) {
 				return [];
 			}
+			const { text, fault } = list.caseOf(f.id)!.case;
 			const { call, quote } = f.evidence;
 			const by = f.before && calls.find(x => x.no === f.before!.call);
 			const said = by && [by.old ?? by.text].filter(t => standsIn(t, f.before!.quote)).at(0);
-			const old = said !== undefined ? said : olds.get(call.what);
-			return old === undefined ? [] : [{ id: f.id, what: f.what || f.seen, seen: quote, command: said !== undefined ? by!.what : call.what, now: call.text, old: said !== undefined ? `${f.before!.quote}\n...\n${said}` : old, isSaid: said !== undefined && by!.old === undefined }];
-		});
+			const old = said !== undefined ? said : this.olds.get(call.what);
+			return old === undefined || !fault && !cameOutBefore(quote, old, !!f.proof) ? [] : [{ id: f.id, ...(fault ? {} : { of: text }), what: f.what || f.seen, seen: quote, command: said !== undefined ? by!.what : call.what, now: call.text, old: said !== undefined ? `${f.before!.quote}\n...\n${said}` : old, isSaid: said !== undefined && by!.old === undefined }];
+		}).sort((a, b) => Number(!!a.of) - Number(!!b.of));
 		if (!things.length || token.isCancellationRequested) {
 			return new Map();
 		}
-		const known = await host.knownProblems?.().catch(() => []) ?? [];
+		// (what the look before this one found is known by now as well)
+		const mine = this.otherProblems.map((p, i) => ({ ticket: `found ${i + 1}`, key: p.key, title: p.title, what: p.what }));
+		const known = [...await host.knownProblems?.().catch(() => []) ?? [], ...mine];
 		let older: ReturnType<typeof readOlder>;
 		await this.aside(OLDER, 'see what was wrong before the work too', { systemPrompt: OLDER_PROMPT, userMessage: olderRequest(things, known, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [], maxSteps: 2 }, {
 			invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
 			onAnswer: reply => (older = readOlder(reply, things, known)) ? undefined : 'Reply with the JSON only.'
 		}, () => older ? undefined : 'Its reply could not be read', token);
-		const all = new Map([...older ?? []].map(([id, o]) => {
-			const { what, seen } = things.find(t => t.id === id)!;
+		const all = new Map<string, IOtherProblem>();
+		for (const { id, what, seen } of things) {
+			const o = older?.get(id);
+			if (!o) {
+				continue;
+			}
+			const same = this.otherProblems[mine.findIndex(p => p.ticket === o.sameAs)] ?? (o.like !== undefined ? all.get(o.like) : undefined);
+			if (same) {
+				all.set(id, same);
+				continue;
+			}
 			const [title, words, howToSee] = [o.title, what, o.howToSee].map(t => host.mask(t));
 			const key = known.find(k => k.ticket === o.sameAs)?.key ?? stringHash(words, 0).toString(36);
-			return [id, { key, title, what: words, howToSee, seen: host.mask(seen), ...(o.sameAs ? { sameAs: o.sameAs } : {}) }] as const;
-		}));
-		this.otherProblems.push(...all.values());
+			all.set(id, { key, title, what: words, howToSee, seen: host.mask(seen), ...(o.sameAs ? { sameAs: o.sameAs } : {}) });
+		}
+		this.otherProblems.push(...new Set([...all.values()].filter(p => !this.otherProblems.includes(p))));
 		return all;
 	}
 
@@ -1822,7 +1834,7 @@ class OneAi {
 		const { text } = this;
 		const isChanged = this.changedNow.size > 0 || this.changing > changing;
 		/** `output`: what its command prints now; `shown`: that, as it is kept with the case. */
-		const tried: { finding: IFinding; is: 'right' | 'wrong' | 'open'; output?: string; shown?: string; why?: string; isSure?: boolean; isThought?: boolean }[] = [];
+		const tried: { finding: IFinding; is: 'right' | 'wrong' | 'open'; output?: string; shown?: string; why?: string; isSure?: boolean; isThought?: boolean; /** What came out after the corrections. */ now?: IEvidence }[] = [];
 		const ran = new Map<string, IProofRun>();
 		// (what showed it before the last change shows nothing now. A finding with a command that has to end with 0 has that one)
 		const isOld = (e: IEvidence) => isChanged || text !== before && /\bANSWER\b/.test(e.call.what);
@@ -1835,7 +1847,7 @@ class OneAi {
 			const { proof } = finding;
 			const seen = now[ask.findIndex(a => a.finding === finding)];
 			if (seen) {
-				tried.push({ finding, is: seen.is, shown: seen.evidence && evidenceText(seen.evidence), why: seen.is === 'open' && finding.isDoubt ? DISAGREE : seen.why, isSure: true });
+				tried.push({ finding, is: seen.is, shown: seen.evidence && evidenceText(seen.evidence), why: seen.is === 'open' && finding.isDoubt ? DISAGREE : seen.why, isSure: true, now: seen.evidence });
 			} else if (!proof && finding.evidence && !finding.isDoubt && !isOld(finding.evidence)) {
 				// (nothing is different since a run showed it)
 				tried.push({ finding, is: 'wrong', isSure: true });
@@ -1853,7 +1865,7 @@ class OneAi {
 				}
 				const { result: r, call } = once;
 				const why = r.notRun !== undefined ? `its command did not run (${oneLine(r.notRun)})` : r.timedOut ? 'its command did not come to an end' : undefined;
-				tried.push({ finding, is: why ? 'open' : r.exitCode === 0 ? 'right' : 'wrong', output: r.output.trim(), shown: why ? undefined : evidenceText({ call, quote: r.output.trim() || (r.exitCode === 0 ? nothingNow(finding.evidence) : PRINTED_NOTHING) }), why });
+				tried.push({ finding, now: why ? undefined : { call, quote: r.output.trim() }, is: why ? 'open' : r.exitCode === 0 ? 'right' : 'wrong', output: r.output.trim(), shown: why ? undefined : evidenceText({ call, quote: r.output.trim() || (r.exitCode === 0 ? nothingNow(finding.evidence) : PRINTED_NOTHING) }), why });
 			}
 		}
 		this.checks([]);
@@ -1864,7 +1876,7 @@ class OneAi {
 		for (const t of tried.filter(t => t.is !== 'right')) {
 			const now = second?.get(t.finding.id);
 			if (now) {
-				Object.assign(t, { is: now.is, shown: now.evidence && evidenceText(now.evidence), output: undefined, why: now.why, isSure: true });
+				Object.assign(t, { is: now.is, now: now.evidence, shown: now.evidence && evidenceText(now.evidence), output: undefined, why: now.why, isSure: true });
 			}
 		}
 		for (const id of again.keys()) {
@@ -1892,8 +1904,23 @@ class OneAi {
 				t.why = now?.why;
 			}
 		});
+		// AI-114: "what passed before still passes", and a test that had failed before the work fails still
+		const stillThere = [
+			...tried.flatMap(t => t.is === 'wrong' && !t.isThought && t.now ? [{ ...t.finding, what: t.isSure && t.why || t.finding.what, evidence: t.now }] : []),
+			...[...again].flatMap(([id, a]): IFinding[] => a.is === 'wrong' && a.evidence ? [{ id, what: a.why ?? '', seen: a.evidence.quote, evidence: a.evidence }] : [])
+		];
+		if (this.host.runCheck) {
+			await this.onOldFiles(stillThere, list, calls, text, token);
+		}
+		const older = await this.wasOlder(stillThere, list, calls, token);
 		let broken = 0;
 		for (const id of list.ids().filter(id => !this.isOut.has(id))) {
+			const other = older.get(id);
+			if (other) {
+				this.isOut.add(id);
+				this.store.add({ e: 'case_out', id: this.caseId(id), why: olderWhy(other.title) });
+				continue;
+			}
 			const mine = tried.filter(t => t.finding.id === id);
 			const thought = mine.find(t => t.isThought);
 			if (thought) {
@@ -1936,7 +1963,7 @@ class OneAi {
 		if (token.isCancellationRequested) {
 			return;
 		}
-		const [wrong, open] = ['wrong', 'open'].map(is => tried.filter(t => t.is === is).length);
+		const [wrong, open] = ['wrong', 'open'].map(is => tried.filter(t => t.is === is && !older.has(t.finding.id)).length);
 		const all = `The ${findings.length === 1 ? 'thing that was wrong' : `${findings.length} things that were wrong`}`;
 		const lost = broken ? `. ${broken} ${broken === 1 ? 'case that was right before the corrections is' : 'cases that were right before the corrections are'} wrong now` : '';
 		this.judge('continue', wrong || broken ? 'partial' : 'progress', (wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`) + lost);

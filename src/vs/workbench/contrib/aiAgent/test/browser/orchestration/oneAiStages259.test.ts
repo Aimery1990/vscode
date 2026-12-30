@@ -14,7 +14,7 @@ import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestratio
 import { act, EngineBench, IScript, say, write } from './engineBench.js';
 
 const CHECK = 'node check.js';
-const PRINTS: Readonly<Record<string, string>> = { off: 'plays: false\nstops: true', on: 'plays: true\nstops: true', half: 'plays: true\nstops: false' };
+const PRINTS: Readonly<Record<string, string>> = { none: 'nothing: 1', off: 'plays: false\nstops: true', on: 'plays: true\nstops: true', half: 'plays: true\nstops: false' };
 const NAMES = 'Read the task, Work, Check, Corrections, Check again, Result';
 const ORDER = Object.keys(ONE_AI_STAGES) as OneAiStage[];
 

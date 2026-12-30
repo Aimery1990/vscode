@@ -21,7 +21,7 @@ suite('AI-36 a test leaves results', () => {
 		disposables.add(new EngineBench({ 'a.txt': 'blue', ...files }, { work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }, ...script }, { folders: () => ['/p'], readTools: [tool(READ_FILE_TOOL)], ...over }));
 	const read = (path: string) => act({ name: READ_FILE_TOOL, args: { path } });
 	const results = (b: EngineBench) => { const step = b.store.job.tasks[0].steps[0], a = step.attempts.at(-1)!; return step.cases.flatMap(c => outcomeOf(a, c.id) ? [`${c.how} ${outcomeOf(a, c.id)!.got} ${outcomeOf(a, c.id)!.why ?? ''}`.trim()] : []); };
-	const found = (b: EngineBench) => b.commands.filter(c => c === RUN).length;
+	const found = (b: EngineBench) => [...b.commandsOnOld, ...b.commands].filter(c => c === RUN).length;
 
 	test('the test counts, it runs twice only the first time, and the Verifier reads what it wrote while the project is as the work left it', async () => {
 		for (const mine of [undefined, 'of the user']) {

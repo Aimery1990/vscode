@@ -6,6 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost, IJobResult } from '../../../browser/orchestration/jobHost.js';
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
+import { cameOutBefore } from '../../../common/orchestration/olderFaults.js';
 import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { act, EngineBench, IScript, say, write } from './engineBench.js';
 
@@ -100,5 +101,45 @@ suite('AI-114 only what was asked for, and what the work broke, is put right', (
 		assert.deepStrictEqual([shown.b.count('look'), shown.r.otherProblems?.length, shown.b.count('T1')], [4, 1, 2]);
 		const not = await run({ look: say2(), older }, {}, 90_000);
 		assert.deepStrictEqual([not.b.count('look'), not.r.otherProblems, not.asked.length], [3, undefined, 0]);
+	});
+
+	// ----- a case of the list -----
+
+	const TESTS = 'Every test that passed before the work still passes';
+	const list = () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'The list is red', cases: ['The list is red', TESTS] }] } });
+	const FAILS = { case: '1.2', what: 'The test of the empty name fails', call: 1, quote: 'empty name: TypeError' };
+	const onlyList = [act(write('list.js', 'list, red')), say('The list is red.')];
+
+	test('a case of the list is wrong in what was wrong before the work already: the same', async () => {
+		const look = (_user: string, n: number) => n ? { right: RIGHT, wrong: [FAILS] } : act(attempt(SHOP));
+		const { b, r, asked } = await run({ list, work: onlyList, look, older: () => ({ things: [OLDER] }) });
+		assert.match(asked[0], /1\. What is wrong: The test of the empty name fails\n {3}It was tried for this case: Every test that passed before the work still passes\n/);
+		assert.deepStrictEqual([b.count('T1'), b.story('end'), r.otherProblems?.map(p => p.title)], [2, ['end done'], ['An empty name stops the list']]);
+		assert.match(r.finalText, /^The list is red\.\n\nAlso found, not repaired [^\n]*\n- An empty name stops the list$/);
+		// (the request asks for it: it is put right. The old files print something else: nobody is asked)
+		const isAsked = await run({ list, look, older: () => ({ things: [{ ...OLDER, is: 'asked', words: 'Make the list red' }] }) });
+		const isNew = await run({ list, look: (_user, n) => n ? { right: RIGHT, wrong: [{ ...FAILS, what: 'The test of the sum fails', quote: 'sum: 5' }] } : act(attempt(SHOP)), older: () => ({ things: [OLDER] }) });
+		assert.deepStrictEqual([isAsked, isNew].map(x => [/The test of the (?:empty name|sum) fails/.test(x.b.readBy('T1', 2)), x.asked.length, x.r.otherProblems]), [[true, 1, undefined], [true, 0, undefined]]);
+	});
+
+	test('after the corrections a case is wrong in what was wrong before the work: it is no fault of the corrections, and it is told once', async () => {
+		const known: string[] = [];
+		const { b, r } = await run({
+			list, look: (_user, n) => n ? { right: [...RIGHT, { case: '1.2', call: 1, quote: 'sum: 5' }], wrong: [EMPTY, SUM] } : act(attempt(SHOP)),
+			older: (user, n) => { known.push(/KNOWN PROBLEMS[^]*/.exec(user)?.[0] ?? ''); return { things: n ? [{ ...OLDER, title: 'It stops for an empty name', same: 'found 1' }] : [OLDER, { n: 2, is: 'broken' }] }; },
+			lookAgain: (user, n) => n ? {
+				right: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => m[1]).filter(id => id !== '1.2').map(id => ({ case: id, call: 1, quote: id.startsWith('1') ? 'red: true' : 'sum: 4' })), wrong: [FAILS]
+			} : act(attempt(SHOP))
+		});
+		assert.deepStrictEqual([b.story('end'), r.otherProblems?.map(p => p.title), known.length > 1 && /- found 1: An empty name stops the list/.test(known[1])], [['end done'], ['An empty name stops the list'], true]);
+		assert.strictEqual(r.finalText.match(/empty name/g)?.length, 1);
+	});
+
+	test('the very line that shows it came out before the work too', () => {
+		const old = 'exit_code: 1\n✖ the 14th of March (1.291792ms)\n✔ the total (0.3ms)\nℹ fail 1';
+		// allow-any-unicode-next-line
+		assert.deepStrictEqual([['✖ the 14th of March (4.1ms)', false], ['the 14th of March', false], ['✖ the 14th of March (2ms)\n✔ two items (1ms)', true], ['✖ the total (0.3ms)', false], ['✔ two items (1ms)\n✖ the sum', true], ['exit_code: 1\n-', true], ['', true]].map(([quote, isProof]) => cameOutBefore(quote as string, old, isProof as boolean)), [true, true, true, false, false, false, false]);
+		// (a command that has to end with 0 did so before the work: the work broke it)
+		assert.deepStrictEqual([true, false].map(p => cameOutBefore('total: 5', 'exit_code: 0\ntotal: 5', p)), [false, true]);
 	});
 });

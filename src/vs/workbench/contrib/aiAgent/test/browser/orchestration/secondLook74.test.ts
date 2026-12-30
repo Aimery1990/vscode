@@ -37,7 +37,7 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 			...more, work: { T1: [act(write('clock.js', 'first')), say('It is done.'), ...(after === 'first' ? [] : [act(write('clock.js', after))]), say('Now the hours are right too.')] }
 		}, {
 			request: 'Show the time of a clock',
-			runCheck: async command => { ran.push(command); return { exitCode: 0, output: command === REST ? 'case 3.1: as ever' : PRINTS[b.files.get('clock.js')!]?.[command] ?? 'none', ms: 1000, changed: [] }; }, ...over
+			runCheck: async command => { if (!b.onOldFiles) { ran.push(command); } return { exitCode: 0, output: command === REST ? 'case 3.1: as ever' : PRINTS[b.files.get('clock.js')!]?.[command] ?? 'none', ms: 1000, changed: [] }; }, ...over
 		}));
 		files = () => b.files;
 		const r = await b.run(runOneAi);

@@ -14,7 +14,7 @@ import { EARLIER_TOOL_RESULT_NOTE, shrinkToFit } from '../../../common/toolResul
 import { act, EngineBench, IScript, read, say, tool, write } from './engineBench.js';
 
 /** What the check of the player prints, by the file of the program: "node check.js". */
-const PLAYER: Readonly<Record<string, string>> = { off: 'plays: false\nstops: true', on: 'plays: true\nstops: true', half: 'plays: true\nstops: false', slow: 'plays: yes, after 8 s\nstops: true' };
+const PLAYER: Readonly<Record<string, string>> = { none: 'nothing: 1', off: 'plays: false\nstops: true', on: 'plays: true\nstops: true', half: 'plays: true\nstops: false', slow: 'plays: yes, after 8 s\nstops: true' };
 const attempt = (command: string) => ({ name: TRY_COMMAND_TOOL, args: { command } });
 const CHECK = 'node check.js';
 const POINTS = { points: [{ from: 'request', point: 'It plays by itself', cases: ['The player plays by itself'] }, { from: 'request', point: 'It can be stopped', cases: ['The button stops it'], in_files: ['The help says how to stop it'] }] };
@@ -32,7 +32,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 		}, {
 			request: 'Make it play by itself',
 			runCheck: async command => {
-				ran.push(command);
+				if (!b.onOldFiles) {
+					ran.push(command);
+				}
 				return { exitCode: 0, output: command === CHECK ? PLAYER[b.files.get('player.js')!] ?? 'nothing: 1' : /help/.test(command) ? b.files.get('help.md')! : 'other: 1', ms: 1000, changed: [] };
 			}, ...over
 		}, earlier));
@@ -243,7 +245,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 		const proof = 'grep -q autoplay player.js';
 		const { b, ran } = corrected('slow', { look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false', proof }], right: DONE_RIGHT } : act(attempt(CHECK), read('help.md')), seenAgain: () => ({ wrong: [{ n: 1, what: 'It plays much too late', quote: 'plays: yes, after 8 s' }] }) }, {
 			runCheck: async command => {
-				ran.push(command);
+				if (!b.onOldFiles) {
+					ran.push(command);
+				}
 				return { exitCode: command === proof && b.count('T1') < 3 ? 1 : 0, output: command === CHECK ? PLAYER[b.files.get('player.js')!] : '', ms: 1, changed: [] };
 			}
 		});
@@ -260,7 +264,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 			seenAgain: () => ({ right: [{ n: 2, quote: 'light plays: true' }], wrong: [{ n: 1, what: 'Not in dark', quote: 'dark plays: false' }] })
 		}, {
 			runCheck: async command => {
-				ran.push(command);
+				if (!b.onOldFiles) {
+					ran.push(command);
+				}
 				return { exitCode: 0, output: command === CHECK ? PLAYER.on : b.count('T1') < 3 ? out[command] : out[command].replace(/(?<=light.*)false/, 'true'), ms: 1, changed: [] };
 			}
 		});
@@ -333,7 +339,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 			look: (_user, n) => n === 0 ? act(attempt(CHECK), read('help.md')) : n === 1 ? act(attempt(CHECK)) : { wrong: [{ case: '1.1', what: 'It does not play', proof: 'node all.js' }, { case: '1.1', what: 'It never plays', proof: 'node all.js' }], right: DONE_RIGHT.map(r => r.case === '3.1' ? { ...r, call: 1 } : r) }
 		}, {
 			runCheck: async command => {
-				ran.push(command);
+				if (!b.onOldFiles) {
+					ran.push(command);
+				}
 				return { exitCode: command === 'node all.js' && b.count('T1') < 3 ? 1 : 0, output: command === CHECK ? 'stops: true' : 'all: 1', ms: 1, changed: [] };
 			}
 		});
@@ -372,7 +380,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 						// (what AnyAgent itself looks at: whether a folder is there)
 						return { exitCode: 0, output: '', ms: 1, changed: [] };
 					}
-					ran.push(command);
+					if (!b.onOldFiles) {
+						ran.push(command);
+					}
 					const isBuild = command.startsWith('npm');
 					if (isBuild && !(fails && built)) {
 						built = b.files.get('player.js')!;
@@ -518,7 +528,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 					if (command.includes('stat -c')) {
 						return { exitCode: 0, output: `${NOW() - (isKept || runs < 2 ? 0 : 3600)}`, ms: 1, changed: [] };
 					}
-					ran.push(command);
+					if (!b.onOldFiles) {
+						ran.push(command);
+					}
 					return { exitCode: 0, output: `the end\n(All of the output: /tmp/anyagent-output-1/${++runs}.log)`, ms: 1, changed: [] };
 				}
 			});
@@ -540,7 +552,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 				seenAgain: () => isWork ? { wrong: [{ n: 1, what: 'It ends with an error', quote: 'ENOENT: no such file or directory' }] } : { right: [{ n: 1, quote: 'plays: true' }] }
 			}, {
 				runCheck: async command => {
-					ran.push(command);
+					if (!b.onOldFiles) {
+						ran.push(command);
+					}
 					if (command === makes) {
 						isThere = true;
 					}
@@ -720,7 +734,9 @@ suite('AI-85 only what the check saw itself counts', () => {
 		}, {
 			runCheck: async command => {
 				if ([LIST_ALL, ADD, DONE, CHECK].includes(command)) {
-					ran.push(command);
+					if (!b.onOldFiles) {
+						ran.push(command);
+					}
 				}
 				if (command === ADD || command === DONE) {
 					isMade = true;
@@ -765,7 +781,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 				places: { at: async () => b.files.has(PROBE) ? { isLink: false, isFolder: false, born: 1, changed: 0 } : undefined, namesIn: async () => [], move: async () => { }, remove: async () => { } },
 				runCheck: async command => {
 					const isScript = command.includes(RUNS);
-					if (command === WRITES || isScript) {
+					if (!b.onOldFiles && (command === WRITES || isScript)) {
 						ran.push(`${isScript ? 'runs' : 'writes'}, script: ${b.files.get(PROBE)}`);
 					}
 					if (command === WRITES) {

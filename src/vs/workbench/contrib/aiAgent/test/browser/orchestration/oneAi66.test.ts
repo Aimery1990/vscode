@@ -324,7 +324,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			list: stays, look: (_user, n) => n ? stillSum : act(attempt(`${PRINT} $OLD`, true)), compare: user => { read.push(user); return { other: [] }; }, work: { T1: redAndSum('case 1.2: 3\ncase 2.1: new') }
 		});
 		const r = await b.run(runOneAi);
-		assert.deepStrictEqual(b.commands, [`export OLD=1\n${PRINT} $OLD`, `${PRINT} $OLD`]);
+		assert.deepStrictEqual([...b.commandsOnOld, ...b.commands], [`export OLD=1\n${PRINT} $OLD`, `${PRINT} $OLD`]);
 		assert.match(b.readBy('look', 1), /ON THE OLD FILES:\nexit_code: 1\nsrc\/sum\.py says: \ncase 1\.2: 3\n\nON THE FINISHED WORK:\n[^]*The very same in both: 1\.2\n\nNot the same: 2\.1$/);
 		assert.deepStrictEqual([r.stopReason, b.count('look'), read.map(casesOf), b.files.get('src/sum.py')], ['done', 2, [['1.1', '1.2', '2.1', '3.1']], sum('case 1.2: 3\ncase 2.1: new')]);
 		assert.match(read[0], /=== THE REQUEST[^]*Make it red[^]*=== THE CHANGED FILES[^]*a\.txt, src\/sum\.py[^]*Printed, the very same before the work and now: case 1\.2: 3/);
@@ -440,14 +440,14 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 	test('a slow command that ran on the finished work runs only on the old files after that', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n < 2 ? act(attempt('has a.txt red', n === 1)) : RIGHT, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
 		await slowly(b, async () => { await b.run(runOneAi); });
-		assert.strictEqual(b.commands.length, 2, b.commands.join('\n'));
+		assert.deepStrictEqual([b.commands.length, b.commandsOnOld.length], [1, 1]);
 		assert.match(b.readBy('look', 2), /ON THE OLD FILES:\nexit_code: 1[^]*ON THE FINISHED WORK:\nexit_code: 0/);
 	});
 
 	test('Python keeps nothing of an old file', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? RIGHT : act(attempt('python3 try.py', true)), work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
 		await b.run(runOneAi);
-		assert.deepStrictEqual(b.commands, ['export PYTHONDONTWRITEBYTECODE=1\npython3 try.py', 'python3 try.py']);
+		assert.deepStrictEqual([...b.commandsOnOld, ...b.commands], ['export PYTHONDONTWRITEBYTECODE=1\npython3 try.py', 'python3 try.py']);
 	});
 
 	test('UI-246: the stages of the list are said once, and each requirement says its own; also after Continue', async () => {
@@ -488,7 +488,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			}
 		}));
 		await b.run(runOneAi);
-		assert.deepStrictEqual(now, ['a.txt', 'a.txt', 'now R1', 'S1', 'a.txt', 'now R2,R3', 'b.txt', 'b.txt', 'now ', 'a.txt', 'now R2', 'S1', 'b.txt']);
+		assert.deepStrictEqual(now, ['a.txt', 'a.txt', 'now R1', 'S1', 'a.txt', 'now R2,R3', 'b.txt', 'b.txt', 'now ', 'a.txt', 'now undefined', 'now undefined', 'now R2', 'S1', 'b.txt']);
 		assert.deepStrictEqual(b.store.job.tasks[0].steps[0].attempts.map(a => a.actions.map(x => x.serves?.join())), [[undefined, undefined, 'R1', 'R2,R3', 'R2,R3', undefined], ['R2']]);
 		assert.match(b.readBy('T1', 1), /1\. a is red\n2\. b is red\n3\. c stays/);
 	});
@@ -505,7 +505,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		await b.run(runOneAi);
 		const tried = b.store.job.tasks[0].steps[0].attempts.map(a => a.tries?.filter(t => !t.command.startsWith(PRINTS)).map((t, i) => [i + 1, t.command, t.cases.join(), typeof t.ms, t.notRun]));
 		assert.deepStrictEqual(tried, [
-			[[1, 'echo case 2.1', 'T1/S1/C2', 'number', undefined], [2, 'has out.txt nothing', 'T1/S1/C2', 'number', undefined], [3, 'has a.txt red', 'T1/S1/C1', 'number', undefined]],
+			[[1, 'echo case 2.1', 'T1/S1/C2', 'number', undefined], [2, 'has out.txt nothing', 'T1/S1/C2', 'number', undefined], [3, 'has a.txt red', 'T1/S1/C1', 'number', undefined], [4, 'has a.txt red  # on the files from before the work', 'T1/S1/C1', 'number', undefined]],
 			[[1, 'has a.txt red', 'T1/S1/C1', 'number', undefined]]
 		]);
 		assert.deepStrictEqual(checking.filter(c => c !== undefined), ['R2', 'R1', '', 'R2,R3', 'R1', '']);

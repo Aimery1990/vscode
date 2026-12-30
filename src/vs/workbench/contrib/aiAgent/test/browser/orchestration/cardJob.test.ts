@@ -902,7 +902,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		});
 		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look', 'red']);
 		assert.match(readBy(b, 'T1', 2), /Somebody else tried your work[^]*It is blue[^]*has a\.txt red/);
-		assert.deepStrictEqual(b.commands.slice(1).filter(c => !c.startsWith('git rev-parse ')), ['has a.txt red', 'has a.txt red'], 'the proof, before and after the repair');
+		assert.deepStrictEqual(b.commands.slice(1).filter(c => !c.startsWith('git rev-parse ')), ['has a.txt red', 'has a.txt red', 'has a.txt red'], 'the proof, before the repair, on the files from before the work, and after the repair');
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
 		assert.deepStrictEqual(r.intent!.items.map(x => [x.state, x.made?.changes]), [['done', ['a.txt']]]);
 		// (each of the three roles reports 110 tokens, as every turn of the AI)
