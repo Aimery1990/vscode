@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { againRequest, bothOutputs, compareRequests, ICommandRead, isCode, laterVerdict, LookList, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
+import { againRequest, bothOutputs, compareRequests, findingsMessage, ICommandRead, isCode, laterVerdict, LookList, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
 
 const listOf = (...points: { point: string; cases: string[] }[]) => {
 	const list = new LookList();
@@ -283,6 +283,14 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.deepStrictEqual(had('site/style.css', '.gitignore', 'LICENSE', 'logo.png', 'index.html', 'a.js')?.map(p => [p.cases, p.in_files].map(all => all!.map(c => c.split(':')[0]))), [[['a.js'], ['site/style.css', '.gitignore', 'LICENSE', 'index.html']]]);
 		assert.deepStrictEqual(['a.css', 'a.png', '.eslintrc', 'README.md', 'a.py', 'Makefile'].map(path => isCode({ path, after: '' })), [false, false, false, false, true, true]);
 		assert.deepStrictEqual(['<p>Hello</p>', '<script src="a.js"></script>', '<button onclick="go()">'].map(after => isCode({ path: 'index.html', after })), [false, true, true]);
+	});
+
+	test('AI-104: what goes back says what AnyAgent does itself after the next answer; without commands the AI has to look at all of it once more', () => {
+		const list = listOf({ point: 'Four buttons', cases: ['They are all whole'] });
+		const [runs, reads] = [true, false].map(runsAgain => findingsMessage([{ id: '1.1', what: 'The last one is cut off', seen: 'send (cut off)' }], list, runsAgain));
+		assert.match(runs, /They are all whole\. The last one is cut off\n {3}Seen: send \(cut off\)[^]*AnyAgent itself runs the commands once more[^\n]*does not come back to you[^\n]*run only what has to do with this list/);
+		assert.doesNotMatch(runs, /run the tests again at the end/);
+		assert.match(reads, /run the tests again at the end\. Nobody looks again after this/);
 	});
 
 	test('what is still wrong is read by its number', () => {

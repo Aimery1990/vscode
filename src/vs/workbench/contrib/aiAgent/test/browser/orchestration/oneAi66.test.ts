@@ -70,6 +70,8 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		});
 		const r = await b.run(runOneAi);
 		assert.match(b.readBy('T1', 2), /The user has read neither your first answer nor this message/);
+		// (AI-104: what comes after it is said as it is)
+		assert.match(b.readBy('T1', 2), /AnyAgent itself runs the commands once more that showed the cases[^\n]*run only what has to do with this list/);
 		assert.deepStrictEqual(b.story('attempt', 'got', 'judge', 'end'), [
 			'attempt T1/S1#1 first', 'got T1/S1/C1 fail', 'rule: retry, partial', 'attempt T1/S1#2 retry', 'got T1/S1/C1 pass', 'rule: continue, progress', 'end done'
 		]);
