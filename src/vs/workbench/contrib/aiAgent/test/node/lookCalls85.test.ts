@@ -11,7 +11,7 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILookCall } from '../../common/orchestration/evidence.js';
 import { THEY_WAITED } from '../../common/commandUseText.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, missesFile, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 
 suite('AI-85 what a command of the look reads, and what has to run before it', () => {
@@ -126,6 +126,26 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 		assert.deepStrictEqual([of('node /tmp/w1/shop/cli.js'), of('grep plays /tmp/w2/out.log'), of('node cli.js'), of('node cli.js', 4), of('cat /tmp/other.txt', 4)], [[1, 2, 4], [4, 6], [4], [], []]);
 		// (the file it reads stands in no words of the run that has written it)
 		assert.deepStrictEqual([of('read_file /var/folders/a/b/T/anyagent-output-1/1.log', 4, calls[2]), neededBefore({ no: 3, what: 'cat /tmp/x/out.txt' }, [callOf(1, 'mkdir -p /tmp/x'), callOf(2, 'python3 report.py /tmp/x/out.txt')]).map(c => c.no)], [[3], [1, 2]]);
+	});
+
+	test('AI-104: a sign in a script makes no file, a word is no folder, and what really writes one is still found', () => {
+		const script = (name: string, then = '') => `cat > /tmp/${name}.mjs <<'EOF'\nconst some = all.filter(x => x.n > 0);\nif (some.length > 1) { console.log("a > b", \`<b>${'$'}{some}</b> > c\`); }\nEOF\nnode /tmp/${name}.mjs${then}`;
+		const calls = [
+			callOf(1, script('one')), callOf(2, script('two', ' > /tmp/two.log')), callOf(3, `node -e "console.log(1 > 0, [1].map(x => x))"`), callOf(4, `sed 's/a/<b>/' old/n.json > new/n.json`), callOf(5, `node check.js > "/tmp/a b.log"`),
+			callOf(6, 'node check.js > 0.log'), callOf(7, 'node check.js 2>&1 | tee run/all.log | tail -2'), callOf(8, `bash -c 'node check.js > in/shell.log'`), callOf(9, `bash <<EOF\nnode check.js > in/lines.log\nEOF`), callOf(10, `cat > go.sh <<'EOF'\nnode check.js > in/file.log\nEOF\nsh go.sh`)
+		];
+		const of = (what: string) => neededBefore({ no: 11, what }, calls).map(c => c.no);
+		// (nothing of the signs in the scripts: 0, x, c, b)
+		assert.deepStrictEqual([`git log | head -10; echo '--- the new files: 0 ---'; echo "b = 1, x, c"`, 'cat 10.log'].map(of), [[], []]);
+		assert.deepStrictEqual(['node /tmp/one.mjs --again', 'grep -c x /tmp/two.log', 'diff old/n.json new/n.json', 'ls new/', 'cd new/ && cat n.json', 'cat "/tmp/a b.log"', 'cat 0.log', 'cat run/all.log', 'cat in/shell.log', 'cat in/lines.log', 'cat in/file.log'].map(of),
+			[[1], [2], [4], [4], [4], [5], [6], [7], [8, 9, 10], [8, 9, 10], [8, 9, 10]]);
+	});
+
+	test('AI-104: a file that is not there now was made by a command before it, or belongs to the work', () => {
+		const calls = [callOf(1, 'node make.js /tmp/x')], own = [...calls, callOf(2, `node -e "save(join(dir, 'facts.json'))"`)];
+		const lacks = `Error: ENOENT: no such file or directory, open '/tmp/x/facts.json'`;
+		assert.deepStrictEqual([missesFile(lacks, 'case 1.1: on', own), missesFile(lacks, 'case 1.1: on', calls), missesFile(lacks, lacks, own), missesFile('case 1.1: off', 'case 1.1: on', own)], [true, false, false, false]);
+		assert.deepStrictEqual([neededBefore({ no: 3, what: 'node read.js' }, own).length, neededBefore({ no: 3, what: 'node read.js' }, [...own, callOf(4, 'node later.js')], true).map(c => c.no)], [0, [1, 2]]);
 	});
 
 	test('a folder that an earlier command only printed is from that time', () => {

@@ -440,6 +440,34 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself: [^\n]*the file that showed it was not written again\n- The button stops it: [^\n]*not written again/);
 	});
 
+	test('AI-104: a file that a command before it had made is gone after the corrections: that one runs again, and it is no fault', async () => {
+		// (no words of "node read.js" say that it needs the file)
+		const makes = `node -e "require('fs').writeFileSync(require('path').join(dir, 'facts.json'), all)"`;
+		const run = async (isWork: boolean) => {
+			let isThere = false;
+			const { b, ran } = corrected('on', {
+				look: looks([makes, 'node read.js'], { wrong: [{ case: '1.1', what: 'It does not play', call: 2, quote: 'plays: false' }], right: [{ case: '2.1', call: 2, quote: 'stops: true' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2 }] }),
+				seenAgain: () => isWork ? { wrong: [{ n: 1, what: 'It ends with an error', quote: 'ENOENT: no such file or directory' }] } : { right: [{ n: 1, quote: 'plays: true' }] }
+			}, {
+				runCheck: async command => {
+					ran.push(command);
+					if (command === makes) {
+						isThere = true;
+					}
+					// (the files of the check are gone when the corrections begin)
+					const isGone = b.count('T1') > 2 && ran.filter(c => c === makes).length < 2;
+					return { exitCode: 0, output: command !== 'node read.js' ? '' : isWork && b.count('T1') > 2 ? `Error: ENOENT: no such file or directory, open 'player.css'` : isThere && !isGone ? PLAYER[b.files.get('player.js')!] : `Error: ENOENT: no such file or directory, open '/tmp/x/facts.json'`, ms: 1, changed: [] };
+				}
+			});
+			return { r: await b.run(runOneAi), b, ran: ran.filter(c => /^node/.test(c)) };
+		};
+		const gone = await run(false);
+		assert.deepStrictEqual([gone.ran, gone.b.story('end'), gone.r.finalText], [[makes, 'node read.js', 'node read.js', makes, 'node read.js'], ['end done'], 'Now it really plays.']);
+		// (what the work itself lacks is no reason to run everything again)
+		const lacks = await run(true);
+		assert.deepStrictEqual([lacks.ran, lacks.b.story('end')], [[makes, 'node read.js', 'node read.js'], ['end not_done']]);
+	});
+
 	test('a copy of the work in a folder of its own is put aside before the command runs again, on the corrected files and after the old ones', async () => {
 		const command = 'cp -R . /tmp/t85 && node /tmp/t85/check.js';
 		let copy: string | undefined;

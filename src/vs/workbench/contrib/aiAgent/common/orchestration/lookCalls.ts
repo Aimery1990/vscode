@@ -154,9 +154,22 @@ const BARE_FOLDER = /^(?:\/(?:private\/)?(?:var\/)?tmp|\/(?:private\/)?var\/fold
 const TEMP_FOLDER = /\/(?:private\/)?(?:var\/)?tmp\/[^\s"'`;&|()<>]+|\/var\/folders\/[^\s"'`;&|()<>]+/g;
 const plain = (path: string) => path.replace(/^\.\//, '').replace(/^\/private(?=\/(?:tmp|var)\/)/, '').replace(/\/+$/, '');
 
+const DOCUMENTS = /([^\n]*)<<-?\s*(['"]?)([\w.-]+)\2([^\n]*)\n(?:[^]*?\n)?[ \t]*\3(?=\n|$)/g;
+const QUOTED = /(>>?\s*|\btee(?:\s+-a)?\s+|\beval\s+|\b(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\s+)?('[^']*'|"(?:[^"\\]|\\[^])*")/g;
+/** "bash <<EOF", "cat > run.sh <<EOF": what stands there is read by a shell. */
+const FOR_SHELL = /(?:^|[\s;&|(])(?:ba|z|da)?sh\b|\.(?:ba|z)?sh\b/;
+/**
+ * What a shell reads: a ">" in a script of another language that is written there, or in the code of "node -e", writes no file.
+ * (Seen in a real run: "x > 0" made a file "0", nearly every later command had a 0 in it, and 14 commands of 11 minutes ran
+ * again for one of a second.)
+ */
+const shellOf = (command: string): string => command
+	.replace(DOCUMENTS, (all, head: string, _sign, _mark, rest: string) => FOR_SHELL.test(head + rest) ? all : head + rest)
+	.replace(QUOTED, (all, reads?: string) => reads ? all : `''`);
+
 /** The files and folders a command makes, as its words say it. */
 function pathsMade(command: string): readonly string[] {
-	const made = [...readRunCommand(command).outputs];
+	const made = [...readRunCommand(shellOf(command)).outputs];
 	for (const { name, words } of classifyCommand(command).segments) {
 		const args = words.slice(1).filter(w => !w.dyn).map(w => w.v);
 		const files = args.filter(a => !a.startsWith('-'));
@@ -183,8 +196,9 @@ const pathsIn = (command: string) => [...new Set((command.match(TEMP_FOLDER) ?? 
 function names(command: string, path: string): boolean {
 	const text = command.replaceAll('/private/tmp/', '/tmp/').replaceAll('/private/var/', '/var/');
 	const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
-	const isIn = (p: string) => text.split(p).slice(1).some(rest => !/^[\w-]/.test(rest));
-	return isIn(path) || !!folder && !BARE_FOLDER.test(folder) && isIn(folder);
+	const isIn = (p: string, after: RegExp) => text.split(p).some((rest, i, all) => i > 0 && after.test(rest) && !/[\w-]$/.test(all[i - 1]));
+	// (a folder that is only a word, "new", is one where something in it is named)
+	return isIn(path, /^(?![\w-])/) || !!folder && !BARE_FOLDER.test(folder) && isIn(folder, folder.includes('/') ? /^(?![\w-])/ : /^\//);
 }
 
 /** The places for a moment a command speaks of. What was not there before it ran the first time is its own, whoever in it has made it. */
@@ -211,9 +225,10 @@ function isLook(command: string): boolean {
 
 /**
  * The earlier commands of the same one that have to run again before this one shows anything of the work as it is now: they
- * built the program, made what this one names, or work in the same temporary folder. In their order.
+ * built the program, made what this one names, or work in the same temporary folder. In their order. `all`: whatever made
+ * something, when a file is missing and no words say who made it.
  */
-export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[]): readonly ILookCall[] {
+export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[], all?: boolean): readonly ILookCall[] {
 	const needed = new Set<ILookCall>();
 	const add = (of: Pick<ILookCall, 'no' | 'what' | 'from'>) => {
 		for (const c of calls) {
@@ -221,7 +236,7 @@ export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from'>, call
 				continue;
 			}
 			const own = pathsIn(c.what);
-			if (c === of.from || !isLook(c.what) && own.some(p => names(of.what, p)) || !own.length && buildsProgram(c.what) || pathsMade(c.what).some(p => names(of.what, p))) {
+			if (c === of.from || !isLook(c.what) && (all || own.some(p => names(of.what, p))) || !own.length && buildsProgram(c.what) || pathsMade(c.what).some(p => names(of.what, p))) {
 				needed.add(c);
 				add(c);
 			}
@@ -229,7 +244,14 @@ export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from'>, call
 	};
 	add(call);
 	// (the same line twice: once is enough)
-	return [...needed].sort((a, b) => a.no - b.no).filter((c, i, all) => all.findIndex(x => x.what === c.what) === i);
+	return [...needed].sort((a, b) => a.no - b.no).filter((c, i, list) => list.findIndex(x => x.what === c.what) === i);
+}
+
+const NO_FILE = /\bENOENT\b|No such file or directory|cannot find the (?:file|path)|can't open file|Cannot find module|FileNotFoundError|ModuleNotFoundError/i;
+/** A file is not there now that was there when the same command ran the first time, and one of the commands before it speaks of it: then it was theirs, and not one of the work. */
+export function missesFile(now: string, first: string, before: readonly ILookCall[]): boolean {
+	const names = NO_FILE.test(first) ? [] : now.split('\n').filter(l => NO_FILE.test(l)).flatMap(l => l.match(/[^\s'"`:,;()[\]]+/g) ?? []).map(w => w.split('/').pop()!).filter(w => /[\w-]\.\w+$|^[\w-]{5,}\d$/.test(w));
+	return names.some(n => before.some(c => c.what.includes(n)));
 }
 
 // ----- what never ends -----

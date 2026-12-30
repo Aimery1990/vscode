@@ -35,7 +35,7 @@ import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/or
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, isInPlaces, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
@@ -1666,12 +1666,13 @@ class OneAi {
 				// (the same command on the same files says the same)
 				tried.push({ finding, is: 'wrong', output: finding.output });
 			} else {
-				const not = await this.prepare({ no: calls.length + 1, what: proof }, calls, ran, token);
-				if (not !== undefined) {
-					tried.push({ finding, is: 'open', why: not });
+				const own = { no: calls.length + 1, what: proof };
+				const once = await this.prepare(own, calls, ran, token) ?? await this.withItsFiles(own, proof, finding.output ?? '', [finding.id], TRY_SECONDS.usual, calls, ran, token);
+				if (typeof once === 'string') {
+					tried.push({ finding, is: 'open', why: once });
 					continue;
 				}
-				const { result: r, call } = await this.onceMore(proof, [finding.id], TRY_SECONDS.usual, ran, token);
+				const { result: r, call } = once;
 				const why = r.notRun !== undefined ? `its command did not run (${oneLine(r.notRun)})` : r.timedOut ? 'its command did not come to an end' : undefined;
 				tried.push({ finding, is: why ? 'open' : r.exitCode === 0 ? 'right' : 'wrong', output: r.output.trim(), shown: why ? undefined : evidenceText({ call, quote: r.output.trim() || (r.exitCode === 0 ? nothingNow(finding.evidence) : PRINTED_NOTHING) }), why });
 			}
@@ -1820,8 +1821,8 @@ class OneAi {
 	}
 
 	/** What has to run once more before this one shows anything of the work as it is now. A text: why that comes to nothing. */
-	private async prepare(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken): Promise<string | undefined> {
-		for (const { what, code, failed, seconds = TRY_SECONDS.usual } of neededBefore(call, calls)) {
+	private async prepare(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken, all?: boolean): Promise<string | undefined> {
+		for (const { what, code, failed, seconds = TRY_SECONDS.usual } of neededBefore(call, calls, all)) {
 			if (token.isCancellationRequested) {
 				return STOPPED;
 			}
@@ -1836,6 +1837,21 @@ class OneAi {
 			}
 		}
 		return undefined;
+	}
+
+	/**
+	 * AI-104: a file it needs is not there, and it was the first time: that says nothing of the work. Whatever made something
+	 * before it runs once more, and then this one. (A program that lacks a file after that lacks it because of the work.)
+	 */
+	private async withItsFiles(call: Pick<ILookCall, 'no' | 'what' | 'from'>, command: string, first: string, cases: readonly string[], seconds: number, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken): Promise<IProofRun | string> {
+		const now = await this.onceMore(command, cases, seconds, ran, token);
+		const before = neededBefore(call, calls, true);
+		if (!missesFile(now.result.output, first, before) || before.every(c => ran.has(c.what))) {
+			return now;
+		}
+		const not = await this.prepare(call, calls, ran, token, true);
+		ran.delete(command);
+		return not ?? this.onceMore(command, cases, seconds, ran, token);
 	}
 
 	/** A picture shows nothing new, unless the same one is there again. */
@@ -1882,7 +1898,11 @@ class OneAi {
 			const read = await this.host.read({ id: this.newId(AGAIN, `${call.no}`), name: call.tool!, args: Object.fromEntries(Object.entries(call.args ?? {}).map(([k, v]) => [k, typeof v === 'string' ? here(v) : v])) }, token);
 			return read.isError || read.blocked ? `After the corrections nobody could look there: ${oneLine(read.text, 200)}` : { ...call, text: lookedAt(read.text), at, ms: Date.now() - at };
 		}
-		const { result, call: now } = await this.onceMore(here(call.what), cases, seconds, ran, token);
+		const once = await this.withItsFiles(call, here(call.what), call.text, cases, seconds, calls, ran, token);
+		if (typeof once === 'string') {
+			return once;
+		}
+		const { result, call: now } = once;
 		const isBroken = (output: string, code: number) => looksBroken(output, code) || unreadableCommand(output) !== undefined;
 		// (that it ends with another number than before is no reason: what stands in it says which case is another one now)
 		const why = result.notRun !== undefined ? `did not run: ${oneLine(result.notRun)}` : result.timedOut && !call.failed ? `did not come to an end: it was stopped after ${result.stoppedAfter ?? seconds} seconds`
