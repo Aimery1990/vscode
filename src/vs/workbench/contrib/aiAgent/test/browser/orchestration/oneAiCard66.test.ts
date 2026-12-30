@@ -56,6 +56,16 @@ suite('AI-66 a card with One AI on the computer', () => {
 		assert.deepStrictEqual(r.changes?.map(c => c.effect ?? c.title), ['a.txt'], 'only the work itself is listed as changed');
 	});
 
+	test('AI-109: the look reads more than the context size of the card: its oldest results go, what they showed counts, and the log says it', async () => {
+		const long = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`long${i}.txt`, Array.from({ length: 400 }, (_l, n) => `line ${n} of ${i} ${'x'.repeat(50)}`).join('\n')]));
+		const { card } = await begin({ 'a.txt': 'green', ...long });
+		const r = await card.run({ config: { ...ONE, agentContextTokens: 32000 }, goal: 'Make it red.', work, roles: looks(act(attempt('has a.txt red')), ...Object.keys(long).map(f => act(read(`/p/${f}`)))) });
+		assert.deepStrictEqual([r.stopReason, String(r.output)], ['done', 'It is red.'], r.notices.join('\n'));
+		assert.match(lookRead(card).join('\n'), /call 2:\n\[This was left out here to save room/);
+		const log = await card.logText();
+		assert.strictEqual(log.match(/"role":"verifier"[^\n]*its oldest tool results were shortened/g)?.length, 1);
+	});
+
 	test('Stop while the look tries the old files: the work is there again', async () => {
 		const { on, card } = await begin();
 		const held = on.hold('trying');
