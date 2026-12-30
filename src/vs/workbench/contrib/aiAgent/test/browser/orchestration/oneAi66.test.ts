@@ -198,6 +198,22 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual([r.stopReason, b.count('look'), b.count('T1')], ['done', 2, 2]);
 	});
 
+	test('AI-117: a proof that began in the wrong folder is asked for once more, with the folder', async () => {
+		const IN_CODE = 'cd /code && node shows.mjs';
+		const b = bench({ 'a.txt': 'blue' }, {
+			look: (_user, n) => n === 0 ? act(attempt(IN_CODE)) : n < 3 ? wrong(n === 1 ? 'node shows.mjs' : IN_CODE) : RIGHT,
+			work: { T1: [act(write('a.txt', 'green')), say('It is red now.'), act(write('a.txt', 'red')), say('It really is red now.')] }
+		}, {
+			runCheck: async command => ({
+				changed: [], ms: 1, ...(command !== IN_CODE ? { exitCode: 1, output: `Error: Cannot find module '/p/shows.mjs'` } : { exitCode: b.files.get('a.txt') === 'red' ? 0 : 1, output: `It is ${b.files.get('a.txt')}` })
+			})
+		});
+		const r = await b.run(runOneAi);
+		assert.match(b.readBy('look', 2), /- 1\.1 \(It says green\): it did not find shows\.mjs, which other commands of yours found in \/code\. Every command begins in the project folder, so begin this one with "cd \/code" as well/);
+		assert.match(b.readBy('T1', 2), /cd \/code && node shows\.mjs[^]*It is green/);
+		assert.deepStrictEqual([r.stopReason, r.finalText], ['done', 'It really is red now.']);
+	});
+
 	test('a proof that cannot run proves nothing either', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: (_user, n) => n ? wrong('has a.txt red') : wrong('nonsense a.txt'), work: { T1: [act(write('a.txt', 'green')), say('It is done.'), act(write('a.txt', 'red')), say('It is red now.')] } });
 		const r = await b.run(runOneAi);

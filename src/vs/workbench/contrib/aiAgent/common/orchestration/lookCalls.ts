@@ -268,10 +268,34 @@ export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from' | 'fro
 }
 
 const NO_FILE = /\bENOENT\b|No such file or directory|cannot find the (?:file|path)|can't open file|Cannot find module|FileNotFoundError|ModuleNotFoundError/i;
+/** The names, without their folders. */
+const filesNotFound = (output: string) => output.split('\n').filter(l => NO_FILE.test(l)).flatMap(l => l.match(/[^\s'"`:,;()[\]]+/g) ?? []).map(w => w.split('/').pop()!).filter(w => /[\w-]\.\w+$|^[\w-]{5,}\d$/.test(w));
 /** A file is not there now that was there when the same command ran the first time, and one of the commands before it speaks of it: then it was theirs, and not one of the work. */
 export function missesFile(now: string, first: string, before: readonly ILookCall[]): boolean {
-	const names = NO_FILE.test(first) ? [] : now.split('\n').filter(l => NO_FILE.test(l)).flatMap(l => l.match(/[^\s'"`:,;()[\]]+/g) ?? []).map(w => w.split('/').pop()!).filter(w => /[\w-]\.\w+$|^[\w-]{5,}\d$/.test(w));
-	return names.some(n => before.some(c => c.what.includes(n)));
+	return !NO_FILE.test(first) && filesNotFound(now).some(n => before.some(c => c.what.includes(n)));
+}
+
+/** Not this program was missing, but one that a program of the work asks for: that says something of the work. */
+const ASKED_BY_WORK = /\bimported from (?!.*\[(?:eval|stdin))|^Require stack:\n- (?!.*\[(?:eval|stdin))/m;
+/**
+ * AI-117: a proof that began in the wrong folder: it did not find a file of its command that another command of the look
+ * found after a "cd". That says nothing of the work. (Seen in real runs with the code outside the folder of the card:
+ * "Cannot find module" counted as what shows the fault, and the AI looked for a fault in the module.) Undefined: not so.
+ */
+export function inWrongFolder({ what, text }: Pick<ILookCall, 'what' | 'text'>, calls: readonly ILookCall[]): { readonly file: string; readonly folder: string } | undefined {
+	const cdOf = (command: string) => classifyCommand(command).paths.find(p => p.role === 'cd' && p.path.startsWith('/'))?.path;
+	if (ASKED_BY_WORK.test(text) || classifyCommand(what).paths.some(p => p.role === 'cd')) {
+		return undefined;
+	}
+	for (const file of filesNotFound(text)) {
+		// (with its whole path it was looked for in the right place)
+		const folder = !what.includes(file) || what.includes(`/${file}`) && !what.includes(`./${file}`) ? undefined
+			: calls.filter(c => c.isCommand && c.what.includes(file) && !filesNotFound(c.text).includes(file)).map(c => cdOf(c.what)).find(f => f);
+		if (folder) {
+			return { file, folder };
+		}
+	}
+	return undefined;
 }
 
 // ----- what never ends -----

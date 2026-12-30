@@ -11,7 +11,7 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILookCall } from '../../common/orchestration/evidence.js';
 import { THEY_WAITED } from '../../common/commandUseText.js';
-import { aloneCommand, areLeft, areWrittenSince, filesRead, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, filesRead, inWrongFolder, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 
 suite('AI-85 what a command of the look reads, and what has to run before it', () => {
@@ -137,6 +137,27 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 		const lacks = `Error: ENOENT: no such file or directory, open '/tmp/x/facts.json'`;
 		assert.deepStrictEqual([missesFile(lacks, 'case 1.1: on', own), missesFile(lacks, 'case 1.1: on', calls), missesFile(lacks, lacks, own), missesFile('case 1.1: off', 'case 1.1: on', own)], [true, false, false, false]);
 		assert.deepStrictEqual([neededBefore({ no: 3, what: 'node read.js' }, own).length, neededBefore({ no: 3, what: 'node read.js' }, [...own, callOf(4, 'node later.js')], true).map(c => c.no)], [0, [1, 2]]);
+	});
+
+	test('AI-117: a proof that began in the wrong folder says nothing of the work', () => {
+		const found = { ...callOf(1, 'cd "/code/my shop" && node receipt.mjs'), text: 'exit_code: 0\nTotal: $12.50' };
+		const of = (what: string, text: string, calls = [found]) => inWrongFolder({ what, text }, calls);
+		const lacks = `exit_code: 1\nError: Cannot find module '/work/receipt.mjs'`;
+		assert.deepStrictEqual([
+			of('out=$(node receipt.mjs); [ "$out" = "Total: $12.50" ]', lacks),
+			of('node -e "import(\'./receipt.mjs\')"', `Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/work/receipt.mjs' imported from /work/[eval1]`),
+			of('python3 receipt.mjs', `python3: can't open file '/work/receipt.mjs': [Errno 2] No such file or directory`)
+		].map(x => x?.folder), ['/code/my shop', '/code/my shop', '/code/my shop']);
+		assert.deepStrictEqual([
+			// (it went there and does not find it: then it is not there)
+			of('cd "/code/my shop" && node receipt.mjs', lacks),
+			// (a program of the work asks for a file that is not there: a fault)
+			of('node receipt.mjs', `Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/work/receipt.mjs' imported from /work/shop.mjs`),
+			of('node receipt.mjs', `Error: Cannot find module './receipt.mjs'\nRequire stack:\n- /work/shop.js`),
+			// (its command does not name it, no other one found it, or with its whole path)
+			of('npm test', lacks), of('node receipt.mjs', lacks, [callOf(1, 'cd /code && npm test')]), of('node receipt.mjs', lacks, [{ ...found, text: lacks }]), of('node /work/receipt.mjs', lacks),
+			of('node receipt.mjs', 'exit_code: 1\nTotal: $1250.00')
+		], Array(8).fill(undefined));
 	});
 
 	test('a folder that an earlier command only printed is from that time', () => {

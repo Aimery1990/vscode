@@ -41,7 +41,7 @@ import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResu
 import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld } from '../../common/orchestration/olderFaults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList,
@@ -1104,7 +1104,7 @@ class OneAi {
 					}
 					const read = verdict = laterVerdict(verdict, now);
 					// (a proof that only reads says nothing of what the work does, now or after the corrections)
-					findings = (await this.proven(read.wrong, text, proofs, t)).map(f => f.evidence && !f.evidence.call.runs && !isFact(f.id) ? { ...f, proof: undefined, output: undefined, evidence: undefined, noProof: 'it only reads, and this is about what the work does' } : f).map(f => {
+					findings = (await this.proven(read.wrong, text, proofs, calls, t)).map(f => f.evidence && !f.evidence.call.runs && !isFact(f.id) ? { ...f, proof: undefined, output: undefined, evidence: undefined, noProof: 'it only reads, and this is about what the work does' } : f).map(f => {
 						const by = !commands || f.evidence ? undefined : shownFor(f.id, f.shown, false);
 						return typeof by === 'object' ? { ...f, evidence: by } : f;
 					});
@@ -1671,15 +1671,16 @@ class OneAi {
 	}
 
 	/** Runs the proofs, each once: a finding keeps only a proof that fails now. */
-	private async proven(wrong: readonly IWrong[], answer: string, ran: Map<string, IProofRun | undefined>, token: CancellationToken): Promise<IFinding[]> {
+	private async proven(wrong: readonly IWrong[], answer: string, ran: Map<string, IProofRun | undefined>, calls: readonly ILookCall[], token: CancellationToken): Promise<IFinding[]> {
 		const out: IFinding[] = [];
 		for (const w of wrong) {
 			if (w.proof && !ran.has(w.proof) && !token.isCancellationRequested) {
 				ran.set(w.proof, await this.alone(() => this.prove(wrong.filter(x => x.proof === w.proof).map(x => x.id), w.proof!, answer, token)));
 			}
 			const { result: r, call } = (w.proof ? ran.get(w.proof) : undefined) ?? {};
+			const lost = call && inWrongFolder(call, calls);
 			const isBroken = !!r && (looksBroken(r.output, r.exitCode) || unreadableCommand(r.output) !== undefined);
-			const noProof = !r ? undefined : r.notRun !== undefined ? `it did not run (${r.notRun})` : r.timedOut ? 'it did not come to an end' : r.exitCode === 0 ? 'it ends with 0 now' : isBroken ? `the command itself cannot run: ${cutMiddle(r.output.trim(), 400)}` : undefined;
+			const noProof = !r ? undefined : r.notRun !== undefined ? `it did not run (${r.notRun})` : r.timedOut ? 'it did not come to an end' : r.exitCode === 0 ? 'it ends with 0 now' : lost ? `it did not find ${lost.file}, which other commands of yours found in ${lost.folder}. Every command begins in the project folder, so begin this one with "cd ${lost.folder}" as well` : isBroken ? `the command itself cannot run: ${cutMiddle(r.output.trim(), 400)}` : undefined;
 			out.push(r && !noProof ? { ...w, output: r.output.trim(), evidence: { call: call!, quote: cutMiddle(r.output.trim(), PRINTED_CHARS) || PRINTED_NOTHING } } : { ...w, proof: undefined, ...(noProof ? { noProof } : {}) });
 		}
 		return out;
