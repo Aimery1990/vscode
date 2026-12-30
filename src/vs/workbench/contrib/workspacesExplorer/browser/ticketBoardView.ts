@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, append, clearNode, getActiveElement } from '../../../../base/browser/dom.js';
+import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { IAction, Separator, toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -34,6 +34,7 @@ import { readTicketMdForFields } from '../common/ticketMdRead.js';
 import { CanonicalStatusCategory, IWorkspacesExplorerService, WORKSPACE_PANE_VIEW_ID } from '../common/workspacesExplorer.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
 import { NO_TICKET_MENTIONS_ATTRIBUTE } from './ticketMentionChips.js';
+import { takeOverTree } from './keepBoard.js';
 import { openWorkspaceLabelsDialog } from './workspaceLabelsEditor.js';
 
 /**
@@ -107,6 +108,10 @@ export class TicketBoardController extends Disposable {
 	private _refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	/** The card being dragged on this board (drops from anywhere else are ignored). */
 	private _dragCard: ITicketBoardCard | undefined;
+	/** UI-265: what came in while a card is dragged is shown when that is over. */
+	private _renderAfterDrag = false;
+	private _loading = false;
+	private _loadAgain = false;
 
 	constructor(
 		@IWorkspacesExplorerService private readonly _workspacesExplorerService: IWorkspacesExplorerService,
@@ -122,10 +127,16 @@ export class TicketBoardController extends Disposable {
 		super();
 		this._host = $('div.ticket-board-host');
 		this._host.style.display = 'none';
-		this._register(this._workspacesExplorerService.onDidChangeWorkspaces(() => this._scheduleRefresh()));
+		this._register(this._workspacesExplorerService.onDidChangeWorkspaces(e => {
+			// UI-265: only what the board shows: this ticket, the ones below it and those above it (breadcrumb)
+			const uri = this._ticketUri;
+			if (uri && (!e?.tickets || e.tickets.some(t => isEqualOrParent(t, uri) || isEqualOrParent(uri, t)))) {
+				this._scheduleRefresh();
+			}
+		}));
 		// UI-50: a running child shows the Running chip on its card until its run ends
 		this._register(this._runActivityService.onDidChangeRunState(e => {
-			if (this._cards?.some(c => ticketRunKey(c.uri) === e.ticketUri)) {
+			if (this._enabled && this._mode === 'board' && this._cards?.some(c => ticketRunKey(c.uri) === e.ticketUri)) {
 				this._render();
 			}
 		}));
@@ -173,7 +184,7 @@ export class TicketBoardController extends Disposable {
 			this._query = '';
 			this._labelFilter = [];
 			this._collapsed.clear();
-			this._loadSeq++;
+			this._forgetRunning();
 		}
 		if (!this._enabled || !detailsEl) {
 			this._mode = 'details';
@@ -190,6 +201,12 @@ export class TicketBoardController extends Disposable {
 		}
 	}
 
+	private _forgetRunning(): void {
+		this._loadSeq++;
+		this._loading = this._loadAgain = this._renderAfterDrag = false;
+		this._dragCard = undefined;
+	}
+
 	/** The page lost its input. */
 	clear(): void {
 		this._ticketUri = undefined;
@@ -197,7 +214,7 @@ export class TicketBoardController extends Disposable {
 		this._cards = undefined;
 		this._parent = undefined;
 		this._statuses = undefined;
-		this._loadSeq++;
+		this._forgetRunning();
 		clearNode(this._host);
 		this._host.remove();
 	}
@@ -285,12 +302,14 @@ export class TicketBoardController extends Disposable {
 		if (!this._enabled || this._mode !== 'board') {
 			return;
 		}
-		if (this._refreshTimer) {
-			clearTimeout(this._refreshTimer);
-		}
-		this._refreshTimer = setTimeout(() => {
+		// changes that keep coming do not put it off, and one read is finished before the next begins
+		this._refreshTimer ??= setTimeout(() => {
 			this._refreshTimer = undefined;
-			this._load();
+			if (this._loading) {
+				this._loadAgain = true;
+			} else {
+				this._load();
+			}
 		}, REFRESH_DEBOUNCE_MS);
 	}
 
@@ -300,6 +319,8 @@ export class TicketBoardController extends Disposable {
 			return;
 		}
 		const seq = ++this._loadSeq;
+		this._loading = true;
+		this._loadAgain = false;
 		try {
 			const data = await loadTicketBoardData(this._workspacesExplorerService, this._fileService, ticketUri);
 			if (seq !== this._loadSeq || ticketUri !== this._ticketUri) {
@@ -315,6 +336,13 @@ export class TicketBoardController extends Disposable {
 			if (seq === this._loadSeq) {
 				this._cards = [];
 				this._render(String((err as Error)?.message ?? err));
+			}
+		} finally {
+			if (seq === this._loadSeq) {
+				this._loading = false;
+				if (this._loadAgain) {
+					this._scheduleRefresh();
+				}
 			}
 		}
 	}
@@ -362,7 +390,7 @@ export class TicketBoardController extends Disposable {
 		}
 		// show the move right away; the file watcher refresh confirms it
 		if (this._cards) {
-			this._cards = this._cards.map(c => c === card ? { ...c, status: match } : c);
+			this._cards = this._cards.map(c => c.uri.toString() === card.uri.toString() ? { ...c, status: match } : c);
 			this._render();
 		}
 		this._scheduleRefresh();
@@ -412,6 +440,10 @@ export class TicketBoardController extends Disposable {
 	// ---------------------------------------------------------------------------------------------------------
 
 	private _render(error?: string): void {
+		if (this._dragCard) {
+			this._renderAfterDrag = true;
+			return;
+		}
 		const statuses = this._statuses;
 		const all = this._cards;
 		const filter = { query: this._query, labels: this._labelFilter };
@@ -474,7 +506,13 @@ export class TicketBoardController extends Disposable {
 			]),
 			onOpen: card => this._openCard(card),
 			onDragStart: card => { this._dragCard = card; },
-			onDragEnd: () => { this._dragCard = undefined; },
+			onDragEnd: () => {
+				this._dragCard = undefined;
+				if (this._renderAfterDrag) {
+					this._renderAfterDrag = false;
+					this._render();
+				}
+			},
 			onDrop: column => {
 				const card = this._dragCard;
 				this._dragCard = undefined;
@@ -651,20 +689,53 @@ function categoryColor(kind: string): string {
 	return BOARD_CATEGORY_COLORS[kind] ?? BOARD_CATEGORY_COLORS[OTHER_BOARD_GROUP];
 }
 
-/** The search box of each board host (kept focused across re-renders). */
-const searchInputs = new WeakMap<HTMLElement, HTMLInputElement>();
+/** UI-265: what the elements of a board work with now: they stay from one render to the next. */
+const optionsOf = new WeakMap<HTMLElement, ITicketBoardRenderOptions>();
+const cardOf = new WeakMap<HTMLElement, ITicketBoardCard>();
+const columnOf = new WeakMap<HTMLElement, IBoardStatusColumn<ITicketBoardCard>>();
 
-export function renderTicketBoard(host: HTMLElement, opts: ITicketBoardRenderOptions): void {
-	// keep the search box focused across re-renders (live filtering)
-	const oldSearch = searchInputs.get(host);
-	const searchFocused = !!oldSearch && getActiveElement() === oldSearch;
-	const selection = searchFocused ? [oldSearch.selectionStart, oldSearch.selectionEnd] : undefined;
+/** Draws the board; when it is shown already, only what differs is changed (UI-265). */
+export function renderTicketBoard(host: HTMLElement, options: ITicketBoardRenderOptions): void {
+	optionsOf.set(host, options);
+	const now = () => optionsOf.get(host)!;
+	const opts: ITicketBoardRenderOptions = {
+		...options,
+		isDragging: () => now().isDragging(),
+		onQuery: query => now().onQuery(query),
+		onLabelsMenu: anchor => now().onLabelsMenu(anchor),
+		onViewOptions: anchor => now().onViewOptions(anchor),
+		onEditLabels: anchor => now().onEditLabels(anchor),
+		onCreate: status => now().onCreate(status),
+		onColumnMenu: (anchor, column) => now().onColumnMenu(anchor, column),
+		onOpen: card => now().onOpen(card),
+		onDragStart: card => now().onDragStart(card),
+		onDragEnd: () => now().onDragEnd(),
+		onDrop: column => now().onDrop(column)
+	};
+	const next = $('div');
+	drawBoard(next, opts);
+	if (!host.firstChild) {
+		host.append(...next.childNodes);
+		return;
+	}
+	next.className = host.className;
+	next.style.cssText = host.style.cssText;
+	takeOverTree(host, next, (shown, drawn) => {
+		const card = cardOf.get(drawn), column = columnOf.get(drawn);
+		if (card) {
+			cardOf.set(shown, card);
+		}
+		if (column) {
+			columnOf.set(shown, column);
+		}
+	});
+}
 
-	clearNode(host);
+function drawBoard(host: HTMLElement, opts: ITicketBoardRenderOptions): void {
 	append(host, $('style', undefined, TICKET_BOARD_CSS), $('style', undefined, TICKET_VIEW_SWITCH_CSS));
 	const root = append(host, $('div.ticket-board'));
 	renderHeader(root, opts);
-	searchInputs.set(host, renderToolbar(root, opts));
+	renderToolbar(root, opts);
 
 	if (opts.error) {
 		append(root, $('div.ticket-board-empty', undefined, `Could not load child tickets: ${opts.error}`));
@@ -686,12 +757,6 @@ export function renderTicketBoard(host: HTMLElement, opts: ITicketBoardRenderOpt
 		append(footer, $('span', undefined, `${pluralize(opts.customStatusCount, 'status', 'statuses')} · ${pluralize(shown, 'ticket')}`));
 	} else if (!opts.error) {
 		append(root, $('div.ticket-board-empty', undefined, 'Loading child tickets…'));
-	}
-
-	if (searchFocused && selection) {
-		const input = searchInputs.get(host);
-		input?.focus();
-		input?.setSelectionRange(selection[0], selection[1]);
 	}
 }
 
@@ -722,7 +787,7 @@ function renderHeader(root: HTMLElement, opts: ITicketBoardRenderOptions): void 
 	append(actions, button('ticket-board-btn primary', 'Create ticket', Codicon.add, 'Create a child ticket', () => opts.onCreate()));
 }
 
-function renderToolbar(root: HTMLElement, opts: ITicketBoardRenderOptions): HTMLInputElement {
+function renderToolbar(root: HTMLElement, opts: ITicketBoardRenderOptions): void {
 	const bar = append(root, $('div.ticket-board-toolbar'));
 	const wrap = append(bar, $('div.ticket-board-search-wrap'));
 	append(wrap, iconSpan('', Codicon.search));
@@ -744,7 +809,6 @@ function renderToolbar(root: HTMLElement, opts: ITicketBoardRenderOptions): HTML
 	append(bar, $('span.ticket-board-group-label', undefined, 'Group: System status'));
 	const viewBtn = append(bar, button('ticket-board-btn ticket-board-view-options', 'View options', Codicon.chevronDown, 'View options', btn => opts.onViewOptions(btn)));
 	viewBtn.append(viewBtn.firstChild!);
-	return input;
 }
 
 function renderGroup(groupsEl: HTMLElement, group: IBoardGroup<ITicketBoardCard>, opts: ITicketBoardRenderOptions): void {
@@ -773,12 +837,13 @@ function renderGroup(groupsEl: HTMLElement, group: IBoardGroup<ITicketBoardCard>
 function renderColumn(columnsEl: HTMLElement, group: IBoardGroup<ITicketBoardCard>, column: IBoardStatusColumn<ITicketBoardCard>, opts: ITicketBoardRenderOptions): void {
 	const collapsed = opts.collapsed.has(column.status);
 	const colEl = append(columnsEl, $('div.ticket-board-column', { 'data-status': column.status }));
+	columnOf.set(colEl, column);
 	colEl.classList.toggle('collapsed', collapsed);
 	const header = append(colEl, $('div.ticket-board-column-header'));
 	append(header, $('span.name', undefined, column.status));
 	append(header, $('span.badge', undefined, String(column.cards.length)));
 	append(header, $('span.grow'));
-	append(header, button('menu', undefined, Codicon.ellipsis, `${column.status} actions`, btn => opts.onColumnMenu(btn, column)));
+	append(header, button('menu', undefined, Codicon.ellipsis, `${column.status} actions`, btn => opts.onColumnMenu(btn, columnOf.get(colEl)!)));
 
 	if (!collapsed) {
 		const list = append(colEl, $('div.ticket-board-cards'));
@@ -808,7 +873,7 @@ function renderColumn(columnsEl: HTMLElement, group: IBoardGroup<ITicketBoardCar
 			colEl.classList.remove('drop-target');
 			if (opts.isDragging()) {
 				e.preventDefault();
-				opts.onDrop(column);
+				opts.onDrop(columnOf.get(colEl)!);
 			}
 		});
 	}
@@ -817,6 +882,7 @@ function renderColumn(columnsEl: HTMLElement, group: IBoardGroup<ITicketBoardCar
 function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardRenderOptions): HTMLElement {
 	const live = opts.liveRunOf?.(card);
 	const el = $('div.ticket-board-card', { draggable: 'true', tabindex: '0', role: 'button', 'data-ticket-id': card.ticketId, title: `${card.ticketId}${card.title ? ` ${card.title}` : ''}\n${live ? live.tooltip : `Status: ${card.status || 'None'}`}\nClick to open, drag to change status` });
+	cardOf.set(el, card);
 
 	const top = append(el, $('div.line'));
 	append(top, $('span.id', { [NO_TICKET_MENTIONS_ATTRIBUTE]: '' }, card.ticketId));
@@ -852,19 +918,19 @@ function renderCard(card: ITicketBoardCard, inDone: boolean, opts: ITicketBoardR
 		append(metaEl, $('span', undefined, meta.text));
 	}
 
-	el.addEventListener('click', () => opts.onOpen(card));
+	el.addEventListener('click', () => opts.onOpen(cardOf.get(el)!));
 	el.addEventListener('keydown', e => {
 		if (e.key === 'Enter') {
 			e.preventDefault();
-			opts.onOpen(card);
+			opts.onOpen(cardOf.get(el)!);
 		}
 	});
 	el.addEventListener('dragstart', e => {
-		opts.onDragStart(card);
+		opts.onDragStart(cardOf.get(el)!);
 		el.classList.add('dragging');
 		if (e.dataTransfer) {
 			e.dataTransfer.effectAllowed = 'move';
-			e.dataTransfer.setData(CARD_DRAG_MIME, card.uri.toString());
+			e.dataTransfer.setData(CARD_DRAG_MIME, cardOf.get(el)!.uri.toString());
 		}
 	});
 	el.addEventListener('dragend', () => {
