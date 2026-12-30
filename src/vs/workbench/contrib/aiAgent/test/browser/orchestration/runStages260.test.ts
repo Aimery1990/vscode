@@ -131,7 +131,7 @@ suite('UI-260 the record of a run says which stages it had, and that a second AI
 		assert.deepStrictEqual(ended('pass', 'pass'), ended('pass', 'pass', 'pass', 'pass'));
 		assert.deepStrictEqual(ended('pass', 'not_run', 'pass', 'pass'), ['1 of 2 met, 1 not checked', '1 not checked | of 2 requirements', '1 met, 1 not checked', '1 not checked, 1 met']);
 		assert.deepStrictEqual(ended('pass', 'pass', 'fail', 'pass'), ['2 of 2 met, but something else is wrong', 'Something else is wrong | All 2 requirements met', 'Something else is wrong', '2 met, something else is wrong']);
-		assert.deepStrictEqual(ended('pass', 'pass', 'pass', 'not_run'), ['2 of 2 met, but not all else was checked', 'Not all else was checked | All 2 requirements met', 'Not all else was checked', '2 met, not all else was checked']);
+		assert.deepStrictEqual(ended('pass', 'pass', 'pass', 'not_run'), ['2 of 2 met, but not all else was checked', 'Not all else checked | All 2 requirements met', 'Not all else checked', '2 met, not all else was checked']);
 		assert.deepStrictEqual(ended('fail', 'not_run', 'fail', 'not_run'), ['0 of 2 met, 1 failed, 1 not checked, and something else is wrong', '1 failed | And something else', '1 failed, more is wrong', '1 failed, 1 not checked, something else is wrong']);
 		assert.deepStrictEqual(ended('pass', 'not_run', 'fail', 'pass'), ['1 of 2 met, 1 not checked, and something else is wrong', 'Something else is wrong | 1 not checked', 'Something else is wrong', '1 not checked, 1 met, something else is wrong']);
 		assert.deepStrictEqual(ended('fail', 'pass', 'pass', 'not_run').slice(1, 3), ['1 failed | of 2 requirements', '1 failed, some untried']);

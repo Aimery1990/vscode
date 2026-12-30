@@ -145,8 +145,8 @@ function lookNow(job: IJob, isNow: boolean): IEndBoxNow {
 	}
 	if (isCorrecting(job)) {
 		const mine = wanted.filter(r => job.toCorrect.includes(r.id)).length;
-		const words = !mine ? { label: OTHER.wrong.box, second: 'Goes back to be corrected' }
-			: { label: `Found ${mine} to correct`, second: mine < job.toCorrect.length ? OTHER.wrong.box : `of ${count(wanted.length, 'requirement')}` };
+		const words = !mine ? { label: OTHER.wrong.box, second: 'The AI corrects it' }
+			: { label: `Found ${mine} to correct`, second: mine < job.toCorrect.length ? 'And something else' : `of ${count(wanted.length, 'requirement')}` };
 		return { state: 'repaired', ...words, detail: `It found something wrong with ${listOf(job.toCorrect)}. The AI got that back to correct it.` };
 	}
 	return isUnchecked(job) ? { state: 'not_run', label: 'Not checked', second: 'The check did not run', detail: currentAttempt(oneStep(job))!.judgment?.why ?? 'The work was not checked.' } : verdictOn(job, wanted, 'Passed');
@@ -178,7 +178,7 @@ function againNow(job: IJob, isNow: boolean): IEndBoxNow {
 }
 
 /** What the program looked at besides, when it is not as it should be: as a line of a box, and behind the numbers. */
-const OTHER = { wrong: { box: 'Something else is wrong', after: 'something else is wrong' }, open: { box: 'Not all else was checked', after: 'not all else was checked' } } as const;
+const OTHER = { wrong: { box: 'Something else is wrong', after: 'something else is wrong' }, open: { box: 'Not all else checked', after: 'not all else was checked' } } as const;
 
 function resultParts(job: IJob) {
 	const { all, wrong, unseen, partly, other } = askedFor(job);
