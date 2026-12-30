@@ -300,6 +300,8 @@ export interface ICompactOlderToolResults {
 	readonly maxChars: number;
 	/** AI-104: what stands in the place of a result that has to go, when that is more than {@link EARLIER_TOOL_RESULT_NOTE}. Of its own text it gives the same again. */
 	readonly leftOut?: (text: string) => string | undefined;
+	/** AI-109: a request longer than `over` (characters) loses older results, and only these, until it is as long as `downTo`: every shortening costs the cache of what follows, so it makes room for some steps. */
+	readonly within?: { readonly over: number; readonly downTo: number };
 }
 
 const OLDER_NOTE_MARK = '[This older tool result was shortened';
@@ -344,8 +346,10 @@ export function shrinkToFit(parts: readonly IShrinkableText[], overhead: number,
 		total += sentLength(p.get()) - old;
 	};
 	// 1. older tool results become a note (oldest first)
+	const within = compact?.within;
+	const goal = Math.min(maxChars, within && total > within.over ? within.downTo : maxChars);
 	for (const p of parts) {
-		if (total <= maxChars) {
+		if (total <= goal) {
 			break;
 		}
 		const note = p.kind === 'tool_result' && compact?.leftOut?.(p.get()) || EARLIER_TOOL_RESULT_NOTE;

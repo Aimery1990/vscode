@@ -9,7 +9,7 @@ import { isToolConflictText } from '../../common/thinkingLevels.js';
 import { IShrinkableText, IShrinkReport, sentLength } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
 import { ReplyEnd } from '../../common/replyEnd.js';
-import { errorInReply, errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { errorInReply, errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, readBody, RefusedError, SseParser, toolCallFromText, thoughtsOver, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -332,7 +332,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		}
 		// AI-105: what it thought goes before what it saw
 		let room = this.thoughts().length ? JSON.stringify(this.body()).length : 0;
-		while (room > maxChars) {
+		while (room > thoughtsOver(maxChars, compact)) {
 			const less = this.forgetThoughts();
 			room = less ? room - less : 0;
 		}

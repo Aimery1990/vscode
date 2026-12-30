@@ -151,9 +151,9 @@ export class AiAgentRunRecorder {
 		}
 	}
 
-	/** AI-98: something about the run that is no step of it, for whoever reads the log. */
-	note(text: string): void {
-		this.add('notice', { after_step: this.n, text });
+	/** AI-98: something about the run that is no step of it, for whoever reads the log. `place` (AI-109): a role that works beside another one has no steps of its own on the card. */
+	note(text: string, place?: IRunLogPlace): void {
+		this.add('notice', { after_step: this.n, ...this.at(place), text });
 	}
 
 	private talk(place: IRunLogPlace | undefined): ITalk {

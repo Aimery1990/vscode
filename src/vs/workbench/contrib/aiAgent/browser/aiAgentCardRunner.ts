@@ -1868,6 +1868,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				if (e.kind !== 'tool_call' || beside) {
 					log(r => r.event(inRun(e), e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined, place));
 				}
+				if (beside && e.kind === 'notice') {
+					log(r => r.note(e.text, place));
+				}
 				if (beside && ['thinking', 'reply_dropped', 'tool_call', 'tool_result', 'notice'].includes(e.kind)) {
 					// (what they look up is in the log; what they found is an event of the job)
 					return;

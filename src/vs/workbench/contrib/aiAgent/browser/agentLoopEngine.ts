@@ -8,7 +8,7 @@ import { ReplyPart } from '../common/endlessReply.js';
 import { timeout } from '../../../../base/common/async.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { applyDelivery } from '../common/deliveryState.js';
-import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
+import { AGENT_FOLD_AT_CHARS, AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool, withGuideAfterFailure } from '../common/toolSlim.js';
 import { cutMiddle } from '../common/orchestration/textParts.js';
@@ -46,6 +46,8 @@ const WRITTEN_SHOWN = 4000;
 const ASLEEP_MS = 30_000;
 /** AI-105: with less room than this part of the request the next fold would come right after. */
 const THOUGHTS_WORTH_IT = 0.15;
+/** AI-109: a conversation without notes that reached its size is this part of it afterwards, so that the next steps read it from the cache again. */
+const ROOM_AFTER = 0.75;
 
 /** Rough token count of a text (when a provider reports none). */
 function estimateTokens(text: string): number {
@@ -192,6 +194,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let perToken = CHARS_PER_TOKEN_UNKNOWN;
 	const usualInputChars = request.maxInputChars ?? agentInputCharLimit(request.provider.providerId, request.provider.model);
 	const maxInputChars = () => contextChars(usualInputChars, contextTokens, REQUEST_MAX_CONTEXT, perToken);
+	/** AI-109: a conversation that makes no notes stays within the size where the others fold: the card shows one number for all of them. */
+	const withinChars = () => contextTokens && !long?.foldAtChars ? Math.min(maxInputChars(), contextChars(AGENT_FOLD_AT_CHARS, contextTokens, FOLD_AT_CONTEXT, perToken)) : undefined;
 	/** AI-98: the shortest request the provider refused as too long. */
 	let refusedChars = Number.POSITIVE_INFINITY;
 	const foldAtChars = () => Math.min(contextChars(long?.foldAtChars ?? 0, contextTokens, FOLD_AT_CONTEXT, perToken), foldAtMost(refusedChars));
@@ -209,9 +213,13 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 	};
 	/** Shortens the conversation to `max` characters (as far as it can); returns its size afterwards. */
-	const fit = (max: number): { after: number } => {
-		const report = adapter.fitInput(max, long?.stubs ? stubsFor(long.stubs, contextTokens, perToken) : request.compactOlderToolResults);
-		if (report.toolResultsShortened || report.turnsShortened || report.latestCut) {
+	const fit = (max: number, within?: number): { after: number } => {
+		const older = request.compactOlderToolResults;
+		const report = adapter.fitInput(max, long?.stubs ? stubsFor(long.stubs, contextTokens, perToken)
+			: within ? { keepRecent: Infinity, maxChars: Infinity, ...older, within: { over: within, downTo: Math.floor(within * ROOM_AFTER) } } : older);
+		if (within && report.before <= max && report.toolResultsShortened) {
+			notice('The conversation reached its context size: its oldest tool results were shortened.');
+		} else if (report.toolResultsShortened || report.turnsShortened || report.latestCut) {
 			notice('The conversation was shortened to fit the model\'s input limit (older tool results and messages were summarized).');
 		}
 		return report;
@@ -693,7 +701,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			emit({ kind: 'step_start', step });
 			// CI-148: measure the request before it is sent; shorten it when it is over the model's limit (the limit is a
 			// conservative estimate: a request still over it after shortening is sent anyway and the provider decides)
-			let fitted = fit(maxInputChars());
+			let fitted = fit(maxInputChars(), withinChars());
 			const isFoldDue = () => !!long?.foldAtChars && fitted.after > foldAtChars() && steps >= foldBlockedUntil && log.length - foldedUpTo >= 4;
 			// AI-105: what it thought long ago goes before its steps do, when that gives room for a while
 			if (isFoldDue() && (adapter.forgetThoughts?.() ?? 0) > fitted.after * THOUGHTS_WORTH_IT) {
