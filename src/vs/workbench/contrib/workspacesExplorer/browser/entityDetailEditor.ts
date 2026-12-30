@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
-import { $, addDisposableListener, append, clearNode, Dimension, DisposableResizeObserver, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, DisposableResizeObserver, disposableWindowInterval, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { getWCOTitlebarAreaRect, isFullscreen } from '../../../../base/browser/browser.js';
@@ -17,7 +17,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { localize } from '../../../../nls.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
@@ -185,6 +185,7 @@ import { renderUndefinedVariablesWarning } from '../../customModules/browser/und
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
 import { OwnFileWrites } from './ownFileWrites.js';
+import { changedTicketFiles, readTicketFileState, TICKET_FILE_CHECK_MS, ticketMdAttributes } from './ticketFileState.js';
 import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
 import { ITicketLastRunCard, lastRunTicketOutcome, mergeCardRunIntoLastRun, parseTicketLastRunRecord, readTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME, writeTicketLastRunRecord } from '../common/ticketFailure.js';
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
@@ -1377,6 +1378,13 @@ export class EntityDetailEditor extends EditorPane {
 	private _externalRunReloadTimer: ReturnType<typeof setTimeout> | undefined;
 	/** CI-109: the page's own file writes (a file change that is not one of them reloads the page). */
 	private readonly _ownWrites = new OwnFileWrites();
+	/** UI-263: the files as the page shows them, and the attributes of the shown ticket.md (see ticketFileState.ts). */
+	private _shownFiles: { readonly state: Map<string, string | undefined>; readonly attributes: string } | undefined;
+	private _isCheckingFiles = false;
+	/** UI-263: writes of the ticket's files made in this window while the ticket runs (shown when the run ends). */
+	private readonly _runWrites = new OwnFileWrites();
+	/** UI-263: the marks of the steps of the run started on this page, put on the cards again when the page is redrawn. */
+	private _liveRunMarks: Map<string, () => void> | undefined;
 	/** CI-109: elements that opened an inline editor (`data-inline-editing`); a reload waits while one is open. */
 	private readonly _inlineEditors = new Set<HTMLElement>();
 	/** CI-133: ticket + Data Table whose rows were loaded for hand editing -> its page (loaded again after a page reload). */
@@ -1570,6 +1578,13 @@ export class EntityDetailEditor extends EditorPane {
 				void this._reloadIfChangedByOthers(this._entityUri, relevant);
 			}
 		}));
+		// UI-263: the file watcher can be late or miss a change: the visible page also looks at its files itself
+		this._register(this._fileService.onDidRunOperation(e => {
+			if (this._isTicketRunning && (e.isOperation(FileOperation.WRITE) || e.isOperation(FileOperation.CREATE)) && this._shownFiles?.state.has(e.resource.toString())) {
+				this._runWrites.track(e.resource, () => this._fileService.stat(e.resource), stat => stat.etag).catch(() => { /* removed again */ });
+			}
+		}));
+		this._register(disposableWindowInterval(mainWindow, () => { void this._checkShownFiles(); }, TICKET_FILE_CHECK_MS));
 	}
 
 	/** CI-66: the ticket's last_run.json (the outcome of its most recent run), if any. */
@@ -1752,10 +1767,48 @@ export class EntityDetailEditor extends EditorPane {
 		for (const uri of changed) {
 			let etag: string | undefined;
 			try { etag = (await this._fileService.stat(uri)).etag; } catch { etag = undefined; }
+			const shown = this._shownFiles?.state;
+			if (shown?.has(uri.toString()) && shown.get(uri.toString()) === etag) {
+				continue; // UI-263: a late event: the page shows this state already
+			}
 			if (!this._ownWrites.isOwn(uri, etag)) {
 				this._reloadAfterExternalRun(entityUri);
 				return;
 			}
+		}
+	}
+
+	/** UI-263: reloads the visible page when its files are no longer in the state it shows (also while the ticket runs). */
+	private async _checkShownFiles(): Promise<void> {
+		const shown = this._shownFiles, entityUri = this._entityUri;
+		if (!shown || !entityUri || this._isCheckingFiles || this._isPreviewMode || this._externalRunReloadTimer || (!this.isVisible() && !this._isEmbeddedInWorkflow)) {
+			return;
+		}
+		if (this._activeSaveCount > 0 || this._ownWrites.busy || this._runWrites.busy || (this._container && getWindow(this._container).document.hidden)) {
+			return; // also not while the window is minimized or fully covered
+		}
+		this._isCheckingFiles = true;
+		try {
+			const now = await readTicketFileState(this._fileService, [...shown.state.keys()].map(key => URI.parse(key)));
+			for (const uri of changedTicketFiles(shown.state, now)) {
+				const etag = now.get(uri.toString());
+				if (this._isTicketRunning && this._runWrites.isOwn(uri, etag)) {
+					continue; // the run's own results: shown when it ends
+				}
+				if (this._ownWrites.isOwn(uri, etag)
+					&& (uri.toString() !== this._ticketFileUri?.toString() || ticketMdAttributes(await this._safeReadFile(uri)) === shown.attributes)) {
+					if (this._shownFiles?.state === shown.state) {
+						shown.state.set(uri.toString(), etag); // the page shows its own save already
+					}
+					continue;
+				}
+				if (this._shownFiles === shown && this._entityUri === entityUri && this._activeSaveCount === 0 && !this._ownWrites.busy && !this._runWrites.busy) {
+					this._reloadAfterExternalRun(entityUri, 0, true);
+				}
+				return;
+			}
+		} finally {
+			this._isCheckingFiles = false;
 		}
 	}
 
@@ -1785,21 +1838,28 @@ export class EntityDetailEditor extends EditorPane {
 	 * CI-68: reloads the page after a run of this ticket that the page did not start has ended (its results are on
 	 * disk), once this page has no save in progress and nobody is typing in it (checked again every second).
 	 */
-	private _reloadAfterExternalRun(entityUri: URI, delayMs = 0): void {
+	private _reloadAfterExternalRun(entityUri: URI, delayMs = 0, alsoWhileRunning = false): void {
 		if (this._externalRunReloadTimer) {
 			clearTimeout(this._externalRunReloadTimer);
 		}
 		this._externalRunReloadTimer = setTimeout(async () => {
 			this._externalRunReloadTimer = undefined;
-			if (!this._container || this._entityUri?.toString() !== entityUri.toString() || this._isTicketRunning) {
+			if (!this._container || this._entityUri?.toString() !== entityUri.toString() || (this._isTicketRunning && !alsoWhileRunning)) {
 				return;
 			}
 			if (this._isEditingOnPage() || this._activeSaveCount > 0 || this._ownWrites.busy) {
-				this._reloadAfterExternalRun(entityUri, 1000);
+				this._reloadAfterExternalRun(entityUri, 1000, alsoWhileRunning);
 				return;
 			}
 			try { await this._saveChain; } catch { }
-			await this._resolvePathsAndLoadData();
+			// UI-263: an edit box opened while the files are read is not redrawn away: tried again later
+			await this._resolvePathsAndLoadData(() => {
+				const isEditing = this._isEditingOnPage();
+				if (isEditing) {
+					this._reloadAfterExternalRun(entityUri, 1000, alsoWhileRunning);
+				}
+				return isEditing;
+			});
 		}, delayMs);
 	}
 
@@ -2220,6 +2280,8 @@ export class EntityDetailEditor extends EditorPane {
 		this._stepMarks = undefined;
 		this._historyStepsCache = undefined;
 		this._isTicketRunning = false;
+		this._liveRunMarks = undefined;
+		this._shownFiles = undefined;
 		this._closeComponentSettingsDialog();
 		this._isComponentToolboxOpen = false;
 		this._freestyleSchema = undefined;
@@ -2276,6 +2338,8 @@ export class EntityDetailEditor extends EditorPane {
 		super.setEditorVisible(visible);
 		if (visible && this._entityUri && this._container && this._container.childElementCount === 0) {
 			this._resolvePathsAndLoadData();
+		} else if (visible) {
+			void this._checkShownFiles(); // UI-263: changed while the page was not visible
 		}
 	}
 
@@ -4410,7 +4474,8 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
-	private async _resolvePathsAndLoadData(): Promise<void> {
+	/** `isPutOff`: asked before the new data is taken and before it is drawn; true leaves the page as it is. */
+	private async _resolvePathsAndLoadData(isPutOff?: () => boolean): Promise<void> {
 		if (!this._entityUri || !this._container) {
 			return;
 		}
@@ -4426,6 +4491,7 @@ export class EntityDetailEditor extends EditorPane {
 
 		const loadSeq = ++this._loadSeq;
 		const startSaveEpoch = this._saveEpoch;
+		let shownFiles: typeof this._shownFiles;
 
 		try {
 			// 1. Resolve 4-MD file paths (robust checking of workspace.md/ticket.md, .agents and root)
@@ -4435,6 +4501,8 @@ export class EntityDetailEditor extends EditorPane {
 			this._workLogUri = await this._resolveWorkLogUri(this._entityUri);
 
 			// 2. Read contents from 4-MD files
+			// UI-263: their state is read first, so a change made while they are read is found by the next check
+			const fileState = await readTicketFileState(this._fileService, [this._ticketFileUri, this._instructionUri, this._readmeUri, this._workLogUri]);
 			const ticketContent = await this._safeReadFile(this._ticketFileUri);
 			const readmeContent = await this._safeReadFile(this._readmeUri);
 			const instructionContent = await this._safeReadFile(this._instructionUri);
@@ -4504,10 +4572,11 @@ export class EntityDetailEditor extends EditorPane {
 			parsed.gitRemoteUrl = gitRemoteUrl;
 			parsed.gitBranch = gitBranch;
 
-			if (loadSeq !== this._loadSeq || startSaveEpoch !== this._saveEpoch) {
+			if (loadSeq !== this._loadSeq || startSaveEpoch !== this._saveEpoch || isPutOff?.()) {
 				return;
 			}
 
+			shownFiles = { state: fileState, attributes: ticketMdAttributes(ticketContent) };
 			this._lastParsedData = parsed;
 			this._valuesReadAt = Date.now();
 			// CI-109: the values the page's edits start from (a save writes only what changed since)
@@ -4665,10 +4734,12 @@ export class EntityDetailEditor extends EditorPane {
 			// CI-66: every card's run mark from what is saved (also after a reopen / restart)
 			const stepMarks = await this._restoreStepMarks(parsed.customMetadata || {}, customModule ?? undefined);
 
-			if (loadSeq !== this._loadSeq || startSaveEpoch !== this._saveEpoch || !this._container) {
+			if (loadSeq !== this._loadSeq || startSaveEpoch !== this._saveEpoch || !this._container || isPutOff?.()) {
 				return;
 			}
-			this._stepMarks = stepMarks;
+			// UI-263: while a run of this page goes on, its own marks are shown, not those of the run before
+			this._stepMarks = this._liveRunMarks ? [] : stepMarks;
+			this._shownFiles = shownFiles;
 
 			// 3. Render directly into this._container as native high-performance DOM
 			const scrollKey = this._getScrollStateKey();
@@ -4706,6 +4777,7 @@ export class EntityDetailEditor extends EditorPane {
 			void this._hydrateQuizPrimitiveCards();
 			this._syncButtonGroupDecisionState();
 			this._renderBrowserCredentialNames();
+			this._liveRunMarks?.forEach(show => show());
 			this._applyAttachmentTamperMarks();
 			this._checkAttachmentIntegrity(this._entityUri, loadSeq);
 			this._templateCompareUndo = undefined;
@@ -4735,6 +4807,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 		} catch (err) {
 			console.error('Failed to resolve and render entity detail:', err);
+			this._shownFiles = shownFiles ?? this._shownFiles;
 			if (this._container) {
 				const errObj = err as { message?: unknown; stack?: unknown } | undefined;
 				const errMsg = err && errObj?.message ? errObj.message : String(err);
@@ -8737,6 +8810,27 @@ export class EntityDetailEditor extends EditorPane {
 
 		let completedStepsCount = 0;
 		let failedStepsCount = 0;
+		// UI-263: the page can be redrawn during the run (another program changed the ticket): the marks are kept
+		const liveMarks = new Map<string, () => void>();
+		const mark = (step: { fieldId?: string; fieldLabel?: string }, show: () => void) => {
+			liveMarks.set(step.fieldId || step.fieldLabel || '', show);
+			show();
+		};
+		const showRunBtn = (title: string) => {
+			const liveBtn = (this._pageParts.entityDetailRunTicketBtn as HTMLElement | null) || btnEl;
+			if (liveBtn) {
+				if (liveBtn !== btnEl) {
+					liveBtn.setAttribute('disabled', 'true');
+					liveBtn.style.opacity = '0.9';
+					liveBtn.style.pointerEvents = 'none';
+					setRunBtnState(liveBtn, ThemeIcon.modify(Codicon.loading, 'spin'), 'font-size: 14px;', title);
+				}
+				liveBtn.title = title;
+				liveBtn.setAttribute('aria-label', title);
+			}
+		};
+		liveMarks.set('\0run', () => showRunBtn('Running ticket...'));
+		this._liveRunMarks = liveMarks;
 
 		try {
 			this._notificationService.status(`Running Ticket '${ticketId}'...`, { hideAfter: 3000 });
@@ -8751,61 +8845,64 @@ export class EntityDetailEditor extends EditorPane {
 				// CI-74: recorded in last_run.json (information only)
 				runBy: 'User',
 				onStepStart: (info) => {
-					const liveBtn = (this._pageParts.entityDetailRunTicketBtn as HTMLElement | null) || btnEl;
-					if (liveBtn) {
-						liveBtn.title = `Running ticket (${info.stepIndex}/${info.totalSteps})...`;
-						liveBtn.setAttribute('aria-label', liveBtn.title);
-					}
-					const cardEl = this._findCardElementForStep(info.fieldId, info.fieldLabel, info.fieldType);
-					if (cardEl) {
-						(this._pageParts.sectionCards ?? []).filter(el => el.classList.contains('ticket-step-running')).forEach(el => el.classList.remove('ticket-step-running'));
-						cardEl.classList.add('ticket-step-running');
-						cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-						this._updateCardStatusBadge(cardEl, 'running', `Running #${info.stepIndex}...`);
-					}
+					const title = `Running ticket (${info.stepIndex}/${info.totalSteps})...`;
+					liveMarks.set('\0run', () => showRunBtn(title));
+					showRunBtn(title);
+					(this._pageParts.sectionCards ?? []).filter(el => el.classList.contains('ticket-step-running')).forEach(el => el.classList.remove('ticket-step-running'));
+					mark(info, () => {
+						const cardEl = this._findCardElementForStep(info.fieldId, info.fieldLabel, info.fieldType);
+						if (cardEl) {
+							cardEl.classList.add('ticket-step-running');
+							this._updateCardStatusBadge(cardEl, 'running', `Running #${info.stepIndex}...`);
+						}
+					});
+					this._findCardElementForStep(info.fieldId, info.fieldLabel, info.fieldType)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 				},
-				onStepMessage: (info) => {
+				onStepMessage: (info) => mark(info, () => {
 					// Long steps (subtitle extraction, CI-46): progress on the card's badge
 					const cardEl = this._findCardElementForStep(info.fieldId, info.fieldLabel, info.fieldType);
 					if (cardEl) {
+						cardEl.classList.add('ticket-step-running');
 						this._updateCardStatusBadge(cardEl, 'running', info.message.length > 90 ? `${info.message.slice(0, 87)}...` : info.message, info.message);
 					}
-				},
+				}),
 				onStepProgress: (stepRes, index, total) => {
 					if (stepRes.status === 'success') {
 						completedStepsCount++;
 					} else if (stepRes.status === 'failed') {
 						failedStepsCount++;
 					}
-					const cardEl = this._findCardElementForStep(stepRes.fieldId, stepRes.fieldLabel, stepRes.fieldType);
-					if (cardEl) {
-						cardEl.classList.remove('ticket-step-running');
-						if (stepRes.failureIgnored) {
-							// CI-71: failed, "Ignore error" on: amber badge, the run went on
-							cardEl.classList.add('ticket-step-ignored');
-							this._updateCardStatusBadge(cardEl, 'ignored', `${FAILED_IGNORED_BADGE} (${durationText(stepRes.durationMs)})`, stepRes.error);
-						} else if (stepRes.status === 'skipped') {
-							// CI-78: a disabled card did not run: neutral "Skipped (disabled)", never "Done"
-							cardEl.classList.add('ticket-step-skipped');
-							this._updateCardStatusBadge(cardEl, 'skipped', skippedBadgeText(stepSkipReason(stepRes)), 'This card did not run');
-						} else if (stepRes.status === 'success' && typeof stepRes.details?.openWork === 'string') {
-							this._showOpenWork(cardEl, stepRes.details.openWork, stepRes.durationMs);
-							if (stepRes.details.openWork === DONE_CONDITIONALLY) {
-								// UI-257: the saved words; the card knows whether more than half was not checked
+					mark(stepRes, () => {
+						const cardEl = this._findCardElementForStep(stepRes.fieldId, stepRes.fieldLabel, stepRes.fieldType);
+						if (cardEl) {
+							cardEl.classList.remove('ticket-step-running');
+							if (stepRes.failureIgnored) {
+								// CI-71: failed, "Ignore error" on: amber badge, the run went on
+								cardEl.classList.add('ticket-step-ignored');
+								this._updateCardStatusBadge(cardEl, 'ignored', `${FAILED_IGNORED_BADGE} (${durationText(stepRes.durationMs)})`, stepRes.error);
+							} else if (stepRes.status === 'skipped') {
+								// CI-78: a disabled card did not run: neutral "Skipped (disabled)", never "Done"
+								cardEl.classList.add('ticket-step-skipped');
+								this._updateCardStatusBadge(cardEl, 'skipped', skippedBadgeText(stepSkipReason(stepRes)), 'This card did not run');
+							} else if (stepRes.status === 'success' && typeof stepRes.details?.openWork === 'string') {
+								this._showOpenWork(cardEl, stepRes.details.openWork, stepRes.durationMs);
+								if (stepRes.details.openWork === DONE_CONDITIONALLY) {
+									// UI-257: the saved words; the card knows whether more than half was not checked
+									cardEl.classList.add('ticket-step-success');
+									this._aiAgentStateWords.get(cardEl)?.();
+								}
+							} else if (stepRes.status === 'success') {
 								cardEl.classList.add('ticket-step-success');
+								this._updateCardStatusBadge(cardEl, 'success', `Done (${durationText(stepRes.durationMs)})`);
+							} else {
+								cardEl.classList.add('ticket-step-failed');
+								this._updateCardStatusBadge(cardEl, 'failed', `Failed (${durationText(stepRes.durationMs)})`, stepRes.error);
 								this._aiAgentStateWords.get(cardEl)?.();
 							}
-						} else if (stepRes.status === 'success') {
-							cardEl.classList.add('ticket-step-success');
-							this._updateCardStatusBadge(cardEl, 'success', `Done (${durationText(stepRes.durationMs)})`);
-						} else {
-							cardEl.classList.add('ticket-step-failed');
-							this._updateCardStatusBadge(cardEl, 'failed', `Failed (${durationText(stepRes.durationMs)})`, stepRes.error);
-							this._aiAgentStateWords.get(cardEl)?.();
+							this._updateCardExecutionFeedback(cardEl, stepRes);
+							this._showIgnoreErrorNote(cardEl, stepRes);
 						}
-						this._updateCardExecutionFeedback(cardEl, stepRes);
-						this._showIgnoreErrorNote(cardEl, stepRes);
-					}
+					});
 				}
 			});
 
@@ -8813,6 +8910,7 @@ export class EntityDetailEditor extends EditorPane {
 			this._lastExecutionRunAt = (await this._readLastRunRecord())?.at;
 
 			// Reload ticket data to synchronize in-memory and disk representation
+			this._liveRunMarks = undefined;
 			await this._resolvePathsAndLoadData();
 
 			const liveBtn = (this._pageParts.entityDetailRunTicketBtn as HTMLElement | null) || btnEl;
@@ -8848,6 +8946,7 @@ export class EntityDetailEditor extends EditorPane {
 				}
 			}
 		} catch (err) {
+			this._liveRunMarks = undefined;
 			await this._resolvePathsAndLoadData();
 			this._notificationService.warn(`Ticket '${ticketId}' execution completed with errors: ${(err as Error | undefined)?.message || err}`);
 			const liveBtn = (this._pageParts.entityDetailRunTicketBtn as HTMLElement | null) || btnEl;
@@ -9251,8 +9350,9 @@ export class EntityDetailEditor extends EditorPane {
 			} else {
 				await this._handleMessage({
 					type: 'saveAllData',
-					title: finalTitle ?? this._lastParsedData?.title,
-					description: newDesc ?? this._lastParsedData?.description,
+					// UI-263: only what was pasted: the page's own title / description may be older than the file's
+					title: finalTitle,
+					description: newDesc,
 					metadata: metadataUpdates,
 					customMetadata: overwrittenCustom
 				});
@@ -9333,6 +9433,25 @@ export class EntityDetailEditor extends EditorPane {
 		});
 	}
 
+	/**
+	 * UI-263: before an edited text is saved: when the file now holds another text than the one the edit started from
+	 * (`base`), nothing is written, the person is told, the edit box stays open with the typed text, and the file's
+	 * text is returned (the new base: saving again is a choice).
+	 */
+	private async _textChangedMeanwhile(what: string, base: string, typed: string, valueOf: (data: IParsedTicketData) => string): Promise<string | undefined> {
+		if (this._isPreviewMode) {
+			return undefined;
+		}
+		const [ticketContent, readmeContent, instructionContent] = await Promise.all([this._ticketFileUri, this._readmeUri, this._instructionUri].map(uri => this._safeReadFile(uri)));
+		const now = valueOf(this._parseAllEntityData(ticketContent, readmeContent, instructionContent));
+		if (now.trim() === base.trim() || now.trim() === typed.trim()) {
+			return undefined;
+		}
+		const short = now.length > 160 ? `${now.slice(0, 157)}...` : now;
+		this._notificationService.warn(`Your ${what} was not saved: it was changed elsewhere. The ticket now has: "${short}". Your text is still in the box: copy it, press Save again to use yours, or Cancel to keep the other one.`);
+		return now;
+	}
+
 	private async _saveTitleDirectly(newTitle: string): Promise<void> {
 		const trimmedTitle = newTitle.trim();
 		if (!this._lastParsedData || !trimmedTitle) {
@@ -9353,9 +9472,9 @@ export class EntityDetailEditor extends EditorPane {
 		}
 
 		await this._handleMessage({
+			// UI-263: the title only: the page's description may be older than the file's
 			type: 'saveTitleAndDescription',
-			title: trimmedTitle,
-			description: this._lastParsedData.description
+			title: trimmedTitle
 		});
 	}
 
@@ -9378,8 +9497,8 @@ export class EntityDetailEditor extends EditorPane {
 		}
 
 		await this._handleMessage({
+			// UI-263: the description only: the page's title may be older than the file's
 			type: 'saveDescription',
-			title: this._lastParsedData.title,
 			description: newDescription
 		});
 	}
@@ -9642,7 +9761,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._inlineEditors.add(titleEl);
 
 		const originalContent = Array.from(titleEl.childNodes);
-		const curTitle = this._lastParsedData?.title || titleEl.textContent?.trim() || '';
+		let curTitle = this._lastParsedData?.title || titleEl.textContent?.trim() || '';
 		clearNode(titleEl);
 
 		const wrapper = document.createElement('div');
@@ -9674,11 +9793,21 @@ export class EntityDetailEditor extends EditorPane {
 		titleEl.appendChild(wrapper);
 
 		let committed = false;
+		let isClash = false; // UI-263: then only Save or Enter writes the title, not leaving the box
 		const commit = async () => {
 			if (committed) { return; }
 			committed = true;
-			titleEl.removeAttribute('data-inline-editing');
 			const newVal = input.value.trim();
+			if (newVal && newVal !== curTitle) {
+				const changed = await this._textChangedMeanwhile('title', curTitle, newVal, data => data.title);
+				if (changed !== undefined) {
+					curTitle = changed;
+					isClash = true;
+					committed = false;
+					return;
+				}
+			}
+			titleEl.removeAttribute('data-inline-editing');
 			if (newVal && newVal !== curTitle) {
 				await this._saveTitleDirectly(newVal);
 			} else {
@@ -9707,7 +9836,7 @@ export class EntityDetailEditor extends EditorPane {
 		};
 
 		input.onblur = (e) => {
-			if (e.relatedTarget === saveBtn || e.relatedTarget === cancelBtn) {
+			if (isClash || e.relatedTarget === saveBtn || e.relatedTarget === cancelBtn) {
 				return;
 			}
 			if (input.value.trim() && input.value.trim() !== curTitle) {
@@ -9731,7 +9860,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._inlineEditors.add(descEl);
 
 		const originalContent = Array.from(descEl.childNodes);
-		const curDesc = this._lastParsedData?.description || '';
+		let curDesc = this._lastParsedData?.description || '';
 		clearNode(descEl);
 
 		const wrapper = document.createElement('div');
@@ -9776,8 +9905,14 @@ export class EntityDetailEditor extends EditorPane {
 		const commit = async () => {
 			if (committed) { return; }
 			committed = true;
-			descEl.removeAttribute('data-inline-editing');
 			const newVal = textarea.value;
+			const changed = await this._textChangedMeanwhile('description', curDesc, newVal, data => data.description);
+			if (changed !== undefined) {
+				curDesc = changed;
+				committed = false;
+				return;
+			}
+			descEl.removeAttribute('data-inline-editing');
 			await this._saveDescriptionDirectly(newVal);
 		};
 
