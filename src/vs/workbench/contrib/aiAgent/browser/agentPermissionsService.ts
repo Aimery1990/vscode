@@ -135,6 +135,11 @@ export interface IAgentPermissionsService {
 	hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<string[]>;
 	/** True when there is no user entry at all (listings can skip the hash checks). */
 	hasNoEntries(): boolean;
+	/**
+	 * CI-312: whether the user's whole list can be read and checked (also true without entries). False: the secret key is
+	 * gone, new or unreadable, or an entry has no readable path; then no path would count as protected.
+	 */
+	protectedListReadable(): Promise<boolean>;
 
 	/** Records an allowed protected location (after the identity check; false: not verified, nothing allowed). */
 	allowProtected(hit: IProtectedHit, length: ProtectedGrantLength | 'once', who: string, level?: AccessLevel): Promise<boolean>;
@@ -405,6 +410,27 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 
 	hasNoEntries(): boolean {
 		return this.state.entries.length === 0;
+	}
+
+	async protectedListReadable(): Promise<boolean> {
+		if (this.hasNoEntries()) {
+			return true;
+		}
+		await this.ensureLoaded();
+		const hasher = this.hasher;
+		if (!hasher) {
+			return false;
+		}
+		const plain = await this.readPlain();
+		for (const e of this.state.entries) {
+			const p = plain.get(e.id);
+			const norm = p && (p.norm ?? normalizeLocation(p.path, this._flavor));
+			// (a key made anew gives other hashes than the stored ones)
+			if (!p || !norm || !e.hashes.includes(await hasher.hash(norm)) || (p.real && !e.hashes.includes(await hasher.hash(p.real)))) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private projectsOf(allowedFolders: readonly string[]): string[] {
