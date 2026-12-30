@@ -1,0 +1,85 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import type { IKnownProblem, IOtherProblem } from '../otherProblems.js';
+import { buildsProgram } from './builtProgram.js';
+import type { ILookCall } from './evidence.js';
+import type { IJob } from './jobModel.js';
+import { neededBefore } from './lookCalls.js';
+import { roleJsonIn } from './roleJson.js';
+import { cutMiddle, oneLine, said, saidObjects } from './textParts.js';
+
+/*
+ * AI-114: the corrections put right what the request asks for and what this work broke, nothing else. A fault that was there
+ * before the work, and that no words of the request name, is written down for the user (CI-313 makes a ticket of it). What
+ * came out of the files from before the work decides: without that it counts as broken by this work, and is put right.
+ */
+
+const NOT_REPAIRED = 'Not repaired: it was wrong before this work too, and the request does not name it';
+/** Why the case is not counted. The title goes into the final answer. */
+export const olderWhy = (title: string) => `${NOT_REPAIRED}. ${title}`;
+/** The titles of what was found and left as it was. */
+export const olderIn = (job: IJob): string[] => [...new Set(job.tasks.flatMap(t => t.steps).flatMap(s => s.cases).flatMap(c => c.out?.why.startsWith(NOT_REPAIRED) ? [c.out.why.slice(NOT_REPAIRED.length + 2)] : []))];
+
+/** The longest a command may take that AnyAgent runs on the old files by itself, one and all of them together. */
+export const OLD_RUN_MS = { one: 60_000, all: 120_000 };
+const MAKES_COPY = /\bgit\b[^\n|;&]*\b(?:archive|worktree|show|checkout|clone|stash|restore)\b|\b(?:cp|rsync|ditto)\b/;
+/** Whether the same command on the old files tells what came out before: it runs the files of the project itself, none it has copied, built or written. */
+export function tellsOfOld(call: ILookCall, calls: readonly ILookCall[]): boolean {
+	return call.isCommand && call.runs && !call.failed && !call.from && !call.fromToo && call.ms <= OLD_RUN_MS.one && ![call, ...neededBefore(call, calls)].some(c => MAKES_COPY.test(c.what) || buildsProgram(c.what));
+}
+
+/** A fault, and what came out in the same situation on the files from before the work. */
+export interface IMaybeOlder {
+	readonly id: string;
+	readonly what: string;
+	/** The line that shows it now. */
+	readonly seen: string;
+	readonly command: string;
+	readonly now: string;
+	readonly old: string;
+	/** AnyAgent did not run it there: whoever tried the work says that this came out of the old files. */
+	readonly isSaid?: boolean;
+}
+
+export const OLDER_PROMPT = `Somebody tried a finished work and found things that are wrong. Only what the request asks for and what this work has broken is put right now. What was wrong before already is written down for later. You read the request first. Then you read of each thing what is wrong, the command that showed it, what it printed on the files from before the work, and what it prints now. Say of each which of these it is:
+- "asked": the request itself names it: this fault, this situation, this value. Copy these words. A sentence that is said of everything ("it always works", "the tests run with ...") names none.
+- "broken": before the work it was right there, or something else came out there, or the thing did not exist yet, or what was printed before does not tell (an error of the command, nothing, a command that did not use the files of the project).
+- "older": the very same fault came out before the work as well, and no words of the request name it. Copy the line that was printed before the work and shows it.
+Go in this order, the first that fits counts. When you are not sure, it is "broken": then it is put right, and nothing is lost.
+For each that is "older", write also for somebody who was not there: "title" (one short sentence: what goes wrong, and when), and "how" (how to see it: what to do or to run, and what comes out). When it is the same fault as one of the known problems, give its ticket as "same".
+Reply with JSON only: {"things":[{"n":1,"is":"asked","words":"<of the request>"},{"n":2,"is":"broken"},{"n":3,"is":"older","line":"<copied exactly>","title":"...","how":"...","same":"<ticket, or leave it out>"}]}. In a text write ' for a quotation mark.`;
+
+export function olderText(things: readonly IMaybeOlder[], known: readonly IKnownProblem[], language?: string): string {
+	return [
+		`THE THINGS\n${things.map((t, i) => `${i + 1}. What is wrong: ${oneLine(t.what, 900)}\n   The line that shows it now: ${oneLine(t.seen, 400)}\n   The command:\n${cutMiddle(t.command, 1500)}\n   ${t.isSaid ? 'What came out of the old files, as the one who tried it says (look at the command whether it ran them)' : 'What it printed on the files from before the work'}:\n${cutMiddle(t.old.trim(), 3000) || '(nothing)'}\n   What it prints now:\n${cutMiddle(t.now.trim(), 3000) || '(nothing)'}`).join('\n\n')}`,
+		known.length ? `KNOWN PROBLEMS (they have a ticket)\n${known.map(k => `- ${k.ticket}: ${oneLine(k.title, 200)}. ${oneLine(k.what, 300)}`).join('\n')}` : '',
+		language ? `Write "title" and "how" in ${language}: the user reads them.` : ''
+	].filter(x => x).join('\n\n');
+}
+
+const flat = (t: string) => t.replace(/\s+/g, ' ').trim();
+/** Whether this line was printed there. */
+export const standsIn = (text: string, line: string) => !!flat(line) && flat(text).includes(flat(line));
+
+/** Those that were there before the work, by their numbers. Undefined: the reply cannot be read. */
+export function readOlder(reply: string, things: readonly IMaybeOlder[], known: readonly IKnownProblem[]): ReadonlyMap<string, Pick<IOtherProblem, 'title' | 'howToSee' | 'sameAs'>> | undefined {
+	const json = roleJsonIn(reply);
+	if (json?.things === undefined) {
+		return undefined;
+	}
+	return new Map(saidObjects(json.things, 'n').flatMap(o => {
+		const thing = things[Number(/\d+/.exec(said(o.n))?.[0]) - 1];
+		const title = flat(said(o.title));
+		// (the line has to stand there: else it is only his word)
+		if (!thing || said(o.is).trim().toLowerCase() !== 'older' || !standsIn(thing.old, said(o.line))) {
+			return [];
+		}
+		const ticket = known.find(k => k.ticket === said(o.same).trim())?.ticket;
+		return [[thing.id, { title: title || oneLine(thing.what, 160), howToSee: said(o.how).trim() || thing.command, ...(ticket ? { sameAs: ticket } : {}) }] as const];
+	}));
+}
+
+/** What the look is asked for, once: AnyAgent cannot run these on the old files by itself. */
+export const beforeToo = (faults: readonly { readonly id: string; readonly what: string }[]) => faults.length ? `No case of your list is about these faults:\n${faults.map(f => `- ${f.id} ("${oneLine(f.what, 160)}")`).join('\n')}\nWhat was wrong before the work already, and was not asked for, is not put right now. So show for each what came out in the same situation before the work. Run what showed it on the old files too, once for all of them: with "before": true, or on a copy of the old files. When a call of yours has shown it already, take that one. Then give each of them again in "wrong", with "before":{"call":9,"quote":"<the line that came out of the old files, copied exactly>"} beside the rest. When it cannot run there, leave "before" out.` : '';

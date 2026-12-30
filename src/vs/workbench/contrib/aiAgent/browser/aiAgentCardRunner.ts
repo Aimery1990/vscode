@@ -50,6 +50,8 @@ import { notFinishedText } from '../common/approachChange.js';
 import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
+import type { IOtherProblemsHost } from './otherProblemTickets.js';
+import { IOtherProblemsRecord } from '../common/otherProblems.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../common/mcpTools.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnverifiedNotice, ANSWER_ACCURACY_ROUNDS, ANSWER_CHECK, ChangeEvidence, checkAnswerAccuracy, ESTIMATE_RULE, EVIDENCE_RULE, modelIdentityLine } from '../common/answerAccuracy.js';
@@ -191,6 +193,8 @@ export interface IAiAgentCardDeps {
 	readonly persistGrant?: (request: IPermissionRequest) => Promise<void> | void;
 	/** CI-310: the tools of the user's MCP servers. Undefined: none here. */
 	readonly mcp?: Pick<IMcpToolsService, 'prepare' | 'run' | 'allowAlways'>;
+	/** CI-313: makes tickets for the problems that are not the task. Undefined: the card does not want them. */
+	readonly otherProblems?: IOtherProblemsHost;
 }
 
 /** CI-191: the notice of a run that answered early because it was close to a limit (its progress is saved). */
@@ -2297,6 +2301,18 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				trace.push({ step: result.steps, kind: 'notice', text: warning });
 			}
 		}
+		// CI-313: the problems beside the task become tickets (one AI only: the other ways of working hand over none)
+		const found = job?.result.otherProblems;
+		let otherProblems: IOtherProblemsRecord | undefined;
+		if (found?.length && deps.otherProblems) {
+			const clean = (text: string) => protection.maskSeen(maskToolText(text ?? ''));
+			try {
+				otherProblems = await deps.otherProblems.save(found.map(p => ({ ...p, title: clean(p.title), what: clean(p.what), howToSee: clean(p.howToSee), seen: clean(p.seen) })), cardLanguage);
+			} catch (err) {
+				// (the run itself is done: its result is never lost for this)
+				otherProblems = { tickets: [], notes: [`The tickets for the other problems were not created. Original error: ${err instanceof Error ? err.message : String(err)}`] };
+			}
+		}
 		record = {
 			output,
 			trace: [...trace],
@@ -2319,7 +2335,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(doneSummary ? { whatWasDone: doneSummary } : {}),
 			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {}),
 			...(intent ? { intent: concluded && !noFurther ? answeredByConclusion(intent) : intent } : {}),
-			...(job ? { job: jobRecordOf(job.store.job, input.runLog?.name?.()) } : {})
+			...(job ? { job: jobRecordOf(job.store.job, input.runLog?.name?.()) } : {}),
+			...(otherProblems ? { otherProblems } : {})
 		};
 		record = await protection.record(record);
 		return record;

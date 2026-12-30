@@ -195,6 +195,8 @@ export interface ITicketRelationEditorOptions {
 	readonly hint?: string;
 	/** Controls between the picker and the buttons (e.g. a checkbox). */
 	readonly extra?: readonly HTMLElement[];
+	/** CI-313: exactly one ticket: a click in the picker replaces what is in the box. */
+	readonly one?: boolean;
 	/**
 	 * UI-105: what the picker offers. The current workspace's tickets are loaded at once (its most recent ones shown);
 	 * the other workspaces only when the person searches or asks for them, each listed as soon as it arrives.
@@ -288,14 +290,14 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 	// UI-105: the other workspaces are loaded only when asked (or on a search)
 	const othersBtn = $<HTMLButtonElement>('button.anyag-btn-secondary.ticket-relation-picker-other-workspaces', { type: 'button', style: `display: none; align-self: flex-start; padding: 3px 8px; border-radius: 4px; font-size: 11.5px; cursor: pointer; ${THEMED_SECONDARY_BUTTON_COLORS}` }, 'Show tickets from other workspaces');
 	const error = $('div.ticket-relation-editor-error', { role: 'alert', style: ERROR_STYLE });
-	const saveBtn = iconButton(Codicon.check, `Save ${o.field}`, true);
+	const saveBtn = iconButton(Codicon.check, o.one ? 'Save' : `Save ${o.field}`, true);
 	const cancelBtn = iconButton(Codicon.close, 'Cancel', false);
 	const editor = $(`div.ticket-relation-editor.${o.className}`, { role: 'dialog', 'aria-label': o.field, style: `position: fixed; width: ${width}px; z-index: 10000; box-sizing: border-box; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 8px; font-size: 12px; ${THEMED_MENU_COLORS}` },
 		$('div', { style: 'font-weight: 600;' }, o.field),
 		...(o.hint ? [$('div', { style: `font-size: 11px; line-height: 1.4; margin-top: -4px; ${THEMED_DESCRIPTION_COLOR}` }, o.hint)] : []),
 		input,
 		$('div.ticket-relation-picker', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 6px; border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));' },
-			$('div', { style: `font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; ${THEMED_DESCRIPTION_COLOR}` }, 'Add tickets'),
+			$('div', { style: `font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; ${THEMED_DESCRIPTION_COLOR}` }, o.one ? 'Choose a ticket' : 'Add tickets'),
 			search,
 			list,
 			status,
@@ -380,8 +382,8 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 				lastGroup = c.group;
 				append(list, $('div.ticket-relation-picker-group', { role: 'presentation', 'data-other-workspace': String(!!c.otherWorkspace), style: `font-size: 10.5px; font-weight: 600; padding: 4px 6px 2px; ${THEMED_DESCRIPTION_COLOR}` }, c.group ?? ''));
 			}
-			const item = append(list, $('div.anyag-menu-row.ticket-relation-picker-item', { role: 'option', tabindex: '-1', 'data-ticket-id': c.id, 'data-ticket-ref': c.ref, title: `Add ${c.ref}${c.title ? `: ${c.title}` : ''}`, style: 'display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; outline-offset: -1px;' },
-				$('span' + ThemeIcon.asCSSSelector(Codicon.add), { style: 'font-size: 12px; flex-shrink: 0; pointer-events: none;' }),
+			const item = append(list, $('div.anyag-menu-row.ticket-relation-picker-item', { role: 'option', tabindex: '-1', 'data-ticket-id': c.id, 'data-ticket-ref': c.ref, title: `${o.one ? 'Choose' : 'Add'} ${c.ref}${c.title ? `: ${c.title}` : ''}`, style: 'display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; outline-offset: -1px;' },
+				$('span' + ThemeIcon.asCSSSelector(o.one ? Codicon.arrowRight : Codicon.add), { style: 'font-size: 12px; flex-shrink: 0; pointer-events: none;' }),
 				$('span', { style: 'font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; font-weight: 600; flex-shrink: 0;' }, c.ref),
 				$('span', { style: `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; ${THEMED_DESCRIPTION_COLOR}` }, c.title)
 			));
@@ -392,7 +394,7 @@ export function showTicketRelationEditor(o: ITicketRelationEditorOptions): ITick
 			item.onclick = e => {
 				e.preventDefault();
 				e.stopPropagation();
-				input.value = appendRelationRef(input.value, c.ref);
+				input.value = o.one ? c.ref : appendRelationRef(input.value, c.ref);
 				render();
 				search.focus();
 			};

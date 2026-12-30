@@ -92,6 +92,8 @@ import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { AiAgentProgressSaver, readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
 import { AiAgentRunLogWriter, runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
 import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
+import { IOtherProblemsHost, localTimeText, OtherProblemTickets, WorkspaceProblemTickets } from '../../aiAgent/browser/otherProblemTickets.js';
+import { OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
 import { savedJobOfRun } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
@@ -7176,6 +7178,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token, undefined, this.instantiationService.invokeFunction(a => a.get(IHostService))),
 				persistGrant,
 				...(mcp ? { mcp } : {}),
+				// CI-313: tickets for the problems that are not the task
+				...(wsUri && config.agentOtherProblems !== OTHER_PROBLEMS_OFF ? {
+					otherProblems: this._otherProblemsHost(config.agentOtherProblems, { id: String(field.id || fieldLabel), title: fieldLabel || 'AI Agent' }, wsUri, logPlace?.folder, async folder => {
+						// (as it is written, and where a link on the way to it leads: a protected location is stored as its real place)
+						const real = await this.fileService.realpath(URI.file(folder)).then(r => r?.fsPath, () => undefined);
+						const permissions = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
+						for (const place of new Set([folder, real ?? folder])) {
+							if (await permissions.protectedHit(place, coding?.context.allowedFolders ?? [], `AI Agent "${fieldLabel || 'AI Agent'}"`, undefined, 'change', wsFolder)) {
+								return true;
+							}
+						}
+						return false;
+					})
+				} : {}),
 				// CI-208: the ticket sources of {"copy": ...} values (loaded on first use: the engine imports this runtime)
 				copySources: { read: async source => (await this._copySourceReader()).read(source) },
 				// CI-196: the final answer is checked by meaning; helper models stay cheaper than the picked model
@@ -7292,6 +7308,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 	/** CI-284: what the user always allowed after the last run of a card ended, by its key. */
 	private readonly _aiAgentGrantsAfterRun = new Map<string, ((ticketConfig: IAiAgentConfig, now: ReturnType<typeof effectiveAiAgentConfig>) => void)[]>();
+
+	/** CI-313: `folder`: the ticket of the card, or of the workflow of its node, where it is now. */
+	private _otherProblemsHost(place: string, card: { readonly id: string; readonly title: string }, workspace: URI, folder: (() => Promise<URI | undefined>) | undefined, isProtected: (folder: string) => Promise<boolean>): IOtherProblemsHost {
+		const at = localTimeText(new Date());
+		let made: Promise<OtherProblemTickets> | undefined;
+		// (the ticket engine imports this runtime: loaded on first use)
+		const tickets = () => made ??= (async () => {
+			const { TicketDataEngine } = await import('../../workspacesExplorer/browser/tools/ticketDataEngine.js');
+			const store = new WorkspaceProblemTickets(workspace, this.instantiationService.createInstance(TicketDataEngine), this.workspacesExplorerService, this.fileService, isProtected);
+			return new OtherProblemTickets(store, place, card, async () => {
+				const now = await folder?.();
+				const path = now && relativePath(workspace, now);
+				return path ? store.find(path) : undefined;
+			}, at);
+		})();
+		return { known: async () => (await tickets()).known(), save: async (problems, language) => (await tickets()).save(problems, language) };
+	}
 
 	/** CI-254: where the log of an AI Agent card's run goes: below its ticket, or below the workflow of its node. */
 	private _aiAgentRunLogPlace(cardId: string, where: { readonly ticket?: { readonly folder: URI; readonly currentFolder?: () => Promise<URI | undefined> }; readonly node?: { readonly workflowUri: URI; readonly nodeId: string } }): { base: string; folder: () => Promise<URI | undefined> } | undefined {
