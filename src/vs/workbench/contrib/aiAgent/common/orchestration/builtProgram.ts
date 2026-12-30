@@ -53,6 +53,11 @@ export function inFolder(path: string, folders: readonly string[]): { readonly f
 /** The temporary folder itself: a project in it is a project like every other. */
 const TEMP_FOLDER = /^(?:\/(?:var\/)?tmp|\/var\/folders(?:\/[^/]+){0,3}|[a-z]:\/(?:users\/[^/]+\/appdata\/local|windows)\/temp)$/i;
 
+/** AI-104: a card may open the whole temporary folder to its run. That is a place to try things, and not where the work is. */
+export function isTemporaryFolder(folder: string): boolean {
+	return TEMP_FOLDER.test(plain(folder));
+}
+
 /** Files that belong to no program: what is only there to try something. `folders`: those the run works in. */
 export function isTemporary(path: string, folders: readonly string[] = []): boolean {
 	const found = inFolder(path, folders);

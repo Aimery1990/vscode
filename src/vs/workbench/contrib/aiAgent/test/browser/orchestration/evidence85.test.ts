@@ -619,31 +619,35 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.deepStrictEqual(b.story('got').slice(0, 2), ['got T1/S1/C1 pass', 'got T1/S1/C2 not_run']);
 	});
 
-	test('AI-104: a script it wrote is there for its next try and for the corrections, is written anew after them, and is gone at the end', async () => {
-		const PROBE = '/tmp/v/probe.mjs';
-		const [WRITES, RUNS] = [`mkdir -p /tmp/v && cat > ${PROBE} <<'EOF'\nmeasure()\nEOF`, `node ${PROBE}`];
-		const ran: string[] = [];
-		const { b } = bench({
-			look: (_user, n) => n === 0 ? act(attempt(WRITES)) : n === 1 ? act(attempt(RUNS), read('help.md'))
-				: { wrong: [{ case: '1.1', what: 'It does not play', call: 2, quote: 'plays: false', proof: `${RUNS} | grep "plays: true"` }], right: [{ case: '2.1', call: 2, quote: 'stops: true' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2 }] },
-			work: [WORK, say('It plays now.'), () => { ran.push(`corrected, script: ${b.files.get(PROBE)}`); return act(write('player.js', 'on')); }, say('Now it really plays.')]
-		}, {
-			runCheck: async command => {
-				const isScript = command.includes(RUNS);
-				if (command === WRITES || isScript) {
-					ran.push(`${isScript ? 'runs' : 'writes'}, script: ${b.files.get(PROBE)}`);
+	// (the second one: the card opens the whole temporary folder as well, as the cards of the user do)
+	for (const folders of [undefined, ['/proj', '/tmp']]) {
+		test(`AI-104: a script it wrote is there for its next try and for the corrections, is written anew after them, and is gone at the end${folders ? ', also when the card may write in /tmp' : ''}`, async () => {
+			const PROBE = '/tmp/v/probe.mjs';
+			const [WRITES, RUNS] = [`mkdir -p /tmp/v && cat > ${PROBE} <<'EOF'\nmeasure()\nEOF`, `node ${PROBE}`];
+			const ran: string[] = [];
+			const { b } = bench({
+				look: (_user, n) => n === 0 ? act(attempt(WRITES)) : n === 1 ? act(attempt(RUNS), read('help.md'))
+					: { wrong: [{ case: '1.1', what: 'It does not play', call: 2, quote: 'plays: false', proof: `${RUNS} | grep "plays: true"` }], right: [{ case: '2.1', call: 2, quote: 'stops: true' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2 }] },
+				work: [WORK, say('It plays now.'), () => { ran.push(`corrected, script: ${b.files.get(PROBE)}`); return act(write('player.js', 'on')); }, say('Now it really plays.')]
+			}, {
+				...(folders ? { folders: () => folders } : {}),
+				runCheck: async command => {
+					const isScript = command.includes(RUNS);
+					if (command === WRITES || isScript) {
+						ran.push(`${isScript ? 'runs' : 'writes'}, script: ${b.files.get(PROBE)}`);
+					}
+					if (command === WRITES) {
+						b.files.set(PROBE, 'measure()');
+					}
+					const says = PLAYER[b.files.get('player.js')!];
+					return { exitCode: command.includes('grep') && !says.includes('plays: true') ? 1 : 0, output: command.includes(' || echo ') ? (b.files.has(PROBE) ? '' : '0\n1') : isScript ? says : '', ms: 1, changed: [], ...(command === WRITES ? { own: [PROBE] } : {}) };
 				}
-				if (command === WRITES) {
-					b.files.set(PROBE, 'measure()');
-				}
-				const says = PLAYER[b.files.get('player.js')!];
-				return { exitCode: command.includes('grep') && !says.includes('plays: true') ? 1 : 0, output: command.includes(' || echo ') ? (b.files.has(PROBE) ? '' : '0\n1') : isScript ? says : '', ms: 1, changed: [], ...(command === WRITES ? { own: [PROBE] } : {}) };
-			}
+			});
+			const r = await b.run(runOneAi);
+			const [made, none] = ['script: measure()', 'script: undefined'];
+			assert.deepStrictEqual([ran, r.finalText, b.count('look'), b.files.has(PROBE)], [[`writes, ${none}`, `runs, ${made}`, `runs, ${made}`, `corrected, ${made}`, `writes, ${none}`, `runs, ${made}`, `runs, ${made}`], 'Now it really plays.', 3, false]);
 		});
-		const r = await b.run(runOneAi);
-		const [made, none] = ['script: measure()', 'script: undefined'];
-		assert.deepStrictEqual([ran, r.finalText, b.count('look'), b.files.has(PROBE)], [[`writes, ${none}`, `runs, ${made}`, `runs, ${made}`, `corrected, ${made}`, `writes, ${none}`, `runs, ${made}`, `runs, ${made}`], 'Now it really plays.', 3, false]);
-	});
+	}
 
 	test('AI-104: what has to go for room keeps its number and the lines of its cases, says that it still counts, and is not cut twice', () => {
 		const long = `call 12 (it ran in /tmp/v):\nexit_code: 0\nstarted\n${'x'.repeat(5000)}\ncase 1.1: plays: true\ncase 2.1: stops: true`;

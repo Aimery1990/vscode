@@ -19,7 +19,7 @@ import { classifyCommand } from '../../common/commandKind.js';
 import { notRunHead } from '../../common/notRun.js';
 import { someNames } from '../../common/restorePoints.js';
 import { errorAsReason } from '../../common/writtenCalls.js';
-import { buildsProgram, inFolder } from '../../common/orchestration/builtProgram.js';
+import { buildsProgram, inFolder, isTemporaryFolder } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { bothOf, evidenceFor, evidenceText, IEvidence, ILookCall, IShown, keptIn, leftOutOfLook, lookedAt, nothingNow, PRINTED_CHARS, PRINTED_NOTHING, saysTheSame, textsNamed } from '../../common/orchestration/evidence.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
@@ -570,7 +570,7 @@ class OneAi {
 	/** AI-96: what is asked instead when a check would try the very same code once more. */
 	private async sameOnceMore(run: ICheckCall, token: CancellationToken): Promise<ICircle | undefined> {
 		// (it only reads; of a file outside the folders of the run nobody can say anything, but of the others)
-		const files = [...new Set([...this.circles.filesOf(run), ...this.longChecks.placesOf(run)])].filter(f => !this.host.folders || this.isInWork(f.replace(/^\/private(?=\/)/, '')));
+		const files = [...new Set([...this.circles.filesOf(run), ...this.longChecks.placesOf(run)])].filter(f => !this.host.folders || this.isInFolders(f.replace(/^\/private(?=\/)/, ''), true));
 		const sums = files.length ? await this.host.contents?.of(files, token).catch(() => undefined) : undefined;
 		this.longChecks.know(run, sums);
 		return this.circles.before(run, sums);
@@ -1411,7 +1411,12 @@ class OneAi {
 
 	/** The work itself can lie in such a place. */
 	private isInWork(path: string): boolean {
-		return (this.host.folders?.() ?? []).some(f => isEqualOrParent(path, f.replace(/^\/private(?=\/)/, ''), !isLinux));
+		return this.isInFolders(path, false);
+	}
+
+	/** `withTemporary`: a card can open the whole temporary folder as well. What lies there is no work (AI-104). */
+	private isInFolders(path: string, withTemporary: boolean): boolean {
+		return (this.host.folders?.() ?? []).some(f => (withTemporary || !isTemporaryFolder(f)) && isEqualOrParent(path, f.replace(/^\/private(?=\/)/, ''), !isLinux));
 	}
 
 	/** AI-85: a command that copies the work into a folder of its own must not find the old copy there when it runs again. */
