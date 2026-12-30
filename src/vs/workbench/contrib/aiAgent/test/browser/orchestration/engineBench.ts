@@ -10,7 +10,7 @@ import { IJobHost, IJobPlace, IJobResult, RunJob } from '../../../browser/orches
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
-import { AGAIN_PROMPT, COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, ONE_AI_SUMMARY, READ_PROMPT, STILL_WRONG_PROMPT, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, ONE_AI_SUMMARY, READ_PROMPT, SECOND_LOOK, STILL_WRONG_PROMPT, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { OWN_RESULTS_PROMPT } from '../../../common/orchestration/ownResults.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
@@ -62,6 +62,8 @@ export interface IScript {
 	readonly look?: RoleReply;
 	/** AI-85: what the same commands show after the corrections, when another line comes out. */
 	readonly seenAgain?: RoleReply;
+	/** AI-74: who tries once more what that does not show to be right. */
+	readonly lookAgain?: RoleReply;
 	/** The verdicts of the look go out as they are written here. Else a try before them gives each a line that shows it. */
 	readonly bare?: true;
 	/** AI-83: what the last results of the one who did the work show not to be as asked. */
@@ -106,7 +108,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [OWN_RESULTS_PROMPT]: 'own', [AGAIN_PROMPT]: 'seenAgain', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work' | 'bare'> | undefined);
+const nameOf = (t: string) => t.includes(SECOND_LOOK) ? 'lookAgain' as const : t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [OWN_RESULTS_PROMPT]: 'own', [AGAIN_PROMPT]: 'seenAgain', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work' | 'bare'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -262,6 +264,7 @@ export class EngineBench {
 			case 'compare': return { other: [] };
 			case 'own': return { not_as_asked: [] };
 			case 'seenAgain': return { not_shown: [] };
+			case 'lookAgain': return { right: [], not_tried: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], why: 'nobody says how' })) };
 			case 'faults': return { faults: [] };
 			case 'list': return act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] } });
 			case 'look': return { right: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], seen: 'I saw it' })) };

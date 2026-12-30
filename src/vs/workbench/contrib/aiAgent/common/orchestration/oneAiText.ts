@@ -139,10 +139,13 @@ export const lookReply = (commands: boolean) => commands ? LOOK_REPLY : LOOK_REP
 
 /** Its first line. */
 export const LOOK_HEAD = 'HOW YOU LOOK AT FINISHED WORK';
+/** AI-74: the second look has only what nothing shows to be right after the corrections. */
+export const SECOND_LOOK = `The work was looked at once, corrected after that, and the commands of that look ran once more. In the list are only the cases that they do not show to be right now. Find out by tries of your own how each of them is, and only that: nothing else is looked at any more. Use the work as the request says that it is used. A command that calls one part inside the code shows what this part does, and the corrections may have put the work into another part: then it shows nothing. That something was changed does not show that a case is right. What has to be as before the work is right only when a run with "before": true prints the very same on both.`;
+
 /** `commands`: the run may run commands. */
-export const lookPrompt = (commands: boolean) => `${LOOK_HEAD}
-You did not do this work: somebody else did, and says that it is finished. You find out whether it is what the user asked for. You have a list of points and cases that was written from the request before the work was seen. You change nothing in the project. What a command changes in the files of the project is put back right after it: everything that belongs to one try stands in one command. What it writes into a temporary folder outside the project stays there until you are through: a script you wrote there is there for your next commands, and so is what it wrote.
-Try every case for real: run the program, call the function, and compare what comes out with what the case says must come out. Many cases fit into one command, but print each result on a line that begins with "case" and its number ("case 2.1: ..."): the value itself as it came out, not only whether it is right. A test of the project proves only what it compares, and a comment or a name in the code proves nothing. What a point says about a text is read in the text. When you see that a case the request has words for is missing, add it with ${LIST_POINTS_TOOL}.
+export const lookPrompt = (commands: boolean, isAgain = false) => `${LOOK_HEAD}
+You did not do this work: somebody else did, and says that it is finished. You find out whether it is what the user asked for. You have a list of points and cases that was written from the request before the work was seen. ${isAgain ? `${SECOND_LOOK} ` : ''}You change nothing in the project. What a command changes in the files of the project is put back right after it: everything that belongs to one try stands in one command. What it writes into a temporary folder outside the project stays there until you are through: a script you wrote there is there for your next commands, and so is what it wrote.
+Try every case for real: run the program, call the function, and compare what comes out with what the case says must come out. Many cases fit into one command, but print each result on a line that begins with "case" and its number ("case 2.1: ..."): the value itself as it came out, not only whether it is right. A test of the project proves only what it compares, and a comment or a name in the code proves nothing. What a point says about a text is read in the text.${isAgain ? '' : ` When you see that a case the request has words for is missing, add it with ${LIST_POINTS_TOOL}.`}
 ${commands ? AS_BEFORE : AS_BEFORE_READING}
 What the list says must come out was fixed before the work: do not make it weaker because the work does something else. Only when the words of the request really say it differently, the words count.
 ${commands ? EVIDENCE : ''}Only what you saw counts, for both: wrong is what you saw to be otherwise than asked for. What nobody could try or run, you or the other one, is not wrong, it goes into "not_tried". A case that does not apply here is right; ${commands ? 'quote what shows that' : 'say so in "seen"'}. No wishes of your own, no style, no tests or notes that nobody asked for. A test or a description that was asked for is right when it is there and says nothing wrong, whatever else it could cover or say.
@@ -218,7 +221,7 @@ const asked = (o: { readonly message: string; readonly rules?: string; readonly 
 	section('WHAT THINGS ARE CALLED HERE (it asks for nothing)', termsOf(o.known))
 ];
 
-export function lookRequest(o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly diff: string; readonly did: readonly string[]; /** Only when there are no commands to print it with. */ readonly answer?: string; readonly ran?: readonly IRan[]; /** AI-83 */ readonly shown?: string; readonly list?: string; readonly language?: string }): string {
+export function lookRequest(o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly diff: string; readonly did: readonly string[]; /** Only when there are no commands to print it with. */ readonly answer?: string; readonly ran?: readonly IRan[]; /** AI-83 */ readonly shown?: string; /** AI-74: of the second look. */ readonly again?: string; readonly list?: string; readonly language?: string }): string {
 	return [
 		...asked(o),
 		section('WHAT WAS CHANGED IN FILES', cutMiddle(o.diff, LIMITS.changes) || 'Nothing.'),
@@ -226,6 +229,7 @@ export function lookRequest(o: { readonly message: string; readonly rules?: stri
 		section('THE FINAL ANSWER OF THE ONE WHO DID IT (the user reads it)', cutMiddle(o.answer ?? '', LIMITS.answer)),
 		section('WHAT THE OTHER ONE RAN (how it is run, and how long it takes)', cutMiddle((o.ran ?? []).map(r => `$ ${cutMiddle(r.command, 1500)}\n(${Math.round(r.ms / 1000)} s${r.isOlder ? ', before his last changes' : ''})\n${cutMiddle(r.output, r.isOlder ? 1000 : 3000)}`).join('\n\n'), LIMITS.ran)),
 		section('WHAT HIS OWN RESULTS SHOWED, OTHERWISE THAN ASKED FOR', o.shown ?? ''),
+		o.again ?? '',
 		section('THE LIST', o.list ?? ''),
 		o.language ? `Write "cases", "as_before", "what" and "why" in ${o.language}: the user reads them.` : ''
 	].filter(x => x).join('\n\n');
@@ -429,6 +433,13 @@ export class LookList {
 	/** What was asked for. */
 	get asked(): readonly ILookPoint[] {
 		return this.points.filter(p => p.from !== OWN);
+	}
+
+	/** AI-74: the same cases under the same numbers, but only these. */
+	only(ids: readonly string[]): LookList {
+		const list = new LookList();
+		list.points.push(...this.points.map(p => ({ ...p, cases: p.cases.filter(c => ids.includes(c.id)) })).filter(p => p.cases.length));
+		return list;
 	}
 
 	/** Somebody wrote it down. */
@@ -656,7 +667,7 @@ function whereOther(before: string, now: string): readonly [before: string, now:
 
 /** "case 1.2 (old): 5": the word between the number and the colon is his own, and says on which files it ran. */
 const SIDE = /^(\W{0,8}case\W{1,4}\d+\.\d+[a-z]?)[ \t]*[([]?(?:old|new|before|after|now)[)\]]?(?=[ \t]*:[ \t]*\S)/gim;
-const isSameInBoth = ({ now, before }: IPrinted) => before !== undefined && (before === now || before.replace(SIDE, '$1') === now.replace(SIDE, '$1'));
+export const isSameInBoth = ({ now, before }: IPrinted) => before !== undefined && (before === now || before.replace(SIDE, '$1') === now.replace(SIDE, '$1'));
 
 /** `by`: the command that printed it can be read further up. */
 function printedText(printed: IPrinted, by: string): string {
@@ -915,6 +926,24 @@ export function stillWrongRequest(open: readonly IStillOpen[], list: LookList, c
 		...open.map(({ finding: f, output, isThought }, i) => `${i + 1}.${f.isDoubt ? ' (A doubt: the one who tried it called it right.)' : isThought ? ' (A doubt: the one who tried it thinks so, but he never saw it happen. The one who did the work was not told of it.)' : ''}\n   Must be true: ${list.caseOf(f.id)!.case.text}\n   What was wrong: ${[f.what, f.seen].filter(x => x).join(' ')}\n${f.proof ? `   The command:\n${f.proof}\n   It prints now:\n${cutMiddle(output ?? '', 2000)}` : '   There is no command.'}`),
 		section('WHAT WAS CHANGED SINCE', cutMiddle(corrected, LIMITS.changes) || 'No file.'),
 		section('THE NEW FINAL ANSWER', cutMiddle(answer, LIMITS.answer))
+	].join('\n\n');
+}
+
+/** AI-74: a case that nothing shows to be right after the corrections. `was`: what was wrong with it; `command`: what looked at it, and `prints`: what came out of that now; `says`: what that seems to show. */
+export interface IOpenAgain { readonly id: string; readonly was?: string; readonly command?: string; readonly prints?: string; readonly says?: string }
+
+/** What the second look reads beside the finished work. */
+export function againText(open: readonly IOpenAgain[], corrected: string): string {
+	const first = new Map<string, string>();
+	return [
+		section('WHAT WAS CHANGED AFTER THE FIRST LOOK', cutMiddle(corrected, LIMITS.changes) || 'No file.'),
+		section('THESE CASES IN THE FIRST LOOK, AND NOW', open.map(({ id, was, command, prints, says }) => {
+			const had = command && first.get(command);
+			if (command && !had) {
+				first.set(command, id);
+			}
+			return [`${id} ${was ? `It was wrong: ${oneLine(was, 500)}` : 'It was right.'}`, had ? `Its command is the one of ${had}.` : command && `Its command:\n${cutMiddle(command, 1500)}\nIt prints now:\n${cutMiddle(prints ?? '', 1500)}`, says && `Somebody who only read this says: ${oneLine(says, 400)}`].filter(x => x).join('\n   ');
+		}).join('\n'))
 	].join('\n\n');
 }
 

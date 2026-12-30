@@ -1,0 +1,96 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IJobHost } from '../../../browser/orchestration/jobHost.js';
+import { runOneAi } from '../../../browser/orchestration/oneAi.js';
+import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
+import { act, EngineBench, IScript, say, write } from './engineBench.js';
+
+/*
+ * AI-74: the first look called a function inside the code. The corrections put the work into another function: the command
+ * prints the old value, and work that is right was called wrong. Somebody tries these cases once more the way they are used.
+ */
+suite('AI-74 what the old commands do not show to be right after the corrections is tried again', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const [INSIDE, BOARD, HOURS, REST] = ['node inside.js', 'node board.js', 'node hours.js', 'node rest.js'];
+	const attempt = (command: string) => ({ name: TRY_COMMAND_TOOL, args: { command } });
+	const POINTS = { points: [{ from: 'request', point: 'The board shows the time of a clock', cases: ['A bus at 24:40 is shown as 00:40'] }, { from: 'request', point: 'The hours stay', cases: ['A trip of 25 hours is shown as 25:00'] }] };
+	const right = (n: string, call: number, quote: string) => ({ case: n, call, quote });
+	/** What the clock function gives, and what the board and the hours show, by the state of the file. */
+	const PRINTS: Record<string, Record<string, string>> = {
+		first: { [INSIDE]: 'case 1.1: 00:40', [BOARD]: 'case 1.1: 00:40', [HOURS]: 'case 2.1: 01:00' },
+		moved: { [INSIDE]: 'case 1.1: 24:40', [BOARD]: 'case 1.1: 00:40', [HOURS]: 'case 2.1: 25:00' },
+		spoilt: { [INSIDE]: 'case 1.1: 24:40', [BOARD]: 'case 1.1: 24:40', [HOURS]: 'case 2.1: 25:00' }
+	};
+	const seenAgain = () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }], wrong: [{ n: 2, what: 'A bus at 24:40 is still 24:40', quote: 'case 1.1: 24:40' }] });
+
+	let files: () => ReadonlyMap<string, string>;
+	async function run(after: string, more: Partial<IScript> = {}, over: Partial<IJobHost> = {}) {
+		const ran: string[] = [];
+		const b: EngineBench = disposables.add(new EngineBench({ 'clock.js': 'old' }, {
+			bare: true, list: () => act({ name: LIST_POINTS_TOOL, args: POINTS }), seenAgain,
+			look: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 3, 'case 3.1: as ever')], wrong: [{ case: '2.1', what: 'A trip of 25 hours is shown as 01:00', call: 2, quote: 'case 2.1: 01:00' }] } : act(attempt(INSIDE), attempt(HOURS), attempt(REST)),
+			...more, work: { T1: [act(write('clock.js', 'first')), say('It is done.'), ...(after === 'first' ? [] : [act(write('clock.js', after))]), say('Now the hours are right too.')] }
+		}, {
+			request: 'Show the time of a clock',
+			runCheck: async command => { ran.push(command); return { exitCode: 0, output: command === REST ? 'case 3.1: as ever' : PRINTS[b.files.get('clock.js')!]?.[command] ?? 'none', ms: 1000, changed: [] }; }, ...over
+		}));
+		files = () => b.files;
+		const r = await b.run(runOneAi);
+		return { b, r, ran, got: b.story('got').slice(-3) };
+	}
+
+	test('the work is right, only the function inside gives something else now: tried on the board, it is right, and the run is done', async () => {
+		const { b, r, ran, got } = await run('moved', { lookAgain: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40')] } : act(attempt(BOARD)) });
+		assert.deepStrictEqual([r.finalText, b.story('end'), got[0], ran], ['Now the hours are right too.', ['end done'], 'got T1/S1/C1 pass', [INSIDE, HOURS, REST, INSIDE, HOURS, REST, BOARD]]);
+		assert.match(b.store.events.flatMap(e => e.e === 'got' && e.got === 'pass' ? [e.evidence] : []).find(e => e?.includes(BOARD))!, /^case 1\.1: 00:40\n\(The check ran this at [^)]*\)\n\$ node board\.js$/);
+		// (only what is not right goes to it, with what was changed, the old command, what that prints now, and what somebody read in it)
+		const asked = b.readBy('lookAgain');
+		assert.match(asked, /WHAT WAS CHANGED AFTER THE FIRST LOOK ===[^]*-first[^]*\+moved[^]*THESE CASES IN THE FIRST LOOK, AND NOW ===\n1\.1 It was right\.\n {3}Its command:\nnode inside\.js\nIt prints now:\n[^]*case 1\.1: 24:40[^]*\n {3}Somebody who only read this says: A bus at 24:40 is still 24:40[^]*THE LIST ===\n1\. \(request\) The board shows the time of a clock\n {3}1\.1 /);
+		assert.doesNotMatch(asked.slice(asked.indexOf('THE LIST')), /2\.1/);
+	});
+
+	test('the corrections spoilt it: his own try shows that, and the user reads what is wrong', async () => {
+		const { b, r, got } = await run('spoilt', { lookAgain: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'The board shows 24:40', call: 1, quote: 'case 1.1: 24:40' }] } : act(attempt(BOARD)) });
+		assert.deepStrictEqual([b.story('end'), got[0]], [['end not_done'], 'got T1/S1/C1 fail']);
+		assert.match(r.finalText, /The board shows 24:40/);
+	});
+
+	test('called right without a run that shows it: what the old command showed stays', async () => {
+		for (const lookAgain of [() => ({ right: [{ case: '1.1' }] }), () => ({ right: [right('1.1', 1, 'case 1.1: 00:40')] }), () => ({ not_tried: [{ case: '1.1', why: 'no way' }] })]) {
+			const { b, got } = await run('spoilt', { lookAgain });
+			assert.deepStrictEqual([b.story('end'), got[0]], [['end not_done'], 'got T1/S1/C1 fail']);
+		}
+	});
+
+	test('somebody else who compares does not agree that it is right: not checked', async () => {
+		const { b, got } = await run('spoilt', {
+			lookAgain: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 24:40')] } : act(attempt(BOARD)),
+			compare: user => /Printed: case 1\.1: 24:40/.test(user) ? { other: [{ case: '1.1', why: '24:40 is no time of a clock' }] } : { other: [] }
+		});
+		assert.deepStrictEqual([got[0], b.story('end')], ['got T1/S1/C1 not_run', ['end done']]);
+	});
+
+	test('what has to be as before the work is right again only when a run shows the very same on both', async () => {
+		const WHOLE = 'node whole.js';
+		// (the corrections changed words nobody had asked for. Called right all the same)
+		const words = (state: string) => `case 3.1: the ${state === 'moved' ? 'town' : 'city'} is missing`;
+		for (const [command, before, is] of [[REST, true, 'fail'], [REST, false, 'fail'], [WHOLE, false, 'fail'], [WHOLE, true, 'pass']] as const) {
+			const { b, got } = await run('moved', {
+				look: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 3, words('first'))], wrong: [{ case: '2.1', what: 'A trip of 25 hours is shown as 01:00', call: 2, quote: 'case 2.1: 01:00' }] } : act(attempt(INSIDE), attempt(HOURS), attempt(REST)),
+				seenAgain: () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }], wrong: [{ n: 2, what: 'It is still 24:40', quote: 'case 1.1: 24:40' }, { n: 3, what: 'The words are others now', quote: words('moved') }] }),
+				lookAgain: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 2, command === REST ? words('moved') : 'case 3.1: 7 lines')] } : act(attempt(BOARD), { name: TRY_COMMAND_TOOL, args: { command, before } })
+			}, { runCheck: async c => { const state = files().get('clock.js')!; return { exitCode: 0, output: c === REST ? words(state) : c === WHOLE ? 'case 3.1: 7 lines' : PRINTS[state]?.[c] ?? 'none', ms: 1000, changed: [] }; } });
+			assert.deepStrictEqual([got, b.story('end')], [['got T1/S1/C1 pass', 'got T1/S1/C2 pass', `got T1/S1/C3 ${is}`], [is === 'pass' ? 'end done' : 'end not_done']], `${command}, before: ${before}`);
+		}
+	});
+
+	test('nobody tries again when all is right after the corrections, when nothing was changed, and without commands', async () => {
+		const all = { seenAgain: () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }, { n: 2, quote: 'case 1.1: 24:40' }] }) };
+		assert.deepStrictEqual([(await run('moved', all)).b.count('lookAgain'), (await run('first')).b.count('lookAgain'), (await run('moved', { look: () => ({ wrong: [{ case: '2.1', what: 'It is 01:00' }] }) }, { runCheck: undefined })).b.count('lookAgain')], [0, 0, 0]);
+	});
+});
