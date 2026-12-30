@@ -2282,7 +2282,7 @@ function openStateOf(parent: HTMLElement, running: boolean, viewKey: string | un
 	if (viewKey) {
 		lastOpenStates.delete(viewKey);
 		lastOpenStates.set(viewKey, fresh);
-		if (lastOpenStates.size > 50) {
+		if (lastOpenStates.size > 1000) { // (UI-264: cards, not tickets: a long ticket alone has twenty)
 			lastOpenStates.delete([...lastOpenStates.keys()][0]);
 		}
 	}

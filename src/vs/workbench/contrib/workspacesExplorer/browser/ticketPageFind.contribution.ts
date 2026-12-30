@@ -16,6 +16,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { WorkflowEditor } from '../../workflowsManager/browser/workflowEditor.js';
 import { EntityDetailEditor } from './entityDetailEditor.js';
+import { TicketPagesEditor } from './ticketPagesEditor.js';
 import { embeddedTicketPage, ITicketPageNavigation, onDidChangeEmbeddedTicketPage, TICKET_PAGE_IN_WORKFLOW } from './ticketCardOutline.js';
 
 // UI-262: "Find in Ticket" and "Go to Card", in the title bar of the editor: there also when the page is scrolled down.
@@ -46,7 +47,7 @@ abstract class TicketPageAction extends Action2 {
 		const groups = accessor.get(IEditorGroupsService);
 		const group = (typeof context?.groupId === 'number' ? groups.getGroup(context.groupId) : undefined) ?? groups.activeGroup;
 		const pane = group.activeEditorPane;
-		const page = pane instanceof EntityDetailEditor ? pane : pane instanceof WorkflowEditor ? embeddedTicketPage(group) : undefined;
+		const page = pane instanceof TicketPagesEditor ? pane.activePage : pane instanceof WorkflowEditor ? embeddedTicketPage(group) : undefined;
 		if (page) {
 			this.act(page);
 		}
