@@ -55,6 +55,7 @@ import './tools/ticketTools.contribution.js';
 import './workspaceRequestInbox.contribution.js';
 import './tools/aiToolDevInvoke.contribution.js';
 import './ticketSummary.contribution.js';
+import './ticketPageFind.contribution.js';
 // CI-242: renamed Freestyle cards keep their values (registers the structure save handler)
 import './ticketCardValueKeys.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';

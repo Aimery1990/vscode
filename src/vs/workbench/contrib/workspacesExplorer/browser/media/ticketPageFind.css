@@ -1,0 +1,91 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* UI-262: the find box is the one of VS Code; here is only what lies over the page. */
+.monaco-workbench .ticket-find.simple-find-part-wrapper {
+	z-index: 40;
+	width: 360px;
+	max-width: calc(100% - 36px);
+	box-sizing: border-box;
+}
+
+.monaco-workbench .ticket-find .simple-find-part {
+	width: 100%;
+	box-sizing: border-box;
+}
+
+.monaco-workbench .ticket-find .monaco-findInput {
+	min-width: 0;
+}
+
+.ticket-find-note {
+	display: none;
+	position: absolute;
+	top: 36px;
+	z-index: 39;
+	max-width: calc(100% - 56px);
+	box-sizing: border-box;
+	align-items: center;
+	gap: 8px;
+	padding: 3px 8px;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	background: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-widget-border);
+	border-radius: 0 0 4px 4px;
+}
+
+.ticket-find-note > span {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.ticket-find-open > .ticket-find-note.shown {
+	display: flex;
+}
+
+.ticket-find-note > .ticket-find-open-parts {
+	flex: none;
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: var(--vscode-textLink-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.ticket-find-note > .ticket-find-open-parts:hover {
+	text-decoration: underline;
+}
+
+.ticket-find-marks {
+	position: absolute;
+	inset: 0 auto 0 0;
+	overflow: hidden;
+	pointer-events: none;
+	z-index: 30;
+}
+
+.ticket-find-marks > div {
+	display: none;
+	position: absolute;
+	box-sizing: border-box;
+}
+
+.ticket-find-box {
+	border: 2px solid var(--vscode-focusBorder);
+	border-radius: 4px;
+}
+
+.ticket-find-word {
+	background: color-mix(in srgb, var(--vscode-editor-findMatchBackground) 40%, transparent);
+	outline: 1px solid var(--vscode-editor-findMatchBackground);
+}
+
+.ticket-find-card {
+	border: 2px solid var(--vscode-focusBorder);
+	border-radius: 8px;
+}

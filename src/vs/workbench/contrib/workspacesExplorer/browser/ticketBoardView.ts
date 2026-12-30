@@ -213,6 +213,13 @@ export class TicketBoardController extends Disposable {
 		this._setMode(view);
 	}
 
+	/** UI-262: a card is to be shown: the Details view, if the Board is shown. */
+	showDetails(): void {
+		if (this._mode === 'board') {
+			this._setMode('details');
+		}
+	}
+
 	private _setMode(mode: TicketPageMode): void {
 		if (!this._enabled || !this._ticketUri) {
 			return;

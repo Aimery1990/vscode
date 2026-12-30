@@ -28,6 +28,8 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
 import { IPagePlace, PagePlaceHolder, placeFromText, placeOf, placeToText } from './pagePlace.js';
 import { TicketBoardController } from './ticketBoardView.js';
+import { cardKey, TicketPageFind } from './ticketPageFind.js';
+import { IOutlineCard, outlineCardOf, setEmbeddedTicketPage, showCardOutline } from './ticketCardOutline.js';
 import { TicketCardSelectionTracker } from './ticketCardSelection.js';
 import { isWorkflowTicketType, TICKET_ACTION_ICON_BTN_STYLE, TICKET_ACTION_PLAIN_BTN_STYLE, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
 import { SubWorkflowCanvasEditorInput } from '../../workflowsManager/browser/subWorkflowLiveView.js';
@@ -1413,6 +1415,10 @@ export class EntityDetailEditor extends EditorPane {
 	/** The page is being drawn: where it stands now is not where the user left it. */
 	private _isDrawingPage: boolean = false;
 	private _userHasScrolledSinceRender: boolean = false;
+	/** UI-262: the find box of the page (made at its first use). */
+	private _pageFind: TicketPageFind | undefined;
+	/** UI-262: the card last picked in the list of cards, and where the page then stood. */
+	private _pickedCard: { readonly key: string; readonly top: number } | undefined;
 	private _isAttributesCollapsed: boolean = (() => {
 		try {
 			return localStorage.getItem('anyagent.ticketDetail.attributesCollapsed') === 'true';
@@ -1927,6 +1933,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._entityUri = entityUri;
 		this._entityName = entityName;
 		this._entityType = 'workflow';
+		this._showsInWorkflow(true);
 		this.createEditor(parent);
 		if (this._container) {
 			this._container.style.padding = ticketPagePadding(0);
@@ -1940,13 +1947,23 @@ export class EntityDetailEditor extends EditorPane {
 		this._entityName = entityName;
 		this._entityType = 'workflow';
 		this._isEmbeddedInWorkflow = visible;
+		this._showsInWorkflow(visible);
 		if (visible) {
 			await this._resolvePathsAndLoadData();
 		}
 	}
 
+	/** UI-262: the buttons in the title bar of a workflow editor are there while it shows this page. */
+	private _showsInWorkflow(visible: boolean): void {
+		setEmbeddedTicketPage(this.group, this, visible);
+		if (!visible) {
+			this._pageFind?.leave();
+		}
+	}
+
 	public setEmbeddedVisible(visible: boolean): void {
 		this._isEmbeddedInWorkflow = visible;
+		this._showsInWorkflow(visible);
 		if (visible && this._entityUri) {
 			this._resolvePathsAndLoadData();
 		}
@@ -2021,6 +2038,7 @@ export class EntityDetailEditor extends EditorPane {
 	override layout(dimension: Dimension): void {
 		// Native DOM in _container auto-sizes smoothly; UI-70: the width classes follow the width
 		this._applyPageWidth();
+		this._pageFind?.layout();
 	}
 
 	/** UI-70: sets the width classes of the page root and the page padding from the editor's width. */
@@ -2069,6 +2087,45 @@ export class EntityDetailEditor extends EditorPane {
 		return cards;
 	}
 
+	/** UI-262: the find box and the marks over the page. */
+	private get _find(): TicketPageFind | undefined {
+		if (!this._pageFind && this._rootEl && this._container) {
+			this._pageFind = this._register(this._instantiationService.createInstance(TicketPageFind, {
+				root: this._rootEl, page: this._container,
+				beforeMove: () => {
+					this._userHasScrolledSinceRender = true;
+					this._placeHolder.value?.release();
+				},
+				openAttributes: () => this._pageParts.entityDetailToggleAttributesBtn?.click()
+			}));
+		}
+		return this._pageFind;
+	}
+
+	/** UI-262: find in this page (Cmd+F / Ctrl+F). */
+	public openFind(): void {
+		this._find?.open();
+	}
+
+	/** UI-262: the list of the cards of this page. */
+	public openCardOutline(): void {
+		const container = this._container;
+		if (!container) {
+			return;
+		}
+		const cards = (): IOutlineCard[] => (this._pageParts.sectionCards ?? []).flatMap(el => el.isConnected && el.style.display !== 'none' ? [outlineCardOf(el)] : []);
+		const isAt = (el: HTMLElement) => el.getBoundingClientRect().bottom > container.getBoundingClientRect().top + 40;
+		showCardOutline(this._quickInputService, {
+			cards,
+			current: () => this._pickedCard?.top === container.scrollTop ? this._pickedCard.key : cards().find(c => isAt(c.element))?.key,
+			pick: card => {
+				this._ticketBoard.showDetails();
+				this._find?.toCard(card);
+				this._pickedCard = { key: cardKey(card) || outlineCardOf(card).name, top: container.scrollTop };
+			}
+		});
+	}
+
 	private _saveCurrentScrollPosition(): void {
 		if (!this._container || this._isDrawingPage || this._placeHolder.value?.holding || !this._currentScrollKey || this._container.clientHeight <= 0 || !this._container.childElementCount) {
 			return;
@@ -2109,6 +2166,8 @@ export class EntityDetailEditor extends EditorPane {
 			this._lastExecutionRunAt = undefined;
 			this._stepMarks = undefined;
 			this._historyStepsCache = undefined;
+			this._pageFind?.leave();
+			this._pickedCard = undefined;
 			this._closeComponentSettingsDialog();
 			this._isComponentToolboxOpen = false;
 			if (this._componentToolboxEl) {
@@ -2137,6 +2196,8 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	override clearInput(): void {
+		this._pageFind?.leave();
+		this._pickedCard = undefined;
 		this._saveCurrentScrollPosition();
 		this._placeHolder.value?.release();
 		// (an empty page has no place)
@@ -2174,6 +2235,9 @@ export class EntityDetailEditor extends EditorPane {
 			this._externalRunReloadTimer = undefined;
 		}
 		this._disposeMediaCleanupFns();
+		if (this._isEmbeddedInWorkflow) {
+			setEmbeddedTicketPage(this.group, this, false);
+		}
 		this._closeComponentSettingsDialog();
 		this._attributePicker?.close(false);
 		this._sidebarPopover?.close();
