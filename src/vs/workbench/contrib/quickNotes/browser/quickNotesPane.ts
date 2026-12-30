@@ -9,7 +9,7 @@ import { Action } from '../../../../base/common/actions.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -58,6 +58,24 @@ interface IVoiceCardElements {
 	readonly statusTextEl: HTMLElement;
 }
 
+/** One note as shown and what it was drawn from. */
+interface IShownNoteCard extends IDisposable {
+	readonly note: IQuickNoteItem;
+	readonly signature: string;
+	readonly cardEl: HTMLElement;
+	readonly titleInput: HTMLInputElement;
+	readonly textarea: HTMLTextAreaElement;
+	readonly store: DisposableStore;
+	readonly row: IShownConvertRow;
+}
+
+/** The type / status row: drawn again on its own when the types or statuses change. */
+interface IShownConvertRow {
+	el: HTMLElement;
+	signature: string;
+	readonly store: DisposableStore;
+}
+
 export class QuickNotesPane extends ViewPane {
 	private static copiedNotePayload?: {
 		text: string;
@@ -84,7 +102,13 @@ export class QuickNotesPane extends ViewPane {
 	/** UI-88: multi-select (Cmd / Ctrl+click, Shift+click, Cmd / Ctrl+A, Escape) for bulk delete. */
 	private selection: IQuickNoteSelection = EMPTY_QUICK_NOTE_SELECTION;
 	private readonly cardElById = new Map<string, HTMLElement>();
+	/** UI-265: the cards as shown: one that has not changed stays the very element it is. */
+	private readonly shownCards = this._register(new DisposableMap<string, IShownNoteCard>());
+	/** The statuses of a type as last read, to tell whether they have changed. */
+	private readonly statusOptionsShown = new Map<string, string>();
+	private ticketTypesRead = 0;
 	private lastFocusedNoteId?: string;
+	private emptyEl?: HTMLElement;
 	/** UI-90: the type / status row open (true) or closed (false) per note, for this window; unset: open only for a linked note. */
 	private readonly convertRowOpenById = new Map<string, boolean>();
 
@@ -138,17 +162,17 @@ export class QuickNotesPane extends ViewPane {
 			}
 		}));
 
-		this._register(customModulesService.onDidChangeModules(() => {
-			this.ticketTypes = undefined;
-			this.statusOptionsByType.clear();
-			if (this.listContainerEl) {
-				this.renderNotes();
+		this._register(customModulesService.onDidChangeModules(change => {
+			if (change?.templates?.length !== 0) {
+				void this.refreshTicketTypes();
 			}
 		}));
 
 		this._register(this.onDidChangeBodyVisibility(visible => {
 			if (visible && this.listContainerEl) {
 				this.renderNotes();
+				// what was drawn while hidden had no height yet
+				this.textareaById.forEach(textarea => this.adjustTextareaHeight(textarea));
 			}
 		}));
 
@@ -240,8 +264,8 @@ export class QuickNotesPane extends ViewPane {
 	}
 
 	/** Modifier clicks select cards; a plain click clears the selection; right-click on a selected card: bulk delete. */
-	private registerCardSelection(cardEl: HTMLElement, noteId: string): void {
-		this.listDisposables.add(addDisposableListener(cardEl, EventType.MOUSE_DOWN, (e: MouseEvent) => {
+	private registerCardSelection(cardEl: HTMLElement, noteId: string, store: DisposableStore): void {
+		store.add(addDisposableListener(cardEl, EventType.MOUSE_DOWN, (e: MouseEvent) => {
 			if (e.button !== 0) {
 				return;
 			}
@@ -268,7 +292,7 @@ export class QuickNotesPane extends ViewPane {
 			this.setSelection(applyQuickNoteClick(this.noteOrder(), this.selection, noteId, { toggle, range }, this.lastFocusedNoteId));
 			this.listContainerEl?.focus();
 		}));
-		this.listDisposables.add(addDisposableListener(cardEl, EventType.CONTEXT_MENU, (e: MouseEvent) => {
+		store.add(addDisposableListener(cardEl, EventType.CONTEXT_MENU, (e: MouseEvent) => {
 			if (!this.selection.selected.has(noteId)) {
 				return;
 			}
@@ -330,9 +354,9 @@ export class QuickNotesPane extends ViewPane {
 	private ensureTicketTypes(): readonly IQuickNoteTicketType[] | undefined {
 		if (!this.ticketTypes && !this.ticketTypesLoading) {
 			this.ticketTypesLoading = this.conversionService.getTicketTypes().then(types => {
-				this.ticketTypes = types;
+				this.ticketTypes ??= types;
 			}, () => {
-				this.ticketTypes = [];
+				this.ticketTypes ??= [];
 			}).finally(() => {
 				this.ticketTypesLoading = undefined;
 				if (this.listContainerEl) {
@@ -343,12 +367,44 @@ export class QuickNotesPane extends ViewPane {
 		return this.ticketTypes;
 	}
 
+	/** UI-265: a template was saved: the types and statuses are read again; only the rows that show something else now are drawn again. */
+	private async refreshTicketTypes(): Promise<void> {
+		if (!this.ticketTypes && !this.ticketTypesLoading) {
+			return; // not needed so far
+		}
+		const read = ++this.ticketTypesRead;
+		const used = [...this.statusOptionsByType.keys()];
+		const [types, options] = await Promise.all([
+			this.conversionService.getTicketTypes().catch(() => undefined),
+			Promise.all(used.map(type => this.conversionService.getStatusOptions(type).catch(() => undefined)))
+		]);
+		if (read !== this.ticketTypesRead || this._store.isDisposed) {
+			return;
+		}
+		this.ticketTypes = types ?? this.ticketTypes;
+		used.forEach((type, i) => {
+			const next = options[i];
+			if (next) {
+				this.statusOptionsByType.set(type, Promise.resolve(next));
+				this.statusOptionsShown.set(type, JSON.stringify(next));
+			}
+		});
+		if (this.listContainerEl) {
+			this.renderNotes();
+		}
+	}
+
 	private statusOptionsOf(ticketType: string): Promise<readonly IStatusOption[]> {
 		const key = ticketType.toLowerCase();
 		let pending = this.statusOptionsByType.get(key);
 		if (!pending) {
 			pending = this.conversionService.getStatusOptions(ticketType);
 			this.statusOptionsByType.set(key, pending);
+			pending.then(options => {
+				if (!this.statusOptionsShown.has(key)) {
+					this.statusOptionsShown.set(key, JSON.stringify(options));
+				}
+			}, () => { /* the row stays without statuses */ });
 		}
 		return pending;
 	}
@@ -678,7 +734,7 @@ export class QuickNotesPane extends ViewPane {
 		const movesToOther = !!this.pendingFocusNoteId;
 		this.drawNotes();
 		const textarea = focused && !movesToOther ? this.textareaById.get(focused[0]) : undefined;
-		if (textarea && selection) {
+		if (textarea && selection && textarea !== textarea.ownerDocument.activeElement) {
 			textarea.focus({ preventScroll: true });
 			textarea.setSelectionRange(selection.start, selection.end);
 		}
@@ -689,12 +745,6 @@ export class QuickNotesPane extends ViewPane {
 			return;
 		}
 
-		this.listDisposables.clear();
-		this.textareaById.clear();
-		this.voiceUiById.clear();
-		this.cardElById.clear();
-		clearNode(this.listContainerEl);
-
 		const notes = this.quickNotesService.getNotes();
 		for (const id of [...this.convertRowOpenById.keys()]) {
 			if (!notes.some(n => n.id === id)) {
@@ -702,8 +752,16 @@ export class QuickNotesPane extends ViewPane {
 			}
 		}
 
+		for (const id of [...this.shownCards.keys()]) {
+			if (!notes.some(n => n.id === id)) {
+				this.dropNoteCard(id);
+			}
+		}
 		if (notes.length === 0) {
-			const emptyEl = append(this.listContainerEl, $('.quick-notes-empty'));
+			if (this.emptyEl) {
+				return;
+			}
+			const emptyEl = this.emptyEl = append(this.listContainerEl, $('.quick-notes-empty'));
 			append(emptyEl, $('span.quick-notes-empty-icon' + ThemeIcon.asCSSSelector(Codicon.note)));
 			const textEl = append(emptyEl, $('.quick-notes-empty-text'));
 			textEl.textContent = localize('quickNotes.empty', "No quick notes yet. Click the note icon in the top toolbar or the button below to create one.");
@@ -720,8 +778,21 @@ export class QuickNotesPane extends ViewPane {
 			return;
 		}
 
+		this.listDisposables.clear();
+		this.emptyEl?.remove();
+		this.emptyEl = undefined;
+		let at: ChildNode | null = this.listContainerEl.firstChild;
 		for (const note of notes) {
-			this.renderNoteCard(this.listContainerEl, note);
+			const before = this.cardElById.get(note.id);
+			const cardEl = this.showNoteCard(note);
+			if (at && at === before && cardEl !== before) {
+				at = cardEl; // drawn again in the same place
+			}
+			if (cardEl === at) {
+				at = at.nextSibling;
+			} else {
+				this.listContainerEl.insertBefore(cardEl, at);
+			}
 		}
 		this.setSelection(pruneQuickNoteSelection(notes.map(n => n.id), this.selection));
 
@@ -737,6 +808,86 @@ export class QuickNotesPane extends ViewPane {
 				}, 0);
 				this.pendingFocusNoteId = undefined;
 			}
+		}
+	}
+
+	private dropNoteCard(id: string): void {
+		const shown = this.shownCards.get(id);
+		if (shown) {
+			this.shownCards.deleteAndDispose(id);
+			this.textareaById.delete(id);
+			this.voiceUiById.delete(id);
+			this.cardElById.delete(id);
+			shown.cardEl.remove();
+		}
+	}
+
+	/** The card of a note: the one that is shown, with only what has changed, or a new one in its place. */
+	private showNoteCard(note: IQuickNoteItem): HTMLElement {
+		const signature = JSON.stringify([note.status, note.createdAt, note.link, (note.attachments ?? []).map(a => [a.id, a.kind, a.name, a.durationSeconds])]);
+		const shown = this.shownCards.get(note.id);
+		if (!shown || shown.note !== note || shown.signature !== signature) {
+			const next = this.renderNoteCard(note, signature);
+			if (shown) {
+				shown.cardEl.replaceWith(next.cardEl);
+			}
+			this.shownCards.set(note.id, next);
+			this.syncVoiceUiState(note.id);
+			return next.cardEl;
+		}
+		const title = note.title ?? '';
+		if (shown.titleInput.value !== title) {
+			shown.titleInput.value = title;
+		}
+		const { textarea } = shown;
+		if (textarea.value !== note.content) {
+			const { selectionStart, selectionEnd } = textarea;
+			textarea.value = note.content;
+			if (textarea === textarea.ownerDocument.activeElement) {
+				textarea.setSelectionRange(selectionStart, selectionEnd);
+			}
+			this.adjustTextareaHeight(textarea);
+		}
+		if (shown.row.signature !== this.convertRowSignature(note)) {
+			const old = shown.row.el;
+			const focused = old.ownerDocument.activeElement;
+			// eslint-disable-next-line no-restricted-syntax
+			const controlsOf = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>('select, button')];
+			const focusedIndex = controlsOf(old).findIndex(el => el === focused);
+			this.drawConvertRow(shown.row, note);
+			old.replaceWith(shown.row.el);
+			if (focusedIndex >= 0) {
+				controlsOf(shown.row.el)[focusedIndex]?.focus({ preventScroll: true });
+			}
+		}
+		return shown.cardEl;
+	}
+
+	/** What a note becomes: its own choice, else the remembered default, else Task · To Do (UI-90). */
+	private conversionShown(note: IQuickNoteItem, types: readonly IQuickNoteTicketType[] | undefined): IQuickNoteConversion | undefined {
+		return note.conversion ?? (types ? defaultNoteConversion(this.quickNotesService.getDefaultConversion(), types) : undefined);
+	}
+
+	/** Everything the type / status row shows. */
+	private convertRowSignature(note: IQuickNoteItem): string {
+		const types = this.ensureTicketTypes();
+		const conversion = this.conversionShown(note, types);
+		const statuses = conversion?.kind === 'ticket' ? this.statusOptionsShown.get(conversion.ticketType.toLowerCase()) : undefined;
+		return JSON.stringify([types?.map(t => [t.id, t.name]), note.conversion, conversion, statuses]);
+	}
+
+	private drawConvertRow(row: IShownConvertRow, note: IQuickNoteItem): void {
+		row.store.clear();
+		row.signature = this.convertRowSignature(note);
+		const el = row.el = this.renderConvertRow(note, row.store);
+		const conversion = this.conversionShown(note, this.ticketTypes);
+		if (conversion?.kind === 'ticket' && !this.statusOptionsShown.has(conversion.ticketType.toLowerCase())) {
+			// the row fills in the statuses itself when they arrive
+			void this.statusOptionsOf(conversion.ticketType).then(() => {
+				if (row.el === el) {
+					row.signature = this.convertRowSignature(note);
+				}
+			}, () => { /* the row stays without statuses */ });
 		}
 	}
 
@@ -883,14 +1034,14 @@ export class QuickNotesPane extends ViewPane {
 	 * from the templates, or File), then the status of that type (from its template) or the file format, and the link
 	 * to the ticket / file the note was converted to.
 	 */
-	private renderConvertRow(cardEl: HTMLElement, note: IQuickNoteItem): HTMLElement {
-		const bar = append(cardEl, $('.quick-note-convert-bar'));
+	private renderConvertRow(note: IQuickNoteItem, store: DisposableStore): HTMLElement {
+		const bar = $('.quick-note-convert-bar');
 		bar.classList.toggle('is-collapsed', !this.isConvertRowOpen(note));
 
 		const types = this.ensureTicketTypes();
 		// UI-90: a note without a type of its own shows (and is converted with) the remembered default, else Task · To Do
 		const own = note.conversion;
-		const conversion = own ?? (types ? defaultNoteConversion(this.quickNotesService.getDefaultConversion(), types) : undefined);
+		const conversion = this.conversionShown(note, types);
 
 		const typeSelect = $<HTMLSelectElement>('select.quick-note-type-select', {
 			'aria-label': localize('quickNotes.convertTo', "Convert to"),
@@ -917,7 +1068,7 @@ export class QuickNotesPane extends ViewPane {
 		append(bar, accSelectWrap(typeSelect)).classList.add('quick-note-type-wrap');
 
 		const apply = (next: IQuickNoteConversion | undefined) => this.quickNotesService.setNoteConversion(note.id, next);
-		this.listDisposables.add(addDisposableListener(typeSelect, EventType.CHANGE, async () => {
+		store.add(addDisposableListener(typeSelect, EventType.CHANGE, async () => {
 			const value = typeSelect.value;
 			if (!value) {
 				apply(undefined);
@@ -952,7 +1103,7 @@ export class QuickNotesPane extends ViewPane {
 					apply({ ...conversion, status: chosen });
 				}
 			});
-			this.listDisposables.add(addDisposableListener(statusSelect, EventType.CHANGE, () => {
+			store.add(addDisposableListener(statusSelect, EventType.CHANGE, () => {
 				apply({ kind: 'ticket', ticketType: conversion.ticketType, status: statusSelect.value || undefined });
 			}));
 		} else if (conversion?.kind === 'file') {
@@ -964,7 +1115,7 @@ export class QuickNotesPane extends ViewPane {
 				addOption(formatSelect, format, FILE_FORMAT_LABELS[format], conversion.format === format);
 			}
 			append(bar, accSelectWrap(formatSelect)).classList.add('quick-note-format-wrap');
-			this.listDisposables.add(addDisposableListener(formatSelect, EventType.CHANGE, () => {
+			store.add(addDisposableListener(formatSelect, EventType.CHANGE, () => {
 				apply({ kind: 'file', format: formatSelect.value as QuickNoteFileFormat });
 			}));
 		} else {
@@ -988,7 +1139,7 @@ export class QuickNotesPane extends ViewPane {
 			}));
 			append(linkBtn, $('span' + ThemeIcon.asCSSSelector(link.kind === 'ticket' ? Codicon.link : Codicon.file)));
 			append(linkBtn, $('span.quick-note-link-text', undefined, link.label));
-			this.listDisposables.add(addDisposableListener(linkBtn, EventType.CLICK, e => {
+			store.add(addDisposableListener(linkBtn, EventType.CLICK, e => {
 				e.preventDefault();
 				e.stopPropagation();
 				void this.conversionService.openLink(link);
@@ -998,7 +1149,7 @@ export class QuickNotesPane extends ViewPane {
 	}
 
 	/** UI-90: the "Title (optional)" line with the Polish icon at its right end (the top right of the text area). */
-	private renderTitleRow(cardEl: HTMLElement, note: IQuickNoteItem): void {
+	private renderTitleRow(cardEl: HTMLElement, note: IQuickNoteItem, store: DisposableStore): HTMLInputElement {
 		const row = append(cardEl, $('.quick-note-title-row'));
 		const titleInput = append(row, $('input.quick-note-title-input', {
 			type: 'text',
@@ -1007,7 +1158,7 @@ export class QuickNotesPane extends ViewPane {
 			spellcheck: 'false'
 		})) as HTMLInputElement;
 		titleInput.value = note.title ?? '';
-		this.listDisposables.add(addDisposableListener(titleInput, EventType.INPUT, () => {
+		store.add(addDisposableListener(titleInput, EventType.INPUT, () => {
 			this.quickNotesService.updateNoteTitle(note.id, titleInput.value);
 		}));
 
@@ -1015,19 +1166,21 @@ export class QuickNotesPane extends ViewPane {
 		const polishBtn = append(row, $('button.quick-note-action-btn.quick-note-polish-btn', { type: 'button', title: polishTitle, 'aria-label': polishTitle }));
 		// the glyph of the design (lines with a turning arrow: the text is rewritten)
 		append(polishBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.debugRestartFrame)));
-		this.listDisposables.add(addDisposableListener(polishBtn, EventType.CLICK, e => {
+		store.add(addDisposableListener(polishBtn, EventType.CLICK, e => {
 			e.preventDefault();
 			e.stopPropagation();
 			void this.conversionService.polishNote(note.id);
 		}));
+		return titleInput;
 	}
 
-	private renderNoteCard(parent: HTMLElement, note: IQuickNoteItem): void {
+	private renderNoteCard(note: IQuickNoteItem, signature: string): IShownNoteCard {
+		const store = new DisposableStore();
 		const isNew = this.lastCreatedNoteId === note.id;
-		const cardEl = append(parent, $(isNew ? '.quick-note-card.is-new' : '.quick-note-card', { role: 'listitem' }));
+		const cardEl = $(isNew ? '.quick-note-card.is-new' : '.quick-note-card', { role: 'listitem' });
 		cardEl.classList.add(`status-${note.status ?? 'todo'}`);
 		this.cardElById.set(note.id, cardEl);
-		this.registerCardSelection(cardEl, note.id);
+		this.registerCardSelection(cardEl, note.id, store);
 
 		// Hidden file picker for "Add Image..." menu action
 		const hiddenFileInput = append(cardEl, $('input', {
@@ -1036,7 +1189,7 @@ export class QuickNotesPane extends ViewPane {
 			multiple: 'true',
 			style: 'display: none;'
 		})) as HTMLInputElement;
-		this.listDisposables.add(addDisposableListener(hiddenFileInput, EventType.CHANGE, async () => {
+		store.add(addDisposableListener(hiddenFileInput, EventType.CHANGE, async () => {
 			if (hiddenFileInput.files && hiddenFileInput.files.length > 0) {
 				await this.attachFilesToNote(note.id, Array.from(hiddenFileInput.files));
 				hiddenFileInput.value = '';
@@ -1044,7 +1197,7 @@ export class QuickNotesPane extends ViewPane {
 		}));
 
 		// Drag & Drop support for macOS screenshots / images / audio files directly onto the note card
-		this.listDisposables.add(addDisposableListener(cardEl, EventType.DRAG_OVER, (e: DragEvent) => {
+		store.add(addDisposableListener(cardEl, EventType.DRAG_OVER, (e: DragEvent) => {
 			if (e.dataTransfer && (e.dataTransfer.types.includes('Files') || Array.from(e.dataTransfer.items || []).some(i => i.kind === 'file'))) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -1052,12 +1205,12 @@ export class QuickNotesPane extends ViewPane {
 				cardEl.classList.add('drag-over');
 			}
 		}));
-		this.listDisposables.add(addDisposableListener(cardEl, EventType.DRAG_LEAVE, (e: DragEvent) => {
+		store.add(addDisposableListener(cardEl, EventType.DRAG_LEAVE, (e: DragEvent) => {
 			if (!cardEl.contains(e.relatedTarget as Node | null)) {
 				cardEl.classList.remove('drag-over');
 			}
 		}));
-		this.listDisposables.add(addDisposableListener(cardEl, EventType.DROP, async (e: DragEvent) => {
+		store.add(addDisposableListener(cardEl, EventType.DROP, async (e: DragEvent) => {
 			cardEl.classList.remove('drag-over');
 			const dt = e.dataTransfer;
 			if (!dt || !dt.files || dt.files.length === 0) {
@@ -1075,7 +1228,7 @@ export class QuickNotesPane extends ViewPane {
 		headerEl.draggable = true;
 		headerEl.title = localize('quickNotes.dragHint', "Drag to a workspace, ticket or folder in the Workspaces tree to create a ticket or file there");
 		append(headerLeftEl, $('span.quick-note-drag-handle' + ThemeIcon.asCSSSelector(Codicon.gripper), { 'aria-hidden': 'true' }));
-		this.listDisposables.add(addDisposableListener(headerEl, EventType.DRAG_START, (e: DragEvent) => {
+		store.add(addDisposableListener(headerEl, EventType.DRAG_START, (e: DragEvent) => {
 			if (!e.dataTransfer) {
 				return;
 			}
@@ -1083,7 +1236,7 @@ export class QuickNotesPane extends ViewPane {
 			e.dataTransfer.effectAllowed = 'copy';
 			cardEl.classList.add('is-dragging');
 		}));
-		this.listDisposables.add(addDisposableListener(headerEl, EventType.DRAG_END, () => {
+		store.add(addDisposableListener(headerEl, EventType.DRAG_END, () => {
 			cardEl.classList.remove('is-dragging');
 		}));
 
@@ -1104,7 +1257,7 @@ export class QuickNotesPane extends ViewPane {
 		statusDotBtn.dataset.status = currentStatus;
 		append(statusDotBtn, $(`span.quick-note-status-dot.status-${currentStatus}`));
 
-		this.listDisposables.add(addDisposableListener(statusDotBtn, EventType.CLICK, (e: MouseEvent) => {
+		store.add(addDisposableListener(statusDotBtn, EventType.CLICK, (e: MouseEvent) => {
 			e.preventDefault();
 			e.stopPropagation();
 			accShowMenu(statusDotBtn, QUICK_NOTE_STATUSES.map(st => ({
@@ -1146,7 +1299,7 @@ export class QuickNotesPane extends ViewPane {
 		const copyIcon = append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
 
 		let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
-		this.listDisposables.add({
+		store.add({
 			dispose: () => {
 				if (copyResetTimer !== undefined) {
 					clearTimeout(copyResetTimer);
@@ -1154,7 +1307,7 @@ export class QuickNotesPane extends ViewPane {
 			}
 		});
 
-		this.listDisposables.add(addDisposableListener(copyBtn, EventType.CLICK, async () => {
+		store.add(addDisposableListener(copyBtn, EventType.CLICK, async () => {
 			const atts = (note.attachments || []).map(a => ({
 				kind: a.kind,
 				name: a.name,
@@ -1207,7 +1360,7 @@ export class QuickNotesPane extends ViewPane {
 		const pasteIcon = append(pasteBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.clippy)));
 
 		let pasteResetTimer: ReturnType<typeof setTimeout> | undefined;
-		this.listDisposables.add({
+		store.add({
 			dispose: () => {
 				if (pasteResetTimer !== undefined) {
 					clearTimeout(pasteResetTimer);
@@ -1215,7 +1368,7 @@ export class QuickNotesPane extends ViewPane {
 			}
 		});
 
-		this.listDisposables.add(addDisposableListener(pasteBtn, EventType.MOUSE_DOWN, e => {
+		store.add(addDisposableListener(pasteBtn, EventType.MOUSE_DOWN, e => {
 			e.preventDefault();
 			e.stopPropagation();
 			const ta = this.textareaById.get(note.id);
@@ -1255,7 +1408,7 @@ export class QuickNotesPane extends ViewPane {
 			}
 		};
 
-		this.listDisposables.add(addDisposableListener(pasteBtn, EventType.CLICK, async () => {
+		store.add(addDisposableListener(pasteBtn, EventType.CLICK, async () => {
 			let pastedAnything = false;
 			const clipText = await this.clipboardService.readText();
 			const richPayload = QuickNotesPane.copiedNotePayload;
@@ -1325,7 +1478,7 @@ export class QuickNotesPane extends ViewPane {
 		})) as HTMLButtonElement;
 		append(moreBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.ellipsis)));
 
-		this.listDisposables.add(addDisposableListener(moreBtn, EventType.CLICK, (e: MouseEvent) => {
+		store.add(addDisposableListener(moreBtn, EventType.CLICK, (e: MouseEvent) => {
 			e.preventDefault();
 			e.stopPropagation();
 			const keepVoice = this.quickNotesService.getKeepVoiceAudio();
@@ -1355,16 +1508,18 @@ export class QuickNotesPane extends ViewPane {
 			accShowMenu(moreBtn, items);
 		}));
 
-		const convertRow = this.renderConvertRow(cardEl, note);
-		this.listDisposables.add(addDisposableListener(convertBtn, EventType.CLICK, e => {
+		const row: IShownConvertRow = { el: cardEl, signature: '', store: store.add(new DisposableStore()) };
+		this.drawConvertRow(row, note);
+		cardEl.appendChild(row.el);
+		store.add(addDisposableListener(convertBtn, EventType.CLICK, e => {
 			e.preventDefault();
 			e.stopPropagation();
-			const open = convertRow.classList.contains('is-collapsed');
+			const open = row.el.classList.contains('is-collapsed');
 			this.convertRowOpenById.set(note.id, open);
-			convertRow.classList.toggle('is-collapsed', !open);
+			row.el.classList.toggle('is-collapsed', !open);
 			syncConvertBtn(open);
 		}));
-		this.renderTitleRow(cardEl, note);
+		const titleInput = this.renderTitleRow(cardEl, note, store);
 
 		// Editor area wrapper (textarea + attachments tray + voice microphone control)
 		const editorWrap = append(cardEl, $('.quick-note-editor-wrap'));
@@ -1374,7 +1529,7 @@ export class QuickNotesPane extends ViewPane {
 			spellcheck: 'false'
 		})) as HTMLTextAreaElement;
 		textarea.value = note.content;
-		this.listDisposables.add(addDisposableListener(textarea, EventType.FOCUS, () => {
+		store.add(addDisposableListener(textarea, EventType.FOCUS, () => {
 			this.lastFocusedNoteId = note.id;
 		}));
 		this.textareaById.set(note.id, textarea);
@@ -1388,12 +1543,12 @@ export class QuickNotesPane extends ViewPane {
 			}
 		};
 
-		this.listDisposables.add(addDisposableListener(textarea, EventType.KEY_UP, recordSelection));
-		this.listDisposables.add(addDisposableListener(textarea, EventType.MOUSE_UP, recordSelection));
-		this.listDisposables.add(addDisposableListener(textarea, EventType.SELECT, recordSelection));
+		store.add(addDisposableListener(textarea, EventType.KEY_UP, recordSelection));
+		store.add(addDisposableListener(textarea, EventType.MOUSE_UP, recordSelection));
+		store.add(addDisposableListener(textarea, EventType.SELECT, recordSelection));
 
 		// Support direct Cmd+V / Ctrl+V image pasting inside the textarea (Teams / ChatGPT style)
-		this.listDisposables.add(addDisposableListener(textarea, 'paste', async (e: ClipboardEvent) => {
+		store.add(addDisposableListener(textarea, 'paste', async (e: ClipboardEvent) => {
 			const items = e.clipboardData?.items;
 			if (!items) {
 				return;
@@ -1421,7 +1576,7 @@ export class QuickNotesPane extends ViewPane {
 			}
 		}, 0);
 
-		this.listDisposables.add(addDisposableListener(textarea, EventType.INPUT, () => {
+		store.add(addDisposableListener(textarea, EventType.INPUT, () => {
 			recordSelection();
 			this.quickNotesService.updateNote(note.id, textarea.value);
 			this.adjustTextareaHeight(textarea);
@@ -1439,7 +1594,7 @@ export class QuickNotesPane extends ViewPane {
 						alt: att.name || 'Image',
 						title: localize('quickNotes.clickPreviewImage', "{0} — Click to preview", att.name || 'Image')
 					})) as HTMLImageElement;
-					this.listDisposables.add(addDisposableListener(imgEl, EventType.CLICK, (e: MouseEvent) => {
+					store.add(addDisposableListener(imgEl, EventType.CLICK, (e: MouseEvent) => {
 						e.stopPropagation();
 						this.openImagePreviewModal(att);
 					}));
@@ -1448,7 +1603,7 @@ export class QuickNotesPane extends ViewPane {
 						title: localize('quickNotes.removeAttachment', "Remove attachment")
 					}));
 					append(removeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
-					this.listDisposables.add(addDisposableListener(removeBtn, EventType.CLICK, (e: MouseEvent) => {
+					store.add(addDisposableListener(removeBtn, EventType.CLICK, (e: MouseEvent) => {
 						e.stopPropagation();
 						this.quickNotesService.removeAttachment(note.id, att.id);
 					}));
@@ -1465,7 +1620,7 @@ export class QuickNotesPane extends ViewPane {
 					append(playBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.unmute)));
 					const durText = append(playBtn, $('span.quick-note-audio-dur'));
 					durText.textContent = this.formatRecordingDuration(att.durationSeconds || 0);
-					this.listDisposables.add(addDisposableListener(playBtn, EventType.CLICK, (e: MouseEvent) => {
+					store.add(addDisposableListener(playBtn, EventType.CLICK, (e: MouseEvent) => {
 						e.stopPropagation();
 						this.togglePlayAudioAttachment(att, audioChip);
 					}));
@@ -1474,7 +1629,7 @@ export class QuickNotesPane extends ViewPane {
 						title: localize('quickNotes.removeVoiceClip', "Remove voice clip")
 					}));
 					append(removeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
-					this.listDisposables.add(addDisposableListener(removeBtn, EventType.CLICK, (e: MouseEvent) => {
+					store.add(addDisposableListener(removeBtn, EventType.CLICK, (e: MouseEvent) => {
 						e.stopPropagation();
 						if (this.activeAudioAttachmentId === att.id) {
 							this.stopActiveAudio();
@@ -1499,19 +1654,19 @@ export class QuickNotesPane extends ViewPane {
 		const micIcon = append(micBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.mic)));
 
 		this.voiceUiById.set(note.id, { micBtn, micIcon, statusEl, statusTextEl });
-		this.syncVoiceUiState(note.id);
 
 		// Preserve textarea selection when clicking the mic button
-		this.listDisposables.add(addDisposableListener(micBtn, EventType.MOUSE_DOWN, e => {
+		store.add(addDisposableListener(micBtn, EventType.MOUSE_DOWN, e => {
 			e.preventDefault();
 			e.stopPropagation();
 			recordSelection();
 		}));
 
-		this.listDisposables.add(addDisposableListener(micBtn, EventType.CLICK, e => {
+		store.add(addDisposableListener(micBtn, EventType.CLICK, e => {
 			e.preventDefault();
 			e.stopPropagation();
 			void this.toggleVoiceRecording(note.id);
 		}));
+		return { note, signature, cardEl, titleInput, textarea, store, row, dispose: () => store.dispose() };
 	}
 }

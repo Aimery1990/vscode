@@ -313,11 +313,15 @@ export async function createWorkflowDialog(
 
 		populateWorkspaceOptions();
 
+		const workspacesShown = () => JSON.stringify(workspaces.map(w => [w.uri.toString(), w.name]));
 		workspacesListener = workspacesExplorerService.onDidChangeWorkspaces(async () => {
-			const prevValue = selectDest.value;
+			const shown = workspacesShown();
 			const updated = await workspacesExplorerService.getWorkspaces();
 			workspaces = [...updated].reverse();
-			populateWorkspaceOptions(prevValue);
+			// UI-265: a ticket somewhere has changed: the list of workspaces (perhaps just opened) stays as it is
+			if (workspacesShown() !== shown) {
+				populateWorkspaceOptions(selectDest.value);
+			}
 		});
 
 		// 6. Workflow Storage Location (Browse / Path input)
@@ -1009,8 +1013,11 @@ export async function createWorkflowDialog(
 			}
 		};
 
-		modulesListener = customModulesService.onDidChangeModules(() => {
-			renderWorkflowTemplateFields();
+		modulesListener = customModulesService.onDidChangeModules(change => {
+			// UI-265: another template was saved: nothing here depends on it
+			if (!change?.templates || change.templates.includes('workflow')) {
+				void renderWorkflowTemplateFields();
+			}
 		});
 
 		const refreshTicketIdPreview = async () => {
