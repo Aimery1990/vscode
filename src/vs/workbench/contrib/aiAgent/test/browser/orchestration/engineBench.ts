@@ -10,6 +10,7 @@ import { IJobHost, IJobPlace, IJobResult, RunJob } from '../../../browser/orches
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
+import { OLDER_PROMPT } from '../../../common/orchestration/olderFaults.js';
 import { AGAIN_PROMPT, COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, ONE_AI_SUMMARY, READ_PROMPT, STILL_WRONG_PROMPT, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { OWN_RESULTS_PROMPT } from '../../../common/orchestration/ownResults.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
@@ -57,6 +58,8 @@ export interface IScript {
 	/** ... and who reads the changes for faults. */
 	readonly faults?: RoleReply;
 	readonly still?: RoleReply;
+	/** AI-114: which faults were there before the work. */
+	readonly older?: RoleReply;
 	/** The notes that take the place of older steps. */
 	readonly summary?: RoleReply;
 	readonly look?: RoleReply;
@@ -106,7 +109,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [OWN_RESULTS_PROMPT]: 'own', [AGAIN_PROMPT]: 'seenAgain', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work' | 'bare'> | undefined);
+const nameOf = (t: string) => t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [OLDER_PROMPT]: 'older', [OWN_RESULTS_PROMPT]: 'own', [AGAIN_PROMPT]: 'seenAgain', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work' | 'bare'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -259,6 +262,7 @@ export class EngineBench {
 			case 'points': return { points: pointsOf(user).map(n => ({ n, state: 'right', why: 'It does it' })) };
 			case 'writer': return 'Everything is done.';
 			case 'still': return { things: [] };
+			case 'older': return { things: [] };
 			case 'compare': return { other: [] };
 			case 'own': return { not_as_asked: [] };
 			case 'seenAgain': return { not_shown: [] };
