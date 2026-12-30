@@ -35,7 +35,7 @@ import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/or
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, isInPlaces, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
@@ -320,6 +320,7 @@ class OneAi {
 			await this.listing;
 			this.listStop.dispose();
 			await this.noteChanges().catch(() => undefined);
+			await this.clearItsFiles().catch(() => undefined);
 			this.worker.dispose();
 		}
 		return this.end(result);
@@ -737,6 +738,8 @@ class OneAi {
 		store.add({ e: 'step_state', id: STEP, state: 'checking' });
 		store.add({ e: 'checking', on: STEP, n: this.attempt.n });
 		if (this.look) {
+			// (what it reads after the corrections was written after them)
+			await this.keepItsFiles();
 			await this.lookAgain(this.look, token);
 			return undefined;
 		}
@@ -744,6 +747,7 @@ class OneAi {
 			return undefined;
 		}
 		this.looked = true;
+		await this.keepItsFiles();
 		const look = await this.lookOnce(text, token);
 		if (!look) {
 			return undefined;
@@ -1347,6 +1351,8 @@ class OneAi {
 		await this.noteMade(command, token);
 		const result = await runTestAlone(host, (c, s, t) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t), {
 			id: 'of the finished work', command, timeoutSec: seconds, allBack: true, toldBeside: this.toldBeside, toldGone: this.toldGone,
+			// (what it made on the old files says nothing of the finished work)
+			...(this.itsFiles && !isOld ? { stays: { files: this.itsFiles.files, isPlace: (path: string) => !this.isInWork(path) && isInPlaces(path, [...this.made.values()].flat()) } } : {}),
 			note: text => {
 				const kind = text.replace(/restore point \d+/g, 'a restore point');
 				if (!this.toldTries.has(kind)) {
@@ -1374,6 +1380,30 @@ class OneAi {
 		if (r) {
 			const made = paths.filter((_, i) => r.output.split('\n').includes(String(i)));
 			this.made.set(command, made.filter(p => !made.some(m => p.startsWith(`${m}/`))));
+		}
+	}
+
+	/** AI-104: the new files the tries of the look left in temporary places, and what was there before them. */
+	private itsFiles: { readonly before: string; readonly files: Set<string> } | undefined;
+
+	/**
+	 * AI-104: a script it wrote, and what that has written, is there for its next try and for whoever puts right what it found.
+	 * (Seen in a real run: the same script was written 6 times, and a check of 3 minutes ran again only because its results were gone.)
+	 */
+	private async keepItsFiles(): Promise<void> {
+		await this.clearItsFiles();
+		const before = await this.host.points?.keep('before the check of the finished work', true);
+		this.itsFiles = before === undefined ? undefined : { before, files: new Set() };
+	}
+
+	private async clearItsFiles(): Promise<void> {
+		const { itsFiles, host: { points } } = this;
+		this.itsFiles = undefined;
+		if (itsFiles && points) {
+			if (itsFiles.files.size) {
+				await points.putBack(itsFiles.before, [...itsFiles.files], true);
+			}
+			await points.release(itsFiles.before);
 		}
 	}
 

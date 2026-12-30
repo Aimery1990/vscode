@@ -188,6 +188,8 @@ function names(command: string, path: string): boolean {
 
 /** The places for a moment a command speaks of. What was not there before it ran the first time is its own, whoever in it has made it. */
 export const temporaryNamed = (command: string): readonly string[] => pathsIn(command).filter(p => /^\/(?:tmp|var\/(?:tmp|folders))\/[^/]/.test(p) && !p.split('/').includes('..'));
+/** AI-104: whether a file is one of these places, or lies in one. */
+export const isInPlaces = (path: string, places: readonly string[]): boolean => places.some(p => plain(path) === p || plain(path).startsWith(`${p}/`));
 /** Prints the places of those that are not there yet. */
 export const notThereCommand = (paths: readonly string[]): string => paths.map((p, i) => `[ -e ${quoted(p)} ] || echo ${i}`).join('; ');
 /** What is there from the time before is put aside: a copy of the work would go into the old one, a list would have everything twice. */

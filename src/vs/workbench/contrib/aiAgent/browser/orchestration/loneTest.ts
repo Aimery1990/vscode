@@ -119,6 +119,8 @@ export interface ILoneTest {
 	 * text each time, and so does what changed when the run was stopped in the middle. A copy of it stays, and is named.
 	 */
 	readonly allBack?: boolean;
+	/** AI-104: new files in places of its own that are needed by what is tried next. They stay, and are added to `files`: whoever gives this clears them. */
+	readonly stays?: { readonly files: Set<string>; readonly isPlace: (path: string) => boolean };
 }
 
 export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: NonNullable<IJobHost['runCheck']>, test: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
@@ -141,16 +143,22 @@ export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: Non
 	}
 }
 
-async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, toldGone, isWork = () => false, results, allBack }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
+async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, toldGone, isWork = () => false, results, allBack, stays }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
 	const before = await keep(`before the test ${id}`);
+	/** What the last run left in places of its own. */
+	let stayed: readonly string[] = [];
 	const run = async () => {
 		const done = await runCheck(command, timeoutSec, token);
 		const own = (done.own ?? []).filter(p => !isWork(p, 'own'));
 		const r = { ...done, changed: [...done.changed, ...(done.own ?? []).filter(p => !own.includes(p)), ...(done.built ?? []).filter(p => isWork(p, 'built'))] };
 		if (before !== undefined && own.length) {
 			// (one that it does not name may be somebody else's. One that is gone holds nobody's work)
-			const gone = (await points!.since(before, own)).filter(f => f.after === undefined).map(f => f.path);
-			await points!.putBack(before, own.filter(p => gone.includes(p) || filesOfCommand(command)(p)), true);
+			const since = await points!.since(before, own);
+			const gone = since.filter(f => f.after === undefined).map(f => f.path);
+			const isNew = (p: string) => since.some(f => f.path === p && f.before === undefined);
+			stayed = stays ? own.filter(p => stays.files.has(p) || isNew(p) && stays.isPlace(p)) : [];
+			stayed.forEach(p => stays!.files.add(p));
+			await points!.putBack(before, own.filter(p => !stayed.includes(p) && (gone.includes(p) || filesOfCommand(command)(p))), true);
 		}
 		const beside = (r.beside ?? []).filter(p => !toldBeside.has(p));
 		if (beside.length) {
@@ -221,6 +229,10 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 	const tryOut = async (point: string, paths: readonly string[]) => { over.push(await points.tryOut(before, point, paths)); };
 	try {
 		await tryOut(after, there);
+		if (stayed.length) {
+			// (the second run begins from the same files as the first one)
+			await points.putBack(before, stayed, true);
+		}
 		return await onceMore(points, { keep, tryOut, run }, { id, command, note, results, allBack, before, after, one, first }, token);
 	} catch (err) {
 		await points.putBack(after, there, true);

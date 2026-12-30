@@ -10,7 +10,7 @@ import { join } from '../../../../../base/common/path.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILookCall } from '../../common/orchestration/evidence.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 
 suite('AI-85 what a command of the look reads, and what has to run before it', () => {
@@ -98,6 +98,10 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 			sh(asideCommand([copy]));
 			assert.strictEqual(sh(command), 'new');
 		});
+	});
+
+	test('AI-104: a file is its own when a try made the place it lies in', () => {
+		assert.deepStrictEqual(['/tmp/v/a.mjs', '/private/tmp/v/x/b.json', '/tmp/v2/a.mjs', '/tmp/c.txt'].map(p => isInPlaces(p, ['/tmp/v', '/tmp/c.txt'])), [true, true, false, true]);
 	});
 
 	test('only what lies in a temporary folder is still there after a run', () => {
