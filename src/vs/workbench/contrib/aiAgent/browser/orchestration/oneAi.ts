@@ -764,7 +764,7 @@ class OneAi {
 			this.judge('continue', 'progress', `All ${look.verdict.right.size} cases that could be tried are right`);
 			return undefined;
 		}
-		const message = findingsMessage(look.findings, look.list);
+		const message = findingsMessage(look.findings, look.list, !!this.host.runCheck);
 		this.judge('retry', 'partial', `Not as it was asked for: ${inOneLine(look.findings.map(f => f.what || f.seen))}`, message);
 		this.beginAttempt('retry');
 		this.beginCorrections();

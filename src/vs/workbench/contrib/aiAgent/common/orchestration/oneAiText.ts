@@ -27,7 +27,7 @@ export const ONE_AI_RULES = `HOW YOU WORK
 You do the whole job yourself in this conversation, from the first look to the answer.
 1. Read the request word by word, and every document it names to its end. Each thing it asks for counts, also the small ones: names, texts, limits, the order, what happens with empty, old or wrong input.
 2. Before you change something, read it and the places that use it. What you change has to be right for them too, and for data that was saved before.
-3. Make all the changes first. Do not test after each one.
+3. Make all the changes first. Do not test after each one. Changes that do not need the result of each other go out together, several calls in one reply. A report is written once, at the end, when everything it has to say is known.
 4. Then test the whole: run the real program the way the user will use it, and the tests, the build and the checks the project has. Try every case a sentence names or implies, not only one example of it. What counts is the value that comes out, beside the one that was asked for: that a script ended with 0 shows nothing. A check of your own that has several steps and opens a window or takes long gets, from the beginning, an option that runs one step alone.
 5. When a value is not the one that was asked for, first find out which of the two is wrong, the work or the check, and repair that. Until it is right, run only the part that shows it: one test, an option of the check, or a few lines of your own that do just this step and print its values. A check that takes long runs as a whole once more at the end, when something it looks at has changed.
 6. What nobody asked for stays as it is: names, texts, output, files, and the data of the user. What you make up to try something, or as an example, never goes into his data. "Stays as it is" means the very same output for the same input: keep what came out before you change anything, and compare.
@@ -825,7 +825,15 @@ export interface IFinding extends IWrong {
 }
 
 /** What goes back to the one who did the work, once. */
-export function findingsMessage(findings: readonly IFinding[], list: LookList): string {
+/**
+ * AI-104: what happens after it hands in again. (Seen in a real run: one wrong style took 20 minutes to put right. The whole
+ * check ran twice more for it, and then AnyAgent ran everything once more itself.)
+ */
+const RUN_AGAIN_BY_ANYAGENT = 'What was right stays right. When you give your final answer again, AnyAgent itself runs the commands once more that showed the cases of the request, also those that were right, and tells the user what is wrong then: it does not come back to you. So you need to run only what has to do with this list: the command that showed it, and what your correction can reach. The whole check does not have to run again for it.';
+const RUN_AGAIN_YOURSELF = 'What was right stays right: run the tests again at the end. Nobody looks again after this, so try each point yourself.';
+
+/** `runsAgain`: the card lets AnyAgent run commands. */
+export function findingsMessage(findings: readonly IFinding[], list: LookList, runsAgain: boolean): string {
 	const points = new Map<ILookPoint, IFinding[]>();
 	for (const f of findings) {
 		const at = list.caseOf(f.id)!.point;
@@ -843,7 +851,7 @@ export function findingsMessage(findings: readonly IFinding[], list: LookList): 
 
 ${texts.join('\n\n')}
 
-Look at each one yourself first. What is wrong, put right for all cases of the point, not only for the one that is shown. Where the work is right, leave it as it is. What was right stays right: run the tests again at the end. Nobody looks again after this, so try each point yourself. Then write your final answer anew, about the whole request. The user has read neither your first answer nor this message: tell what is done now as if for the first time, not what was wrong in between. When you left something of this list as it is, say why, so that it can be understood without this message.`;
+Look at each one yourself first. What is wrong, put right for all cases of the point, not only for the one that is shown. Where the work is right, leave it as it is. ${runsAgain ? RUN_AGAIN_BY_ANYAGENT : RUN_AGAIN_YOURSELF} Then write your final answer anew, about the whole request. The user has read neither your first answer nor this message: tell what is done now as if for the first time, not what was wrong in between. When you left something of this list as it is, say why, so that it can be understood without this message.`;
 }
 
 /** After the repair: a weak command tests something the repair could never change, and for some things there is no command. */
