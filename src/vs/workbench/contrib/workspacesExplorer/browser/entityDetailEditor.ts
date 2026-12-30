@@ -74,6 +74,7 @@ import { buildTicketRelationChips, markTicketRelationChipOtherWorkspace, TICKET_
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
 import { parseVoiceNoteValue, setVoiceNoteTranscript } from '../common/voiceNoteEdit.js';
 import { addAttachmentEntries, attachmentFileNameOf, IAttachmentEntry, removeAttachmentEntry, uniqueAttachmentName } from '../common/attachmentFieldEdit.js';
+import { oneTicketChoice } from './oneTicketChoice.js';
 import { ITicketPickSetup, ITicketPopover, showTextValueEditor, showTicketRelationEditor, ticketPickGroupLabel } from './ticketRelationEditor.js';
 import { STATUS_CATEGORY_COLORS } from '../common/workspaceLifecycle.js';
 import { invalidateTicketDependencyIndex } from '../../workflowsManager/browser/ticketDependencyUpdater.js';
@@ -20782,7 +20783,7 @@ ${rawErr}
 					ticketConfig = own;
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, ...(ticketFolder && !this._isPreviewMode ? { ticketChoice: oneTicketChoice(this._relationOps, async () => ({ root: await this._relationOps.workspaceRootOf(ticketFolder), self: ticketFolder }), 'Create tickets under', open => this._openSidebarPopover(open)) } : {}), projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
 			};
 			renderForm([], undefined);
 			const credService = this._agentCredentialService();

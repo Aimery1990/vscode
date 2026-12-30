@@ -253,6 +253,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		places: restore?.temporary,
 		get notCommitted() { return restore && mayTest() ? () => restore.notCommitted() : undefined; },
 		mask: text => protection.maskSeen(maskToolText(text)), maskSecrets: maskToolText,
+		...(deps.otherProblems && inOneConversation(c.agentEffort, o.earlier?.events) ? { knownProblems: () => deps.otherProblems!.known() } : {}),
 		onProgress: o.onProgress
 	};
 }

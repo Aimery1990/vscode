@@ -118,6 +118,8 @@ import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAge
 import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { oneTicketChoice } from '../../workspacesExplorer/browser/oneTicketChoice.js';
+import { TicketRelationOps } from '../../workspacesExplorer/browser/ticketRelationOps.js';
 import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { showGlobalTemplateVersionHistory } from './templateVersionHistory.js';
@@ -4576,7 +4578,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							// (a Freestyle ticket's "Component settings..." dialog, a workspace template, a workflow node), like a run of the card
 							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)).forWorkspace(() => this._agentMapWorkspace()),
 							// CI-196: the permission hint, judged by meaning
-							permissionHint: permissionHintHost(this._instantiationService)
+							permissionHint: permissionHintHost(this._instantiationService),
+							// CI-313: a template is for many workspaces, so only the card of a node can name a ticket
+							...(isFlowchartNodeMode ? { ticketChoice: this._instantiationService.invokeFunction(accessor => oneTicketChoice(new TicketRelationOps(accessor.get(IFileService), accessor.get(IWorkspacesExplorerService)), async () => { const root = await this._agentMapWorkspace(); return { root: root ? URI.file(root) : undefined }; }, 'Create tickets under')) } : {})
 						});
 					};
 					renderAgentForm([], undefined);

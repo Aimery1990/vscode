@@ -4,6 +4,7 @@
 
 import { CardEffort, cardEffortLabel, parseCardEffort } from './thinkingLevels.js';
 import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
+import { IOtherProblemsRecord, OTHER_PROBLEMS_HERE, otherProblemsPlaceOf, pickOtherProblems } from './otherProblems.js';
 import { AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { INotRun } from './notRun.js';
@@ -41,7 +42,9 @@ export const AI_AGENT_DEFAULTS = {
 	agentAnswerFormat: 'text' as AiAgentAnswerFormat,
 	agentConcurrentTasks: 2 as number,
 	/** AI-98: 0: Default (DEFAULT_FOLD_AT_TOKENS), the same for every model. */
-	agentContextTokens: 0 as number
+	agentContextTokens: 0 as number,
+	// CI-313: under the ticket of the card
+	agentOtherProblems: OTHER_PROBLEMS_HERE as string
 } as const;
 
 /** AI-07: "Concurrent tasks": how many tasks of a run may be worked on at the same time. A whole number from 1, as large as the user likes; undefined: it is none. */
@@ -126,7 +129,9 @@ export const AI_AGENT_CONFIG_KEYS = [
 	// AI-07: "Concurrent tasks"
 	'agentConcurrentTasks',
 	// AI-98: "Context size"
-	'agentContextTokens'
+	'agentContextTokens',
+	// CI-313: "Create tickets for other problems under"
+	'agentOtherProblems'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -137,7 +142,7 @@ export const AI_AGENT_RUN_KEYS = ['output', 'trace', 'usage', 'stopReason', 'not
  * to it. (A key of the record that is in neither list is a compile error.)
  */
 export const AI_AGENT_OTHER_RUN_KEYS: readonly string[] = Object.keys({
-	usedSettings: true, goalNotReached: true, fullRun: true, trimmed: true, progress: true, round: true, allRounds: true, whatWasDone: true, wrappedUp: true, intent: true, job: true, protectedLeftOut: true
+	usedSettings: true, goalNotReached: true, fullRun: true, trimmed: true, progress: true, round: true, allRounds: true, whatWasDone: true, wrappedUp: true, intent: true, job: true, protectedLeftOut: true, otherProblems: true
 } satisfies Record<Exclude<keyof IAiAgentRunRecord, typeof AI_AGENT_RUN_KEYS[number]>, true>);
 
 export interface IAiAgentConfig {
@@ -184,6 +189,8 @@ export interface IAiAgentConfig {
 	agentConcurrentTasks?: number;
 	/** AI-98: "Context size" in tokens (0: Default). */
 	agentContextTokens?: number;
+	/** CI-313: "Create tickets for other problems under": 'this', 'none', or the ID or Ticket Path of a ticket. */
+	agentOtherProblems?: string;
 }
 
 /**
@@ -451,6 +458,7 @@ export interface IResolvedAiAgentConfig {
 	readonly agentAutoModel: boolean;
 	readonly agentConcurrentTasks: number;
 	readonly agentContextTokens: number;
+	readonly agentOtherProblems: string;
 }
 
 /** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
@@ -552,6 +560,8 @@ export interface IAiAgentRunRecord {
 	readonly job?: IJobRecord;
 	/** CI-272: what came from protected locations was left out when this was saved (results from before CI-264 have no such mark). */
 	readonly protectedLeftOut?: boolean;
+	/** CI-313: the tickets made for problems that were not the task. */
+	readonly otherProblems?: IOtherProblemsRecord;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -620,6 +630,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (tasks !== undefined) { out.agentConcurrentTasks = tasks; }
 	const context = contextTokensOf(source.agentContextTokens);
 	if (context !== undefined) { out.agentContextTokens = context; }
+	const otherProblems = otherProblemsPlaceOf(source.agentOtherProblems);
+	if (otherProblems) { out.agentOtherProblems = otherProblems; }
 	return out;
 }
 
@@ -1082,7 +1094,8 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		// CI-193: on unless the card (or its template) turned it off
 		agentAutoModel: pick('agentAutoModel') ?? true,
 		agentConcurrentTasks: pick('agentConcurrentTasks') ?? AI_AGENT_DEFAULTS.agentConcurrentTasks,
-		agentContextTokens: pick('agentContextTokens') ?? AI_AGENT_DEFAULTS.agentContextTokens
+		agentContextTokens: pick('agentContextTokens') ?? AI_AGENT_DEFAULTS.agentContextTokens,
+		agentOtherProblems: pick('agentOtherProblems') ?? AI_AGENT_DEFAULTS.agentOtherProblems
 	};
 }
 
@@ -1150,6 +1163,10 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 	const context = value.agentContextTokens;
 	if (context !== undefined && context !== null && context !== '' && (contextTokensOf(context) ?? Number.NaN) !== num(context)) {
 		problems.push(`'agentContextTokens' must be 0 (Default) or a whole number of tokens, at least ${CONTEXT_TOKENS_MIN} (got ${JSON.stringify(context)})`);
+	}
+	const otherProblems = value.agentOtherProblems;
+	if (otherProblems !== undefined && otherProblems !== null && otherProblems !== '' && !otherProblemsPlaceOf(otherProblems)) {
+		problems.push(`'agentOtherProblems' must be 'this' (this ticket), 'none' (do not create) or a ticket ID (got ${JSON.stringify(otherProblems)})`);
 	}
 	if (value.agentTools !== undefined && value.agentTools !== null) {
 		// CI-143: the permission IDs of the grid (tickets.read ...); anything else is an error that lists them
@@ -1301,7 +1318,8 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		// UI-188: how the agent worked on its Goal (the timeline of the run view)
 		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {}),
 		...(pickJobRecord(obj.job) ? { job: pickJobRecord(obj.job) } : {}),
-		...(obj.protectedLeftOut === true ? { protectedLeftOut: true } : {})
+		...(obj.protectedLeftOut === true ? { protectedLeftOut: true } : {}),
+		...(pickOtherProblems(obj.otherProblems) ? { otherProblems: pickOtherProblems(obj.otherProblems) } : {})
 	};
 	// CI-247: also a run from before that gave up an item can be continued
 	const progress = progressOfRecord(record);
