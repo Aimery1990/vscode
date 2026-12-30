@@ -139,7 +139,9 @@ export class WorkflowCanvasSyncController implements IDisposable {
 			return;
 		}
 		const all = WorkflowCanvasSyncController._writing;
-		const done = write().then(() => this.recordOwnWrite());
+		// what goes into the file: the person can edit on while it is written
+		const content = this._canonical(this._host.data());
+		const done = write().then(() => this.recordOwnWrite(content, key));
 		const settled = done.catch(() => { });
 		all.set(key, settled);
 		WorkflowCanvasSyncController._writes.set(key, (WorkflowCanvasSyncController._writes.get(key) ?? 0) + 1);
@@ -153,12 +155,10 @@ export class WorkflowCanvasSyncController implements IDisposable {
 	}
 
 	/** The canvas wrote its in-memory content to the file (its own write). */
-	recordOwnWrite(): void {
-		const key = this._key();
+	recordOwnWrite(content = this._canonical(this._host.data()), key = this._key()): void {
 		if (!key) {
 			return;
 		}
-		const content = this._canonical(this._host.data());
 		const prev = WorkflowCanvasSyncController._shared.get(key);
 		const own = [...(prev?.own ?? []).filter(c => c !== content), content].slice(-8);
 		WorkflowCanvasSyncController._shared.set(key, { disk: content, mem: content, own });
