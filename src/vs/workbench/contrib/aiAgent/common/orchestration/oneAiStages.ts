@@ -2,11 +2,11 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { isNotChecked } from './askedFor.js';
+import { askedFor, askedOf, isNotChecked } from './askedFor.js';
 import { listOf } from './atWork.js';
 import type { IEndBoxNow } from './finalCheck.js';
 import { currentAttempt, IJob, IJobRequirement, leafTasks } from './jobModel.js';
-import { casesFor, isCorrecting, oneStep, pointsOfJob, requirementStands, Stands, standsLine, worstOf } from './jobStages.js';
+import { casesFor, isCorrecting, oneStep, pointsOfJob, standsLine, worstOf } from './jobStages.js';
 import { isDoneConditionally, jobStateWords } from './jobText.js';
 
 /*
@@ -78,9 +78,12 @@ export function oneAiStageNow(job: IJob, stage: OneAiStage, live: boolean): IEnd
 const SO_FAR: Readonly<Record<Exclude<OneAiStage, 'result'>, (job: IJob) => string>> = {
 	list: () => 'The work had not begun',
 	work: () => 'Nothing was checked',
-	look: job => triedOf(job, wantedOf(job)),
+	look: job => triedOf(job, askedOf(job)),
 	corrections: job => listOf(job.toCorrect),
-	again: job => triedOf(job, wantedOf(job).filter(r => job.toCorrect.includes(r.id)))
+	again: job => {
+		const mine = askedOf(job).filter(r => job.toCorrect.includes(r.id));
+		return triedOf(job, mine.length ? mine : job.requirements.filter(r => job.toCorrect.includes(r.id)));
+	}
 };
 
 /** Of a check that was cut off: its commands say what it got to. */
@@ -100,10 +103,8 @@ function endedIn(job: IJob, stage: Exclude<OneAiStage, 'result'>): IEndBoxNow {
 			: { state: 'broke', label: 'Failed here', second, detail: `The run ended here. ${what}${end.why ? ` ${end.why}` : ''}` };
 }
 
-const wantedOf = (job: IJob) => job.requirements.filter(r => r.state !== 'dropped');
-
 function listNow(job: IJob, now: number, goesOn: boolean): IEndBoxNow {
-	const { length } = wantedOf(job);
+	const { length } = askedOf(job);
 	return length ? { state: 'passed', label: 'Done', second: count(length, 'requirement'), detail: `What you asked for is written down as ${count(length, 'requirement')}.` }
 		: goesOn && now < ORDER.indexOf('look') ? { state: 'checking', label: 'Writing the list', second: 'The work has begun too', detail: 'The AI writes down what you asked for, as a list of requirements. The work begins at the same time.' }
 			: goesOn ? { state: 'checking', label: 'Writing the list', second: 'Together with the check', detail: 'There was no list yet, so the check writes it.' }
@@ -116,26 +117,37 @@ function workNow(job: IJob, isNow: boolean): IEndBoxNow {
 		: { state: 'passed', label: 'Done', second: 'The check says how good it is', detail: 'The AI said that it is finished. Whether everything is right, the check says.' };
 }
 
-/** The verdict on these requirements; `good`: what is said when all of them are met. */
+/**
+ * The verdict on these requirements of the user; `good`: what is said when all of them are met. What the program looked at
+ * besides is not in the numbers: when it is not as it should be, words say so.
+ */
 function verdictOn(job: IJob, wanted: readonly IJobRequirement[], good: string): IEndBoxNow {
-	const stands = (...of: readonly Stands[]) => wanted.filter(r => of.includes(requirementStands(job, r, false)));
-	const [unmet, open] = [stands('failed', 'partly', 'not_met'), stands('not_checked', 'partly_checked', 'unknown')];
+	const came = askedFor(job), { other } = came;
+	const unmet = wanted.filter(r => came.wrong.includes(r));
+	const open = wanted.filter(r => came.unseen.includes(r) || came.partly.includes(r));
 	const all = count(wanted.length, 'requirement');
-	const notTried = open.length ? `${open.length} of ${all} could not be checked: ${listOf(open.map(r => r.id))}.` : '';
-	return unmet.length ? { state: 'problems', label: `${unmet.length} failed`, second: open.length ? `${open.length} not checked` : `of ${all}`, detail: [`${unmet.length} of ${all} failed: ${listOf(unmet.map(r => r.id))}.`, notTried].filter(x => x).join(' '), unmet }
+	const notTried = [open.length ? `${open.length} of ${all} could not be checked: ${listOf(open.map(r => r.id))}.` : '', other ? `${OTHER[other].box}.` : ''].filter(x => x).join(' ');
+	const allMet = wanted.length === 1 ? '1 requirement met' : wanted.length ? `All ${wanted.length} requirements met` : 'Not one you asked for';
+	if (other && !unmet.length && (other === 'wrong' || !open.length)) {
+		return { state: other === 'wrong' ? 'problems' : 'unsure', label: OTHER[other].box, second: open.length ? `${open.length} not checked` : allMet, detail: `${notTried} ${open.length || !wanted.length ? '' : `${allMet}.`}`.trim() };
+	}
+	return unmet.length ? { state: 'problems', label: `${unmet.length} failed`, second: other === 'wrong' ? 'And something else' : open.length ? `${open.length} not checked` : `of ${all}`, detail: [`${unmet.length} of ${all} failed: ${listOf(unmet.map(r => r.id))}.`, notTried].filter(x => x).join(' '), unmet }
 		: open.length ? { state: 'unsure', label: `${open.length} not checked`, second: `of ${all}`, detail: notTried }
-			: { state: 'passed', label: good, second: all, detail: 'It found nothing that is missing or broken.' };
+			: { state: 'passed', label: good, second: wanted.length ? all : 'Nothing else is wrong now', detail: 'It found nothing that is missing or broken.' };
 }
 
 /** UI-246: the look at the work of one AI. */
 function lookNow(job: IJob, isNow: boolean): IEndBoxNow {
-	const wanted = wantedOf(job);
+	const wanted = askedOf(job);
 	if (isNow) {
 		const { checking, checked } = job.reqsNow;
-		return { state: 'checking', label: checking.length ? `Checking ${listOf(checking)}` : 'Checking', second: checking.length + checked.length ? `${checked.length} of ${wanted.length} tried` : count(wanted.length, 'requirement'), detail: 'The Verifier tries whether the finished work does everything you asked for.' };
+		return { state: 'checking', label: checking.length ? `Checking ${listOf(checking)}` : 'Checking', second: checking.length + checked.length ? `${wanted.filter(r => checked.includes(r.id)).length} of ${wanted.length} tried` : count(wanted.length, 'requirement'), detail: 'The Verifier tries whether the finished work does everything you asked for.' };
 	}
 	if (isCorrecting(job)) {
-		return { state: 'repaired', label: `Found ${job.toCorrect.length} to correct`, second: `of ${count(wanted.length, 'requirement')}`, detail: `It found something wrong with ${listOf(job.toCorrect)}. The AI got that back to correct it.` };
+		const mine = wanted.filter(r => job.toCorrect.includes(r.id)).length;
+		const words = !mine ? { label: OTHER.wrong.box, second: 'Goes back to be corrected' }
+			: { label: `Found ${mine} to correct`, second: mine < job.toCorrect.length ? OTHER.wrong.box : `of ${count(wanted.length, 'requirement')}` };
+		return { state: 'repaired', ...words, detail: `It found something wrong with ${listOf(job.toCorrect)}. The AI got that back to correct it.` };
 	}
 	return isUnchecked(job) ? { state: 'not_run', label: 'Not checked', second: 'The check did not run', detail: currentAttempt(oneStep(job))!.judgment?.why ?? 'The work was not checked.' } : verdictOn(job, wanted, 'Passed');
 }
@@ -162,7 +174,35 @@ function againNow(job: IJob, isNow: boolean): IEndBoxNow {
 	const names = listOf(job.toCorrect);
 	return isNow ? { state: 'checking', label: 'Checking again', second: names, detail: `What showed each case runs once more, for ${names} and for what was right before.` }
 		// (with what was right before and is broken now)
-		: verdictOn(job, wantedOf(job).filter(r => job.toCorrect.includes(r.id) || ['failed', 'partly', 'not_met'].includes(requirementStands(job, r, false))), 'All put right');
+		: verdictOn(job, askedOf(job).filter(r => job.toCorrect.includes(r.id) || askedFor(job).wrong.includes(r)), 'All put right');
+}
+
+/** What the program looked at besides, when it is not as it should be: as a line of a box, and behind the numbers. */
+const OTHER = { wrong: { box: 'Something else is wrong', after: 'something else is wrong' }, open: { box: 'Not all else was checked', after: 'not all else was checked' } } as const;
+
+function resultParts(job: IJob) {
+	const { all, wrong, unseen, partly, other } = askedFor(job);
+	const open = unseen.length + partly.length;
+	return { all: all.length, met: all.length - wrong.length - open, failed: wrong.length, open, other };
+}
+
+/** What the run came to, whole: "21 of 23 met, 2 not checked", "23 of 23 met, but something else is wrong". */
+export function resultWords(job: IJob): string {
+	const { all, met, failed, open, other } = resultParts(job);
+	return `${[`${met} of ${all} met`, ...(failed ? [`${failed} failed`] : []), ...(open ? [`${open} not checked`] : [])].join(', ')}${other ? `, ${met === all ? 'but' : 'and'} ${OTHER[other].after}` : ''}`;
+}
+
+/** The same for the one line of the box: the worst first, and never without what is wrong besides. What finds no room is in the detail. */
+function shortResult(job: IJob): string {
+	const { all, met, failed, open, other } = resultParts(job);
+	return !all ? 'The run is over'
+		: other && met === all ? OTHER[other].box
+			: other === 'wrong' ? failed ? `${failed} failed, more is wrong` : OTHER.wrong.box
+				: other === 'open' && failed && !open ? `${failed} failed, some untried`
+					// (two numbers of two digits: the box is not wider)
+					: failed && open ? `${failed} failed, ${open} ${failed > 9 && open > 9 ? 'untried' : 'not checked'}`
+						: failed ? `${met} met, ${failed} failed`
+							: open ? `${met} met, ${open} not checked` : `${met} of ${all} met`;
 }
 
 function resultNow(job: IJob, goesOn: boolean): IEndBoxNow {
@@ -173,11 +213,5 @@ function resultNow(job: IJob, goesOn: boolean): IEndBoxNow {
 	const { label, why } = jobStateWords(job);
 	const points = pointsOfJob(job);
 	const state = end.state === 'error' ? 'broke' : end.state === 'stopped' ? 'stopped' : end.state === 'done' ? isDoneConditionally(job) && isNotChecked(job) ? 'unsure' : 'passed' : points && worstOf(points) === 'not_checked' ? 'unsure' : 'problems';
-	// (the worst first; what finds no room in the box is in the detail)
-	const wanted = wantedOf(job);
-	const stands = wanted.map(r => requirementStands(job, r, false));
-	const [met, failed] = [stands.filter(s => s === 'met').length, stands.filter(s => s === 'failed').length];
-	const parts = [`${met} met`, failed ? `${failed} failed` : '', met + failed < wanted.length ? `${wanted.length - met - failed} not checked` : ''].filter(x => x);
-	const second = !wanted.length ? 'The run is over' : parts.length === 1 ? `${met} of ${wanted.length} met` : parts.slice(met && parts.length === 2 ? 0 : 1).join(', ');
-	return { state, label, second, detail: [why, wanted.length ? `${count(wanted.length, 'requirement')}: ${parts.join(', ')}.` : '', 'The run is over. Nothing comes after this.'].filter(x => x).join(' ') };
+	return { state, label, second: shortResult(job), detail: [why, askedOf(job).length ? `${resultWords(job)}.` : '', 'The run is over. Nothing comes after this.'].filter(x => x).join(' ') };
 }

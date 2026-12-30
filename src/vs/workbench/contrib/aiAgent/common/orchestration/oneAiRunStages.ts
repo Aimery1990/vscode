@@ -5,7 +5,8 @@
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { applyJobEvent, currentAttempt, IJob, JobEvent, newJob } from './jobModel.js';
 import { isCorrecting, oneStep } from './jobStages.js';
-import { ONE_AI_STAGES, OneAiStage, oneAiStageNow } from './oneAiStages.js';
+import { ONE_AI_STAGES, OneAiStage, oneAiStageNow, resultWords } from './oneAiStages.js';
+import { askedOf } from './askedFor.js';
 import { caseOf, jobStateWords } from './jobText.js';
 
 /*
@@ -134,16 +135,15 @@ export class OneAiRunStages {
 }
 
 function resultOutcome(job: IJob): string {
-	const { state, label, second, detail } = oneAiStageNow(job, 'result', false);
-	if (state === 'not_run') {
-		const { label: ended, why } = jobStateWords(job);
-		return why ? saidOnce(ended, why) : ended;
+	const { label, why } = jobStateWords(job);
+	if (oneAiStageNow(job, 'result', false).state === 'not_run') {
+		return why ? saidOnce(label, why) : label;
 	}
-	return `${label}${job.requirements.length && second ? `: ${second}` : ''}${job.end?.state === 'done' ? '' : `. ${detail.trim().replace(/\.$/, '')}`}`;
+	return `${label}${askedOf(job).length ? `: ${resultWords(job)}` : ''}${why ? `. ${why.trim().replace(/\.$/, '')}` : ''}`;
 }
 
 function listOutcome(job: IJob, error: string | undefined): string {
-	const { length } = job.requirements.filter(r => r.state !== 'dropped');
+	const { length } = askedOf(job);
 	return length ? `${length} requirement${length === 1 ? '' : 's'}` : `No list was written${error ? `: ${error}` : ''}`;
 }
 

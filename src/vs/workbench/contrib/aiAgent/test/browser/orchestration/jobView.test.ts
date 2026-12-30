@@ -602,7 +602,7 @@ suite('Agent engine: the view of a job', () => {
 		assert.ok(draw({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S2' }).slice(0, 2).every(x => x.startsWith('v')), 'UI-252: nothing closes itself while the run goes on');
 		v.click('.job-stage[data-stage="Stage 2"] > summary');
 		assert.ok(draw({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S2' })[1].startsWith('>'), 'the user closed it');
-		assert.deepStrictEqual(draw(met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4), { e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' }), [
+		assert.deepStrictEqual(draw(...[1, 2, 3, 4].map((n): JobEventInput => ({ e: 'got', on: 'T1/S1', n: 1, id: `T1/S1/C${n}`, got: n === 2 ? 'fail' : 'pass' })), met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4), { e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' }), [
 			'v Stage 1 The data: Partly met, 1 of 2 met', '> Stage 2 The page: Met, 1 requirement', '> For all stages: Met, 1 requirement'
 		]);
 		assert.deepStrictEqual([v.all('.job-mode').length, v.all('.job-node').map(el => [textOf(el.querySelector('.job-node-title')), textOf(el.querySelector('.job-node-label'))])],

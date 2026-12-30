@@ -37,12 +37,18 @@ export interface IAskedFor {
 	readonly unseen: readonly IJobRequirement[];
 	/** Some of its checks passed, and others gave no result. */
 	readonly partly: readonly IJobRequirement[];
+	/** UI-260: what the program looks at besides (isOwn). It is in none of the numbers; undefined: nothing to say of it. */
+	readonly other: 'wrong' | 'open' | undefined;
 }
 
+/** What the user asked for: what the program adds is no part of it. Every total of requirements the user reads is of these. */
+export const askedOf = (job: IJob) => job.requirements.filter(r => r.state !== 'dropped' && !isOwn(r));
+
 export function askedFor(job: IJob): IAskedFor {
-	const all = job.requirements.filter(r => r.state !== 'dropped' && !isOwn(r));
+	const all = askedOf(job);
+	const others = job.requirements.filter(r => r.state !== 'dropped' && isOwn(r)).map(r => cameOut(job, r));
 	const came = new Map(all.map(r => [r, cameOut(job, r)]));
-	return { all, wrong: all.filter(r => came.get(r) === 'wrong'), unseen: all.filter(r => came.get(r) === 'unseen'), partly: all.filter(r => came.get(r) === 'partly') };
+	return { all, wrong: all.filter(r => came.get(r) === 'wrong'), unseen: all.filter(r => came.get(r) === 'unseen'), partly: all.filter(r => came.get(r) === 'partly'), other: others.includes('wrong') ? 'wrong' : others.some(o => o !== 'right') ? 'open' : undefined };
 }
 
 /** Of each case the last time it was tried counts, and what was never tried is not checked. */
