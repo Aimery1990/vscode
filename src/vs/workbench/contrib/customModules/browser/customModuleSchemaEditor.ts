@@ -123,6 +123,7 @@ import { TicketRelationOps } from '../../workspacesExplorer/browser/ticketRelati
 import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
 import { showGlobalTemplateVersionHistory } from './templateVersionHistory.js';
+import { ITemplateLiveMerge, mergeTemplateLive } from '../common/templateLiveMerge.js';
 import { findTemplateLocations, hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
 import { offerWorkspaceUpdates } from './templateSavedWorkspaces.js';
 import { createSavedWorkspacesPanel } from './templateSavedWorkspacesPanel.js';
@@ -300,32 +301,57 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}
 		}));
 
-		this._register(this.customModulesService.onDidChangeModules(async () => {
-			if (this._isSelfPersisting || !this._activeModule || !this._container) {
+		this._register(this.customModulesService.onDidChangeModules(async e => {
+			const input = this.input;
+			if (this._isSelfPersisting || !this._activeModule || !this._container || !(input instanceof CustomModuleSchemaEditorInput) || !this._isTracked(input)) {
 				return;
 			}
-			if (this.input instanceof CustomModuleSchemaEditorInput && (this.input.isFlowchartNodeMode || this.input.embeddedFieldId)) {
-				return;
+			if (e?.templates && !e.templates.includes(this._activeModule.id.toLowerCase())) {
+				return; // UI-265: another template
 			}
 			try {
-				const wsUri = this._workspaceUri || (this.input instanceof CustomModuleSchemaEditorInput ? this.input.workspaceUri : undefined);
-				const allMods = await this.customModulesService.getCustomModules(wsUri, { preferGlobal: true });
-				const updated = allMods.find(m => m.id.toLowerCase() === this._activeModule!.id.toLowerCase());
-				if (updated && this.input instanceof CustomModuleSchemaEditorInput) {
-					const prevViewport = this._getRenderedViewport(this._mainViewportEl);
-					const prevScrollTop = prevViewport ? prevViewport.scrollTop : 0;
-					this._activeModule = JSON.parse(JSON.stringify(updated));
-					this.input.draftModule = this._activeModule;
-					await this._loadAndRender(this.input);
-					const nextViewport = this._getRenderedViewport(this._mainViewportEl);
-					if (nextViewport) {
-						nextViewport.scrollTop = prevScrollTop;
-					}
+				if (!e?.templates) {
+					await this._refreshReusableClasses?.();
+				}
+				const modules = await this.customModulesService.getCustomModules(this._workspaceUri || input.workspaceUri, { preferGlobal: true });
+				if (this.input === input) {
+					this._takeOutsideChanges(modules);
 				}
 			} catch (err) {
 				console.warn('[CustomModuleSchemaEditor] Failed to refresh on external module update:', err);
 			}
 		}));
+	}
+
+	/** UI-265: shows what {@link _takeOutsideChanges} took over (set by the last render). */
+	private _showOutsideChanges?: (merge: ITemplateLiveMerge) => void;
+	/** UI-265: draws the reusable classes of the toolbox again when they have changed. */
+	private _refreshReusableClasses?: () => Promise<void>;
+	/** UI-265: the settings of the template that are being edited in a dialog. */
+	private readonly _heldSettings = new Set<string>();
+
+	/** A template that this designer edits and saves (not a workflow node, a card on a ticket or a Market preview). */
+	private _isTracked(input: CustomModuleSchemaEditorInput): boolean {
+		return !input.isFlowchartNodeMode && !input.embeddedFieldId && !input.readOnlyPreview;
+	}
+
+	/**
+	 * UI-265: the template was saved by somebody else: only what they changed is taken over and drawn again. What the
+	 * person has typed and not saved yet stays.
+	 */
+	private _takeOutsideChanges(modules: readonly ICustomModule[]): void {
+		const input = this.input, draft = this._activeModule;
+		const disk = draft && modules.find(m => m.id.toLowerCase() === draft.id.toLowerCase());
+		if (!disk || !(input instanceof CustomModuleSchemaEditorInput) || !input.tracking || !this._isTracked(input)) {
+			return;
+		}
+		const merge = mergeTemplateLive(input.tracking, draft, disk, this._heldSettings);
+		draft.version = disk.version;
+		draft.versionHash = disk.versionHash;
+		this._showOutsideChanges?.(merge);
+		if (merge.kept.length) {
+			this.notificationService.info(`"${draft.name}" was also changed by someone else. Your own text was kept for: ${merge.kept.join(', ')}.`);
+		}
 	}
 
 	protected override createEditor(parent: HTMLElement): void {
@@ -605,6 +631,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			clearNode(this._container);
 		}
 		this._activeModule = undefined;
+		this._showOutsideChanges = undefined;
+		this._refreshReusableClasses = undefined;
 		this._accessGate.reset();
 		super.clearInput();
 	}
@@ -747,7 +775,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		const wsUri = this._workspaceUri || (this.input instanceof CustomModuleSchemaEditorInput ? this.input.workspaceUri : undefined);
 		try {
 			this._isSelfPersisting = true;
-			const moduleToSave: ICustomModule = JSON.parse(JSON.stringify(this._activeModule));
+			const [input, draft] = [this.input, this._activeModule];
+			const currentModules = await this.customModulesService.getCustomModules(wsUri, { preferGlobal: true });
+			if (this._activeModule === draft) {
+				this._takeOutsideChanges(currentModules); // UI-265: so that the save does not undo what others have saved
+			}
+			const moduleToSave: ICustomModule = JSON.parse(JSON.stringify(draft));
 			if (Array.isArray(moduleToSave.fields)) {
 				moduleToSave.fields = moduleToSave.fields.filter(f => f && typeof f === 'object' && !Array.isArray(f));
 				for (const f of moduleToSave.fields) {
@@ -774,15 +807,17 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}
 				}
 			}
-			const currentModules = await this.customModulesService.getCustomModules(wsUri, { preferGlobal: true });
 			const existingIndex = currentModules.findIndex(m => m.id.toLowerCase() === moduleToSave.id.toLowerCase());
 			if (existingIndex !== -1) {
 				currentModules[existingIndex] = moduleToSave;
 			} else {
 				currentModules.push(moduleToSave);
 			}
-			const versionBefore = templateVersionOf(this._activeModule);
+			const versionBefore = templateVersionOf(draft);
 			await this.customModulesService.saveCustomModules(currentModules, wsUri, { autoSave: !options?.explicit });
+			if (input instanceof CustomModuleSchemaEditorInput && input.tracking && input.draftModule === draft) {
+				input.tracking = { base: JSON.parse(JSON.stringify(moduleToSave)), clean: JSON.parse(JSON.stringify(moduleToSave)) };
+			}
 			// CI-93: an explicit save that made a new global version: offer it to the workspaces with their own copy
 			if (options?.explicit && typeof moduleToSave.version === 'number' && moduleToSave.version > versionBefore) {
 				void this._offerNewVersionToWorkspaces(moduleToSave.id);
@@ -930,9 +965,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		this._isRestoringScroll = true;
 		clearNode(this._container);
 
+		this._showOutsideChanges = undefined;
+		this._heldSettings.clear();
 		if (input.draftModule) {
 			this._activeModule = input.draftModule;
+			this._takeOutsideChanges(allWorkspaceModules); // UI-265: saved by others while this tab was not shown
 		} else {
+			input.tracking = undefined;
 			const found = allWorkspaceModules.find(m => m.id.toLowerCase() === input.moduleId.toLowerCase());
 
 			if (found) {
@@ -1016,7 +1055,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			: JSON.parse(JSON.stringify(DEFAULT_STATUS_DEFINITIONS));
 		activeMod.statuses = currentStatuses;
 
-		const compositeClasses = await this.customModulesService.getCompositeComponents(input.workspaceUri);
+		let compositeClasses = await this.customModulesService.getCompositeComponents(input.workspaceUri);
 
 		// 1. Left Dedicated Toolbox Sidebar (Full-height, pinned, independent scroll, like Workflow Toolbox)
 		const leftLibrary = this._toolboxEl = append(this._container, $('.schema-editor-toolbox', {
@@ -2227,14 +2266,55 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 		// Field cards currently rendered in `rightCanvas` (reset whenever the canvas is re-rendered).
 		const canvasFieldCards: HTMLElement[] = [];
-		const renderCanvas = () => {
-			removeAllInstantTooltips();
+		const cardOfField = new Map<string, HTMLElement>();
+		/** The Move Up / Move Down buttons of the cards: whether they work depends on the place of the card. */
+		const positionRefreshers: Array<() => void> = [];
+		const referenceChipRefreshers: Array<() => void> = [];
+		/** UI-265: puts the cards in the order of the components; the card with the keyboard and those already in place are not moved. */
+		const placeCards = () => {
+			const cards = Array.from(rightCanvas.children).filter(isHTMLElement).filter(c => c.classList.contains('canvas-field-card'));
+			const view = mainViewport.getBoundingClientRect();
+			const seen = canvasFieldCards.find(c => cards.includes(c) && c.getBoundingClientRect().bottom > view.top);
+			const before = seen?.getBoundingClientRect().top;
+			cards.filter(c => !canvasFieldCards.includes(c)).forEach(c => c.remove());
+			const active = rightCanvas.ownerDocument.activeElement;
+			const anchor = Math.max(0, canvasFieldCards.findIndex(c => c.contains(active)));
+			const dropZone = Array.from(rightCanvas.children).find(c => c.classList.contains('canvas-drop-zone')) ?? null;
+			if (canvasFieldCards[anchor]?.parentElement !== rightCanvas) {
+				rightCanvas.insertBefore(canvasFieldCards[anchor], rightCanvas.firstChild);
+			}
+			for (let i = anchor - 1; i >= 0; i--) {
+				if (canvasFieldCards[i].nextElementSibling !== canvasFieldCards[i + 1] || canvasFieldCards[i].parentElement !== rightCanvas) {
+					rightCanvas.insertBefore(canvasFieldCards[i], canvasFieldCards[i + 1]);
+				}
+			}
+			for (let i = anchor + 1; i < canvasFieldCards.length; i++) {
+				if (canvasFieldCards[i].previousElementSibling !== canvasFieldCards[i - 1] || canvasFieldCards[i].parentElement !== rightCanvas) {
+					rightCanvas.insertBefore(canvasFieldCards[i], canvasFieldCards[i - 1].nextSibling ?? dropZone);
+				}
+			}
+			if (seen && before !== undefined) {
+				const moved = seen.getBoundingClientRect().top - before;
+				if (moved) {
+					mainViewport.scrollTop += moved; // what the person looks at stays where it is
+				}
+			}
+		};
+		/** `only`: the cards of these components are drawn again, all others stay as they are (UI-265). */
+		const renderCanvas = (only?: ReadonlySet<string>) => {
 			this._syncDraft();
 			const savedScrollTop = mainViewport ? mainViewport.scrollTop : 0;
 			let didScrollToReorderedCard = false;
-			clearNode(rightCanvas);
+			const target = only ? $('.designer-canvas') : rightCanvas;
 			canvasFieldCards.length = 0;
-			pasteUiRefreshers.length = 0;
+			if (!only) {
+				removeAllInstantTooltips();
+				clearNode(rightCanvas);
+				cardOfField.clear();
+				positionRefreshers.length = 0;
+				referenceChipRefreshers.length = 0;
+				pasteUiRefreshers.length = 0;
+			}
 
 			if (fields.length === 0) {
 				const emptyCanvas = append(rightCanvas, $('.empty-canvas', {
@@ -2266,7 +2346,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}
 
 			// Reactive registry to refresh all Insert Output / Insert Context chip bars when any Field Label or Parameter name is edited
-			const referenceChipRefreshers: Array<() => void> = [];
 			const refreshAllReferenceChipBars = () => {
 				referenceChipRefreshers.forEach(fn => {
 					try { fn(); } catch { }
@@ -2350,10 +2429,17 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 			// Render Field Cards
 			fields.forEach((field, fIdx) => {
+				/** Where the card is now: components can come and go above it without a new card (UI-265). */
+				const indexNow = () => fields.indexOf(field);
 				if (isFlowchartNodeMode && (fIdx === 0 || field.id === 'title')) {
 					return;
 				}
 				if (isEmbeddedFieldMode && (field.id || '').toLowerCase() !== embeddedFieldId) {
+					return;
+				}
+				const shownCard = only && !only.has(field.id) ? cardOfField.get(field.id) : undefined;
+				if (shownCard) {
+					canvasFieldCards.push(shownCard); // (as it is)
 					return;
 				}
 				const isContainer = field.type === 'dynamic_list';
@@ -2366,7 +2452,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						: (isNumber
 							? 'rgba(234, 179, 8, 0.28)'
 							: 'rgba(255, 255, 255, 0.12)'));
-				const fieldCard = append(rightCanvas, $('.canvas-field-card', {
+				const fieldCard = append(target, $('.canvas-field-card', {
 					style: isContainer
 						? `background: rgba(6, 182, 212, 0.04); border: 1px solid ${defaultBorderColor}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25); transition: border-color 0.15s ease, box-shadow 0.15s ease; position: relative;`
 						: (isAttachment
@@ -2376,6 +2462,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								: `background: var(--vscode-editor-background, #1e1e1e); border: 1px solid ${defaultBorderColor}; border-radius: 8px; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25); transition: border-color 0.15s ease, box-shadow 0.15s ease; position: relative;`))
 				}));
 				canvasFieldCards.push(fieldCard);
+				cardOfField.set(field.id, fieldCard);
 
 				const isFieldDisabled = Boolean(field.disabled);
 				if (isFieldDisabled) {
@@ -2386,15 +2473,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}
 
 				fieldCard.addEventListener('mouseenter', () => {
-					hoveredFieldIndex = fIdx;
+					hoveredFieldIndex = indexNow();
 				});
 				fieldCard.addEventListener('mouseleave', () => {
-					if (hoveredFieldIndex === fIdx) {
+					if (hoveredFieldIndex === indexNow()) {
 						hoveredFieldIndex = null;
 					}
 				});
 				fieldCard.addEventListener('mousedown', () => {
-					lastInteractedFieldIndex = fIdx;
+					lastInteractedFieldIndex = indexNow();
 				});
 
 				if ((newlyPastedFieldId && field.id === newlyPastedFieldId) || (reorderedFieldId && field.id === reorderedFieldId) || (focusFieldId && field.id === focusFieldId)) {
@@ -2462,7 +2549,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					fieldCard.style.borderColor = defaultBorderColor;
 					const rect = fieldCard.getBoundingClientRect();
 					const isTop = e.clientY < rect.top + rect.height / 2;
-					handleItemDrop(fIdx, isTop ? 'before' : 'after', e);
+					handleItemDrop(indexNow(), isTop ? 'before' : 'after', e);
 				};
 
 				const isMandatory = fIdx === 0 || field.id === 'title';
@@ -2531,8 +2618,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						fieldCard.setAttribute('draggable', 'false');
 						return;
 					}
-					currentDraggingItem = { source: 'canvas', fromIndex: fIdx };
-					e.dataTransfer?.setData('text/plain', `field:${fIdx}`);
+					currentDraggingItem = { source: 'canvas', get fromIndex() { return indexNow(); } };
+					e.dataTransfer?.setData('text/plain', `field:${indexNow()}`);
 					if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; }
 					fieldCard.style.opacity = '0.4';
 				};
@@ -2678,7 +2765,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				};
 				pasteBelowBtn.onclick = (e) => {
 					e.stopPropagation();
-					pasteCopiedComponent(fIdx).catch(() => { });
+					pasteCopiedComponent(indexNow()).catch(() => { });
 				};
 				pasteUiRefreshers.push(() => {
 					pasteBelowBtn.style.display = copiedSchemaComponentClipboard ? 'inline-flex' : 'none';
@@ -2690,12 +2777,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}, 'Required Root Field'));
 				} else {
 					// 1. Move Up / Down
-					const canMoveUp = fIdx > 1;
+					let canMoveUp = fIdx > 1;
 					const upBtn = append(headerRight, $('button.field-reorder-up-btn', {
 						style: `cursor: ${canMoveUp ? 'pointer' : 'default'}; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; color: inherit; font-size: 12px; opacity: ${canMoveUp ? '0.75' : '0.2'}; padding: 0; border-radius: 4px; transition: all 0.15s ease; outline: none; flex-shrink: 0;`
 					}));
 					upBtn.type = 'button';
 					upBtn.disabled = !canMoveUp;
+					positionRefreshers.push(() => {
+						canMoveUp = indexNow() > 1;
+						(upBtn as HTMLButtonElement).disabled = !canMoveUp;
+						upBtn.style.cursor = canMoveUp ? 'pointer' : 'default';
+						upBtn.style.opacity = canMoveUp ? '0.75' : '0.2';
+					});
 					upBtn.title = 'Move Up';
 					append(upBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.arrowUp), { style: 'font-size: 12px; pointer-events: none;' }));
 					upBtn.onmouseenter = () => { if (canMoveUp) { upBtn.style.opacity = '1'; upBtn.style.background = 'rgba(255, 255, 255, 0.12)'; } };
@@ -2721,12 +2814,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 
-					const canMoveDown = fIdx < fields.length - 1;
+					let canMoveDown = fIdx < fields.length - 1;
 					const downBtn = append(headerRight, $('button.field-reorder-down-btn', {
 						style: `cursor: ${canMoveDown ? 'pointer' : 'default'}; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; color: inherit; font-size: 12px; opacity: ${canMoveDown ? '0.75' : '0.2'}; padding: 0; border-radius: 4px; transition: all 0.15s ease; outline: none; flex-shrink: 0;`
 					}));
 					downBtn.type = 'button';
 					downBtn.disabled = !canMoveDown;
+					positionRefreshers.push(() => {
+						canMoveDown = indexNow() < fields.length - 1;
+						(downBtn as HTMLButtonElement).disabled = !canMoveDown;
+						downBtn.style.cursor = canMoveDown ? 'pointer' : 'default';
+						downBtn.style.opacity = canMoveDown ? '0.75' : '0.2';
+					});
 					downBtn.title = 'Move Down';
 					append(downBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.arrowDown), { style: 'font-size: 12px; pointer-events: none;' }));
 					downBtn.onmouseenter = () => { if (canMoveDown) { downBtn.style.opacity = '1'; downBtn.style.background = 'rgba(255, 255, 255, 0.12)'; } };
@@ -2994,7 +3093,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 					labelInput.oninput = () => {
-						field.label = labelInput.value.trim() || `Field_${fIdx + 1}`;
+						field.label = labelInput.value.trim() || `Field_${indexNow() + 1}`;
 						if (hasOutputVariable && !field.outputVariableManual) {
 							const nextAutoVar = generateUniqueOutputVariableName(field, fields);
 							field.outputVariableName = nextAutoVar;
@@ -3013,7 +3112,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (renameConfirmPending) {
 							return;
 						}
-						const newLabel = labelInput.value.trim() || `Field_${fIdx + 1}`;
+						const newLabel = labelInput.value.trim() || `Field_${indexNow() + 1}`;
 						// CI-82: a rename is confirmed first, listing where the current name is used (in an embedded
 						// component editor the host page asks when it saves)
 						if (lastCommittedLabel && lastCommittedLabel !== newLabel && !isEmbeddedFieldMode) {
@@ -4549,7 +4648,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const agentBox = append(fieldCard, $('.ai-agent-schema-config.acc-panel'));
 					append(agentBox, $('div.acc-section-header', undefined, $('span.acc-section-title', undefined, $('span.acc-section-title-text', undefined, 'AI agent'))));
 					append(agentBox, $('div.acc-section-subtitle', { style: 'margin-top: 0;' }, 'Give the agent a goal. The agent works on its own over several steps with the tools you tick, then answers. Run the card on a ticket to see the steps.'));
-					const cardChoices = fields.slice(0, fIdx).filter(f => f.id !== 'title' && f.id !== 'description').map(f => f.label || f.id).filter(Boolean);
+					const cardChoices = fields.slice(0, indexNow()).filter(f => f.id !== 'title' && f.id !== 'description').map(f => f.label || f.id).filter(Boolean);
 					const formMount = append(agentBox, $('div'));
 					let agentSaveTimer: ReturnType<typeof setTimeout> | undefined;
 					const renderAgentForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {
@@ -16377,7 +16476,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			});
 			// UI-80 (group B): the configuration boxes of the adopted settings cards become settings panels
 			for (const card of canvasFieldCards) {
-				accAdoptSettingsCard(card);
+				if (!only || card.parentElement === target) {
+					accAdoptSettingsCard(card);
+				}
+			}
+			if (only) {
+				placeCards();
+				return;
 			}
 
 			// Persistent Drop Zone at the bottom of the right canvas!
@@ -16520,78 +16625,89 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		const reusableSection = append(leftLibrary, $('.reusable-classes-section', {
 			style: `display: flex; flex-direction: column; gap: 6px; margin-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 10px; ${this._isToolboxCompact ? 'align-items: center;' : ''}`
 		}));
-		if (!this._isToolboxCompact) {
-			append(reusableSection, $('div', {
-				style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #06b6d4;'
-			}, `Reusable Classes (${compositeClasses.length})`));
-		}
-
-		if (compositeClasses.length === 0) {
+		const renderReusableClasses = () => {
+			clearNode(reusableSection);
 			if (!this._isToolboxCompact) {
 				append(reusableSection, $('div', {
-					style: 'font-size: 10.5px; opacity: 0.45; font-style: italic; padding: 4px 0;'
-				}, 'No classes saved yet. Add a Container to canvas and click "Save as Class Asset".'));
+					style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #06b6d4;'
+				}, `Reusable Classes (${compositeClasses.length})`));
 			}
-		} else {
-			const compList = append(reusableSection, $('.composite-classes-list', {
-				style: `display: flex; flex-direction: column; gap: 6px; ${this._isToolboxCompact ? 'align-items: center;' : ''}`
-			}));
-			sortByComponentLabel(compositeClasses, cc => cc.name).forEach(cc => {
-				const ccItem = append(compList, $('.primitive-item', {
-					title: `Class: ${cc.name} (Drag or Click to Add)`,
-					style: this._isToolboxCompact
-						? 'width: 38px; height: 38px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); cursor: grab; display: flex; align-items: center; justify-content: center; transition: all 0.15s ease;'
-						: 'padding: 7px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); cursor: grab; display: flex; align-items: center; gap: 8px; transition: all 0.15s ease;'
-				}));
-				ccItem.setAttribute('draggable', 'true');
-				ccItem.ondragstart = (e) => {
-					currentDraggingItem = { source: 'palette', isClass: true, classId: cc.id, name: cc.name };
-					e.dataTransfer?.setData('text/plain', `composite:${cc.id}`);
-					e.dataTransfer?.setData('application/json', JSON.stringify({ isComposite: true, id: cc.id, name: cc.name }));
-					if (e.dataTransfer) {
-						e.dataTransfer.effectAllowed = 'copy';
-					}
-				};
-				ccItem.ondragend = () => {
-					currentDraggingItem = null;
-				};
-				ccItem.onmouseenter = () => {
-					ccItem.style.background = 'rgba(6, 182, 212, 0.12)';
-					ccItem.style.borderColor = 'rgba(6, 182, 212, 0.35)';
-				};
-				ccItem.onmouseleave = () => {
-					ccItem.style.background = 'rgba(255, 255, 255, 0.04)';
-					ccItem.style.borderColor = 'rgba(255, 255, 255, 0.08)';
-				};
 
-				append(ccItem, $('span' + ThemeIcon.asCSSSelector(Codicon.symbolClass), { style: 'color: #06b6d4; font-size: 13px; min-width: 16px; text-align: center;' }));
+			if (compositeClasses.length === 0) {
 				if (!this._isToolboxCompact) {
-					append(ccItem, $('span', { style: 'font-size: 11.5px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }, cc.name));
-					const ccInfoBtn = append(ccItem, $('span.toolbox-item-info-btn', {
-						style: 'display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; color: rgba(6, 182, 212, 0.7); font-size: 11px; cursor: pointer; transition: all 0.15s ease;',
-						title: `View Class ${cc.name} documentation & RUN_TICKETS guide`
-					}));
-					append(ccInfoBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.info)));
-					ccInfoBtn.onmouseenter = () => {
-						ccInfoBtn.style.color = '#06b6d4';
-						ccInfoBtn.style.background = 'rgba(6, 182, 212, 0.18)';
-					};
-					ccInfoBtn.onmouseleave = () => {
-						ccInfoBtn.style.color = 'rgba(6, 182, 212, 0.7)';
-						ccInfoBtn.style.background = 'transparent';
-					};
-					ccInfoBtn.onclick = (e) => {
-						e.stopPropagation();
-						e.preventDefault();
-						this._openComponentDetail('reusable_class', cc.name, cc.id);
-					};
+					append(reusableSection, $('div', {
+						style: 'font-size: 10.5px; opacity: 0.45; font-style: italic; padding: 4px 0;'
+					}, 'No classes saved yet. Add a Container to canvas and click "Save as Class Asset".'));
 				}
+			} else {
+				const compList = append(reusableSection, $('.composite-classes-list', {
+					style: `display: flex; flex-direction: column; gap: 6px; ${this._isToolboxCompact ? 'align-items: center;' : ''}`
+				}));
+				sortByComponentLabel(compositeClasses, cc => cc.name).forEach(cc => {
+					const ccItem = append(compList, $('.primitive-item', {
+						title: `Class: ${cc.name} (Drag or Click to Add)`,
+						style: this._isToolboxCompact
+							? 'width: 38px; height: 38px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); cursor: grab; display: flex; align-items: center; justify-content: center; transition: all 0.15s ease;'
+							: 'padding: 7px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); cursor: grab; display: flex; align-items: center; gap: 8px; transition: all 0.15s ease;'
+					}));
+					ccItem.setAttribute('draggable', 'true');
+					ccItem.ondragstart = (e) => {
+						currentDraggingItem = { source: 'palette', isClass: true, classId: cc.id, name: cc.name };
+						e.dataTransfer?.setData('text/plain', `composite:${cc.id}`);
+						e.dataTransfer?.setData('application/json', JSON.stringify({ isComposite: true, id: cc.id, name: cc.name }));
+						if (e.dataTransfer) {
+							e.dataTransfer.effectAllowed = 'copy';
+						}
+					};
+					ccItem.ondragend = () => {
+						currentDraggingItem = null;
+					};
+					ccItem.onmouseenter = () => {
+						ccItem.style.background = 'rgba(6, 182, 212, 0.12)';
+						ccItem.style.borderColor = 'rgba(6, 182, 212, 0.35)';
+					};
+					ccItem.onmouseleave = () => {
+						ccItem.style.background = 'rgba(255, 255, 255, 0.04)';
+						ccItem.style.borderColor = 'rgba(255, 255, 255, 0.08)';
+					};
 
-				ccItem.onclick = () => {
-					addCompositeClass(cc);
-				};
-			});
-		}
+					append(ccItem, $('span' + ThemeIcon.asCSSSelector(Codicon.symbolClass), { style: 'color: #06b6d4; font-size: 13px; min-width: 16px; text-align: center;' }));
+					if (!this._isToolboxCompact) {
+						append(ccItem, $('span', { style: 'font-size: 11.5px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }, cc.name));
+						const ccInfoBtn = append(ccItem, $('span.toolbox-item-info-btn', {
+							style: 'display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; color: rgba(6, 182, 212, 0.7); font-size: 11px; cursor: pointer; transition: all 0.15s ease;',
+							title: `View Class ${cc.name} documentation & RUN_TICKETS guide`
+						}));
+						append(ccInfoBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.info)));
+						ccInfoBtn.onmouseenter = () => {
+							ccInfoBtn.style.color = '#06b6d4';
+							ccInfoBtn.style.background = 'rgba(6, 182, 212, 0.18)';
+						};
+						ccInfoBtn.onmouseleave = () => {
+							ccInfoBtn.style.color = 'rgba(6, 182, 212, 0.7)';
+							ccInfoBtn.style.background = 'transparent';
+						};
+						ccInfoBtn.onclick = (e) => {
+							e.stopPropagation();
+							e.preventDefault();
+							this._openComponentDetail('reusable_class', cc.name, cc.id);
+						};
+					}
+
+					ccItem.onclick = () => {
+						addCompositeClass(cc);
+					};
+				});
+			}
+		};
+		renderReusableClasses();
+		this._refreshReusableClasses = async () => {
+			const now = await this.customModulesService.getCompositeComponents(input.workspaceUri);
+			if (seq === this._renderSeq && JSON.stringify(now) !== JSON.stringify(compositeClasses)) {
+				compositeClasses = now;
+				renderReusableClasses();
+			}
+		};
 
 		// 3. Status Lifecycle Definitions Section in Left Library
 		// UI-56: the collapsed toolbox (56px) shows a compact form: short heading with the description as its tooltip,
@@ -16667,6 +16783,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		}
 
 		const openStatusLifecycleModal = () => {
+			this._heldSettings.add('statuses'); // UI-265: what others change in it is taken over when the dialog is closed
+			const closed = () => {
+				this._heldSettings.delete('statuses');
+				void this.customModulesService.getCustomModules(input.workspaceUri, { preferGlobal: true }).then(modules => seq === this._renderSeq && this._takeOutsideChanges(modules));
+			};
 			const overlay = append(this._container!, $('.status-lifecycle-modal-overlay'));
 			const modal = append(overlay, $('.status-lifecycle-modal-card', {
 				style: 'padding: 20px; display: flex; flex-direction: column; gap: 14px;'
@@ -16685,6 +16806,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}, '\u2715'));
 			closeBtn.onclick = () => {
 				overlay.remove();
+				closed();
 			};
 
 			append(modal, $('div', {
@@ -16910,6 +17032,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				void renderRunStatusSettings();
 				renderCanvas();
 				overlay.remove();
+				closed();
 			};
 		};
 		configStatusBtn.onclick = () => {
@@ -16945,6 +17068,95 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		void renderRunStatusSettings();
 
 		renderCanvas();
+
+		// UI-265: what somebody else saves in this template is shown card by card. A card (or box) that the person is in is
+		// drawn when the person has left it.
+		const waitingCards = new Set<string>();
+		const waitingSettings = new Set<string>();
+		let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+		const isIn = (el: HTMLElement | undefined) => !!el && (el.contains(el.ownerDocument.activeElement) || el.style.opacity === '0.4' && !!currentDraggingItem);
+		const showWaiting = () => {
+			const cards = new Set([...waitingCards].filter(id => !isIn(cardOfField.get(id))));
+			if (cards.size) {
+				cards.forEach(id => waitingCards.delete(id));
+				const tracked = input.tracking?.clean.fields ?? [];
+				const before = new Map(fields.filter(f => cards.has(f.id)).map(f => [f.id, JSON.parse(JSON.stringify(f)) as object]));
+				renderCanvas(cards);
+				// (defaults that drawing a card fills in are not the person's changes)
+				for (const f of fields) {
+					const clean = tracked.find(c => c.id === f.id), was = before.get(f.id);
+					if (clean && was) {
+						Object.entries(f).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(Reflect.get(was, k))).forEach(([k, v]) => Reflect.set(clean, k, v === undefined ? v : JSON.parse(JSON.stringify(v))));
+					}
+				}
+			}
+			for (const [key, box] of [['description', defInput], ['prompt', promptInput]] as const) {
+				if (waitingSettings.has(key) && !isIn(box)) {
+					waitingSettings.delete(key);
+					box.value = activeMod[key] || '';
+				}
+			}
+		};
+		const onLeave = () => {
+			if (waitingCards.size || waitingSettings.size) {
+				clearTimeout(leaveTimer);
+				leaveTimer = setTimeout(showWaiting, 300); // (a click outside is over by then)
+			}
+		};
+		mainViewport.addEventListener('focusout', onLeave);
+		mainViewport.addEventListener('dragend', onLeave);
+		this._renderCleanupFns.push(() => clearTimeout(leaveTimer));
+		let undefinedVars = new Map(findUndefinedCardVariables(fields).map(c => [c.fieldId, JSON.stringify(c)]));
+		this._showOutsideChanges = merge => {
+			if (this._templateVersionBadge) {
+				this._templateVersionBadge.textContent = versionLabel(templateVersionOf(activeMod));
+			}
+			this._updateUnsavedIndicator(activeMod);
+			for (const key of merge.keys) {
+				if (key === 'statuses') {
+					const next: IStatusDefinition[] = JSON.parse(JSON.stringify(activeMod.statuses?.length ? activeMod.statuses : DEFAULT_STATUS_DEFINITIONS));
+					currentStatuses.splice(0, currentStatuses.length, ...next);
+					activeMod.statuses = currentStatuses;
+					if (input.tracking) {
+						input.tracking.clean.statuses = next;
+					}
+					renderStatusPills();
+					fields.filter(f => f.type === 'button_group').forEach(f => waitingCards.add(f.id));
+				}
+				waitingSettings.add(key);
+			}
+			if (merge.keys.some(k => k === 'statuses' || k === 'statusOnSuccessfulRun' || k === 'statusOnFailedRun')) {
+				void renderRunStatusSettings();
+			}
+			if (merge.keys.includes('isDeprecated')) {
+				updateStatusVisuals();
+			}
+			if (merge.keys.some(k => k === 'name' || k === 'icon' || k === 'color')) {
+				headingTextEl.textContent = `Edit Module Schema: ${activeMod.name}`;
+				activeColor = activeMod.color || activeColor;
+				syncHeaderAndIconVisuals();
+			}
+			if (merge.changed.length || merge.added.length || merge.removed.length || merge.reordered) {
+				[...merge.changed, ...merge.added].forEach(id => waitingCards.add(id));
+				merge.removed.forEach(id => cardOfField.delete(id));
+				const vars = new Map(findUndefinedCardVariables(fields).map(c => [c.fieldId, JSON.stringify(c)]));
+				fields.filter(f => vars.get(f.id) !== undefinedVars.get(f.id)).forEach(f => waitingCards.add(f.id));
+				undefinedVars = vars;
+				if (merge.added.length || merge.removed.length || merge.reordered) {
+					const cards = new Set([...waitingCards].filter(id => !isIn(cardOfField.get(id))));
+					if (!cards.size) {
+						renderCanvas(cards); // (only taken out or moved)
+					}
+				}
+			}
+			showWaiting();
+			positionRefreshers.forEach(f => f());
+			referenceChipRefreshers.forEach(f => { try { f(); } catch { } });
+		};
+		if (this._isTracked(input) && !input.tracking) {
+			const disk = allWorkspaceModules.find(m => m.id.toLowerCase() === activeMod.id.toLowerCase());
+			input.tracking = { base: JSON.parse(JSON.stringify(disk ?? activeMod)), clean: JSON.parse(JSON.stringify(activeMod)) };
+		}
 
 		// Footer Action Bar (Delete on left, Cancel & Save on right)
 		const footer = append(wrapper, $('.schema-editor-footer', {

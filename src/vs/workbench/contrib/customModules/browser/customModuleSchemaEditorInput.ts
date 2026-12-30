@@ -12,6 +12,7 @@ import { localize } from '../../../../nls.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { ICustomModule, ICustomField } from '../../entityPersistence/common/entityPersistence.js';
 import type { IMediaSubtitleStore } from '../../voiceModels/browser/mediaSubtitleJob.js';
+import type { ITemplateTracking } from '../common/templateLiveMerge.js';
 import type { IComponentNameReference, IComponentNames } from '../common/componentNames.js';
 import type { INodeText, INodeTextPatch } from '../../workflowsManager/common/workflowNodeText.js';
 
@@ -26,6 +27,8 @@ export class CustomModuleSchemaEditorInput extends EditorInput {
 
 	private readonly _resource: URI;
 	public draftModule?: ICustomModule;
+	/** UI-265: what `draftModule` started from; what others save meanwhile is merged with it (template designer only). */
+	public tracking?: ITemplateTracking;
 	public isFlowchartNodeMode?: boolean;
 	public nodeId?: string;
 	/** Flowchart node mode (CI-254): the workflow this node belongs to (the logs of its AI Agent cards are next to it). */

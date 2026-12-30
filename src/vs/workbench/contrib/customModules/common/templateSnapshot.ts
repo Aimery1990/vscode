@@ -148,7 +148,7 @@ export function stableStringify(value: unknown): string {
 }
 
 /** Settings whose `false` means the same as not set (the designer writes them out when it saves). */
-const FALSE_IS_UNSET = new Set(['pythonLocked', 'required', 'disabled', 'ignoreError', 'outputVariableManual', 'isDeprecated']);
+export const FALSE_IS_UNSET: ReadonlySet<string> = new Set(['pythonLocked', 'required', 'disabled', 'ignoreError', 'outputVariableManual', 'isDeprecated']);
 
 function autoVariableName(label: string | undefined): string {
 	return (label || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
