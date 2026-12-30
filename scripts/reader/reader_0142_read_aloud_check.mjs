@@ -974,9 +974,10 @@ try {
 		const rowsAfterPress = await rowFacts();
 		const timesAfterPress = await audioTimes();
 		await shotOfCard('0143-3-press-plays-once');
-		// the play / pause button of the just-made row still works: one press pauses, the next one continues
-		const pauseResumeFacts = await pauseResume();
-		// the page is scrolled to the bottom by something (a jump): the card puts itself back within the keep window
+		// DEMOW-0146 requirement 8: WHILE the just-made clip is still playing the user wheels the page and the
+		// place is not fought with. The jump lands at the very bottom (scrollTop == scrollHeight - clientHeight),
+		// where a DOWN wheel cannot move the page at all - the check wheels UP from the bottom instead and
+		// requires: every step moves the page, and the place holds after the wheels (nothing pulls it back).
 		await livePage().evaluate(() => { const c = document.querySelector('.entity-detail-editor'); if (c) { c.scrollTop = c.scrollHeight; } });
 		await sleep(800);
 		const placeAfterJump = await livePage().evaluate(() => {
@@ -984,14 +985,22 @@ try {
 			const card = document.querySelector('.reader-widget');
 			if (!page || !card) { return null; }
 			const pr = page.getBoundingClientRect(), cr = card.getBoundingClientRect();
-			return { pageTop: Math.round(pr.top), cardTop: Math.round(cr.top), delta: Math.round(cr.top - pr.top), scrollTop: page.scrollTop, scrollHeight: page.scrollHeight, clientHeight: page.clientHeight };
+			return { pageTop: Math.round(pr.top), cardTop: Math.round(cr.top), delta: Math.round(cr.top - pr.top), scrollTop: page.scrollTop, scrollHeight: page.scrollHeight, clientHeight: page.clientHeight, maxScroll: page.scrollHeight - page.clientHeight };
 		});
-		// DEMOW-0146: after the jump the page still scrolls with the real wheel (the place is not fought with)
-		const w1 = await wheelOn(300);
-		const w2 = await wheelOn(300);
-		const wheelAfterJump = { first: w1, second: w2, movedEachStep: w1 !== null && w2 !== null && w2 > w1 };
+		const wb = await wheelOn(0, 0);
+		const w1 = await wheelOn(-300);
+		const w2 = await wheelOn(-300);
+		await sleep(2500);
+		const wh = await wheelOn(0, 0);
+		const wheelAfterJump = {
+			before: wb, first: w1, second: w2, held: wh,
+			movedEachStepUp: wb !== null && w1 !== null && w2 !== null && w1.scrollTop < wb.scrollTop && w2.scrollTop < w1.scrollTop,
+			notPulledBack: wh !== null && w2 !== null && Math.abs(wh.scrollTop - w2.scrollTop) <= 4
+		};
 		await shotOfCard('0146-3-wheel-after-jump');
 		await shotOfCard('0143-2-page-put-back');
+		// the play / pause button of the just-made row still works: one press pauses, the next one continues
+		const pauseResumeFacts = await pauseResume();
 		return { rowsAfterOpen, timesAfterOpen, reopenSilent: openF.groupsMoved.length === 0, groupsMovedOnOpen: openF.groupsMoved, selected: press.sel?.text ?? null, pressAutoplayed: pressF.autoplayed, pressMoved: pressF.moved, rowsAfterPress, timesAfterPress, pauseResume: pauseResumeFacts, placeAfterJump, wheelAfterJump, cardValue: cardValue(h) };
 	});
 
@@ -1147,6 +1156,40 @@ try {
 		const times = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => { const a = row.querySelector('audio'); return a ? { currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused } : null; }));
 		await h.shot('0142-19-restart');
 		return { readingAutoplayed: pressF.autoplayed, readingSelected: press.sel?.text ?? null, readingDigest: pressF.groupDigest, readingPlayError: pressF.reading?.playError ?? null, valueBeforeRestart, rowsAfterRestart: rows, timesAfterRestart: times, groupsMovedAfterRestart: afterF.groupsMoved, silentAfterRestart: afterF.groupsMoved.length === 0, noneAutoplay: rows.every(v => v !== 'true') };
+	});
+
+	await rec('storedIntentAfterRestart', async () => {
+		// DEMOW-0143 reproduction: the user's real-world state is a ticket whose SAVED card value still carries
+		// the autoplay intent (`autoplayClip`) when the app restarts (the old code wrote that key on every save
+		// while a reading waited to start, and only dropped it after a start that reached the disk). The check
+		// stages exactly that state on disk (the same way this check stages saved clips), restarts the whole
+		// instance, opens the ticket with a real mouse click, and the in-page timer (armed before the click,
+		// read once after the wait, no page code between) says whether a clip moved by itself. The old code
+		// starts the last clip on its own; the fixed code must stay silent (a stored autoplayClip is inert).
+		const p = path.join(h.mainWs, `${CODE}-0001`, '.agents', 'ticket.md');
+		let text = read(p) ?? '';
+		const clips = [
+			{ fileName: 'intent-one.wav', text: 'An older saved reading for the intent test.', source: 'a.txt', createdAt: Date.now() - 5000 },
+			{ fileName: 'intent-two.wav', text: 'The newest saved reading for the intent test.', source: 'a.txt', createdAt: Date.now() }
+		];
+		const line = text.split(/\r?\n/).find(l => /\*\*Reader 1\*\*:/.test(l));
+		if (line) { text = text.replace(line, `  - **Reader 1**: ${JSON.stringify({ fileName: 'a.txt', audioClips: clips, autoplayClip: { fileName: 'intent-two.wav', text: clips[1].text } })}`); fs.writeFileSync(p, text); }
+		const audioDir = path.join(h.mainWs, `${CODE}-0001`, 'attachments', 'reader-audio');
+		fs.mkdirSync(audioDir, { recursive: true });
+		const wav = (() => { const rate = 16000, seconds = 3, samples = rate * seconds, pcm = Buffer.alloc(samples * 2); for (let i = 0; i < samples; i++) { pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 6000), i * 2); } const head = Buffer.alloc(44); head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8); head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40); return Buffer.concat([head, pcm]); })();
+		for (const c of clips) { fs.writeFileSync(path.join(audioDir, c.fileName), wav); }
+		await h.restart();
+		await h.page.waitForSelector('.monaco-workbench', { timeout: 120000 });
+		await h.openWorkspacesView();
+		await sleep(1500);
+		await armSampler(9000);
+		const treeTicket = livePage().locator(`.workspacesExplorer .ticket-row:has-text("${CODE}-0001"), .workspacesExplorer [class*="ticket"]:has-text("${CODE}-0001")`).first();
+		if (await treeTicket.count()) { await treeTicket.click({ timeout: 8000 }).catch(() => undefined); } else { await h.openTicket(`${CODE}-0001`).catch(() => undefined); }
+		await sleep(8000);
+		const openF = analyzePress(await readSamplerOnce());
+		const times = await livePage().evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(row => { const a = row.querySelector('audio'); return a ? { currentTime: Number(a.currentTime.toFixed(2)), paused: a.paused } : null; }));
+		await h.shot('0143-4-stored-intent-restart');
+		return { staged: line !== undefined, groupsMoved: openF.groupsMoved, autoplayedByItself: openF.groupsMoved.length > 0, timesAfterOpen: times, digest: openF.groupDigest };
 	});
 
 	await rec('consoleErrors', () => (h.consoleErrors ? h.consoleErrors() : h.consoleLines.map(String)).filter(l => /reader|speech|audio|Disposable/i.test(l)).slice(0, 10).map(l => String(l).slice(0, 200)));
