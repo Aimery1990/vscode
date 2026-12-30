@@ -37,11 +37,11 @@ import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, t
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goOnText, ICommandRead, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
-	goesOnOf, mayHangText, NOTHING_RUNS, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
+	goesOnOf, mayHangText, NOTHING_RUNS, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
@@ -84,6 +84,8 @@ const LOOK_TURNS = 80;
 const LOOK_TURNS_AGAIN = 15;
 const LOOK_ANSWERS = 3;
 const DIFF_CHARS = 60_000;
+/** AI-115: of what its tries have left in the files. */
+const TRIES_CHARS = 4_000;
 const NOTE_CHANGES_MS = 120_000;
 /** A command that took so long is not run a second time on the same files: what came out the first time counts. */
 const SLOW_MS = 10_000;
@@ -211,6 +213,9 @@ class OneAi {
 	private readonly usedIds = new Set<string>();
 	private readonly toldGone = new Set<string>();
 	private changedNow = new Set<string>();
+	/** AI-115: files that were there before and that only commands of its own have changed, each with the last of these commands. */
+	private readonly byTries = new Map<string, string>();
+	private readonly onPurpose = new Set<string>();
 	/** How often something ran that can have changed something: a commit and a ticket are no file of the project. */
 	private changing = 0;
 	private noted = { files: 0, at: 0 };
@@ -539,6 +544,7 @@ class OneAi {
 		const changed = [...new Set([...files, ...(outcome.made ?? [])])];
 		store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}), ...(outcome.notRun ? { notRun: notRunHead(outcome.notRun) } : {}) });
 		files.forEach(f => this.changedNow.add(f));
+		this.noteTries(command, files, outcome.overwritten);
 		if (!outcome.blocked && !outcome.notRun) {
 			this.ownResults.add(call, outcome.text, changed, host.readTools.some(t => t.name === call.name));
 		}
@@ -576,6 +582,40 @@ class OneAi {
 		// (AI-83: only a word beside the result, nothing to stop for)
 		const beside = outcome.blocked || outcome.notRun ? [] : [again?.why === undefined ? again?.text : undefined, this.longChecks.soFar].filter(t => t);
 		return beside.length ? { ...outcome, told: [outcome.told, ...beside].filter(t => t).join('\n') } : outcome;
+	}
+
+	/** AI-115: a file it wrote with a tool, or that its command says it writes, is changed on purpose. */
+	private noteTries(command: string | undefined, files: readonly string[], overwritten: readonly string[] = []): void {
+		for (const f of files) {
+			if (command === undefined || writesTo(command, f)) {
+				this.byTries.delete(f);
+				this.onPurpose.add(f);
+			} else if (overwritten.includes(f) && !this.onPurpose.has(f)) {
+				this.byTries.set(f, command);
+			}
+		}
+	}
+
+	/**
+	 * AI-115: before it hands over: what its tries have left in files that were there before. The program only asks, once for
+	 * each file: whether the change belongs to the request is for the AI to say.
+	 */
+	private async leftByTries(token: CancellationToken, canGoOn: boolean): Promise<string | undefined> {
+		const { points } = this.host;
+		const { before } = this.attempt;
+		const tries = new Map(this.byTries);
+		if (!tries.size || !points || !before || !canGoOn || token.isCancellationRequested || this.budget.isShort) {
+			return undefined;
+		}
+		const left = (await points.since(before, [...tries.keys()])).filter(f => f.before !== undefined && f.before !== f.after);
+		// (it is asked once: what it leaves as it is then belongs to the work)
+		tries.forEach((_, f) => { this.byTries.delete(f); this.onPurpose.add(f); });
+		if (!left.length) {
+			return undefined;
+		}
+		const message = triesMessage(left.map(f => ({ path: f.path, command: tries.get(f.path) })), diffsText(left, TRIES_CHARS));
+		this.noteTold(`AnyAgent asked the AI: ${oneLine(message)}`, `Only its commands changed this: ${someNames(left.map(f => f.path))}`);
+		return message;
 	}
 
 	/** AI-96: what is asked instead when a check would try the very same code once more. */
@@ -740,7 +780,7 @@ class OneAi {
 		}
 		this.text = text;
 		await this.noteChanges();
-		const shown = await this.byOwnResults(text, token, canGoOn);
+		const shown = await this.leftByTries(token, canGoOn) ?? await this.byOwnResults(text, token, canGoOn);
 		this.inHand = shown === undefined ? undefined : { text, answer };
 		if (shown !== undefined) {
 			return shown;

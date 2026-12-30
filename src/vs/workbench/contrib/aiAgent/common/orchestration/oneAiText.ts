@@ -898,6 +898,20 @@ ${texts.join('\n\n')}
 Look at each one yourself first. What is wrong, put right for all cases of the point, not only for the one that is shown. Where the work is right, leave it as it is. ${runsAgain ? RUN_AGAIN_BY_ANYAGENT : RUN_AGAIN_YOURSELF} Then write your final answer anew, about the whole request. The user has read neither your first answer nor this message: tell what is done now as if for the first time, not what was wrong in between. When you left something of this list as it is, say why, so that it can be understood without this message.`;
 }
 
+/**
+ * AI-115: files that were there before, and that only commands of its own have changed. (Seen in test runs: after the
+ * corrections the stations of the user had one more, from a try, and the answer said that this file was untouched.)
+ */
+export function triesMessage(files: readonly { readonly path: string; readonly command?: string }[], changes: string): string {
+	return `Commands of yours have changed ${files.length === 1 ? 'a file that was' : 'files that were'} there before, and you did not edit ${files.length === 1 ? 'it' : 'them'} yourself:
+${files.map(f => `- ${f.path}${f.command ? ` (the last one: ${oneLine(f.command, 200)})` : ''}`).join('\n')}
+
+What is different there now:
+${changes || '(it cannot be shown as text)'}
+
+What a try has left in the data of the user, or in any file the request does not want changed, goes back to exactly what it was. What belongs to the request stays. Put back now what has to go back, and look at the file once more. Then write your final answer anew, about the whole request, as if for the first time.`;
+}
+
 /** After the repair: a weak command tests something the repair could never change, and for some things there is no command. */
 export const STILL_WRONG_PROMPT = `Somebody found things that were wrong in a finished work. The one who did the work went over it once more after that. You read the request first. For each thing you read what must be true, what was wrong, and the command that showed it with what it prints now, when there is one. Then follow what was changed since, and the new final answer. Say of each thing which of these it is:
 - "wrong": it is still not true, or nothing that was changed deals with it. That the answer only says it is right does not count.

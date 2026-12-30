@@ -207,6 +207,13 @@ function pathsMade(command: string): readonly string[] {
 	return [...new Set(made.map(plain))].filter(p => p && !BARE_FOLDER.test(p));
 }
 
+const WRITES_BY_SCRIPT = /\b(?:sed|perl)\b[^\n|;&]*\s-\w*i|\bwrite\w*\(|\bopen\([^\n)]*['"][wa]b?\+?['"]|\bjson\.dump\(|\bgit\b[^\n|;&]*\b(?:checkout|restore|apply)\b|\bpatch\b/;
+/** AI-115: the words of the command say that it writes this very file. A program that is only started, and changes it by itself, is another thing. */
+export function writesTo(command: string, path: string): boolean {
+	const name = path.split(/[\\/]/).pop()!;
+	return pathsMade(command).some(p => p.split('/').pop() === name) || command.includes(name) && WRITES_BY_SCRIPT.test(command);
+}
+
 const pathsIn = (command: string) => [...new Set((command.match(TEMP_FOLDER) ?? []).map(p => plain(p.replace(/[.,:]+$/, ''))))].filter(p => !BARE_FOLDER.test(p));
 
 /** The command speaks of this file or folder, or of the folder it lies in. */
