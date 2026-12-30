@@ -494,10 +494,21 @@ export function nothingNow(before: IEvidence | undefined): string {
 	return code ? `(It printed nothing now. Before the corrections the same command ended with exit code ${code} and ${said})` : PRINTED_NOTHING;
 }
 
+/** What has to be as before is shown by both results. */
+function beforeText({ call, quote }: IEvidence): readonly string[] {
+	if (call.old === undefined) {
+		return [];
+	}
+	const of = CASE_HEAD.exec(quote)?.[1];
+	return bothOf({ call, quote }).before === quote ? ['(The same came out on the files from before the work)']
+		: [`(On the files from before the work: ${oneLine((of && printedFor(call.old, of).join(' ')) || call.old || PRINTED_NOTHING, 600)})`];
+}
+
 /** As it is kept with the case, in full (whoever draws it makes it shorter): the lines, and which call gave them, when, how long it took and how it ended. */
 export function evidenceText({ call, quote }: IEvidence): string {
 	return [
 		cutMiddle(quote, PRINTED_CHARS),
+		...beforeText({ call, quote }),
 		`(The check ran this at ${timeOf(call.at)}, ${took(call.ms)}${call.code !== undefined ? `, exit code ${call.code}` : ''})`,
 		`${call.isCommand ? '$ ' : ''}${call.what}`,
 		...call.from ? [`(It reads what this has written at ${timeOf(call.from.at)}, ${took(call.from.ms)}${call.from.code !== undefined ? `, exit code ${call.from.code}` : ''})`, `$ ${call.from.what}`] : []

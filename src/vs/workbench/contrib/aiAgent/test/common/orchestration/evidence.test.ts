@@ -267,6 +267,10 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 		assert.strictEqual(evidenceText({ call: { ...RUN, ms: 213_000, code: 0 }, quote: 'pausedHeld: false' }), 'pausedHeld: false\n(The check ran this at 02:05:09, 3 min 33 s, exit code 0)\n$ node check.mjs');
 		assert.match(evidenceText({ call: { ...RUN, ms: 119_700 }, quote: 'a: 1' }), /, 2 min 0 s\)/);
 		assert.strictEqual(evidenceText({ call: { ...READ, isCommand: false, what: 'read_file a.txt' }, quote: 'It says red' }), 'It says red\n(The check ran this at 02:05:09, 1.2 s)\nread_file a.txt');
+		// (what has to be as before: both results)
+		const both = (quote: string, old: string) => evidenceText({ call: { ...RUN, old }, quote }).split('\n(The check ran')[0];
+		assert.deepStrictEqual([both('case 1.1: 5', 'x\ncase 1.1: 5'), both('case 1.1: 5', 'case 1.1: 4\nmore\ncase 1.2: 7'), both('all well', 'all bad'), both('all well', '')], [
+			'case 1.1: 5\n(The same came out on the files from before the work)', 'case 1.1: 5\n(On the files from before the work: case 1.1: 4 more)', 'all well\n(On the files from before the work: all bad)', 'all well\n(On the files from before the work: (it printed nothing))']);
 		// (whoever opens it reads all of it)
 		const long = `node -e '${'x'.repeat(3000)}'`;
 		assert.ok(evidenceText({ call: { ...RUN, what: long }, quote: 'a: '.padEnd(3000, 'y') }).includes(long) && evidenceText({ call: RUN, quote: 'a: '.padEnd(3000, 'y') }).startsWith('a: '.padEnd(3000, 'y')));

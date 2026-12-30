@@ -83,7 +83,7 @@ export const LIST_PROMPT = `You write down what has to be true when a request is
 - With six points or more, also give "stages": 2 to 6 parts of the work a reader would see it in, each with a short title and the ones it builds on, and with each point the title of its stage. They are only for the reader, and nothing in them is a requirement.`;
 
 const SAME_AS_BEFORE = `Something else than before is wrong, also something longer or in better words, unless the words of the request ask for it, or it comes along with what they ask for (the new option in the help, the new entry in a list).`;
-const AS_BEFORE = `A case marked [as before] is seen in what comes out, not in the code: run its command with "before": true. Then it runs twice by itself, on the files as they were before the work and on the finished work, and you read what is the same in both. Many such cases fit into one command. Try the changed files of the list in the same way, with inputs the changed lines have to do with, also odd ones: something missing, empty, old. That the code of one place is unchanged says nothing: what it gets from the others may be different now. How many lines there are, or how often a word stands in the code, says nothing either, the same number or another one. When the old files need the input in another form than the new ones, let the command choose: OLD is 1 while it runs on the old files. ${SAME_AS_BEFORE}`;
+const AS_BEFORE = `A case marked [as before] is seen in what comes out, not in the code: run its command with "before": true. Then it runs twice by itself, on the files as they were before the work and on the finished work, and you read what is the same in both. Many such cases fit into one command. Try the changed files of the list in the same way, with inputs the changed lines have to do with, also odd ones: something missing, empty, old. That the code of one place is unchanged says nothing: what it gets from the others may be different now. How many lines there are, or how often a word stands in the code, says nothing either, the same number or another one. When the old files need the input in another form than the new ones, let the command choose: OLD is 1 while it runs on the old files. When you run a copy of your own of the old files instead, let the same command run both, print what came out of each on a line of its own, and quote both lines. ${SAME_AS_BEFORE}`;
 const AS_BEFORE_READING = `For a case marked [as before], and for the changed files of the list, look in the changes and in the places that use them whether anything comes out differently now. ${SAME_AS_BEFORE}`;
 
 /** AI-85 */
@@ -562,14 +562,16 @@ export interface IOutput {
 	readonly but?: string;
 	/** What it was printed by: words that stand in the command itself show nothing. */
 	readonly command?: string;
+	/** The number of that call. */
+	readonly no?: number;
 }
 /** One try of a case, as it was printed. */
-export interface IPrinted { readonly now: string; readonly before?: string; readonly but?: string }
+export interface IPrinted { readonly now: string; readonly before?: string; readonly but?: string; readonly no?: number }
 
 /** What was printed for each case, the last two times; and every time it ran on the old files too: a difference that was seen once is not gone because a later try has none. */
 export function printedOf(outputs: readonly IOutput[], list: LookList): ReadonlyMap<string, readonly IPrinted[]> {
 	const all = new Map<string, IPrinted[]>();
-	for (const { text, old, but, command } of outputs) {
+	for (const { text, old, but, command, no } of outputs) {
 		const [now, before] = [linesOf(text, list), old !== undefined ? linesOf(old, list) : undefined];
 		const own = command === undefined ? undefined : ownWords(command);
 		for (const id of new Set([...now.keys(), ...before?.keys() ?? []])) {
@@ -577,7 +579,7 @@ export function printedOf(outputs: readonly IOutput[], list: LookList): Readonly
 			if (said && isOwnWords(`${now.get(id) ?? ''}\n${before?.get(id) ?? ''}`, said)) {
 				continue;
 			}
-			const tries = [...all.get(id) ?? [], { now: now.get(id) ?? '', ...(before ? { before: before.get(id) ?? '', ...(but ? { but } : {}) } : {}) }];
+			const tries = [...all.get(id) ?? [], { now: now.get(id) ?? '', ...(before ? { before: before.get(id) ?? '', ...(but ? { but } : {}) } : {}), ...(no !== undefined ? { no } : {}) }];
 			const last = tries.filter(t => t.before === undefined).slice(-2);
 			all.set(id, tries.filter(t => t.before !== undefined || last.includes(t)));
 		}
@@ -626,37 +628,76 @@ function whereOther(before: string, now: string): readonly [before: string, now:
 	return [part(before), part(now)];
 }
 
-function printedText({ now, before, but }: IPrinted): string {
+/** "case 1.2 (old): 5": the word between the number and the colon is his own, and says on which files it ran. */
+const SIDE = /^(\W{0,8}case\W{1,4}\d+\.\d+[a-z]?)[ \t]*[([]?(?:old|new|before|after|now)[)\]]?(?=[ \t]*:[ \t]*\S)/gim;
+const isSameInBoth = ({ now, before }: IPrinted) => before !== undefined && (before === now || before.replace(SIDE, '$1') === now.replace(SIDE, '$1'));
+
+/** `by`: the command that printed it can be read further up. */
+function printedText(printed: IPrinted, by: string): string {
+	const { now, before, but } = printed;
 	const nothing = (t: string) => t || '(nothing)';
-	if (before === undefined || (before === now && !but)) {
-		return `Printed${before === undefined ? '' : ', the very same before the work and now'}: ${nothing(cutMiddle(now, PRINTED_CHARS))}`;
+	if (before === undefined || (isSameInBoth(printed) && !but)) {
+		return `Printed${by}${before === undefined ? '' : ', the very same before the work and now'}: ${nothing(cutMiddle(now, PRINTED_CHARS))}`;
 	}
 	const [a, b] = whereOther(before, now);
 	return `Printed before the work${but ? ` (${but})` : ''}: ${nothing(a)}\n   Printed now: ${nothing(b)}`;
 }
 
+/** What makes a copy of files as they were. */
+const MAKES_COPY = /\bgit\b[^\n|;&]*\b(?:archive|worktree|show|checkout|clone|stash|restore)\b|\b(?:cp|rsync|ditto)\b/;
+/** What somebody has to read of a call to see whether it ran the files from before the work: its command, and the ones before it that may have made a copy of them. */
+export interface ICommandRead { readonly what: string; readonly before: readonly string[]; readonly printed: string }
+/** The text of a script that stands in a command: how it begins and ends tells enough, and what the command itself runs has to be read whole. */
+const SCRIPT_IN = /(<<-?[ \t]*(['"]?)(\w+)\2[^\n]*\n)([^]*?)(?=\n[ \t]*\3(?:\n|$))/g;
+const shortScripts = (command: string) => command.replace(SCRIPT_IN, (_all, head: string, _q, _end, body: string) => `${head}${cutMiddle(body, 400)}`);
+function commandsText(commands: ReadonlyMap<number, ICommandRead>): string {
+	const said = new Set<string>();
+	return [...commands].map(([no, { what, before, printed }]) => {
+		const copies = before.filter(c => MAKES_COPY.test(c)).slice(0, 2).filter(c => !said.has(c));
+		copies.forEach(c => said.add(c));
+		return [...copies.map(c => `Before that: $ ${cutMiddle(shortScripts(c), 600)}`), `${no}. $ ${cutMiddle(shortScripts(what), 2400)}`, `All that command ${no} printed:\n${cutMiddle(printed, PRINTED_CHARS)}`].join('\n');
+	}).join('\n\n');
+}
+
 const COMPARE_AT_ONCE = 12;
+const ONLY_BY_ITSELF = (no: number) => `AnyAgent did not run it on the files as they were before the work. Whether command ${no} ran them itself is asked at the end.`;
+/** A case whose command ran without the old files, as far as AnyAgent knows: what it printed, all that was said of it, and which files are other ones now. */
+export interface IOwnRun { readonly printed: string; readonly about: string; readonly changed: readonly string[] }
+/** Both results have to be copied: "they are the same" shows nothing, and AnyAgent looks whether both were printed. */
+const BOTH_LINES = (ids: readonly string[]) => `AnyAgent did not run these cases on the files as they were before the work: ${ids.join(', ')}. A command of his may have done that by itself: it ran a copy of the old files in another folder (taken out of git, or copied before the work), and the finished work too. Read that command and all it printed, for each of these cases. When it did, copy the line that came out of the old files and the line that came out of the finished work, word by word, compare the two, and give them in your JSON as well: "both":[{"case":"${ids[0]}","before":"<that line>","now":"<that line>"}]. When only one of the two was printed, when it only says that both are the same, or when no old files ran, the case is "nothing_seen". Only a case about files themselves, that they were not changed, needs no run: when none of them is among the changed files, give them as they are written in the case or the command: "unchanged":[{"case":"${ids[0]}","files":["<path>"]}].`;
 
 /** In groups that are asked at the same time: a long list takes minutes, and more is overlooked in it. */
-export function compareRequests(right: IVerdict['right'], list: LookList, printed: ReadonlyMap<string, readonly IPrinted[]>, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly changed: readonly string[]; /** A file that was there is another one now. */ readonly hasOld: boolean; /** AI-85: the line that shows it, where nothing was printed under the number of the case. */ readonly shown?: ReadonlyMap<string, IPrinted>; readonly language?: string }): { readonly ids: readonly string[]; readonly text: string }[] {
+export function compareRequests(right: IVerdict['right'], list: LookList, printed: ReadonlyMap<string, readonly IPrinted[]>, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly changed: readonly string[]; /** A file that was there is another one now. */ readonly hasOld: boolean; /** AI-85: the line that shows it, where nothing was printed under the number of the case. */ readonly shown?: ReadonlyMap<string, IPrinted>; readonly commandOf?: (no: number) => ICommandRead | undefined; readonly language?: string }): { readonly ids: readonly string[]; readonly text: string; /** The cases for which both results have to be copied. */ readonly own: ReadonlyMap<string, IOwnRun> }[] {
 	const all = [...right].map(([id, seen]) => {
 		const { point, case: c } = list.caseOf(id)!;
 		const had = printed.get(id) ?? [];
 		const by = o.shown?.get(id);
-		const all = by && (!had.length || c.asBefore && by.before !== undefined && had.every(t => t.before === undefined)) ? [...had, by] : had;
-		const tries = [...all.map(printedText), ...(o.hasOld && c.asBefore && all.every(t => t.before === undefined) ? ['Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
-		return { id, text: `${id}\n   Asked for: ${oneLine(point.point, 300)}\n   Must come out${c.asBefore ? ', the same as before' : ''}: ${c.text}${tries ? `\n   ${tries}` : ''}\n   He says he saw: ${seen || '(nothing was said)'}` };
+		// (what has to be as before may be seen in a line that is not printed under its number)
+		const all = by && (!had.length || c.asBefore && had.every(t => t.before === undefined && !t.now.includes(by.now))) ? [...had, by] : had;
+		const isOnlyNow = o.hasOld && !!c.asBefore && all.every(t => t.before === undefined);
+		const own = isOnlyNow && by?.no !== undefined && o.commandOf?.(by.no) ? by.no : undefined;
+		const tries = [...all.map(t => printedText(t, own !== undefined && t.no === own ? ` by command ${own}` : '')), ...(isOnlyNow ? [own !== undefined ? ONLY_BY_ITSELF(own) : 'Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
+		return { id, own, text: `${id}\n   Asked for: ${oneLine(point.point, 300)}\n   Must come out${c.asBefore ? ', the same as before' : ''}: ${c.text}${tries ? `\n   ${tries}` : ''}\n   He says he saw: ${seen || '(nothing was said)'}` };
 	});
 	const groups = Math.ceil(all.length / COMPARE_AT_ONCE);
-	return Array.from({ length: groups }, (_, i) => all.slice(Math.floor(all.length * i / groups), Math.floor(all.length * (i + 1) / groups))).map(group => ({
-		ids: group.map(c => c.id),
-		text: [
-			...asked(o),
-			section('THE CHANGED FILES', cutMiddle(o.changed.join(', '), LIMITS.did) || 'None.'),
-			section('THE CASES', group.map(c => c.text).join('\n')),
-			o.language ? `Write "why" in ${o.language}: the user reads it.` : ''
-		].filter(x => x).join('\n\n')
-	}));
+	return Array.from({ length: groups }, (_, i) => all.slice(Math.floor(all.length * i / groups), Math.floor(all.length * (i + 1) / groups))).map(group => {
+		const own = group.filter(c => c.own !== undefined);
+		return {
+			ids: group.map(c => c.id),
+			own: new Map(own.map(c => {
+				const { what, printed } = o.commandOf!(c.own!)!;
+				return [c.id, { printed, about: `${list.caseOf(c.id)!.case.text}\n${what}\n${printed}`, changed: o.changed }];
+			})),
+			text: [
+				...asked(o),
+				section('THE CHANGED FILES', cutMiddle(o.changed.join(', '), LIMITS.did) || 'None.'),
+				section('THE COMMANDS', commandsText(new Map(own.map(c => [c.own!, o.commandOf!(c.own!)!])))),
+				section('THE CASES', group.map(c => c.text).join('\n')),
+				own.length ? BOTH_LINES(own.map(c => c.id)) : '',
+				o.language ? `Write "why" in ${o.language}: the user reads it.` : ''
+			].filter(x => x).join('\n\n')
+		};
+	});
 }
 
 /** Said right after a command that printed only words of its own for these cases. */
@@ -670,7 +711,7 @@ export function ownWordsText({ command, ...output }: IOutput & { readonly comman
 export function bothOutputs(old: { readonly text: string; readonly plain: string }, now: { readonly text: string; readonly plain: string }, list: LookList, command?: string): string {
 	const output = { text: now.plain, old: old.plain };
 	const printed = [...printedOf([{ ...output, command }], list)];
-	const [same, other] = [true, false].map(is => printed.filter(([, [p]]) => (p.now === p.before) === is).map(([id]) => id).join(', '));
+	const [same, other] = [true, false].map(is => printed.filter(([, [p]]) => isSameInBoth(p) === is).map(([id]) => id).join(', '));
 	return [
 		old.text === now.text ? `${SAME_OUTPUT}\n${now.text}` : `${ON_OLD_FILES}\n${old.text}\n\nON THE FINISHED WORK:\n${now.text}`,
 		same ? `${SAME_IN_BOTH}${same}` : '',
@@ -683,15 +724,43 @@ export function bothOutputs(old: { readonly text: string; readonly plain: string
 export interface IDoubt { readonly id: string; readonly other?: string }
 
 /** The cases called right that are not, or that nobody saw. Undefined: the reply cannot be read. */
-export function readCompared(reply: string, right: IVerdict['right']): readonly IDoubt[] | undefined {
+export function readCompared(reply: string, right: IVerdict['right'], own: ReadonlyMap<string, IOwnRun> = new Map()): { readonly doubts: readonly IDoubt[]; /** Of these he copied both results, and both were printed. */ readonly both: ReadonlyMap<string, string>; /** He calls them right, and gave nothing that shows it. */ readonly bare: readonly string[] } | undefined {
 	const json = roleJsonIn(reply);
 	if (json?.other === undefined && json?.nothing_seen === undefined) {
 		return undefined;
 	}
 	const id = (v: unknown) => /\d+\.\d+/.exec(said(v))?.[0] ?? '';
 	const other = saidObjects(json.other, 'case').map(o => ({ id: id(o.case), other: said(o.why).trim() || 'something else came out' }));
-	return [...other, ...saidObjects(json.nothing_seen, 'case').map(x => ({ id: id(x.case) })).filter(x => !other.some(o => o.id === x.id))].filter(d => right.has(d.id));
+	const doubts: readonly IDoubt[] = [...other, ...saidObjects(json.nothing_seen, 'case').map(x => ({ id: id(x.case) })).filter(x => !other.some(o => o.id === x.id))].filter(d => right.has(d.id));
+	const copied = new Map(saidObjects(json.both, 'case').flatMap(o => {
+		const [of, before, now] = [id(o.case), said(o.before).trim(), said(o.now).trim()];
+		return areBothIn(own.get(of)?.printed ?? '', before, now) ? [[of, `${before}\n${now}`] as const] : [];
+	}));
+	const unchanged = saidObjects(json.unchanged, 'case').filter(o => areUnchanged(saidList(o.files), own.get(id(o.case)))).map(o => id(o.case));
+	const bare = [...own.keys()].filter(b => right.has(b) && !copied.has(b) && !unchanged.includes(b) && !doubts.some(d => d.id === b));
+	return { doubts: [...doubts, ...bare.map(b => ({ id: b }))], both: copied, bare };
 }
+
+/** Both were printed, each at a place of its own. */
+function areBothIn(printed: string, before: string, now: string): boolean {
+	const [text, a, b] = [printed, before, now].map(t => t.replace(/\s+/g, ' ').trim());
+	if (!a || !b) {
+		return false;
+	}
+	for (let at = text.indexOf(a); at >= 0; at = text.indexOf(a, at + 1)) {
+		if (text.slice(0, at).includes(b) || text.slice(at + a.length).includes(b)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** Every file or folder was named before, and none of the changed files is it, or lies in it. */
+function areUnchanged(files: readonly string[], run: IOwnRun | undefined): boolean {
+	const paths = files.map(f => f.trim().replace(/^(?:\.\/)+/, '').replace(/\/+$/, ''));
+	return !!run && paths.length > 0 && paths.every(f => /\w/.test(f) && run.about.includes(f) && !run.changed.some(c => `/${c}/`.includes(`/${f}/`) || `/${f}/`.includes(`/${c}/`)));
+}
+export const COPY_BOTH = (ids: readonly string[]) => `Of ${ids.join(', ')} you gave no two lines that were printed. Copy both word by word out of what its command printed, or name the case in "nothing_seen". Reply with the whole JSON once more.`;
 
 export const LIST_FIRST = `First write your list with ${LIST_POINTS_TOOL}: every point, and the cases of each. Then try them.`;
 
@@ -737,7 +806,7 @@ export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], ch
 		broken.length ? `These entries of your reply are no JSON (a quotation mark or a bracket is missing, or stands where it must not). Give each of them again, whole:\n${broken.map(b => `- ${oneLine(b, 160)}`).join('\n')}` : '',
 		check ? `What the work does was not seen yet in many cases, and its own check did not run here. The one who did the work ran it like this, and it took ${Math.round(check.ms / 1000)} s:\n${cutMiddle(check.command, 1500)}\nRun it now, once, whole, with "seconds": ${Math.min(TRY_SECONDS.most, Math.max(TRY_SECONDS.usual, Math.ceil(check.ms / 500)))}. What it wrote before shows nothing. When you have to read its results from a file, do that in the same command. Then quote from it for every case it shows, right or wrong.` : '',
 		bare.length ? `Nothing shows these verdicts:\n${bare.map(b => `- ${b.id}${b.fault ? ` ("${oneLine(b.fault, 120)}")` : ''}: ${b.why}`).join('\n')}\nGive for each the "call" and the "quote" that show it. When there is no such call yet, make it now, one for as many of them as possible. What cannot be tried goes into "not_tried", with the reason.` : '',
-		unseen.length ? `You called these cases right, but nothing that came out shows it: ${unseen.map(d => d.id).join(', ')}. Run a command that prints the result of each on a line that begins with "case" and its number, with "before": true for what has to be as before. When a case cannot be tried, put it into "not_tried" and say why.` : '',
+		unseen.length ? `You called these cases right, but nothing that came out shows it: ${unseen.map(d => d.id).join(', ')}. Run a command that prints the result of each on a line that begins with "case" and its number, with "before": true for what has to be as before (or let it run a copy of the old files too, and print the line of each). When a case cannot be tried, put it into "not_tried" and say why.` : '',
 		other.length ? `You called these cases right, but what came out is not what the case says:\n${other.map(d => `- ${d.id}: ${d.other}`).join('\n')}\nLook at each once more. It is right only when the words of the request ask for what came out, or when it comes along with what they ask for; then say in "seen" which words. Else it is wrong, whatever the reason for it is; then give its proof.` : '',
 		missing.length ? `Your reply says nothing about these cases: ${missing.join(', ')}. Try them now, or say why they cannot be tried.` : '',
 		noProof.length ? `These proofs do not show that something is wrong:\n${noProof.map(w => `- ${w.id} (${oneLine(w.what || w.seen, 120)}): ${w.noProof}`).join('\n')}\nLook at each once more. When it is wrong, give a command that fails now because of it, or the "call" and the "quote" that show it; when it is right, put it into "right".` : '',

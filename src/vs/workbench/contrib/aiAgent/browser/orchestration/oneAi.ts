@@ -38,7 +38,7 @@ import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
-	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
+	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goOnText, ICommandRead, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
 	pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
@@ -851,7 +851,7 @@ class OneAi {
 		const askedProof = new Set<string>();
 		let isBrokenAsked = false;
 		/** What somebody who did not try them says of the cases that were called right; `of`: what he read. */
-		const compared = new Map<string, { readonly of: string; readonly doubt?: IDoubt; /** What he says of the case now. */ readonly isLast?: boolean }>();
+		const compared = new Map<string, { readonly of: string; readonly doubt?: IDoubt; /** Both results, when a command of his own ran the old files too. */ readonly both?: string; /** What he says of the case now. */ readonly isLast?: boolean }>();
 		/** The cases called right that are not, or that nobody saw. It is told of each once, and may show that it is right all the same. */
 		let doubts: readonly IDoubt[] = [];
 		const told = new Set<string>();
@@ -963,9 +963,6 @@ class OneAi {
 							hasOld &&= old !== NO_COPY;
 							return { text: typeof old === 'string' ? old : '', isError: true };
 						}
-						if (!ran.isError) {
-							outputs.push({ text: ran.plain, command, ...(old ? { old: old.plain, but: old.but } : {}) });
-						}
 						if (ran.isError) {
 							return { text: `${before && !old ? ONLY_NOW : ''}${ran.text}`, isError: true };
 						}
@@ -976,6 +973,7 @@ class OneAi {
 						const from = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : undefined;
 						const no = calls.length + 1;
 						calls.push({ no, what: command, isCommand: true, runs: isRun || !!from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(there ? { had: there } : {}), ...(from ? { from } : {}) });
+						outputs.push({ text: ran.plain, command, no, ...(old ? { old: old.plain, but: old.but } : {}) });
 						return { text: `call ${no}:\n${old ? bothOutputs(old, ran, list, command) : `${before ? ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
 					}
 					if (!host.readTools.some(x => x.name === call.name)) {
@@ -1045,11 +1043,15 @@ class OneAi {
 					};
 					// (what nothing shows yet counts for nothing: it is asked for first)
 					const fresh = new Map([...read.right].filter(([id]) => compared.get(id)?.of !== of(id) && (!commands || typeof shownBy.get(id) === 'object')));
-					const lines = new Map([...shownBy].flatMap(([id, by]) => typeof by === 'object' && by.call.picture === undefined ? [[id, bothOf(by)] as const] : []));
-					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines }, t), reading]);
+					const commandOf = (no: number) => {
+						const call = calls.find(c => c.no === no && c.isCommand);
+						return call && { what: call.what, before: neededBefore(call, calls).map(c => c.what), printed: call.text };
+					};
+					const lines = new Map([...shownBy].flatMap(([id, by]) => typeof by === 'object' && by.call.picture === undefined ? [[id, { ...bothOf(by), ...(by.call.isCommand ? { no: by.call.no } : {}) }] as const] : []));
+					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines, commandOf }, t), reading]);
 					const say = tellSuspects();
 					mostAnswers += say ? 1 : 0;
-					says.forEach((doubt, id) => compared.set(id, { of: of(id), ...(doubt ? { doubt } : {}) }));
+					says.forEach((said, id) => compared.set(id, { of: of(id), ...said }));
 					compared.forEach((c, id) => compared.set(id, { ...c, isLast: c.of === of(id) }));
 					// (without commands nothing can come out: that is said once, of the whole work)
 					const all = [...read.right.keys()].flatMap(id => compared.get(id)?.doubt ?? []);
@@ -1106,7 +1108,8 @@ class OneAi {
 			const bare = new Map([...right.keys()].flatMap(id => {
 				const by = shownFor(id, verdict!.shown?.get(id), true);
 				if (typeof by === 'object') {
-					evidence.set(id, by);
+					const both = compared.get(id)?.both;
+					evidence.set(id, both ? { ...by, quote: both } : by);
 					return [];
 				}
 				const was = this.shown?.found.filter(f => f.n === list.caseOf(id)!.point.n).map(f => f.line) ?? [];
@@ -1228,17 +1231,27 @@ class OneAi {
 	}
 
 	/** Compares what came out with what must come out, by somebody who did not try it: every case he read, with his doubt when he has one. */
-	private async compare(right: IVerdict['right'], list: LookList, printed: ReturnType<typeof printedOf>, files: { readonly changed: readonly string[]; readonly hasOld: boolean; readonly shown: ReadonlyMap<string, IPrinted> }, token: CancellationToken): Promise<ReadonlyMap<string, IDoubt | undefined>> {
-		const all = new Map<string, IDoubt | undefined>();
+	private async compare(right: IVerdict['right'], list: LookList, printed: ReturnType<typeof printedOf>, files: { readonly changed: readonly string[]; readonly hasOld: boolean; readonly shown: ReadonlyMap<string, IPrinted>; readonly commandOf: (no: number) => ICommandRead | undefined }, token: CancellationToken): Promise<ReadonlyMap<string, { readonly doubt?: IDoubt; readonly both?: string }>> {
+		const all = new Map<string, { readonly doubt?: IDoubt; readonly both?: string }>();
 		const { userMessage: message, rules, language } = this.host;
-		await Promise.all(compareRequests(right, list, printed, { message, rules, known: this.known, ...files, language }).map(({ ids, text }, i) => {
+		await Promise.all(compareRequests(right, list, printed, { message, rules, known: this.known, ...files, language }).map(({ ids, text, own }, i) => {
 			let now: ReturnType<typeof readCompared>;
+			let isAsked = false;
 			return this.aside(`${COMPARE}${i + 1}`, 'compare what was seen with what was asked for', { systemPrompt: COMPARE_PROMPT, userMessage: text, tools: [], maxSteps: 2 }, {
 				invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
 				onAnswer: reply => {
-					now = readCompared(reply, right);
-					ids.forEach(id => now && all.set(id, now.find(d => d.id === id)));
-					return now ? undefined : 'Reply with the JSON only.';
+					const said = readCompared(reply, right, own);
+					if (!said) {
+						return now ? undefined : 'Reply with the JSON only.';
+					}
+					now = said;
+					for (const id of ids) {
+						const [doubt, copied] = [said.doubts.find(d => d.id === id), said.both.get(id)];
+						all.set(id, { ...(doubt ? { doubt } : {}), ...(copied ? { both: copied } : {}) });
+					}
+					const ask = isAsked || !said.bare.length ? undefined : COPY_BOTH(said.bare);
+					isAsked = true;
+					return ask;
 				}
 			}, () => now ? undefined : 'Its reply could not be read', token);
 		}));

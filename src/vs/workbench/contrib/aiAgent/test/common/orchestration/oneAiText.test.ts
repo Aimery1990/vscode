@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { againRequest, bothOutputs, compareRequests, isCode, laterVerdict, LookList, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
+import { againRequest, bothOutputs, compareRequests, ICommandRead, isCode, laterVerdict, LookList, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
 
 const listOf = (...points: { point: string; cases: string[] }[]) => {
 	const list = new LookList();
@@ -130,6 +130,70 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.match(bothOutputs(out('1.2: b', '\n(It changed x.)'), out('1.2: b'), list), /\n\(It changed x\.\)[^]*The very same in both: 1\.2$/);
 	});
 
+	test('AI-104: as before is also seen in a run of his own on a copy of the old files: whoever compares reads the command, and what came out of both', () => {
+		const list = new LookList();
+		list.add({ points: [{ point: 'The rest', as_before: ['the quiz'] }] }, []);
+		const ask = (outputs: Parameters<typeof printedOf>[0], quote: string, commandOf?: (no: number) => ICommandRead | undefined) =>
+			compareRequests(new Map([['1.1', 'the same']]), list, printedOf(outputs, list), { message: 'Change the player', known: [], changed: ['player.js'], hasOld: true, shown: new Map([['1.1', { now: quote, no: 7 }]]), commandOf })[0];
+		const commandOf = (no: number) => no === 7 ? { what: 'node quiz.js; (cd /tmp/old && node quiz.js)', before: ['ls -la', 'git archive HEAD~1 | tar -x -C /tmp/old'], printed: 'new score: 2\nold score: 2\nIDENTICAL' } : undefined;
+		// (what an earlier call printed under its number hides nothing)
+		const { text, own } = ask([{ text: 'case 1.1 files:\nno old one', no: 6 }], 'new score: 2', commandOf);
+		assert.match(text, /=== THE COMMANDS ===\nBefore that: \$ git archive HEAD~1 [^\n]*\n7\. \$ node quiz\.js; \(cd \/tmp\/old && node quiz\.js\)\nAll that command 7 printed:\nnew score: 2\nold score: 2\nIDENTICAL\n\n=== THE CASES/);
+		assert.match(text, /\n   Printed: case 1\.1 files:\nno old one\n   Then again\. Printed by command 7: new score: 2\n   Then again\. AnyAgent did not run it on the files as they were before the work\. Whether command 7 ran them itself[^]*AnyAgent did not run these cases [^:]*: 1\.1\. [^]*\"both\":/);
+		assert.doesNotMatch(text, /Nobody ran it|ls -la/);
+		assert.deepStrictEqual([...own], [['1.1', { printed: 'new score: 2\nold score: 2\nIDENTICAL', about: 'the quiz\nnode quiz.js; (cd /tmp/old && node quiz.js)\nnew score: 2\nold score: 2\nIDENTICAL', changed: ['player.js'] }]]);
+		// (a long script in the command does not hide what the command runs)
+		const long = ask([], 'new score: 2', no => ({ ...commandOf(no)!, what: `cat > a.js <<'EOF'\nfirst line\n${'let x = 1;\n'.repeat(600)}last line\nEOF\nDIR=/tmp/old node a.js; DIR=. node a.js` })).text;
+		assert.match(long, /7\. \$ cat > a\.js <<'EOF'\nfirst line\n[^]{0,500}last line\nEOF\nDIR=\/tmp\/old node a\.js; DIR=\. node a\.js\n/);
+		// (only looked at in the files: no command, and nobody ran it)
+		assert.match(ask([], 'score: 2').text, /Printed: score: 2\n   Then again\. Nobody ran it on the files as they were before the work\./);
+		// (AnyAgent ran it on both)
+		const both = { text: 'case 1.1: 2', old: 'case 1.1: 2', no: 7 };
+		assert.doesNotMatch(ask([both], '', commandOf).text, /THE COMMANDS|Nobody|AnyAgent did not/);
+	});
+
+	test('AI-104: a run of his own on the old files counts only when both results were printed and are copied', () => {
+		const right = new Map([['1.1', ''], ['1.2', '']]);
+		const read = (both: object[], printed = 'new score: 2\nold score: 2\nIDENTICAL', more: object = {}) => {
+			const r = readCompared(JSON.stringify({ other: [], nothing_seen: [], both, ...more }), right, new Map([['1.1', { printed, about: 'git diff --stat -- src/quiz docs/a.md', changed: ['src/player.js', 'docs/b.md'] }]]))!;
+			return [r.doubts, [...r.both], r.bare];
+		};
+		const NOTHING = [[{ id: '1.1' }], [], ['1.1']];
+		assert.deepStrictEqual(read([{ case: '1.1', before: 'old score:  2', now: 'new score: 2' }]), [[], [['1.1', 'old score:  2\nnew score: 2']], []]);
+		// (the same words both times: they stand there twice; or both in one line)
+		assert.deepStrictEqual([read([{ case: '1.1', before: 'score: 2', now: 'score: 2' }]), read([{ case: '1.1', before: 'old 2', now: 'new 2' }], 'case 1.1: old 2, new 2')].map(r => r[2]), [[], []]);
+		assert.deepStrictEqual([
+			read([]),
+			read([{ case: '1.1', before: 'IDENTICAL', now: '' }]),
+			read([{ case: '1.1', before: 'IDENTICAL', now: 'IDENTICAL' }]),
+			// (printed once, and what he only says he saw)
+			read([{ case: '1.1', before: 'score: 2', now: 'score: 2' }], 'score: 2\nIDENTICAL'),
+			read([{ case: '1.1', before: 'old: 3 questions', now: 'new: 3 questions' }])
+		], Array(5).fill(NOTHING));
+		// (the files themselves: named before, and none of the changed ones)
+		const unchanged = (...files: string[]) => read([], undefined, { unchanged: [{ case: '1.1', files }] })[2];
+		assert.deepStrictEqual([unchanged('src/quiz'), unchanged('./src/quiz/', 'docs/a.md')], [[], []]);
+		assert.deepStrictEqual([unchanged(), unchanged('.'), unchanged('src'), unchanged('docs/b.md'), unchanged('src/list.js'), unchanged('docs/a.md', 'src')], Array(6).fill(['1.1']));
+		// (what he calls other, or not seen, stays that)
+		assert.deepStrictEqual(read([], undefined, { other: [{ case: '1.1', why: '2, not 3' }] }), [[{ id: '1.1', other: '2, not 3' }], [], []]);
+		assert.deepStrictEqual(read([], undefined, { nothing_seen: ['1.1'] }), [[{ id: '1.1' }], [], []]);
+	});
+
+	test('AI-104: the word for the side between the number of a case and its colon is no difference; everywhere else it counts', () => {
+		const list = listOf({ point: 'The rest', cases: ['the quiz', 'the list'] });
+		const both = (old: string, now: string) => /(The very same in both|Not the same): 1\.1/.exec(bothOutputs({ text: old, plain: old }, { text: now, plain: now }, list))?.[1];
+		const [same, other] = ['The very same in both', 'Not the same'];
+		assert.deepStrictEqual([both('case 1.1 (old): 5', 'case 1.1 (new): 5'), both('case 1.1 before: 5\nmore', 'case 1.1 now: 5\nmore'), both('--- case 1.1 [OLD] : 5', '--- case 1.1 [NEW] : 5')], [same, same, same]);
+		assert.deepStrictEqual([
+			// what came out is another value
+			both('case 1.1 (old): 5', 'case 1.1 (new): 6'),
+			// the word itself is what came out
+			both('case 1.1: old', 'case 1.1: new'), both('case 1.1 old', 'case 1.1 new'), both('case 1.1 (old):', 'case 1.1 (new):'), both('case 1.1: state (old): 5', 'case 1.1: state (new): 5'), both('case 1.1 old 5', 'case 1.1 new 5'),
+			// on a line of the program
+			both('case 1.1:\nold: 5', 'case 1.1:\nnew: 5'), both('case 1.1 renewed: 5', 'case 1.1 new: 5')
+		], Array(8).fill(other));
+	});
+
 	test('the mark is not lost: the same words in both lists, said later, or copied from the list', () => {
 		const list = new LookList();
 		list.add({ points: [{ point: 'The report', cases: ['the old report', '[as before] the footer', 'a new column'], as_before: ['The old report.'] }] }, []);
@@ -202,8 +266,8 @@ suite('AI-66 the list and the verdict of the look', () => {
 
 	test('what the one who compares says: something else, or nothing seen; other texts are no answer', () => {
 		const right = new Map([['1.1', ''], ['1.2', ''], ['1.3', '']]);
-		assert.deepStrictEqual(readCompared('{"other":[{"case":"1.1","why":"blue"},{"case":"9.9","why":"x"}],"nothing_seen":["1.2",{"case":"1.1"}]}', right), [{ id: '1.1', other: 'blue' }, { id: '1.2' }]);
-		assert.deepStrictEqual([readCompared('{"nothing_seen":[]}', right), readCompared('All are right.', right)], [[], undefined]);
+		assert.deepStrictEqual(readCompared('{"other":[{"case":"1.1","why":"blue"},{"case":"9.9","why":"x"}],"nothing_seen":["1.2",{"case":"1.1"}]}', right)?.doubts, [{ id: '1.1', other: 'blue' }, { id: '1.2' }]);
+		assert.deepStrictEqual([readCompared('{"nothing_seen":[]}', right)?.doubts, readCompared('All are right.', right)], [[], undefined]);
 	});
 
 	test('AI-72: everything else as before is asked of the code that was there, not of what lies there to try something', () => {

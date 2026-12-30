@@ -333,7 +333,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const b = bench({ 'a.txt': 'blue', 'src/sum.py': sum('case 1.2: sum 3') }, {
 			list: stays,
 			look: (_user, n) => [act(attempt(PRINT)), stillSum, act(attempt(PRINT, true)), stillSum, verdict('', { wrong: [{ case: '1.2', what: 'It says it in other words', seen: 'the sum is 3', proof: 'has src/sum.py sum' }] })][n],
-			compare: user => /Printed before the work/.test(user) ? { other: [{ case: '1.2', why: 'before "sum 3", now "the 3"' }] } : { other: [], nothing_seen: /Nobody ran it on the files/.test(user) ? ['1.2'] : [] },
+			compare: user => /Printed before the work/.test(user) ? { other: [{ case: '1.2', why: 'before "sum 3", now "the 3"' }] } : { other: [], nothing_seen: /AnyAgent did not run it on the files/.test(user) ? ['1.2'] : [] },
 			work: { T1: [...redAndSum('case 1.2: the 3'), act(write('src/sum.py', sum('case 1.2: sum 3'))), say('All is as before.')] }
 		});
 		const r = await b.run(runOneAi);
@@ -347,13 +347,17 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 
 	test('what has to stay and was never run on the old files: somebody else decides whether that is enough, and it is asked for only once', async () => {
 		const run = async (says: object) => {
-			const b = bench({ 'a.txt': 'blue', 'src/sum.py': '1' }, { list: stays, look: () => verdict('sum.txt is not among the changed files'), compare: () => says, work: { T1: redAndSum('2') } });
+			const b = bench({ 'a.txt': 'blue', 'src/sum.py': '1' }, { list: stays, look: (_user, n) => n ? { right: verdict('').right.map(v => v.case === '1.2' ? { ...v, call: 1, quote: 'sum.txt: not changed' } : v) } : act(attempt(`${PRINTS} sum.txt: not changed`)), compare: () => says, work: { T1: redAndSum('2') } });
 			const { finalText } = await b.run(runOneAi);
 			return { finalText, looks: b.count('look'), compared: b.count('compare') };
 		};
-		assert.deepStrictEqual(await run({ other: [], nothing_seen: [] }), { finalText: 'It is red now.', looks: 1, compared: 1 });
+		assert.deepStrictEqual(await run({ other: [], nothing_seen: [], unchanged: [{ case: '1.2', files: ['sum.txt'] }] }), { finalText: 'It is red now.', looks: 2, compared: 1 });
 		const open = await run({ other: [], nothing_seen: ['1.2'] });
-		assert.deepStrictEqual([open.looks, open.finalText], [2, '1 of the 2 things you asked for could not be checked completely. The end of this answer names what.\n\nIt is red now.\n\nNot checked:\n- the sum of two: Nobody saw what came out before the work, so nobody knows whether it is the same']);
+		assert.deepStrictEqual([open.looks, open.finalText], [3, '1 of the 2 things you asked for could not be checked completely. The end of this answer names what.\n\nIt is red now.\n\nNot checked:\n- the sum of two: Nobody saw what came out before the work, so nobody knows whether it is the same']);
+		// (AI-104: only called right, or with a file that was changed)
+		for (const says of [{ other: [] }, { other: [], unchanged: [{ case: '1.2', files: ['src/sum.py'] }] }]) {
+			assert.strictEqual((await run(says)).finalText, open.finalText);
+		}
 	});
 
 	test('many cases could not be checked: the first ones are named, and how many more there are', async () => {
@@ -389,7 +393,8 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.match(ran.r.finalText, /Not checked:\n- a\.txt says red/);
 	});
 
-	test('an output of the old files is asked for only when somebody misses it: not when no file was changed, only new ones, no commands, no copy, or it said why it cannot be tried', async () => {
+	test('an output of the old files is asked for only when somebody misses it: not when no file was changed, only new ones, no commands, or it said why it cannot be tried', async () => {
+		const UNSEEN2 = '1 of the 2 things you asked for could not be checked completely. The end of this answer names what.\n\n';
 		const looked = { right: [{ case: '1.1', seen: 'red' }, { case: '1.2', seen: 'as it was' }, { case: '2.1', seen: 'none' }] };
 		const run = async (work: ReturnType<typeof act>[], over: Partial<IJobHost> = {}, look: IScript['look'] = () => looked, noCopy?: string) => {
 			const b = bench({ 'a.txt': 'blue' }, { list: stays, look, work: { T1: [...work, say('Well.')] } }, over);
@@ -400,9 +405,9 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual(await run([act(write('b.txt', 'new'))]), ['Well.', 1]);
 		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], { runCheck: undefined }, () => ({ right: [...looked.right, { case: '3.1', seen: 'x' }] })), ['Well.', 1]);
 		const all = { right: [...looked.right, { case: '3.1', seen: 'x' }] };
-		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, (_user, n) => n ? all : act(attempt('has a.txt red', true)), 'a.txt'), ['Well.', 2]);
+		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, (_user, n) => n ? all : act(attempt('has a.txt red', true)), 'a.txt'), [`${UNSEEN2}Well.\n\nNot checked:\n- the sum of two: Nobody saw what came out before the work, so nobody knows whether it is the same`, 3], 'no copy: nobody saw it');
 		const honest = { right: all.right.filter(x => x.case !== '1.2'), not_tried: [{ case: '1.2', why: 'it needs a screen' }] };
-		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, () => honest), ['1 of the 2 things you asked for could not be checked completely. The end of this answer names what.\n\nWell.\n\nNot checked:\n- the sum of two: could not be tried: it needs a screen', 1]);
+		assert.deepStrictEqual(await run([act(write('a.txt', 'red'))], {}, () => honest), [`${UNSEEN2}Well.\n\nNot checked:\n- the sum of two: could not be tried: it needs a screen`, 1]);
 	});
 
 	test('a file no copy is kept of was the new one all the time: the one who compares is told, and it is not called the same', async () => {

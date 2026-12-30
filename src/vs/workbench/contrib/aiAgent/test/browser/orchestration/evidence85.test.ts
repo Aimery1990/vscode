@@ -62,6 +62,32 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.match(evidence[2]!, /^Press stop\.\n\(The check ran this at [^)]*\)\nread_file help\.md$/);
 	});
 
+	test('AI-104: as before, seen in a run of its own on a copy of the old files: both results are copied from what that command printed, and stand with the case', async () => {
+		const [copy, both] = ['git archive HEAD | tar -x -C /tmp/was104', '(cd /tmp/was104 && node quiz.js old); node quiz.js new'];
+		const run = async (...says: object[]) => {
+			const texts: string[] = [];
+			const { b } = bench({
+				work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+				list: () => act({ name: LIST_POINTS_TOOL, args: { points: [...POINTS.points, { from: 'request', point: 'The quiz stays as it is', as_before: ['The quiz asks the same questions'] }] } }),
+				look: (_user, n) => n ? { right: [{ case: '1.1', call: 1, quote: 'plays: true' }, { case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, { case: '3.1', call: 4, quote: 'new quiz: 3 questions' }, { ...REST, case: '4.1' }] } : act(attempt(CHECK), read('help.md'), attempt(copy), attempt(both)),
+				compare: user => { texts.push(user); return { other: [], nothing_seen: [], ...says[Math.min(texts.length, says.length) - 1] }; }
+			}, { runCheck: async command => ({ exitCode: 0, output: command === CHECK ? PLAYER.on : command === both ? 'old quiz: 3 questions\nnew quiz: 3 questions\nIDENTICAL' : '', ms: 1000, changed: [] }) });
+			const r = await b.run(runOneAi);
+			return { texts, answer: r.finalText, got: b.store.events.flatMap(e => e.e === 'got' && e.id === 'T1/S1/C4' ? [e.evidence] : [])[0] };
+		};
+		const BOTH = { both: [{ case: '3.1', before: 'old quiz: 3 questions', now: 'new quiz: 3 questions' }] };
+		const seen = await run(BOTH);
+		assert.deepStrictEqual([seen.answer, seen.texts.length], ['It plays now.', 1]);
+		assert.match(seen.texts[0], /=== THE COMMANDS ===\nBefore that: \$ git archive HEAD \| tar -x -C \/tmp\/was104\n4\. \$ \(cd \/tmp\/was104 && node quiz\.js old\); node quiz\.js new\nAll that command 4 printed:\n(?:exit_code: 0\n)?old quiz: 3 questions\nnew quiz: 3 questions\nIDENTICAL\n\n=== THE CASES[^]*Printed by command 4: new quiz: 3 questions\n   Then again\. AnyAgent did not run it on the files as they were before the work\./);
+		assert.match(seen.got!, /^old quiz: 3 questions\nnew quiz: 3 questions\n\(The check ran this at [^\n]*\n\$ \(cd \/tmp\/was104/);
+		// (asked once more for the two lines)
+		const later = await run({}, BOTH);
+		assert.deepStrictEqual([later.answer, later.got], ['It plays now.', seen.got!.replace(/at [\d:]+/, /at [\d:]+/.exec(later.got!)![0])]);
+		// (that they are the same is only said: not checked, whoever calls it right)
+		const said = await run({ both: [{ case: '3.1', before: 'IDENTICAL', now: 'IDENTICAL' }] });
+		assert.match(said.answer, /Not checked:\n- The quiz asks the same questions: /);
+	});
+
 	test('work that is no program: looking at it is enough', async () => {
 		const { b } = bench({
 			list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'Write the help', cases: ['It says how to stop it'] }] } }),
