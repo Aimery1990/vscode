@@ -94,11 +94,14 @@
 /* DEMOW-0136: a card that is too narrow for two columns keeps one column above the other, so the
  * document keeps at least its 200px reading width and nothing is squeezed into a thin strip.
  * DEMOW-0150 (the chat fix): the stacked card keeps the SAME fixed height as the two-column card (740px).
- * The boxes are a grid: the document on top (full width), the read aloud box and the notes side by side
- * under it (110px, its rows scroll inside), and the chat with its whole 372px below them (full width, so
- * its input box, Send button and model picker fit). The document takes the room the others leave, so the
- * card height never changes with
- * the number of recordings or with a note opened or closed.
+ * The boxes are a grid: the document on top (full width), the notes box and the read aloud box side by
+ * side under it, and the chat with its whole 372px below them (full width, so its input box, Send button
+ * and model picker fit). The middle row is 200px so the notes box can show six body lines of an open note
+ * with its buttons (the same minimum as the two-column notes box); the document takes the room the others
+ * leave, so the card height never changes with the number of recordings or with a note opened or closed.
+ * The note detail stays INSIDE the notes box (the general `.reader-notes-detail` rule, inset: 0): it never
+ * covers the document or the read aloud box, so the play buttons stay visible and clickable and every
+ * recording row is reached by scrolling its own box while a note is open.
  * `display: contents` on the right column lets its three boxes be rows of the card's grid directly (they
  * stay children of it in the DOM, so the card's own code keeps working). Every box scrolls inside its own
  * height, so a long document never stretches the card and nothing spills past it. The class is set by
@@ -107,13 +110,12 @@
 .reader-widget.reader-stacked .reader-columns {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	grid-template-rows: minmax(0, 1fr) 110px 372px;
+	grid-template-rows: minmax(0, 1fr) 200px 372px;
 	grid-template-areas:
 		"document document"
 		"notes audio"
 		"chat chat";
 	gap: 8px;
-	position: relative;
 }
 
 /* No recording: the read aloud box is hidden (readerWidget.ts), so the notes list takes its half too.
@@ -148,29 +150,13 @@
 	grid-area: notes;
 	flex: 0 0 auto;
 	height: 100%;
-	/* the note detail is laid over the whole reading area (see below), not only over this short box */
-	position: static;
+	/* the box keeps `position: relative` (the general rule): the note detail fills THIS box only */
 }
 
 .reader-widget.reader-stacked .reader-chat-host {
 	grid-area: chat;
 	flex: 0 0 auto;
 	height: 100%;
-}
-
-/* A narrow card has no room for six body lines inside the short notes row, so an open note is laid over
- * the whole reading area above the chat (document, read aloud box and notes list): the body then shows
- * well over six lines and its buttons are visible without scrolling. "Back to list" closes it and the
- * document and the list are there again. The chat keeps its place and its height, so the input box, the
- * Send button and the model picker stay visible while a note is open. The card height does not change. */
-.reader-widget.reader-stacked .reader-notes-detail {
-	position: absolute;
-	left: 0;
-	right: 0;
-	top: 0;
-	bottom: 380px; /* the chat row (372px) and the gap above it (8px) */
-	max-height: none;
-	z-index: 5;
 }
 
 /* DEMOW-0139: the read aloud box keeps a share of the right column and scrolls inside it, so it never takes the

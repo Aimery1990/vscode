@@ -36,6 +36,22 @@ fs.mkdirSync(resultsDir, { recursive: true });
 const src = fs.realpathSync(fs.mkdtempSync('/tmp/rdr-0150-'));
 const WS = makeSyntheticWorkspace(src, 'RDR Reader 0150', CODE, 'RDR Reader 0150');
 
+/** A short WAV of this run only (a sine tone), used for the sample clips AND by the fake speech service. */
+const wavOf = text => {
+	const rate = 16000, seconds = Math.min(4, Math.max(2, Math.round((text || '').length / 6)));
+	const samples = rate * seconds, pcm = Buffer.alloc(samples * 2);
+	for (let i = 0; i < samples; i++) {
+		const env = Math.min(1, i / (rate * 0.05), (samples - i) / (rate * 0.05));
+		pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 8000 * Math.max(0, env)), i * 2);
+	}
+	const head = Buffer.alloc(44);
+	head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8);
+	head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+	head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+	head.write('data', 36); head.writeUInt32LE(pcm.length, 40);
+	return Buffer.concat([head, pcm]);
+};
+
 /** A small sample ticket: one txt document, a Reader card and its Note children (written before the app starts). */
 const ticket = (ws, id, { clips = 0, longNote = false } = {}) => {
 	const d = path.join(ws, id, '.agents'), a = path.join(ws, id, 'attachments');
@@ -44,6 +60,11 @@ const ticket = (ws, id, { clips = 0, longNote = false } = {}) => {
 	fs.writeFileSync(path.join(a, 'a.txt'), doc);
 	const texts = ['The quick brown fox jumps over the lazy dog.', 'A second line of reading text for the Reader card.', 'One more line to read aloud and to listen to.'];
 	const audioClips = texts.slice(0, clips).map((text, i) => ({ fileName: `2026010${i}-0900-a.txt.wav`, text, source: 'a.txt', createdAt: 1767225600000 + i * 60000 }));
+	// the clip files themselves, where the card reads them (attachments/reader-audio): a row whose file is
+	// missing shows an error message instead of its play button
+	const audioDir = path.join(a, 'reader-audio');
+	fs.mkdirSync(audioDir, { recursive: true });
+	for (const clip of audioClips) { fs.writeFileSync(path.join(audioDir, clip.fileName), wavOf(clip.text)); }
 	fs.writeFileSync(path.join(d, 'ticket.md'), [`# ${id}`, '', '## Overview', '', `- **Workspace ID**: ${CODE}-0000`, `- **Ticket ID**: ${id}`, '- **Ticket Type**: freestyle', '', '### Profile Data', '- **Created By**: User', '- **Owner Account**: autotest', `- **Ticket Code**: ${CODE}`, '', '### Self Defined Data (If any)', '- **Self Defined Data Structure**: None', '- **Self Defined Data Value**:', `  - **Reader 1**: ${JSON.stringify({ fileName: 'a.txt', audioClips })}`, '', '- **Current AI Agent**: None', '- **Status**: Todo', '- **Priority**: Medium', '- **Parent Path**: .', ''].join('\n'));
 	fs.writeFileSync(path.join(d, 'README.md'), `# ${id}\n\n- **Workspace ID**: ${CODE}-0000\n- **Ticket ID**: ${id}\n- **Ticket Type**: freestyle\n- **Title**: Reader a.txt\n- **Description**: fixture\n`);
 	fs.writeFileSync(path.join(d, 'freestyle_schema.json'), JSON.stringify({ id: 'freestyle', name: 'Freestyle', icon: 'edit', color: '#2dd4bf', description: 'fixture', prompt: '', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }, { id: 'reader_1', label: 'Reader 1', type: 'reader' }], statuses: [{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo' }] }, null, 2));
@@ -72,20 +93,6 @@ fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [C
 
 /** A local OpenAI-compatible speech endpoint of THIS run only (fake key, no outside service). */
 async function startFakeSpeech() {
-	const wavOf = text => {
-		const rate = 16000, seconds = Math.min(4, Math.max(2, Math.round((text || '').length / 6)));
-		const samples = rate * seconds, pcm = Buffer.alloc(samples * 2);
-		for (let i = 0; i < samples; i++) {
-			const env = Math.min(1, i / (rate * 0.05), (samples - i) / (rate * 0.05));
-			pcm.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 330 * (i / rate)) * 8000 * Math.max(0, env)), i * 2);
-		}
-		const head = Buffer.alloc(44);
-		head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVE', 8);
-		head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
-		head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
-		head.write('data', 36); head.writeUInt32LE(pcm.length, 40);
-		return Buffer.concat([head, pcm]);
-	};
 	const asked = [];
 	const server = http.createServer((req, res) => {
 		let raw = ''; req.setEncoding('utf8');
@@ -506,6 +513,8 @@ try {
 			return { scrollTop: h.scrollTop, scrollH: h.scrollHeight, clientH: h.clientHeight, buttons: btns.length, visibleNow: btns.filter(b => { const r = b.getBoundingClientRect(); return r.top >= hr.top - 1 && r.bottom <= hr.bottom + 1; }).length };
 		});
 		await h.shot('0150-9-audio-scrolled');
+		await page.evaluate(() => { const h = document.querySelector('.reader-audio-host'); if (h) { h.scrollTop = 0; } });
+		await sleep(300);
 		// every play button must be reachable: scroll through the box and collect which row buttons were fully seen
 		const seenRows = await page.evaluate(async () => {
 			const h = document.querySelector('.reader-audio-host');
@@ -522,7 +531,24 @@ try {
 			return { buttons: btns.length, seen: [...seen].sort((a, b) => a - b) };
 		});
 		await page.mouse.wheel(0, -1200); await sleep(600);
-		return { before: { clips: before.audioHost?.clips, playVisibleNow: before.audioHost?.playVisibleNow, scrollable: before.audioHost?.scrollable }, afterScroll, seenRows, allButtonsReachable: seenRows ? seenRows.seen.length === seenRows.buttons : false, card: before.card };
+		// the play / pause button of a row really works: a mouse press starts the audio (the row shows the pause
+		// icon and its time moves), a second press pauses it. The clip files of the sample tickets are real WAVs.
+		const rowState = () => page.evaluate(() => [...document.querySelectorAll('.reader-audio-clip')].map(r => ({
+			draw: r.getAttribute('data-reader-audio-draw'),
+			playing: r.getAttribute('data-reader-audio-playing'),
+			time: r.getAttribute('data-reader-audio-time'),
+			status: r.querySelector('.reader-audio-status')?.textContent ?? null,
+			buttonTitle: r.querySelector('button.reader-audio-play')?.title ?? null,
+			icon: r.querySelector('button.reader-audio-play span')?.className ?? null
+		})));
+		const ready = await rowState();
+		await realClick('.reader-audio-play'); await sleep(1500);
+		const playing = await rowState();
+		await h.shot('0150-9b-audio-playing');
+		await realClick('.reader-audio-play'); await sleep(800);
+		const paused = await rowState();
+		await h.shot('0150-9c-audio-paused');
+		return { before: { clips: before.audioHost?.clips, playVisibleNow: before.audioHost?.playVisibleNow, scrollable: before.audioHost?.scrollable }, afterScroll, seenRows, allButtonsReachable: seenRows ? seenRows.seen.length === seenRows.buttons : false, playPause: { ready, playing, paused }, card: before.card };
 	});
 
 	// --- 10. Open note: visible without scrolling, a click opens the note's own ticket page ---
@@ -541,6 +567,93 @@ try {
 		});
 		await h.shot('0150-10-open-note-ticket');
 		return { openNoteVisible: l.detail?.openNoteVisible, backVisible: l.detail?.backVisible, bodyScrollable: l.detail?.bodyScrollable, visibleBodyPx: l.detail?.visibleBodyPx, opened };
+	});
+
+	// --- 10b. the stacked card (window 1000) WITH recordings and a note open: the note detail must NOT cover
+	// the read aloud box or the document: every play button is hit-testable and clickable, every row is reached
+	// by scrolling the read aloud box, the document is not covered, and the note keeps six body lines. ---
+	await rec('stackedNoteOpenKeepsAudio', async () => {
+		const out = [];
+		// what a real mouse hits at a point (the element under it, named by its class)
+		const hitAt = (x, y) => page.evaluate(([x, y]) => {
+			const e = document.elementFromPoint(x, y);
+			if (!e) { return null; }
+			if (e.closest('.reader-audio-clip button')) { return 'play-button'; }
+			if (e.closest('.reader-notes-detail')) { return 'notes-detail-overlay'; }
+			if (e.closest('.reader-left')) { return 'document'; }
+			return (e.className && String(e.className).split(' ')[0]) || e.tagName;
+		}, [x, y]);
+		// the play buttons of every row: fully inside the read aloud box AND a real click reaches the button
+		const probeAudio = async () => page.evaluate(() => {
+			const h = document.querySelector('.reader-audio-host');
+			if (!h) { return null; }
+			const hr = h.getBoundingClientRect();
+			const btns = [...h.querySelectorAll('.reader-audio-clip button')];
+			return {
+				scrollTop: h.scrollTop, scrollH: h.scrollHeight, clientH: h.clientHeight, buttons: btns.length,
+				hits: btns.map(b => {
+					const r = b.getBoundingClientRect();
+					const inBox = r.top >= hr.top - 1 && r.bottom <= hr.bottom + 1;
+					const e = inBox ? document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) : null;
+					return { top: Math.round(r.top), bottom: Math.round(r.bottom), inBox, hit: e ? (e.closest('.reader-audio-clip button') ? 'play-button' : (e.closest('.reader-notes-detail') ? 'notes-detail-overlay' : String(e.className).split(' ')[0] || e.tagName)) : null };
+				})
+			};
+		});
+		// scroll the read aloud box through its whole height and collect which row buttons were fully seen AND hit-testable
+		const seenRows = () => page.evaluate(async () => {
+			const h = document.querySelector('.reader-audio-host');
+			if (!h) { return null; }
+			const btns = [...h.querySelectorAll('.reader-audio-clip button')];
+			const seen = new Set();
+			for (let top = 0; top <= h.scrollHeight; top += 60) {
+				h.scrollTop = top;
+				await new Promise(r => setTimeout(r, 60));
+				const hr = h.getBoundingClientRect();
+				btns.forEach((b, i) => {
+					const r = b.getBoundingClientRect();
+					if (r.top >= hr.top - 1 && r.bottom <= hr.bottom + 1) {
+						const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+						if (e && e.closest('.reader-audio-clip button')) { seen.add(i); }
+					}
+				});
+			}
+			h.scrollTop = 0;
+			return { buttons: btns.length, seen: [...seen].sort((a, b) => a - b) };
+		});
+		for (const [label, id] of [['one-clip', `${CODE}-0002`], ['three-clips', `${CODE}-0001`]]) {
+			await page.setViewportSize({ width: 1000, height: 1000 }); await sleep(1500);
+			const r = await cardFull(id, { readAloud: true }); // opens the card, presses Read aloud, opens the first note
+			const open = await layout();
+			const audioOpen = await probeAudio();
+			const seenOpen = await seenRows();
+			// the document must not be covered by the note detail either
+			const docR = await page.locator('.reader-left').first().boundingBox();
+			const docHit = docR ? await hitAt(docR.x + docR.width / 2, docR.y + docR.height / 2) : null;
+			await h.shot(`0150-10b-stacked-${label}-note-open`);
+			// a REAL mouse click on the first play button while the note is open (must not be intercepted)
+			await page.evaluate(() => { const h = document.querySelector('.reader-audio-host'); if (h) { h.scrollTop = 0; } });
+			await sleep(300);
+			let clickResult = 'no button';
+			const btn = page.locator('.reader-audio-host .reader-audio-clip button').first();
+			if (await btn.count()) {
+				try { await btn.click({ timeout: 5000 }); clickResult = 'clicked'; } catch (e) { clickResult = 'ERROR ' + String(e).slice(0, 200); }
+				await sleep(800);
+				// stop it again (a second press pauses); only this run's own sound
+				try { await btn.click({ timeout: 5000 }); } catch { /* the row may have re-drawn */ }
+				await sleep(400);
+			}
+			// close the note: the same probes with the note closed (the old right behaviour)
+			await realClick('.reader-note-back'); await sleep(600);
+			const closed = await layout();
+			const audioClosed = await probeAudio();
+			out.push({
+				label, stacked: open.stacked, cardH: open.card?.h, clips: open.audioHost?.clips,
+				noteOpen: { detail: open.detail, audio: audioOpen, seenRows: seenOpen, allRowsReachable: seenOpen ? seenOpen.seen.length === seenOpen.buttons : false, docHitAtCenter: docHit, playClick: clickResult, sendInsideCard: open.sendInsideCard, modelPickInsideCard: open.modelPickInsideCard, inputInsideCard: open.inputInsideCard },
+				noteClosed: { cardH: closed.card?.h, audio: audioClosed, firstPlayHit: audioClosed?.hits?.[0]?.hit ?? null }
+			});
+		}
+		await page.setViewportSize({ width: 1600, height: 1000 }); await sleep(1200);
+		return out;
 	});
 
 	// --- 11. the card height is the same in every state (item 5): no / two clips, note open / closed ---

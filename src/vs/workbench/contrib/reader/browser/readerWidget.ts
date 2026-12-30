@@ -228,8 +228,9 @@ export class ReaderWidget extends Disposable {
 		// out of the card, and "Back to list" gives the room back to the list.
 		this.notesHost.style.display = 'flex';
 		this.notesHost.style.flexDirection = 'column';
-		// the `position: relative` of the box (the note detail is laid over it) is in media/reader.css, so the
-		// stacked layout can lay the detail over the whole reading area instead (DEMOW-0150)
+		// the `position: relative` of the box (the note detail is laid over it) is in media/reader.css;
+		// the detail fills THIS box only in both layouts, so it never covers the document or the read
+		// aloud box (DEMOW-0150: the play buttons stay visible and clickable while a note is open)
 		this.notesHost.style.minWidth = '0';
 		this.notesHost.style.overflow = 'hidden';
 
