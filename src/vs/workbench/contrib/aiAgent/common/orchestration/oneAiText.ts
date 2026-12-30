@@ -532,7 +532,7 @@ export function readVerdict(reply: string, list: LookList): IVerdictReply | stri
 		return shown ? { before: shown } : {};
 	};
 	// (AI-114: what he calls older is looked at like any other fault: the files from before the work show whether it is)
-	const older = saidObjects(json.older, 'what').map(o => ({ ...o, case: '' }));
+	const older = saidObjects(json.older, 'what').map((o): Record<string, unknown> => ({ ...o, case: '' }));
 	const faults = [...saidObjects(json.wrong, 'case'), ...older].map(w => ({ id: id(w.case), what: said(w.what).trim(), seen: said(w.seen).trim() || said(w.quote).trim(), proof: said(w.proof).trim() || undefined, ...shownBy(w), ...beforeBy(w) })).filter(w => w.what || w.seen);
 	const wrong = faults.filter(w => known(w.id));
 	const isWrong = new Set(wrong.map(w => w.id));
