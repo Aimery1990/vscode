@@ -218,10 +218,6 @@ function names(command: string, path: string): boolean {
 export const temporaryNamed = (command: string): readonly string[] => pathsIn(command).filter(p => /^\/(?:tmp|var\/(?:tmp|folders))\/[^/]/.test(p) && !p.split('/').includes('..'));
 /** AI-104: whether a file is one of these places, or lies in one. */
 export const isInPlaces = (path: string, places: readonly string[]): boolean => places.some(p => plain(path) === p || plain(path).startsWith(`${p}/`));
-/** Prints the places of those that are not there yet. */
-export const notThereCommand = (paths: readonly string[]): string => paths.map((p, i) => `[ -e ${quoted(p)} ] || echo ${i}`).join('; ');
-/** What is there from the time before is put aside: a copy of the work would go into the old one, a list would have everything twice. */
-export const asideCommand = (paths: readonly string[]): string => paths.map(p => `[ -e ${quoted(p)} ] && mv ${quoted(p)} ${quoted(`${p}.before-`)}$$`).join('; ');
 
 /** The folder for a moment it works in: an earlier command has made it and only printed its name ("mktemp -d"). `isWork`: the work lies there. */
 export function printedFolder(call: Pick<ILookCall, 'no' | 'what'>, calls: readonly ILookCall[], isWork: (path: string) => boolean): string | undefined {

@@ -34,8 +34,9 @@ import { Circles, ICircle } from '../../common/orchestration/circles.js';
 import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/orchestration/getsFurther.js';
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
+import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goOnText, ICommandRead, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
@@ -84,17 +85,17 @@ const DIFF_CHARS = 60_000;
 const NOTE_CHANGES_MS = 120_000;
 /** A command that took so long is not run a second time on the same files: what came out the first time counts. */
 const SLOW_MS = 10_000;
-const NO_OLD = 'Nobody saw what came out before the work, so nobody knows whether it is the same';
-const NOT_SEEN = 'It was only read, and nothing that came out shows it';
+const NO_OLD = 'The check did not compare this with the version from before the work';
+const NOT_SEEN = 'The check only read about this, it did not see it happen';
 /** AI-85 */
-const CHANGED_SINCE = 'The check thought that this is wrong, but it did not see it in a run of its own, and it was changed after that';
-const OLD_PICTURE = 'It was seen in a picture from before the corrections';
-const STOPPED = 'Stopped before anybody could tell';
+const CHANGED_SINCE = 'The check thought this was wrong, but it did not see it happen, and it was changed after that';
+const OLD_PICTURE = 'The check saw this only in a picture from before the corrections';
+const STOPPED = 'The run stopped before this was checked';
 /** AI-86 */
 const CUT_OFF = 'The AI stopped in the middle of its corrections';
 const wasWrong = (r: IJobRequirement) => r.now === 'not_checked' && !!r.why?.startsWith(WAS_WRONG);
 /** What is said of a result from before the last changes. */
-const outdated = (isWrong: boolean, why: string | undefined) => `${isWrong ? WAS_WRONG : 'It was right before the last changes'}${why ? ` (${why})` : ''}, and nobody looked again`;
+const outdated = (isWrong: boolean, why: string | undefined) => `${isWrong ? WAS_WRONG : 'It was right before the last changes'}${why ? ` (${why})` : ''}, and it was not checked again`;
 /** A commit, a tag: no file of the project shows it. */
 const writesGit = (command: string) => classifyCommand(command).segments.some(s => s.name === 'git' && classifyCommand(command.slice(s.words[0].s, s.end)).kind !== 'read');
 const hasChanged = (a: IJobAttempt) => a.files.length > 0 || a.actions.some(x => !!x.changed?.length || x.tool === RUN_COMMAND_TOOL && (x.state === 'ok' || x.state === 'failed') && writesGit(x.on));
@@ -260,12 +261,14 @@ class OneAi {
 	private readonly corrected = new Map<string, Pick<IJobRequirement, 'state' | 'missing' | 'now' | 'why'>>();
 	/** A command of the look built the program from the finished work. */
 	private built = false;
+	private readonly temporary: OwnTemporary;
 	/** Nobody needs the list any more when the conversation ends without a finished work. */
 	private readonly listStop: CancellationTokenSource;
 
 	constructor(private readonly host: IJobHost, private readonly store: JobStore, private readonly token: CancellationToken) {
 		this.budget = new JobBudget(host.limits);
 		this.worker = host.worker(TASK, 'executor');
+		this.temporary = new OwnTemporary(host.places, p => this.isInWork(p));
 		this.callsBefore = this.calls = Math.max(0, ...store.job.tasks.flatMap(t => t.steps.flatMap(s => s.attempts.flatMap(a => a.actions.map(x => x.no)))));
 		this.notesBefore = store.job.notes.length;
 		this.listStop = new CancellationTokenSource(token);
@@ -322,6 +325,7 @@ class OneAi {
 			await this.listing;
 			this.listStop.dispose();
 			await this.noteChanges().catch(() => undefined);
+			await this.clearTemporary().catch(() => undefined);
 			await this.clearItsFiles().catch(() => undefined);
 			this.worker.dispose();
 		}
@@ -443,6 +447,7 @@ class OneAi {
 			case 'tool_call': case 'tool_result': case 'sent_back': {
 				const { id, no, said } = this.numbered(ev.call);
 				const target = host.mask(callWords(ev.call));
+				this.temporary.called(Object.values(ev.call.args).filter(v => typeof v === 'string').join('\n'));
 				if (ev.kind === 'tool_result') {
 					// (here, for it sees every call that is counted as a repeat: also one that was never run, and an answer that was refused)
 					const { changedFiles = [], made = [], text } = ev.outcome;
@@ -949,7 +954,7 @@ class OneAi {
 								return [old, undefined] as const;
 							}
 							if (old) {
-								await this.makeRoom(command, t);
+								await this.temporary.makeRoom(command);
 							}
 							// (a slow one that ran on the finished work before does not run there again, but for what it builds)
 							const known = old && !old.built.length ? this.slow.outputOf(command) : undefined;
@@ -1365,11 +1370,10 @@ class OneAi {
 	 */
 	private async tryOut(command: string, answer: string, seconds: number, token: CancellationToken, isOld?: boolean): Promise<ITried & { readonly result: ICheckCommandResult }> {
 		const { host, store } = this;
-		await this.noteMade(command, token);
-		const result = await runTestAlone(host, (c, s, t) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t), {
+		const result = await this.temporary.around(command, () => runTestAlone(host, (c, s, t) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t), {
 			id: 'of the finished work', command, timeoutSec: seconds, allBack: true, toldBeside: this.toldBeside, toldGone: this.toldGone,
 			// (what it made on the old files says nothing of the finished work)
-			...(this.itsFiles && !isOld ? { stays: { files: this.itsFiles.files, isPlace: (path: string) => !this.isInWork(path) && isInPlaces(path, [...this.made.values()].flat()) } } : {}),
+			...(this.itsFiles && !isOld ? { stays: { files: this.itsFiles.files, isPlace: (path: string) => !this.isInWork(path) && isInPlaces(path, this.temporary.made) } } : {}),
 			note: text => {
 				const kind = text.replace(/restore point \d+/g, 'a restore point');
 				if (!this.toldTries.has(kind)) {
@@ -1377,7 +1381,7 @@ class OneAi {
 					store.add({ e: 'note', text: host.mask(text) });
 				}
 			}
-		}, token);
+		}, token));
 		const head = result.notRun !== undefined ? `Not run: ${result.notRun}` : result.timedOut ? `Stopped after ${result.stoppedAfter ?? seconds} seconds.` : `exit_code: ${result.exitCode}`;
 		const text = `${head}\n${result.output.trim() || PRINTED_NOTHING}`;
 		const ended = result.timedOut ? neverEnded(command, result.output) : undefined;
@@ -1387,18 +1391,6 @@ class OneAi {
 			this.slow.add(command, text, result.ms);
 		}
 		return { result, built, plain: text, ms: result.ms, ...(result.timedOut ? { failed: `it was stopped after ${result.stoppedAfter ?? seconds} seconds` } : { code: result.exitCode }), text: `${text}${ended ? `\n${ended}` : ''}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.notRun !== undefined ? { isError: true } : {}) };
-	}
-
-	/** What a command made for a moment that was not there before, by the command. */
-	private readonly made = new Map<string, readonly string[]>();
-
-	private async noteMade(command: string, token: CancellationToken): Promise<void> {
-		const paths = this.made.has(command) ? [] : temporaryNamed(command).filter(p => !this.isInWork(p));
-		const r = paths.length ? await this.host.runCheck!(notThereCommand(paths), 10, token).catch(() => undefined) : undefined;
-		if (r) {
-			const made = paths.filter((_, i) => r.output.split('\n').includes(String(i)));
-			this.made.set(command, made.filter(p => !made.some(m => p.startsWith(`${m}/`))));
-		}
 	}
 
 	/** AI-104: the new files the tries of the look left in temporary places, and what was there before them. */
@@ -1435,11 +1427,18 @@ class OneAi {
 		return (this.host.folders?.() ?? []).some(f => (withTemporary || !isTemporaryFolder(f)) && isEqualOrParent(path, f.replace(/^\/private(?=\/)/, ''), !isLinux));
 	}
 
-	/** AI-85: a command that copies the work into a folder of its own must not find the old copy there when it runs again. */
-	private async makeRoom(command: string, token: CancellationToken): Promise<void> {
-		const paths = this.made.get(command) ?? [];
-		if (paths.length) {
-			await this.host.runCheck!(asideCommand(paths), 10, token).catch(() => undefined);
+	/** AI-104: a check leaves nothing behind in the temporary folders of the computer. (Also when the user has stopped the run.) */
+	private async clearTemporary(): Promise<void> {
+		const { host, store } = this;
+		const { gone, left } = await this.temporary.clear({
+			request: `${host.request}\n${host.userMessage}`, answer: this.text, folders: host.folders?.() ?? [],
+			open: async paths => openIn((await host.runCheck?.(openCommand(paths), 10, CancellationToken.None))?.output ?? '')
+		});
+		if (gone.length) {
+			store.add({ e: 'note', text: host.mask(`The check had put this into a temporary folder. It is deleted now: ${someNames(gone)}`) });
+		}
+		if (left.length) {
+			store.add({ e: 'note', text: host.mask(`The check has left this in a temporary folder, because it is not certain that nobody else needs it: ${someNames(left.map(l => `${l.path} (${l.why})`))}`) });
 		}
 	}
 
@@ -1705,7 +1704,7 @@ class OneAi {
 				t.why = now === undefined || now.is === 'wrong' ? this.maybe(t.finding) : CHANGED_SINCE;
 			} else if (t.is === 'wrong') {
 				t.is = now?.is === 'command' ? 'open' : 'wrong';
-				t.why = now?.is === 'command' ? `the command that showed it cannot tell${now.why ? `: ${now.why}` : ''}` : undefined;
+				t.why = now?.is === 'command' ? `the command that showed the fault does not test this${now.why ? `: ${now.why}` : ''}` : undefined;
 			} else if (t.finding.isDoubt) {
 				t.is = now?.is === 'corrected' || now?.is === 'right' ? 'right' : 'open';
 				t.why = t.is === 'right' ? now?.why : DISAGREE;
@@ -1742,11 +1741,11 @@ class OneAi {
 			const [now, by] = [again.get(id), evidence.get(id)];
 			if (now) {
 				broken += now.is === 'wrong' ? 1 : 0;
-				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `It was right before the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
+				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `The first check passed this. After the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
 			} else if (wrong.length) {
 				this.got(id, 'fail', what(wrong), shown(wrong));
 			} else if (open.length) {
-				this.got(id, 'not_run', open.every(t => t.why === DISAGREE) ? `${DISAGREE}: ${what(open)}` : `It was wrong${isFault ? '' : ` (${what(open)})`}. ${isChanged ? 'Something was changed after that, and nobody' : 'Nobody'} could try whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
+				this.got(id, 'not_run', open.every(t => t.why === DISAGREE) ? `${DISAGREE}: ${what(open)}` : `It was wrong${isFault ? '' : ` (${what(open)})`}. ${isChanged ? 'Something was changed after that, but the' : 'The'} check could not see whether it is right now${open[0].why ? `: ${open[0].why}` : ''}`);
 			} else if (mine.length) {
 				this.got(id, 'pass', undefined, shown(mine));
 			} else if (seen !== undefined) {
@@ -1835,7 +1834,7 @@ class OneAi {
 		ask.forEach(({ at }, i) => {
 			const [v, by] = [said?.get(i + 1), shownBy(i)];
 			all[at] = v && v.is !== 'not_shown' && typeof by === 'object' ? { is: v.is, evidence: by, ...(v.is === 'wrong' ? { why: v.what || by.quote } : {}) }
-				: { is: 'open', why: token.isCancellationRequested ? STOPPED : 'The same command gives something else after the corrections, and it does not show whether this is right' + (v?.is === 'not_shown' && v.what ? `: ${v.what}` : '') };
+				: { is: 'open', why: token.isCancellationRequested ? STOPPED : 'The corrections changed what the check saw here, and the new result does not show whether this is right' + (v?.is === 'not_shown' && v.what ? `: ${v.what}` : '') };
 		});
 		return all;
 	}
@@ -1846,7 +1845,7 @@ class OneAi {
 		if (had) {
 			return had;
 		}
-		await this.makeRoom(command, token);
+		await this.temporary.makeRoom(command);
 		const now = (await this.prove(cases, command, this.text, token, seconds))!;
 		ran.set(command, now);
 		return now;
@@ -1904,7 +1903,7 @@ class OneAi {
 			return await this.isSamePicture(call, calls, ran, token) ? call : OLD_PICTURE;
 		}
 		if (!call.from && printedFolder(call, calls, p => this.isInWork(p)) !== undefined) {
-			return 'It ran in a temporary folder from before the corrections';
+			return 'The check saw this in a temporary copy from before the corrections';
 		}
 		const not = await this.prepare(call, calls, ran, token);
 		if (not !== undefined) {
@@ -1928,7 +1927,7 @@ class OneAi {
 		if (!call.isCommand) {
 			const at = Date.now();
 			const read = await this.host.read({ id: this.newId(AGAIN, `${call.no}`), name: call.tool!, args: Object.fromEntries(Object.entries(call.args ?? {}).map(([k, v]) => [k, typeof v === 'string' ? here(v) : v])) }, token);
-			return read.isError || read.blocked ? `After the corrections nobody could look there: ${oneLine(read.text, 200)}` : { ...call, text: lookedAt(read.text), at, ms: Date.now() - at };
+			return read.isError || read.blocked ? `This could not be read again after the corrections: ${oneLine(read.text, 200)}` : { ...call, text: lookedAt(read.text), at, ms: Date.now() - at };
 		}
 		const once = await this.withItsFiles(call, here(call.what), call.text, cases, seconds, calls, ran, token);
 		if (typeof once === 'string') {

@@ -250,6 +250,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		get commandsRunIn() { return mayTest() ? coding?.context.allowedFolders[0] : undefined; },
 		contents: plainly && folderContents(plainly), shell: SHELL_OF_TESTS, programs: commands && mayTest() ? await programsHere(commands) : undefined,
 		...(points ? { points: { ...points, keep: async (title, forTest) => points.keep((await protection.masker())(title), forTest), since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
+		places: restore?.temporary,
 		get notCommitted() { return restore && mayTest() ? () => restore.notCommitted() : undefined; },
 		mask: text => protection.maskSeen(maskToolText(text)), maskSecrets: maskToolText,
 		onProgress: o.onProgress
