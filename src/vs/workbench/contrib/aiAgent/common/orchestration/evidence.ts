@@ -127,6 +127,8 @@ const NO_LINE_OF_IT = 'these are the words of AnyAgent about the output: quote a
 
 /** AI-104: the head of a call as the look reads it. */
 const CALL_HEAD = /^call \d+[^\n]*:$/;
+/** What the tool for the list answers (`LookList.add`). */
+const LIST_HEAD = /^(?:These cases are in your list already\. )?Your list:$/;
 const LEFT_OUT = '[This was left out here to save room. AnyAgent still has all of it: a line of it counts with the number of this call, and nothing has to run again for that. To read it once more, send the very same call: a slow command does not run again then.';
 const LEFT_OUT_CHARS = 3000;
 
@@ -138,7 +140,8 @@ const LEFT_OUT_CHARS = 3000;
 export function leftOutOfLook(text: string): string | undefined {
 	const [head, ...lines] = text.split('\n');
 	if (!CALL_HEAD.test(head)) {
-		return undefined;
+		// (AI-109: what it wrote down goes with the numbers of its cases, which stand nowhere else)
+		return LIST_HEAD.test(head) ? text : undefined;
 	}
 	const kept: string[] = [];
 	// (with two outputs in it nobody could tell from which of them a line is)

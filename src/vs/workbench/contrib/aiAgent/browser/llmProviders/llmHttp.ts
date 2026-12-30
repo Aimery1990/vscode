@@ -312,6 +312,11 @@ function isStubCompaction(c: ToolResultCompaction): c is IStubOlderToolResults {
 	return typeof (c as IStubOlderToolResults).batch === 'number';
 }
 
+/** AI-105, AI-109: over this length what the model thought goes, before anything that it saw. */
+export function thoughtsOver(maxChars: number, compact: ToolResultCompaction | undefined): number {
+	return Math.min(maxChars, compact && !isStubCompaction(compact) && compact.within?.over || maxChars);
+}
+
 /**
  * CI-148: {@link shrinkToFit} over a request body: `bodyChars` is the length of the whole JSON body, `parts` the texts
  * in it that may be shortened; the rest (system prompt, tools, framing) is the fixed overhead.
