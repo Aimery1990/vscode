@@ -11,7 +11,7 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILookCall } from '../../common/orchestration/evidence.js';
 import { THEY_WAITED } from '../../common/commandUseText.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, missesFile, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, missesFile, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 
 suite('AI-85 what a command of the look reads, and what has to run before it', () => {
@@ -162,5 +162,13 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 	test('a program of the project in a file that awk, sed or jq runs is one; the names of what runs, without the builds', () => {
 		assert.deepStrictEqual(['awk -f report.awk data.csv', 'jq -rf sum.jq a.json', `awk '{ print $1 }' data.csv`, 'jq .a a.json', 'sed -n 1,5p a.ts'].map(c => runsSomething(c)), [true, true, false, false, false]);
 		assert.deepStrictEqual([runsSomething('npx tsc --noEmit; cat facts.json', false), runsSomething('npx tsc --noEmit; node a.js', false), checksIn('cd app && npm run build && node scripts/check.mjs dark > /tmp/a.log; tail /tmp/a.log')], [false, true, ['check.mjs']]);
+	});
+
+	test('AI-104: the texts for people a command reads, with the folder it went into: no code, and nothing from a temporary folder', () => {
+		assert.deepStrictEqual([
+			textsRead(`cd /work/app && grep -n '571' docs/report.md | head -5; cat src/a.ts notes.txt`),
+			textsRead('cd /work && cd app && cat ./README.md; cat /other/CHANGES.markdown'),
+			textsRead('cat /tmp/out.txt; cd /tmp/x && cat report.md'), textsRead('cat docs/*.md "$F.md"'), textsRead('node check.js')
+		], [['/work/app/docs/report.md', '/work/app/notes.txt'], ['/work/app/./README.md', '/other/CHANGES.markdown'], [], [], []]);
 	});
 });

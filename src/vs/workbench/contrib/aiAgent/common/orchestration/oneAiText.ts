@@ -875,27 +875,29 @@ export function readStillWrong(reply: string): ReadonlyMap<number, { readonly is
 /** AI-85: a verdict from before the last change shows nothing. The same commands run again by themselves, and only where another line comes out somebody reads it. */
 export const AGAIN_PROMPT = `Cases of a finished work were tried. Then the work was corrected, and the same commands ran once more on it. You read what came out now, and say for each case what that shows. Times, numbers of a process and paths of a temporary folder are others in every run: that is no difference.
 Judge by what must be true and by the words of the request, not by what came out the last time. What does not stand in the output is not shown.
+For a case about a text, the text itself can stand there as one more output, as it is now: then that one counts. That a line moved, or that a command printed only a part of the text, is no difference.
 Reply with JSON only, every case with its number, in exactly one of the three lists: {"right":[{"n":1,"quote":"<the line of the new output that shows it, copied exactly, with the name and the value>"}],"wrong":[{"n":2,"what":"<what comes out instead, in plain words>","quote":"<the line that shows it>"}],"not_shown":[{"n":3,"why":"<why the output does not tell>"}]}. In a text write ' for a quotation mark.`;
 
-export interface ISeenAgain { readonly id: string; readonly now: IEvidence['call']; /** The line that showed it before the corrections. */ readonly quote: string; /** What was wrong then. */ readonly wrong?: string }
+export interface ISeenAgain { readonly id: string; readonly now: IEvidence['call']; /** The texts it is about, as they are now. */ readonly texts?: readonly IEvidence['call'][]; /** The line that showed it before the corrections. */ readonly quote: string; /** What was wrong then. */ readonly wrong?: string }
 
 export function againRequest(cases: readonly ISeenAgain[], list: LookList, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly language?: string }): string {
-	const outputs = [...new Set(cases.map(c => c.now))];
+	const outputs = [...new Set(cases.flatMap(c => [c.now, ...c.texts ?? []]))];
+	const no = (c: IEvidence['call']) => outputs.indexOf(c) + 1;
 	return [
 		...asked(o),
-		...outputs.map((c, i) => section(`OUTPUT ${i + 1}`, `$ ${cutMiddle(c.what, 1500)}\n${c.old !== undefined ? `ON THE FILES FROM BEFORE THE WORK:\n${cutMiddle(c.old, 6000)}\n\nNOW:\n` : ''}${cutMiddle(c.text, 16_000)}`)),
-		section('THE CASES', cases.map((c, i) => `${i + 1}. (output ${outputs.indexOf(c.now) + 1})\n   Must come out${list.caseOf(c.id)!.case.asBefore ? ', the same as before the work' : ''}: ${list.caseOf(c.id)!.case.text}\n   Before the corrections: ${c.wrong ? `wrong, ${oneLine(c.wrong, 400)}` : 'right'}, shown by: ${oneLine(c.quote, 400)}`).join('\n')),
+		...outputs.map((c, i) => section(`OUTPUT ${i + 1}`, `$ ${cutMiddle(c.what, 1500)}\n${c.old !== undefined ? `ON THE FILES FROM BEFORE THE WORK:\n${cutMiddle(c.old, 6000)}\n\nNOW:\n` : ''}${cutMiddle(c.text, c.isCommand ? 16_000 : 40_000)}`)),
+		section('THE CASES', cases.map((c, i) => `${i + 1}. (output ${no(c.now)}${c.texts?.length ? `; the text itself: output ${c.texts.map(no).join(', ')}` : ''})\n   Must come out${list.caseOf(c.id)!.case.asBefore ? ', the same as before the work' : ''}: ${list.caseOf(c.id)!.case.text}\n   Before the corrections: ${c.wrong ? `wrong, ${oneLine(c.wrong, 400)}` : 'right'}, shown by: ${oneLine(c.quote, 400)}`).join('\n')),
 		o.language ? `Write "what" and "why" in ${o.language}: the user reads them.` : ''
 	].filter(x => x).join('\n\n');
 }
 
 /** By the number of the case. Undefined: the reply cannot be read. */
-export function readAgain(reply: string): ReadonlyMap<number, { readonly is: 'right' | 'wrong'; readonly quote: string; readonly what: string }> | undefined {
+export function readAgain(reply: string): ReadonlyMap<number, { readonly is: 'right' | 'wrong' | 'not_shown'; readonly quote: string; readonly what: string }> | undefined {
 	const json = roleJsonIn(reply);
 	if (!json || !['right', 'wrong', 'not_shown'].some(k => json[k] !== undefined)) {
 		return undefined;
 	}
-	return new Map((['right', 'wrong'] as const).flatMap(is => saidObjects(json[is], 'n').map(o => [Number(/\d+/.exec(said(o.n))?.[0]), { is, quote: said(o.quote).trim(), what: said(o.what).trim() }] as const)));
+	return new Map((['not_shown', 'right', 'wrong'] as const).flatMap(is => saidObjects(json[is], 'n').map(o => [Number(/\d+/.exec(said(o.n))?.[0]), { is, quote: said(o.quote).trim(), what: said(is === 'not_shown' ? o.why : o.what).trim() }] as const)));
 }
 
 /** Quotes that show nothing: it is asked for them once more. */

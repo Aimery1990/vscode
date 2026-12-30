@@ -50,6 +50,19 @@ export function filesRead(command: string): readonly IReadFile[] {
 	return out;
 }
 
+const IS_TEXT = /\.(?:md|markdown|rst|adoc|txt)$/i;
+/** AI-104: the texts for people a command reads, with the folder it went into: what a command wrote for itself is none. */
+export function textsRead(command: string): readonly string[] {
+	return filesRead(command).flatMap(({ folders, path }) => {
+		if (!IS_TEXT.test(path) || /[*?$`]/.test(path)) {
+			return [];
+		}
+		const from = folders.reduce((at, f) => /^[~/]/.test(f) || !at ? f : `${at}/${f}`, '');
+		const whole = /^[~/]/.test(path) || !from ? path : `${from}/${path}`;
+		return isTemporary(whole) ? [] : [whole];
+	});
+}
+
 /** Whether all of them lie where nothing is put back: what a run has written is still there. */
 export const areLeft = (files: readonly IReadFile[]) => files.length > 0 && files.every(({ folders, path }) => isTemporary(path) || !/^[~/]/.test(path) && folders.some(f => isTemporary(`${f}/`)));
 /** (Linux first: there the other one prints something else, and says that it went well.) */

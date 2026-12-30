@@ -250,8 +250,13 @@ suite('AI-66 the list and the verdict of the look', () => {
 		const now = { no: 1, what: 'node a.js', isCommand: true, runs: true, text: 'dark: red', at: 0, ms: 1 };
 		const text = againRequest([{ id: '1.1', now, quote: 'dark: blue', wrong: 'blue in dark' }, { id: '1.1', now, quote: 'light: blue', wrong: 'blue in light' }], list, { message: 'Red', known: [] });
 		assert.match(text, /OUTPUT 1 ===\n\$ node a\.js\ndark: red\n[^]*\n1\. \(output 1\)\n   Must come out: It is red\n   Before the corrections: wrong, blue in dark, shown by: dark: blue\n2\. \(output 1\)\n[^]*blue in light/);
-		assert.deepStrictEqual([...readAgain('{"right":[{"n":1,"quote":"dark: red"}],"wrong":[{"n":"2","what":"still blue","quote":"light: blue"}],"not_shown":[{"n":3}]}')!], [[1, { is: 'right', quote: 'dark: red', what: '' }], [2, { is: 'wrong', quote: 'light: blue', what: 'still blue' }]]);
+		assert.deepStrictEqual([...readAgain('{"right":[{"n":1,"quote":"dark: red"}],"wrong":[{"n":"2","what":"still blue","quote":"light: blue"}],"not_shown":[{"n":3,"why":"only one"}]}')!], [[1, { is: 'right', quote: 'dark: red', what: '' }], [2, { is: 'wrong', quote: 'light: blue', what: 'still blue' }], [3, { is: 'not_shown', quote: '', what: 'only one' }]].sort((a, b) => Number(b[0] === 3) - Number(a[0] === 3)));
 		assert.strictEqual(readAgain('All is well.'), undefined);
+		// (AI-104: a text the case is about stands there as it is now, once for all cases)
+		const report = { no: 9, what: 'read_file report.md', isCommand: false, runs: false, text: 'Before: 571', at: 0, ms: 1 };
+		const withText = againRequest([{ id: '1.1', now, texts: [report], quote: '41:Before: 571' }, { id: '1.1', now, texts: [report], quote: 'x' }, { id: '1.1', now, quote: 'y' }], list, { message: 'Red', known: [] });
+		assert.match(withText, /OUTPUT 2 ===\n\$ read_file report\.md\nBefore: 571\n[^]*\n1\. \(output 1; the text itself: output 2\)\n[^]*\n2\. \(output 1; the text itself: output 2\)\n[^]*\n3\. \(output 1\)\n/);
+		assert.doesNotMatch(withText, /OUTPUT 3/);
 	});
 
 	test('two long outputs: what is different is read, wherever it stands', () => {

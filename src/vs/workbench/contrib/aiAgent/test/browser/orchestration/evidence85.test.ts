@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
-import { LOOK_AT_IMAGE_TOOL, RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
+import { LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { leftOutOfLook } from '../../../common/orchestration/evidence.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
@@ -113,6 +113,32 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.match(b.readBy('T1', 2), /Wrong: The player plays by itself\. It does not play\n {3}Seen: plays: false\n {3}It came out of this command:\n {6}node check\.js/);
 		assert.match(b.readBy('seenAgain'), /OUTPUT 1 ===\n\$ node check\.js\nexit_code: 0\nplays: true\nstops: true[^]*\n1\. \(output 1\)\n {3}Must come out: The player plays by itself\n {3}Before the corrections: wrong, It does not play, shown by: plays: false(?![^]*\n2\. )/);
 		assert.deepStrictEqual([r.finalText, b.count('look'), b.count('still'), b.story('end'), ran], ['Now it really plays.', 2, 0, ['end done'], [CHECK, CHECK]]);
+	});
+
+	test('AI-104: a case about a text: when its command prints something else after the corrections, the text itself is read as it is now', async () => {
+		const run = async (seenAgain: object, files = [tool(READ_FILE_TOOL)]) => {
+			const reads: string[] = [];
+			const [grep, look] = ['cd docs && grep -n Before report.md', { case: '2.2', call: 2, quote: '41:Before: 571' }];
+			const { b } = corrected('on', {
+				list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'It plays by itself', cases: ['The player plays by itself'] }, { from: 'request', point: 'It can be stopped', cases: ['The button stops it'], in_files: ['The report has the measures from before'] }] } }),
+				look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: [{ case: '2.1', call: 1, quote: 'stops: true' }, look, REST] } : act(attempt(CHECK), attempt(grep)),
+				seenAgain: () => seenAgain
+			}, {
+				readTools: files, read: async call => { reads.push(`${call.name} ${call.args.path}`); return { text: 'What I measured\nBefore: 571, and the button at 120\n' }; },
+				runCheck: async command => ({ exitCode: 0, output: command === CHECK ? PLAYER[b.files.get('player.js')!] : b.count('T1') < 3 ? '41:Before: 571' : '44:Before: 571', ms: 1, changed: [] })
+			});
+			const r = await b.run(runOneAi);
+			return { reads, answer: r.finalText, asked: b.readBy('seenAgain'), got: b.store.events.flatMap(e => e.e === 'got' && e.id === 'T1/S1/C3' ? [e] : []).at(-1)! };
+		};
+		const plays = { n: 1, quote: 'plays: true' };
+		const seen = await run({ right: [plays, { n: 2, quote: 'Before: 571, and the button at 120' }] });
+		assert.deepStrictEqual([seen.reads, seen.answer, seen.got.got], [[`${READ_FILE_TOOL} docs/report.md`], 'Now it really plays.', 'pass']);
+		assert.match(seen.asked, /OUTPUT 3 ===\n\$ read_file docs\/report\.md\nWhat I measured\nBefore: 571[^]*\n2\. \(output 2; the text itself: output 3\)\n/);
+		assert.match(seen.got.evidence!, /^Before: 571, and the button at 120\n\(The check ran this at [^\n]*\nread_file docs\/report\.md$/);
+		// (why it does not show it is said; without the tool it is as before)
+		const not = await run({ right: [plays], not_shown: [{ n: 2, why: 'the heights are missing' }] });
+		assert.match(not.answer, /Not checked:\n- The report has the measures from before: [^\n]*: the heights are missing/);
+		assert.deepStrictEqual((await run({ right: [plays] }, [tool('read_file')])).reads, []);
 	});
 
 	test('a case that was right and is not any more is wrong now', async () => {
