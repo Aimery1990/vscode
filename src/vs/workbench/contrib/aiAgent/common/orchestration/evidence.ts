@@ -43,6 +43,8 @@ export interface ILookCall {
 	readonly had?: { readonly from: string; readonly text: string };
 	/** It only reads what this run of his own has written. */
 	readonly from?: ILookCall;
+	/** It reads what these runs of his own have written, too: the one of the old files, and the one of the finished work. */
+	readonly fromToo?: readonly ILookCall[];
 	/** For a call that only looks: how to make it again. */
 	readonly args?: Readonly<Record<string, unknown>>;
 	readonly tool?: string;
@@ -359,6 +361,50 @@ function printedFor(out: string, of: string): readonly string[] {
 	return at < 0 ? [] : lines.slice(at, next < 0 ? undefined : next).map(l => l.trimEnd()).filter(l => l);
 }
 
+/** What was printed for a case, under each heading with its number: "case 1.5:", then "case 1.5b (empty):". */
+function belowHeads(out: string, of: string): readonly string[] {
+	const lines: string[] = [];
+	let id: string | undefined;
+	for (const line of out.split('\n')) {
+		id = CASE_HEAD.exec(line)?.[1] ?? id;
+		if (id === of && line.trim()) {
+			lines.push(line.trimEnd());
+		}
+	}
+	return lines.slice(0, NEAR);
+}
+
+/** The end of a test run in Python: the word alone stands in many outputs, the line above says that something ran. */
+const RAN_TESTS = /^Ran [1-9]\d* tests? in \S+$/;
+const isOfAnyAgent = (line: string) => !line.replace(OF_ANYAGENT, '').trim();
+
+/**
+ * AI-112: a quote that shows nothing by itself and still points at one place: the heading of a case, what AnyAgent wrote
+ * beside the output, or the last word of a test run. The lines meant are taken from there, and are read like any other.
+ * (Seen in test runs: one check in five was asked once more for a line it had pointed at.)
+ */
+function meantBy(said: string, call: ILookCall): string | undefined {
+	const out = outputOf(call).text;
+	const all = out.split('\n').filter(l => l.trim());
+	const lines = said.split('\n').map(squash).filter(l => l);
+	if (!lines.length || !call.isCommand) {
+		return undefined;
+	}
+	if (lines.length === 1 && lines[0] === 'OK') {
+		const at = all.findLastIndex(l => RAN_TESTS.test(l.trim()));
+		return at >= 0 && all[at + 1]?.trim() === 'OK' ? `${all[at].trim()}\nOK` : undefined;
+	}
+	const isBoth = call.old !== undefined && lines.every(isOfAnyAgent);
+	// (a heading ends with ":". One that already says what comes out is a claim of the command)
+	const ids = isBoth ? said.match(/\b\d+\.\d+\b/g) ?? [] : lines.map(l => all.some(o => [l, `${l}:`].includes(squash(o)) && squash(o).endsWith(':')) ? CASE_HEAD.exec(l)?.[1] : undefined);
+	if (isBoth && !ids.length) {
+		return all.filter(l => !ONLY_CODE.test(l)).slice(0, NEAR).join('\n') || undefined;
+	}
+	const below = ids.some(id => !id) ? [] : [...new Set(ids)].flatMap(id => belowHeads(out, id!)).slice(0, NEAR);
+	const isMore = below.some(l => !lines.includes(squash(l)) && !VERDICT_WORD.test(l.replace(CASE_HEAD, '')));
+	return isMore ? below.join('\n') : undefined;
+}
+
 const OTHER_END = 'how this line ended is not how the build or the check in it ended: another command stands behind it. Run it without a pipe, and with nothing after it';
 /** What follows in the same line says that it did not go well. */
 const THEN_NO = /^\W*(?:(?:is|was|are|were|=+)\s*)?(?:false|no|not|none|null|undefined|errors?|fail(?:ed|ure|ing)?|missing|skip(?:ped)?|todo|pending|timed out|wrong)\b/i;
@@ -421,6 +467,9 @@ export function evidenceFor(shown: IShown | undefined, calls: readonly ILookCall
 		// (what is to be seen in a picture stands in no text)
 		return whyNot(named) ?? { call: named, quote };
 	}
+	const notShown = (call: ILookCall, line: string, lines: string, out: string) => isOwn(lines, call, out) ? isHeadOnly(lines, out, o.of) ? ONLY_HEAD : 'the line stands in the command itself: nothing ran for it'
+		: o.isRight && (!SAYS_NO.test(line) && SAYS_NO.test(lines) || saysNoAfter(line, lines, out)) ? `the line says that something went wrong: "${oneLine(lines, 200)}"`
+			: whyNot(call) ?? (STOPPED_HEAD.test(lines) && (call.seconds ?? 0) < ENOUGH_SECONDS ? `call ${call.no} had only ${call.seconds} seconds: that says nothing. Give it more` : !isFact(call) && wasThere(lines, call, out) ? `the line comes out of ${call.had!.from}, and that was there before call ${call.no}: it does not show what the work does now` : undefined);
 	let why: string | undefined;
 	for (const call of order.filter(c => c.picture === undefined)) {
 		const line = quote || o.printed?.(call);
@@ -429,13 +478,15 @@ export function evidenceFor(shown: IShown | undefined, calls: readonly ILookCall
 			continue;
 		}
 		const { lines = '', out = outputOf(call).text } = found;
-		const not = found.why ?? (isOwn(lines, call, out) ? isHeadOnly(lines, out, o.of) ? ONLY_HEAD : 'the line stands in the command itself: nothing ran for it'
-			: o.isRight && (!SAYS_NO.test(line) && SAYS_NO.test(lines) || saysNoAfter(line, lines, out)) ? `the line says that something went wrong: "${oneLine(lines, 200)}"`
-				: whyNot(call) ?? (STOPPED_HEAD.test(lines) && (call.seconds ?? 0) < ENOUGH_SECONDS ? `call ${call.no} had only ${call.seconds} seconds: that says nothing. Give it more` : !isFact(call) && wasThere(lines, call, out) ? `the line comes out of ${call.had!.from}, and that was there before call ${call.no}: it does not show what the work does now` : undefined));
+		const not = found.why ?? notShown(call, line, lines, out);
 		if (!not) {
 			return { call, quote: lines };
 		}
 		why ??= not;
+	}
+	const meant = named && meantBy(said, named);
+	if (meant && !notShown(named, said, meant, outputOf(named).text)) {
+		return { call: named, quote: meant };
 	}
 	return why ?? (quote ? 'the line stands in nothing that came out of your calls' : said ? NO_LINE_OF_IT : 'no line of what came out is given for it');
 }
@@ -511,6 +562,6 @@ export function evidenceText({ call, quote }: IEvidence): string {
 		...beforeText({ call, quote }),
 		`(The check ran this at ${timeOf(call.at)}, ${took(call.ms)}${call.code !== undefined ? `, exit code ${call.code}` : ''})`,
 		`${call.isCommand ? '$ ' : ''}${call.what}`,
-		...call.from ? [`(It reads what this has written at ${timeOf(call.from.at)}, ${took(call.from.ms)}${call.from.code !== undefined ? `, exit code ${call.from.code}` : ''})`, `$ ${call.from.what}`] : []
+		...[...call.fromToo ?? [], ...call.from ? [call.from] : []].flatMap(c => [`(It reads what this has written at ${timeOf(c.at)}, ${took(c.ms)}${c.code !== undefined ? `, exit code ${c.code}` : ''})`, `$ ${c.what}`])
 	].join('\n');
 }

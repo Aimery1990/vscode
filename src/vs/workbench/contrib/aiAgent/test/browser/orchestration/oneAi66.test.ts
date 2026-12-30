@@ -339,7 +339,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			work: { T1: [...redAndSum('case 1.2: the 3'), act(write('src/sum.py', sum('case 1.2: sum 3'))), say('All is as before.')] }
 		});
 		const r = await b.run(runOneAi);
-		assert.match(b.readBy('look', 2), /nothing that came out shows it: 1\.2\. Run a command[^\n]*"before": true/);
+		assert.match(b.readBy('look', 2), /nothing that came out shows it: 1\.2\. What your calls have printed already counts[^\n]*Only for a case that no call of yours has shown, run a command that tries this case and no others[^\n]*"before": true/);
 		assert.doesNotMatch(b.readBy('look', 2), /says nothing about/);
 		assert.match(b.readBy('compare', 1), /1\.2\n   Asked for: Make it red[^\n]*\n   Must come out, the same as before: the sum of two\n   Printed[^]*Then again\. Printed before the work: case 1\.2: sum 3\n   Printed now: case 1\.2: the 3\n/);
 		assert.deepStrictEqual([0, 1].map(n => casesOf(b.readBy('compare', n))), [['1.1', '1.2', '2.1', '3.1'], ['1.2']], 'what was compared is not compared again');
@@ -921,7 +921,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const r = await fine.run(runOneAi);
 		assert.match(fine.readBy('faults'), /=== THE REQUEST[^]*-blue[^]*\+red/);
 		const told = [0, 1, 2, 3].map(n => fine.readBy('look', n)).filter(t => /tried nothing, thinks that this goes wrong/.test(t));
-		assert.match(told[0], /- b\.txt is not there: nothing is written\n  He says: a\.js:1 writes it all the same\n  What leads there: a new folder has no b\.txt\n/);
+		assert.match(told[0], /- b\.txt is not there: nothing is written\n  He says: a\.js:1 writes it all the same\n  What leads there: a new folder has no b\.txt\n[^]*\nThis comes on top of your list and does not end the check\.[^\n]* every case number of the list is in that reply/);
 		assert.doesNotMatch(told[0], /a guess/);
 		assert.deepStrictEqual([r.finalText, r.stopReason, fine.count('faults'), fine.count('compare'), fine.count('T1'), fine.store.job.requirements.map(x => x.title)], ['It is red now.', 'done', 1, 1, 2, ['Make it red', 'Everything else is as before']]);
 	});

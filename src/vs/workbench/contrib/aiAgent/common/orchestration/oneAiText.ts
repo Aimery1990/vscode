@@ -10,6 +10,7 @@ import { IJobSource, partOfRequest, termsOf } from './jobPrompts.js';
 import { ALSO_FOUND, caseInWords, faultIn, NOT_THIS } from './caseWords.js';
 import { AS_EVER, DATA_STAYS, NOTHING_ELSE, outcomeText, runOutcome, SAID_LAST } from './failureText.js';
 import { openPoints } from './jobText.js';
+import { runsSomething } from './longChecks.js';
 import { IEvidence, IShown, NOT_SAME, ON_OLD_FILES, PRINTED_NOTHING, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
 import { isOwnWords, ownWords } from './ownWords.js';
 import { listsIn, roleJsonIn } from './roleJson.js';
@@ -113,7 +114,7 @@ const AS_BEFORE_READING = `For a case marked [as before], and for the changed fi
 
 /** AI-85 */
 const EVIDENCE = `Every verdict, right or wrong, is shown by a call of your own: "call" is the number that stands before its result, "quote" is a line of what came out there, copied exactly, with the name and the value ("paused: true, time: 2.4"), never only "true" or "ok". AnyAgent looks for this line in that result, and a verdict it cannot find counts for nothing. What the work does has to run in the call. Reading the code, the files and pictures his runs have left behind, and what he wrote shows nothing of it, whatever it says. Only a case marked [in files] is shown by looking.
-One run may show many cases. When the project has a check or tests that cover many of them, that comes first: run them once, whole, with enough "seconds", before you write a try of your own, and quote from that for each. What each of your calls showed counts until the end, also what a run of yours wrote into a file that you read later: give the number of that call, and run nothing a second time only to collect its lines. What the other one ran, when there is such a list, only tells you how it is run and how long it takes. What a case says of the real program is seen in the real program. A part of it that you start alone, with stand-ins for the rest, shows only what this part does with them.
+One run may show many cases, and one line may show several: a case that asks for the same as another one is shown by the same line, and is not "not_tried". When the project has a check or tests that cover many of them, that comes first: run them once, whole, with enough "seconds", before you write a try of your own, and quote from that for each. What each of your calls showed counts until the end, also what a run of yours wrote into a file that you read later: give the number of that call, and run nothing a second time only to collect its lines. What the other one ran, when there is such a list, only tells you how it is run and how long it takes. What a case says of the real program is seen in the real program. A part of it that you start alone, with stand-ins for the rest, shows only what this part does with them.
 The pictures a command makes are put back with everything else: copy them to a temporary folder in the same command, look at them there, and give the number of that look.
 `;
 const RIGHT = `{"right":[{"case":"1.1","seen":"<what came out, copied, in a few words; when it has to be as before: what came out before and what comes out now>"}],`;
@@ -678,7 +679,8 @@ const shortScripts = (command: string) => command.replace(SCRIPT_IN, (_all, head
 function commandsText(commands: ReadonlyMap<number, ICommandRead>): string {
 	const said = new Set<string>();
 	return [...commands].map(([no, { what, before, printed }]) => {
-		const copies = before.filter(c => MAKES_COPY.test(c)).slice(0, 2).filter(c => !said.has(c));
+		// (a copy it ran, or the runs whose results it only prints)
+		const copies = [...before.filter(c => MAKES_COPY.test(c)), ...before.filter(c => !MAKES_COPY.test(c) && runsSomething(c))].slice(0, 3).filter(c => !said.has(c));
 		copies.forEach(c => said.add(c));
 		return [...copies.map(c => `Before that: $ ${cutMiddle(shortScripts(c), 600)}`), `${no}. $ ${cutMiddle(shortScripts(what), 2400)}`, `All that command ${no} printed:\n${cutMiddle(printed, PRINTED_CHARS)}`].join('\n');
 	}).join('\n\n');
@@ -689,7 +691,7 @@ const ONLY_BY_ITSELF = (no: number) => `AnyAgent did not run it on the files as 
 /** A case whose command ran without the old files, as far as AnyAgent knows: what it printed, all that was said of it, and which files are other ones now. */
 export interface IOwnRun { readonly printed: string; readonly about: string; readonly changed: readonly string[] }
 /** Both results have to be copied: "they are the same" shows nothing, and AnyAgent looks whether both were printed. */
-const BOTH_LINES = (ids: readonly string[]) => `AnyAgent did not run these cases on the files as they were before the work: ${ids.join(', ')}. A command of his may have done that by itself: it ran a copy of the old files in another folder (taken out of git, or copied before the work), and the finished work too. Read that command and all it printed, for each of these cases. When it did, copy the line that came out of the old files and the line that came out of the finished work, word by word, compare the two, and give them in your JSON as well: "both":[{"case":"${ids[0]}","before":"<that line>","now":"<that line>"}]. When only one of the two was printed, when it only says that both are the same, or when no old files ran, the case is "nothing_seen". Only a case about files themselves, that they were not changed, needs no run: when none of them is among the changed files, give them as they are written in the case or the command: "unchanged":[{"case":"${ids[0]}","files":["<path>"]}].`;
+const BOTH_LINES = (ids: readonly string[]) => `AnyAgent did not run these cases on the files as they were before the work: ${ids.join(', ')}. A command of his may have done that by itself: it ran a copy of the old files in another folder (taken out of git, or copied before the work), and the finished work too, or it prints what two runs of his own, one on each, have written before. Read that command, those before it, and all it printed, for each of these cases. When it did, copy the line that came out of the old files and the line that came out of the finished work, word by word, compare the two, and give them in your JSON as well: "both":[{"case":"${ids[0]}","before":"<that line>","now":"<that line>"}]. When only one of the two was printed, when it only says that both are the same, or when no old files ran, the case is "nothing_seen". Only a case about files themselves, that they were not changed, needs no run: when none of them is among the changed files, give them as they are written in the case or the command: "unchanged":[{"case":"${ids[0]}","files":["<path>"]}].`;
 
 /** In groups that are asked at the same time: a long list takes minutes, and more is overlooked in it. */
 export function compareRequests(right: IVerdict['right'], list: LookList, printed: ReadonlyMap<string, readonly IPrinted[]>, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly changed: readonly string[]; /** A file that was there is another one now. */ readonly hasOld: boolean; /** AI-85: the line that shows it, where nothing was printed under the number of the case. */ readonly shown?: ReadonlyMap<string, IPrinted>; readonly commandOf?: (no: number) => ICommandRead | undefined; readonly language?: string }): { readonly ids: readonly string[]; readonly text: string; /** The cases for which both results have to be copied. */ readonly own: ReadonlyMap<string, IOwnRun> }[] {
@@ -816,24 +818,41 @@ export function readSuspects(reply: string): readonly ISuspect[] | undefined {
 	return json?.faults !== undefined ? saidObjects(json.faults, 'what').map(f => ({ must: said(f.must).trim(), from: said(f.from).trim(), what: said(f.what).trim() })).filter(f => f.must && f.from && f.what).slice(0, 5) : undefined;
 }
 
-/** What the look reads of them. They are no cases of the list: one that turns out to be nothing leaves nothing behind. */
-export function suspectsText(suspects: readonly ISuspect[]): string {
+/**
+ * What the look reads of them. They are no cases of the list: one that turns out to be nothing leaves nothing behind.
+ * `isBefore`: it has not replied yet. (Seen in real runs: asked this in between, it answered this alone, and left out every case
+ * of its list. The rest was asked once more, and cost a minute and a half.)
+ */
+export function suspectsText(suspects: readonly ISuspect[], isBefore = false): string {
 	return `Somebody who read the changes, and tried nothing, thinks that this goes wrong:
 ${suspects.map(s => `- ${s.must}\n  He says: ${s.what}\n  What leads there: ${s.from}`).join('\n')}
-He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives. What does go wrong is in "wrong" of your reply, each with "case":"none". Of what is fine, or of what you have found already, say nothing.`;
+He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives. What does go wrong is in "wrong" of your reply, each with "case":"none". Of what is fine, or of what you have found already, say nothing.${isBefore ? '\nThis comes on top of your list and does not end the check. Go on with the list. You reply once, when you are through with both: every case number of the list is in that reply, and what went wrong here too.' : ''}`;
+}
+
+/** (Seen in a real run: asked for the lines of 21 cases, it ran a script of 6 minutes from the beginning, and 20 of them had come out before.) */
+const ALREADY = 'What your calls have printed already counts, also a line of another case that asks for the same: give that call and that line, and run nothing again for it.';
+/** Which of its calls have printed something under the number of these cases. */
+function printedIn(ids: readonly string[], printed: ReadonlyMap<string, readonly IPrinted[]> | undefined): string {
+	const by = new Map<number, string[]>();
+	for (const id of ids) {
+		for (const no of new Set(printed?.get(id)?.flatMap(p => p.no ?? []))) {
+			by.set(no, [...by.get(no) ?? [], id]);
+		}
+	}
+	return `${ALREADY}${by.size ? ` Lines with their number came out of ${[...by].sort(([a], [b]) => a - b).map(([no, of]) => `call ${no} (${of.join(', ')})`).join(', ')}.` : ''}`;
 }
 
 /** What the look is asked for once more: verdicts that are missing, proofs that prove nothing, and what it calls right although that was not seen, or something else was. */
-export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], check, broken = [] }: { readonly missing: readonly string[]; /** AI-94: entries of his reply that are no JSON. */ readonly broken?: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string; /** AI-85: verdicts that nothing shows. `fault`: one that has no case in his list. */ readonly bare?: readonly { readonly id: string; readonly why: string; readonly fault?: string }[]; /** The whole check of the work that did not run here. */ readonly check?: IRan }): string {
+export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], check, broken = [], printed }: { readonly missing: readonly string[]; /** AI-112: what came out under the numbers of the cases. */ readonly printed?: ReadonlyMap<string, readonly IPrinted[]>; /** AI-94: entries of his reply that are no JSON. */ readonly broken?: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string; /** AI-85: verdicts that nothing shows. `fault`: one that has no case in his list. */ readonly bare?: readonly { readonly id: string; readonly why: string; readonly fault?: string }[]; /** The whole check of the work that did not run here. */ readonly check?: IRan }): string {
 	const [unseen, other] = [doubts.filter(d => d.other === undefined), doubts.filter(d => d.other !== undefined)];
 	return [
 		suspects ?? '',
 		broken.length ? `These entries of your reply are no JSON (a quotation mark or a bracket is missing, or stands where it must not). Give each of them again, whole:\n${broken.map(b => `- ${oneLine(b, 160)}`).join('\n')}` : '',
 		check ? `What the work does was not seen yet in many cases, and its own check did not run here. The one who did the work ran it like this, and it took ${Math.round(check.ms / 1000)} s:\n${cutMiddle(check.command, 1500)}\nRun it now, once, whole, with "seconds": ${Math.min(TRY_SECONDS.most, Math.max(TRY_SECONDS.usual, Math.ceil(check.ms / 500)))}. What it wrote before shows nothing. When you have to read its results from a file, do that in the same command. Then quote from it for every case it shows, right or wrong.` : '',
-		bare.length ? `Nothing shows these verdicts:\n${bare.map(b => `- ${b.id}${b.fault ? ` ("${oneLine(b.fault, 120)}")` : ''}: ${b.why}`).join('\n')}\nGive for each the "call" and the "quote" that show it. When there is no such call yet, make it now, one for as many of them as possible. What cannot be tried goes into "not_tried", with the reason.` : '',
-		unseen.length ? `You called these cases right, but nothing that came out shows it: ${unseen.map(d => d.id).join(', ')}. Run a command that prints the result of each on a line that begins with "case" and its number, with "before": true for what has to be as before (or let it run a copy of the old files too, and print the line of each). When a case cannot be tried, put it into "not_tried" and say why.` : '',
+		bare.length ? `Nothing shows these verdicts:\n${bare.map(b => `- ${b.id}${b.fault ? ` ("${oneLine(b.fault, 120)}")` : ''}: ${b.why}`).join('\n')}\nGive for each the "call" and the "quote" that show it. ${printedIn(bare.map(b => b.id), printed)} When there is no such call yet, make it now, one for as many of them as possible. What cannot be tried goes into "not_tried", with the reason.` : '',
+		unseen.length ? `You called these cases right, but nothing that came out shows it: ${unseen.map(d => d.id).join(', ')}. ${printedIn(unseen.map(d => d.id), printed)} For what has to be as before, that is a line that came out of the old files and one that came out of the finished work. Only for a case that no call of yours has shown, run a command that tries this case and no others, and prints its result on a line that begins with "case" and its number, with "before": true for what has to be as before (or let it run a copy of the old files too, and print the line of each). When a case cannot be tried, put it into "not_tried" and say why.` : '',
 		other.length ? `You called these cases right, but what came out is not what the case says:\n${other.map(d => `- ${d.id}: ${d.other}`).join('\n')}\nLook at each once more. It is right only when the words of the request ask for what came out, or when it comes along with what they ask for; then say in "seen" which words. Else it is wrong, whatever the reason for it is; then give its proof.` : '',
-		missing.length ? `Your reply says nothing about these cases: ${missing.join(', ')}. Try them now, or say why they cannot be tried.` : '',
+		missing.length ? `Your reply says nothing about these cases: ${missing.join(', ')}. ${printedIn(missing, printed)} Try the others now, or say why they cannot be tried.` : '',
 		noProof.length ? `These proofs do not show that something is wrong:\n${noProof.map(w => `- ${w.id} (${oneLine(w.what || w.seen, 120)}): ${w.noProof}`).join('\n')}\nLook at each once more. When it is wrong, give a command that fails now because of it, or the "call" and the "quote" that show it; when it is right, put it into "right".` : '',
 		'Then reply with the same JSON for these cases only. For the others your verdict stays.'
 	].filter(x => x).join('\n');

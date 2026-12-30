@@ -233,6 +233,9 @@ suite('AI-66 the list and the verdict of the look', () => {
 		// (two things wrong with one case, and one that has no case: each has its own line)
 		const two = read({ right: [{ case: '1.1', call: 1, quote: 'light: true' }], wrong: [{ case: '1.1', what: 'dark', call: 2, quote: 'dark: false' }, { case: '1.1', what: 'light', call: 3, quote: 'light: false' }, { case: 'none', what: 'It crashes', call: 1, quote: 'empty: TypeError' }, { case: '2.10', what: 'It is slow' }] });
 		assert.deepStrictEqual([[...two.shown!], two.wrong.map(w => w.shown?.quote), two.beside.map(w => w.shown)], [[], ['dark: false', 'light: false'], [{ call: 1, quote: 'empty: TypeError' }, undefined]]);
+		// (AI-112: it is told which of its calls have printed them, so that nothing runs again for a line)
+		const came = new Map([['1.1', [{ now: 'x', no: 4 }, { now: 'y', no: 6 }]], ['1.2', [{ now: 'x', no: 4 }]], ['2.1', []]]);
+		assert.match(verdictAgain({ missing: [], noProof: [], doubts: [{ id: '1.1' }, { id: '1.2' }, { id: '2.1' }], printed: came }), /nothing that came out shows it: 1\.1, 1\.2, 2\.1\. What your calls have printed already counts, also a line of another case that asks for the same: [^.]*\. Lines with their number came out of call 4 \(1\.1, 1\.2\), call 6 \(1\.1\)\. For what has to be as before/);
 		assert.match(verdictAgain({ missing: [], noProof: [], doubts: [], bare: [{ id: '1.2', why: 'call 2 only reads' }] }), /^Nothing shows these verdicts:\n- 1\.2: call 2 only reads\nGive for each the "call" and the "quote" that show it\.[^]*\nThen reply with the same JSON for these cases only\./);
 	});
 

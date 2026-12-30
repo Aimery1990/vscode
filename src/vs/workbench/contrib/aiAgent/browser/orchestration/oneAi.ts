@@ -858,6 +858,7 @@ class OneAi {
 		const calls: ILookCall[] = [];
 		const proofs = new Map<string, IProofRun | undefined>();
 		const toldBare = new Set<string>();
+		const givenAgain = new Set<string>();
 		const askedProof = new Set<string>();
 		let isBrokenAsked = false;
 		/** What somebody who did not try them says of the cases that were called right; `of`: what he read. */
@@ -887,7 +888,7 @@ class OneAi {
 		const tellSuspects = () => {
 			const now = suspects;
 			suspects = [];
-			return now.length ? suspectsText(now) : undefined;
+			return now.length ? suspectsText(now, !verdict) : undefined;
 		};
 		let mostAnswers = LOOK_ANSWERS;
 		const readStop = new CancellationTokenSource(token);
@@ -991,9 +992,9 @@ class OneAi {
 							const files = filesRead(command);
 							const isRun = runsSomething(command);
 							const there = isRun ? await this.wasThere(command, at, text, t) : undefined;
-							const from = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : undefined;
+							const of = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : {};
 							const no = calls.length + 1;
-							calls.push({ no, what: command, isCommand: true, runs: isRun || !!from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(there ? { had: there } : {}), ...(from ? { from } : {}) });
+							calls.push({ no, what: command, isCommand: true, runs: isRun || !!of.from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(there ? { had: there } : {}), ...of });
 							outputs.push({ text: ran.plain, command, no, ...(old ? { old: old.plain, but: old.but } : {}) });
 							return { text: `call ${no}:\n${old ? bothOutputs(old, ran, list, command) : `${before ? ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
 						}));
@@ -1011,10 +1012,10 @@ class OneAi {
 					}
 					const files = typeof call.args.path === 'string' ? [{ folders: [], path: call.args.path }] : [];
 					const picture = call.name === LOOK_AT_IMAGE_TOOL ? String(call.args.path ?? '') : undefined;
-					const from = picture !== undefined || areLeft(files) ? await this.writtenBy(files, calls, t) : undefined;
-					const failed = picture === undefined || from ? undefined : 'no command of yours made this picture';
+					const of = picture !== undefined || areLeft(files) ? await this.writtenBy(files, calls, t) : {};
+					const failed = picture === undefined || of.from ? undefined : 'no command of yours made this picture';
 					const no = calls.length + 1;
-					calls.push({ no, what: `${call.name.replace(/^anyagent_/, '')} ${Object.values(call.args).map(String).join(' ')}`, isCommand: false, runs: !!from, text: lookedAt(read.text), at, ms: Date.now() - at, tool: call.name, args: call.args, ...(picture !== undefined ? { picture } : {}), ...(failed ? { failed } : {}), ...(from ? { from } : {}) });
+					calls.push({ no, what: `${call.name.replace(/^anyagent_/, '')} ${Object.values(call.args).map(String).join(' ')}`, isCommand: false, runs: !!of.from, text: lookedAt(read.text), at, ms: Date.now() - at, tool: call.name, args: call.args, ...(picture !== undefined ? { picture } : {}), ...(failed ? { failed } : {}), ...of });
 					return { ...read, text: `call ${no}${failed ? ` (it shows only what stands in the file, nothing of what the work does: ${failed})` : ''}:\n${read.text}` };
 				},
 				onEvent: ev => {
@@ -1067,8 +1068,11 @@ class OneAi {
 						const by = shownBy.get(id);
 						return seenOf(read.right.get(id), printed.get(id), typeof by === 'object' ? by.quote : undefined);
 					};
+					// (AI-112: whoever compared saw nothing in this line, and he gives it again: that is read once more, and does not have to run again)
+					const again = new Set([...now.right.keys()].filter(id => { const c = compared.get(id); return !!c?.doubt && c.doubt.other === undefined && c.of === of(id) && !givenAgain.has(id); }));
+					again.forEach(id => givenAgain.add(id));
 					// (what nothing shows yet counts for nothing: it is asked for first)
-					const fresh = new Map([...read.right].filter(([id]) => compared.get(id)?.of !== of(id) && (!commands || typeof shownBy.get(id) === 'object')));
+					const fresh = new Map([...read.right].filter(([id]) => (compared.get(id)?.of !== of(id) || again.has(id)) && (!commands || typeof shownBy.get(id) === 'object')));
 					const commandOf = (no: number) => {
 						const call = calls.find(c => c.no === no && c.isCommand);
 						return call && { what: call.what, before: neededBefore(call, calls).map(c => c.what), printed: call.text };
@@ -1100,7 +1104,7 @@ class OneAi {
 					const check = commands && !isCheckAsked && unseen.some(id => !isFact(id)) ? checkOf(ranBefore, calls) : undefined;
 					isCheckAsked ||= !!check;
 					mostAnswers += check ? 1 : 0;
-					return say || broken.length || missing.length || noProof.length || seenAsk.length || bare.length || check ? verdictAgain({ missing, broken, noProof, doubts: seenAsk, suspects: say, bare, check }) : undefined;
+					return say || broken.length || missing.length || noProof.length || seenAsk.length || bare.length || check ? verdictAgain({ missing, broken, noProof, doubts: seenAsk, suspects: say, bare, check, printed }) : undefined;
 				}
 			}, token);
 		} finally {
@@ -1880,7 +1884,7 @@ class OneAi {
 	}
 
 	/** What has to run once more before this one shows anything of the work as it is now. A text: why that comes to nothing. */
-	private async prepare(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken, all?: boolean): Promise<string | undefined> {
+	private async prepare(call: Pick<ILookCall, 'no' | 'what' | 'from' | 'fromToo'>, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken, all?: boolean): Promise<string | undefined> {
 		for (const { what, code, failed, seconds = TRY_SECONDS.usual } of neededBefore(call, calls, all)) {
 			if (token.isCancellationRequested) {
 				return STOPPED;
@@ -1902,7 +1906,7 @@ class OneAi {
 	 * AI-104: a file it needs is not there, and it was the first time: that says nothing of the work. Whatever made something
 	 * before it runs once more, and then this one. (A program that lacks a file after that lacks it because of the work.)
 	 */
-	private async withItsFiles(call: Pick<ILookCall, 'no' | 'what' | 'from'>, command: string, first: string, cases: readonly string[], seconds: number, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken): Promise<IProofRun | string> {
+	private async withItsFiles(call: Pick<ILookCall, 'no' | 'what' | 'from' | 'fromToo'>, command: string, first: string, cases: readonly string[], seconds: number, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken): Promise<IProofRun | string> {
 		const now = await this.onceMore(command, cases, seconds, ran, token);
 		const before = neededBefore(call, calls, true);
 		if (!missesFile(now.result.output, first, before) || before.every(c => ran.has(c.what))) {
@@ -1948,7 +1952,8 @@ class OneAi {
 				return { ...maker, no: call.no };
 			}
 			const times = await this.host.runCheck!(timesCommand(files), 10, token).catch(() => undefined);
-			if (!areWrittenSince(times?.output ?? '', files, maker.at)) {
+			const since = Math.min(maker.at, ...(call.fromToo ?? []).map(c => ran.get(c.what)?.call?.at ?? maker.at));
+			if (!areWrittenSince(times?.output ?? '', files, since)) {
 				return 'After the corrections the file that showed it was not written again';
 			}
 		}
@@ -1967,13 +1972,14 @@ class OneAi {
 		const why = result.notRun !== undefined ? `did not run: ${oneLine(result.notRun)}` : result.timedOut && !call.failed ? `did not come to an end: it was stopped after ${result.stoppedAfter ?? seconds} seconds`
 			: !result.timedOut && isBroken(result.output, result.exitCode) && !isBroken(call.text, call.code ?? 0) ? `cannot run: ${oneLine(cutMiddle(result.output.trim(), 300))}` : undefined;
 		// (what came out on the files from before the work is the same as ever)
-		return why ? `After the corrections the command that showed it ${why}` : { ...now, no: call.no, runs: call.runs, ...(call.old !== undefined ? { old: call.old } : {}), ...(call.from ? { from: maker ?? call.from } : {}) };
+		return why ? `After the corrections the command that showed it ${why}` : { ...now, no: call.no, runs: call.runs, ...(call.old !== undefined ? { old: call.old } : {}), ...(call.from ? { from: maker ?? call.from } : {}), ...(call.fromToo ? { fromToo: call.fromToo.map(c => ran.get(c.what)?.call ?? c) } : {}) };
 	}
 
-	/** AI-85: the run of the look in which these files were written. */
-	private async writtenBy(files: readonly IReadFile[], calls: readonly ILookCall[], token: CancellationToken): Promise<ILookCall | undefined> {
+	/** AI-85: the runs of the look in which these files were written. */
+	private async writtenBy(files: readonly IReadFile[], calls: readonly ILookCall[], token: CancellationToken): Promise<Pick<ILookCall, 'from' | 'fromToo'>> {
 		const r = files.length && calls.some(c => c.runs) ? await this.host.runCheck!(timesCommand(files), 10, token).catch(() => undefined) : undefined;
-		return writtenBy(r?.output ?? '', files, calls);
+		const by = writtenBy(r?.output ?? '', files, calls);
+		return by ? { from: by.at(-1), ...(by.length > 1 ? { fromToo: by.slice(0, -1) } : {}) } : {};
 	}
 
 	/** AI-85: what a command that runs something only read beside it, from files that nothing in it has made, and the final answer. */

@@ -71,11 +71,15 @@ const inIts = ({ folders }: IReadFile) => folders.map(f => `cd ${quoted(f)} && `
 /** Prints for each when it was written, in seconds; 0: it is not there. */
 export const timesCommand = (files: readonly IReadFile[]): string => files.map(f => `(${inIts(f)}${timeOf(f.path)}) 2>/dev/null || echo 0`).join('; ');
 
-/** The run in which all these files were written. `times`: what {@link timesCommand} printed. */
-export function writtenBy(times: string, files: readonly IReadFile[], calls: readonly ILookCall[]): ILookCall | undefined {
+/**
+ * The runs in which these files were written, in their order; undefined when one of the files is from none of them. `times`:
+ * what {@link timesCommand} printed. (AI-112: whoever compares two versions reads what two runs have written.)
+ */
+export function writtenBy(times: string, files: readonly IReadFile[], calls: readonly ILookCall[]): readonly ILookCall[] | undefined {
 	const all = [...times.matchAll(/^(\d+)\s*$/gm)].map(m => Number(m[1]));
 	const there = all.filter(t => t > 0);
-	return all.length !== files.length || !there.length ? undefined : calls.findLast(c => c.isCommand && c.runs && !c.from && there.every(t => t >= Math.floor(c.at / 1000) && t <= (c.until ?? c.at + c.ms) / 1000 + 1));
+	const by = there.map(t => calls.findLast(c => c.isCommand && c.runs && !c.from && t >= Math.floor(c.at / 1000) && t <= (c.until ?? c.at + c.ms) / 1000 + 1));
+	return all.length !== files.length || !by.length || by.includes(undefined) ? undefined : calls.filter(c => by.includes(c));
 }
 
 /** The run of `at` has written all of them anew. */
@@ -237,15 +241,15 @@ function isLook(command: string): boolean {
  * built the program, made what this one names, or work in the same temporary folder. In their order. `all`: whatever made
  * something, when a file is missing and no words say who made it.
  */
-export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from'>, calls: readonly ILookCall[], all?: boolean): readonly ILookCall[] {
+export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from' | 'fromToo'>, calls: readonly ILookCall[], all?: boolean): readonly ILookCall[] {
 	const needed = new Set<ILookCall>();
-	const add = (of: Pick<ILookCall, 'no' | 'what' | 'from'>) => {
+	const add = (of: Pick<ILookCall, 'no' | 'what' | 'from' | 'fromToo'>) => {
 		for (const c of calls) {
-			if (!c.isCommand || c.no >= of.no || needed.has(c) || c.what === call.what || c.failed && c !== of.from) {
+			if (!c.isCommand || c.no >= of.no || needed.has(c) || c.what === call.what || c.failed && c !== of.from && !of.fromToo?.includes(c)) {
 				continue;
 			}
 			const own = pathsIn(c.what);
-			if (c === of.from || !isLook(c.what) && (all || own.some(p => names(of.what, p))) || !own.length && buildsProgram(c.what) || pathsMade(c.what).some(p => names(of.what, p))) {
+			if (c === of.from || of.fromToo?.includes(c) || !isLook(c.what) && (all || own.some(p => names(of.what, p))) || !own.length && buildsProgram(c.what) || pathsMade(c.what).some(p => names(of.what, p))) {
 				needed.add(c);
 				add(c);
 			}

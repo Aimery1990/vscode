@@ -47,7 +47,9 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 			const files = filesRead(`cd "${folder}" && cat old.json new.json none.json`);
 			assert.strictEqual(files.length, 3);
 			const calls = [callOf(1, 'node a.js', { at: now - 5000, until: now - 4000 }), callOf(2, 'node b.js', { at: now - 1000, until: now + 2000 }), callOf(3, 'cat b.js', { runs: false, at: now - 1000, until: now + 2000 })];
-			assert.deepStrictEqual([files, files.slice(1), files.slice(2)].map(f => writtenBy(sh(timesCommand(f)), f, calls)?.no), [undefined, 2, undefined], 'all of them were written in one run');
+			assert.deepStrictEqual([files, files.slice(1), files.slice(2)].map(f => writtenBy(sh(timesCommand(f)), f, calls)?.map(c => c.no)), [undefined, [2], undefined], 'every one of them was written in a run of its own');
+			// (AI-112: the old version ran, then the finished work: each has written its results)
+			assert.deepStrictEqual(writtenBy(sh(timesCommand(files)), files, [callOf(1, 'node a.js', { at: now - 3_601_000, until: now - 3_599_000 }), ...calls.slice(1)])?.map(c => c.no), [1, 2]);
 			assert.deepStrictEqual([files, files.slice(1), files.slice(2)].map(f => areWrittenSince(sh(timesCommand(f)), f, now - 1000)), [false, true, false]);
 		});
 	});

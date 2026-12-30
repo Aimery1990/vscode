@@ -62,6 +62,44 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.match(evidence[2]!, /^Press stop\.\n\(The check ran this at [^)]*\)\nread_file help\.md$/);
 	});
 
+	test('AI-112: a quote that only points at the place: the lines meant are taken from there', async () => {
+		const run = async (quote: string, output: string, command = 'node cases.js') => {
+			const texts: string[] = [];
+			const { b } = bench({
+				work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+				look: (_user, n) => n ? { right: [{ case: '1.1', call: 1, quote }, { case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, REST] } : act(attempt(command), read('help.md')),
+				compare: user => { texts.push(user); return { other: [] }; }
+			}, { runCheck: async () => ({ exitCode: 0, output: `${output}\nstops: true`, ms: 10, changed: [] }) });
+			await b.run(runOneAi);
+			return { looks: b.count('look'), got: b.store.events.flatMap(e => e.e === 'got' && e.id === 'T1/S1/C1' ? [e.evidence?.split('\n(')[0]] : [])[0], asked: b.count('look') > 2 ? b.readBy('look', 2) : '' };
+		};
+		// (the command names the case, and what ran for it stands below)
+		const heads = 'echo "case 1.1:"; node a.js; echo "case 1.1b (late):"; node a.js late; echo "case 2.1:"; node b.js';
+		assert.deepStrictEqual(await run('case 1.1:', 'case 1.1:\nAnn | Bo\ncase 1.1b (late):\nBo\ncase 2.1:', heads), { looks: 2, got: 'case 1.1:\nAnn | Bo\ncase 1.1b (late):\nBo', asked: '' });
+		assert.deepStrictEqual((await run('case 1.1b (late):', 'case 1.1:\nAnn | Bo\ncase 1.1b (late):\nBo\ncase 2.1:', heads)).looks, 2);
+		assert.deepStrictEqual(await run('OK', 'test_play ... ok\n----\nRan 2 tests in 0.001s\n\nOK'), { looks: 2, got: 'Ran 2 tests in 0.001s\nOK', asked: '' });
+		// (nothing stands there, or it says that it went wrong)
+		for (const [quote, output, why, command] of [['case 1.1:', 'case 1.1:\ncase 2.1:', /- 1\.1: /, heads], ['case 1.1:', 'case 1.1:\nFAILED: no player\ncase 2.1:', /- 1\.1: /, heads], ['OK', 'Ran 0 tests in 0.000s\n\nOK', /- 1\.1: "OK" stands in nearly every output/], ['OK', 'OK', /- 1\.1: "OK" stands in nearly every output/]] as const) {
+			assert.match((await run(quote, output, command)).asked, why);
+		}
+	});
+
+	test('AI-112: whoever compares saw nothing in a line, and the check gives the same line again: it is read once more, and nothing runs again', async () => {
+		const run = async (...unseen: string[][]) => {
+			const texts: string[] = [];
+			const { b, ran } = bench({
+				work: [act(write('player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+				look: (_user, n) => n ? { right: [{ case: '1.1', call: 1, quote: 'plays: true' }, { case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, REST] } : act(attempt(CHECK), read('help.md')),
+				compare: user => { texts.push(user); return { other: [], nothing_seen: unseen[texts.length - 1] ?? [] }; }
+			});
+			const { finalText } = await b.run(runOneAi);
+			return { finalText, ran, looks: b.count('look'), cases: texts.map(t => [...t.matchAll(/^\d+\.\d+$/gm)].map(m => m[0])) };
+		};
+		assert.deepStrictEqual(await run(['2.1']), { finalText: 'It plays now.', ran: [CHECK], looks: 3, cases: [['1.1', '2.1', '2.2', '3.1'], ['2.1']] });
+		const never = await run(['2.1'], ['2.1'], ['2.1']);
+		assert.deepStrictEqual([never.looks, never.cases.length, /Not checked:\n- The button stops it/.test(never.finalText)], [3, 2, true], 'once');
+	});
+
 	test('AI-104: as before, seen in a run of its own on a copy of the old files: both results are copied from what that command printed, and stand with the case', async () => {
 		const [copy, both] = ['git archive HEAD | tar -x -C /tmp/was104', '(cd /tmp/was104 && node quiz.js old); node quiz.js new'];
 		const run = async (...says: object[]) => {

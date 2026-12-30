@@ -199,11 +199,13 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 		], [nowhere, nowhere, nowhere, nowhere, [1, 'case 1.1: weight: 2 kg']]);
 	});
 
-	test('AI-95: of the heading that the command prints itself he is told to quote what stands below it', () => {
-		const why = (of: string, out: string) => evidenceFor({ call: 1, quote: `case ${of} board:` }, [callOf(1, 'echo "case 2.1 board:"; node board.js; echo "case 2.2 board:"', out)], { isFact: false, isRight: true, of });
-		const out = 'case 2.1 board:\nAnn here since 08:00\ncase 2.2 board:';
-		assert.match(String(why('2.1', out)), /^this is only the heading .* below it$/);
-		assert.strictEqual(why('2.2', out), 'the line stands in the command itself: nothing ran for it');
+	test('AI-95: of the heading that the command prints itself he is told to quote what stands below it; AI-112: with ":" at its end it is read with the lines below it', () => {
+		const why = (quote: string, end: string) => evidenceFor({ call: 1, quote }, [callOf(1, `echo "case 2.1 the board${end}"; node board.js; echo "case 2.2 the board${end}"`, `case 2.1 the board${end}\nAnn here since 08:00\ncase 2.2 the board${end}`)], { isFact: false, isRight: true, of: quote.split(' ')[1] });
+		assert.match(String(why('case 2.1 the board', '')), /^this is only the heading .* below it$/);
+		assert.deepStrictEqual(['case 2.1 the board', 'case 2.1 the board:'].map(q => nameOf(why(q, ':')) as unknown), Array(2).fill([1, 'case 2.1 the board:\nAnn here since 08:00']));
+		for (const end of ['', ':']) {
+			assert.strictEqual(why('case 2.2 the board', end), 'the line stands in the command itself: nothing ran for it');
+		}
 	});
 
 	test('the value of another row is not its value, and one that was left out in between is', () => {
