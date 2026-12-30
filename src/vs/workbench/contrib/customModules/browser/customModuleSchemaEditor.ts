@@ -323,6 +323,42 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		}));
 	}
 
+	/** UI-265: the components as last drawn, for a panel whose owner (the workflow canvas) changes them: results of a run, an AI edit. */
+	private _drawnComponents: { readonly input: CustomModuleSchemaEditorInput; readonly fields: ICustomField[]; readonly shown: Map<string, { readonly field: ICustomField; readonly content: string }> } | undefined;
+
+	private _noteDrawnComponents(input: CustomModuleSchemaEditorInput, fields: ICustomField[]): void {
+		this._drawnComponents = { input, fields, shown: new Map(fields.map(field => [field.id, { field, content: JSON.stringify(field) }])) };
+	}
+
+	/** Draws only the components that are different now; false: nothing is drawn yet, the whole panel has to be. */
+	private _takeHostChanges(input: CustomModuleSchemaEditorInput): boolean {
+		const drawn = this._drawnComponents, next = input.draftModule?.fields;
+		if (!input.isFlowchartNodeMode || !input.draftModule || !next || !this._showOutsideChanges || drawn?.input !== input || !this._activeModule || this._activeModule.id !== input.draftModule.id || !next.length || !drawn.shown.size) {
+			return false;
+		}
+		if (this._activeModule !== input.draftModule) {
+			// the canvas was read again and made a new one: what is drawn works with the one it has
+			input.draftModule = Object.assign(this._activeModule, input.draftModule);
+		}
+		const now = new Map(next.map(f => [f.id, f]));
+		const added = next.filter(f => !drawn.shown.has(f.id)).map(f => f.id), removed = [...drawn.shown.keys()].filter(id => !now.has(id));
+		const changed = next.filter(f => {
+			const was = drawn.shown.get(f.id);
+			return was && (was.field !== f && f.id !== 'title' || was.content !== JSON.stringify(f));
+		}).map(f => f.id);
+		const order = (ids: string[]) => ids.filter(id => now.has(id) && drawn.shown.has(id)).join('\n');
+		const reordered = order([...now.keys()]) !== order([...drawn.shown.keys()]);
+		if (next !== drawn.fields) {
+			drawn.fields.splice(0, drawn.fields.length, ...next);
+			input.draftModule.fields = drawn.fields;
+		}
+		this._noteDrawnComponents(input, drawn.fields);
+		if (changed.length || added.length || removed.length || reordered) {
+			this._showOutsideChanges({ keys: [], changed, added, removed, reordered, kept: [] });
+		}
+		return true;
+	}
+
 	/** UI-265: shows what {@link _takeOutsideChanges} took over (set by the last render). */
 	private _showOutsideChanges?: (merge: ITemplateLiveMerge) => void;
 	/** UI-265: draws the reusable classes of the toolbox again when they have changed. */
@@ -472,6 +508,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		this._inputDraftSub = undefined;
 		await super.setInput(input, options, context, token);
 		this._inputDraftSub = input.onDidUpdateExternalDraft(async (focusFieldId) => {
+			if (!focusFieldId && this._takeHostChanges(input)) {
+				return;
+			}
 			if (input.draftModule) {
 				this._activeModule = input.draftModule;
 			}
@@ -966,6 +1005,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		clearNode(this._container);
 
 		this._showOutsideChanges = undefined;
+		this._drawnComponents = undefined;
 		this._heldSettings.clear();
 		if (input.draftModule) {
 			this._activeModule = input.draftModule;
@@ -17153,6 +17193,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			positionRefreshers.forEach(f => f());
 			referenceChipRefreshers.forEach(f => { try { f(); } catch { } });
 		};
+		this._noteDrawnComponents(input, fields);
 		if (this._isTracked(input) && !input.tracking) {
 			const disk = allWorkspaceModules.find(m => m.id.toLowerCase() === activeMod.id.toLowerCase());
 			input.tracking = { base: JSON.parse(JSON.stringify(disk ?? activeMod)), clean: JSON.parse(JSON.stringify(activeMod)) };

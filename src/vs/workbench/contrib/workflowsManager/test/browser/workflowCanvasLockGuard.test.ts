@@ -135,7 +135,7 @@ suite('WorkflowCanvasSyncController: outside changes of an open canvas (CI-100)'
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	const file = URI.from({ scheme: Schemas.inMemory, path: '/ws/WS-0009/.agents/workflow_flowchart.json' });
-	let host: ICanvasSyncHost & { mem: { nodes: { id: string; label: string }[]; links: unknown[]; locked?: boolean }; reloads: number; saves: boolean[]; pending: boolean };
+	let host: ICanvasSyncHost & { mem: { nodes: { id: string; label: string }[]; links: unknown[]; locked?: boolean }; reloads: number; saves: boolean[]; pending: boolean; typedIn?: string };
 	let ctl: WorkflowCanvasSyncController;
 	let seq = 0;
 
@@ -157,7 +157,9 @@ suite('WorkflowCanvasSyncController: outside changes of an open canvas (CI-100)'
 			isSubWorkflow: () => false,
 			data: () => h.mem,
 			hasPendingSave: () => h.pending,
-			hasActiveInlineEditor: () => false,
+			typedIn: undefined as string | undefined,
+			hasActiveInlineEditor: () => !!h.typedIn,
+			inlineEditedNodeIds: () => h.typedIn ? [h.typedIn] : [],
 			reloadFromDisk: async () => {
 				h.reloads++;
 				h.mem = JSON.parse((await fileService.readFile(fileUri)).value.toString());
@@ -209,6 +211,37 @@ suite('WorkflowCanvasSyncController: outside changes of an open canvas (CI-100)'
 		assert.strictEqual(host.reloads, 0);
 		assert.strictEqual(host.pending, false, 'the scheduled save is cancelled');
 		assert.deepStrictEqual(host.saves, []);
+	});
+
+	test('brought back from outside to what this canvas wrote before: shown like any other change (UI-265)', async () => {
+		await host.saveNow(false);
+		const before = JSON.parse(JSON.stringify(host.mem));
+		await writeOutside({ nodes: [{ id: 'a', label: 'A' }, { id: 'x', label: 'From AI' }], links: [] });
+		await ctl.checkDisk();
+		await writeOutside(before);
+		assert.strictEqual(await ctl.checkDisk(), false);
+		assert.deepStrictEqual([host.reloads, host.mem.nodes.length], [2, 1]);
+	});
+
+	test('checked in the middle of an own write: no change from outside (UI-265)', async () => {
+		host.mem.nodes[0].label = 'mine';
+		let checked: Promise<boolean> | undefined;
+		await ctl.writeOwn(async () => {
+			await writeOutside(host.mem);
+			checked = ctl.checkDisk();
+			await new Promise(r => setTimeout(r, 20));
+		});
+		assert.deepStrictEqual([await checked, host.reloads], [true, 0]);
+	});
+
+	test('typing in a node: a change elsewhere is shown, a change of this node asks (UI-265)', async () => {
+		host.typedIn = 'a';
+		await writeOutside({ nodes: [{ id: 'a', label: 'A' }, { id: 'x', label: 'From AI' }], links: [] });
+		await ctl.checkDisk();
+		assert.deepStrictEqual([host.reloads, ctl.isConflictPending()], [1, false]);
+		await writeOutside({ nodes: [{ id: 'a', label: 'AI' }, { id: 'x', label: 'From AI' }], links: [] });
+		await ctl.checkDisk();
+		assert.deepStrictEqual([host.reloads, ctl.isConflictPending()], [1, true]);
 	});
 
 	test('a locked canvas reloads outside changes (it has no edits of its own)', async () => {

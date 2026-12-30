@@ -17,12 +17,13 @@
 import { $, addDisposableListener, append, isHTMLElement, isSVGElement } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
-import { dirname } from '../../../../base/common/resources.js';
+import { dirname, isEqual } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileChangeType, IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { ICanvasLock, applyCanvasLock, canonicalCanvas, decideExternalCanvasChange, readCanvasLock } from '../common/workflowCanvasLock.js';
+import { sameContent } from '../common/canvasHistory.js';
 import { canvasTicketFolderOf, readCanvasTicketId, setCanvasLockFile } from './workflowCanvasLockGuard.js';
 
 /** What the canvas editor gives the controller. */
@@ -39,6 +40,8 @@ export interface ICanvasSyncHost {
 	hasPendingSave(): boolean;
 	/** The user is typing in an inline node editor. */
 	hasActiveInlineEditor(): boolean;
+	/** UI-265: the nodes the inline editors belong to (`undefined`: not known). */
+	inlineEditedNodeIds?(): readonly string[] | undefined;
 	/** Re-reads the file and redraws the canvas (local edits are dropped). */
 	reloadFromDisk(): Promise<void>;
 	/** Writes the in-memory canvas now (skipping the outside-change check once when `force`). */
@@ -124,6 +127,31 @@ export class WorkflowCanvasSyncController implements IDisposable {
 		WorkflowCanvasSyncController._shared.set(key, { disk, mem: this._canonical(this._host.data()), own: prev ? [...prev.own] : [] });
 	}
 
+	/** By file: the own write that is under way, and how many there were (UI-265). */
+	private static readonly _writing = new Map<string, Promise<void>>();
+	private static readonly _writes = new Map<string, number>();
+
+	/** Writes the in-memory canvas to its file with `write`, known as an own write from the start. */
+	async writeOwn(write: () => Promise<unknown>): Promise<void> {
+		const key = this._key();
+		if (!key) {
+			await write();
+			return;
+		}
+		const all = WorkflowCanvasSyncController._writing;
+		const done = write().then(() => this.recordOwnWrite());
+		const settled = done.catch(() => { });
+		all.set(key, settled);
+		WorkflowCanvasSyncController._writes.set(key, (WorkflowCanvasSyncController._writes.get(key) ?? 0) + 1);
+		try {
+			await done;
+		} finally {
+			if (all.get(key) === settled) {
+				all.delete(key);
+			}
+		}
+	}
+
 	/** The canvas wrote its in-memory content to the file (its own write). */
 	recordOwnWrite(): void {
 		const key = this._key();
@@ -142,6 +170,16 @@ export class WorkflowCanvasSyncController implements IDisposable {
 	 */
 	hasLocalEdits(): boolean {
 		return this._host.hasPendingSave() || this._host.hasActiveInlineEditor();
+	}
+
+	/** UI-265: somebody is typing in a node, and the change from outside is somewhere else: it is shown around the typing. */
+	private _editedNodesUntouched(before: string, after: string): boolean {
+		const ids = this._host.inlineEditedNodeIds?.();
+		const nodeOf = (canvas: string, id: string) => (JSON.parse(canvas).nodes as { id?: string }[]).find(n => n.id === id);
+		return !!ids?.length && ids.every(id => {
+			const now = nodeOf(after, id);
+			return !!now && sameContent(nodeOf(before, id), now);
+		});
 	}
 
 	isLocked(): boolean {
@@ -174,6 +212,12 @@ export class WorkflowCanvasSyncController implements IDisposable {
 				}
 			}));
 		} catch { /* no watcher: changes are still found before the next save */ }
+		// UI-265: what this window itself writes (an AI tool, a run) is known at once; the watcher can take seconds
+		this._watch.add(this._host.fileService.onDidRunOperation(e => {
+			if (isEqual(e.resource, fileUri) || isEqual(e.target?.resource, fileUri)) {
+				this._scheduleCheck();
+			}
+		}));
 		this._watch.add(this._host.fileService.onDidFilesChange(e => {
 			if (e.contains(fileUri, FileChangeType.UPDATED, FileChangeType.ADDED)) {
 				this._scheduleCheck();
@@ -218,16 +262,36 @@ export class WorkflowCanvasSyncController implements IDisposable {
 	 * content this canvas knows (saving may go on), false when it changed outside (the canvas reloaded or asks).
 	 */
 	async checkDisk(): Promise<boolean> {
-		const disk = await this._readDisk();
+		const key = this._key() ?? '';
+		let disk: { parsed: unknown } | undefined, writes: number | undefined;
+		do {
+			// UI-265: an own write that is under way is not taken for a change from outside
+			await WorkflowCanvasSyncController._writing.get(key);
+			writes = WorkflowCanvasSyncController._writes.get(key);
+			disk = await this._readDisk();
+		} while (WorkflowCanvasSyncController._writing.has(key) || WorkflowCanvasSyncController._writes.get(key) !== writes);
 		const state = this._state();
 		if (!disk || !state) {
 			return true;
 		}
-		const diskCanonical = this._canonical(disk.parsed);
+		let diskCanonical = this._canonical(disk.parsed);
+		let own = state.own;
+		if (diskCanonical !== state.disk && own.includes(diskCanonical)) {
+			// UI-265: a content this canvas wrote earlier. Either its later write is still on the way, or somebody else has brought
+			// the canvas back to it (an AI that removes the node it added): then it is a change like any other.
+			const known = state.disk;
+			await this._host.settleWrites();
+			disk = await this._readDisk();
+			if (!disk || this._state() !== state || state.disk !== known) {
+				return true;
+			}
+			diskCanonical = this._canonical(disk.parsed);
+			own = [];
+		}
 		const action = decideExternalCanvasChange({
 			diskCanonical,
-			knownCanonicals: [state.disk, ...state.own],
-			hasLocalEdits: this.hasLocalEdits(),
+			knownCanonicals: [state.disk, ...own],
+			hasLocalEdits: this.hasLocalEdits() && (this._host.hasPendingSave() || !this._editedNodesUntouched(state.disk, diskCanonical)),
 			canvasLocked: this.isLocked()
 		});
 		if (action === 'ignore') {
