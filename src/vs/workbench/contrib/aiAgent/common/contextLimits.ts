@@ -24,10 +24,11 @@ export const REQUEST_MAX_CONTEXT = 0.85;
 /**
  * AI-98: where a run folds unless its server can read less (tokens), whatever the model. It was 40k, to keep a step cheap, but nearly
  * all of a request is read from the cache for little, and a fold costs its notes (most of a minute), a new start without the cache,
- * and all that has to be read again. 12 real runs played again (about 4,000 calls): 201 folds at 40k, 33 at 150k; the text to change
- * was gone from the request 246 times and 77 times. A run that folded at 40k read the same files for 35 minutes and changed nothing.
+ * and all that has to be read again. 12 real runs played again (about 4,000 calls): 201 folds at 40k, 33 at 150k, 22 at 200k, 13 at
+ * 250k; the text to change was gone from the request 246, 77, 57 and 40 times; each of the last two steps costs about a tenth more.
+ * A run that folded at 40k read the same files for 35 minutes and changed nothing.
  */
-export const DEFAULT_FOLD_AT_TOKENS = 150_000;
+export const DEFAULT_FOLD_AT_TOKENS = 200_000;
 
 /**
  * AI-98: the context (tokens) the limits of a run are parts of, and a line about it for the log. `reported`: what the user's own

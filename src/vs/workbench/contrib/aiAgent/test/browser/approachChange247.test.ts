@@ -448,12 +448,12 @@ suite('CI-247 change the approach and go on', () => {
 	const sizeOf = (r: IRecordedRequest) => Math.ceil(JSON.stringify(r.body).length / 3.5);
 	const foldedAt = (transport: FakeLlmTransport) => transport.requests.flatMap((r, i) => isNotes(r) && i ? [sizeOf(transport.requests[i - 1])] : []);
 
-	test('AI-98: every model folds at 150k tokens, paid or on the own server, however much it can read; a server that reports less: inside that; what the card says goes first; its log says so', async () => {
+	test('AI-98: every model folds at 200k tokens, paid or on the own server, however much it can read; a server that reports less: inside that; what the card says goes first; its log says so', async () => {
 		const line = (logged: readonly IRunLogRaw[]) => logged.map(l => String(l.line.text ?? '')).filter(text => text.startsWith('Context size'));
 		for (const [o, most, says] of [
-			[{}, 150_000, 'Context size: 150,000 tokens (Default).'],
-			[{ own: true }, 150_000, 'Context size: 150,000 tokens (Default).'],
-			[{ own: true, models: [{ id: 'big', max_model_len: 1_000_000 }] }, 150_000, 'Context size: 150,000 tokens (Default).'],
+			[{}, 200_000, 'Context size: 200,000 tokens (Default).'],
+			[{ own: true }, 200_000, 'Context size: 200,000 tokens (Default).'],
+			[{ own: true, models: [{ id: 'big', max_model_len: 1_000_000 }] }, 200_000, 'Context size: 200,000 tokens (Default).'],
 			[{ own: true, models: [{ id: 'big', max_model_len: 128_000 }] }, 76_800, 'Context size: inside the 128,000 tokens that the model can read, as its server says.'],
 			[{ config: { agentContextTokens: 60_000 } }, 60_000, 'Context size: 60,000 tokens (set on the card).'],
 			[{ config: { agentContextTokens: 300_000 } }, 300_000, 'Context size: 300,000 tokens (set on the card).'],

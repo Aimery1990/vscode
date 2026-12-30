@@ -177,7 +177,7 @@ suite('CI-254 the log of an AI Agent run', () => {
 		const shown = midway.slice(midway.indexOf('## Steps in time order')).split('\n').filter(l => /^(\*\*Step|> )/.test(l))
 			.map(l => l.replace(/^\*\*Step (\d+)\*\* · (.+?) · .*$/, '$1 $2').replace(/^> [\d:]+ /, ''));
 		assert.deepStrictEqual(shown, [
-			'Context size: 150,000 tokens (Default).',
+			'Context size: 200,000 tokens (Default).',
 			'Begins with item 1: Read the code',
 			'1 item 1: Read the code',
 			'2 item 1: Read the code',

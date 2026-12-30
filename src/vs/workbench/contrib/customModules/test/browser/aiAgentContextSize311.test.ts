@@ -34,7 +34,7 @@ suite('AI Agent settings form: Context size', () => {
 		withForm({ agentGoal: 'x' }, {}, ({ form, box, count, state }) => {
 			assert.deepStrictEqual([state(), box.placeholder, box.type, box.min, box.max], [['', true, ''], String(DEFAULT_FOLD_AT_TOKENS), 'number', '50000', '']);
 			const field = box.closest('.ai-agent-field')!.textContent!;
-			assert.ok(field.includes('Default (150,000 tokens)') && field.includes('How much the AI keeps in mind') && !/auto/i.test(field), field);
+			assert.ok(field.includes('Default (200,000 tokens)') && field.includes('How much the AI keeps in mind') && !/auto/i.test(field), field);
 			assert.ok(!form.querySelector<HTMLElement>('.ai-agent-limit')!.contains(box));
 			assert.strictEqual(count(), 0);
 		});
@@ -49,7 +49,7 @@ suite('AI Agent settings form: Context size', () => {
 			tick.click();
 			assert.deepStrictEqual([saved(), state()], [undefined, ['', true, '']]);
 			tick.click();
-			assert.deepStrictEqual([saved(), state()], [DEFAULT_FOLD_AT_TOKENS, ['150000', false, '']], 'no tick: the number stands there to be changed');
+			assert.deepStrictEqual([saved(), state()], [DEFAULT_FOLD_AT_TOKENS, ['200000', false, '']], 'no tick: the number stands there to be changed');
 			type(box, '5000000');
 			assert.strictEqual(saved(), 5_000_000, 'as large as the user likes');
 			type(box, '');

@@ -14,10 +14,10 @@ import { contextSizeOf, DEFAULT_FOLD_AT_TOKENS } from '../../common/contextLimit
 suite('AI-98 context size', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('150k tokens for every model; less only when the server reports less; a name that says small keeps the usual limits', () => {
+	test('200k tokens for every model; less only when the server reports less; a name that says small keeps the usual limits', () => {
 		const of = (model: string, reported?: number, providerId = 'custom-openai') => { const { tokens, says } = contextSizeOf({ providerId, model }, reported); return [tokens, says]; };
-		const DEFAULT = [250_000, 'Context size: 150,000 tokens (Default).'];
-		assert.deepStrictEqual([of('qwen4-max'), of('claude-haiku-5-5', undefined, 'anthropic'), of('gpu-llm'), of('gpu-llm', 1_048_576), of('gpu-llm', 250_000)], [DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT]);
+		const DEFAULT = [200_000 / 0.6, 'Context size: 200,000 tokens (Default).'];
+		assert.deepStrictEqual([of('qwen4-max'), of('claude-haiku-5-5', undefined, 'anthropic'), of('gpu-llm'), of('gpu-llm', 1_048_576), of('gpu-llm', 400_000)], [DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT]);
 		assert.deepStrictEqual(of('gpu-llm', 32_768), [32_768, 'Context size: inside the 32,768 tokens that the model can read, as its server says.']);
 		assert.deepStrictEqual(of('moonshot-v1-8k'), [undefined, 'Context size: small, as the name of the model says.']);
 		assert.deepStrictEqual([of('mine-32k', 1_000_000), of('mine-32k', 32_768)[0]], [DEFAULT, 32_768], 'what the server reports counts more than the name');
@@ -27,7 +27,7 @@ suite('AI-98 context size', () => {
 		const foldsAt = (model: string, picked: number, reported?: number) => { const { tokens, says } = contextSizeOf({ providerId: 'custom-openai', model }, reported, picked); return [Math.round(tokens! * 0.6), says]; };
 		assert.deepStrictEqual([foldsAt('qwen4-max', 900_000), foldsAt('moonshot-v1-8k', 60_000), foldsAt('gpu-llm', 200_000, 262_144)], [900_000, 60_000, 200_000].map(n => [n, `Context size: ${n / 1000},000 tokens (set on the card).`]));
 		assert.deepStrictEqual(foldsAt('gpu-llm', 250_000, 262_144), [222_822, 'Context size: 222,822 tokens, not the 250,000 set on the card: its server says that the model can read 262,144.']);
-		assert.deepStrictEqual(foldsAt('gpu-llm', 0), [150_000, 'Context size: 150,000 tokens (Default).']);
+		assert.deepStrictEqual(foldsAt('gpu-llm', 0), [200_000, 'Context size: 200,000 tokens (Default).']);
 	});
 
 	test('the setting: Default when nothing is set; the ticket wins over the template, with Default too; at least 50,000, as large as the user likes', () => {
