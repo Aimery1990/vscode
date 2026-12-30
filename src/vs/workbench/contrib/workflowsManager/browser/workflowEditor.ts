@@ -33,7 +33,7 @@ import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyage
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { copyFullTextToClipboard } from './canvasCopy.js';
 import { localize } from '../../../../nls.js';
@@ -77,6 +77,8 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetailEditor.js';
+import { followAnchor, KeptTicketPages } from '../../workspacesExplorer/browser/keptTicketPages.js';
+import { TicketPagesEditor } from '../../workspacesExplorer/browser/ticketPagesEditor.js';
 import { readRememberedTicketView, rememberTicketView, renderTicketViewSwitch, TICKET_VIEW_SWITCH_CSS } from '../../workspacesExplorer/browser/ticketViewSwitch.js';
 import { TicketView } from '../../workspacesExplorer/common/ticketBoardModel.js';
 import { MainWorkspaceViewPane } from '../../workspacesExplorer/browser/workspacesExplorerPane.js';
@@ -836,6 +838,7 @@ export class WorkflowEditor extends EditorPane {
 	private _viewMode: 'flowchart' | 'fields' = 'flowchart';
 	private _fieldsViewContainerEl?: HTMLElement;
 	private _embeddedDetailEditor?: EntityDetailEditor;
+	private readonly _embeddedPage = this._register(new MutableDisposable<DisposableStore>());
 	private _floatingZoomBarEl?: HTMLElement;
 	private _floatingPythonEnvBtn?: HTMLElement;
 	private _isFloatingToolbarExpanded: boolean = false;
@@ -1626,6 +1629,7 @@ export class WorkflowEditor extends EditorPane {
 			this._displayInspectorTitleText = null;
 			this._displayInspectorCardsContainer = null;
 		}
+		this._embeddedPage.clear();
 		this._contentDisposables.clear();
 		if (this._container) {
 			clearNode(this._container);
@@ -1677,7 +1681,7 @@ export class WorkflowEditor extends EditorPane {
 			this._pipelinePanelEl = undefined;
 		}
 
-		this._embeddedDetailEditor = undefined;
+		this._embeddedPage.clear();
 		this._contentDisposables.clear();
 		clearNode(this._container);
 
@@ -2596,23 +2600,28 @@ export class WorkflowEditor extends EditorPane {
 
 		if (isFields && this._workflowUri && this._fieldsViewContainerEl) {
 			const wfName = (this.input as WorkflowEditorInput)?.workflowName || this._workflowUri.path.split('/').filter(Boolean).pop() || 'Workflow';
-			if (!this._embeddedDetailEditor) {
-				this._embeddedDetailEditor = this._contentDisposables.add(
-					this._instantiationService.createInstance(EntityDetailEditor, this.group)
-				);
-				this._embeddedDetailEditor.mountEmbeddedInWorkflow(
-					this._fieldsViewContainerEl,
-					this._workflowUri,
-					wfName,
-					() => this._setViewMode('flowchart')
-				);
-			} else {
-				this._embeddedDetailEditor.updateEmbeddedEntity(this._workflowUri, wfName, true);
+			const input = this.input;
+			const uri = this._workflowUri;
+			if (!this._embeddedDetailEditor && input) {
+				// UI-264: the page is kept while the tab is open: it comes back as it was left
+				const anchor = this._fieldsViewContainerEl;
+				const pages = KeptTicketPages.of<EntityDetailEditor>(this.group);
+				const { page } = pages.show(input, anchor, slot => {
+					slot.classList.add('workflow-ticket-page');
+					const created = this._instantiationService.createInstance(EntityDetailEditor, this.group);
+					created.mountEmbeddedInWorkflow(slot, uri, wfName, () => this._setViewMode('flowchart'));
+					return created;
+				});
+				this._embeddedDetailEditor = page;
+				const shown = this._embeddedPage.value = new DisposableStore();
+				shown.add(toDisposable(() => {
+					pages.hide(page);
+					this._embeddedDetailEditor = undefined;
+				}));
+				shown.add(followAnchor(anchor, () => pages.layout()));
 			}
 		} else if (!isFields) {
-			if (this._embeddedDetailEditor) {
-				this._embeddedDetailEditor.setEmbeddedVisible(false);
-			}
+			this._embeddedPage.clear();
 			this._renderNodes();
 			this._drawLinks();
 		}
@@ -11804,7 +11813,7 @@ export class WorkflowEditor extends EditorPane {
 			existing.updatePreviewModule(mod);
 			const existingGroup = this._editorGroupService.groups.find(g => g.contains(existing));
 			const pane = await this._editorService.openEditor(existing, { pinned: true, preserveFocus: true }, existingGroup?.id ?? this._outlineSideGroup());
-			if (pane instanceof EntityDetailEditor) {
+			if (pane instanceof TicketPagesEditor) {
 				await pane.refreshPreviewModule(mod);
 			}
 			input = existing;
@@ -12000,7 +12009,7 @@ export class WorkflowEditor extends EditorPane {
 		let flashed: HTMLElement | undefined;
 		const tick = () => {
 			const pane = this._editorService.visibleEditorPanes.find(p => p.input === input);
-			const root = pane instanceof EditorPane ? pane.getContainer() : undefined;
+			const root = pane instanceof TicketPagesEditor ? pane.pageElement : pane instanceof EditorPane ? pane.getContainer() : undefined;
 			const card = root ? findElementWithFieldId(root, fieldId) : undefined;
 			if (card && root) {
 				const view = root.getBoundingClientRect();

@@ -49,6 +49,7 @@ import { WorkspacesExplorerViewPaneContainer } from './workspacesExplorerViewlet
 import { MainWorkspaceViewPane } from './workspacesExplorerPane.js';
 import { EntityDetailEditor } from './entityDetailEditor.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
+import { TicketPagesEditor } from './ticketPagesEditor.js';
 import { setComponentCardPreviewFactory } from '../../customModules/browser/componentCardPreview.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import './tools/ticketTools.contribution.js';
@@ -523,7 +524,7 @@ CommandsRegistry.registerCommand({
 // --- Register Entity Detail Editor ---
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(
-		EntityDetailEditor,
+		TicketPagesEditor,
 		EntityDetailEditor.ID,
 		localize('entityDetailEditor', "Entity Detail")
 	),
