@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { classifyCommand } from '../commandKind.js';
+import { THEY_WAITED } from '../commandUseText.js';
 import { readRunCommand } from '../sameFailure.js';
 import { buildsProgram, isTemporary } from './builtProgram.js';
 import type { ILookCall } from './evidence.js';
@@ -229,4 +230,21 @@ export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from'>, call
 	add(call);
 	// (the same line twice: once is enough)
 	return [...needed].sort((a, b) => a.no - b.no).filter((c, i, all) => all.findIndex(x => x.what === c.what) === i);
+}
+
+// ----- what never ends -----
+
+/**
+ * AI-104: a command that was stopped while its programs only waited: why nothing came out, and what ends it. (Seen in real
+ * runs: 7 scripts had done all they had to and did not end. Each took its whole time, 16 minutes together, and with "| tail"
+ * nobody saw what they had printed.)
+ */
+export function neverEnded(command: string, output: string): string | undefined {
+	if (!output.includes(THEY_WAITED)) {
+		return undefined;
+	}
+	const { segments } = classifyCommand(command);
+	const at = segments.map(s => s.toPipe).lastIndexOf(true);
+	const last = output.replace(THEY_WAITED, '').trim() ? undefined : segments[at + 1]?.name;
+	return `(${at >= 0 && last ? `Nothing it printed is here: "${last}" gives that out only when the program before it has ended. ` : ''}A program can have done everything and still not end, as long as a timer, a server, a window or a connection of it is open. Let a script of yours end itself as its last step, in Node with process.exit(0).)`;
 }

@@ -73,6 +73,9 @@ function crashWords(r: Result, mac: boolean): string | undefined {
 	return name ? `Exit code ${r.exitCode} usually means that a program was ended by the signal ${name} (${CRASH[name]}).` : undefined;
 }
 
+/** Of a command that was stopped because its time was over. */
+export const THEY_WAITED = 'At the end its programs used almost no CPU: they were waiting for something.';
+
 /** What a command's result says about its programs; empty: nothing stands out. */
 export function commandUseFields(r: Result, label: Label, mac: boolean): { readonly success?: false; readonly status?: string; readonly resources?: string } {
 	if (r.stoppedFor) {
@@ -91,7 +94,7 @@ export function commandUseFields(r: Result, label: Label, mac: boolean): { reado
 	if (named.length) {
 		parts.push(`What its programs used: ${named.map(p => facts(p, total, label)).join('; ')}.${failed || named.some(p => p.gone) ? hintFor(named) : ''}`);
 	} else if (r.timedOut && programs.length && programs.every(p => p.cpuPercent < 3 && p.seconds >= 5)) {
-		parts.push('At the end its programs used almost no CPU: they were waiting for something.');
+		parts.push(THEY_WAITED);
 	}
 	return parts.length ? { resources: parts.join(' ') } : {};
 }

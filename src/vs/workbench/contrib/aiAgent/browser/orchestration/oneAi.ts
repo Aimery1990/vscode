@@ -35,7 +35,7 @@ import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/or
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, isInPlaces, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, getsReady, IReadFile, isInPlaces, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, findingsMessage, GO_ON_WITHOUT, goOnText, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
@@ -1363,12 +1363,13 @@ class OneAi {
 		}, token);
 		const head = result.notRun !== undefined ? `Not run: ${result.notRun}` : result.timedOut ? `Stopped after ${result.stoppedAfter ?? seconds} seconds.` : `exit_code: ${result.exitCode}`;
 		const text = `${head}\n${result.output.trim() || PRINTED_NOTHING}`;
+		const ended = result.timedOut ? neverEnded(command, result.output) : undefined;
 		const built = result.built ?? [];
 		this.built ||= !isOld && built.length > 0;
 		if (!result.changed.length && result.notRun === undefined && !result.timedOut) {
 			this.slow.add(command, text, result.ms);
 		}
-		return { result, built, plain: text, ms: result.ms, ...(result.timedOut ? { failed: `it was stopped after ${result.stoppedAfter ?? seconds} seconds` } : { code: result.exitCode }), text: `${text}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.notRun !== undefined ? { isError: true } : {}) };
+		return { result, built, plain: text, ms: result.ms, ...(result.timedOut ? { failed: `it was stopped after ${result.stoppedAfter ?? seconds} seconds` } : { code: result.exitCode }), text: `${text}${ended ? `\n${ended}` : ''}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.notRun !== undefined ? { isError: true } : {}) };
 	}
 
 	/** What a command made for a moment that was not there before, by the command. */

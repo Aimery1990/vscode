@@ -10,7 +10,8 @@ import { join } from '../../../../../base/common/path.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILookCall } from '../../common/orchestration/evidence.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, neededBefore, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { THEY_WAITED } from '../../common/commandUseText.js';
+import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 
 suite('AI-85 what a command of the look reads, and what has to run before it', () => {
@@ -102,6 +103,14 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 
 	test('AI-104: a file is its own when a try made the place it lies in', () => {
 		assert.deepStrictEqual(['/tmp/v/a.mjs', '/private/tmp/v/x/b.json', '/tmp/v2/a.mjs', '/tmp/c.txt'].map(p => isInPlaces(p, ['/tmp/v', '/tmp/c.txt'])), [true, true, false, true]);
+	});
+
+	test('AI-104: a command that was stopped while its programs only waited: why nothing came out, and what ends it', () => {
+		const ends = 'A program can have done everything and still not end, as long as a timer, a server, a window or a connection of it is open. Let a script of yours end itself as its last step, in Node with process.exit(0).)';
+		const script = (then: string) => `cat > /tmp/v/w.mjs <<'EOF'\nimport './a | b.js';\nserver.listen(0);\nEOF\ncd app && node /tmp/v/w.mjs${then}`;
+		assert.deepStrictEqual([
+			neverEnded(script(' 2>&1 | tail -12'), THEY_WAITED), neverEnded(script(' 2>&1 | grep plays; echo "exit: $?"'), `\n${THEY_WAITED}`), neverEnded(script(' | tail -3'), `case 1.1: on\n${THEY_WAITED}`), neverEnded(script(''), THEY_WAITED), neverEnded(script(' | tail -3'), '')
+		], [`(Nothing it printed is here: "tail" gives that out only when the program before it has ended. ${ends}`, `(Nothing it printed is here: "grep" gives that out only when the program before it has ended. ${ends}`, `(${ends}`, `(${ends}`, undefined]);
 	});
 
 	test('only what lies in a temporary folder is still there after a run', () => {
