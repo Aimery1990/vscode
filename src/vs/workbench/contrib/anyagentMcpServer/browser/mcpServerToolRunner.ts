@@ -25,6 +25,7 @@ import { checkedArgs, mayUse, McpServerAccess, toMcpTools, toolPool } from '../c
 
 const WHO = 'Another AI app';
 const NOT_OPEN = 'Not run: this place is outside of the workspaces the user has in AnyAgent. Use a ticket or folder of one of them (anyagent_list_workspaces).';
+const LIST_UNREADABLE = 'Not run: Any Agent cannot read its list of protected locations, so nothing of the workspaces is given out. Tell the user: restart Any Agent; if that does not help, remove the locations in Settings > Workspace Permissions and add them again.';
 /** Tools that work in no workspace. */
 const NO_PLACE = new Set(['anyagent_list_workspaces', 'anyagent_list_components', 'anyagent_get_component_spec']);
 
@@ -72,6 +73,10 @@ export class McpServerToolRunner extends Disposable {
 		const checked = checkedArgs(tool, given);
 		if (hasKey(checked, { refused: true })) {
 			return refused(checked.refused);
+		}
+		// (the list of workspaces shows names and paths: it needs the protected locations too)
+		if ((tool === 'anyagent_list_workspaces' || !NO_PLACE.has(tool)) && !await this._permissions.protectedListReadable()) {
+			return refused(LIST_UNREADABLE);
 		}
 		const open = await this._open();
 		const place = await this._place(tool, checked.args, open);
