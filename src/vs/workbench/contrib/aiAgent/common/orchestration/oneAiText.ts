@@ -10,7 +10,7 @@ import { IJobSource, partOfRequest, termsOf } from './jobPrompts.js';
 import { ALSO_FOUND, caseInWords, faultIn, NOT_THIS } from './caseWords.js';
 import { AS_EVER, DATA_STAYS, NOTHING_ELSE, outcomeText, runOutcome, SAID_LAST } from './failureText.js';
 import { openPoints } from './jobText.js';
-import { IEvidence, IShown, NOT_SAME, ON_OLD_FILES, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
+import { IEvidence, IShown, NOT_SAME, ON_OLD_FILES, PRINTED_NOTHING, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
 import { isOwnWords, ownWords } from './ownWords.js';
 import { listsIn, roleJsonIn } from './roleJson.js';
 import { NEW_PART } from './saidPoints.js';
@@ -67,6 +67,31 @@ export const LIST_POINTS_TOOL = 'list_points';
 export const TRY_COMMAND_TOOL = 'try_command';
 /** The longest a command of the look may take, and how long it gets when nothing else is said. */
 export const TRY_SECONDS = { most: 900, usual: 120 };
+/** AI-107: what the look says of a command that may hang, instead of a command. */
+const GO_ON = 'wait';
+const STOP_IT = 'stop';
+const SAY_WHICH = `Your next call has to be ${TRY_COMMAND_TOOL} with exactly {"command": "${GO_ON}"} or {"command": "${STOP_IT}"}`;
+/** (Seen: "echo stop".) Undefined: it is a command. */
+export function goesOnOf(command: string): boolean | undefined {
+	const word = /^(?:(?:echo|printf)\s+)?["']?(wait|stop)(?:\\n)?["']?$/i.exec(command)?.[1].toLowerCase();
+	return word && word === GO_ON ? true : word ? false : undefined;
+}
+/** Meanwhile the files of the project may be the old ones, or changed by it. */
+export const STILL_RUNS = `Not run: your last command still runs, and only one can run at a time. ${SAY_WHICH}. After that you can look at what you want.`;
+export const NOTHING_RUNS = 'None of your commands runs now.';
+export const STOPPED_ON_OLD = 'You stopped it on the files from before the work. It did not run on the finished work.';
+
+const minutes = (ms: number) => `${Math.round(ms / 60_000)} minutes`;
+
+/** AI-107: a command of the look still runs and may hang. */
+export function mayHangText(so: { readonly ms: number; readonly limitSec: number; readonly why: string; readonly output: string; readonly nextMs: number; readonly isOld: boolean }): string {
+	return `Your command still runs${so.isOld ? ', on the files from before the work' : ''}: ${Math.round(so.ms / 1000)} of at most ${so.limitSec} seconds are over. ${so.why}
+So far:
+${so.output.trim() || PRINTED_NOTHING}
+
+It was not stopped: you decide. ${SAY_WHICH}. These two words are no shell commands. "${GO_ON}": you get its result, or are asked again after ${minutes(so.nextMs)} without anything new. "${STOP_IT}": it ends now. What it printed so far can still show that a case is wrong, but none to be right: for that a command has to come to its end.
+Can it be normal that it is silent for so long (it lets time pass, waits for a slow service, or prints only at its end)? Then wait. Stop it when you see that it cannot come to its end.`;
+}
 
 /** The list is written from the words of the user alone, before anybody knows how the work is done: what must come out is fixed then. */
 export const LIST_PROMPT = `You write down what has to be true when a request is done. Somebody else does the work meanwhile. Later the finished work is tried against your list: what is not in it is not found, and what is too much in it costs time. Call ${LIST_POINTS_TOOL} with the whole list; no other text.

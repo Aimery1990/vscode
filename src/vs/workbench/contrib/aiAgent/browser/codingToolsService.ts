@@ -369,6 +369,23 @@ interface IRepoBefore {
 	readonly at: number;
 }
 
+/** AI-107: a command of the engine that still runs, printed nothing new for minutes and uses almost no CPU. */
+export interface ISilentCommand {
+	readonly ms: number;
+	readonly why: string;
+	readonly stdout: string;
+	readonly stderr: string;
+	/** The end of the files its output goes to. */
+	readonly files?: Readonly<Record<string, string>>;
+	/** Going on, it is said again after so long without anything new. */
+	readonly nextMs: number;
+}
+
+/** AI-107: the engine says with its call (ICodingToolContext.byProgram) who decides then. True: it goes on; false: it is stopped. */
+export interface IToldWhenSilent {
+	whenSilent(so: ISilentCommand): Promise<boolean>;
+}
+
 /** CI-260: a command in the background, or one that is waited for (no id; AI-60: it gets one when it may hang and goes on in the background). */
 interface ICommandJob {
 	id: string;
@@ -3655,8 +3672,17 @@ export class CodingToolsService implements ICodingToolsService {
 		const listener = token.onCancellationRequested(() => { svc.cancel(job.opId).catch(() => undefined); });
 		job.finished = finished.catch(() => undefined);
 		try {
-			// (a test of the engine has its time limit: nobody is there who could decide)
-			while (!ctx.byProgram && await this.waitForEnd(job, Infinity, token)) {
+			// (a test of the engine has its time limit: nobody is there who could decide, unless it says who. AI-107)
+			const { whenSilent } = ctx as ICodingToolContext & Partial<IToldWhenSilent>;
+			while ((!ctx.byProgram || whenSilent) && await this.waitForEnd(job, Infinity, token, whenSilent && SILENT.ms * 2)) {
+				if (whenSilent) {
+					const goesOn = await raceCancellation(Promise.race([whenSilent(await this.silentSoFar(job)), job.finished.then(() => true)]), token, true);
+					if (!goesOn) {
+						await svc.cancel(job.opId);
+						break;
+					}
+					continue;
+				}
 				if ([...run.jobs.values()].filter(j => !j.result).length < MAX_BACKGROUND_COMMANDS) {
 					job.id = `bg${++run.lastJob}`;
 					job.moved = Date.now();
@@ -3971,13 +3997,13 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/**
 	 * AI-60: waits until the command ended, `ms` are over or Stop came. True: earlier, for it may hang: it was silent for a
-	 * minute (then for 2, 4, 8 ...), and its programs use almost no CPU. Where the CPU is not known it is never said.
+	 * minute (`first`; then for 2, 4, 8 ...), and its programs use almost no CPU. Where the CPU is not known it is never said.
 	 */
-	private async waitForEnd(job: ICommandJob, ms: number, token: CancellationToken): Promise<boolean> {
+	private async waitForEnd(job: ICommandJob, ms: number, token: CancellationToken, first = SILENT.ms): Promise<boolean> {
 		const until = Date.now() + ms;
 		let ended = false;
 		const end = job.finished.then(() => { ended = true; });
-		for (let next = Math.max(0, SILENT.ms - (Date.now() - job.startedAt)); ;) {
+		for (let next = Math.max(0, first - (Date.now() - job.startedAt)); ;) {
 			await raceCancellation(raceTimeout(end, Math.min(next, until - Date.now())), token);
 			if (ended || job.result || token.isCancellationRequested || Date.now() >= until) {
 				return false;
@@ -3988,7 +4014,7 @@ export class CodingToolsService implements ICodingToolsService {
 			if (job.silent && last > job.silent.at) {
 				job.silent = undefined;
 			}
-			const wanted = job.silent?.next ?? SILENT.ms;
+			const wanted = job.silent?.next ?? first;
 			// (after something new it is a minute again)
 			next = now - last < wanted ? Math.min(wanted - (now - last), SILENT.ms) : SILENT.lookMs;
 			if (now - last >= wanted && so?.idle && !ended) {
@@ -4000,6 +4026,17 @@ export class CodingToolsService implements ICodingToolsService {
 				return true;
 			}
 		}
+	}
+
+	/** AI-107: what a command that is silent printed so far. (Nothing of it counts as shown: its result has all of it.) */
+	private async silentSoFar(job: ICommandJob): Promise<ISilentCommand> {
+		const r: ICommandOutputSoFar = await job.svc.commandOutput(job.opId).catch(() => undefined) ?? { stdout: '', stderr: '', durationMs: Date.now() - job.startedAt };
+		const { stdout, stderr } = await this.cleanOutput(job, { stdout: wholeLines(r.stdout), stderr: wholeLines(r.stderr) });
+		const label = this.programLabel(await this.lookupFor(job.project, job.ctx));
+		return {
+			stdout, stderr, files: await this.redirectedOutput(job), ms: Date.now() - job.startedAt, nextMs: job.silent?.next ?? SILENT.ms * 2,
+			why: mayHang(Date.now() - await this.lastNews(job, r), (r.idle ?? []).map(p => `pid ${p.pid} (${label({ ...p, ppid: 0, pgid: 0, start: '', of: 'run' })})`), job.hidden)
+		};
 	}
 
 	/** When a running command printed something last, or wrote into a file its output goes to (of the file only the time is looked at). */

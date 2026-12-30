@@ -16,7 +16,7 @@ import { classifyCommand } from '../../common/commandKind.js';
 import { askWhere, buildEnded, isOwnLog, isTemporary, maybeBuilt } from '../../common/orchestration/builtProgram.js';
 import { IAskingRun } from '../../common/permissionRequest.js';
 import { IAgentPermissionsService } from '../agentPermissionsService.js';
-import { ICodingToolRun } from '../codingToolsService.js';
+import { ICodingToolRun, IToldWhenSilent } from '../codingToolsService.js';
 import { ICheckCommandResult, IJobHost } from './jobHost.js';
 import { IOwnFiles } from './sharedFiles.js';
 
@@ -121,7 +121,7 @@ async function sortedChanges(changed: readonly string[], command: string, cwd: s
 export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runCheck']> {
 	/** After how many seconds each command was stopped here the last time. */
 	const stoppedAt = new Map<string, number>();
-	return async (command, timeoutSec, token) => {
+	return async (command, timeoutSec, token, whenSilent) => {
 		const started = Date.now();
 		const notRun = (why: string): ICheckCommandResult => ({ exitCode: -1, output: '', notRun: why, changed: [], ms: Date.now() - started });
 		const { kind, reason } = classifyCommand(command, isWindows);
@@ -137,10 +137,19 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			// what the user allowed for one call was for that call
 			changeOnce: undefined, approvedCommands: undefined, approvedProtected: undefined
 		};
+		let isStopped = false;
+		const told: Partial<IToldWhenSilent> = whenSilent ? {
+			whenSilent: async so => {
+				const { why, ms, nextMs } = so;
+				const files = Object.entries(so.files ?? {}).map(([path, end]) => `--- in ${path} ---\n${end.trim().slice(-OUTPUT_MAX)}`);
+				isStopped = !await whenSilent({ why, ms, nextMs, limitSec: given, output: [outputOf({ stdout: so.stdout, stderr: so.stderr }, undefined), ...files].filter(x => x).join('\n') });
+				return !isStopped;
+			}
+		} : {};
 		let run: ICodingToolRun;
 		let given = timeoutSec;
 		try {
-			run = await inItsTime(seconds => deps.run(RUN_COMMAND_TOOL, { command, timeout_sec: given = seconds }, ctx, token), timeoutSec, stoppedAt.get(command));
+			run = await inItsTime(seconds => deps.run(RUN_COMMAND_TOOL, { command, timeout_sec: given = seconds }, { ...ctx, ...told }, token), timeoutSec, stoppedAt.get(command));
 		} catch (err) {
 			return notRun(`It could not be run. Original error: ${err instanceof Error ? err.message : String(err)}`);
 		}
@@ -171,6 +180,10 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 		if (/^stopped after the time limit/.test(status)) {
 			stoppedAt.set(command, given);
 			return { ...result, timedOut: true, stoppedAfter: given };
+		}
+		if (isStopped && status.startsWith('stopped by the user') && !token.isCancellationRequested) {
+			// (AI-107: it says as much as one that came to its time limit)
+			return { ...result, timedOut: true, stoppedAfter: Math.round(result.ms / 1000), isStopped };
 		}
 		const why = status.startsWith('stopped') ? `It was ${status}.` : limit?.stopped
 			?? (exitCode === -1 ? `It could not be started. Original error: ${textOf(data.error) || status}`

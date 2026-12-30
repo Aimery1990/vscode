@@ -102,6 +102,8 @@ export interface ICheckCommandResult {
 	readonly timedOut?: boolean;
 	/** ... after so many seconds: a command that took longer before gets more than it was asked with. */
 	readonly stoppedAfter?: number;
+	/** AI-107: ... because whoever was told that it may hang said so (WhenSilent). */
+	readonly isStopped?: true;
 	/** It could not be run at all: not allowed, too risky, the program is missing. */
 	readonly notRun?: string;
 	/** The files it changed (a check must not change the work). */
@@ -120,6 +122,21 @@ export interface ICheckCommandResult {
 	readonly gone?: readonly string[];
 	readonly ms: number;
 }
+
+/** AI-107: a command that still runs, and may hang. */
+export interface ISilentCheck {
+	/** So long it runs already, and so long it may run. */
+	readonly ms: number;
+	readonly limitSec: number;
+	/** Why it may hang. */
+	readonly why: string;
+	/** What it printed so far (the end of a long output). */
+	readonly output: string;
+	/** Going on, it is said again after so long without anything new. */
+	readonly nextMs: number;
+}
+/** True: it goes on. False: it is stopped. */
+export type WhenSilent = (so: ISilentCheck) => Promise<boolean>;
 
 /** The limits the user set, for the whole job (undefined / Infinity: none). The engine sets none of its own. */
 export interface IJobLimits {
@@ -191,8 +208,11 @@ export interface IJobHost {
 	readonly shell?: string;
 	/** The programs they can use: "node 24, python3 3.14, curl". */
 	readonly programs?: string;
-	/** Runs the command of a test case with the limits of the run; never asks the user. Undefined: this run may not run commands. */
-	readonly runCheck?: (command: string, timeoutSec: number, token: CancellationToken) => Promise<ICheckCommandResult>;
+	/**
+	 * Runs the command of a test case with the limits of the run; never asks the user. Undefined: this run may not run commands.
+	 * `whenSilent`: somebody can say whether it goes on when it may hang. Without it only the time limit counts.
+	 */
+	readonly runCheck?: (command: string, timeoutSec: number, token: CancellationToken, whenSilent?: WhenSilent) => Promise<ICheckCommandResult>;
 	/** Undefined: it cannot be asked here, so every test runs each time. */
 	readonly contents?: IJobContents;
 	/** The tools that only read, for the Verifier; calls of them never ask the user. */
