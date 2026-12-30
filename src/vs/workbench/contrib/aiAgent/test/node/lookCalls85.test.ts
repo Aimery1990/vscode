@@ -11,7 +11,7 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILookCall } from '../../common/orchestration/evidence.js';
 import { THEY_WAITED } from '../../common/commandUseText.js';
-import { aloneCommand, areLeft, areWrittenSince, asideCommand, filesRead, isInPlaces, missesFile, neededBefore, neverEnded, notThereCommand, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, filesRead, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 
 suite('AI-85 what a command of the look reads, and what has to run before it', () => {
@@ -84,21 +84,10 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 		});
 	});
 
-	onShell('a folder a command makes for a moment is put aside before it makes it again', () => {
-		inShell((folder, sh) => {
-			assert.deepStrictEqual([temporaryNamed('cp -R app /tmp/t1 && node /tmp/t1/cli.js'), temporaryNamed('mkdir -p out/x tmp/y && cp a.js /tmp/../etc/x; git clone . /private/tmp/t2')], [['/tmp/t1', '/tmp/t1/cli.js'], ['/tmp/t2']]);
-			assert.deepStrictEqual(temporaryNamed('DB=/tmp/x.json; node cli.js add milk'), ['/tmp/x.json'], 'whoever makes it');
-			mkdirSync(join(folder, 'app'));
-			writeFileSync(join(folder, 'app', 'v.txt'), 'old');
-			const copy = join(folder, 'copy');
-			const command = `cp -R app "${copy}" && cat "${copy}/v.txt"`;
-			assert.strictEqual(sh(notThereCommand([copy, join(folder, 'app')])), '0\n');
-			assert.strictEqual(sh(command), 'old');
-			writeFileSync(join(folder, 'app', 'v.txt'), 'new');
-			assert.strictEqual(sh(command), 'old', 'the second copy goes into the first one');
-			sh(asideCommand([copy]));
-			assert.strictEqual(sh(command), 'new');
-		});
+	test('the places for a moment a command names, whoever makes them', () => {
+		assert.deepStrictEqual([
+			'cp -R app /tmp/t1 && node /tmp/t1/cli.js', 'mkdir -p out/x tmp/y && cp a.js /tmp/../etc/x; git clone . /private/tmp/t2', 'DB=/tmp/x.json; node cli.js add milk'
+		].map(temporaryNamed), [['/tmp/t1', '/tmp/t1/cli.js'], ['/tmp/t2'], ['/tmp/x.json']]);
 	});
 
 	test('AI-104: a file is its own when a try made the place it lies in', () => {

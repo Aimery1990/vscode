@@ -14,6 +14,7 @@ import { isLikelySecretPath, looksBinary, unifiedDiff } from '../common/codingTo
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { pictureTypeOf } from '../common/pictures.js';
 import { changedSince, contentsAt, dropPicture, dropPoint, holdsSecret, IRestoreCall, IRestoreIndex, IRestoreKept, IRestoreMarks, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreTry, keptBytes, lastPointWithout, marksAt, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pictureBytes, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
+import { ITemporaryPlaces, temporaryPlaces } from '../common/orchestration/ownTemporary.js';
 import { IJobPoints } from './orchestration/jobHost.js';
 import { LARGE_FILE_TEXT, LFS_POINTER, NOT_KNOWN_BEFORE, TEXT_NOT_KNOWN } from '../common/repoEvidence.js';
 
@@ -567,6 +568,11 @@ export class RestorePointRun {
 	}
 
 	// ----- the agent engine (AI-07) -----
+
+	/** IJobHost.places */
+	get temporary(): ITemporaryPlaces {
+		return temporaryPlaces(this.host.files);
+	}
 
 	/** IJobHost.points. `wentBack` gets the files that were put back: the list of changes on the card has to follow. */
 	forJob(wentBack: (files: readonly IFileBeforeAfter[]) => void | Promise<void>): IJobPoints {

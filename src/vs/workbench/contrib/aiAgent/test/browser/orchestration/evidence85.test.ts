@@ -520,28 +520,41 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.deepStrictEqual([lacks.ran, lacks.b.story('end')], [[makes, 'node read.js', 'node read.js'], ['end not_done']]);
 	});
 
-	test('a copy of the work in a folder of its own is put aside before the command runs again, on the corrected files and after the old ones', async () => {
+	test('a copy of the work in a folder of its own is put aside before the command runs again, on the corrected files and after the old ones; in the end both go', async () => {
 		const command = 'cp -R . /tmp/t85 && node /tmp/t85/check.js';
-		let copy: string | undefined;
-		const seen: string[] = [];
-		const { b } = corrected('on', {
-			look: looks([command], { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: DONE_RIGHT }), seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
-		}, {
-			runCheck: async c => {
-				if (c.startsWith('[ -e') && c.includes(' || echo ')) {
-					return { exitCode: 0, output: copy ? '' : '0\n1', ms: 1, changed: [] };
+		/** The folders in the temporary one, with the player that was copied there. */
+		const there = new Map<string, string>([['/tmp/of-the-user', 'on']]);
+		let clock = 0;
+		const born = new Map<string, number>();
+		const run = async (isSeen: boolean) => {
+			const { b } = corrected('on', {
+				look: looks([command], { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: DONE_RIGHT }), seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
+			}, {
+				places: {
+					at: async path => there.has(path) ? { isLink: false, isFolder: true, born: born.get(path) ?? 0, changed: 0 } : undefined,
+					namesIn: async () => [],
+					move: async (from, to) => {
+						there.set(to, there.get(from)!);
+						born.set(to, born.get(from)!);
+						there.delete(from);
+					},
+					remove: async path => { there.delete(path); }
+				},
+				runCheck: async c => {
+					if (c === command && !there.has('/tmp/t85')) {
+						there.set('/tmp/t85', b.files.get('player.js')!);
+						born.set('/tmp/t85', ++clock);
+					}
+					return { exitCode: 0, output: c === command ? PLAYER[there.get('/tmp/t85')!] : /lsof/.test(c) && isSeen ? 'looked' : '', ms: 1, changed: [] };
 				}
-				if (c.startsWith('[ -e')) {
-					seen.push(c);
-					copy = undefined;
-				} else if (c === command) {
-					copy ??= b.files.get('player.js')!;
-				}
-				return { exitCode: 0, output: c === command ? PLAYER[copy!] : '', ms: 1, changed: [] };
-			}
-		});
-		assert.strictEqual((await b.run(runOneAi)).finalText, 'Now it really plays.');
-		assert.deepStrictEqual(seen, [`[ -e '/tmp/t85' ] && mv '/tmp/t85' '/tmp/t85.before-'$$`]);
+			});
+			assert.strictEqual((await b.run(runOneAi)).finalText, 'Now it really plays.');
+			return b.store.events.flatMap(e => e.e === 'note' && e.text.startsWith('The check') ? [e.text.replace(/before-[\w-]+/g, 'before-')] : []);
+		};
+		assert.deepStrictEqual([await run(true), [...there.keys()]], [['The check had put this into a temporary folder. It is deleted now: /tmp/t85.before-, /tmp/t85'], ['/tmp/of-the-user']]);
+		assert.deepStrictEqual([await run(false), there.size], [[
+			'The check has left this in a temporary folder, because it is not certain that nobody else needs it: /tmp/t85.before- (nobody could see whether a program has it open), /tmp/t85 (nobody could see whether a program has it open)'
+		], 3]);
 	});
 
 	test('two different faults in one reply stay two; the same one in other words, when he is asked for the line, stays one', async () => {
@@ -711,6 +724,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 				work: [WORK, say('It plays now.'), () => { ran.push(`corrected, script: ${b.files.get(PROBE)}`); return act(write('player.js', 'on')); }, say('Now it really plays.')]
 			}, {
 				...(folders ? { folders: () => folders } : {}),
+				places: { at: async () => b.files.has(PROBE) ? { isLink: false, isFolder: false, born: 1, changed: 0 } : undefined, namesIn: async () => [], move: async () => { }, remove: async () => { } },
 				runCheck: async command => {
 					const isScript = command.includes(RUNS);
 					if (command === WRITES || isScript) {
@@ -720,7 +734,7 @@ suite('AI-85 only what the check saw itself counts', () => {
 						b.files.set(PROBE, 'measure()');
 					}
 					const says = PLAYER[b.files.get('player.js')!];
-					return { exitCode: command.includes('grep') && !says.includes('plays: true') ? 1 : 0, output: command.includes(' || echo ') ? (b.files.has(PROBE) ? '' : '0\n1') : isScript ? says : '', ms: 1, changed: [], ...(command === WRITES ? { own: [PROBE] } : {}) };
+					return { exitCode: command.includes('grep') && !says.includes('plays: true') ? 1 : 0, output: isScript ? says : '', ms: 1, changed: [], ...(command === WRITES ? { own: [PROBE] } : {}) };
 				}
 			});
 			const r = await b.run(runOneAi);

@@ -9,6 +9,7 @@ import { AgentLoopEvent, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequ
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { IJob, JobEvent, JobRole, JobStore } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
+import { ITemporaryPlaces } from '../../common/orchestration/ownTemporary.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 
 /*
@@ -200,6 +201,8 @@ export interface IJobHost {
 	read(call: IAgentToolCall, token: CancellationToken, given?: VSBuffer): Promise<IAgentToolOutcome>;
 	/** Undefined: no copies are kept here, so nothing can be put back. */
 	readonly points?: IJobPoints;
+	/** AI-104: the temporary folders of the computer, for what the check puts there. */
+	readonly places?: ITemporaryPlaces;
 	/** The changed files that are not committed; undefined: the job does not commit. */
 	notCommitted?(): Promise<readonly string[]>;
 	/** Masks secrets and protected content in a text that is saved. */
