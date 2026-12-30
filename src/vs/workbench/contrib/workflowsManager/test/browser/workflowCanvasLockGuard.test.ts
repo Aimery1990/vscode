@@ -234,6 +234,16 @@ suite('WorkflowCanvasSyncController: outside changes of an open canvas (CI-100)'
 		assert.deepStrictEqual([await checked, host.reloads], [true, 0]);
 	});
 
+	test('edited while it is written: the file holds what was written, no question comes up (UI-265)', async () => {
+		host.mem.nodes[0].label = 'first';
+		await ctl.writeOwn(async () => {
+			await writeOutside(host.mem);
+			host.mem.nodes[0].label = 'second';
+			host.pending = true;
+		});
+		assert.deepStrictEqual([await ctl.checkDisk(), ctl.isConflictPending(), host.reloads], [true, false, 0]);
+	});
+
 	test('typing in a node: a change elsewhere is shown, a change of this node asks (UI-265)', async () => {
 		host.typedIn = 'a';
 		await writeOutside({ nodes: [{ id: 'a', label: 'A' }, { id: 'x', label: 'From AI' }], links: [] });
