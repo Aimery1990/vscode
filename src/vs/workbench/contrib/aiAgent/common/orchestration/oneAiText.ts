@@ -127,7 +127,8 @@ export const LOOK_REPLY = `When you are through, reply with JSON only, no other 
 {"right":[{"case":"1.1",${SHOWN}}],
 "wrong":[{"case":"2.1","what":"<what is missing or wrong, in plain words, and what came out instead>",${SHOWN},"proof":"<a shell command for the project folder that ends with 0 when this is right, and fails now>"}],
 "not_tried":[{"case":"3.1","why":"<why it could not be tried>"}]}
-A proof is short and tests exactly this case, by what comes out and not by how the code is written. It prints the name and the value it finds, also when that is right. It leaves the project as it is. When something has to be as before, what came out before stands in the command. For something the final answer has to say, the text of that answer is in "$ANSWER". In "quote", "what" and "why" write ' for a quotation mark.`;
+A proof is short and tests exactly this case, by what comes out and not by how the code is written. It prints the name and the value it finds, also when that is right. It leaves the project as it is. When something has to be as before, what came out before stands in the command. For something the final answer has to say, the text of that answer is in "$ANSWER". In "quote", "what" and "why" write ' for a quotation mark.
+When something else went wrong in one of your calls that no case is about (a test of the project that fails, an error, a wrong value), and it was wrong before the work too, the JSON also has "older":[{"what":"<what goes wrong, and when>",${SHOWN}}]. The user is told of it, and it is not put right now. Look for nothing more of this kind. When you do not know that it was so before, it is in "wrong", with "case":"none".`;
 
 const LOOK_REPLY_READING = `When you are through, reply with JSON only, no other text. Every case number of your list is in exactly one of the three lists:
 ${RIGHT}
@@ -530,7 +531,9 @@ export function readVerdict(reply: string, list: LookList): IVerdictReply | stri
 		const shown = saidObjects(before, 'quote').map(o => shownBy(o).shown).at(0);
 		return shown ? { before: shown } : {};
 	};
-	const faults = saidObjects(json.wrong, 'case').map(w => ({ id: id(w.case), what: said(w.what).trim(), seen: said(w.seen).trim() || said(w.quote).trim(), proof: said(w.proof).trim() || undefined, ...shownBy(w), ...beforeBy(w) })).filter(w => w.what || w.seen);
+	// (AI-114: what he calls older is looked at like any other fault: the files from before the work show whether it is)
+	const older = saidObjects(json.older, 'what').map(o => ({ ...o, case: '' }));
+	const faults = [...saidObjects(json.wrong, 'case'), ...older].map(w => ({ id: id(w.case), what: said(w.what).trim(), seen: said(w.seen).trim() || said(w.quote).trim(), proof: said(w.proof).trim() || undefined, ...shownBy(w), ...beforeBy(w) })).filter(w => w.what || w.seen);
 	const wrong = faults.filter(w => known(w.id));
 	const isWrong = new Set(wrong.map(w => w.id));
 	const notTried = saidObjects(json.not_tried, 'case').map(w => ({ id: id(w.case), why: said(w.why).trim() })).filter(w => known(w.id) && !isWrong.has(w.id));
