@@ -307,6 +307,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 	private renderedOrder: IRenderedRowEntry[] = [];
 	/** UI-265: the contents of the expanded folders, by {@link getCanonicalId}. */
 	private readonly _folderContents = new Map<string, IFolderContent>();
+	/** The folders that are being read right now: a change in one of them counts too (what is read can be the old list). */
+	private readonly _foldersBeingRead = new Map<string, number>();
 	private static readonly FOLDER_CONTENT_TTL = 300000;
 	/** UI-265: the folders to read again with the next update; `_allChanged`: all of them. */
 	private readonly _changedFolders = new Set<string>();
@@ -483,7 +485,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const folders = [
 			...listed.filter(u => !u.path.includes('/.agents')).map(u => this.getCanonicalId(dirname(u))),
 			...updated.filter(u => u.path.endsWith('/.agents/freestyle_schema.json')).map(u => this.getCanonicalId(dirname(dirname(dirname(u)))))
-		].filter(k => this._folderContents.has(k));
+		].filter(k => this._folderContents.has(k) || this._foldersBeingRead.has(k));
 		if (folders.length) {
 			folders.forEach(k => this._changedFolders.add(k));
 			this._scheduleUpdate([]);
@@ -3177,16 +3179,26 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return known;
 		}
 		const [at, showRemoved, version] = [Date.now(), this._showRemovedItems, this.renderVersion];
-		const page = await this.workspacesExplorerService.scanWorkspaceChildrenPaginated(folderUri, showRemoved, limit);
-		// CI-95: each ticket's status category and color come from its own template
-		const statusInfos = new Map<IWorkspaceChildItem, ITicketStatusInfo>(await Promise.all(page.items.map(async c =>
-			[c, c.type !== 'folder' && c.type !== 'file' ? await this.workspacesExplorerService.getStatusInfoForTicket(c.uri, c.type) : DEFAULT_TICKET_STATUS_INFO] as const)));
-		const content: IFolderContent = { limit, showRemoved, at, page, statusInfos, labels: await this.workspacesExplorerService.getWorkspaceLabels(folderUri) };
-		// (a change that came while it was read has marked it: it is read again with the next update)
-		if (this.renderVersion === version) {
-			this._folderContents.set(key, content);
+		this._foldersBeingRead.set(key, (this._foldersBeingRead.get(key) ?? 0) + 1);
+		try {
+			const page = await this.workspacesExplorerService.scanWorkspaceChildrenPaginated(folderUri, showRemoved, limit);
+			// CI-95: each ticket's status category and color come from its own template
+			const statusInfos = new Map<IWorkspaceChildItem, ITicketStatusInfo>(await Promise.all(page.items.map(async c =>
+				[c, c.type !== 'folder' && c.type !== 'file' ? await this.workspacesExplorerService.getStatusInfoForTicket(c.uri, c.type) : DEFAULT_TICKET_STATUS_INFO] as const)));
+			const content: IFolderContent = { limit, showRemoved, at, page, statusInfos, labels: await this.workspacesExplorerService.getWorkspaceLabels(folderUri) };
+			// (a change that came while it was read has marked it: it is read again with the next update)
+			if (this.renderVersion === version) {
+				this._folderContents.set(key, content);
+			}
+			return content;
+		} finally {
+			const left = this._foldersBeingRead.get(key)! - 1;
+			if (left > 0) {
+				this._foldersBeingRead.set(key, left);
+			} else {
+				this._foldersBeingRead.delete(key);
+			}
 		}
-		return content;
 	}
 
 	private async renderChildrenTree(
