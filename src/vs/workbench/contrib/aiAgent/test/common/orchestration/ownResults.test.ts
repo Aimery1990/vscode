@@ -98,7 +98,7 @@ suite('AI-83 what the last results of the one who works show', () => {
 			'- 1. It plays by itself, and the time goes on',
 			'  What came out: moves: False',
 			'  The time has to go on.',
-			'Is one of them an old value, right by the words of the request, or something that cannot be tried here at all? Then change nothing and run nothing for it. When that is so for all of them, reply only with the word STAYS alone on the first line, and under it one sentence for each: your answer stays as it is.',
+			'Is one of them an old value, right by the words of the request, a fault from before your work that the request does not ask to put right (a test that failed then already), or something that cannot be tried here at all? Then change nothing and run nothing for it. When that is so for all of them, reply only with the word STAYS alone on the first line, and under it one sentence for each: your answer stays as it is.',
 			'For the others find out what is wrong, the work or the check, repair it, and see it once with the part that shows it. A reason shows nothing: when it is the check that measures wrongly, put the check right and see the value come out. Then give your whole final answer again, in words. What is still open stands first in it, as not done, never as done.'
 		].join('\n'));
 	});
