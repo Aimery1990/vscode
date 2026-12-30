@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { layoutJobGraph, linkLook, slowestLinks } from '../../../common/orchestration/jobGraphLayout.js';
+import { layoutJobGraph, linkLook } from '../../../common/orchestration/jobGraphLayout.js';
 import { oneAiNow } from '../../../common/orchestration/atWork.js';
 import { stepsFor, stepsOfWork } from '../../../common/orchestration/oneAiSteps.js';
 import { endBoxes, endBoxId, endBoxNow } from '../../../common/orchestration/finalCheck.js';
@@ -65,15 +65,16 @@ suite('UI-246 the requirements in stages', () => {
 				now && [now.words, now.place].filter(x => x).join(' | ')
 			];
 		});
+		const BEFORE = 'Read the task: Done, Work: ', LATER = ', Corrections: To come, Check again: To come, Result: To come';
 		assert.deepStrictEqual(seen, [
-			['unknown unknown unknown unknown', 'Check: Not started', 'working'],
-			['working not_begun not_begun not_begun', 'Check: Not started', 'working | R1 \u00b7 Stage 1 The data'],
-			['worked_on not_begun working working', 'Check: Not started', 'running a command | Stage 1 The data'],
-			['checking checking checking checking', 'Check: Checking', 'checking all 4 requirements | Check'],
-			['tried checking worked_on worked_on', 'Check: Checking R2', 'checking R2 | Check, 1 of 4 tried'],
-			['met correcting met met', 'Check: 1 to correct, Corrections: Correcting', 'working | Corrections: R2'],
-			['met checking met met', 'Check: 1 to correct, Corrections: Checking again', 'checking the corrections of R2 | Check'],
-			['met met met met', 'Check: 1 to correct, Corrections: All put right', undefined]
+			['unknown unknown unknown unknown', `${BEFORE}Working, Check: To come${LATER}`, 'working'],
+			['working not_begun not_begun not_begun', `${BEFORE}Working, Check: To come${LATER}`, 'working | R1 \u00b7 Stage 1 The data'],
+			['worked_on not_begun working working', `${BEFORE}Working, Check: To come${LATER}`, 'running a command | Stage 1 The data'],
+			['checking checking checking checking', `${BEFORE}Done, Check: Checking${LATER}`, 'checking all 4 requirements | Check'],
+			['tried checking worked_on worked_on', `${BEFORE}Done, Check: Checking R2${LATER}`, 'checking R2 | Check, 1 of 4 tried'],
+			['met correcting met met', `${BEFORE}Done, Check: Found 1 to correct, Corrections: Correcting, Check again: To come, Result: To come`, 'working | Corrections: R2'],
+			['met checking met met', `${BEFORE}Done, Check: Found 1 to correct, Corrections: Done, Check again: Checking again, Result: To come`, 'checking the corrections of R2 | Check'],
+			['met met met met', `${BEFORE}Done, Check: Found 1 to correct, Corrections: Done, Check again: All put right, Result: Done`, undefined]
 		]);
 	});
 
@@ -108,7 +109,7 @@ suite('UI-246 the requirements in stages', () => {
 		assert.deepStrictEqual([cut, stopped, nobody].map(more => {
 			const [{ job }] = played(more);
 			return [standsLine(job, false), endBoxNow(job, { kind: 'look', n: 0 }, false).label];
-		}), [['1 worked on, 3 not checked yet', 'Interrupted'], ['1 worked on, 3 not begun', 'Not run'], ['4 not checked yet', 'Not checked']]);
+		}), [['1 worked on, 3 not checked yet', 'Interrupted'], ['1 worked on, 3 not begun', 'Not reached'], ['4 not checked yet', 'Not checked']]);
 	});
 
 	test('what was done and checked for a requirement: by what the record says; what is for all of them, or for none, is under none', () => {
@@ -124,14 +125,15 @@ suite('UI-246 the requirements in stages', () => {
 			[[['R1', 2], ['R2', 2, 3]], [['R1', `${on}/C1`, `${on}/C4`], ['R2', `${on}/C2`]]]);
 	});
 
-	test('the graph has the stages, what they build on and the check; green is only what was checked', () => {
+	test('the graph has the stages inside of the work; green is only what is over', () => {
 		const look = (...more: JobEventInput[]) => {
 			const job = jobOfEvents([...LIST, ...more].map(e => ({ ...e, at: AT })))!;
 			const l = layoutJobGraph(job, { direction: 'down', across: 3 });
-			return [l.boxes.map(b => b.id).join(', '), ...l.edges.map(e => `${e.from} > ${e.to}: ${linkLook(job, e).state}`), slowestLinks(job, l).size];
+			return [l.boxes.map(b => b.id).join(', '), ...l.edges.map(e => `${e.from} > ${e.to}: ${linkLook(job, e).state}`)];
 		};
-		assert.deepStrictEqual(look(), ['Stage 1, Stage 2, Stage 3, Check', 'Stage 1 > Stage 2: open', 'Stage 1 > Stage 3: open', 'Stage 2 > Stage 3: open', 'Stage 3 > Check: open', 0]);
-		assert.deepStrictEqual(look({ e: 'req_state', id: 'R1', state: 'met' }, { e: 'req_state', id: 'R2', state: 'met' }).slice(1, 4), ['Stage 1 > Stage 2: met', 'Stage 1 > Stage 3: met', 'Stage 2 > Stage 3: open']);
+		const BOXES = 'Read the task, Work, Stage 1, Stage 2, Stage 3, Check, Corrections, Check again, Result';
+		assert.deepStrictEqual(look(), [BOXES, 'Read the task > Work: met', 'Work > Check: open', 'Check > Corrections: open', 'Corrections > Check again: open', 'Check again > Result: open']);
+		assert.deepStrictEqual(look(...[1, 2].map((n): JobEventInput => ({ e: n === 1 ? 'report' : 'checking', on: 'T1/S1', n: 1, by: 'text', text: 'done' } as JobEventInput))).slice(2, 4), ['Work > Check: met', 'Check > Corrections: open']);
 	});
 
 	test('after the check: as the requirements are, and those that belong to no stage stand behind', () => {

@@ -2,7 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { CaseResult, countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, IJobTry, leafTasks, outcomeOf, planSteps } from './jobModel.js';
+import { askedOf, isOwn } from './askedFor.js';
+import { CaseResult, countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTry, leafTasks, outcomeOf, planSteps } from './jobModel.js';
 import { failedAtLast, isNoFault } from './jobText.js';
 import { oneLine } from './textParts.js';
 
@@ -99,12 +100,20 @@ export const worksOnAll = (job: IJob) => !job.end && !job.reqsNow.working.length
 /** The stage the AI works on now. It named it with a requirement: what is for all requirements is for no stage. */
 export const stageAt = (job: IJob) => job.end || worksOnAll(job) ? undefined : job.stageNow;
 
-/** How many requirements stand how: "2 not met". */
-export function standsCounts(job: IJob, live: boolean, of: readonly IJobRequirement[] = job.requirements): readonly { readonly stands: Stands; readonly words: string }[] {
-	const all = of.map(r => requirementStands(job, r, live));
+/** UI-260: what the program looks at besides is not counted with them, but said when it is not as it should be. */
+const OTHER_STANDS: readonly (readonly [readonly Stands[], string])[] = [
+	[['failed', 'not_met', 'partly'], 'something else is wrong'], [['correcting'], 'something else is being corrected'], [['not_checked', 'partly_checked'], 'not all else was checked']
+];
+
+/** How many of the requirements of the user stand how: "2 not met". `of`: of these only. */
+export function standsCounts(job: IJob, live: boolean, of?: readonly IJobRequirement[]): readonly { readonly stands: Stands; readonly words: string }[] {
+	const all = (of ?? askedOf(job)).map(r => requirementStands(job, r, live));
 	// (the worst first)
 	const order = live ? ORDER : [...ORDER].sort((a, b) => Number(b[0] === 'failed') - Number(a[0] === 'failed') || Number(b[0] === 'not_checked') - Number(a[0] === 'not_checked'));
-	return order.map(([stands, words]) => ({ stands, words, n: all.filter(x => x === stands).length })).filter(x => x.n).map(({ stands, words, n }) => ({ stands, words: `${n} ${words}` }));
+	const counts = order.map(([stands, words]) => ({ stands, words, n: all.filter(x => x === stands).length })).filter(x => x.n).map(({ stands, words, n }) => ({ stands, words: `${n} ${words}` }));
+	const besides = of ? [] : job.requirements.filter(isOwn).map(r => requirementStands(job, r, live));
+	const other = OTHER_STANDS.find(([is]) => is.some(s => besides.includes(s)));
+	return other ? [...counts, { stands: other[0].find(s => besides.includes(s))!, words: other[1] }] : counts;
 }
 
 /** "3 being worked on, 2 worked on, 9 not begun" */
@@ -179,17 +188,6 @@ export function stageWords(s: IStageNow): { readonly label?: string; readonly co
 
 /** What the graph has a box for: the stages, when one AI does the work as one task. Empty: the tasks. */
 export const stagesInGraph = (job: IJob, live = !job.end): readonly IStageNow[] => oneStep(job) ? stagesOf(job, live).filter(s => s.stage) : [];
-
-/** The stages as the layout reads tasks: which one builds on which. */
-export function stagesAsTasks(job: IJob): readonly Pick<IJobTask, 'id' | 'needs'>[] {
-	const stages = stagesInGraph(job);
-	return stages.map(({ id, stage }) => ({
-		id, needs: stage!.needs.flatMap(n => {
-			const on = stages.find(s => s.stage!.id === n)?.id;
-			return on === undefined || on === id ? [] : [{ on, kind: 'data' as const, state: 'open' as const }];
-		})
-	}));
-}
 
 // ----- what belongs to a requirement -----
 

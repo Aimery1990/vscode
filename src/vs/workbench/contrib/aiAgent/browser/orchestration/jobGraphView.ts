@@ -10,10 +10,11 @@ import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { accIconButton, accInfoButton, AccInfoLine } from '../../../customModules/browser/componentCardStyles.js';
 import { endBoxNow } from '../../common/orchestration/finalCheck.js';
-import { boxesAcross, GRAPH_ARROW, GRAPH_BOX, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
+import { boxesAcross, GRAPH_ARROW, GraphDirection, graphShape, IGraphBox, IGraphEdge, IGraphRect, IJobGraphLayout, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { childrenOf, currentStep, IJob, IJobTask, NeedState, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
 import { stagesInGraph, stageWords } from '../../common/orchestration/jobStages.js';
 import { fitTasks, TaskGroup, taskNow } from '../../common/orchestration/jobText.js';
+import { isOneAi } from '../../common/orchestration/oneAiStages.js';
 import { drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { endBoxVisual, IJobVisual, jobIcon, standsVisual, taskVisual, toneClass } from './jobIcons.js';
 import './media/jobGraph.css';
@@ -52,8 +53,6 @@ const MAX_ZOOM = 2;
 const ZOOM_STEP = 1.2;
 /** Characters of a line about the state that a box has room for. */
 const LINE = 27;
-/** Beside the first and the last box that is seen. */
-const EDGE = 8;
 /** A scroll bar is not wider than this. */
 const SCROLL_BAR = 20;
 
@@ -94,8 +93,6 @@ export class JobGraphView extends Disposable {
 	/** The user chose the zoom, or the place: from then on it changes only by the user. */
 	private zoomed = false;
 	private moved = false;
-	/** So many columns of stages are seen, each of them whole. 0: all of them, or it is a graph of tasks. */
-	private whole = 0;
 	/** The height it had at the fitted zoom: zooming out does not pull up what is below. */
 	private height = 0;
 
@@ -154,8 +151,8 @@ export class JobGraphView extends Disposable {
 			this.place();
 		} else if (picked) {
 			this.show(o.selected);
-		} else if (stagesInGraph(job).length && this.workAt()?.id !== this.at) {
-			// (all stages stand in one row, and the one that is worked on now may be out of sight)
+		} else if (isOneAi(job) && this.workAt()?.id !== this.at) {
+			// (in a small room the stage that is worked on now may be out of sight)
 			this.place(true);
 		}
 		this.paint(job);
@@ -185,8 +182,7 @@ export class JobGraphView extends Disposable {
 
 	/** Whether the boxes have new places. */
 	private arrange(job: IJob): boolean {
-		// (UI-246: stages are a row in every width: it scrolls)
-		const direction = stagesInGraph(job).length || this.room.width >= (this.direction === 'right' ? NARROW : WIDE) ? 'right' : 'down';
+		const direction = this.room.width >= (this.direction === 'right' ? NARROW : WIDE) ? 'right' : 'down';
 		// (as many as there is room for at 90%: the lines between them need some of it too)
 		const across = boxesAcross(direction, (direction === 'right' ? this.room.height : this.room.width) / 0.9);
 		const made = `${direction} ${across} ${graphShape(job)}`;
@@ -200,6 +196,11 @@ export class JobGraphView extends Disposable {
 		this.made = made;
 		this.direction = direction;
 		this.root.dataset.direction = direction;
+		if (isOneAi(job) !== (this.root.dataset.stages !== undefined)) {
+			this.root.toggleAttribute('data-stages', isOneAi(job));
+		}
+		// (it may be higher then)
+		this.measure();
 		this.layout = layoutJobGraph(job, { direction, across });
 		this.lines.forEach(l => l.el.remove());
 		this.lines = this.layout.edges.map(edge => ({ edge, el: $.SVG('path', { class: 'job-edge', d: edge.path, 'data-from': edge.from, 'data-to': edge.to, 'marker-end': `url(#${this.arrow})` }) }));
@@ -217,34 +218,18 @@ export class JobGraphView extends Disposable {
 		if (!this.moved && !this.isBox(this.shown.selected)) {
 			const at = this.workAt();
 			this.at = at?.id;
-			this.scroll.scrollLeft = !at ? 0 : this.whole ? this.leftOf(at) : (at.x + at.width / 2) * this.zoom - this.scroll.clientWidth / 2;
+			this.scroll.scrollLeft = !at ? 0 : (at.x + at.width / 2) * this.zoom - this.scroll.clientWidth / 2;
 			this.scroll.scrollTop = at ? (at.y + at.height / 2) * this.zoom - this.scroll.clientHeight / 2 : 0;
 		}
 		this.show(this.shown.selected);
 	}
 
-	/** Where the boxes of a row of stages begin, from left to right. */
-	private get columns(): readonly number[] {
-		return [...new Set(this.layout.boxes.map(b => b.x))].sort((a, b) => a - b);
-	}
-
-	/** From the first of `n` columns to the last one, with a little room at both sides. */
-	private widthOf(n: number): number {
-		const xs = this.columns;
-		return Math.max(...xs.slice(n - 1).map((x, i) => x - xs[i])) + GRAPH_BOX.width + 2 * EDGE;
-	}
-
-	/** Begins with the box before the one the work is at, so that whole boxes are seen. */
-	private leftOf(at: IGraphBox): number {
-		const xs = this.columns;
-		const first = Math.max(0, Math.min(xs.indexOf(at.x) - (this.whole > 1 ? 1 : 0), xs.length - this.whole));
-		return (xs[first] - EDGE) * this.zoom;
-	}
-
 	private workAt(): IGraphBox | undefined {
 		const job = this.job!;
 		const working = stagesInGraph(job).filter(s => s.state === 'working').map(s => s.id);
-		return this.layout.boxes.find(b => b.end ? endBoxNow(job, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(job, b.id)?.state ?? '') || working.includes(b.id))
+		const isAt = (b: IGraphBox) => b.end ? endBoxNow(job, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(job, b.id)?.state ?? '') || working.includes(b.id);
+		// (of one AI a stage of the work, not all of it, and not the list that is written meanwhile)
+		return (isOneAi(job) ? this.layout.boxes.findLast(isAt) : this.layout.boxes.find(isAt))
 			?? (job.end ? this.layout.boxes.findLast(b => b.end) : undefined);
 	}
 
@@ -257,17 +242,9 @@ export class JobGraphView extends Disposable {
 			const wide = Math.min(1, this.scroll.clientWidth / width) || 1;
 			const high = Math.min(1, (this.room.height - bar) / height);
 			const all = Math.min(wide, high);
-			this.whole = 0;
-			if (all < this.least && this.job && stagesInGraph(this.job).length) {
-				// (UI-246: a row of stages shows as many whole boxes as can be read, not halves of them at both sides)
-				const n = this.columns.findLastIndex((_, i) => this.widthOf(i + 1) * this.least <= this.scroll.clientWidth) + 1;
-				this.whole = Math.max(1, n);
-				this.setZoom(Math.max(this.least, Math.min(1, high, this.scroll.clientWidth / this.widthOf(this.whole))));
-			} else {
-				this.setZoom(all >= this.least ? all : Math.max(this.least, this.direction === 'down' ? wide : high));
-			}
+			this.setZoom(all >= this.least ? all : Math.max(this.least, this.direction === 'down' ? wide : high));
 		}
-		this.height = Math.max(keepHeight ? this.height : 0, height * this.zoom);
+		this.height = Math.max(keepHeight || (this.job && isOneAi(this.job)) ? this.height : 0, height * this.zoom);
 		this.scroll.style.minHeight = `min(${Math.round(this.height)}px, var(--job-graph-max))`;
 	}
 
@@ -411,7 +388,7 @@ export class JobGraphView extends Disposable {
 	private drawBox(el: HTMLElement, job: IJob, b: IGraphBox, running: boolean): void {
 		const { state, title, visual, words, second, more, lines } = boxWords(job, b, running);
 		const name = title ? `${b.id} ${title}` : b.id;
-		el.className = `job-node${b.end ? ' job-node-check' : ''} ${toneClass(visual.tone)}`;
+		el.className = `job-node${b.isFrame ? ' job-node-frame' : b.end ? ' job-node-check' : b.isLow ? ' job-node-low' : ''} ${toneClass(visual.tone)}`;
 		const needs = this.layout.edges.filter(e => e.to === b.id).map(e => e.from);
 		const waiting = this.layout.edges.filter(e => e.from === b.id).map(e => e.to);
 		el.dataset.state = state;
@@ -425,12 +402,14 @@ export class JobGraphView extends Disposable {
 
 	private legend(): AccInfoLine[] {
 		const zoom: AccInfoLine = { heading: 'Zoom and move', lines: [`${isMacintosh ? 'Cmd' : 'Ctrl'} + mouse wheel, or the keys + and -, to zoom; 0 shows the whole graph.`, 'Scroll, or drag the background, to move; the arrow keys go from box to box.'] };
-		if (this.job && stagesInGraph(this.job).length) {
+		if (this.job && isOneAi(this.job)) {
 			return [
-				'A stage is a group of requirements. A line goes from a stage to the one that builds on it. Click a stage to see its requirements below.',
-				'One AI does all of the work. Before the check a stage says what the AI said that it works on.',
-				'Check: the Verifier tries all requirements once, at the end. Only then a stage can be met.',
-				'Corrections: they are only there when the check found something wrong.',
+				'All stages of the run stand here from the beginning. Nothing comes after "Result".',
+				'Read the task, and Work: one AI does all of the work, and begins while the list of what you asked for is still written.',
+				'The stages in "Work" are groups of requirements. The AI goes from one to the other as it needs. Click one to see its requirements below. Before the check it only says what the AI works on.',
+				'Check: the Verifier tries all requirements at the end. Only then a stage can be met.',
+				'Corrections, and Check again: only when the check found something wrong, and once at most.',
+				{ heading: 'What the marks mean', lines: ['Dashed: still to come.', 'Blue: goes on now.', 'Green: done. With an arrow: not needed, so it was passed over.', 'Crossed circle: the run ended before it got there.'] },
 				zoom
 			];
 		}
@@ -492,17 +471,18 @@ export class JobGraphView extends Disposable {
 export const lineHeight = (l: { readonly state: NeedState; readonly slow: boolean; readonly back?: boolean }) => ['met', 'open', 'not_met'].indexOf(l.state) + (l.slow ? 3 : 0) - (l.back ? 6 : 0);
 
 /** What a box says about its task, or what stands at the end; `lines`: as much of it as the box has room for. */
-export function boxWords(job: IJob, b: Pick<IGraphBox, 'id' | 'end'>, running: boolean): { readonly state: string; readonly title: string; readonly visual: IJobVisual; readonly words: string; readonly second?: string; readonly more?: string; readonly lines: readonly string[] } {
+export function boxWords(job: IJob, b: Pick<IGraphBox, 'id' | 'end' | 'isFrame'>, running: boolean): { readonly state: string; readonly title: string; readonly visual: IJobVisual; readonly words: string; readonly second?: string; readonly more?: string; readonly lines: readonly string[] } {
 	if (b.end) {
 		const { state, label, second, detail } = endBoxNow(job, b.end, running);
-		return { state, title: '', visual: endBoxVisual(b.end, state), words: label, second, more: detail, lines: [label, ...(second ? [second] : [])].map(x => fitTasks(x, LINE)) };
+		return { state, title: '', visual: endBoxVisual(b.end, state), words: label, second, more: detail, lines: b.isFrame ? [label, ...(second ? [second] : [])] : [label, ...(second ? [second] : [])].map(x => fitTasks(x, LINE)) };
 	}
 	const stage = stagesInGraph(job, running).find(s => s.id === b.id);
 	if (stage) {
 		const { label, count } = stageWords(stage);
+		const on = stagesInGraph(job, running).filter(s => stage.stage!.needs.includes(s.stage!.id)).map(s => s.id);
 		// (a box has room for two short lines: the longest label is cut in two)
 		const lines = !label ? [count] : stage.state === 'worked_on' && !/ of /.test(count) ? label.split(/(?<=,) /).map(x => x.replace(/,$/, '')) : [stage.state === 'worked_on' ? 'Not checked yet' : label, count];
-		return { state: stage.state, title: stage.stage!.title, visual: standsVisual(stage.state, running), words: label ?? count, second: label && count, lines };
+		return { state: stage.state, title: stage.stage!.title, visual: standsVisual(stage.state, running), words: label ?? count, second: label && count, ...(on.length ? { more: `Builds on ${on.join(', ')}` } : {}), lines };
 	}
 	const t = taskOf(job, b.id)!;
 	const now = taskNow(job, t, running);

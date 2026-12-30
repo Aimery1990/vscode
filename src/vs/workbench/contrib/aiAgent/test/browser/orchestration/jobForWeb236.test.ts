@@ -65,7 +65,8 @@ suite('UI-236: the graph for the phone', () => {
 		const { boxes } = graph!;
 		const inside = (await webGraphOfJob(w, { width: 360, task: 'Stage 2' }, safe)).task!;
 		assert.deepStrictEqual([boxes.map(b => `${b.id} ${b.title}`.trim()), inside.id, /It is shown/.test(inside.parts.map(words).join()), /It is read/.test(inside.parts.map(words).join())],
-			[['Stage 1 Read [protected]/plan.txt', 'Stage 2 The page', 'Check'], 'Stage 2', true, false]);
+			[['Read the task', 'Work', 'Stage 1 Read [protected]/plan.txt', 'Stage 2 The page', 'Check', 'Corrections', 'Check again', 'Result'], 'Stage 2', true, false]);
+		assert.deepStrictEqual([boxes.filter(b => b.frame).map(b => b.id), boxes.filter(b => b.toCome).map(b => b.id)], [['Work'], ['Check', 'Corrections', 'Check again', 'Result']], 'UI-259: they are there from the beginning, still to come');
 		const line = head!.map(words).join(' ');
 		assert.ok(/Step 1 Work on R2 \u00b7 working \u00b7 Stage 2 The page/.test(line) && /1 being worked on, 1 not begun/.test(line), line);
 		const open = (await webGraphOfJob(w, { width: 360, task: 'Stage 2', open: ['f:R2', 'f:R2:s1', 'f:R2:7'] }, safe)).task!.parts.map(words).join(' ');

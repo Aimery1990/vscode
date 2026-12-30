@@ -793,8 +793,8 @@ export function questionLines(job: IJob): string[] {
 	return job.questions.map(q => sentences(q.question, q.answer !== undefined ? `Your answer: ${q.answer}` : q.assume ? `Not said, so this was taken: ${q.assume}` : 'Not answered yet'));
 }
 
-/** Everything of the job, nothing shortened (Copy). */
-export function jobPlainText(job: IJob): string {
+/** Everything of the job, nothing shortened (Copy). `stages`: what its stages came to (oneAiRunStages.ts). */
+export function jobPlainText(job: IJob, stages: readonly string[] = []): string {
 	const state = jobStateWords(job);
 	const summary = jobSummaryLine(job);
 	const part = (title: string, lines: readonly string[]) => lines.length ? ['', title, ...lines] : [];
@@ -802,6 +802,7 @@ export function jobPlainText(job: IJob): string {
 		`Goal: ${job.goal || job.request}`,
 		`State: ${sentences(summary.startsWith(state.label) ? '' : state.label, state.why, summary)}`,
 		`Started: ${formatAbsoluteRunTime(job.at)}${job.round > 1 ? `, round ${job.round}` : ''}${job.model ? `, model: ${job.model}` : ''}`,
+		...part('What happened', stages),
 		...part('What you wrote', job.goal ? indented([job.request]) : []),
 		...part('Rules you wrote', job.ownRules ? indented([job.ownRules]) : []),
 		...part('For all the work, as the AI understood it', bullets(job.constraints)),

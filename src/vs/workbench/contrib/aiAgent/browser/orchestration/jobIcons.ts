@@ -84,10 +84,19 @@ const END_BOX_VISUALS: Readonly<Record<EndBoxState, IJobVisual>> = {
 	unsure: { icon: Codicon.question, tone: 'warn' },
 	not_needed: NEVER_TRIED,
 	stopped: STOOD_STILL,
-	not_run: NEVER_TRIED
+	not_run: NEVER_TRIED,
+	// (green too, but not the filled mark of what was done)
+	passed_over: { icon: Codicon.debugStepOver, tone: 'ok' },
+	broke: { icon: Codicon.error, tone: 'bad' }
 };
 
-export const endBoxVisual = (box: IEndBox, state: EndBoxState): IJobVisual => state === 'waiting' && box.kind === 'tests' ? { icon: Codicon.beaker, tone: 'muted' } : END_BOX_VISUALS[state];
+/** UI-259: of one AI. Where the run stopped must not look like a stage that is still to come, nor a check that is over like one that goes on. */
+const ONE_AI_VISUALS: Partial<Record<EndBoxState, IJobVisual>> = {
+	stopped: { icon: Codicon.debugPause, tone: 'warn' },
+	repaired: { icon: Codicon.tools, tone: 'ok' }
+};
+
+export const endBoxVisual = (box: IEndBox, state: EndBoxState): IJobVisual => box.kind !== 'tests' && box.kind !== 'check' && ONE_AI_VISUALS[state] || (state !== 'waiting' || box.kind === 'check' ? END_BOX_VISUALS[state] : { icon: box.kind === 'tests' ? Codicon.beaker : Codicon.circleLargeOutline, tone: 'muted' });
 
 export const REQUIREMENT_VISUALS: Readonly<Record<RequirementState, IJobVisual>> = {
 	open: { icon: Codicon.circleLargeOutline, tone: 'muted' },

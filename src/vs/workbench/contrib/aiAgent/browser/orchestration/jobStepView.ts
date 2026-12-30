@@ -9,6 +9,7 @@ import { copyIconButton, showCopied } from '../../../../browser/copyIconButton.j
 import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../customModules/browser/componentCardStyles.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
+import { askedOf } from '../../common/orchestration/askedFor.js';
 import { commandInShort } from '../../common/orchestration/commandInShort.js';
 import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJobTry, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, DID_NOT_PASS, failedAtLast, IStepField, isOfText, isStillCounting, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds, withNames } from '../../common/orchestration/jobText.js';
@@ -993,9 +994,9 @@ function standing(s: IJobScreen, task: IJobTask, step: IJobStep, waits: boolean)
 	if (isOneAi(s, step)) {
 		// (what came out of a check is told all at once at its end; what is to be done then stands in the steps behind it)
 		const { checking, checked } = s.job.reqsNow;
-		const wanted = s.job.requirements.filter(r => r.state !== 'dropped').length;
+		const wanted = askedOf(s.job);
 		if (a?.checking && !a.judgment) {
-			return [!s.live ? 'interrupted' : checking.length + checked.length ? `checking, ${checked.length} of ${wanted} requirements tried` : 'checking'];
+			return [!s.live ? 'interrupted' : checking.length + checked.length ? `checking, ${wanted.filter(r => checked.includes(r.id)).length} of ${wanted.length} requirements tried` : 'checking'];
 		}
 		const words = checksWords(a);
 		return FINISHED_STEPS.includes(step.state) ? said<string | Toned>(words, step.state === 'unproven' ? unproven : words ? '' : 'done') : s.live ? ['not yet'] : said<string | Toned>(words, ['not finished', 'bad']);

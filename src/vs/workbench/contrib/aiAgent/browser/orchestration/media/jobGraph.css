@@ -19,6 +19,11 @@
 	--job-graph-max: max(420px, 70vh);
 }
 
+/* UI-259: all stages of a run are seen at once, also in a narrow card */
+.job-graph[data-stages][data-direction='down'] {
+	--job-graph-max: max(720px, 70vh);
+}
+
 /* shows nothing and takes no room: its child is as large as the graph may get */
 .job-graph-room {
 	position: absolute;
@@ -192,6 +197,49 @@
 .job-graph .job-node.job-node-check {
 	padding: 6px 14px;
 	border-radius: 20px;
+}
+
+/* UI-259: "Work", with the stages in it: its words stand in one line above them */
+.job-graph .job-node.job-node-frame {
+	flex-direction: row;
+	justify-content: flex-start;
+	align-items: baseline;
+	gap: 8px;
+	background: transparent;
+}
+
+/* (behind the stages, also while somebody works) */
+.job-graph .job-node.job-node-frame.job-tone-run {
+	background: transparent;
+}
+
+.job-graph .job-node.job-node-frame:hover {
+	background: color-mix(in srgb, var(--acc-fg) 4%, transparent);
+}
+
+.job-node-frame > .job-node-title {
+	flex: none;
+}
+
+.job-node-frame > .job-node-state {
+	display: flex;
+	gap: 8px;
+	min-width: 0;
+}
+
+.job-node-frame .job-node-label {
+	flex: none;
+}
+
+/* many stages: one line for the name, all of it is in the tooltip */
+.job-node-low > .job-node-title {
+	-webkit-line-clamp: 1;
+	word-break: break-all;
+}
+
+/* still to come */
+.job-graph .job-node[data-state='waiting'].job-node-check {
+	border-style: dashed;
 }
 
 /* nothing happens there now */

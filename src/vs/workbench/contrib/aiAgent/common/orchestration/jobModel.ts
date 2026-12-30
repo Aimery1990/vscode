@@ -270,6 +270,8 @@ export interface IJobAttempt {
 	tries?: IJobTry[];
 	/** The cases are being run now. */
 	checking?: boolean;
+	/** UI-259: the check of it began, also when it was cut off: then `checking` is over and there is no judgment. */
+	checkBegan?: true;
 	judgment?: IJudgment;
 }
 
@@ -1160,6 +1162,7 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 			return true;
 		case 'checking':
 			a.checking = true;
+			a.checkBegan = true;
 			a.check.length = 0;
 			return true;
 		case 'look_try': {
