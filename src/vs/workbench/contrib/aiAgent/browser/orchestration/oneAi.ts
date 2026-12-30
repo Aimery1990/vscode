@@ -364,6 +364,7 @@ class OneAi {
 			provider: host.provider,
 			systemPrompt: `${loop.systemPrompt}\n\n${ONE_AI_RULES}`,
 			userMessage,
+			keepsThoughts: true,
 			maxSteps: budget.stepLimitFor(TASK),
 			...(time !== undefined ? { timeLimitMs: time } : {}),
 			longRun: { ...loop.longRun, get baseUserMessage() { return named() ? `${userMessage}\n\n${named()}` : userMessage; }, notes: ONE_AI_SUMMARY }
@@ -905,7 +906,7 @@ class OneAi {
 				provider: host.provider, effort: loop.effort, reach: loop.reach, userImages: loop.userImages, maxInputChars: loop.maxInputChars, toolResultLimit: loop.toolResultLimit,
 				systemPrompt: `${loop.systemPrompt}\n\n${lookPrompt(commands)}`,
 				userMessage: lookRequest({ message: host.userMessage, rules: host.rules, known: this.known, diff, did: this.did, ...(commands ? { ran: ranBefore } : { answer: text }), list: list.isWritten ? list.text() : undefined, ...(this.shown?.found.length ? { shown: shownBefore(this.shown.found, this.shown.at === this.ownResults.count, this.shown.why) } : {}), language: host.language }),
-				tools, maxSteps: LOOK_TURNS, ...(time !== undefined ? { timeLimitMs: time } : {}),
+				tools, keepsThoughts: true, maxSteps: LOOK_TURNS, ...(time !== undefined ? { timeLimitMs: time } : {}),
 				compactOlderToolResults: { keepRecent: Infinity, maxChars: Infinity, leftOut: leftOutOfLook },
 				longRun: { contextTokens: loop.longRun?.contextTokens, wrapUp: { fraction: 0.85, reserveSteps: 3, toolsOffAtStepsLeft: 1 } },
 				languageRule: 'Reply with the JSON only, as described at the start.'

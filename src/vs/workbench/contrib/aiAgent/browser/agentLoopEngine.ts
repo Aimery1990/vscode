@@ -44,6 +44,8 @@ class InputTooLongError extends Error {
 const WRITTEN_SHOWN = 4000;
 /** AI-37: a wait that took so much longer than it was set to: the computer slept. */
 const ASLEEP_MS = 30_000;
+/** AI-105: with less room than this part of the request the next fold would come right after. */
+const THOUGHTS_WORTH_IT = 0.15;
 
 /** Rough token count of a text (when a provider reports none). */
 function estimateTokens(text: string): number {
@@ -107,7 +109,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		userImages: request.userImages,
 		history: request.history,
 		tools: modelTools,
-		effort: request.effort
+		effort: request.effort,
+		keepsThoughts: request.keepsThoughts
 	});
 	// CI-191: replaced by a new conversation (the task plus notes) when the older steps are folded into notes. UI-188:
 	// made after the plan call (the task then carries the plan)
@@ -691,7 +694,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			// CI-148: measure the request before it is sent; shorten it when it is over the model's limit (the limit is a
 			// conservative estimate: a request still over it after shortening is sent anyway and the provider decides)
 			let fitted = fit(maxInputChars());
-			if (long?.foldAtChars && fitted.after > foldAtChars() && steps >= foldBlockedUntil && log.length - foldedUpTo >= 4) {
+			const isFoldDue = () => !!long?.foldAtChars && fitted.after > foldAtChars() && steps >= foldBlockedUntil && log.length - foldedUpTo >= 4;
+			// AI-105: what it thought long ago goes before its steps do, when that gives room for a while
+			if (isFoldDue() && (adapter.forgetThoughts?.() ?? 0) > fitted.after * THOUGHTS_WORTH_IT) {
+				fitted = fit(maxInputChars());
+			}
+			if (isFoldDue()) {
 				// CI-191: still long after the stubs: the older steps become notes
 				if (await foldIntoNotes()) {
 					fitted = fit(maxInputChars());

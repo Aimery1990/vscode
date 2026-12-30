@@ -298,6 +298,8 @@ export interface ILlmAdapter {
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport;
 	/** CI-247: whether `text` (a tool result) is whole in the conversation (not shortened, cut or folded away). */
 	holds(text: string): boolean;
+	/** AI-105: the older half of what the model thought leaves the conversation. Returns how many characters that were. */
+	forgetThoughts?(): number;
 }
 
 /**
@@ -419,6 +421,8 @@ export interface ILlmAdapterOptions {
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
 	readonly effort: AgentRequestEffort;
+	/** AI-105: see IAgentLoopRequest. */
+	readonly keepsThoughts?: boolean;
 }
 
 /**

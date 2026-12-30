@@ -6,7 +6,7 @@ import { IRequestContext } from '../../../../../base/parts/request/common/reques
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { isToolConflictText } from '../../common/thinkingLevels.js';
-import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
+import { IShrinkableText, IShrinkReport, sentLength } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
 import { ReplyEnd } from '../../common/replyEnd.js';
 import { errorInReply, errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, notePaid, readBody, RefusedError, SseParser, toolCallFromText, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
@@ -32,6 +32,9 @@ interface IChatMessage {
 	content: string | object[];
 	tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
 	tool_call_id?: string;
+	/** AI-105: what the model thought before this reply, under the name its server gave it. */
+	reasoning_content?: string;
+	reasoning?: string;
 }
 
 /** UI-145: Chat Completions content of a user message with images. */
@@ -305,6 +308,8 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	/** AI-35: the pictures tools gave, and the turn that holds the newest of them. */
 	private readonly pictures = new ToolPictures(text => ({ type: 'text', text }), i => ({ type: 'image_url', image_url: { url: imageDataUrl(i) } }));
 	private pictureTurn: { role: 'user'; content: object[] } | undefined;
+	/** AI-105: whether this server takes back what the model thought. Undefined: nobody knows yet. */
+	private takesThoughts: boolean | undefined;
 
 	constructor(private options: ILlmAdapterOptions) {
 		this.messages = [...(options.systemPrompt ? [{ role: 'system' as const, content: options.systemPrompt }] : []), ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
@@ -325,6 +330,12 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		if (this.responses) {
 			return this.responses.fitInput(maxChars, compact);
 		}
+		// AI-105: what it thought goes before what it saw
+		let room = this.thoughts().length ? JSON.stringify(this.body()).length : 0;
+		while (room > maxChars) {
+			const less = this.forgetThoughts();
+			room = less ? room - less : 0;
+		}
 		// fallback B may have removed the system message (and joined it into the first user message)
 		const offset = this.messages[0]?.role === 'system' ? 1 : 0;
 		const lastAssistant = this.messages.reduce((last, m, i) => m.role === 'assistant' && i >= offset + this.historyCount ? i : last, -1);
@@ -339,6 +350,21 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			}
 		});
 		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, [...this.images, ...this.pictures.shown], compact);
+	}
+
+	/** The replies that still have what the model thought before them, the oldest one first. */
+	private thoughts(): IChatMessage[] {
+		return this.messages.filter(m => THINKING_NAMES.some(n => m[n]));
+	}
+
+	/** AI-105: half of them at once: each time the request begins in another way the server has to read it all anew. */
+	forgetThoughts(all = false): number {
+		const have = this.thoughts();
+		return have.slice(0, all ? have.length : Math.ceil(have.length / 2)).reduce((sum, m) => sum + THINKING_NAMES.reduce((n, name) => {
+			const size = m[name] ? sentLength(m[name]) : 0;
+			delete m[name];
+			return n + size;
+		}, 0), 0);
 	}
 
 	private body(): object {
@@ -405,6 +431,11 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			if (!isHttpOk(response) && this.cacheMarkers && /cache_control|cache control/i.test(errMsg)) {
 				this.cacheMarkers = false;
 				await retry('aiAgent.openai.chat.noCacheMarkers');
+			}
+			// AI-105: a server that does not take back what the model thought (each says it in other words): once more without that
+			if (!isHttpOk(response) && this.takesThoughts === undefined && (response.res.statusCode === 400 || response.res.statusCode === 422) && this.forgetThoughts(true)) {
+				this.takesThoughts = false;
+				await retry('aiAgent.openai.chat.noThoughts');
 			}
 			// AI-35: twice: fewer pictures of the tools, then none
 			for (let i = 0; i < 2 && !isHttpOk(response) && isImageRejection(response.res.statusCode, errMsg) && this.pictures.refuse(errMsg, this.images.length, t => ctx.onNotice(t)); i++) {
@@ -479,6 +510,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		}
 		this.thinking.accepted();
 		this.pictures.accepted();
+		this.takesThoughts ??= this.thoughts().length ? true : undefined;
 
 		const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
 		let text = '';
@@ -487,6 +519,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		// CI-175: "length": the reply was cut off at the output limit (tool arguments may end early)
 		let cutOff = false;
 		let thinkingName: typeof THINKING_NAMES[number] | undefined;
+		let thoughts = '';
 		/** The server broke off while it wrote, and says so in the reply. */
 		let brokeOff: Error | undefined;
 		/** The server said that the reply is whole (what goes wrong after it, its count for example, takes nothing away). */
@@ -505,6 +538,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			thinkingName ??= THINKING_NAMES.find(n => delta?.[n] && typeof delta[n] === 'string');
 			const thought = thinkingName && delta?.[thinkingName];
 			if (thought) {
+				thoughts += thought;
 				ctx.onThinking(thought);
 			}
 			if (delta?.content) {
@@ -548,10 +582,11 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			type: 'function' as const,
 			function: { name: call.name, arguments: replay }
 		}));
+		const before = this.options.keepsThoughts && this.takesThoughts !== false && thinkingName ? { [thinkingName]: thoughts } : {};
 		if (toolCalls.length > 0) {
-			this.messages.push({ role: 'assistant', content: text || '', tool_calls: toolCalls });
+			this.messages.push({ role: 'assistant', content: text || '', tool_calls: toolCalls, ...before });
 		} else if (text) {
-			this.messages.push({ role: 'assistant', content: text });
+			this.messages.push({ role: 'assistant', content: text, ...before });
 		}
 		return {
 			text,

@@ -199,6 +199,11 @@ export interface IAgentLoopRequest {
 	readonly maxInputChars?: number;
 	/** CI-188: shorten older long tool results before every request (long coding runs); the newest stay full. */
 	readonly compactOlderToolResults?: ICompactOlderToolResults;
+	/**
+	 * AI-105: what the model thought in its earlier steps goes back to it with the next request, as the providers want it in a
+	 * tool loop. Without it the model plans anew after every call. (Claude, Gemini and the Responses API always get theirs.)
+	 */
+	readonly keepsThoughts?: boolean;
 	/** CI-191: long runs (AI Agent card); see agentLongRun.ts. Undefined: none of it (Agent Central). */
 	readonly longRun?: IAgentLongRunOptions;
 	/**
