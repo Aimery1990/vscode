@@ -28,6 +28,7 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 	};
 	const seenAgain = () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }], wrong: [{ n: 2, what: 'A bus at 24:40 is still 24:40', quote: 'case 1.1: 24:40' }] });
 
+	let files: () => ReadonlyMap<string, string>;
 	async function run(after: string, more: Partial<IScript> = {}, over: Partial<IJobHost> = {}) {
 		const ran: string[] = [];
 		const b: EngineBench = disposables.add(new EngineBench({ 'clock.js': 'old' }, {
@@ -38,6 +39,7 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 			request: 'Show the time of a clock',
 			runCheck: async command => { ran.push(command); return { exitCode: 0, output: command === REST ? 'case 3.1: as ever' : PRINTS[b.files.get('clock.js')!]?.[command] ?? 'none', ms: 1000, changed: [] }; }, ...over
 		}));
+		files = () => b.files;
 		const r = await b.run(runOneAi);
 		return { b, r, ran, got: b.story('got').slice(-3) };
 	}
@@ -71,6 +73,20 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 			compare: user => /Printed: case 1\.1: 24:40/.test(user) ? { other: [{ case: '1.1', why: '24:40 is no time of a clock' }] } : { other: [] }
 		});
 		assert.deepStrictEqual([got[0], b.story('end')], ['got T1/S1/C1 not_run', ['end done']]);
+	});
+
+	test('what has to be as before the work is right again only when a run shows the very same on both', async () => {
+		const WHOLE = 'node whole.js';
+		// (the corrections changed words nobody had asked for. Called right all the same)
+		const words = (state: string) => `case 3.1: the ${state === 'moved' ? 'town' : 'city'} is missing`;
+		for (const [command, before, is] of [[REST, true, 'fail'], [REST, false, 'fail'], [WHOLE, false, 'fail'], [WHOLE, true, 'pass']] as const) {
+			const { b, got } = await run('moved', {
+				look: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 3, words('first'))], wrong: [{ case: '2.1', what: 'A trip of 25 hours is shown as 01:00', call: 2, quote: 'case 2.1: 01:00' }] } : act(attempt(INSIDE), attempt(HOURS), attempt(REST)),
+				seenAgain: () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }], wrong: [{ n: 2, what: 'It is still 24:40', quote: 'case 1.1: 24:40' }, { n: 3, what: 'The words are others now', quote: words('moved') }] }),
+				lookAgain: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 2, command === REST ? words('moved') : 'case 3.1: 7 lines')] } : act(attempt(BOARD), { name: TRY_COMMAND_TOOL, args: { command, before } })
+			}, { runCheck: async c => { const state = files().get('clock.js')!; return { exitCode: 0, output: c === REST ? words(state) : c === WHOLE ? 'case 3.1: 7 lines' : PRINTS[state]?.[c] ?? 'none', ms: 1000, changed: [] }; } });
+			assert.deepStrictEqual([got, b.story('end')], [['got T1/S1/C1 pass', 'got T1/S1/C2 pass', `got T1/S1/C3 ${is}`], [is === 'pass' ? 'end done' : 'end not_done']], `${command}, before: ${before}`);
+		}
 	});
 
 	test('nobody tries again when all is right after the corrections, when nothing was changed, and without commands', async () => {

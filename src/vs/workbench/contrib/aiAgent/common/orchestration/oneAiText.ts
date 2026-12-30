@@ -114,7 +114,7 @@ export const lookReply = (commands: boolean) => commands ? LOOK_REPLY : LOOK_REP
 /** Its first line. */
 export const LOOK_HEAD = 'HOW YOU LOOK AT FINISHED WORK';
 /** AI-74: the second look has only what nothing shows to be right after the corrections. */
-export const SECOND_LOOK = `The work was looked at once, corrected after that, and the commands of that look ran once more. In the list are only the cases that they do not show to be right now. Find out by tries of your own how each of them is, and only that: nothing else is looked at any more. Use the work as the request says that it is used. A command that calls one part inside the code shows what this part does, and the corrections may have put the work into another part: then it shows nothing. That something was changed does not show that a case is right.`;
+export const SECOND_LOOK = `The work was looked at once, corrected after that, and the commands of that look ran once more. In the list are only the cases that they do not show to be right now. Find out by tries of your own how each of them is, and only that: nothing else is looked at any more. Use the work as the request says that it is used. A command that calls one part inside the code shows what this part does, and the corrections may have put the work into another part: then it shows nothing. That something was changed does not show that a case is right. What has to be as before the work is right only when a run with "before": true prints the very same on both.`;
 
 /** `commands`: the run may run commands. */
 export const lookPrompt = (commands: boolean, isAgain = false) => `${LOOK_HEAD}
@@ -641,7 +641,7 @@ function whereOther(before: string, now: string): readonly [before: string, now:
 
 /** "case 1.2 (old): 5": the word between the number and the colon is his own, and says on which files it ran. */
 const SIDE = /^(\W{0,8}case\W{1,4}\d+\.\d+[a-z]?)[ \t]*[([]?(?:old|new|before|after|now)[)\]]?(?=[ \t]*:[ \t]*\S)/gim;
-const isSameInBoth = ({ now, before }: IPrinted) => before !== undefined && (before === now || before.replace(SIDE, '$1') === now.replace(SIDE, '$1'));
+export const isSameInBoth = ({ now, before }: IPrinted) => before !== undefined && (before === now || before.replace(SIDE, '$1') === now.replace(SIDE, '$1'));
 
 /** `by`: the command that printed it can be read further up. */
 function printedText(printed: IPrinted, by: string): string {

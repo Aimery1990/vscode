@@ -21,6 +21,7 @@ import { someNames } from '../../common/restorePoints.js';
 import { errorAsReason } from '../../common/writtenCalls.js';
 import { buildsProgram, inFolder, isTemporaryFolder } from '../../common/orchestration/builtProgram.js';
 import { looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
+import { AS_EVER } from '../../common/orchestration/askedFor.js';
 import { bothOf, evidenceFor, evidenceText, IEvidence, ILookCall, IShown, keptIn, leftOutOfLook, lookedAt, nothingNow, PRINTED_CHARS, PRINTED_NOTHING, saysTheSame, textsNamed } from '../../common/orchestration/evidence.js';
 import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
 import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
@@ -39,7 +40,7 @@ import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
-	AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
+	AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, isSameInBoth, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
 	pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
@@ -1791,15 +1792,18 @@ class OneAi {
 	 * AI-74: a command that called a part inside the code shows nothing any more when the corrections put the work into another
 	 * part. (Seen in 16 of 85 trials: the work was right in the end, and a case of it was still called wrong.) So somebody tries
 	 * these cases once more himself, with everything that keeps the first look from calling something right or wrong too soon.
-	 * What he does not show either stays as it was.
+	 * What he does not show either stays as it was. So does what has to be as before the work, until a run shows the very same on
+	 * both: the old command printed something else than before, and that is what this case is about.
 	 */
 	private async lookOnceMore(all: readonly IOpenAgain[], text: string, token: CancellationToken): Promise<ReadonlyMap<string, ISeenNow> | undefined> {
 		const open = all.filter((o, i) => all.findIndex(x => x.id === o.id) === i);
 		const look = open.length && this.host.runCheck && !token.isCancellationRequested ? await this.lookOnce(text, token, open) : undefined;
 		return look && new Map(open.flatMap(({ id }): [string, ISeenNow][] => {
 			const [found, evidence] = [look.findings.find(f => f.id === id), look.evidence.get(id)];
+			const { point, case: { asBefore } } = this.list.caseOf(id)!;
+			const isShown = evidence && (!asBefore && point.point !== AS_EVER || isSameInBoth(bothOf(evidence)));
 			return found ? [[id, found.isDoubt ? { is: 'open', why: DISAGREE } : { is: 'wrong', why: found.what || found.seen, evidence: found.evidence }]]
-				: look.verdict.right.has(id) && evidence ? [[id, { is: 'right', evidence }]] : [];
+				: look.verdict.right.has(id) && isShown ? [[id, { is: 'right', evidence }]] : [];
 		}));
 	}
 
