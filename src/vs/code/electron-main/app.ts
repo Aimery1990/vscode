@@ -152,6 +152,9 @@ import { IRequestService } from '../../platform/request/common/request.js';
 import { ElectronRequestChannel } from '../../platform/request/electron-main/requestChannel.js';
 import { AnyAgentWebMainService } from '../../platform/anyagentWeb/electron-main/anyagentWebMainService.js';
 import { ANYAGENT_WEB_CHANNEL } from '../../platform/anyagentWeb/common/anyagentWeb.js';
+import { ANYAGENT_MCP_SERVER_CHANNEL } from '../../platform/anyagentMcpServer/common/anyagentMcpServer.js';
+import { AnyAgentMcpServerMain } from '../../platform/anyagentMcpServer/node/anyagentMcpServerMain.js';
+import { mcpServeLaunch } from '../../platform/anyagentMcpServer/node/mcpServeLaunch.js';
 
 type OSProxyConfigEvent = {
 	readonly success: boolean;
@@ -1430,6 +1433,13 @@ export class CodeApplication extends Disposable {
 		// AnyAgent Web (ANYAG-0573): the connection to the website lives here, shared by all windows
 		const anyagentWebService = disposables.add(new AnyAgentWebMainService(this.logService));
 		mainProcessElectronServer.registerChannel(ANYAGENT_WEB_CHANNEL, ProxyChannel.fromService(anyagentWebService, disposables));
+
+		// CI-312: AnyAgent as an MCP server for the user's AI apps: one socket, shared by all windows
+		const mcpWindows = accessor.get(IWindowsMainService);
+		const mcpEnvironment = this.environmentMainService;
+		const anyagentMcpServer = disposables.add(new AnyAgentMcpServerMain(mcpEnvironment.userDataPath, mcpServeLaunch(mcpEnvironment.appRoot, mcpEnvironment.userDataPath), id => !!mcpWindows.getWindowById(id), this.logService));
+		disposables.add(mcpWindows.onDidDestroyWindow(window => anyagentMcpServer.windowGone(window.id)));
+		mainProcessElectronServer.registerChannel(ANYAGENT_MCP_SERVER_CHANNEL, ProxyChannel.fromService(anyagentMcpServer, disposables));
 
 		// Workspaces
 		const workspacesChannel = ProxyChannel.fromService(accessor.get(IWorkspacesService), disposables);

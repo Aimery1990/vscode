@@ -8,6 +8,7 @@ import { $, append, isHTMLElement } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
+import { isNative } from '../../../../base/common/platform.js';
 import { localize } from '../../../../nls.js';
 import { parsePasted, splitCommandLine } from '../../../../platform/anyagentMcp/common/anyagentMcpCommand.js';
 import { IMcpImportSource, readServerEntry } from '../../../../platform/anyagentMcp/common/anyagentMcpFormats.js';
@@ -16,6 +17,8 @@ import { describeAccount, describeTarget, stateLabel, toolCount } from '../../..
 import { AnyAgentMcpScope, AnyAgentMcpState, IAnyAgentMcpServerInfo, IMcpServerSpec } from '../../../../platform/anyagentMcp/common/anyagentMcpTypes.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { OtherAiAppsSection } from '../../anyagentMcpServer/browser/otherAiAppsSection.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IAnyAgentMcpResult, IAnyAgentMcpService } from '../../anyagentMcp/common/anyagentMcpService.js';
 import { IMcpToolsService } from '../../aiAgent/browser/mcpToolsService.js';
@@ -54,6 +57,7 @@ export class McpSettingsTab extends Disposable {
 		@IClipboardService private readonly _clipboard: IClipboardService,
 		@ILayoutService private readonly _layout: ILayoutService,
 		@IMcpToolsService private readonly _mcpTools: IMcpToolsService,
+		@IInstantiationService private readonly _instantiation: IInstantiationService,
 	) {
 		super();
 	}
@@ -76,6 +80,10 @@ export class McpSettingsTab extends Disposable {
 			this._notice,
 			this._list,
 			this._allowed);
+		// CI-312: the other way round, AnyAgent for other AI apps (only the desktop app can do it)
+		if (isNative) {
+			this._register(this._instantiation.createInstance(OtherAiAppsSection)).render(root);
+		}
 		this._drawAllowed();
 		this._register(this._mcpTools.onDidChangeAllowed(() => this._drawAllowed()));
 

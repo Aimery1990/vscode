@@ -163,7 +163,7 @@ function unknownCommand(word: string): string {
 	switch (word) {
 		case 'serve':
 		case 'mcp-server':
-			return localize('anyagentMcp.noServe', "\"mcp {0}\" is not supported: AnyAgent uses MCP servers, it is not one itself.", word);
+			return localize('anyagentMcp.noServe', "\"mcp {0}\" is not supported here. To let another AI app use AnyAgent, open Settings > MCP Servers and copy its setup there.", word);
 		case 'reset-project-choices':
 			return localize('anyagentMcp.noReset', "\"mcp reset-project-choices\" is not supported. Turn a server of a folder on or off with \"mcp enable <name>\" and \"mcp disable <name>\".");
 		default:

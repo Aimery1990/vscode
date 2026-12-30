@@ -17,6 +17,8 @@ import { watchFileContents } from '../../platform/files/node/watcher/nodejs/node
 import { NativeParsedArgs } from '../../platform/environment/common/argv.js';
 import { buildHelpMessage, buildStdinMessage, buildVersionMessage, NATIVE_CLI_COMMANDS, OPTIONS } from '../../platform/environment/node/argv.js';
 import { addArg, parseCLIProcessArgv } from '../../platform/environment/node/argvHelper.js';
+import { serveMcp } from '../../platform/anyagentMcpServer/node/mcpServe.js';
+import { getUserDataPath } from '../../platform/environment/node/userDataPath.js';
 import { splitMcpArgs, startMcpCommand } from './anyagentMcpCli.js';
 import { combineUriFlags } from './cliArgs.js';
 import { getStdinFilePath, hasStdinWithoutTty, readFromStdin, stdinDataListener } from '../../platform/environment/node/stdin.js';
@@ -49,6 +51,11 @@ async function runMcp(argv: string[]): Promise<boolean> {
 	const mcp = splitMcpArgs(args);
 	if (!mcp) {
 		return false;
+	}
+	// CI-312: AnyAgent as an MCP server for an AI app (stdout belongs to the protocol)
+	if (mcp.words[0] === 'serve' && mcp.words.length === 1) {
+		await serveMcp(getUserDataPath(parseCLIProcessArgv([...argv.slice(0, 2), ...appPath, ...mcp.before]), product.nameShort), product.version, process.stdin, process.stdout);
+		return true;
 	}
 	const command = startMcpCommand(mcp.words, `${product.applicationName} mcp`);
 	if (command) {

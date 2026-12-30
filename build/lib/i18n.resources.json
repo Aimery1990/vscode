@@ -635,6 +635,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/anyagentMcpServer",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/market",
 			"project": "vscode-workbench"
 		},
