@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { TicketChangeActorInput } from './ticketChangeLog.js';
+import { TicketChangeActorInput, TicketChangeActorKind } from './ticketChangeLog.js';
 import { ITicketRestoreResult } from './ticketRestore.js';
 import { ITicketStatusInfo, ITemplateStatusUnion } from './templateStatuses.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -106,6 +106,8 @@ export interface ICreateResourceOptions {
 	 * source workflow is already known, so the parent folder is not checked for being a workflow folder.
 	 */
 	subWorkflowSourceKnown?: boolean;
+	/** CI-314: who creates it (`Created By`, the first `Last Updated By`); default User. An AI tool or a workflow names itself. */
+	createdBy?: TicketChangeActorKind;
 }
 
 /**

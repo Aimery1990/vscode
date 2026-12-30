@@ -66,7 +66,7 @@ import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketF
 import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { openWorkOfSteps, openWorkStatusNote } from '../common/runCompletionStatus.js';
 import { TicketRunLocation } from './ticketRunLocation.js';
-import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
+import { ITicketChangeActor, TicketChangeActorKind } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { mergeRunWriteBack, parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
 import { ITicketLastRunRecord, ITicketRunOrigin, lastRunCardFromStep, lastRunTicketOutcome, mergeCardRunIntoLastRun, readTicketLastRunRecord, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
@@ -269,6 +269,8 @@ export interface ITicketCreateOptions {
 	/** CI-74: who starts the run when `autoRun` is set (see {@link ITicketRunOptions.runBy}). */
 	runBy?: TicketRunBy;
 	runByName?: string;
+	/** CI-314: who creates the ticket (default `Workflow`: a card, a node or a Python script of a run). */
+	createdBy?: TicketChangeActorKind;
 }
 
 export interface ITicketCreateResult {
@@ -1338,7 +1340,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				customMetadata: customMetadata
 			};
 
-			await this.entityPersistenceService.writeEntity4MDFiles(snapshot, parentFolderUri, true, 'Workflow');
+			await this.entityPersistenceService.writeEntity4MDFiles(snapshot, parentFolderUri, true, options.createdBy ?? 'Workflow');
 
 			this.logService.info(`[TicketWorkflowRuntime] Created ticket '${ticketCode}' (${title}) at ${ticketFolderUri.fsPath}`);
 
@@ -6003,7 +6005,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			description: options.description,
 			status: options.status,
 			priority: options.priority,
-			subWorkflowDefinition: definition
+			subWorkflowDefinition: definition,
+			createdBy: options.createdBy ?? 'Workflow'
 		});
 		if (result.alreadyExists) {
 			throw new Error(`Ticket folder ${result.uri.fsPath} already exists. Cannot create duplicate ticket with the same name.`);

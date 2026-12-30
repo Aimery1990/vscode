@@ -16,7 +16,7 @@ import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlo
 import { createTemplateSnapshot, isSnapshotTicketType, templateSnapshotUri, writeTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { templateForNewTicket } from '../../customModules/common/templateVersions.js';
 import { normalizeTicketLabels } from '../../workspacesExplorer/common/ticketLabels.js';
-import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
+import { TicketChangeActorInput, toTicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { resolveTicketPath } from '../../workspacesExplorer/browser/ticketRelationOps.js';
 import { ROOT_TICKET_PATH } from '../../workspacesExplorer/common/ticketRelations.js';
@@ -177,6 +177,9 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		snapshot.ownerAccount = ownerAccount;
 		const description = snapshot.description || `${type} description`;
 
+		// CI-314: who creates the ticket, by the name the work log uses (`Update By`)
+		const createdBy = toTicketChangeActor(actor).kind;
+
 		const mainMdFileName = 'ticket.md';
 		const mainMdUri = URI.joinPath(configDir, mainMdFileName);
 		const instructionUri = URI.joinPath(configDir, 'instruction.md');
@@ -299,7 +302,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		mainMdContent += `- **Type Definition**: ${typeDefStr}\n\n`;
 
 		mainMdContent += `### Profile Data\n`;
-		mainMdContent += `- **Created By**: User\n`;
+		mainMdContent += `- **Created By**: ${createdBy}\n`;
 		mainMdContent += `- **Owner Account**: ${ownerAccount}\n`;
 		mainMdContent += `- **Created At**: ${dateTimeFormatted}\n`;
 		mainMdContent += `- **Ticket Code**: ${snapshot.entityCode || 'None'}\n`;
@@ -308,7 +311,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			mainMdContent += `- **Ticket Labels**: ${snapshot.customMetadata['Ticket Labels']}\n`;
 		}
 		mainMdContent += `- **Last Updated At**: ${dateTimeFormatted}\n`;
-		mainMdContent += `- **Last Updated By**: User\n\n`;
+		mainMdContent += `- **Last Updated By**: ${createdBy}\n\n`;
 
 		mainMdContent += `### Self Defined Data (If any)\n`;
 		// CI-242: a workspace's label definitions are its Profile Data line above, written once (not a value too)
@@ -463,7 +466,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			workLogContent += `---\n\n`;
 			workLogContent += `## ${worklogHeading(logTime, 'Ticket created')}\n\n`;
 			workLogContent += `- **Update Datetime**: ${fullLogDateTime}\n`;
-			workLogContent += `- **Update By**: User\n\n`;
+			workLogContent += `- **Update By**: ${createdBy}\n\n`;
 			workLogContent += `### User Request\n`;
 			workLogContent += `Initialize standard files for ${type} '${snapshot.entityName}'.\n\n`;
 			workLogContent += `### Update Summary\n`;

@@ -264,7 +264,7 @@ export interface ITicketWriteMode {
 	 * item per line ({@link normalizeItemLinesValue}); the result lists the normalized inputs in `text_normalized`.
 	 */
 	readonly normalizeAiText?: boolean;
-	/** UI-177: who made the change, for the work log's "Update By" (default `AI Agent`); `User` for a user's own action. */
+	/** UI-177: who made the change, for the work log's "Update By" and a new ticket's "Created By" (CI-314) (default `AI Agent`); `User` for a user's own action. */
 	readonly updateBy?: 'User' | 'AI Agent';
 }
 
@@ -1757,6 +1757,7 @@ export class TicketDataEngine {
 			priority: options.priority || 'Medium',
 			labels,
 			linkTo: 'None',
+			createdBy: mode.updateBy ?? 'AI Agent',
 			ticketPrompt: options.ticket_prompt,
 			customMetadata,
 			subWorkflowDefinition: isSubWorkflow ? (options.sub_workflow_definition ?? options.custom_values?.definition) : undefined,

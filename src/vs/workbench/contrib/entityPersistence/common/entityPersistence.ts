@@ -1489,7 +1489,7 @@ export interface IEntityPersistenceService {
 	getAllSnapshots(): IBaseEntitySnapshot[];
 	removeSnapshot(uri: URI | string): Promise<void>;
 
-	/** Writes the ticket's MD files; field changes of existing files are recorded in its work log as `actor` (default User, CI-50). */
+	/** Writes the ticket's MD files; field changes of existing files are recorded in its work log as `actor` (default User, CI-50); CI-314: a new ticket's `Created By`, `Last Updated By` and first work log entry name the same `actor`. */
 	writeEntity4MDFiles(snapshot: IBaseEntitySnapshot, targetFolderUri: URI, isNewFolder?: boolean, actor?: TicketChangeActorInput): Promise<URI>;
 }
 

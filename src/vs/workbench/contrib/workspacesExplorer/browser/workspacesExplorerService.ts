@@ -1026,7 +1026,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			ticketPrompt: options.ticketPrompt,
 			git: (options.gitRepoUrl || options.gitBranch) ? { remoteUrl: options.gitRepoUrl, branch: options.gitBranch } : undefined,
 			customMetadata
-		}, targetBaseUri, false);
+		}, targetBaseUri, false, options.createdBy);
 
 		await this.addWorkspace(targetBaseUri, options.name);
 		return { alreadyExists, uri: targetBaseUri };
@@ -2537,7 +2537,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			attachments: attachmentNames,
 			git: (options.gitRepoUrl || options.gitBranch) ? { remoteUrl: options.gitRepoUrl, branch: options.gitBranch } : undefined,
 			customMetadata: subWorkflowDraft ? { ...(options.customMetadata || {}), ...buildSubWorkflowTicketMetadata(subWorkflowDraft) } : options.customMetadata
-		}, targetFolderUri, true).catch(err => {
+		}, targetFolderUri, true, options.createdBy).catch(err => {
 			// Permission denied (e.g. macOS privacy): stop with a clear error, never fall back to another folder
 			throw toFolderAccessError(err, entityFolderUri);
 		});

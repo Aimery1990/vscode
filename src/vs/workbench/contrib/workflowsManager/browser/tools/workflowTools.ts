@@ -592,7 +592,8 @@ export class CreateTicketTool implements IToolImpl {
 				title: title,
 				description: description,
 				parameters: parameters,
-				fieldValues: field_values
+				fieldValues: field_values,
+				createdBy: 'AI Agent'
 			});
 			if (!res.success) {
 				return toolError(res.error || 'Failed to create ticket.');

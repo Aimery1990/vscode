@@ -240,7 +240,8 @@ export class CreateWorkspaceTool implements IToolImpl {
 				type: 'workspace',
 				status: DEFAULT_TICKET_STATUS_INFO.initialStatus,
 				labelDefinitions: [],
-				priority: 'Medium'
+				priority: 'Medium',
+				createdBy: 'AI Agent'
 			});
 			const finalCode = (await this.services.workspacesExplorerService.readWorkspaceCodeFromFiles(res.uri)) ?? code;
 			const shown = await reveal(this.services, res.uri);
