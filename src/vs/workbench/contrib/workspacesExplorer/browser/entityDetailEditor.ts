@@ -184,7 +184,10 @@ import { findUndefinedCardVariables } from '../../customModules/common/selfConta
 import { renderUndefinedVariablesWarning } from '../../customModules/browser/undefinedVariablesWarning.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
+import { IKeptPage } from './keptTicketPages.js';
 import { OwnFileWrites } from './ownFileWrites.js';
+import { PageFolds, putFolds, readFolds } from './pageFolds.js';
+import { coverPage } from './ticketPageCover.js';
 import { changedTicketFiles, readTicketFileState, TICKET_FILE_CHECK_MS, ticketMdAttributes } from './ticketFileState.js';
 import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
 import { ITicketLastRunCard, lastRunTicketOutcome, mergeCardRunIntoLastRun, parseTicketLastRunRecord, readTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME, writeTicketLastRunRecord } from '../common/ticketFailure.js';
@@ -1338,7 +1341,16 @@ const SETUP_PREVIEW_CSS = `
 .entity-detail-root.entity-setup-preview .schema-editor-toolbox { height: auto !important; overflow: visible !important; }
 `;
 
-export class EntityDetailEditor extends EditorPane {
+/** How a page is loaded. */
+interface IPageLoad {
+	/** Asked before the new data is taken and before it is drawn; true leaves the page as it is. */
+	readonly isPutOff?: () => boolean;
+	/** UI-264: something changed somewhere: the page is drawn only when what it shows is another now. */
+	readonly isOnlyIfChanged?: boolean;
+}
+
+/** One ticket page. UI-264: a ticket tab keeps its own one (see TicketPagesEditor); it is also embedded elsewhere. */
+export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	static readonly ID = 'workbench.editor.entityDetail';
 
 	private _container: HTMLElement | undefined;
@@ -1381,6 +1393,15 @@ export class EntityDetailEditor extends EditorPane {
 	/** UI-263: the files as the page shows them, and the attributes of the shown ticket.md (see ticketFileState.ts). */
 	private _shownFiles: { readonly state: Map<string, string | undefined>; readonly attributes: string } | undefined;
 	private _isCheckingFiles = false;
+	/** UI-264: looks at the files while the page is on the screen. */
+	private readonly _fileCheck = this._register(new MutableDisposable());
+	/** UI-264: what was put off while the page was not on the screen. */
+	private _putOff: 'compare' | 'draw' | undefined;
+	/** UI-264: what the page was drawn from, besides `_lastParsedData`. */
+	private _drawnFrom: string | undefined;
+	/** The page of a workflow editor (its Details and Board view). */
+	private _isWorkflowPage = false;
+	private readonly _playing = new Set<EventTarget>();
 	/** UI-263: writes of the ticket's files made in this window while the ticket runs (shown when the run ends). */
 	private readonly _runWrites = new OwnFileWrites();
 	/** UI-263: the marks of the steps of the run started on this page, put on the cards again when the page is redrawn. */
@@ -1435,6 +1456,8 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	})();
 	private static readonly _savedScrollByKey = new Map<string, IPagePlace>();
+	/** UI-264: what was unfolded on a page, by the same key. */
+	private static readonly _savedFoldsByKey = new Map<string, PageFolds>();
 	private static _copiedTicketJsonCache: string = '';
 	/** The open "Paste Ticket JSON" dialog / "View Sent Prompt" inspector (at most one of each at a time). */
 	private static _pasteTicketJsonModalOverlay: HTMLElement | undefined;
@@ -1535,8 +1558,8 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 			if (Date.now() < this._suppressAutoReloadUntil) { return; }
-			// CI-109: waits while a save runs or a value is being edited (never thrown away)
-			this._reloadAfterExternalRun(this._entityUri);
+			// CI-109: waits while a save runs or a value is being edited (never thrown away); UI-264: compared
+			this._reloadAfterExternalRun(this._entityUri, 200);
 		}));
 
 		// Auto-reload data when underlying files are modified on disk (by AI, a run or other tools). CI-109: only the page's
@@ -1549,7 +1572,7 @@ export class EntityDetailEditor extends EditorPane {
 				return;
 			}
 			if (isTemplateChanged) {
-				this._reloadAfterExternalRun(this._entityUri);
+				this._reloadAfterExternalRun(this._entityUri, 200); // (compared: most changes are of other templates)
 				return;
 			}
 			if (!e.affects(this._entityUri)) {
@@ -1584,7 +1607,6 @@ export class EntityDetailEditor extends EditorPane {
 				this._runWrites.track(e.resource, () => this._fileService.stat(e.resource), stat => stat.etag).catch(() => { /* removed again */ });
 			}
 		}));
-		this._register(disposableWindowInterval(mainWindow, () => { void this._checkShownFiles(); }, TICKET_FILE_CHECK_MS));
 	}
 
 	/** CI-66: the ticket's last_run.json (the outcome of its most recent run), if any. */
@@ -1853,12 +1875,15 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			try { await this._saveChain; } catch { }
 			// UI-263: an edit box opened while the files are read is not redrawn away: tried again later
-			await this._resolvePathsAndLoadData(() => {
-				const isEditing = this._isEditingOnPage();
-				if (isEditing) {
-					this._reloadAfterExternalRun(entityUri, 1000, alsoWhileRunning);
+			await this._resolvePathsAndLoadData({
+				isOnlyIfChanged: true,
+				isPutOff: () => {
+					const isEditing = this._isEditingOnPage();
+					if (isEditing) {
+						this._reloadAfterExternalRun(entityUri, 1000, alsoWhileRunning);
+					}
+					return isEditing;
 				}
-				return isEditing;
 			});
 		}, delayMs);
 	}
@@ -1989,6 +2014,7 @@ export class EntityDetailEditor extends EditorPane {
 
 	public mountEmbeddedInWorkflow(parent: HTMLElement, entityUri: URI, entityName: string, onSwitchToFlowchart?: () => void): void {
 		this._isEmbeddedInWorkflow = true;
+		this._isWorkflowPage = true;
 		this._onSwitchToFlowchart = onSwitchToFlowchart;
 		this._entityUri = entityUri;
 		this._entityName = entityName;
@@ -2002,17 +2028,6 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
-	public async updateEmbeddedEntity(entityUri: URI, entityName: string, visible: boolean): Promise<void> {
-		this._entityUri = entityUri;
-		this._entityName = entityName;
-		this._entityType = 'workflow';
-		this._isEmbeddedInWorkflow = visible;
-		this._showsInWorkflow(visible);
-		if (visible) {
-			await this._resolvePathsAndLoadData();
-		}
-	}
-
 	/** UI-262: the buttons in the title bar of a workflow editor are there while it shows this page. */
 	private _showsInWorkflow(visible: boolean): void {
 		setEmbeddedTicketPage(this.group, this, visible);
@@ -2022,11 +2037,12 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	public setEmbeddedVisible(visible: boolean): void {
+		if (!visible) {
+			this._saveCurrentScrollPosition();
+		}
 		this._isEmbeddedInWorkflow = visible;
 		this._showsInWorkflow(visible);
-		if (visible && this._entityUri) {
-			this._resolvePathsAndLoadData();
-		}
+		this._onScreenChanged();
 	}
 
 	/**
@@ -2079,6 +2095,11 @@ export class EntityDetailEditor extends EditorPane {
 		const widthObserver = this._register(new DisposableResizeObserver('entityDetailEditor.width', () => this._applyPageWidth(), getWindow(parent)));
 		this._register(widthObserver.observe(this._container, { box: 'border-box' }));
 		parent.appendChild(this._rootEl);
+		// UI-264: a page that plays a sound is not given up
+		this._register(addDisposableListener(this._rootEl, 'playing', e => { if (e.target) { this._playing.add(e.target); } }, true));
+		for (const type of ['pause', 'ended', 'emptied']) {
+			this._register(addDisposableListener(this._rootEl, type, e => { if (e.target) { this._playing.delete(e.target); } }, true));
+		}
 		this._accessGate.attach(this._rootEl);
 
 		this._bindContainerEvents();
@@ -2090,15 +2111,14 @@ export class EntityDetailEditor extends EditorPane {
 		append(this._rootEl, $('style.ticket-relation-chip-style', undefined, TICKET_RELATION_CHIP_CSS));
 		append(this._rootEl, $('style.ticket-view-switch-style', undefined, TICKET_VIEW_SWITCH_CSS));
 
-		if (this._entityUri) {
+		if (this._entityUri && !this._isWorkflowPage) {
 			this._resolvePathsAndLoadData();
 		}
 	}
 
 	override layout(dimension: Dimension): void {
 		// Native DOM in _container auto-sizes smoothly; UI-70: the width classes follow the width
-		this._applyPageWidth();
-		this._pageFind?.layout();
+		this.layoutPage();
 	}
 
 	/** UI-70: sets the width classes of the page root and the page padding from the editor's width. */
@@ -2197,6 +2217,27 @@ export class EntityDetailEditor extends EditorPane {
 		} catch { }
 	}
 
+	/** UI-264: also for a page that is given up while it is hidden. */
+	private _saveFolds(): void {
+		if (this._container?.childElementCount && this._currentScrollKey && !this._isDrawingPage) {
+			const all = EntityDetailEditor._savedFoldsByKey, key = this._currentScrollKey;
+			// (a card that is still being filled keeps what was known of it)
+			const folds = new Map([...all.get(key) ?? [], ...readFolds(this._container, this._cardsByName())]);
+			all.delete(key);
+			all.set(key, folds);
+			if (all.size > 200) {
+				all.delete([...all.keys()][0]);
+			}
+		}
+	}
+
+	private _putFolds(key: string): void {
+		const folds = this._container && EntityDetailEditor._savedFoldsByKey.get(key);
+		if (this._container && folds) {
+			putFolds(this._container, this._cardsByName(), folds);
+		}
+	}
+
 	private _getSavedPlace(key: string): IPagePlace {
 		return EntityDetailEditor._savedScrollByKey.get(key) ?? placeFromText(this._storageService.get(`entityDetailEditor.scroll.${key}`, StorageScope.PROFILE)) ?? { top: 0 };
 	}
@@ -2259,6 +2300,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._pageFind?.leave();
 		this._pickedCard = undefined;
 		this._saveCurrentScrollPosition();
+		this._saveFolds();
 		this._placeHolder.value?.release();
 		// (an empty page has no place)
 		this._currentScrollKey = '';
@@ -2296,6 +2338,8 @@ export class EntityDetailEditor extends EditorPane {
 			clearTimeout(this._externalRunReloadTimer);
 			this._externalRunReloadTimer = undefined;
 		}
+		this._saveFolds();
+		this._stopSounds();
 		this._disposeMediaCleanupFns();
 		if (this._isEmbeddedInWorkflow) {
 			setEmbeddedTicketPage(this.group, this, false);
@@ -2322,6 +2366,16 @@ export class EntityDetailEditor extends EditorPane {
 	/** Pauses the audio / video of an MP3 / MP4 Player card (used while its configuration dialog plays the same file). */
 	private readonly _mediaPlayerCardPausers = new WeakMap<HTMLElement, () => void>();
 
+	/** UI-264: the tab is closed: its sound ends at once. */
+	private _stopSounds(): void {
+		for (const media of this._playing) {
+			if (media instanceof getWindow(this._rootEl).HTMLMediaElement) {
+				media.pause();
+			}
+		}
+		this._playing.clear();
+	}
+
 	private _disposeMediaCleanupFns(): void {
 		while (this._mediaCleanupFns.length > 0) {
 			const fn = this._mediaCleanupFns.pop();
@@ -2336,11 +2390,72 @@ export class EntityDetailEditor extends EditorPane {
 			this._saveCurrentScrollPosition();
 		}
 		super.setEditorVisible(visible);
-		if (visible && this._entityUri && this._container && this._container.childElementCount === 0) {
-			this._resolvePathsAndLoadData();
-		} else if (visible) {
-			void this._checkShownFiles(); // UI-263: changed while the page was not visible
+		this._onScreenChanged();
+	}
+
+	/** UI-264: seen by the user now, or not any more. */
+	private get _isOnScreen(): boolean {
+		return this._isEmbeddedInWorkflow || this.isVisible();
+	}
+
+	private _onScreenChanged(): void {
+		if (!this._isOnScreen) {
+			this._fileCheck.clear();
+			return;
 		}
+		this._fileCheck.value ??= disposableWindowInterval(mainWindow, () => { void this._checkShownFiles(); }, TICKET_FILE_CHECK_MS);
+		if (!this._entityUri || !this._container) {
+			return;
+		}
+		const isToDraw = this._container.childElementCount === 0 || this._putOff === 'draw';
+		this._putOff = undefined;
+		if (isToDraw) {
+			void this._resolvePathsAndLoadData();
+		} else {
+			this._reloadAfterExternalRun(this._entityUri, 0, true); // compared with what is on the disk now
+		}
+	}
+
+	setPageShown(isShown: boolean): void {
+		if (this._isWorkflowPage) {
+			this.setEmbeddedVisible(isShown);
+		} else {
+			this.setVisible(isShown);
+		}
+	}
+
+	layoutPage(): void {
+		this._applyPageWidth();
+		this._pageFind?.layout();
+	}
+
+	get isPageBusy(): boolean {
+		return this._isTicketRunning || this._playing.size > 0 || this._inFlightPromptRuns.size > 0 || [...this._inlineEditors].some(el => el.isConnected && el.getAttribute('data-inline-editing') === 'true')
+			|| this._activeSaveCount > 0 || (this._entityUri !== undefined && !!this._runActivityService?.getLiveRun(this._entityUri));
+	}
+
+	/** The ticket of the page. */
+	get pageTicketUri(): URI | undefined {
+		return this._entityUri;
+	}
+
+	/** UI-264: its tab is the active one again: the page is as it was left. */
+	showAgain(input: EntityDetailEditorInput, isForced: boolean): void {
+		if (input.openComponentToolbox) {
+			input.openComponentToolbox = false;
+			this._toggleComponentToolbox(true);
+		}
+		if (input.previewModule && input.previewModule !== this._previewModule) {
+			void this.refreshPreviewModule(input.previewModule as ITicketTemplateModule);
+		} else if (isForced) {
+			void this._resolvePathsAndLoadData();
+		}
+	}
+
+	/** The titles the page shows of the tickets it is linked to. */
+	private _titlesOfRelated(data: IParsedTicketData, allTickets: readonly ILinkableTicket[]): string[] {
+		const ids = new Set(`${data.linkTo} ${data.linkedBy} ${Object.entries(data.metadata).filter(([k]) => /depend/i.test(k)).map(([, v]) => v).join(' ')}`.split(/[^A-Za-z0-9_-]+/));
+		return allTickets.filter(t => ids.has(t.id) || ids.has(t.code ?? '')).map(t => `${t.id} ${t.title}`);
 	}
 
 	/** True when this page shows a Freestyle ticket whose structure can be edited in place. */
@@ -4474,8 +4589,11 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
-	/** `isPutOff`: asked before the new data is taken and before it is drawn; true leaves the page as it is. */
-	private async _resolvePathsAndLoadData(isPutOff?: () => boolean): Promise<void> {
+	/**
+	 * Reads the ticket and draws its page. UI-264: with `isOnlyIfChanged` a page whose data is the same stays untouched;
+	 * a page that is not on the screen is done when it comes back.
+	 */
+	private async _resolvePathsAndLoadData(load: IPageLoad = {}): Promise<void> {
 		if (!this._entityUri || !this._container) {
 			return;
 		}
@@ -4488,6 +4606,12 @@ export class EntityDetailEditor extends EditorPane {
 			await this._renderPreviewModeData();
 			return;
 		}
+		if (!this._isOnScreen && this._container.childElementCount > 0) {
+			this._putOff = this._putOff === 'draw' || !load.isOnlyIfChanged ? 'draw' : 'compare';
+			return;
+		}
+		const { isPutOff } = load;
+		const before = { parsed: this._lastParsedData, base: this._customBase };
 
 		const loadSeq = ++this._loadSeq;
 		const startSaveEpoch = this._saveEpoch;
@@ -4737,6 +4861,18 @@ export class EntityDetailEditor extends EditorPane {
 			if (loadSeq !== this._loadSeq || startSaveEpoch !== this._saveEpoch || !this._container || isPutOff?.()) {
 				return;
 			}
+			const drawnFrom = JSON.stringify([workLogContent, attachments, this._attachmentManifest, customModule, freestyleSchema, stepMarks, this._statusInfo, this._workspaceLabels,
+				this._templateChange, this._ticketSealed, this._removedComponentValues, this._typePromptSource, this._inheritedRunStatus, this._titlesOfRelated(parsed, allTickets)]);
+			if (load.isOnlyIfChanged && drawnFrom === this._drawnFrom && before.parsed && this._container.childElementCount > 0 && JSON.stringify(before.parsed) === JSON.stringify(parsed)) {
+				// (its cards may hold what the page read before)
+				if (this._lastParsedData === parsed) {
+					this._lastParsedData = before.parsed;
+					this._customBase = before.base;
+				}
+				this._shownFiles = shownFiles;
+				return;
+			}
+			this._drawnFrom = drawnFrom;
 			// UI-263: while a run of this page goes on, its own marks are shown, not those of the run before
 			this._stepMarks = this._liveRunMarks ? [] : stepMarks;
 			this._shownFiles = shownFiles;
@@ -4746,12 +4882,15 @@ export class EntityDetailEditor extends EditorPane {
 			if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0) {
 				this._saveCurrentScrollPosition();
 			}
+			this._saveFolds();
 			this._currentScrollKey = scrollKey;
 			this._userHasScrolledSinceRender = false;
 			this._placeHolder.value?.release();
 			this._isDrawingPage = true;
 
 			const { result: content, parts } = collectParts(() => this._buildContent(parsed, workLogContent, attachments, customModule, allTickets));
+			// UI-264: what the user looks at stays until the new page stands at the same place
+			const cover = this._rootEl && this._container.childElementCount > 0 ? coverPage(this._rootEl, this._container) : undefined;
 			this._disposeMediaCleanupFns();
 			this._pageParts = parts;
 			const focusKey = this._captureEditableFocus();
@@ -4782,9 +4921,11 @@ export class EntityDetailEditor extends EditorPane {
 			this._checkAttachmentIntegrity(this._entityUri, loadSeq);
 			this._templateCompareUndo = undefined;
 			this._applyTemplateCompareDecorations();
+			this._putFolds(scrollKey);
 			this._applySavedScrollPosition(scrollKey);
 			this._restoreEditableFocus(focusKey);
 			setTimeout(() => this._applySavedScrollPosition(scrollKey), 80);
+			cover?.lift();
 
 			// 4. Attach direct click handlers for key interactive elements
 			const directInfoBtn = this._pageParts.statusLifecycleInfoBtn as HTMLElement | null;
@@ -4807,6 +4948,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 		} catch (err) {
 			console.error('Failed to resolve and render entity detail:', err);
+			this._drawnFrom = undefined;
 			this._shownFiles = shownFiles ?? this._shownFiles;
 			if (this._container) {
 				const errObj = err as { message?: unknown; stack?: unknown } | undefined;
