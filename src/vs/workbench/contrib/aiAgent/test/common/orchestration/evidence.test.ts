@@ -193,10 +193,10 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 	test('AI-95: a line with his own reasons behind it, one that came out only before the work, and the value of another case show nothing', () => {
 		const labels = 'case 1.1: weight: 2 kg\ncase 1.2: weight: 5 kg';
 		const of = (quote: string) => evidenceFor({ call: 1, quote }, [callOf(1, 'node a.js', labels, { old: 'case 1.1: weight: 1.25 kg\ncase 1.2: weight: 5 kg' })], { isFact: false, isRight: true, of: '1.1' });
-		const nowhere = 'the line stands in nothing that came out of your calls';
+		const [nowhere, onlyOld] = ['the line stands in nothing that came out of your calls', 'the line came out of the old files. Copy one that came out of the finished work'];
 		assert.deepStrictEqual([
 			of('case 1.1: weight: 2 kg (the request names this file, so it may change)'), of('case 1.1: weight: 1.25 kg'), of('weight: 1.25 kg'), of('case 1.1: weight: 5 kg'), nameOf(of('case 1.1: weight: 2 kg'))
-		], [nowhere, nowhere, nowhere, nowhere, [1, 'case 1.1: weight: 2 kg']]);
+		], [nowhere, onlyOld, onlyOld, nowhere, [1, 'case 1.1: weight: 2 kg']]);
 	});
 
 	test('AI-95: of the heading that the command prints itself he is told to quote what stands below it; AI-112: with ":" at its end it is read with the lines below it', () => {

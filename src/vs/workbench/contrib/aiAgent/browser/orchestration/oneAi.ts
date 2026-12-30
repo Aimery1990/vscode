@@ -43,10 +43,7 @@ import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ow
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
-import {
-	AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList,
-	lookPrompt, lookReply, lookRequest, lookTools, mayHangText, NOBODY_LOOKED, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
-} from '../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, mayHangText, NOBODY_LOOKED, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -1132,7 +1129,7 @@ class OneAi {
 						return call && { what: call.what, before: neededBefore(call, calls).map(c => c.what), printed: call.text };
 					};
 					const lines = new Map([...shownBy].flatMap(([id, by]) => typeof by === 'object' && by.call.picture === undefined ? [[id, { ...bothOf(by), ...(by.call.isCommand ? { no: by.call.no } : {}) }] as const] : []));
-					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines, commandOf }, t), reading, commands && isOld && !open ? this.onOldFiles(findings, list, calls, text, t) : undefined]);
+					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines, commandOf }, t), reading, commands && !open ? this.onOldFiles(findings, list, calls, text, t) : undefined]);
 					const say = tellSuspects();
 					mostAnswers += say ? 1 : 0;
 					says.forEach((said, id) => compared.set(id, { of: of(id), ...said }));
@@ -1215,7 +1212,7 @@ class OneAi {
 			const unsure = [...verdict.right.keys()].filter(id => !compared.get(id)?.isLast || compared.get(id)!.doubt);
 			return { list, verdict: notSeen(verdict, new Map(unsure.map(id => [id, STOPPED]))), findings: findings.filter(f => f.evidence), evidence, thought, calls, text, older: new Map(), changing: this.changing };
 		}
-		const older = commands && isOld && !open ? await this.wasOlder(findings, list, calls, token) : new Map<string, IOtherProblem>();
+		const older = commands && !open ? await this.wasOlder(findings, list, calls, token) : new Map<string, IOtherProblem>();
 		findings = findings.filter(f => !older.has(f.id));
 		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
 		const other = doubts.flatMap((d): IFinding[] => d.other === undefined || !verdict!.right.has(d.id) ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true, evidence: evidence.get(d.id) }]);
@@ -1355,6 +1352,10 @@ class OneAi {
 	/** AI-114: runs what shows a fault on the files from before the work, each command once. For a case of the list only when that is quick: most of them are about something new. */
 	private async onOldFiles(findings: readonly IFinding[], list: LookList, calls: readonly ILookCall[], answer: string, token: CancellationToken): Promise<void> {
 		let left = OLD_RUN_MS.all;
+		if (!this.changedSoFar().paths.length) {
+			// (there are no other files)
+			return;
+		}
 		for (const { id, evidence } of findings) {
 			const call = evidence?.call;
 			if (!call || this.olds.has(call.what) || token.isCancellationRequested) {
@@ -1377,7 +1378,15 @@ class OneAi {
 		}
 	}
 
-	/** AI-114: the faults that were there before the work and that the request does not name. Without anything that shows it a fault counts as broken by the work, and a case of the list stands. */
+	/** What the work ran and did, beside reading: the only thing that can have broken something when it has changed no file. */
+	private ranAndDid(): readonly string[] {
+		const ran = this.step.attempts.flatMap(a => a.actions).flatMap(({ tool, on, state }) => tool === RUN_COMMAND_TOOL && state !== 'blocked' && classifyCommand(on).kind !== 'read' ? [on] : []);
+		return [...new Set([...ran, ...this.did])];
+	}
+
+	/**
+	 * AI-114: the faults that were there before the work and that the request does not name. A run that has changed no file finds
+	 * the files from before the work. (Seen in a real run: the work was done already, and an older fault counted as broken by it.) Without anything that shows it a fault counts as broken by the work, and a case of the list stands. */
 	private async wasOlder(findings: readonly IFinding[], list: LookList, calls: readonly ILookCall[], token: CancellationToken): Promise<ReadonlyMap<string, IOtherProblem>> {
 		const { host } = this;
 		const things = findings.flatMap((f): IMaybeOlder[] => {
@@ -1388,8 +1397,9 @@ class OneAi {
 			const { call, quote } = f.evidence;
 			const by = f.before && calls.find(x => x.no === f.before!.call);
 			const said = by && [by.old ?? by.text].filter(t => standsIn(t, f.before!.quote)).at(0);
-			const old = said !== undefined ? said : this.olds.get(call.what);
-			return old === undefined || !fault && !cameOutBefore(quote, old, !!f.proof) ? [] : [{ id: f.id, ...(fault ? {} : { of: text }), what: f.what || f.seen, seen: quote, command: said !== undefined ? by!.what : call.what, now: call.text, old: said !== undefined ? `${f.before!.quote}\n...\n${said}` : old, isSaid: said !== undefined && by!.old === undefined }];
+			const isSame = said === undefined && !this.changedSoFar().paths.length && call.isCommand && call.runs && !call.failed;
+			const old = said !== undefined ? said : isSame ? call.text : this.olds.get(call.what);
+			return old === undefined || !fault && !cameOutBefore(quote, old, !!f.proof) ? [] : [{ id: f.id, ...(fault ? {} : { of: text }), what: f.what || f.seen, seen: quote, command: said !== undefined ? by!.what : call.what, now: call.text, old: said !== undefined ? `${f.before!.quote}\n...\n${said}` : old, isSaid: said !== undefined && by!.old === undefined, isSame }];
 		}).sort((a, b) => Number(!!a.of) - Number(!!b.of));
 		if (!things.length || token.isCancellationRequested) {
 			return new Map();
@@ -1398,7 +1408,7 @@ class OneAi {
 		const mine = this.otherProblems.map((p, i) => ({ ticket: `found ${i + 1}`, key: p.key, title: p.title, what: p.what }));
 		const known = [...await host.knownProblems?.().catch(() => []) ?? [], ...mine];
 		let older: ReturnType<typeof readOlder>;
-		await this.aside(OLDER, 'see what was wrong before the work too', { systemPrompt: OLDER_PROMPT, userMessage: olderRequest(things, known, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [], maxSteps: 2 }, {
+		await this.aside(OLDER, 'see what was wrong before the work too', { systemPrompt: OLDER_PROMPT, userMessage: olderRequest(things, known, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language, ran: this.ranAndDid().map(r => host.mask(r)) }), tools: [], maxSteps: 2 }, {
 			invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
 			onAnswer: reply => (older = readOlder(reply, things, known)) ? undefined : 'Reply with the JSON only.'
 		}, () => older ? undefined : 'Its reply could not be read', token);
@@ -2043,7 +2053,9 @@ class OneAi {
 		/** What shows the verdict on one of them. A text: why nothing does. Undefined: he gives none. */
 		const shownBy = (i: number): IEvidence | string | undefined => {
 			const [v, { at, now, texts }] = [said?.get(i + 1), ask[i]];
-			return !v || v.is === 'not_shown' ? undefined : evidenceFor({ call: now.no, quote: v.quote }, [now, ...texts ?? []], { isFact: true, isRight: v.is === 'right', of: cases[at].id });
+			const by = !v || v.is === 'not_shown' ? undefined : evidenceFor({ call: now.no, quote: v.quote }, [now, ...texts ?? []], { isFact: true, isRight: v.is === 'right', of: cases[at].id });
+			// (a fault beside the list, and the very line that showed it is there again: he is asked once)
+			return again > 0 && v?.is === 'right' && typeof by === 'object' && list.caseOf(cases[at].id)!.case.fault && by.quote === ask[i].quote ? SAME_LINE : by;
 		};
 		if (ask.length && !token.isCancellationRequested) {
 			await this.aside(AGAIN, 'read what comes out after the corrections', { systemPrompt: AGAIN_PROMPT, userMessage: againRequest(ask, list, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [], maxSteps: 3 }, {

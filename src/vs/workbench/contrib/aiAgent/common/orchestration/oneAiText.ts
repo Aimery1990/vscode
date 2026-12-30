@@ -863,7 +863,7 @@ function printedIn(ids: readonly string[], printed: ReadonlyMap<string, readonly
 }
 
 /** AI-114 */
-export const olderRequest = (things: readonly IMaybeOlder[], known: readonly IKnownProblem[], o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly language?: string }) => [...asked(o), olderText(things, known, o.language)].filter(x => x).join('\n\n');
+export const olderRequest = (things: readonly IMaybeOlder[], known: readonly IKnownProblem[], o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly language?: string; readonly ran?: readonly string[] }) => [...asked(o), olderText(things, known, o.language, o.ran)].filter(x => x).join('\n\n');
 
 /** What the look is asked for once more: verdicts that are missing, proofs that prove nothing, and what it calls right although that was not seen, or something else was. */
 export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], check, broken = [], printed, older }: { /** AI-114: faults of which he has to show what came out before the work. */ readonly older?: string; readonly missing: readonly string[]; /** AI-112: what came out under the numbers of the cases. */ readonly printed?: ReadonlyMap<string, readonly IPrinted[]>; /** AI-94: entries of his reply that are no JSON. */ readonly broken?: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string; /** AI-85: verdicts that nothing shows. `fault`: one that has no case in his list. */ readonly bare?: readonly { readonly id: string; readonly why: string; readonly fault?: string }[]; /** The whole check of the work that did not run here. */ readonly check?: IRan }): string {
@@ -990,13 +990,15 @@ Reply with JSON only, every case with its number, in exactly one of the three li
 
 export interface ISeenAgain { readonly id: string; readonly now: IEvidence['call']; /** The texts it is about, as they are now. */ readonly texts?: readonly IEvidence['call'][]; /** The line that showed it before the corrections. */ readonly quote: string; /** What was wrong then. */ readonly wrong?: string }
 
+/** (A fault beside the list has no words for what is right. Seen in a real run: it came out as before, and was called right.) */
+const mustBe = ({ text, fault, asBefore }: ILookCase) => fault ? `Must be gone, whoever has caused it: ${fault}` : `Must come out${asBefore ? ', the same as before the work' : ''}: ${text}`;
 export function againRequest(cases: readonly ISeenAgain[], list: LookList, o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly language?: string }): string {
 	const outputs = [...new Set(cases.flatMap(c => [c.now, ...c.texts ?? []]))];
 	const no = (c: IEvidence['call']) => outputs.indexOf(c) + 1;
 	return [
 		...asked(o),
 		...outputs.map((c, i) => section(`OUTPUT ${i + 1}`, `$ ${cutMiddle(c.what, 1500)}\n${c.old !== undefined ? `ON THE FILES FROM BEFORE THE WORK:\n${cutMiddle(c.old, 6000)}\n\nNOW:\n` : ''}${cutMiddle(c.text, c.isCommand ? 16_000 : 40_000)}`)),
-		section('THE CASES', cases.map((c, i) => `${i + 1}. (output ${no(c.now)}${c.texts?.length ? `; the text itself: output ${c.texts.map(no).join(', ')}` : ''})\n   Must come out${list.caseOf(c.id)!.case.asBefore ? ', the same as before the work' : ''}: ${list.caseOf(c.id)!.case.text}\n   Before the corrections: ${c.wrong ? `wrong, ${oneLine(c.wrong, 400)}` : 'right'}, shown by: ${oneLine(c.quote, 400)}`).join('\n')),
+		section('THE CASES', cases.map((c, i) => `${i + 1}. (output ${no(c.now)}${c.texts?.length ? `; the text itself: output ${c.texts.map(no).join(', ')}` : ''})\n   ${mustBe(list.caseOf(c.id)!.case)}\n   Before the corrections: ${c.wrong ? `wrong, ${oneLine(c.wrong, 400)}` : 'right'}, shown by: ${oneLine(c.quote, 400)}`).join('\n')),
 		o.language ? `Write "what" and "why" in ${o.language}: the user reads them.` : ''
 	].filter(x => x).join('\n\n');
 }
@@ -1011,6 +1013,8 @@ export function readAgain(reply: string): ReadonlyMap<number, { readonly is: 'ri
 }
 
 /** Quotes that show nothing: it is asked for them once more. */
+/** Why a fault is not gone: the program sees it, and asks once. */
+export const SAME_LINE = 'before the corrections this very line showed what goes wrong. When it still goes wrong, the case is in "wrong"';
 export const quoteAgain = (bare: readonly { readonly n: number; readonly why: string }[]) => `Nothing shows these verdicts:\n${bare.map(b => `- ${b.n}: ${b.why}`).join('\n')}\nReply with the same JSON for these cases only, each with a line of the new output that shows it. When no line shows it, put the case into "not_shown".`;
 
 // ----- the end -----

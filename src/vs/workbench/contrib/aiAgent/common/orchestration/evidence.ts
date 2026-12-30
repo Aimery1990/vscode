@@ -6,7 +6,7 @@ import { removeAnsiEscapeCodes } from '../../../../../base/common/strings.js';
 import { classifyCommand } from '../commandKind.js';
 import { buildsProgram } from './builtProgram.js';
 import { linesOfItsOwn } from './ownWords.js';
-import { cutMiddle, oneLine } from './textParts.js';
+import { cutMiddle, oneLine, withoutRunTimes } from './textParts.js';
 
 /*
  * AI-85: whoever says that a case is right or wrong shows it: with a call he made himself while he tried the work, and with a
@@ -310,6 +310,18 @@ function endsWithIt(command: string): boolean {
 
 /** `out`: the reading of the output it was found in. */
 interface IFound { readonly lines?: string; readonly why?: string; readonly out?: string }
+/**
+ * The same command ran on the old files too, and the line is copied from there: the line of the finished work that says the same,
+ * but for how long a test ran. (Seen in real runs: a test failed before the work and after it. The line of the old files was given
+ * for that, three times, and the fault was never told to the user.)
+ */
+function lineNow(quote: string, call: ILookCall): string | undefined {
+	const [old, now] = [call.old ?? '', outputOf(call).text].map(t => clean(t).split('\n'));
+	const all = quote.split('\n').filter(l => squash(l)).map(l => old.some(o => squash(o) === squash(l)) ? now.find(n => squash(withoutRunTimes(n)) === squash(withoutRunTimes(l))) : undefined);
+	return all.length && all.every(l => l !== undefined) ? all.join('\n') : undefined;
+}
+const ONLY_OLD = 'the line came out of the old files. Copy one that came out of the finished work';
+
 /** Only that it is right, and not what came out. */
 const VERDICT_WORD = /^\W*(?:pass(?:ed)?|ok|okay|true|false|yes|no|fail(?:ed)?|done|right|wrong|error|undefined|null|none)?\W*$/i;
 /** The lines of this call the quote stands in, or why it says nothing. Undefined: it does not stand there. */
@@ -476,8 +488,11 @@ export function evidenceFor(shown: IShown | undefined, calls: readonly ILookCall
 	let why: string | undefined;
 	for (const call of order.filter(c => c.picture === undefined)) {
 		const line = quote || o.printed?.(call);
-		const found = line ? foundIn(line, call, call === named || calls.length === 1, o.of) : undefined;
+		const isNamed = call === named || calls.length === 1;
+		const same = line ? lineNow(line, call) : undefined;
+		const found = (line ? foundIn(line, call, isNamed, o.of) : undefined) ?? (same ? foundIn(same, call, isNamed, o.of) : undefined);
 		if (!line || !found) {
+			why ??= line && squash(line) && squash(call.old ?? '').includes(squash(line)) ? ONLY_OLD : undefined;
 			continue;
 		}
 		const { lines = '', out = outputOf(call).text } = found;

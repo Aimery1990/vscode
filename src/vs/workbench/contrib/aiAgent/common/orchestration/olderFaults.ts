@@ -43,6 +43,8 @@ export interface IMaybeOlder {
 	readonly of?: string;
 	/** AnyAgent did not run it there: whoever tried the work says that this came out of the old files. */
 	readonly isSaid?: boolean;
+	/** The work has changed no file: there are no others that it could run on. */
+	readonly isSame?: boolean;
 }
 
 export const OLDER_PROMPT = `Somebody tried a finished work and found things that are wrong. Only what the request asks for and what this work has broken is put right now. What was wrong before already is written down for later. You read the request first. Then you read of each thing what is wrong, the command that showed it, what it printed on the files from before the work, and what it prints now. Say of each which of these it is:
@@ -53,9 +55,13 @@ Go in this order, the first that fits counts. When you are not sure, it is "brok
 For each that is "older", write also for somebody who was not there: "title" (one short sentence: what goes wrong, and when), and "how" (how to see it: what to do or to run, and what comes out). When it is the same fault as one of the known problems, give its ticket as "same". When a thing is the same fault as one before it in this list, give the number of that one as "like".
 Reply with JSON only: {"things":[{"n":1,"is":"asked","words":"<of the request>"},{"n":2,"is":"broken"},{"n":3,"is":"older","line":"<copied exactly>","title":"...","how":"...","same":"<ticket, or leave it out>","like":<number, or leave it out>}]}. In a text write ' for a quotation mark.`;
 
-export function olderText(things: readonly IMaybeOlder[], known: readonly IKnownProblem[], language?: string): string {
+/** So many commands of the work are named. */
+const NAMED_COMMANDS = 40;
+/** `ran`: what the work ran and did, when it has changed no file. */
+export function olderText(things: readonly IMaybeOlder[], known: readonly IKnownProblem[], language?: string, ran: readonly string[] = []): string {
 	return [
-		`THE THINGS\n${things.map((t, i) => `${i + 1}. What is wrong: ${oneLine(t.what, 900)}${t.of ? `\n   It was tried for this case: ${oneLine(t.of, 400)}` : ''}\n   The line that shows it now: ${oneLine(t.seen, 400)}\n   The command:\n${cutMiddle(t.command, 1500)}\n   ${t.isSaid ? 'What came out of the old files, as the one who tried it says (look at the command whether it ran them)' : 'What it printed on the files from before the work'}:\n${cutMiddle(t.old.trim(), 3000) || '(nothing)'}\n   What it prints now:\n${cutMiddle(t.now.trim(), 3000) || '(nothing)'}`).join('\n\n')}`,
+		things.some(t => t.isSame) ? `THE WORK HAS CHANGED NO FILE, as far as AnyAgent sees. So these are still the files from before the work, and what comes out now came out before as well, unless something the work ran has changed it (data, a service, files in another place). When that can be, it is "broken". What the work ran and did, beside reading:\n${ran.slice(-NAMED_COMMANDS).map(r => `- ${oneLine(r, 300)}`).join('\n') || '(nothing)'}` : '',
+		`THE THINGS\n${things.map((t, i) => `${i + 1}. What is wrong: ${oneLine(t.what, 900)}${t.of ? `\n   It was tried for this case: ${oneLine(t.of, 400)}` : ''}\n   The line that shows it now: ${oneLine(t.seen, 400)}\n   The command:\n${cutMiddle(t.command, 1500)}\n   ${t.isSame ? 'What it prints, on files the work has not changed' : t.isSaid ? 'What came out of the old files, as the one who tried it says (look at the command whether it ran them)' : 'What it printed on the files from before the work'}:\n${cutMiddle(t.old.trim(), 3000) || '(nothing)'}${t.isSame ? '' : `\n   What it prints now:\n${cutMiddle(t.now.trim(), 3000) || '(nothing)'}`}`).join('\n\n')}`,
 		known.length ? `KNOWN PROBLEMS\n${known.map(k => `- ${k.ticket}: ${oneLine(k.title, 200)}. ${oneLine(k.what, 300)}`).join('\n')}` : '',
 		language ? `Write "title" and "how" in ${language}: the user reads them.` : ''
 	].filter(x => x).join('\n\n');

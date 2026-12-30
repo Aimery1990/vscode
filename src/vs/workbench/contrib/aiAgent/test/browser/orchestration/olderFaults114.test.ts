@@ -6,6 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost, IJobResult } from '../../../browser/orchestration/jobHost.js';
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
+import { evidenceFor } from '../../../common/orchestration/evidence.js';
 import { cameOutBefore } from '../../../common/orchestration/olderFaults.js';
 import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { act, EngineBench, IScript, say, write } from './engineBench.js';
@@ -133,6 +134,53 @@ suite('AI-114 only what was asked for, and what the work broke, is put right', (
 		});
 		assert.deepStrictEqual([b.story('end'), r.otherProblems?.map(p => p.title), known.length > 1 && /- found 1: An empty name stops the list/.test(known[1])], [['end done'], ['An empty name stops the list'], true]);
 		assert.strictEqual(r.finalText.match(/empty name/g)?.length, 1);
+	});
+
+	// ----- a run that has changed nothing, or only made new files -----
+
+	test('the work was done already and nothing was changed: what is wrong was there before it, unless what it ran has broken it', async () => {
+		const done = { ...OLD, 'list.js': 'list, red' };
+		const look = (_user: string, n: number) => n ? { right: RIGHT, wrong: [EMPTY] } : act(attempt(SHOP));
+		const of = async (older: IScript['older'], work = [say('The list is red already.')]) => {
+			const [ran, asked]: [string[], string[]] = [[], []];
+			const b: EngineBench = disposables.add(new EngineBench({ ...done }, {
+				bare: true, list: () => act({ name: LIST_POINTS_TOOL, args: LIST }), look, older: (user: string, n: number) => { asked.push(user); return (older as (u: string, n: number) => object)(user, n); }, work: { T1: [...work, say('The list is red.')] }
+			}, { request: 'Make the list red', runCheck: async command => { ran.push(command); return { exitCode: 0, output: print(b), ms: 10, changed: [] }; } }));
+			return { b, r: await b.run(runOneAi), ran, asked };
+		};
+		const { b, r, ran, asked } = await of(() => ({ things: [OLDER] }));
+		// (there are no other files it could run on)
+		assert.deepStrictEqual([ran, b.count('T1'), b.story('end'), r.otherProblems?.map(p => p.title)], [[SHOP], 1, ['end done'], ['An empty name stops the list']]);
+		assert.match(asked[0], /THE WORK HAS CHANGED NO FILE[^\n]*What the work ran and did, beside reading:\n\(nothing\)\n[^]*What it prints, on files the work has not changed:\nexit_code: 0\nred: true\nempty name: TypeError/);
+		const broken = await of(() => ({ things: [{ n: 1, is: 'broken' }] }));
+		assert.deepStrictEqual([/An empty name stops the list/.test(broken.b.readBy('T1', 1)), broken.r.otherProblems], [true, undefined]);
+	});
+
+	test('the work has only made new files: what shows a fault runs without them too', async () => {
+		const { b, r, ran } = await run({ work: [act(write('red.css', 'red')), say('The list is red.')], look: (_user, n) => n ? { right: RIGHT, wrong: [EMPTY] } : act(attempt(SHOP)), older: () => ({ things: [OLDER] }) }, {});
+		assert.deepStrictEqual([ran.length, b.count('T1'), r.otherProblems?.map(p => p.title)], [2, 2, ['An empty name stops the list']]);
+	});
+
+	test('the line of the old files is given for a fault that is still there: the same line of the finished work counts', () => {
+		const call = { no: 3, what: 'node --test', isCommand: true, runs: true, at: 0, ms: 1, old: 'exit_code: 1\n\u2716 the 14th of March (1.19ms)\nsum: 4\ntook 12 ms', text: 'exit_code: 1\n\u2716 the 14th of March (2.47ms)\nsum: 5\ntook 900 ms' };
+		const by = (quote: string, isRight = false) => { const e = evidenceFor({ call: 3, quote }, [call], { isFact: false, isRight }); return typeof e === 'string' ? e : e.quote; };
+		assert.deepStrictEqual([by('\u2716 the 14th of March (1.19ms)'), by('sum: 5')], ['\u2716 the 14th of March (2.47ms)', 'sum: 5']);
+		// (another value is another line, also a time the program itself has measured)
+		assert.deepStrictEqual([by('sum: 4', true), by('took 12 ms', true)].map(w => /^the line came out of the old files/.test(w)), [true, true]);
+		assert.match(by('sum: 9'), /stands in nothing/);
+	});
+
+	test('after the corrections the very line that showed a fault is there again, and is called right: that is asked once', async () => {
+		for (const [then, end] of [[{ wrong: [{ n: 1, what: 'The sum is 5 still', quote: 'sum: 5' }] }, 'fail'], [{ right: [{ n: 1, quote: 'sum: 5' }] }, 'pass']] as const) {
+			const { b } = await run({
+				work: [NEW, say('The list is red.'), act(write('list.js', 'list, red, too')), say('The list is red, and the sum was right.')],
+				look: (_user, n) => n ? { right: RIGHT, wrong: [SUM] } : act(attempt(SHOP)), older: () => ({ things: [{ n: 1, is: 'broken' }] }),
+				seenAgain: (_user, n) => n ? then : { right: [{ n: 1, quote: 'sum: 5' }] }, lookAgain: () => ({})
+			});
+			assert.match(b.readBy('seenAgain'), /1\. \(output 1\)\n {3}Must be gone, whoever has caused it: The sum of 2 and 2 is 5\n/);
+			assert.match(b.readBy('seenAgain', 1), /^Nothing shows these verdicts:\n- 1: before the corrections this very line showed what goes wrong\./);
+			assert.strictEqual(b.story('got').filter(g => / T1\/S1\/C4 /.test(g)).at(-1), `got T1/S1/C4 ${end}`);
+		}
 	});
 
 	test('the very line that shows it came out before the work too', () => {

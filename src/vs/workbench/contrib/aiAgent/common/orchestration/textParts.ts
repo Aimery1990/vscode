@@ -114,3 +114,15 @@ function follows(before: string | undefined, now: string): boolean {
 	const b = before === undefined ? undefined : parts(before);
 	return last <= 1 || b?.name === name && b.at.length >= at.length && last === b.at[at.length - 1] + 1 && at.slice(0, -1).every((n, i) => n === b.at[i]);
 }
+
+/** How long something ran, and when, as test runners and builds write it. */
+const RUNNER_TIMES: readonly RegExp[] = [
+	// 1) opens the note (12ms) · ok 3 - reads (2 ms) · --- FAIL: TestRead (0.01s) · FAIL src/a.test.ts (5.2 s) · 3 passing (20s)
+	/^([^\S\n]*(?:[\u2713-\u2718\u00d7\u25cb\u25cf\u221a]|\d+[.)]|\d+ (?:passing|failing|passed|failed|flaky)\b|(?:not )?ok \d|--- (?:FAIL|PASS|SKIP):|(?:PASS|FAIL)\s+\S+\.\w+)[^\n]*)\(\d+(?:[.,]\d+)? ?m?s\)(?=[^\S\n]*$)/gm,
+	// 3 failed, 2 passed in 1.24s · Ran 3 tests in 0.001s · compiled successfully in 340 ms
+	/(\b(?:tests?|passed|failed|skipped|errors?|warnings?|successfully|finished|done|built|compiled|completed)\b[^\n]*? in) \d+(?:\.\d+)? ?m?s\b(?: \([\d:]+\))?(?=[^\S\n]*[.=]*[^\S\n]*$)/gim,
+	// Time: 1.2 s, estimated 2 s · Duration 1.2s (tests 30ms) · duration_ms 12.3 · Start at 10:02:03
+	/^([^\S\n]*(?:Time|Duration):?)[^\S\n]+\d+(?:\.\d+)? ?m?s(?:, estimated [^\n]*| \([^\n]*\))?(?=[^\S\n]*$)/gm,
+	/\b(duration_ms:?|Start at)[^\S\n]+\d[\d.:]*/g
+];
+export const withoutRunTimes = (text: string): string => RUNNER_TIMES.reduce((t, r) => t.replace(r, '$1'), text);
