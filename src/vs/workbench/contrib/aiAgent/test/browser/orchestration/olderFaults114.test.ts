@@ -60,6 +60,19 @@ suite('AI-114 only what was asked for, and what the work broke, is put right', (
 		assert.deepStrictEqual(b.story('end'), ['end done']);
 	});
 
+	test('what the look came across and calls older itself goes to the user, once the old files show it', async () => {
+		const { case: _none, ...seen } = EMPTY;
+		const { b, r, ran } = await run({
+			work: [act(write('list.js', 'list, red')), say('The list is red.')],
+			look: (_user, n) => n ? { right: RIGHT, wrong: [], older: [seen] } : act(attempt(SHOP)),
+			older: () => ({ things: [OLDER] })
+		});
+		assert.deepStrictEqual([b.count('T1'), b.story('end'), ran, r.otherProblems?.map(p => p.title)], [2, ['end done'], [SHOP, `${SHOP} (old files)`], ['An empty name stops the list']]);
+		// (his word alone does not do: without that line in what came out before it is put right)
+		const not = await run({ look: (_user, n) => n ? { right: RIGHT, older: [{ what: SUM.what, call: 1, quote: SUM.quote }] } : act(attempt(SHOP)), older: () => ({ things: [{ ...OLDER, line: 'sum: 5' }] }), seenAgain: () => ({ right: [{ n: 1, quote: 'sum: 4' }] }) });
+		assert.deepStrictEqual([/The sum of 2 and 2 is 5/.test(not.b.readBy('T1', 2)), not.r.otherProblems], [true, undefined]);
+	});
+
 	test('all of them were there before: nothing goes back, and it is done', async () => {
 		const { b, r } = await run({
 			work: [act(write('list.js', 'list, red')), say('The list is red.')],
