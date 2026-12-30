@@ -11,6 +11,7 @@ import { oneAfterTheOther } from '../../common/orchestration/jobGraph.js';
 import { boxesAcross, layoutJobGraph, linkLook, slowestLinks } from '../../common/orchestration/jobGraphLayout.js';
 import { currentStep, IJob, IJobAttempt, IJobTask, JobEvent, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
 import { oneStep, stagesInGraph } from '../../common/orchestration/jobStages.js';
+import { isOneAi } from '../../common/orchestration/oneAiStages.js';
 import { repliesOf, shareReplies } from '../../common/orchestration/repliesNow.js';
 import { lazyRecordTexts, PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
 import { IWebGraph, IWebGraphPicture, IWebGraphRequest, WebPart } from '../../common/webGraph.js';
@@ -47,7 +48,7 @@ export async function webGraphOfJob(w: IWebJob, request: IWebGraphRequest, mask:
 		const run = safeRun(w, mask);
 		return {
 			...base, head: partsOf(run, w.running, { turned: [] }),
-			...(w.job.tasks.length ? { graph: pictureOf(run, request.width ?? PHONE, running, w.job) } : { none: running ? 'The graph appears here as soon as the work is planned.' : 'This run ended before its work was planned.' })
+			...(w.job.tasks.length || isOneAi(w.job) ? { graph: pictureOf(run, request.width ?? PHONE, running, w.job) } : { none: running ? 'The graph appears here as soon as the work is planned.' : 'This run ended before its work was planned.' })
 		};
 	}
 	const t = taskOf(w.job, request.task);
@@ -116,9 +117,9 @@ function pictureOf({ job, safe }: ISafeRun, width: number, running: boolean, who
 	return {
 		direction, width: layout.width, height: layout.height,
 		boxes: layout.boxes.map(b => {
-			const { title, visual, words, second, more, lines } = boxWords(job, b, running);
+			const { state, title, visual, words, second, more, lines } = boxWords(job, b, running);
 			return {
-				id: b.id, x: b.x, y: b.y, w: b.width, h: b.height, title: safe(title), icon: visual.icon.id, tone: visual.tone, ...(visual.spin ? { spin: true } : {}), ...(b.end ? { check: true } : {}),
+				id: b.id, x: b.x, y: b.y, w: b.width, h: b.height, title: safe(title), icon: visual.icon.id, tone: visual.tone, ...(visual.spin ? { spin: true } : {}), ...(b.isFrame ? { frame: true } : b.end ? { check: true } : b.isLow ? { low: true } : {}), ...(b.end && state === 'waiting' ? { toCome: true } : {}),
 				lines: lines.map(safe), label: safe([title ? `${b.id} ${title}` : b.id, words, second, more].filter(x => x).join('. '))
 			};
 		}),

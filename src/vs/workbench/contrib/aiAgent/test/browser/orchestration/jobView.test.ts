@@ -589,7 +589,7 @@ suite('Agent engine: the view of a job', () => {
 		...[1, 2, 3, 4].map((n): JobEventInput => ({ e: 'case', id: `T1/S1/C${n}`, covers: `Point ${n}`, what: `case ${n}`, how: 'look', kind: 'new', by: 'verifier' })));
 	const met = (n: number): JobEventInput => ({ e: 'req_state', id: `R${n}`, state: 'met' });
 
-	test('UI-246: requirements in stages: what is worked on or wrong is open, the choice of the user stays, and there is a box for each stage and the check', () => {
+	test('UI-246: requirements in stages: what is worked on or wrong is open, the choice of the user stays, and there is a box for each stage inside of the work', () => {
 		const s = oneAiJob();
 		const v = show(s.source());
 		const seen = () => v.all('.job-stage').map(el => `${(el as HTMLDetailsElement).open ? 'v' : '>'} ${textOf(el.querySelector('.job-title'))}: ${[...el.querySelector('.job-aside')!.children].map(x => x.textContent).join(', ')}`);
@@ -605,9 +605,8 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual(draw(met(1), { e: 'req_state', id: 'R2', state: 'not_met', missing: 'x' }, met(3), met(4), { e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'x' }), [
 			'v Stage 1 The data: Partly met, 1 of 2 met', '> Stage 2 The page: Met, 1 requirement', '> For all stages: Met, 1 requirement'
 		]);
-		assert.strictEqual(v.one('.job-graph')!.dataset.direction, 'right', 'the stages are a row, also in a narrow card');
 		assert.deepStrictEqual([v.all('.job-mode').length, v.all('.job-node').map(el => [textOf(el.querySelector('.job-node-title')), textOf(el.querySelector('.job-node-label'))])],
-			[0, [['Stage 1 The data', 'Partly met'], ['Stage 2 The page', 'Met'], ['Check', '1 failed']]]);
+			[0, [['Read the task', 'Done'], ['Work', 'Done'], ['Stage 1 The data', 'Partly met'], ['Stage 2 The page', 'Met'], ['Check', '1 failed'], ['Corrections', 'Not needed'], ['Check again', 'Not needed'], ['Result', 'Finishing']]]);
 		v.click('.job-node[data-stage="Stage 2"]');
 		v.click('.job-node[data-check="Check"]');
 		assert.deepStrictEqual([seen()[1].slice(0, 9), v.all('.job-detail [data-req]').map(el => el.dataset.req)], ['v Stage 2', ['R2']], 'a click on a stage opens it below; the check says what is wrong');

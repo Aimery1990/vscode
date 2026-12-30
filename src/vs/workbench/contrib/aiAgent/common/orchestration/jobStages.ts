@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { CaseResult, countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTask, IJobTry, leafTasks, outcomeOf, planSteps } from './jobModel.js';
+import { CaseResult, countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTry, leafTasks, outcomeOf, planSteps } from './jobModel.js';
 import { failedAtLast, isNoFault } from './jobText.js';
 import { oneLine } from './textParts.js';
 
@@ -179,17 +179,6 @@ export function stageWords(s: IStageNow): { readonly label?: string; readonly co
 
 /** What the graph has a box for: the stages, when one AI does the work as one task. Empty: the tasks. */
 export const stagesInGraph = (job: IJob, live = !job.end): readonly IStageNow[] => oneStep(job) ? stagesOf(job, live).filter(s => s.stage) : [];
-
-/** The stages as the layout reads tasks: which one builds on which. */
-export function stagesAsTasks(job: IJob): readonly Pick<IJobTask, 'id' | 'needs'>[] {
-	const stages = stagesInGraph(job);
-	return stages.map(({ id, stage }) => ({
-		id, needs: stage!.needs.flatMap(n => {
-			const on = stages.find(s => s.stage!.id === n)?.id;
-			return on === undefined || on === id ? [] : [{ on, kind: 'data' as const, state: 'open' as const }];
-		})
-	}));
-}
 
 // ----- what belongs to a requirement -----
 

@@ -18,6 +18,7 @@ import { childrenOf, countedCases, currentAttempt, currentPlan, currentStep, FIN
 import { IAskedCounts } from '../../common/deliveryState.js';
 import { askedCounts, isNotChecked } from '../../common/orchestration/askedFor.js';
 import { actionWords, historyLine, IHistoryLine, isDoneConditionally, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
+import { isOneAi } from '../../common/orchestration/oneAiStages.js';
 import { casesFor, countPoints, IPointAtEnd, IStageNow, lastPoint, lookNow, oneStep, POINT_ORDER, pointParts, pointsAtEnd, PointState, pointsFor, pointsOfJob, requirementStands, ITryOf, Stands, STANDS_LABELS, standsCounts, standsLine, stagesInGraph, stagesOf, stageWords, triedIn, triesFor, triesOf, worstOf } from '../../common/orchestration/jobStages.js';
 import { isCut, wholeTexts } from '../../common/orchestration/wholeTexts.js';
 import { IWorkStep, stepsFor, stepsOfWork, workStepName } from '../../common/orchestration/oneAiSteps.js';
@@ -582,15 +583,17 @@ export class JobView extends Disposable {
 		}
 		const one = !!oneStep(job);
 		const staged = one && stagesInGraph(job).length > 0;
-		if (!staged && !(several && chosen === 'graph')) {
+		if (!isOneAi(job) && !(several && chosen === 'graph')) {
 			this.graph.clear();
 		}
 		const tasks = () => [this.progress(leaves), this.tools(leaves), ...this.notStarted(), chosen === 'graph' ? this.graphArea() : chosen === 'list' ? this.pool(leaves) : this.tree(leaves)];
 		return [
 			...this.head(leaves),
 			...openQuestions(job, true).map(q => this.question(q)),
-			...(one ? [...(staged && this.screen.live ? [this.graphArea()] : []), this.requirements(staged), this.allWork(leaves[0])]
-				: !several ? [this.tree(leaves)] : this.screen.live ? tasks() : [this.kind('tasks', 'Tasks', this.tasksStand(leaves), tasks)]),
+			// (UI-259: from the first moment on, and it stays when the run is over)
+			...(isOneAi(job) ? [this.graphArea()] : []),
+			...(one ? [this.requirements(staged), this.allWork(leaves[0])]
+				: !several ? leaves.length || !isOneAi(job) ? [this.tree(leaves)] : [] : this.screen.live ? tasks() : [this.kind('tasks', 'Tasks', this.tasksStand(leaves), tasks)]),
 			...(this.stepsRoot ? [] : this.allSteps()),
 			...this.use(),
 			...this.history()
@@ -1552,7 +1555,7 @@ export class JobView extends Disposable {
 			{ key: 'head', sig: sigOf(visual, label), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(name)], [label])) },
 			linkedPart(this.screen, 'detail', 'job-small', detail),
 			// (UI-255: the phone has only the boxes of the graph, and what belongs to no stage is in none of them)
-			...(this.screen.short && !live && pointsOfJob(job) ? this.checksKind(taskOf(job, taskOfId(oneStep(job)!.id))!) : []),
+			...(this.screen.short && !live && box.kind === 'look' && pointsOfJob(job) ? this.checksKind(taskOf(job, taskOfId(oneStep(job)!.id))!) : []),
 			...tests.flatMap(t => fact(`tests ${t.task}`, `${t.task} ${taskOf(job, t.task)?.title ?? ''}`, listPart(this.screen, 'lines', t.lines))),
 			...unmet.map(r => group(`r ${r.id}`, 'job-asked-one', [
 				this.requirementHead(r), ...this.wholeRequirement(r),

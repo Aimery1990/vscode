@@ -53,6 +53,12 @@ export interface IWebGraphBox {
 	readonly spin?: true;
 	/** It is no task but one of these two. */
 	readonly check?: true;
+	/** UI-259: other boxes stand in it: its words are one line at the top. */
+	readonly frame?: true;
+	/** UI-259: it has room for one line of its name only. */
+	readonly low?: true;
+	/** UI-259: a stage of the run that is still to come. */
+	readonly toCome?: true;
 	readonly lines: readonly string[];
 	/** All of it in words, for a screen reader. */
 	readonly label: string;

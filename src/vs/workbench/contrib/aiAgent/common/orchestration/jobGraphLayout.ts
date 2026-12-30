@@ -5,8 +5,9 @@
 import { checksThatAdded, endBoxes, endBoxId, endBoxNow, endBoxOf, IEndBox } from './finalCheck.js';
 import { IOneAfterTheOther, oneAfterTheOther } from './jobGraph.js';
 import { IJob, IJobNeed, IJobTask, isEnded, NeedKind, NeedState, taskOf } from './jobModel.js';
-import { stagesAsTasks, stagesInGraph } from './jobStages.js';
+import { stagesInGraph } from './jobStages.js';
 import { isNotNeeded } from './jobText.js';
+import { isOneAi } from './oneAiStages.js';
 
 /*
  * AI-07: where the boxes and lines of the dependency graph are. Everything here follows from the tasks, their needs and
@@ -18,8 +19,8 @@ import { isNotNeeded } from './jobText.js';
  * - Tasks that change the same files are worked on one after the other: a line shows it where no other one says it (UI-242).
  * - Behind the last tasks stand the tests that run again and the final check, and behind the tasks it added the next ones
  *   (finalCheck.ts).
- * - The work of one AI is one task: when its requirements have stages, the stages are the boxes, with the check and
- *   the corrections behind them (UI-246).
+ * - The work of one AI is one task. Its graph has the same boxes from the first moment to the end (UI-259): what comes
+ *   before the work, "Work" with room for the stages of its requirements inside of it, and what comes after it.
  * - Boxes stand in rows ("down"; columns for "right"). A box is behind everything it needs; the boxes of a row do not
  *   need each other. More boxes than `across` become several rows.
  * - A line that has to pass a row does it in a lane between the boxes. Lines from the same box, or to the same box, share
@@ -48,6 +49,10 @@ export interface IGraphBox extends IGraphRect {
 	readonly id: string;
 	/** It is no task, but stands at the end of the work. */
 	readonly end?: IEndBox;
+	/** Other boxes stand in it: it has its words at the top. */
+	readonly isFrame?: true;
+	/** It has room for one line of its name only. */
+	readonly isLow?: boolean;
 }
 
 /** What a line stands for: the needs of the later task on the earlier one. */
@@ -269,11 +274,6 @@ function needsOf(job: IJob, l: IGraphLink): IJobNeed[] {
 
 /** What a line says now. `parts`: the later task puts together what the earlier one, its part, made. */
 export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 'parts'; readonly state: NeedState } {
-	const stage = stagesInGraph(job).find(s => s.id === l.from);
-	if (stage) {
-		// (no stage waits for another one: green when the work it stands for was checked)
-		return { kind: l.by === 'check' ? 'completion' : 'data', state: stage.state === 'met' ? 'met' : 'open' };
-	}
 	const needs = needsOf(job, l);
 	const from = taskOf(job, l.from);
 	if (l.by === 'files') {
@@ -283,7 +283,7 @@ export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 
 		const end = from ? undefined : endBoxOf(job, l.from);
 		if (!from) {
 			// a check that did not run, or was stopped, let nothing through
-			return { kind: 'completion', state: end && ['waiting', 'checking', 'stopped', 'not_run'].includes(endBoxNow(job, end, true).state) ? 'open' : 'met' };
+			return { kind: 'completion', state: end && ['waiting', 'checking', 'stopped', 'broke', 'not_run'].includes(endBoxNow(job, end, true).state) ? 'open' : 'met' };
 		}
 		return { kind: 'completion', state: from.state === 'completed' || isNotNeeded(from) ? 'met' : from.state === 'failed' ? 'not_met' : 'open' };
 	}
@@ -298,8 +298,7 @@ export function linkLook(job: IJob, l: IGraphLink): { readonly kind: NeedKind | 
 
 /** Everything the layout reads: the same text gives the same layout. */
 export function graphShape(job: IJob, order = oneAfterTheOther(job)): string {
-	const stages = stagesAsTasks(job);
-	return JSON.stringify(stages.length ? [stages, endBoxes(job).flat().length] : [job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]), checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.length), order.map(p => [p.from, p.to])]);
+	return JSON.stringify(isOneAi(job) ? ['one AI', stagesInGraph(job).length] : [job.tasks.map(t => [t.id, t.parent, !!t.join?.trim(), t.needs.map(n => [n.on, n.kind === 'condition' ? n.when ?? '' : 0])]), checksThatAdded(job).map(l => l.added), endBoxes(job).map(e => e.length), order.map(p => [p.from, p.to])]);
 }
 
 /**
@@ -621,16 +620,65 @@ function conditionsOf(job: IJob, links: readonly IGraphLink[]): Map<string, Set<
 	return out;
 }
 
+/** UI-259: "Work" and the room for the stages in it, and what is between the boxes of one AI. */
+const FRAME = { head: 28, side: 10, bottom: 10, row: 14, room: { right: 180, down: 262 } } as const;
+/** When there are more stages than the room is for, all of them are lower, with one line for the name: the room stays as it is. */
+const LOW = { height: 56, row: 6 } as const;
+/** `height`: a stage of the run has one line for its name. */
+const ONE = { between: 40, gap: 30, height: 60 } as const;
+
+/**
+ * UI-259: the graph of one AI. Where a box is follows from nothing the run does: only the room inside of "Work" is filled
+ * later. All of it can be seen at once, so nobody takes a box for the last one that is not.
+ */
+function layoutOneAi(job: IJob, direction: GraphDirection): IJobGraphLayout {
+	const { width: w, height: h } = GRAPH_BOX;
+	const stages = stagesInGraph(job).map(s => s.id);
+	const wide = direction === 'right';
+	const [columns, between] = wide ? [3, 30] : [2, 20];
+	const inside = columns * w + (columns - 1) * between;
+	const frame: IGraphRect = { x: wide ? PAD + w + ONE.between : PAD, y: wide ? PAD : PAD + ONE.height + ONE.gap, width: inside + 2 * FRAME.side, height: FRAME.head + FRAME.room[direction] + FRAME.bottom };
+	const box = (x: number, y: number, height: number = ONE.height): IGraphRect => ({ x, y, width: w, height });
+	const first = wide ? box(PAD, frame.y + (frame.height - ONE.height) / 2) : box(PAD, PAD);
+	const top = frame.y + frame.height + ONE.gap;
+	const [list, work, ...after] = endBoxes(job)[0];
+	const behind = after.map((_, i) => box(PAD + (wide ? i : i % 2) * (w + ONE.between), top + (wide ? 0 : Math.floor(i / 2)) * (ONE.height + ONE.gap)));
+
+	// (the engine gives eight stages at most)
+	const isLow = Math.ceil(stages.length / columns) * (h + FRAME.row) - FRAME.row > FRAME.room[direction];
+	const [high, row] = isLow ? [LOW.height, LOW.row] : [h, FRAME.row];
+	const parts = stages.map((id, i): IGraphBox => ({ id, ...(isLow ? { isLow } : {}), ...box(frame.x + FRAME.side + (i % columns) * (w + between), frame.y + FRAME.head + Math.floor(i / columns) * (high + row), high) }));
+
+	const line = (from: IEndBox, to: IEndBox, path: string): IGraphEdge => ({ from: endBoxId(from), to: endBoxId(to), needs: [], by: 'check', path });
+	const across = (a: IGraphRect, b: IGraphRect) => `M ${a.x + a.width} ${b.y + b.height / 2} L ${b.x - GRAPH_ARROW} ${b.y + b.height / 2}`;
+	const down = (x: number, y: number, to: IGraphRect) => {
+		const [at, end] = [to.x + w / 2, to.y - GRAPH_ARROW];
+		return x === at ? `M ${x} ${y} L ${at} ${end}` : `M ${x} ${y} C ${x} ${(y + end) / 2}, ${at} ${(y + end) / 2}, ${at} ${end}`;
+	};
+	const last = behind[behind.length - 1];
+	return {
+		width: Math.max(frame.x + frame.width, last.x + w) + PAD, height: last.y + last.height + PAD, conditions: [],
+		boxes: [{ id: endBoxId(list), end: list, ...first }, { id: endBoxId(work), end: work, isFrame: true, ...frame }, ...parts, ...after.map((end, i) => ({ id: endBoxId(end), end, ...behind[i] }))],
+		edges: [
+			line(list, work, wide ? across(first, { ...frame, y: first.y, height: first.height }) : down(first.x + w / 2, first.y + first.height, { ...first, y: frame.y })),
+			line(work, after[0], down(wide ? frame.x + w / 2 : PAD + w / 2, frame.y + frame.height, behind[0])),
+			...after.slice(1).map((end, i) => line(after[i], end, behind[i].y === behind[i + 1].y ? across(behind[i], behind[i + 1]) : down(behind[i].x + w / 2, behind[i].y + ONE.height, behind[i + 1])))
+		]
+	};
+}
+
 /** `order`: of the job itself, when `job` is a copy without protected words. */
 export function layoutJobGraph(job: IJob, o: IGraphOptions, order = oneAfterTheOther(job)): IJobGraphLayout {
-	const stages = stagesAsTasks(job);
-	const tree = new TaskTree(stages.length ? stages : job.tasks);
+	if (isOneAi(job)) {
+		return layoutOneAi(job, o.direction);
+	}
+	const tree = new TaskTree(job.tasks);
 	if (!tree.boxes.length) {
 		return { width: 0, height: 0, boxes: [], edges: [], conditions: [] };
 	}
 	const size = SIZES[o.direction];
 	const atEnd = endBoxes(job);
-	const { boxes, links } = tree.withChecks(stages.length ? [] : checksThatAdded(job).map(l => l.added), atEnd.map(e => e.map(endBoxId)), stages.length ? [] : order);
+	const { boxes, links } = tree.withChecks(checksThatAdded(job).map(l => l.added), atEnd.map(e => e.map(endBoxId)), order);
 	const { order: sequence, back } = sorted(boxes, links);
 	const rowOf = rowsOf(boxes, sequence, links.filter(l => !back.has(l)), o.across);
 	const { rows, ways } = nodesOf(boxes, rowOf, links.map(l => back.has(l) ? { top: l.to, bottom: l.from } : { top: l.from, bottom: l.to }));
