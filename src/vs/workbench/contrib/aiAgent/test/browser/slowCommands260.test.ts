@@ -31,7 +31,7 @@ import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../acco
 import { IAiRunLimit, ILimitedRun } from '../../common/aiRunLimit.js';
 import { backgroundIdOf, ICodingToolContext } from '../../common/codingTools.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
-import { CodingToolsService } from '../../browser/codingToolsService.js';
+import { CodingToolsService, ISilentCommand } from '../../browser/codingToolsService.js';
 import { classifyCommand } from '../../common/commandKind.js';
 import { CommandTimes, leadingSleep, newOutput, slowParts, timeLimitAdvice, wholeLines, withoutLeadingSleep } from '../../common/slowCommands.js';
 import { whatWasDone } from '../../common/aiAgentProgress.js';
@@ -392,6 +392,45 @@ suite('CI-260 slow commands', () => {
 		setTimeout(() => p.end({ stdout: 'ok\n' }), 250_000);
 		const r = await going;
 		assert.deepStrictEqual([seconds(from), r.data.status, r.data.stdout, r.data.background_id], [250, 'succeeded', 'ok\n', undefined]);
+	}));
+
+	test('AI-107: a test of the engine that somebody waits for: told after two minutes, then four, with the output so far; the end has all of it; stopped only when that one says so', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {
+		const t = await setup();
+		const told: (readonly [number, ISilentCommand])[] = [];
+		let from = Date.now();
+		const ctx = (goesOn: (n: number) => Promise<boolean>) => ({ ...t.ctx, byProgram: true as const, watchedFiles: [], whenSilent: (so: ISilentCommand) => { told.push([seconds(from), so]); return goesOn(told.length); } });
+		const going = t.call({ command: 'node check.mjs > /p/out.txt; echo over', timeout_sec: 900 }, ctx(async () => true));
+		const p = await t.until(1);
+		goesOn(p, from, true, [10]);
+		await t.files.writeFile(URI.file('/p/out.txt'), VSBuffer.fromString('a\ntoken=sk-verysecretvalue260abcdef\n'));
+		setTimeout(() => p.end({ stdout: 'line 10\nover\n' }), 600_000);
+		const r = await going;
+		assert.deepStrictEqual([seconds(from), r.data.status, r.data.stdout, r.data.background_id], [600, 'succeeded', 'line 10\nover\n', undefined]);
+		assert.deepStrictEqual(told.map(([at, so]) => [at, so.stdout, so.nextMs]), [[130, 'line 10\n', 240_000], [250, 'line 10\n', 480_000], [490, 'line 10\n', 960_000]]);
+		assert.deepStrictEqual(told[0][1].files, { '/p/out.txt': 'a\ntoken=\u2022\u2022\u2022\u2022\n' });
+		assert.match(told[0][1].why, /^Nothing new for 2 min, neither printed nor in a file its output goes to, and its programs use almost no CPU: pid 50 \(node check\.mjs --token=\u2026\)\./);
+
+		// no: it is stopped, and what it printed is there
+		told.length = 0;
+		from = Date.now();
+		const stopped = t.call({ command: 'node other.mjs', timeout_sec: 900 }, ctx(async n => n < 2));
+		goesOn(await t.until(2), from, true, [10]);
+		const s = await stopped;
+		assert.deepStrictEqual([seconds(from), s.data.status, s.data.stdout], [250, 'stopped by the user (Stop)', 'line 10\n']);
+
+		// it ends while the one who was told still thinks; and one that works is never told of
+		told.length = 0;
+		from = Date.now();
+		const ends = t.call({ command: 'node third.mjs', timeout_sec: 900 }, ctx(() => new Promise(() => { })));
+		const q = await t.until(3);
+		goesOn(q, from, true);
+		setTimeout(() => q.end({ stdout: 'ok\n' }), 150_000);
+		assert.deepStrictEqual([(await ends).data.stdout, seconds(from), told.length], ['ok\n', 150, 1]);
+		const works = t.call({ command: 'node fourth.mjs', timeout_sec: 900 }, ctx(async () => false));
+		const w = await t.until(4);
+		goesOn(w, Date.now(), false);
+		setTimeout(() => w.end({ stdout: 'ok\n' }), 500_000);
+		assert.deepStrictEqual([(await works).data.stdout, told.length], ['ok\n', 1]);
 	}));
 
 	test('AI-60: a file that "tee" writes counts as output; what goes through a pipe or into a file only the shell knows is said to be out of sight', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100_000 }, async () => {

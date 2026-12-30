@@ -14,6 +14,7 @@ import { STOPPED_REPEATING } from '../../common/approachChange.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
+import { THEY_WAITED } from '../../common/commandUseText.js';
 import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
 import { notRunHead } from '../../common/notRun.js';
@@ -40,14 +41,15 @@ import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, IReadFile
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import {
 	AGAIN_PROMPT, againRequest, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goOnText, ICommandRead, IDoubt, IFinding, IPrinted, IOutput, IRan, ISeenAgain, IStillOpen, ISuspect, IVerdict, IWrong, isCode, LIST_FIRST, laterVerdict, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, NOBODY_LOOKED, notSeen, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText,
-	pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_WRONG_PROMPT, stillWrongRequest, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
+	goesOnOf, mayHangText, NOTHING_RUNS, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectsText, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict
 } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { JobBudget } from './jobBudget.js';
-import { ICheckCommandResult, IJobHost, IJobPlace, IJobResult, IJobWorkerHost, RunJob } from './jobHost.js';
+import { ICheckCommandResult, IJobHost, IJobPlace, IJobResult, IJobWorkerHost, RunJob, WhenSilent } from './jobHost.js';
 import { newlyGone, runTestAlone } from './loneTest.js';
+import { SilentOr, SilentTry } from './silentTry.js';
 
 /*
  * AI-66: one AI does the whole job in one conversation: it reads, changes everything, tests the whole, repairs and answers.
@@ -129,6 +131,7 @@ interface ILook {
 
 /** `plain`: what came out, without what AnyAgent has to say about it. */
 interface ITried { readonly text: string; readonly plain: string; readonly isError?: boolean; /** Why nothing it printed counts. */ readonly failed?: string; readonly code?: number; readonly ms?: number; /** What it built. */ readonly built: readonly string[] }
+interface ITriedOut extends ITried { readonly result: ICheckCommandResult }
 /** AI-85: what the same command shows of a case after the corrections. */
 interface ISeenNow { readonly is: 'right' | 'wrong' | 'open'; readonly evidence?: IEvidence; readonly why?: string }
 /** A command that has to end with 0 when a case is right. */
@@ -875,6 +878,9 @@ class OneAi {
 			}
 		});
 		const evidence = new Map<string, IEvidence>();
+		/** AI-107: the command it tries now, for one that may hang. */
+		const silent = new SilentTry<IAgentToolOutcome>();
+		const orSilent = (r: SilentOr<IAgentToolOutcome>): IAgentToolOutcome => r.silent ? { text: mayHangText(r.silent) } : r.result;
 		let isCheckAsked = false;
 		/** What the one who reads the changes found, until the look was told. */
 		let suspects: readonly ISuspect[] = [];
@@ -918,7 +924,7 @@ class OneAi {
 				longRun: { contextTokens: loop.longRun?.contextTokens, wrapUp: { fraction: 0.85, reserveSteps: 3, toolsOffAtStepsLeft: 1 } },
 				languageRule: 'Reply with the JSON only, as described at the start.'
 			}, {
-				stepLimit: back => LOOK_TURNS + answers * LOOK_TURNS_AGAIN + back,
+				stepLimit: back => LOOK_TURNS + answers * LOOK_TURNS_AGAIN + silent.asked + back,
 				tokenLimit: () => budget.tokenLimitFor(LOOK),
 				invokeTool: async (sent, t) => {
 					const call = own(sent);
@@ -938,6 +944,13 @@ class OneAi {
 						if (!command) {
 							return { text: 'There is no "command".', isError: true };
 						}
+						const goesOn = goesOnOf(command);
+						if (silent.isRunning) {
+							return goesOn === undefined ? { text: STILL_RUNS, isError: true } : orSilent(await silent.goOn(goesOn));
+						}
+						if (goesOn !== undefined) {
+							return { text: NOTHING_RUNS, isError: true };
+						}
 						const seconds = Math.min(TRY_SECONDS.most, Math.max(1, Number(call.args.seconds) || TRY_SECONDS.usual));
 						const before = call.args.before === true || call.args.before === 'true';
 						const earlier = before ? undefined : calls.find(c => c.isCommand && c.what === command);
@@ -945,46 +958,51 @@ class OneAi {
 						if (had !== undefined) {
 							return { text: `call ${earlier!.no} gave this:\n${had}` };
 						}
-						const at = Date.now();
-						const [old, ran] = await this.alone(async () => {
-							const over = this.tries(command, casesNamed(command).filter(c => list.caseOf(c)));
-							const old = before && hasOld ? await this.tryBefore(command, text, seconds, t) : undefined;
-							if (typeof old === 'string') {
-								over([], old);
-								return [old, undefined] as const;
+						return orSilent(await silent.begin(async () => {
+							const at = Date.now();
+							const [old, ran] = await this.alone(async () => {
+								const over = this.tries(command, casesNamed(command).filter(c => list.caseOf(c)));
+								const old = before && hasOld ? await this.tryBefore(command, text, seconds, t, silent) : undefined;
+								if (typeof old === 'string') {
+									over([], old.startsWith(STOPPED_ON_OLD) ? STOPPED_ON_OLD : old);
+									return [old, undefined] as const;
+								}
+								if (old) {
+									await this.temporary.makeRoom(command);
+								}
+								// (a slow one that ran on the finished work before does not run there again, but for what it builds)
+								const known = old && !old.built.length ? this.slow.outputOf(command) : undefined;
+								const ran: ITried | undefined = t.isCancellationRequested ? undefined : known !== undefined ? { ...calls.findLast(c => c.isCommand && c.what === command), text: known, plain: known, built: [] } : await this.tryOut(command, text, seconds, t, false, silent);
+								over(ran && !ran.isError ? [...printedOf([{ text: ran.plain, old: old?.plain, command }], list).keys()] : [], ran?.isError ? ran.plain : undefined);
+								const left = (old?.built ?? []).filter(f => !ran?.built.includes(f));
+								if (left.length) {
+									store.add({ e: 'note', text: host.mask(`A try on the files from before the work built ${someNames(left)} from them. Build the program again before you use it.`) });
+								}
+								return [old, ran && left.length ? { ...ran, text: `${ran.text}\n(${someNames(left)} ${left.length === 1 ? 'is' : 'are'} built from the old files now. Build the finished work again before you try anything else.)` } : ran] as const;
+							});
+							if (typeof old === 'string' || !ran) {
+								hasOld &&= old !== NO_COPY;
+								return { text: typeof old === 'string' ? old : '', isError: true };
 							}
-							if (old) {
-								await this.temporary.makeRoom(command);
+							if (ran.isError) {
+								return { text: `${before && !old ? ONLY_NOW : ''}${ran.text}`, isError: true };
 							}
-							// (a slow one that ran on the finished work before does not run there again, but for what it builds)
-							const known = old && !old.built.length ? this.slow.outputOf(command) : undefined;
-							const ran: ITried | undefined = t.isCancellationRequested ? undefined : known !== undefined ? { ...calls.findLast(c => c.isCommand && c.what === command), text: known, plain: known, built: [] } : await this.tryOut(command, text, seconds, t);
-							over(ran && !ran.isError ? [...printedOf([{ text: ran.plain, old: old?.plain, command }], list).keys()] : [], ran?.isError ? ran.plain : undefined);
-							const left = (old?.built ?? []).filter(f => !ran?.built.includes(f));
-							if (left.length) {
-								store.add({ e: 'note', text: host.mask(`A try on the files from before the work built ${someNames(left)} from them. Build the program again before you use it.`) });
-							}
-							return [old, ran && left.length ? { ...ran, text: `${ran.text}\n(${someNames(left)} ${left.length === 1 ? 'is' : 'are'} built from the old files now. Build the finished work again before you try anything else.)` } : ran] as const;
-						});
-						if (typeof old === 'string' || !ran) {
-							hasOld &&= old !== NO_COPY;
-							return { text: typeof old === 'string' ? old : '', isError: true };
-						}
-						if (ran.isError) {
-							return { text: `${before && !old ? ONLY_NOW : ''}${ran.text}`, isError: true };
-						}
-						const until = Date.now();
-						const files = filesRead(command);
-						const isRun = runsSomething(command);
-						const there = isRun ? await this.wasThere(command, at, text, t) : undefined;
-						const from = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : undefined;
-						const no = calls.length + 1;
-						calls.push({ no, what: command, isCommand: true, runs: isRun || !!from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(there ? { had: there } : {}), ...(from ? { from } : {}) });
-						outputs.push({ text: ran.plain, command, no, ...(old ? { old: old.plain, but: old.but } : {}) });
-						return { text: `call ${no}:\n${old ? bothOutputs(old, ran, list, command) : `${before ? ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
+							const until = Date.now();
+							const files = filesRead(command);
+							const isRun = runsSomething(command);
+							const there = isRun ? await this.wasThere(command, at, text, t) : undefined;
+							const from = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : undefined;
+							const no = calls.length + 1;
+							calls.push({ no, what: command, isCommand: true, runs: isRun || !!from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(there ? { had: there } : {}), ...(from ? { from } : {}) });
+							outputs.push({ text: ran.plain, command, no, ...(old ? { old: old.plain, but: old.but } : {}) });
+							return { text: `call ${no}:\n${old ? bothOutputs(old, ran, list, command) : `${before ? ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
+						}));
 					}
 					if (!host.readTools.some(x => x.name === call.name)) {
 						return { text: `There is no tool ${call.name} here.`, isError: true };
+					}
+					if (silent.isRunning) {
+						return { text: STILL_RUNS, isError: true };
 					}
 					const at = Date.now();
 					const read = await host.read(call, t);
@@ -1015,6 +1033,7 @@ class OneAi {
 				},
 				onAnswer: async (reply, _left, t) => {
 					answers++;
+					await silent.end();
 					if (!list.isWritten) {
 						problem = 'it wrote no list of what was asked for';
 						return answers < mostAnswers ? LIST_FIRST : undefined;
@@ -1086,6 +1105,8 @@ class OneAi {
 			}, token);
 		} finally {
 			readStop.cancel();
+			// (whoever reads waits for the end of what is tried)
+			await silent.end();
 			await reading;
 			readStop.dispose();
 			screen.dispose();
@@ -1368,9 +1389,13 @@ class OneAi {
 	 * `answer`: the final answer of the AI, which the command can read. What the command changes in the project goes back
 	 * right after it (loneTest.ts): every try begins with the finished work, and nothing of a try stays with the user.
 	 */
-	private async tryOut(command: string, answer: string, seconds: number, token: CancellationToken, isOld?: boolean): Promise<ITried & { readonly result: ICheckCommandResult }> {
+	private async tryOut(command: string, answer: string, seconds: number, token: CancellationToken, isOld = false, silent?: SilentTry<unknown>): Promise<ITriedOut> {
 		const { host, store } = this;
-		const result = await this.temporary.around(command, () => runTestAlone(host, (c, s, t) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t), {
+		const runIt = (c: string, s: number, t: CancellationToken) => {
+			const start = (whenSilent?: WhenSilent) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t, whenSilent);
+			return silent ? silent.run(start, isOld) : start();
+		};
+		const result = await this.temporary.around(command, () => runTestAlone(host, runIt, {
 			id: 'of the finished work', command, timeoutSec: seconds, allBack: true, toldBeside: this.toldBeside, toldGone: this.toldGone,
 			// (what it made on the old files says nothing of the finished work)
 			...(this.itsFiles && !isOld ? { stays: { files: this.itsFiles.files, isPlace: (path: string) => !this.isInWork(path) && isInPlaces(path, this.temporary.made) } } : {}),
@@ -1384,7 +1409,7 @@ class OneAi {
 		}, token));
 		const head = result.notRun !== undefined ? `Not run: ${result.notRun}` : result.timedOut ? `Stopped after ${result.stoppedAfter ?? seconds} seconds.` : `exit_code: ${result.exitCode}`;
 		const text = `${head}\n${result.output.trim() || PRINTED_NOTHING}`;
-		const ended = result.timedOut ? neverEnded(command, result.output) : undefined;
+		const ended = result.timedOut ? neverEnded(command, result.isStopped ? `${result.output}\n${THEY_WAITED}` : result.output) : undefined;
 		const built = result.built ?? [];
 		this.built ||= !isOld && built.length > 0;
 		if (!result.changed.length && result.notRun === undefined && !result.timedOut) {
@@ -1448,7 +1473,7 @@ class OneAi {
 	}
 
 	/** A command on the files as they were before the work: only so it is seen whether something is as before. The work comes back right after it. A text: why it did not run. */
-	private async tryBefore(command: string, answer: string, seconds: number, token: CancellationToken): Promise<ITriedBefore | string> {
+	private async tryBefore(command: string, answer: string, seconds: number, token: CancellationToken, silent?: SilentTry<unknown>): Promise<ITriedBefore | string> {
 		const { points } = this.host;
 		const { from, paths } = this.changedSoFar();
 		const builds = buildsProgram(command);
@@ -1463,14 +1488,17 @@ class OneAi {
 		const stays = (await points.since(work, paths)).map(f => f.path);
 		const moves = paths.filter(p => !stays.includes(p));
 		const over = await points.tryOut(from, work, moves, this.task.title);
-		let ran: ITried | undefined;
+		let ran: ITriedOut | undefined;
 		let isThere = false;
 		try {
 			const left = await points.putBack(from, moves, true);
 			isThere = (await points.since(work, moves)).length > 0;
-			ran = isThere ? await this.slowAside(() => this.tryOut(command, answer, seconds, token, true)) : undefined;
+			ran = isThere ? await this.slowAside(() => this.tryOut(command, answer, seconds, token, true, silent)) : undefined;
 			if (!ran || ran.isError) {
 				return ran?.text ?? NO_COPY;
+			}
+			if (ran.result.isStopped) {
+				return `${STOPPED_ON_OLD}\n${ran.text}`;
 			}
 			const not = [stays.length ? `No copy: ${someNames(stays)}.` : '', left ?? ''].filter(x => x).join(' ');
 			const { plain, built } = ran;

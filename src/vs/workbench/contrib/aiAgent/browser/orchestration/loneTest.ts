@@ -200,11 +200,11 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		}
 		return { ...one, ...await withoutResults(points, results, { before, after, there: first, files: one.changed, vary: p => results.written.vary?.get(p)?.places }) };
 	}
-	if (token.isCancellationRequested && allBack) {
+	if ((token.isCancellationRequested || one.isStopped) && allBack) {
 		const problem = await points.putBack(before, one.changed, true);
 		const copies = await named(points, id, [[after, 'after it ran', one.changed.filter(p => !filesOfCommand(command)(p))]]);
 		if (problem || copies) {
-			note(`${someNames(one.changed)} changed while the test ${id} ran, and then the run was stopped. ${problem ?? BACK}${copies}`);
+			note(`${someNames(one.changed)} changed while the test ${id} ran, and then ${one.isStopped ? 'it' : 'the run'} was stopped. ${problem ?? BACK}${copies}`);
 		}
 		return one;
 	}

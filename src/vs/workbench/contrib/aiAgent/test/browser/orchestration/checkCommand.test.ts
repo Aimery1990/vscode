@@ -30,9 +30,10 @@ import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../../a
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../../customModules/common/anyagentAccountData.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../../browser/agentPermissionsService.js';
 import { AiRunLimit } from '../../../browser/aiRunLimit.js';
-import { CodingToolsService, ICodingToolRun } from '../../../browser/codingToolsService.js';
+import { CodingToolsService, ICodingToolRun, ISilentCommand, IToldWhenSilent } from '../../../browser/codingToolsService.js';
 import { forgetPrograms, programsHere } from '../../../browser/orchestration/cardJob.js';
 import { checkRunner, mayRunCommands, withItsOwnFiles } from '../../../browser/orchestration/checkCommand.js';
+import { ISilentCheck } from '../../../browser/orchestration/jobHost.js';
 import { jobKnowledge } from '../../../browser/orchestration/jobKnowledge.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
 import { tellingWhereItFails } from '../../../common/failedCommand.js';
@@ -492,6 +493,27 @@ suite('AI-07 the command of a test case', () => {
 		assert.deepStrictEqual([odd.exitCode, odd.output, odd.changed, odd.notRun], [0, '', [], undefined]);
 		const failed = await of(async () => ({ ...fake({ command: { command: 'x', cwd: '/p', exitCode: 2, status: 'failed with exit code 2' } }), text: JSON.stringify({ stdout: 5, stderr: null, duration_ms: 'x' }) }));
 		assert.deepStrictEqual([failed.exitCode, failed.output, failed.notRun], [2, '', undefined]);
+	});
+
+	test('AI-107: who waits for it is told in plain text what it printed so far; stopped by that word is as stopped at the time limit, but not remembered as one', async () => {
+		const told: ISilentCheck[] = [];
+		const SO: ISilentCommand = { ms: 130_000, nextMs: 240_000, why: 'Nothing new for 2 min.', stdout: 'one\n', stderr: 'two\n', files: { '/tmp/out.txt': 'three\n' } };
+		let says = false;
+		const check = checkRunner({
+			context: () => ({ allowedFolders: ['/p'], permissions: ['commands.run'], who: 'w', whereToAdd: 'x' }),
+			run: async (_tool, args, ctx) => {
+				const goesOn = await (ctx as Partial<IToldWhenSilent>).whenSilent?.(SO) ?? true;
+				const status = goesOn ? 'succeeded' : 'stopped by the user (Stop)';
+				return { isError: false, text: JSON.stringify({ stdout: 'one\n', duration_ms: 131_400, timeout: args.timeout_sec }), command: { command: 'node x.js', cwd: '/p', exitCode: goesOn ? 0 : 143, status } };
+			}
+		});
+		const stopped = await check('node x.js', 900, CancellationToken.None, async so => { told.push(so); return says; });
+		assert.deepStrictEqual(told, [{ ms: 130_000, limitSec: 900, nextMs: 240_000, why: 'Nothing new for 2 min.', output: '--- stdout ---\none\n--- stderr ---\ntwo\n--- in /tmp/out.txt ---\nthree' }]);
+		assert.deepStrictEqual([stopped.timedOut, stopped.isStopped, stopped.stoppedAfter, stopped.output, stopped.notRun], [true, true, 131, 'one', undefined]);
+		says = true;
+		const ended = await check('node x.js', 900, CancellationToken.None, async () => says);
+		assert.deepStrictEqual([ended.timedOut, ended.isStopped, ended.exitCode], [undefined, undefined, 0]);
+		assert.deepStrictEqual((await check('node x.js', 900, CancellationToken.None)).exitCode, 0);
 	});
 
 	test('whether the run may run commands at all', async () => {
