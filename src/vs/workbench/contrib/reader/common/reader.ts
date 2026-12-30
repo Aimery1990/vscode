@@ -55,7 +55,10 @@ export interface IReaderCardValue {
 	/** Reading aloud results of this card. */
 	readonly audioClips?: readonly IReaderAudioClip[];
 	/**
-	 * DEMOW-0147: the clip of the reading that shall start by itself when the card is (drawn anew). It is written
+	 * DEMOW-0147 (re-narrowed by DEMOW-0142 round 2): the clip of the reading that waited to start. The key on
+	 * disk is INERT for opening: a card honours it only while the making card handed it over in this program
+	 * session (readerAutoplayHandovers in readerWidget.ts); a card that only OPENS (a re-open, a tab switch
+	 * back, a restart) has no live hand-over and autoplays nothing. It is written
 	 * into the stored value right after a real Read aloud press made the audio, because a save of the card can make
 	 * the ticket page draw itself anew (a new card from the stored value); the in-memory intent of the old card is
 	 * lost then. The card clears it after the row of that clip really started (in memory, for the rows it draws from

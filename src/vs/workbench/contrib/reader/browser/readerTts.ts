@@ -46,6 +46,134 @@ export interface IReaderTtsOptions {
 	 * folder (`noteTicket`), so the card can store it and refresh its notes list right away (B4, B5).
 	 */
 	readonly onNoteMade?: (clip: IReaderAudioClip) => void;
+	/** DEMOW-0142 (round 2, a diagnostic line like the widget's own `[Reader] row draw` logs): where the
+	 * claim / start facts of a reading are written so a later look can see which path one press took. */
+	readonly log?: (line: string) => void;
+}
+
+/**
+ * DEMOW-0142 (round 2, fix 2 - the delayed audio starts by itself): a browser refuses the FIRST audible
+ * `play()` of a fresh audio element once the click's permission window has passed, and a real speech service
+ * answers seconds later (the measured 8 s / 20 s waits). The probe of this repo (the same isolated instance,
+ * real clicks, no autoplay flags) shows what the engine DOES allow: an element that was started inside the
+ * window keeps its playback when its `src` is swapped later - while it plays (the swap resumes with the new
+ * file) or even after its clip ended (the swap's play() is accepted). So a real Read aloud press starts a
+ * silent element right away (no sound, all-zero samples), and the row of the audio that arrives takes THAT
+ * element over: the reading begins from the beginning by itself, 0, 8 or 20 seconds after the press.
+ * A press without a claim (an older path, a failure) keeps the retry watch of `startAutoplay` as it is.
+ */
+interface IReaderAudioClaim { readonly element: HTMLAudioElement; readonly url: string | undefined; readonly folder: string; readonly madeAt: number; readonly resumeAt?: number }
+
+const readerAudioClaims: IReaderAudioClaim[] = [];
+/** A claim is usable for one minute: after that it is released (the reading failed or was never drawn). */
+const READER_AUDIO_CLAIM_MS = 60_000;
+/** The silent clip lasts long enough for a slow speech service; its samples are all zero (no sound). */
+const READER_AUDIO_CLAIM_SECONDS = 45;
+
+function silentWavUrl(): string | undefined {
+	try {
+		const rate = 16000;
+		const n = Math.floor(rate * READER_AUDIO_CLAIM_SECONDS);
+		const buf = new ArrayBuffer(44 + n * 2);
+		const dv = new DataView(buf);
+		const ascii = (o: number, s: string): void => { for (let i = 0; i < s.length; i++) { dv.setUint8(o + i, s.charCodeAt(i)); } };
+		ascii(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); ascii(8, 'WAVE'); ascii(12, 'fmt ');
+		dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+		dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+		ascii(36, 'data'); dv.setUint32(40, n * 2, true);
+		return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+	} catch {
+		return undefined; // no Blob / URL here (a unit-test shim): there is simply no claim
+	}
+}
+
+/** Starts the silent element of one press (in the click's own task, so the browser accepts it). */
+function claimAudioPlayback(folder: string, log?: (line: string) => void): void {
+	const now = Date.now();
+	for (let i = readerAudioClaims.length - 1; i >= 0; i--) {
+		if (now - readerAudioClaims[i].madeAt > READER_AUDIO_CLAIM_MS) {
+			releaseAudioClaim(readerAudioClaims[i]);
+			readerAudioClaims.splice(i, 1);
+		}
+	}
+	const url = silentWavUrl();
+	if (!url) {
+		log?.('[Reader] audio claim: no silent url');
+		return;
+	}
+	try {
+		const AudioCtor = (mainWindow as unknown as { Audio?: new (src?: string) => HTMLAudioElement }).Audio;
+		if (typeof AudioCtor !== 'function') {
+			URL.revokeObjectURL(url);
+			log?.('[Reader] audio claim: no Audio constructor here');
+			return;
+		}
+		const element = new AudioCtor(url);
+		readerAudioClaims.push({ element, url, folder, madeAt: now });
+		log?.(`[Reader] audio claim: made (${readerAudioClaims.length} open)`);
+		void element.play().then(() => {
+			log?.('[Reader] audio claim: silent element plays');
+		}).catch(err => {
+			log?.(`[Reader] audio claim: silent element refused (${String((err as Error | undefined)?.name || err)})`);
+		});
+	} catch (err) {
+		log?.(`[Reader] audio claim: failed (${String((err as Error | undefined)?.message || err)})`);
+	}
+}
+
+function releaseAudioClaim(claim: IReaderAudioClaim): void {
+	try {
+		claim.element.pause();
+		claim.element.removeAttribute('src');
+		claim.element.load();
+	} catch { /* the element is gone already */ }
+	if (claim.url) {
+		try {
+			URL.revokeObjectURL(claim.url);
+		} catch { /* nothing to release */ }
+	}
+}
+
+/** The next press's claimed element for this card (oldest first), undefined when the press made none. */
+export function takeClaimedAudio(folder: string, log?: (line: string) => void): { readonly element: HTMLAudioElement; readonly resumeAt?: number } | undefined {
+	const index = readerAudioClaims.findIndex(c => c.folder === folder && Date.now() - c.madeAt <= READER_AUDIO_CLAIM_MS);
+	if (index < 0) {
+		log?.(`[Reader] audio claim: none open for this card (${readerAudioClaims.length} claims in all)`);
+		return undefined;
+	}
+	const claim = readerAudioClaims.splice(index, 1)[0];
+	// the element has loaded and is playing from the blob already: dropping the URL releases the silent bytes
+	// the moment the row gives it the real audio file (the element keeps playing)
+	if (claim.url) {
+		try {
+			URL.revokeObjectURL(claim.url);
+		} catch { /* nothing to release */ }
+	}
+	return { element: claim.element, resumeAt: claim.resumeAt };
+}
+
+/** DEMOW-0142 (round 2): a row that TOOK the claim and is thrown out with its card (a page re-draw while the
+ * reading waits to start, or a re-draw while it plays) gives the element back: it still carries the press's
+ * permission window, and the row of the SAME reading drawn by the next card takes it - and, when the reading
+ * had already started, its `resumeAt` spot, so the re-drawn card goes on from there instead of falling silent.
+ * A claim given back holds no silent URL; it expires with the press window. */
+function returnClaimedAudio(a: HTMLAudioElement, folder: string, resumeAt?: number): void {
+	try {
+		if (readerAudioClaims.some(c => c.element === a)) {
+			return; // it was never lost: no second copy
+		}
+		readerAudioClaims.push({ element: a, url: undefined, folder, madeAt: Date.now(), resumeAt });
+	} catch { /* no claims here */ }
+}
+
+/** Drops a card's claims whose reading never came (a failure, or a hint): stops the silent elements. */
+function releaseAudioClaimsOf(folder: string): void {
+	for (let i = readerAudioClaims.length - 1; i >= 0; i--) {
+		if (readerAudioClaims[i].folder === folder) {
+			releaseAudioClaim(readerAudioClaims[i]);
+			readerAudioClaims.splice(i, 1);
+		}
+	}
 }
 
 export class ReaderTts extends Disposable {
@@ -103,6 +231,9 @@ export class ReaderTts extends Disposable {
 			return undefined;
 		}
 		try {
+			// DEMOW-0142 (round 2, fix 2): claim the playback NOW, inside the press: a speech service can take
+			// seconds, and the engine then refuses the first audible play() of a fresh element (NotAllowedError).
+			claimAudioPlayback(this.options.ticketFolder.toString(), line => this.options.log?.(line));
 			// exactly one request, with the model, the account and the voice the user set (synthesizeSpeech sends no
 			// audio itself and returns the original error when the model or its account is gone, switched off or fails)
 			const result = await this.options.credentialService.synthesizeSpeech({
@@ -126,9 +257,11 @@ export class ReaderTts extends Disposable {
 			// request was sent with (`speech.modelId`), not a model read again now (fix: the pick can change while
 			// the request runs).
 			const reason = result.error || 'the speech service returned no audio';
+			releaseAudioClaimsOf(this.options.ticketFolder.toString()); // no audio will come: stop the silent element
 			this.reportFailure(trimmed, source, page, speech.modelId, reason);
 			return undefined;
 		} catch (err) {
+			releaseAudioClaimsOf(this.options.ticketFolder.toString());
 			const reason = (err as Error | undefined)?.message || String(err);
 			this.reportFailure(trimmed, source, page, speech.modelId, reason);
 			return undefined;
@@ -239,7 +372,9 @@ export class ReaderAudioPlayer extends Disposable {
 
 	private readonly element: HTMLElement;
 	private readonly row: HTMLElement;
-	private readonly audio: HTMLAudioElement;
+	/** DEMOW-0142 (round 2, fix 2): the audio element of this row - the press's claimed (silent-primed) element
+	 * when there is one (see useClaimedAudio), else the element the row built itself. */
+	private audio: HTMLAudioElement;
 	private readonly playButton: HTMLButtonElement;
 	private readonly playIcon: HTMLElement;
 	private readonly body: HTMLElement;
@@ -265,6 +400,12 @@ export class ReaderAudioPlayer extends Disposable {
 	private recordedPausedTime: number | undefined;
 	/** DEMOW-0148: true once this row was disposed (the autoplay retry stops with it). */
 	private disposed = false;
+	/** DEMOW-0142 (round 2): true once takeAudio() handed this row's audio element to the row that replaces it:
+	 * the element keeps playing with the new row, so dispose must not pause it. */
+	private handedOff = false;
+	/** DEMOW-0142 (round 2): the card folder of the claim (silent-primed) element this row took (undefined: the row
+	 * built its own element). A row that never started gives that element back to the claim list on dispose. */
+	private claimFolder: string | undefined;
 	/** DEMOW-0147 (the autoplay of a real Read aloud press): true once this row really started at least once
 	 *  (the audio element left `paused` on its own, after a `play` / `playing` event of it). The start is watched
 	 *  with this flag instead of a `play()` promise: an isolated Electron instance can leave the element paused
@@ -287,6 +428,10 @@ export class ReaderAudioPlayer extends Disposable {
 	 * so a start the program refused for a moment is visible instead of lost (a real speech service can take a few
 	 * seconds before the audio is ready and the browser then refuses the first `play()` calls). */
 	private lastPlayError: string | undefined;
+	/** DEMOW-0142 (round 2, fix 3): the spot (seconds) a re-draw asks this row to resume a started reading at;
+	 * the autoplay seeks there BEFORE its first start, so a reading that already played never comes back from
+	 * the beginning. undefined: a fresh reading, it starts from the beginning. */
+	private pendingStartFrom: number | undefined;
 
 	/** DEMOW-0148: the audio elements of the OTHER rows of this card (the card passes them when it draws the rows),
 	 * so a row can stop them when it starts and only one clip plays at a time. */
@@ -387,9 +532,8 @@ export class ReaderAudioPlayer extends Disposable {
 			// a start or a continue (the first press of a row, or the press after a pause): the audio plays from where it
 			// stands (the beginning while nothing was played yet, the paused spot after a pause)
 			this.userPaused = false;
-			this.playing = true; // the row states it plays from this press on (the audio element follows with its events)
-			// DEMOW-0147 (the second autoplay round): a refusal of this press is recorded, not dropped - one plain
-			// sentence first, then the original error of the browser - and the row stays ready for the next press.
+			// DEMOW-0142 (round 2, fix 4): the row does not CLAIM this press plays - its `playing` event says when
+			// the media really moved (a press of the user always carries the gesture the browser wants).
 			void this.playAudio(this.otherAudioElements).catch(err => { this.notePlayError(err); });
 		} else {
 			this.userPaused = true; // a pause of the user: the audio stays paused right where it is
@@ -430,20 +574,55 @@ export class ReaderAudioPlayer extends Disposable {
 		if (this.autoplayWatch) {
 			return; // already watched: one autoplay per row
 		}
-		const markStarted = () => { this.startedByItself = true; this.element.setAttribute('data-reader-audio-started', 'true'); };
-		this._register(addDisposableListener(this.audio, 'play', markStarted));
+		const markStarted = () => {
+			if (this.startedByItself) {
+				return;
+			}
+			this.startedByItself = true;
+			this.element.setAttribute('data-reader-audio-started', 'true');
+			// the start really happened: the refusal the row carried was from the wait, not the truth now
+			this.lastPlayError = undefined;
+			this.element.removeAttribute('data-reader-audio-play-error');
+			// DEMOW-0142 (round 2, fix 4): the row states it plays from the REAL start on (the audio element was
+			// caught unpaused), so the status line writes `Playing` only while the audio really plays.
+			this.playing = true;
+			this.setPlaying(true);
+		};
+		// DEMOW-0142 (round 2, the NotAllowedError fix): the start is marked by what the element DOES, not by the
+		// `play()` call it refused. A refused autoplay fires `play` and then a quick `pause` (the element leaves
+		// `paused` for a moment and the promise rejects): that is NOT a start. A `play` whose element stays
+		// unpaused WITHOUT the media moving (no `playing`, no time past 0) is a stall, not a start either: only
+		// the `playing` event (the browser says the media is really moving) marks one, plus the watch below which
+		// also marks one when the time of the element passes 0.
 		this._register(addDisposableListener(this.audio, 'playing', markStarted));
 		this.startWatchElement = this.audio;
 		let userStopped = false;
-		const stopRetry = () => { userStopped = true; };
+		// DEMOW-0142 (round 2, the NotAllowedError fix): a `pause` only ENDS the tries when it is a real one:
+		// after the row really started, a pause of the user (userPaused) or an ended clip. The quick pause of a
+		// REFUSED start ends no tries: the refusal is recorded and the row keeps waiting for its one start.
+		const stopRetry = () => {
+			if (this.startedByItself || this.userPaused) {
+				userStopped = true;
+			}
+		};
 		this._register(addDisposableListener(this.audio, 'pause', stopRetry));
-		this._register(addDisposableListener(this.audio, 'ended', stopRetry));
+		this._register(addDisposableListener(this.audio, 'ended', () => { userStopped = true; }));
 		const tryStart = () => {
 			if (this.disposed || userStopped || this.startedByItself) {
-				return; // the row is gone, the user paused it, or the element really plays: no more tries
+				return; // the row is gone, the user stopped it, or the element really plays: no more tries
 			}
 			this.startAttempts += 1;
 			this.element.setAttribute('data-reader-audio-attempts', String(this.startAttempts));
+			if (this.pendingStartFrom !== undefined) {
+				if (this.audio.readyState < 1) {
+					return; // the file is not loaded enough to seek yet: the watch tries again, never from 0
+				}
+				const at = this.pendingStartFrom;
+				this.pendingStartFrom = undefined;
+				try {
+					this.audio.currentTime = at; // DEMOW-0142 (round 2, fix 3): resume a started reading at its spot
+				} catch { /* the spot was refused: the reading starts where the element stands */ }
+			}
 			try {
 				// DEMOW-0147 (the second autoplay round): a refusal is recorded on the row and the watch keeps trying
 				void this.playAudio(this.otherAudioElements).catch(err => { this.notePlayError(err); });
@@ -451,15 +630,16 @@ export class ReaderAudioPlayer extends Disposable {
 		};
 		tryStart();
 		// the watch: while the watched element is still paused and nothing started, try again. The element's own
-		// `play` / `playing` event (markStarted) ends the tries; a pause / end of the user on this row ends them too.
+		// `playing` event (markStarted) ends the tries; a pause / end of the user on this row ends them too.
 		const watch = mainWindow.setInterval(() => {
 			const el = this.startWatchElement ?? this.audio;
 			if (this.startedByItself || this.disposed || userStopped) {
 				mainWindow.clearInterval(watch);
 				return;
 			}
-			if (!el.paused || el.currentTime > 0) {
-				mainWindow.clearInterval(watch); // the element really plays: the row started by itself
+			if (!el.paused && el.currentTime > 0) {
+				markStarted(); // the element really plays: the row started by itself
+				mainWindow.clearInterval(watch);
 				return;
 			}
 			// DEMOW-0147 (the autoplay fix): the element is still paused. A row the user paused on its own is left
@@ -470,6 +650,11 @@ export class ReaderAudioPlayer extends Disposable {
 			// go on, so a slow voice still gets its one start.
 			if (this.userPaused) {
 				mainWindow.clearInterval(watch); // the user paused this row on its own: a pause is a pause
+				return;
+			}
+			if (this.otherAudioElements.some(other => other !== el && !other.paused && other.currentTime > 0.1)) {
+				userStopped = true;
+				mainWindow.clearInterval(watch); // another clip of the card plays: only one clip plays at a time, this row yields
 				return;
 			}
 			if (this.startAttempts < 80) {
@@ -511,7 +696,7 @@ export class ReaderAudioPlayer extends Disposable {
 	/** Loads the clip's audio from the ticket attachments (called when the panel shows a clip). A clip with an
 	 * audio file starts by itself as soon as it is loaded (DEMOW-0142 item 2); `autoplay` false keeps an older
 	 * record ready for a press instead, so the card never lets several rows play at the same time. */
-	async load(ticketFolder: URI, autoplay = true): Promise<void> {
+	async load(ticketFolder: URI, autoplay = true, startFrom?: number): Promise<void> {
 		if (this.clip.browserVoice || !this.clip.fileName) {
 			// no audio file (a saved browser-voice record or a failed read aloud): the row shows the text and,
 			// when there is a reason, that reason - wrapped, so the whole message stays visible (DEMOW-0142)
@@ -541,13 +726,11 @@ export class ReaderAudioPlayer extends Disposable {
 			// does not start again by itself).
 			this.attachPlaybackListeners();
 			if (autoplay) {
-				// DEMOW-0147: the row states it plays from this moment on (the autoplay of a just-made reading), so a
-				// re-draw of the card (the Note child ticket arrives) keeps the audio going on; the element's own events
-				// update it again on their own. `this.playing` is set now (the row states it plays) so a re-draw of the
-				// card carries this row's audio element to the new row instead of loading a fresh paused one; the
-				// element's own `play` / `pause` events confirm it. A refusal of this start is recorded, not dropped.
-				this.playing = true;
-				this.setPlaying(true);
+				// DEMOW-0142 (round 2, fix 4): the row does NOT state `Playing` while its audio still waits for a
+				// real start - the status line follows the audio element (its `play` / `pause` / `playing` events
+				// and the start watched by startAutoplay). A refusal (NotAllowedError) is recorded on the row, not
+				// dropped, and the tries go on; when the element really starts the row says Playing from then on.
+				this.pendingStartFrom = typeof startFrom === 'number' && startFrom > 0 ? startFrom : undefined;
 				this.startAutoplay();
 			} else {
 				// the row shows the state of the audio as it is (the pause icon while it plays); a later `play` / `pause`
@@ -573,9 +756,23 @@ export class ReaderAudioPlayer extends Disposable {
 			return;
 		}
 		this.playbackListeners = true;
-		this._register(addDisposableListener(this.audio, 'play', () => { this.playing = true; this.setPlaying(true); }));
+		// DEMOW-0142 (round 2, fix 4): the row states `Playing` from the media's OWN truth: `playing` (the browser
+		// says the media moves) always marks it; `play` (a start was asked, even one the browser refused or a
+		// stall that never began to move) marks it only for a row that already really started once - a resume of
+		// a pause. A waiting row therefore shows its file, not `Playing` (the text matches the truth).
+		this._register(addDisposableListener(this.audio, 'playing', () => { this.playing = true; this.setPlaying(true); }));
+		this._register(addDisposableListener(this.audio, 'play', () => { if (this.startedByItself) { this.playing = true; this.setPlaying(true); } }));
 		this._register(addDisposableListener(this.audio, 'pause', () => { this.playing = false; this.setPlaying(false); }));
 		this._register(addDisposableListener(this.audio, 'ended', () => { this.playing = false; this.setPlaying(false); }));
+		// DEMOW-0142 (round 2, a diagnostic like the other data-reader-audio-* facts on the row): the media events
+		// of this row in order, so a check can SEE which path a start took (refused, stalled, moved).
+		const mediaEvents: string[] = [];
+		for (const type of ['play', 'waiting', 'stalled', 'canplay', 'loadedmetadata', 'error']) {
+			this._register(addDisposableListener(this.audio, type, () => {
+				mediaEvents.push(type);
+				this.element.setAttribute('data-reader-audio-events', mediaEvents.slice(-30).join(','));
+			}));
+		}
 		// B4: while it plays the user sees how far the audio has come, so the row shows the audio is really
 		// playing and not only a static picture (the words above stay visible next to it). DEMOW-0147: the same
 		// line without `Playing` while the audio is paused or reached its end (the text matches the truth).
@@ -682,8 +879,21 @@ export class ReaderAudioPlayer extends Disposable {
 
 	override dispose(): void {
 		this.disposed = true;
-		this.releaseBlob();
-		this.audio.pause();
+		const returnsClaim = this.claimFolder !== undefined && !this.handedOff;
+		if (!returnsClaim) {
+			this.releaseBlob();
+		}
+		if (returnsClaim) {
+			// DEMOW-0142 (round 2): this row took the press's primed element and is thrown out with its card
+			// before the reading got its start (a page re-draw on the way): give the element back, so the row
+			// of the SAME reading drawn by the next card takes IT and still gets its one start. A row that had
+			// really started gives its spot back too - the next card's row goes on from there.
+			returnClaimedAudio(this.audio, this.claimFolder!, this.startedByItself ? this.audio.currentTime : undefined);
+			this.claimFolder = undefined;
+		}
+		if (!this.handedOff) {
+			this.audio.pause(); // the element leaves this row in a stopped state; a taken-over one plays on
+		}
 		clearNode(this.element);
 		super.dispose();
 	}
@@ -695,23 +905,68 @@ export class ReaderAudioPlayer extends Disposable {
 	 * start (autoplay: the just-made reading) is started from the beginning; a paused audio of a row that waits for a
 	 * press is kept where it is and starts on the next press of the row's button. */
 	adoptAudio(a: HTMLAudioElement, autoplay = false): void {
-		this.audio.src = a.src;
-		this.audio.currentTime = a.currentTime;
-		this.audio.volume = a.volume;
-		this.audio.muted = a.muted;
-		this.hasAudio = true; // the row keeps a real audio file (the one it took over)
-		this.playing = !a.paused || autoplay;
-		this.playedOnce = true; // the audio of this row already started once: the card keeps it playing across re-draws
-		this.startWatchElement = a; // the watch of the row that started this audio follows the element it took over
-		this.attachPlaybackListeners();
-		this.setPlaying(!a.paused || autoplay);
-		if (!a.paused || autoplay) {
+		if (a !== this.audio) {
+			// DEMOW-0142 (round 2, fix 2): the row takes THAT element over, not a copy of its src: a re-draw of
+			// a reading whose start came from the press's permission window keeps the element the engine
+			// already accepted. A copied src is a FRESH audible element and the engine refuses it (probe of
+			// DEMOW-0142 round 2: swap on the primed element plays, a fresh element after the window does not).
 			try {
-				void this.audio.play().catch(() => { /* the program refused the start: the row stays ready for a press */ });
-			} catch { /* the element is not playable right now */ }
+				const old = this.audio;
+				const parent = old.parentNode;
+				if (parent) {
+					parent.insertBefore(a, old);
+					old.remove();
+				}
+				this.audio = a; // a parentless element (a test stand-in) is taken over too
+			} catch { /* unusable element: the row keeps its own one and loads from the file */ }
+		}
+		this.hasAudio = true; // the row keeps a real audio file (the one it took over)
+		this.playedOnce = true; // the audio of this row already started once: the card keeps it playing across re-draws
+		this.startWatchElement = this.audio; // the row's own watch follows THIS row's element (the one taken over)
+		this.attachPlaybackListeners();
+		if (autoplay || !a.paused) {
+			// DEMOW-0142 (round 2, fix 1): the row never CLAIMS a start from the taken element's state (an element
+			// the browser refused shows `paused: false` for a moment - that is not a playing reading). The row
+			// goes on TRYING from the spot the taken element stands at, and the element's OWN `playing` event
+			// says when the reading really goes on. A waiting row keeps its retry watch through a re-draw.
+			this.pendingStartFrom = a.currentTime > 0 ? a.currentTime : undefined;
+			this.startAutoplay();
 		} else {
+			// a paused audio of a row that waits for a press: the row stays truthful (no `Playing`, no start)
+			this.playing = false;
+			this.setPlaying(false);
 			this.statusLine.textContent = this.clip.browserVoice || !this.clip.fileName ? this.noAudioStatus() : this.clip.fileName;
 			this.showTime(); // a paused audio: the line shows the file and the spot it stands at, without `Playing`
+		}
+	}
+
+	/** DEMOW-0142 (round 2, fix 2): the row takes over the silent element the Read aloud press started inside the
+	 * playback-permission window (claimAudioPlayback). load() gives THIS element the real audio file: the swap
+	 * starts the reading by itself even when the speech service answered many seconds after the press (the engine
+	 * accepts a later src swap of an element it already let play, and refuses a fresh audible element whose press
+	 * window has passed). Only a row that has not loaded or taken any audio yet can take a claim. */
+	useClaimedAudio(a: HTMLAudioElement, folder?: string): void {
+		if (this.disposed || this.playbackListeners || this.blobUrl || this.audio === a) {
+			return; // the row already has its audio
+		}
+		try {
+			a.preload = 'metadata';
+			a.style.width = '0';
+			a.style.height = '0';
+			a.style.overflow = 'hidden';
+			const old = this.audio;
+			const parent = old.parentNode;
+			if (parent) {
+				parent.insertBefore(a, old);
+				old.remove();
+			}
+			this.audio = a;
+			this.claimFolder = folder;
+			// DEMOW-0142 (round 2, a fact for the check): did the silent start of the press really go through -
+			// the swap on a playing element is what the engine accepts, one it refused is worth nothing.
+			this.element.setAttribute('data-reader-audio-claim', (!a.paused && a.currentTime > 0) ? `playing@${a.currentTime.toFixed(1)}` : 'paused');
+		} catch {
+			/* the claim is unusable: the row keeps its own element and the retry watch */
 		}
 	}
 
@@ -721,6 +976,7 @@ export class ReaderAudioPlayer extends Disposable {
 	 * re-draw. The row itself is torn down afterwards (its button listeners, its blob URL). */
 	takeAudio(): HTMLAudioElement {
 		const a = this.audio;
+		this.handedOff = true; // the element lives on with another row: dispose must not pause it
 		this.playbackListeners = false; // the new row attaches its own listeners to the element it adopts
 		this.blobUrl = undefined; // the blob lives on with the element; this row no longer releases it
 		clearNode(this.element);

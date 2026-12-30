@@ -438,7 +438,7 @@ suite('UI-178 Reader read aloud', () => {
 			querySelectorAll() { return []; }
 			scrollIntoView() { /* not needed here */ }
 			remove() { /* not needed here */ }
-			play(): Promise<void> { this.paused = false; this.fire('play'); return Promise.resolve(); }
+			play(): Promise<void> { this.paused = false; this.fire('play'); this.fire('playing'); return Promise.resolve(); }
 			pause(): void { this.paused = true; this.fire('pause'); }
 			/** Fires an element event; the handler gets a small event object (the row's handler reads none of it). */
 			fire(type: string): void { const e = { type, target: this, preventDefault: () => { /* not needed here */ }, stopPropagation: () => { /* not needed here */ } }; for (const fn of [...(this.listeners.get(type) ?? [])]) { fn(e); } }
@@ -527,6 +527,106 @@ suite('UI-178 Reader read aloud', () => {
 			assert.strictEqual(pausedAudio.paused, true, 'a pause the user made stays a pause across a re-draw');
 			assert.strictEqual(pausedAudio.currentTime, 2, `the paused spot is kept across a re-draw, got: ${pausedAudio.currentTime}`);
 			assert.strictEqual(pausedRow.domNode.getAttribute('data-reader-audio-playing'), 'false', 'the paused row does not say Playing');
+		} finally {
+			for (const r of rows) { r.dispose(); }
+			if (g['document'] && prevCreate) {
+				(g['document'] as { createElement: (t: string) => unknown }).createElement = prevCreate;
+			}
+		}
+	});
+
+	test('a refused autoplay is recorded and retried, the row says Playing only from a real start (DEMOW-0142 round 2)', async () => {
+		// The browser refuses an autoplay while it still waits for a user gesture: `play()` fires `play`, rejects
+		// with NotAllowedError and fires a quick `pause`. DEMOW-0142 (round 2): the row must NOT drop that error,
+		// must NOT state `Playing` for a refused try, and must keep trying until the element really plays; from the
+		// real start on the row states Playing and the recorded refusal is cleared. The stand-in plays the part of
+		// such an element and then accepts the start (like the next retry after the gesture arrives).
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+		const { ReaderAudioPlayer } = await import('../../browser/readerTts.js');
+		/** A stand-in audio host: an element whose play() is refused while `accepts` is false. */
+		class Rejecting {
+			readonly tag: string;
+			style: Record<string, string> = {};
+			className = '';
+			title = '';
+			textContent = '';
+			readonly children: Rejecting[] = [];
+			readonly attributes: Record<string, string> = {};
+			readonly listeners = new Map<string, Array<(e?: unknown) => void>>();
+			paused = true;
+			currentTime = 0;
+			duration = 25;
+			readyState = 4;
+			src = '';
+			volume = 1;
+			muted = false;
+			preload = '';
+			accepts = false;
+			readonly firstChild: undefined = undefined;
+			constructor(tag: string) { this.tag = tag; }
+			append(...c: unknown[]) { for (const x of c) { if (x instanceof Rejecting) { this.children.push(x); } } }
+			appendChild(c: unknown) { if (c instanceof Rejecting) { this.children.push(c); } return c; }
+			setAttribute(k: string, v: string) { this.attributes[k] = v; }
+			getAttribute(k: string) { return this.attributes[k] ?? null; }
+			removeAttribute(k: string) { delete this.attributes[k]; }
+			addEventListener(type: string, fn: (e?: unknown) => void) { const list = this.listeners.get(type) ?? []; list.push(fn); this.listeners.set(type, list); }
+			removeEventListener(type: string, fn: (e?: unknown) => void) { const list = this.listeners.get(type) ?? []; const i = list.indexOf(fn); if (i >= 0) { list.splice(i, 1); } }
+			querySelector() { return null; }
+			querySelectorAll() { return []; }
+			scrollIntoView() { /* not needed here */ }
+			remove() { /* not needed here */ }
+			fire(type: string): void { const e = { type, target: this }; for (const fn of [...(this.listeners.get(type) ?? [])]) { fn(e); } }
+			play(): Promise<void> {
+				this.fire('play');
+				if (this.accepts) {
+					this.paused = false;
+					this.fire('playing'); // a healthy start: the browser says the media moves (DEMOW-0142 round 2)
+					return Promise.resolve();
+				}
+				const err = new Error('play() failed because the user did not interact with the document first.');
+				err.name = 'NotAllowedError';
+				setTimeout(() => { this.paused = true; this.fire('pause'); }, 0);
+				return Promise.reject(err);
+			}
+			pause(): void { this.paused = true; this.fire('pause'); }
+			tags(tag: string, out: Rejecting[] = []): Rejecting[] {
+				if (this.tag === tag) { out.push(this); }
+				for (const c of this.children) { c.tags(tag, out); }
+				return out;
+			}
+		}
+		const g = globalThis as Record<string, unknown>;
+		const prevCreate = g['document'] ? (g['document'] as { createElement?: (t: string) => unknown }).createElement : undefined;
+		if (g['document']) {
+			(g['document'] as { createElement: (t: string) => unknown }).createElement = (t: string) => new Rejecting(t);
+		}
+		const rows: Array<InstanceType<typeof ReaderAudioPlayer>> = [];
+		try {
+			const row = new ReaderAudioPlayer(new Rejecting('div') as unknown as HTMLElement, { fileName: 'slow.wav', text: 'A slow speech service.', createdAt: 1 }, files as unknown as IFileService);
+			rows.push(row);
+			await row.load(URI.file('/tickets/T-1'), true); // the just-made reading: the autoplay is refused at first
+			const tree = row.domNode as unknown as Rejecting;
+			const audio = tree.tags('audio')[0];
+			assert.ok(audio, 'the row has an audio element');
+			await new Promise<void>(r => setTimeout(r, 700)); // the watch ticked again after the refusal
+			const attempts = Number(row.domNode.getAttribute('data-reader-audio-attempts') || '0');
+			assert.ok(attempts >= 2, `the refused start is TRIED again (attempts >= 2), got: ${attempts}`);
+			assert.strictEqual(audio.paused, true, 'the refused tries leave the element paused');
+			assert.strictEqual(row.isPlaying, false, 'a refused autoplay does not state Playing');
+			assert.strictEqual(row.domNode.getAttribute('data-reader-audio-playing'), 'false', 'the row says it is not playing');
+			const playError = row.domNode.getAttribute('data-reader-audio-play-error') || '';
+			assert.ok(/NotAllowedError|did not start/.test(playError), `the refusal is recorded on the row, not dropped, got: ${playError}`);
+			const status = tree.tags('div').find(d => String(d.className).includes('reader-audio-status'));
+			assert.ok(status && !String(status.textContent).startsWith('Playing'), 'the status line does not say Playing while the audio waits');
+			// the next try lands after a gesture: the element plays, and ONLY NOW the row states Playing
+			audio.accepts = true;
+			await new Promise<void>(r => setTimeout(r, 900));
+			assert.strictEqual(audio.paused, false, 'the retry started the audio for real');
+			assert.strictEqual(row.isPlaying, true, 'the row states it plays from the real start on');
+			assert.strictEqual(row.domNode.getAttribute('data-reader-audio-started'), 'true', 'the row recorded its real start');
+			assert.strictEqual(row.domNode.getAttribute('data-reader-audio-play-error') ?? null, null, 'the recorded refusal is cleared once the start really happened');
+			assert.ok(status && String(status.textContent).startsWith('Playing'), 'the status line says Playing from the real start on');
 		} finally {
 			for (const r of rows) { r.dispose(); }
 			if (g['document'] && prevCreate) {

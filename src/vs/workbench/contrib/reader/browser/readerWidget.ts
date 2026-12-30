@@ -24,7 +24,7 @@ import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/tic
 import { ReaderDocumentView, IReaderSelectionContext } from './readerDocumentView.js';
 import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
-import { ReaderTts, ReaderAudioPlayer } from './readerTts.js';
+import { ReaderTts, ReaderAudioPlayer, takeClaimedAudio } from './readerTts.js';
 import { IReaderCardValue, IReaderAudioClip, readerKindForFileName, makeNoteTitle } from '../common/reader.js';
 
 import { IReaderMenuHost } from './readerContextMenu.js';
@@ -100,6 +100,16 @@ const READER_PAGE_KEEP_MS = 2_000;
 /** A jump of a re-draw moves the page by more than this many pixels (a wheel step is far less); only such a jump
  *  of the page is put back to the kept place. */
 const READER_PAGE_JUMP_PX = 200;
+
+/* DEMOW-0142 (round 2, fix 3 - the restart autoplay): a stored `autoplayClip` is honoured ONLY while the card that
+ * made the reading by a REAL Read aloud press hands it over in this running program session (a page re-draw of one
+ * of that card's saves loses the old card, the new one takes the intent from this hand-over). A card that only
+ * OPENS (a re-open, a tab switch back, a program restart) has no live hand-over: the stored key is ignored and no
+ * saved recording starts by itself. Once the row really played, the hand-over keeps the spot for a short grace
+ * (only the save re-draw of that moment) so the reading goes on from the same place, never from the beginning. */
+const READER_AUTOPLAY_HANDOVER_MS = 30_000;
+const READER_AUTOPLAY_RESUME_GRACE_MS = 3_000;
+const readerAutoplayHandovers = new Map<string, { fileName: string; text: string; until: number; started?: boolean; time?: number }>();
 
 /* DEMOW-0150 (the chat fix): the card is a FIXED height (740px, media/reader.css) in BOTH layouts and the boxes share
  * it by themselves: the read aloud box a fixed height when the card has recordings (hidden when it has none), the
@@ -271,6 +281,8 @@ export class ReaderWidget extends Disposable {
 			// same text can notice a DIFFERENT message again (no speech model first, a model error after setting one)
 			// and never shows the same one twice (the row below carries it once, the box above would repeat it).
 			onClipSaved: clip => { this.addAudioClip(clip); },
+			// DEMOW-0142 (round 2): the claim facts of a reading go to the same log as the card's row-draw lines
+			log: line => this.options.logService.info(line),
 			// B4 / B5: the read aloud Note child ticket shows up right away and its folder is stored on the
 			// clip, so a re-opened card can still open the note this reading aloud made (DEMOW-0123)
 			onNoteMade: clip => { this.replaceAudioClip(clip); void this.notesView.refresh(); }
@@ -502,12 +514,17 @@ export class ReaderWidget extends Disposable {
 
 	private addAudioClip(clip: IReaderAudioClip): void {
 		const existing = this.value.audioClips ?? [];
-		// DEMOW-0142 (fix 3): a message row (a hint or a failure, no note ticket) whose text is ALREADY on the card
-		// and carries the SAME message is not stored again: the same selection clicked again neither adds a second
-		// row nor re-notices it. A DIFFERENT message for the same text replaces the row of that text (so the new
-		// error is seen), and a real reading (with a note) is always a new row.
+		// DEMOW-0142 (round 2, fix 5): only a MESSAGE row (a hint or a failure) has no audio file. A real reading
+		// carries its fileName from the first save, and must never be replaced by the next reading of the same
+		// text because its Note child ticket is a few seconds late - that dedup swallowed the second and third
+		// reading of one and the same selection (the row was drawn, then gone, and never started).
+		const isMessage = (c: IReaderAudioClip): boolean => !c.fileName;
+		// DEMOW-0142 (fix 3): a message row (a hint or a failure, no note ticket) whose text is ALREADY on the
+		// card and carries the SAME message is not stored again: the same selection clicked again neither adds a
+		// second row nor re-notices it. A DIFFERENT message for the same text replaces the row of that text (so
+		// the new error is seen), and a real reading (with a file) is always a new row.
 		if (clip.fallbackReason) {
-			const same = existing.findIndex(c => c.text === clip.text && !c.noteTicket);
+			const same = existing.findIndex(c => isMessage(c) && c.text === clip.text);
 			if (same >= 0 && existing[same].fallbackReason === clip.fallbackReason) {
 				return; // this message is already on the card: nothing to add, nothing to notice again
 			}
@@ -521,12 +538,18 @@ export class ReaderWidget extends Disposable {
 			this.autoplayClip = clip;
 			this.pendingAutoplay = { fileName: clip.fileName, text: clip.text }; // the intent survives a re-draw by value
 			this.autoplayPlayer = undefined; // the row of the next render is the one that starts by itself
+			// DEMOW-0142 (round 2, fix 1): a NEW reading is the card's autoplay now: the started flag of the
+			// previous one must not make this one's row draw `ready` on the note-arrival render.
+			this.autoplayStarted = false;
+			// DEMOW-0142 (round 2, fix 3): a REAL Read aloud press hands the intent over to the cards this session
+			// re-draws from the stored value; a card that only opens (re-open, tab back, restart) has no hand-over.
+			readerAutoplayHandovers.set(this.options.ticketFolder.toString(), { fileName: clip.fileName, text: clip.text, until: Date.now() + READER_AUTOPLAY_HANDOVER_MS });
 		}
-		// DEMOW-0142: a clip row without a note ticket is a message row (a "no speech model" hint or a failure);
-		// a message row of this text replaces the last one instead of stacking another one, so the card keeps one
-		// hint / error row, not one per press. A clip with a note (a real reading) is always added as a new row.
-		const same = existing.findIndex(c => c.text === clip.text && !c.noteTicket);
-		const clips = same >= 0 && !clip.noteTicket
+		// DEMOW-0142: a message row (a "no speech model" hint or a failure) of this text replaces the last message
+		// row instead of stacking another one, so the card keeps one hint / error row, not one per press. A real
+		// reading (its clip has a file) is always added as a new row (DEMOW-0142 round 2, fix 5).
+		const same = existing.findIndex(c => isMessage(c) && c.text === clip.text);
+		const clips = same >= 0 && isMessage(clip) && !clip.noteTicket
 			? [...existing.slice(0, same), clip, ...existing.slice(same + 1)]
 			: [...existing, clip];
 		this.updateValue({ audioClips: clips });
@@ -543,8 +566,11 @@ export class ReaderWidget extends Disposable {
 		let index = -1;
 		for (let i = clips.length - 1; i >= 0; i--) {
 			const existing = clips[i];
-			if (existing.text === clip.text && !!existing.fileName && !existing.noteTicket) {
-				index = i; // the last clip of this text that has no note yet
+			// DEMOW-0142 (round 2, fix 1): the note belongs to ONE reading, matched by fileName + text. Matching the
+			// text alone made the note of the FIRST reading overwrite the row of the SECOND reading of the same
+			// selection (both have no note yet), so the second clip lost its row and never started by itself.
+			if (existing.text === clip.text && existing.fileName === clip.fileName && !!existing.fileName && !existing.noteTicket) {
+				index = i; // the last clip of this reading that has no note yet
 				break;
 			}
 		}
@@ -559,6 +585,41 @@ export class ReaderWidget extends Disposable {
 		this.renderAudioClips();
 	}
 
+	/** DEMOW-0142 (round 2, fix 3): the card value's autoplay clip, honoured only while the card that made the
+	 * reading handed it over in this running session (see readerAutoplayHandovers): a card that only OPENS (a
+	 * re-open, a tab switch back, a program restart) finds no live hand-over and autoplays nothing. */
+	private handedOverAutoplayClip(): IReaderAudioClip | undefined {
+		const key = this.options.ticketFolder.toString();
+		const handover = readerAutoplayHandovers.get(key);
+		if (!handover) {
+			return undefined;
+		}
+		if (handover.until < Date.now()) {
+			readerAutoplayHandovers.delete(key); // the hand-over is old: forget it, the key in the value is inert
+			return undefined;
+		}
+		const stored = this.value.autoplayClip;
+		if (stored && stored.fileName && stored.fileName === handover.fileName && stored.text === handover.text) {
+			return stored;
+		}
+		// DEMOW-0142 (round 2): a card built from a value saved BEFORE the intent was written still shows the
+		// reading the press of THIS session made: the hand-over matches the clip on the card itself. (A card
+		// that only opens - a re-open, a tab back, a restart - finds no live hand-over, so this never plays
+		// an old reading by itself.)
+		const clip = (this.value.audioClips ?? []).find(c => c.fileName === handover.fileName && c.text === handover.text);
+		return clip;
+	}
+
+	/** DEMOW-0142 (round 2, fix 3): the spot (seconds) the handed-over reading stands at, for a card this
+	 * session re-draws while that reading plays: the row resumes there, not from the beginning. */
+	private handedOverResumeTime(clip: IReaderAudioClip): number | undefined {
+		const handover = readerAutoplayHandovers.get(this.options.ticketFolder.toString());
+		if (!handover || handover.until < Date.now() || !handover.started || handover.fileName !== clip.fileName || handover.text !== clip.text) {
+			return undefined;
+		}
+		return handover.time && handover.time > 0 ? handover.time : undefined;
+	}
+
 	/** B4: shows one playable row per audio clip (play / pause + the text it speaks). */
 	private renderAudioClips(): void {
 		// DEMOW-0147 (a diagnostic, a recorded fact for a check): how the card draws its rows (the autoplay intent at
@@ -571,12 +632,22 @@ export class ReaderWidget extends Disposable {
 		// the first one plays - neither stops the audio nor starts it from the beginning again. Only ONE row of a clip
 		// keeps an element (the one drawn for it last), so a clip drawn twice does not keep two audio elements.
 		const playing = this.audioPlayers.find(p => p.isPlaying);
-		const intentClip = this.pendingAutoplay ?? this.autoplayClip ?? (this.value.autoplayClip?.fileName ? { fileName: this.value.autoplayClip.fileName, text: this.value.autoplayClip.text } : undefined);
+		// DEMOW-0142 (round 2, fix 3): the intent comes from THIS card (pendingAutoplay / autoplayClip) or from the
+		// stored value ONLY while the making card handed it over in this session; a bare stored key never autoplays.
+		const intentClip = this.pendingAutoplay ?? this.autoplayClip ?? this.handedOverAutoplayClip();
 		const waiting = intentClip && !this.autoplayStarted && !playing ? this.audioPlayers.find(p => p.clipValue.fileName === intentClip.fileName && p.clipValue.text === intentClip.text) : undefined;
-		const carriedBy = new Map<ReaderAudioPlayer, HTMLAudioElement>();
+		const carriedBy = new Map<string, HTMLAudioElement>();
+		// DEMOW-0142 (round 2, fix 1): the carry is keyed by the CLIP (fileName + text), not by the player object:
+		// the new row of the same clip is a DIFFERENT object, and looking the taken element up by it found nothing -
+		// every re-draw of a playing clip (its note arriving, a second reading while the first plays) rebuilt the
+		// row from the file and stopped the sound. Keyed by clip, the row drawn for it takes the element over.
+		const clipKey = (p: ReaderAudioPlayer): string => `${p.clipValue.fileName}|${p.clipValue.text}`;
 		for (const p of [playing, waiting]) {
-			if (p && !carriedBy.has(p)) {
-				carriedBy.set(p, p.takeAudio());
+			if (p) {
+				const k = clipKey(p);
+				if (!carriedBy.has(k)) {
+					carriedBy.set(k, p.takeAudio());
+				}
 			}
 		}
 		// the audio elements the card handed to rows of an EARLIER draw: they are given back when their clip is drawn
@@ -618,15 +689,15 @@ export class ReaderWidget extends Disposable {
 		// carries the autoplay clip of a reading that waited to start (a page re-draw lost the card that was to start
 		// it): that clip's row starts by itself, from the beginning, once. The key is kept in the value while it
 		// waits and dropped once its row really started, so a later card that only opens autoplays nothing.
-		const storedAutoplay = this.autoplayClip ?? this.value.autoplayClip;
+		const storedAutoplay = this.autoplayClip ?? this.handedOverAutoplayClip();
 		if (storedAutoplay && !this.autoplayClip) {
-			this.autoplayClip = storedAutoplay; // a card drawn from a stored value takes its intent from the value
+			this.autoplayClip = storedAutoplay; // a card drawn from a stored value takes its intent from the hand-over
 		}
 		// DEMOW-0147 (the autoplay fix): the intent clip of this card, matched by fileName + text (a re-draw holds a
 		// NEW clip object of the same reading, so a reference match would lose the intent and draw the row ready).
 		const intent = this.pendingAutoplay
 			? (this.autoplayClip && this.autoplayClip.fileName === this.pendingAutoplay.fileName ? this.autoplayClip : undefined)
-			: (this.autoplayClip ?? (this.value.autoplayClip?.fileName ? { fileName: this.value.autoplayClip.fileName, text: this.value.autoplayClip.text } : undefined));
+			: this.autoplayClip;
 		const isIntent = (clip: IReaderAudioClip): boolean => !!intent && clip.fileName === intent.fileName && clip.text === intent.text;
 		for (let i = 0; i < clips.length; i++) {
 			const clip = clips[i];
@@ -648,11 +719,11 @@ export class ReaderWidget extends Disposable {
 			// must not leave the reading without its start), while a re-draw of a card that only opens does not.
 			const autoplayRow = autoplay || (isIntent(clip) && !this.autoplayStarted);
 			// DEMOW-0147 (a diagnostic, a recorded fact for a check): the row of this clip and how it was drawn
-			this.options.logService.info(`[Reader] row draw: ${clip.fileName} autoplayRow=${autoplayRow} autoplayStarted=${this.autoplayStarted} carried=${!!carriedBy.get(player)}`);
+			this.options.logService.info(`[Reader] row draw: ${clip.fileName} autoplayRow=${autoplayRow} autoplayStarted=${this.autoplayStarted} carried=${carriedBy.has(`${clip.fileName}|${clip.text}`)}`);
 			// DEMOW-0147 (diagnostic, a recorded fact): how the row was drawn (carried = it took the audio of the row
 			// before over; autoplay = it starts by itself; ready = it waits for a press). A check reads it to see the
 			// re-draw path of a reading.
-			const carried = carriedBy.get(player);
+			const carried = carriedBy.get(`${clip.fileName}|${clip.text}`);
 			player.domNode.setAttribute('data-reader-audio-draw', carried ? 'carried' : (autoplayRow ? 'autoplay' : 'ready'));
 			if (autoplayRow && this.autoplayPlayer === undefined) {
 				this.autoplayPlayer = player;
@@ -663,7 +734,21 @@ export class ReaderWidget extends Disposable {
 			} else {
 				// DEMOW-0147: a row that is NOT carried (a re-draw of the card while the reading waits, or a card that
 				// only opens) loads its file; the autoplay row starts by itself, the others stay ready for a press.
-				void player.load(this.options.ticketFolder, autoplayRow);
+				// DEMOW-0142 (round 2, fix 2): the autoplay row takes the silent element the press started inside
+				// the permission window (if the press made one): a speech service that answers seconds late then
+				// still gets its start - the engine accepts the src swap on the primed element. A claim handed
+				// back by a re-drawn card carries the spot of a reading that already played: that row resumes there.
+				let resumeFrom = autoplayRow ? this.handedOverResumeTime(clip) : undefined;
+				if (autoplayRow) {
+					const claim = takeClaimedAudio(this.options.ticketFolder.toString(), line => this.options.logService.info(line));
+					if (claim) {
+						player.useClaimedAudio(claim.element, this.options.ticketFolder.toString());
+						if (resumeFrom === undefined && claim.resumeAt !== undefined && claim.resumeAt > 0) {
+							resumeFrom = claim.resumeAt;
+						}
+					}
+				}
+				void player.load(this.options.ticketFolder, autoplayRow, resumeFrom);
 			}
 			// DEMOW-0147: the audio elements of an EARLIER draw that no row of this draw takes over (a row the user
 			// paused, a row whose clip is drawn once more from its file) are given back: they are stopped, so the card
@@ -689,7 +774,26 @@ export class ReaderWidget extends Disposable {
 					ticks += 1;
 					const a = player.audioNode();
 					if (a && !a.paused && a.currentTime > 0) {
+						// DEMOW-0142 (round 2, fix 1): a row of an EARLIER reading that starts only after a newer
+						// Read aloud was pressed must not mark THAT newer reading as started (that used to draw
+						// the newer row `ready` on the next render and leave it without its start). The watch
+						// drops the card's intent only while this row's clip IS the card's current intent.
+						const current = this.pendingAutoplay ?? this.autoplayClip ?? this.handedOverAutoplayClip();
+						if (!watchIntent || !current || current.fileName !== watchIntent.fileName || current.text !== watchIntent.text) {
+							return; // a newer reading owns the card's intent now: this watch leaves it alone
+						}
 						this.autoplayStarted = true;
+						// DEMOW-0142 (round 2, fix 3): the reading really started: the hand-over now only keeps its
+						// SPOT for a short grace (so the save re-draw of this moment resumes the playing row where it
+						// stands), and expires by itself: a card drawn from the stored value after the grace (a
+						// re-open, a tab switch back, a restart) autoplays nothing.
+						const handoverKey = this.options.ticketFolder.toString();
+						const handover = readerAutoplayHandovers.get(handoverKey);
+						if (handover && watchIntent && handover.fileName === watchIntent.fileName && handover.text === watchIntent.text) {
+							handover.started = true;
+							handover.time = a.currentTime;
+							handover.until = Date.now() + READER_AUTOPLAY_RESUME_GRACE_MS;
+						}
 						// the intent is dropped by value, so a re-draw of the card does not start it a second time
 						if (this.pendingAutoplay && watchIntent && this.pendingAutoplay.fileName === watchIntent.fileName && this.pendingAutoplay.text === watchIntent.text) {
 							this.pendingAutoplay = undefined;
