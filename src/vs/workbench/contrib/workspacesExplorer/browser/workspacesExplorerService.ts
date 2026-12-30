@@ -5,7 +5,7 @@
 import { isRunInProgressFile } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
-import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate, IExistingWorkspaceAddResult } from '../common/workspacesExplorer.js';
+import { IWorkspacesChange, IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate, IExistingWorkspaceAddResult } from '../common/workspacesExplorer.js';
 import { decideExistingWorkspaceAdd, describeExistingWorkspaceAdd, IListedWorkspaceRef, IWorkspaceFolderFacts, parseWorkspaceFolderFacts, readWorkspaceCode, WORKSPACE_MARKER_FILES } from '../common/workspaceAddExisting.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../common/ticketSubtreeCount.js';
 import { canonicalTreeKey, flattenTicketSubtree, ITicketSearchEntry, ITicketSearchIndex } from '../common/ticketSearch.js';
@@ -83,8 +83,8 @@ interface ISubtreeLevelEntry {
 export class WorkspacesExplorerService extends Disposable implements IWorkspacesExplorerService {
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidChangeWorkspaces = this._register(new Emitter<void>());
-	readonly onDidChangeWorkspaces: Event<void> = this._onDidChangeWorkspaces.event;
+	private readonly _onDidChangeWorkspaces = this._register(new Emitter<IWorkspacesChange | void>());
+	readonly onDidChangeWorkspaces: Event<IWorkspacesChange | void> = this._onDidChangeWorkspaces.event;
 
 	private readonly _onDidCreateSubWorkflowTicket = this._register(new Emitter<URI>());
 	readonly onDidCreateSubWorkflowTicket: Event<URI> = this._onDidCreateSubWorkflowTicket.event;
@@ -186,21 +186,46 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		this._subtreeSummaryInFlight.clear();
 	}
 
+	/** UI-265: the tickets being read now; one that changes meanwhile is not kept (it would show the old text for minutes). */
+	private readonly _metaReads = new Set<{ readonly key: string; dirty: boolean }>();
+	private _forgetMeta(key: string): void {
+		this._childEntityMetaCache.delete(key);
+		for (const read of this._metaReads) {
+			read.dirty ||= read.key === key;
+		}
+	}
+
 	private _invalidateCacheForUri(uri: URI | string): void {
 		this._invalidateSubtreeCaches(uri);
 		const norm = this.normalizeUriString(uri);
-		this._childEntityMetaCache.delete(norm);
+		this._forgetMeta(norm);
 		const uriObj = typeof uri === 'string' ? URI.parse(uri) : uri;
 		const parentDir = dirname(uriObj);
 		const parentNorm = this.normalizeUriString(parentDir);
-		this._childEntityMetaCache.delete(parentNorm);
+		this._forgetMeta(parentNorm);
 		if (parentDir.path.endsWith('/.agents') || parentDir.path.endsWith('.agents')) {
 			const grandParentNorm = this.normalizeUriString(dirname(parentDir));
-			this._childEntityMetaCache.delete(grandParentNorm);
+			this._forgetMeta(grandParentNorm);
 		}
 	}
 
 	private _fileChangeTimer: ReturnType<typeof setTimeout> | undefined;
+	/** UI-265: the tickets changed since the last event, and since when the first of them waits for it. */
+	private readonly _changedTickets = new Map<string, URI>();
+	private _changedSince: number | undefined;
+	/** However densely the changes come: they are told after this time. */
+	private static readonly CHANGE_MAX_WAIT_MS = 500;
+
+	private _fireChangedTickets(): void {
+		if (this._fileChangeTimer) {
+			clearTimeout(this._fileChangeTimer);
+			this._fileChangeTimer = undefined;
+		}
+		const tickets = [...this._changedTickets.values()];
+		this._changedTickets.clear();
+		this._changedSince = undefined;
+		this._onDidChangeWorkspaces.fire({ tickets });
+	}
 
 	/** UI-30: recursive watchers of the managed workspaces outside the opened folders, by normalized root URI. */
 	private readonly _externalWatchers = this._register(new DisposableMap<string>());
@@ -222,15 +247,24 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		const isFailureSignalFile = (u: URI) => u.path.endsWith(`/.agents/${TICKET_LAST_RUN_FILE_NAME}`) || u.path.endsWith('/.agents/workflow_runs.json');
 		const deletedSet = new Set(deleted);
 		let failureSignalChanged = false;
+		/** The folder of the ticket a file belongs to; of anything else the thing itself. */
+		const ticketOf = (u: URI) => {
+			const folder = isRelevantMetaFile(u) || isFailureSignalFile(u) ? dirname(u) : u;
+			return folder.path.endsWith('/.agents') ? dirname(folder) : folder;
+		};
 		for (const u of [...added, ...updated, ...deleted]) {
+			if (isFailureSignalFile(u) || isRelevantMetaFile(u) || deletedSet.has(u)) {
+				const ticket = ticketOf(u);
+				this._changedTickets.set(ticket.toString(), ticket);
+			}
 			if (isFailureSignalFile(u)) {
 				this._invalidateSubtreeCaches(u);
 				failureSignalChanged = true;
 			} else if (isRelevantMetaFile(u)) {
 				this._invalidateCacheForUri(u);
 				if (u.path.endsWith('/ticket.md') || u.path.endsWith('/workspace.md')) {
+					// (UI-265: the summaries of its own folders are marked above; those of the others do not depend on it)
 					this._workspaceLabelsCache.clear();
-					this._markAllSubtreeSummariesStale();
 				}
 			} else if (/\/\.agents\/entity_types?\//.test(u.path) || u.path.endsWith('/freestyle_schema.json')) {
 				// CI-95: a template (or a Freestyle structure) changed: ticket lifecycles may change
@@ -248,19 +282,14 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			}
 		}
 		if (added.some(isRelevantMetaFile) || deleted.length > 0) {
-			if (this._fileChangeTimer) {
-				clearTimeout(this._fileChangeTimer);
-				this._fileChangeTimer = undefined;
-			}
-			this._onDidChangeWorkspaces.fire();
+			this._fireChangedTickets();
 		} else if (updated.some(isRelevantMetaFile) || failureSignalChanged) {
 			if (this._fileChangeTimer) {
 				clearTimeout(this._fileChangeTimer);
 			}
-			this._fileChangeTimer = setTimeout(() => {
-				this._fileChangeTimer = undefined;
-				this._onDidChangeWorkspaces.fire();
-			}, failureSignalChanged ? 400 : 150);
+			this._changedSince ??= Date.now();
+			const left = Math.max(0, this._changedSince + WorkspacesExplorerService.CHANGE_MAX_WAIT_MS - Date.now());
+			this._fileChangeTimer = setTimeout(() => this._fireChangedTickets(), Math.min(left, failureSignalChanged ? 400 : 150));
 		}
 	}
 
@@ -1196,6 +1225,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			};
 		}
 
+		const reading = { key: cacheKey, dirty: false };
+		this._metaReads.add(reading);
 		const configDir = URI.joinPath(childUri, '.agents');
 		const ticketUris = [URI.joinPath(configDir, 'ticket.md'), URI.joinPath(childUri, 'ticket.md')];
 
@@ -1285,7 +1316,10 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			recency,
 			timestamp: Date.now()
 		};
-		this._childEntityMetaCache.set(cacheKey, entry);
+		this._metaReads.delete(reading);
+		if (!reading.dirty) {
+			this._childEntityMetaCache.set(cacheKey, entry);
+		}
 		return entry;
 	}
 
@@ -1777,7 +1811,16 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			if (!this._listeningToTemplates) {
 				this._listeningToTemplates = true;
 				// a template changed (statuses, Check cards): lifecycles, chips and icons may change
-				this._register(customModulesService.onDidChangeModules(() => this.refreshCaches()));
+				this._register(customModulesService.onDidChangeModules(e => {
+					if (e?.templates && !e.templates.length) {
+						return;
+					}
+					// UI-265: what is known of the tickets stays (their counts vanished for a moment with every template change)
+					this._clearTemplateStatusCaches();
+					this._checkTemplateCache.clear();
+					this._markAllSubtreeSummariesStale();
+					this._onDidChangeWorkspaces.fire();
+				}));
 			}
 			return customModulesService;
 		} catch {

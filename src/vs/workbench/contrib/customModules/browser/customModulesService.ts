@@ -24,7 +24,7 @@ import {
 } from '../../entityPersistence/common/entityPersistence.js';
 import { parseTemplateYaml, stringifyYaml } from '../common/templateYaml.js';
 import { clashesWithBuiltInTicketType, getTemplateNameClashError, getTemplateNameClashMessage, isBuiltInTicketTypeName } from '../common/templateNameClash.js';
-import { ICustomModulesService } from '../common/customModules.js';
+import { ICustomModulesChange, ICustomModulesService } from '../common/customModules.js';
 import { CustomModuleSchemaEditorInput } from './customModuleSchemaEditorInput.js';
 import { getAnyAgentGlobalFolders } from '../common/anyagentGlobalPaths.js';
 import { recordDeletedGlobalTemplates } from '../common/deletedTemplates.js';
@@ -56,8 +56,8 @@ function isPreviewModuleRefreshable(pane: unknown): pane is IPreviewModuleRefres
 export class CustomModulesService extends Disposable implements ICustomModulesService {
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidChangeModules = this._register(new Emitter<void>());
-	readonly onDidChangeModules: Event<void> = this._onDidChangeModules.event;
+	private readonly _onDidChangeModules = this._register(new Emitter<ICustomModulesChange | void>());
+	readonly onDidChangeModules: Event<ICustomModulesChange | void> = this._onDidChangeModules.event;
 
 	private readonly defaultSystemModules: ICustomModule[] = [
 		{ id: 'job', name: 'Job', icon: 'rocket', color: '#10b981', storageScope: 'global', description: 'System pre-configured Job module.' },
@@ -493,6 +493,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 			const globalDir = this.getGlobalEntityTypeDir();
 			const activeIdsLower = new Set(modules.map(m => m.id.toLowerCase()));
 			let anyChanged = false;
+			const changedIds: string[] = [];
 
 			try {
 				if (await this.fileService.exists(globalDir)) {
@@ -509,6 +510,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 							if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id) && !isRetiredTemplateId(id)) {
 								await this.fileService.del(child.resource);
 								anyChanged = true;
+								changedIds.push(id);
 							}
 						}
 					}
@@ -530,6 +532,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 								if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id) && !isRetiredTemplateId(id)) {
 									await this.fileService.del(child.resource);
 									anyChanged = true;
+									changedIds.push(id);
 								}
 							}
 						}
@@ -584,6 +587,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				}
 
 				anyChanged = true;
+				changedIds.push(m.id.toLowerCase());
 				m.updatedAt = Date.now();
 
 				const fileData = this._sanitizeModuleForPersistence(m);
@@ -605,8 +609,8 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 			}
 
 			// Always notify listeners (such as CustomModulesPane) when saveCustomModules is called,
-			// even if auto-persist already wrote the identical content moments earlier.
-			this._onDidChangeModules.fire();
+			// even if auto-persist already wrote the identical content moments earlier (UI-265: they are told that nothing changed).
+			this._onDidChangeModules.fire({ templates: changedIds });
 		} catch (e) {
 			console.error('Error in saveCustomModules:', e);
 			this.notificationService.error(`Failed to save custom modules: ${e}`);
@@ -646,7 +650,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				console.error('Failed to record the deleted global template:', e);
 			}
 		}
-		this._onDidChangeModules.fire();
+		this._onDidChangeModules.fire({ templates: [moduleId.toLowerCase()] });
 		return deleted;
 	}
 

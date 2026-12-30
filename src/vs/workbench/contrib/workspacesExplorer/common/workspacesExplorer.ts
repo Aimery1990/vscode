@@ -197,9 +197,15 @@ export interface IWorkspaceChildrenPage {
 
 export const IWorkspacesExplorerService = createDecorator<IWorkspacesExplorerService>('workspacesExplorerService');
 
+/** UI-265: what a change is about. */
+export interface IWorkspacesChange {
+	/** The folders of the tickets that were created, changed or deleted. Not given: anything can have changed. */
+	readonly tickets?: readonly URI[];
+}
+
 export interface IWorkspacesExplorerService {
 	readonly _serviceBrand: undefined;
-	readonly onDidChangeWorkspaces: Event<void>;
+	readonly onDidChangeWorkspaces: Event<IWorkspacesChange | void>;
 	/** Fires with the ticket folder after a `sub_workflow` ticket (and its definition file) was created. */
 	readonly onDidCreateSubWorkflowTicket: Event<URI>;
 

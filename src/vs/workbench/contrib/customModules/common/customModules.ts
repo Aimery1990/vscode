@@ -9,9 +9,15 @@ import { ICustomModule, ICompositeComponent } from '../../entityPersistence/comm
 
 export const ICustomModulesService = createDecorator<ICustomModulesService>('customModulesService');
 
+/** UI-265: what a change of the templates is about. */
+export interface ICustomModulesChange {
+	/** The ids (lower case) of the templates whose content is another one now; none: saved as it was. Not given: anything can have changed. */
+	readonly templates?: readonly string[];
+}
+
 export interface ICustomModulesService {
 	readonly _serviceBrand: undefined;
-	readonly onDidChangeModules: Event<void>;
+	readonly onDidChangeModules: Event<ICustomModulesChange | void>;
 
 	/**
 	 * The templates of a workspace (CI-84: a workspace's own copy of a template wins over the global one). With
