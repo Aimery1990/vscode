@@ -4778,9 +4778,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (nodeId) {
 						const suffix = `#${nodeId}#${field.id || field.label}`;
 						const requestMount = agentOutPanel.insertBefore($('div.ai-agent-node-permission'), agentOutPanel.firstChild);
+						let shownRequest: string | undefined;
 						const drawRequest = () => {
-							requestMount.textContent = '';
 							const waiting = permissionRequests.all().find(r => r.asker === 'card' && r.key.startsWith('workflow:') && r.key.endsWith(suffix));
+							if (waiting?.id === shownRequest) {
+								return; // UI-265: a request of another card
+							}
+							shownRequest = waiting?.id;
+							requestMount.textContent = '';
 							if (waiting) {
 								renderPermissionRequest(requestMount, waiting, a => permissionRequests.answer(waiting.id, a));
 							}
@@ -4837,11 +4842,30 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					}
 					const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
+					let shownChoices = '', waitsForCursor = false;
 					const loadModelChoices = async () => {
 						try {
 							const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
 							const def = credService.getDefaultModel();
-							renderAgentForm(creds.map(c => aiAgentModelChoiceOf(c, def, inputPriceReader(this._storageService))), def ? `Default model (${def.modelId})` : undefined);
+							const choices = creds.map(c => aiAgentModelChoiceOf(c, def, inputPriceReader(this._storageService))), label = def ? `Default model (${def.modelId})` : undefined;
+							// UI-265: a key that was only checked again changes nothing here; a real change waits until the person has left the form
+							const next = JSON.stringify([choices, label]);
+							if (next === shownChoices || waitsForCursor) {
+								return;
+							}
+							if (shownChoices && formMount.contains(formMount.ownerDocument.activeElement)) {
+								waitsForCursor = true;
+								const left = addDisposableListener(formMount, 'focusout', e => {
+									if (!formMount.contains(e.relatedTarget as Node | null)) {
+										left.dispose();
+										waitsForCursor = false;
+										void loadModelChoices();
+									}
+								});
+								return;
+							}
+							shownChoices = next;
+							renderAgentForm(choices, label);
 						} catch {
 							// default model only
 						}

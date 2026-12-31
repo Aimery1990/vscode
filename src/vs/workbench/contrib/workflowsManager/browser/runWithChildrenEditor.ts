@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, append, clearNode, Dimension, getActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
+import { drawKeeping } from '../../workspacesExplorer/browser/keepBoard.js';
 import { createStyleSheet } from '../../../../base/browser/domStylesheets.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -212,10 +213,9 @@ export class RunWithChildrenEditor extends EditorPane {
 		if (!session) {
 			return;
 		}
-		// keep the focus and the scroll across re-renders
+		// keep the focus across re-renders (UI-265: what did not change stays the very element it is)
 		const active = getActiveElement();
 		const focusKey = isHTMLElement(active) && this._content.contains(active) ? active.getAttribute('data-focus-key') : null;
-		const scrollTop = this._root.scrollTop;
 
 		const { prepared } = session.data;
 		this._infoByFolder = new Map();
@@ -224,8 +224,17 @@ export class RunWithChildrenEditor extends EditorPane {
 		visitInfo(prepared.tree);
 		prepared.infoById.forEach(remember);
 
-		clearNode(this._content);
-		const c = this._content;
+		drawKeeping(this._content, next => this._draw(next, session));
+		if (focusKey && getActiveElement() !== active) {
+			const el = collectFocusables(this._content).get(focusKey);
+			if (el && !(el as HTMLButtonElement).disabled) {
+				el.focus();
+			}
+		}
+	}
+
+	private _draw(c: HTMLElement, session: RunWithChildrenSession): void {
+		const { prepared } = session.data;
 		const header = append(c, $('div.anyag-rwc-header'));
 		append(header, $('span' + ThemeIcon.asCSSSelector(Codicon.runAll), { 'aria-hidden': 'true' }));
 		append(header, $('h2.anyag-rwc-title', { title: `Run ${session.rootId} and its children` }, `Run ${session.rootId} and its children`));
@@ -295,14 +304,6 @@ export class RunWithChildrenEditor extends EditorPane {
 			button('Close', false, undefined, 'Close this tab', () => this._close());
 			button('Run Again', true, Codicon.debugRerun, 'Back to the selection to run again', () => session.reset(session.data));
 		}
-
-		if (focusKey) {
-			const el = collectFocusables(this._content).get(focusKey);
-			if (el && !(el as HTMLButtonElement).disabled) {
-				el.focus();
-			}
-		}
-		this._root.scrollTop = scrollTop;
 	}
 
 	private _renderBanner(c: HTMLElement, session: RunWithChildrenSession): void {
@@ -393,7 +394,7 @@ export class RunWithChildrenEditor extends EditorPane {
 		const t = this._infoByFolder.get(e.folder) ?? { id: e.id, folder: e.folder };
 		const running = session.phase !== 'confirm';
 		const state = running ? session.entryState(index) : undefined;
-		const li = append(list, $(`li.anyag-rwc-order-item`, { 'data-ticket-id': e.id, 'data-pass': String(e.pass), 'data-index': String(index + 1) }));
+		const li = append(list, $(`li.anyag-rwc-order-item`, { 'data-keep': `${e.folder}#${e.pass}`, 'data-ticket-id': e.id, 'data-pass': String(e.pass), 'data-index': String(index + 1) }));
 		const row = append(li, $(`div.anyag-rwc-row${state ? `.state-${state}` : ''}`));
 		const left = append(row, $('div.anyag-rwc-left'));
 		append(left, $('span.anyag-rwc-num', { 'aria-hidden': 'true' }, `${index + 1}.`));

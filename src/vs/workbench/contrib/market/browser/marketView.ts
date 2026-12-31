@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { drawKeeping } from '../../workspacesExplorer/browser/keepBoard.js';
 import { createStyleSheet } from '../../../../base/browser/domStylesheets.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -109,6 +110,8 @@ export class MarketView extends ViewPane {
 	private readonly _components: readonly IMarketComponentEntry[] = getMarketComponents();
 	private _templates: readonly ICustomModule[] | undefined;
 	private _templatesSeq = 0;
+	/** UI-265: reads the templates again and changes only the rows that differ. */
+	private _refreshTemplates: (() => void) | undefined;
 	private _listEl: HTMLElement | undefined;
 	private _countEl: HTMLElement | undefined;
 
@@ -130,7 +133,7 @@ export class MarketView extends ViewPane {
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this._register(this._market.onDidChange(() => { if (this._section === 'components') { this._renderComponentList(); } }));
-		this._register(this._customModules.onDidChangeModules(() => { this._templates = undefined; if (this._section === 'templates') { this._render(); } }));
+		this._register(this._customModules.onDidChangeModules(() => { if (this._section === 'templates') { this._refreshTemplates?.(); } else { this._templates = undefined; } }));
 	}
 
 	protected override renderBody(container: HTMLElement): void {
@@ -155,6 +158,7 @@ export class MarketView extends ViewPane {
 		clearNode(root);
 		this._listEl = undefined;
 		this._countEl = undefined;
+		this._refreshTemplates = undefined;
 
 		const tabs = append(root, $('div.anyag-mkt-tabs', { role: 'tablist', 'aria-label': 'Market sections' }));
 		for (const section of MARKET_SECTIONS) {
@@ -249,11 +253,12 @@ export class MarketView extends ViewPane {
 	}
 
 	private _renderComponentList(): void {
-		const list = this._listEl;
-		if (!list) {
-			return;
+		if (this._listEl) {
+			drawKeeping(this._listEl, next => this._drawComponentList(next));
 		}
-		clearNode(list);
+	}
+
+	private _drawComponentList(list: HTMLElement): void {
 		const inScope = marketListEntries(this._components, { scope: this._scope }, marketInstalledState);
 		const shown = marketListEntries(this._components, { scope: this._scope, tag: this._tag, query: this._query }, marketInstalledState);
 		if (this._countEl) {
@@ -288,6 +293,7 @@ export class MarketView extends ViewPane {
 			get.textContent = 'Get';
 			get.onclick = async e => {
 				e.stopPropagation();
+				const get = e.currentTarget as HTMLButtonElement;
 				get.disabled = true;
 				try {
 					await this._market.install([{ kind: entry.kind, id: entry.id }], 'user');
@@ -333,7 +339,9 @@ export class MarketView extends ViewPane {
 		const list = append(body, $('div.anyag-mkt-list.anyag-mkt-templates', { role: 'list' }));
 		const fill = (templates: readonly ICustomModule[]) => {
 			count.textContent = String(templates.length);
-			clearNode(list);
+			drawKeeping(list, next => rows(next, templates));
+		};
+		const rows = (list: HTMLElement, templates: readonly ICustomModule[]) => {
 			if (!templates.length) {
 				append(list, $('div.anyag-mkt-empty')).textContent = 'No templates yet. Create them in Custom Modules.';
 				return;
@@ -356,23 +364,27 @@ export class MarketView extends ViewPane {
 				}
 			}
 		};
+		const read = () => {
+			const seq = ++this._templatesSeq;
+			this._customModules.getCustomModules().then(modules => {
+				if (seq !== this._templatesSeq) {
+					return;
+				}
+				this._templates = modules.filter(m => !m.isDeprecated).sort((a, b) => a.name.localeCompare(b.name));
+				fill(this._templates);
+			}, () => {
+				if (seq === this._templatesSeq) {
+					clearNode(list);
+					append(list, $('div.anyag-mkt-empty')).textContent = 'Could not read the templates.';
+				}
+			});
+		};
+		this._refreshTemplates = read;
 		if (this._templates) {
 			fill(this._templates);
 			return;
 		}
 		append(list, $('div.anyag-mkt-empty')).textContent = 'Loading...';
-		const seq = ++this._templatesSeq;
-		this._customModules.getCustomModules().then(modules => {
-			if (seq !== this._templatesSeq) {
-				return;
-			}
-			this._templates = modules.filter(m => !m.isDeprecated).sort((a, b) => a.name.localeCompare(b.name));
-			fill(this._templates);
-		}, () => {
-			if (seq === this._templatesSeq) {
-				clearNode(list);
-				append(list, $('div.anyag-mkt-empty')).textContent = 'Could not read the templates.';
-			}
-		});
+		read();
 	}
 }
