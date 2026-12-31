@@ -1428,8 +1428,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	private _isCardPutOff = false;
 	/** Values changed on both sides that the person was told about, until the page shows them (told once). */
 	private readonly _valuesTold = new Set<string>();
-	/** Values that a card saved itself: it shows them already, a change elsewhere does not draw it anew. */
-	private readonly _valuesShownByCard = new Set<string>();
+	/** What each card saved itself last: it shows that already. */
+	private readonly _valuesShownByCard = new Map<string, string>();
 	/** Media cards whose player is in the fullscreen overlay, outside the card. */
 	private readonly _fullscreenCards = new Set<HTMLElement>();
 	/** The page of a workflow editor (its Details and Board view). */
@@ -2520,8 +2520,14 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		return [...new Set([...(this._pageParts.sectionCards ?? []), ...(this._pageParts.customFieldCards ?? [])])];
 	}
 
-	private _isValueOfCard(card: HTMLElement, names: ReadonlySet<string>): boolean {
-		return ['data-field-id', 'data-field-key', 'data-field-label'].some(name => names.has(card.getAttribute(name) || ''));
+	/** The card shows `values` (it saved them itself) and its run mark is the same: nothing else has to draw it anew. */
+	private _showsOwnSave(card: HTMLElement, values: Readonly<Record<string, string>>, marksBefore: readonly IPrimitiveExecutionStepResult[] | undefined): boolean {
+		const names = ['data-field-id', 'data-field-key', 'data-field-label'].map(a => card.getAttribute(a) || '').filter(Boolean);
+		const markIn = (marks: readonly IPrimitiveExecutionStepResult[] | undefined) => {
+			const step = marks?.find(m => names.includes(m.fieldId) || names.includes(m.fieldLabel));
+			return step && `${step.status} ${step.durationMs} ${step.error ?? ''}`;
+		};
+		return names.some(n => values[n] !== undefined && values[n] === this._valuesShownByCard.get(n)) && markIn(marksBefore) === markIn(this._stepMarks);
 	}
 
 	/** UI-264: the value and the settings behind a card, as the page has them in memory. */
@@ -4999,6 +5005,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			}
 			this._drawnFrom = drawnFrom;
 			// UI-263: while a run of this page goes on, its own marks are shown, not those of the run before
+			const marksBefore = this._stepMarks;
 			this._stepMarks = this._liveRunMarks ? [] : stepMarks;
 			this._shownFiles = shownFiles;
 
@@ -5044,7 +5051,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					dataOf: card => shownData.get(card),
 					isBusy: card => this._isCardInUse(card, !!load.isOnlyIfChanged),
 					isStale: card => [...this._savedEditors].some(el => card.contains(el)) || !load.isOnlyIfChanged && [...this._inlineEditors].some(el => el.isConnected && card.contains(el) && el.getAttribute('data-inline-editing') === 'true'),
-					showsOwnSave: card => !!load.isOnlyIfChanged && this._isValueOfCard(card, this._valuesShownByCard),
+					showsOwnSave: card => this._showsOwnSave(card, shownValues, marksBefore),
 					onRemoved: card => {
 						heights.set(partName(card), card.offsetHeight);
 						for (const el of [...this._cardCleanups.keys()].filter(el => card.contains(el))) {
@@ -12883,7 +12890,7 @@ ${rawErr}
 
 	private async _persistCustomFieldQuietly(fieldKey: string, serializedValue: string): Promise<void> {
 		this._saveEpoch++;
-		this._valuesShownByCard.add(fieldKey);
+		this._valuesShownByCard.set(fieldKey, serializedValue);
 		const updatedCustom: Record<string, string> = {
 			...(this._lastParsedData?.customMetadata || {}),
 			[fieldKey]: serializedValue
