@@ -94,7 +94,10 @@ function splitUserInfo(rest: string): { readonly userInfo?: string; readonly tai
 	if (at >= 0) {
 		// a password with an unencoded `/`, `?` or `#` after an unencoded `@`: the part after the last `@` is the server
 		const later = lastServerAt(rest);
-		if (later > at && !/^[^@/?#:]+(:\d+)?([/?#]|$)/.test(rest.slice(at + 1))) {
+		const isServer = /^[^@/?#:]+(:\d+)?([/?#]|$)/.test(rest.slice(at + 1));
+		// `ann:p@ss/w?rd@server:3307/shop`: a whole server with its database after the last `@`, which is not in a setting
+		const laterIsWhole = /^(\[[^\]]+\]|[^@/?#:]+)(:\d+)?\/|^[^@/?#:]+:\d+$/.test(rest.slice(later + 1)) && !/[?&][\w.-]+=/.test(rest.slice(at + 1, later));
+		if (later > at && (!isServer || laterIsWhole)) {
 			return { userInfo: rest.slice(0, later), tail: rest.slice(later + 1) };
 		}
 		return { userInfo: rest.slice(0, at), tail: rest.slice(at + 1) };
@@ -244,7 +247,7 @@ export function databaseAddressProblem(a: IDatabaseAddress): string | undefined 
 
 /** `text` without the password, also in its percent-encoded forms. */
 export function withoutPassword(text: string, password: string | undefined): string {
-	let out = text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*):[^\s@]*@/gi, '$1:••••@');
+	let out = text;
 	if (password) {
 		const forms = new Set([password, encodeURIComponent(password), encodeURI(password), JSON.stringify(password).slice(1, -1)]);
 		for (const form of [...forms].sort((x, y) => y.length - x.length)) {
@@ -254,5 +257,6 @@ export function withoutPassword(text: string, password: string | undefined): str
 				: out.replace(new RegExp(`(^|[^A-Za-z0-9])${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'g'), '$1••••');
 		}
 	}
-	return out;
+	// any other password in an address: up to the last `@` of the word, for a password can have an `@` itself
+	return out.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*):[^\s]*@/gi, '$1:••••@');
 }

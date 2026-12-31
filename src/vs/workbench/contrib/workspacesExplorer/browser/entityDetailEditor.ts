@@ -164,6 +164,8 @@ import { CredentialFieldPicker, createManageCredentialsLink } from '../../custom
 import { HttpRequestConfig, IHttpResponseView, renderHttpRequestEditor } from '../../customModules/browser/httpRequestComponentView.js';
 import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlaintextSecretValue, resolveCredentialRefsInPairs, sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
+import { isServerDatabase, SERVER_DATABASES } from '../../../../platform/databases/common/databaseAddress.js';
+import { changeDataTableConnection, changeDataTableTables, dataTableSummary, DataTableView, IDataTableHost, IDataTableMemory, IDataTableState, newDataTableMemory, savedDataTables, usesDataTableView } from '../../customModules/browser/dataTableView.js';
 import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accShowMenu, setShortenedHint, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
@@ -209,7 +211,7 @@ import { askNewTicketsChoice, runTicketVersionChange } from './ticketTemplateUpd
 import { showTicketVersionComparePanel } from './templateMergePanel.js';
 import { ticketVersionTemplate } from '../../customModules/common/ticketVersionCompare.js';
 import { decorateTemplateCompare, legacyComponentIds, templateCompareSessions } from './templateCompare.js';
-import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNoteClip, ITableColumnDefinition, IActionButton, ICredentialPair, IParameterDefinition, ISshQuickCommand, ISshRawCommandEntry, resolveCustomModuleIcon, MEDIA_PLAYER_SPEED_OPTIONS, MEDIA_PLAYER_ALL_EXTENSIONS, detectMediaFileInfo, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshQuickCommands, extractSshOutputLastNLines, normalizeSshCommandsList, cleanInterpolatedSshCommand, formatSshCommandsJsonOutput, normalizeNumberFieldValue, INumberFieldCheck, buildHttpTicketValue, buildSshTicketValue, normalizeSshTicketValue, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, IGitRunResult, IShellRunResult, HTTP_REQUEST_CONFIG_KEYS } from '../../entityPersistence/common/entityPersistence.js';
+import { ICustomField, ICustomModule, ICompositeComponent, IOutputSpec, IVoiceNoteClip, ITableColumnDefinition, ITableDbRelation, parseTableDbRelations, IActionButton, ICredentialPair, IParameterDefinition, ISshQuickCommand, ISshRawCommandEntry, resolveCustomModuleIcon, MEDIA_PLAYER_SPEED_OPTIONS, MEDIA_PLAYER_ALL_EXTENSIONS, detectMediaFileInfo, SSH_DEFAULT_QUICK_COMMANDS, normalizeSshQuickCommands, extractSshOutputLastNLines, normalizeSshCommandsList, cleanInterpolatedSshCommand, formatSshCommandsJsonOutput, normalizeNumberFieldValue, INumberFieldCheck, buildHttpTicketValue, buildSshTicketValue, normalizeSshTicketValue, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, IGitRunResult, IShellRunResult, HTTP_REQUEST_CONFIG_KEYS } from '../../entityPersistence/common/entityPersistence.js';
 import { GIT_CONFIG_KEYS, IGitComponentConfig, buildGitTicketValue, effectiveGitConfig, gitMainOutput, gitOutputFields, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig } from '../../customModules/common/gitComponent.js';
 import { renderGitConfigForm, renderGitResultView } from '../../customModules/browser/gitComponentView.js';
 import { IShellComponentConfig, IShellTicketValue, SHELL_CONFIG_KEYS, buildShellTicketValue, effectiveShellConfig, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, shellMainOutput, shellOutputFields } from '../../customModules/common/shellComponent.js';
@@ -663,6 +665,10 @@ interface IStoredPrimitiveValue {
 	debugSqlOutput?: string;
 	pageSize?: number;
 	lastSynced?: string;
+	/** CI-316: the tables and views of the card, what was filled in for other database types, what `rows` are. */
+	dbTables?: unknown;
+	dbDrafts?: Record<string, string>;
+	rowsFrom?: 'sql' | 'table';
 	refTokens?: string[];
 	voiceClips?: IVoiceNoteClip[];
 	voiceTranscript?: string;
@@ -4539,13 +4545,14 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					voicePlaybackRate: typeof f.voicePlaybackRate === 'number' ? f.voicePlaybackRate : 1.0
 				});
 			} else if (fType === 'table') {
-				const isBoundSqlite = (f.tableDbEngine || 'sqlite') === 'sqlite' && Boolean(f.tableDbPath && f.tableDbPath.trim());
+				const isBoundSqlite = f.tableDbEngine !== 'none' && Boolean(f.tableDbPath && f.tableDbPath.trim());
 				customMetadata[fLabel] = JSON.stringify({
 					columns: Array.isArray(f.tableColumns) ? f.tableColumns : [],
 					rows: !isBoundSqlite && Array.isArray(f.tableRows) ? f.tableRows : [],
 					dbEngine: f.tableDbEngine || 'sqlite',
 					dbPath: f.tableDbPath || '',
-					tableName: f.tableDbTableName || fLabel.toLowerCase().replace(/[^a-z0-9_]/g, '_'),
+					tableName: f.tableDbTableName || (isServerDatabase(f.tableDbPath) ? '' : fLabel.toLowerCase().replace(/[^a-z0-9_]/g, '_')),
+					...(f.tableDbTables ? { dbTables: f.tableDbTables } : {}),
 					autoSyncDb: Boolean(f.tableAutoSyncDb),
 					sqlQuery: f.tableSqlQuery || '',
 					sqlOutput: f.debugSqlOutput || ''
@@ -17667,9 +17674,12 @@ ${rawErr}
 	private async _saveTableDataFromCard(card: HTMLElement, fieldKey: string, payload: {
 		columns: ITableColumnDefinition[];
 		rows: Record<string, unknown>[];
-		dbEngine: 'sqlite' | 'none';
+		dbEngine: string;
 		dbPath: string;
 		tableName: string;
+		dbTables?: readonly ITableDbRelation[];
+		dbDrafts?: Record<string, string>;
+		rowsFrom?: 'sql' | 'table';
 		autoSyncDb?: boolean;
 		autoWriteDb?: boolean;
 		pendingDbWrites?: IPendingTableDbWrite[];
@@ -17716,6 +17726,134 @@ ${rawErr}
 		await this._autoUpdateOutputPrimitives(effectiveTableOutput, fieldKey);
 	}
 
+	/** CI-316: what was read from the databases of the Data Table cards while this page is open (a redraw connects to none). */
+	private readonly _dataTableMemory = new Map<string, IDataTableMemory>();
+
+	/** CI-316: a Data Table card of this page for the shared view (dataTableView.ts), with the values the card has now. */
+	private _dataTableHost(card: HTMLElement, fieldKey: string, schemaField: ICustomField | undefined, freestyle: boolean): IDataTableHost {
+		let stored: IStoredPrimitiveValue = {};
+		try {
+			stored = JSON.parse(card.getAttribute('data-table-json') || '{}');
+		} catch { }
+		const memoryKey = `${this._entityUri?.toString() ?? ''}|${fieldKey}`;
+		const memory = this._dataTableMemory.get(memoryKey) ?? newDataTableMemory();
+		this._dataTableMemory.set(memoryKey, memory);
+		const state: IDataTableState = {
+			dbPath: stored.dbPath ?? '',
+			dbEngine: stored.dbEngine || 'sqlite',
+			drafts: stored.dbDrafts ?? schemaField?.tableDbDrafts,
+			tables: parseTableDbRelations(stored.dbTables) ?? (stored.tableName ? [{ name: stored.tableName, kind: 'table' }] : []),
+			columns: stored.columns ?? [],
+			rows: stored.rows ?? [],
+			rowsFrom: stored.rowsFrom,
+			sqlQuery: stored.sqlQuery ?? '',
+			sqlOutput: stored.sqlOutput ?? '',
+			autoSyncDb: Boolean(stored.autoSyncDb),
+			pageSize: Number(stored.pageSize) > 0 ? Number(stored.pageSize) : 50,
+			pendingDbWrites: parsePendingTableDbWrites(stored.pendingDbWrites),
+			lastDbWrite: stored.lastDbWrite,
+			lastSynced: stored.lastSynced
+		};
+		const ownAutoWrite = freestyle ? freestyleValueForRun('table', schemaField, stored as Record<string, unknown>).autoWriteDb : stored.autoWriteDb;
+		let autoWriteDb = typeof ownAutoWrite === 'boolean' ? ownAutoWrite : undefined;
+		const resolved = new Set<string>();
+		let saved: Promise<void> = Promise.resolve();
+		const paintBadge = () => {
+			const badge = partsOf(card).tableHeaderStatsBadge as HTMLElement | null;
+			if (badge) {
+				badge.textContent = dataTableSummary(state.dbPath, state.columns.length, state.rows.length, state.tables.length);
+			}
+		};
+		const save = () => {
+			paintBadge();
+			saved = this._saveTableDataFromCard(card, fieldKey, {
+				columns: state.columns,
+				rows: state.rows,
+				rowsFrom: state.rowsFrom,
+				dbEngine: state.dbEngine,
+				dbPath: state.dbPath,
+				dbDrafts: state.drafts,
+				tableName: state.tables[0]?.name ?? '',
+				dbTables: savedDataTables(state),
+				autoSyncDb: state.autoSyncDb,
+				autoWriteDb,
+				pendingDbWrites: state.pendingDbWrites.length > 0 ? state.pendingDbWrites : undefined,
+				lastDbWrite: state.lastDbWrite,
+				sqlQuery: state.sqlQuery,
+				sqlOutput: state.sqlOutput,
+				output: state.rows.length > 0 ? JSON.stringify(state.rows) : state.sqlOutput,
+				pageSize: state.pageSize,
+				lastSynced: state.lastSynced
+			}, resolved).catch(() => { });
+		};
+		return {
+			state,
+			memory,
+			label: fieldKey,
+			baseUri: this._entityUri,
+			rowsReadOnlyReason: this._isPreviewMode || !this._entityUri ? 'Look only here: rows are changed on the ticket page.' : undefined,
+			autoWriteDb: {
+				get: () => effectiveTableAutoWriteDb(schemaField?.tableAutoWriteDb, autoWriteDb),
+				set: on => {
+					if (freestyle && schemaField) {
+						// CI-238: saved in the structure; the value keeps no copy
+						autoWriteDb = undefined;
+						schemaField.tableAutoWriteDb = on;
+						void this._saveFreestyleCardSettings(schemaField.id, { tableAutoWriteDb: on });
+					} else {
+						autoWriteDb = on;
+					}
+					save();
+				}
+			},
+			save: options => {
+				options?.resolved?.forEach(id => resolved.add(id));
+				save();
+			},
+			operate: async (options, action) => {
+				const runtime = this._instantiationService.invokeFunction(accessor => {
+					try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+				});
+				if (!runtime) {
+					return { success: false, dbPath: state.dbPath, tableName: options.tableName, action: options.action, error: 'The database can not be read here.' };
+				}
+				const workspaceUri = this._entityUri ? await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri) : undefined;
+				const res = await runtime.executeSqliteTableOperation({
+					workspaceUri: workspaceUri || this._entityUri, ticketUri: this._entityUri, dbPath: state.dbPath, ...options,
+					sqlLog: this._entityUri && !this._isPreviewMode
+						? { ticketUri: this._entityUri, actor: 'User', component: fieldKey, action }
+						: { actor: 'User', component: fieldKey, action, source: 'Template preview' }
+				});
+				if (res.sqlLoggedTo) {
+					void this._refreshWorkLogSection();
+				}
+				return res;
+			},
+			referenceTokens: () => stored.refTokens ?? this._dataTableRefTokens(fieldKey),
+			resolveReferences: sql => this._interpolateParameters(sql),
+			setUnsaved: unsaved => {
+				card.setAttribute('data-inline-editing', String(unsaved));
+				if (unsaved) {
+					this._inlineEditors.add(card);
+				}
+			},
+			redraw: () => {
+				// the card's own value is written first, then only this card is filled again
+				void saved.then(() => {
+					this._filledCards.delete(card);
+					return this._hydrateTablePrimitiveCards();
+				});
+			}
+		};
+	}
+
+	/** The names a Data Table's SQL can use: Title, Description, inputs and the other components. */
+	private _dataTableRefTokens(fieldKey: string): string[] {
+		const names = (this._lastCustomModule?.fields ?? []).filter(f => (f.label || f.id) !== fieldKey && f.type !== 'output')
+			.flatMap(f => [...(f.type === 'parameters' ? f.parameters ?? [] : []).map(p => p.name), f.label || f.id]);
+		return [...new Set(['Title', 'Description', ...names.map(n => (n || '').trim()).filter(Boolean)])];
+	}
+
 	private async _hydrateTablePrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
 		const cards = this._cardsToFill(this._pageParts.tablePrimitiveCards);
@@ -17759,7 +17897,7 @@ ${rawErr}
 						{ id: 'col_4', name: 'created_at', label: 'created_at', dataType: 'DATETIME', primaryKey: false, nullable: true }
 					];
 			let rows: Record<string, unknown>[] = Array.isArray(parsed.rows) ? parsed.rows : [];
-			let dbEngine: 'sqlite' | 'none' = parsed.dbEngine === 'none' ? 'none' : 'sqlite';
+			let dbEngine: string = parsed.dbEngine || 'sqlite';
 			let dbPath: string = String(parsed.dbPath || '');
 			let tableName: string = String(parsed.tableName || fieldKey.toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'ticket_table');
 			let autoSyncDb: boolean = Boolean(parsed.autoSyncDb);
@@ -17786,6 +17924,14 @@ ${rawErr}
 			if (!mountEl) { continue; }
 			clearNode(mountEl);
 
+			// CI-316: a card with a database server or several tables has its own view; the SQLite card below opens the same
+			// connection settings and table list
+			const tableHost = () => this._dataTableHost(card, fieldKey, tableSchemaField, tableFreestyle);
+			if (usesDataTableView(dbPath, parseTableDbRelations(parsed.dbTables))) {
+				this._instantiationService.createInstance(DataTableView, mountEl, tableHost());
+				continue;
+			}
+
 			const persistNow = () => {
 				if (headerStatsBadge) {
 					const dbShort = dbPath ? ` · SQLite: ${dbPath.split(/[/\\]/).pop()}` : '';
@@ -17797,6 +17943,7 @@ ${rawErr}
 					dbEngine,
 					dbPath,
 					tableName,
+					dbDrafts: parsed.dbDrafts,
 					autoSyncDb,
 					autoWriteDb: ticketAutoWriteDb,
 					pendingDbWrites: pendingDbWrites.length > 0 ? pendingDbWrites : undefined,
@@ -18939,6 +19086,7 @@ ${rawErr}
 			engSelect.style.cssText = 'padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.15); background: #141c24; color: #5eead4; font-weight: 600; cursor: pointer;';
 			[
 				{ value: 'sqlite', label: 'SQLite (.sqlite / .db)' },
+				...SERVER_DATABASES.map(d => ({ value: d.kind, label: d.label })),
 				{ value: 'none', label: 'Ticket JSON Only' }
 			].forEach(item => {
 				const opt = document.createElement('option');
@@ -18947,11 +19095,20 @@ ${rawErr}
 				if (dbEngine === item.value) { opt.selected = true; }
 				engSelect.appendChild(opt);
 			});
-			engSelect.onchange = () => {
-				dbEngine = engSelect.value as 'sqlite' | 'none';
+			engSelect.onchange = async () => {
+				const server = SERVER_DATABASES.find(d => d.kind === engSelect.value);
+				if (server) {
+					if (!await changeDataTableConnection(this._instantiationService, tableHost(), server.kind)) {
+						engSelect.value = dbEngine;
+					}
+					return;
+				}
+				dbEngine = engSelect.value;
 				persistNow();
 			};
 			dbPathRow.appendChild(engSelect);
+			const connectionBtn = accIconButton(Codicon.gear, 'Connection settings', { 'data-dt': 'connection' });
+			connectionBtn.onclick = () => { void changeDataTableConnection(this._instantiationService, tableHost()); };
 
 			const pathInput = document.createElement('input');
 			pathInput.type = 'text';
@@ -18976,6 +19133,7 @@ ${rawErr}
 			newDbBtn.textContent = '+ New SQLite...';
 			newDbBtn.title = 'Create a new empty SQLite database file with your chosen filename';
 			dbPathRow.appendChild(newDbBtn);
+			dbPathRow.appendChild(connectionBtn);
 
 			// Step 2: Target Table Selection (Existing DB Tables Dropdown OR New Table Name) + Confirm Table
 			const dbTableRow = document.createElement('div');
@@ -18991,6 +19149,15 @@ ${rawErr}
 			tblSelect.style.cssText = 'padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.35); background: #141c24; color: #7dd3fc; font-weight: 600; cursor: pointer; min-width: 180px;';
 			tblSelect.title = 'Choose an existing table in this SQLite database, select "+ Create New Table", or select "Use or create by INPUTS parameter" (e.g. {table name})';
 			dbTableRow.appendChild(tblSelect);
+			const moreTablesBtn = accButton('Add Tables or Views', 'secondary', { small: true, icon: Codicon.add, attrs: { title: 'Several tables and views of this database on one card; the SQL can join them', 'data-dt': 'tables' } });
+			moreTablesBtn.onclick = () => {
+				if (!pathInput.value.trim()) {
+					this._notificationService.warn('Choose a SQLite file first.');
+					return;
+				}
+				void changeDataTableTables(this._instantiationService, tableHost());
+			};
+			dbTableRow.appendChild(moreTablesBtn);
 
 			const tblInputWrapper = document.createElement('div');
 			tblInputWrapper.style.cssText = 'flex: 1; min-width: 140px; position: relative;';
@@ -25970,6 +26137,7 @@ ${rawErr}
 			tableDbEngine?: string;
 			tableDbPath?: string;
 			tableDbTableName?: string;
+			tableDbTables?: ITableDbRelation[];
 			tableAutoSyncDb?: boolean;
 			tableSqlQuery?: string;
 			tablePageSize?: number;
@@ -26146,6 +26314,7 @@ ${rawErr}
 					tableDbEngine: f.tableDbEngine,
 					tableDbPath: f.tableDbPath,
 					tableDbTableName: f.tableDbTableName,
+					tableDbTables: f.tableDbTables,
 					tableAutoSyncDb: f.tableAutoSyncDb,
 					tableSqlQuery: f.tableSqlQuery,
 					tablePageSize: f.tablePageSize,
@@ -27830,19 +27999,23 @@ ${rawErr}
 						] : [])
 					))));
 				} else if (fType === 'table') {
-					let tableColumns: ITableColumnDefinition[] = Array.isArray(fieldItem.tableColumns) && fieldItem.tableColumns.length > 0
-						? fieldItem.tableColumns
-						: [
-							{ id: 'col_1', name: 'id', label: 'id', dataType: 'INTEGER', primaryKey: true, nullable: false },
-							{ id: 'col_2', name: 'name', label: 'name', dataType: 'TEXT', primaryKey: false, nullable: true },
-							{ id: 'col_3', name: 'status', label: 'status', dataType: 'TEXT', primaryKey: false, nullable: true },
-							{ id: 'col_4', name: 'created_at', label: 'created_at', dataType: 'DATETIME', primaryKey: false, nullable: true }
-						];
+					const exampleColumns: ITableColumnDefinition[] = [
+						{ id: 'col_1', name: 'id', label: 'id', dataType: 'INTEGER', primaryKey: true, nullable: false },
+						{ id: 'col_2', name: 'name', label: 'name', dataType: 'TEXT', primaryKey: false, nullable: true },
+						{ id: 'col_3', name: 'status', label: 'status', dataType: 'TEXT', primaryKey: false, nullable: true },
+						{ id: 'col_4', name: 'created_at', label: 'created_at', dataType: 'DATETIME', primaryKey: false, nullable: true }
+					];
+					let tableColumns: ITableColumnDefinition[] = Array.isArray(fieldItem.tableColumns) && fieldItem.tableColumns.length > 0 ? fieldItem.tableColumns : exampleColumns;
 					let tableRows: Record<string, unknown>[] = Array.isArray(fieldItem.tableRows) ? fieldItem.tableRows : [];
-					let dbEngine: 'sqlite' | 'none' = fieldItem.tableDbEngine === 'none' ? 'none' : 'sqlite';
+					let dbEngine: string = fieldItem.tableDbEngine || 'sqlite';
 					let dbPath: string = fieldItem.tableDbPath || '';
+					let dbTables: unknown = fieldItem.tableDbTables;
+					let rowsFrom: 'sql' | 'table' | undefined;
 					let tableName: string = fieldItem.tableDbTableName || rawKey.toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'ticket_table';
 					let autoSyncDb: boolean = Boolean(fieldItem.tableAutoSyncDb);
+					if (!fieldItem.tableDbTableName && isServerDatabase(dbPath)) {
+						tableName = '';
+					}
 					let sqlQuery: string = fieldItem.tableSqlQuery || '';
 					let sqlOutput: string = String(fieldItem.debugSqlOutput || '');
 					let pageSize: number = fieldItem.tablePageSize && fieldItem.tablePageSize > 0 ? fieldItem.tablePageSize : 10;
@@ -27857,7 +28030,9 @@ ${rawErr}
 									const pObj = JSON.parse(trimmed);
 									if (Array.isArray(pObj.columns) && pObj.columns.length > 0) { tableColumns = pObj.columns; }
 									if (Array.isArray(pObj.rows)) { tableRows = pObj.rows; }
-									if (pObj.dbEngine) { dbEngine = pObj.dbEngine === 'none' ? 'none' : 'sqlite'; }
+									if (pObj.dbEngine) { dbEngine = String(pObj.dbEngine); }
+									dbTables = pObj.dbTables ?? dbTables;
+									rowsFrom = pObj.rowsFrom;
 									if (pObj.dbPath !== undefined) { dbPath = String(pObj.dbPath); }
 									if (pObj.tableName !== undefined) { tableName = String(pObj.tableName); }
 									if (pObj.autoSyncDb !== undefined) { autoSyncDb = Boolean(pObj.autoSyncDb); }
@@ -27877,7 +28052,9 @@ ${rawErr}
 							const stored = v as IStoredPrimitiveValue;
 							if (Array.isArray(stored.columns) && stored.columns.length > 0) { tableColumns = stored.columns; }
 							if (Array.isArray(stored.rows)) { tableRows = stored.rows; }
-							if (stored.dbEngine) { dbEngine = stored.dbEngine === 'none' ? 'none' : 'sqlite'; }
+							if (stored.dbEngine) { dbEngine = stored.dbEngine; }
+							dbTables = stored.dbTables ?? dbTables;
+							rowsFrom = stored.rowsFrom;
 							if (stored.dbPath !== undefined) { dbPath = String(stored.dbPath); }
 							if (stored.tableName !== undefined) { tableName = String(stored.tableName); }
 							if (stored.autoSyncDb !== undefined) { autoSyncDb = Boolean(stored.autoSyncDb); }
@@ -27931,6 +28108,10 @@ ${rawErr}
 						}
 					});
 
+					if (tableColumns === exampleColumns && usesDataTableView(dbPath, parseTableDbRelations(dbTables))) {
+						// CI-316: the columns of tables that exist are read from the database, never made up
+						tableColumns = [];
+					}
 					const tablePayloadStr = JSON.stringify({
 						...tableKept,
 						columns: tableColumns,
@@ -27938,6 +28119,8 @@ ${rawErr}
 						dbEngine,
 						dbPath,
 						tableName,
+						dbTables,
+						rowsFrom,
 						autoSyncDb,
 						sqlQuery,
 						sqlOutput,
@@ -27945,8 +28128,7 @@ ${rawErr}
 						refTokens: tableRefTokens,
 						lastSynced
 					});
-					const dbShort = dbPath ? ` · SQLite: ${dbPath.split(/[/\\]/).pop()}` : '';
-					const statsText = `${tableColumns.length} cols · ${tableRows.length} rows${dbShort}`;
+					const statsText = dataTableSummary(dbPath, tableColumns.length, tableRows.length, parseTableDbRelations(dbTables)?.length ?? 0);
 
 					customFieldsContent.push(part(['sectionCards', 'tablePrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card table-primitive-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'table', 'data-table-json': textOf(tablePayloadStr) },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,

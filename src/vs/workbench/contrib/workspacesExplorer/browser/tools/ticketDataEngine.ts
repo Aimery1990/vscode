@@ -3441,7 +3441,7 @@ export class TicketDataEngine {
 			if (typeof existingObj.autoWriteDb === 'boolean') { ticketAutoWriteDb = existingObj.autoWriteDb; }
 			pendingDbWrites = parsePendingTableDbWrites(existingObj.pendingDbWrites);
 			// kept as they are: the SQL statement, the page size, the ticket's own option and the last database choice
-			for (const key of ['dbTables', 'sqlQuery', 'pageSize', 'autoWriteDb', 'lastDbWrite']) {
+			for (const key of ['dbTables', 'dbDrafts', 'sqlQuery', 'pageSize', 'autoWriteDb', 'lastDbWrite']) {
 				if (existingObj[key] !== undefined) { keptTableValue[key] = existingObj[key]; }
 			}
 		} else if (Array.isArray(existingRaw)) {
@@ -3514,7 +3514,8 @@ export class TicketDataEngine {
 				auto_write_db: autoWriteDb,
 				pending_database_writes: pendingDbWrites.length,
 				pending_database_write_list: pendingDbWrites.map(p => ({ summary: p.summary, at: p.at, by: p.by, statements: p.statements })),
-				last_synced: lastSynced
+				last_synced: lastSynced,
+				...(onServer || cardTables.length > 1 ? { note: `These are the rows saved in the ticket, not a fresh reading. To read the database now, use operation 'sql_query' with a SELECT; it can join the tables in db_tables.` } : {})
 			};
 		}
 

@@ -3712,6 +3712,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											dbPath,
 											tableName: dbTableName,
 											...(cardTables ? { dbTables: cardTables } : {}),
+											...(severalTables ? { rowsFrom: 'sql' } : {}),
 											autoSyncDb,
 											sqlQuery,
 											sqlOutput: sqlOutputText,
@@ -3743,6 +3744,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								dbPath,
 								tableName: dbTableName,
 								...(cardTables ? { dbTables: cardTables } : {}),
+								...(severalTables && hasConfiguredSqlQuery && sqliteSyncResult?.isSelectQuery ? { rowsFrom: 'sql' } : {}),
 								autoSyncDb,
 								sqlQuery,
 								sqlOutput: sqlOutputText,
@@ -4890,6 +4892,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						dbPath,
 						tableName: tblName,
 						...(field.tableDbTables ? { dbTables: field.tableDbTables } : {}),
+						...(severalTables && sqlQuery && (sqlRes.isSelectQuery || !sqlRes.success) ? { rowsFrom: 'sql' } : {}),
 						sqlQuery,
 						sqlOutput: field.debugSqlOutput,
 						output: (Array.isArray(stepOutput) && stepOutput.length > 0) ? JSON.stringify(stepOutput) : (field.debugSqlOutput || JSON.stringify(stepOutput))

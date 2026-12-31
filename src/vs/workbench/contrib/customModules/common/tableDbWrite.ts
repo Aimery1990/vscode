@@ -450,7 +450,7 @@ export interface ITableDbWriteChoice {
 /** The parts of a stored table value a run keeps as they are (the ticket's option, waiting writes, page size, last choice). */
 export function keptTableValueOf(value: Record<string, unknown>): Record<string, unknown> {
 	const kept: Record<string, unknown> = {};
-	for (const key of ['autoWriteDb', 'pendingDbWrites', 'pageSize', 'lastDbWrite']) {
+	for (const key of ['autoWriteDb', 'pendingDbWrites', 'pageSize', 'lastDbWrite', 'dbDrafts']) {
 		if (value[key] !== undefined) {
 			kept[key] = value[key];
 		}
