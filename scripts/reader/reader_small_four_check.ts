@@ -19,6 +19,9 @@
 //   removeFileConfirm   - Remove takes b.md out of the dropdown and of the ticket's attachments/ (the file the user
 //                         imported is not touched), shows book.pdf, and the notes and the recordings stay.
 //   historyKeepsOldChat - the conversation saved before is still in the History list of the Reader chat.
+//   removeLastFile      - the last file goes: the card is back to its empty look and the cross is hidden.
+//   removeFileFails     - the third sample ticket has a read-only attachments folder: the remove there cannot work, so
+//                         the card shows one plain sentence first and the original error after it (the file stays).
 //
 //   ANYAG_DESKTOP=/Users/aimery/repos/any_agent_wt/one/reader \
 //     node scripts/reader/reader_small_four_check.ts [dark|light]
@@ -74,14 +77,16 @@ const pdf = pages => {
 	return out + `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${off.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
 };
 
-/** One sample ticket: a ticket.md / README.md / freestyle_schema.json and the given attachments. */
-const ticket = (id, fields, files) => {
+/** One sample ticket: a ticket.md / README.md / freestyle_schema.json and the given attachments. `readOnly` makes the
+ * attachments folder read-only (the file cannot be removed there: the check of the remove error path). */
+const ticket = (id, fields, files, readOnly = false) => {
 	const d = path.join(WS, id, '.agents'), a = path.join(WS, id, 'attachments');
 	fs.mkdirSync(d, { recursive: true }); fs.mkdirSync(a, { recursive: true });
 	for (const [n, t] of Object.entries(files)) { fs.writeFileSync(path.join(a, n), t); }
-	fs.writeFileSync(path.join(d, 'ticket.md'), `# ${id}\n\n## Overview\n\n- **Workspace ID**: ${CODE}-0000\n- **Ticket ID**: ${id}\n- **Ticket Type**: freestyle\n\n### Profile Data\n- **Created By**: User\n- **Owner Account**: autotest\n- **Title**: Small four ${id}\n- **Description**: fixture\n- **Status**: Todo\n`);
+	fs.writeFileSync(path.join(d, 'ticket.md'), `# ${id}\n\n## Overview\n\n- **Workspace ID**: ${CODE}-0000\n- **Ticket ID**: ${id}\n- **Ticket Type**: freestyle\n\n### Profile Data\n- **Created By**: User\n- **Owner Account**: autotest\n- **Created At**: 2026-12-01 09:00\n- **Ticket Code**: ${CODE}\n- **Title**: Small four ${id}\n- **Description**: fixture\n- **Status**: Todo\n`);
 	fs.writeFileSync(path.join(d, 'README.md'), `# ${id}\n\n- **Ticket ID**: ${id}\n- **Ticket Type**: freestyle\n- **Title**: Small four ${id}\n- **Description**: fixture\n`);
 	fs.writeFileSync(path.join(d, 'freestyle_schema.json'), JSON.stringify({ id: 'freestyle', name: 'Freestyle', icon: 'edit', color: '#2dd4bf', description: 'fixture', prompt: '', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }, ...fields] }));
+	if (readOnly) { fs.chmodSync(a, 0o555); } // the folder cannot take a new file: a remove in it fails
 };
 const readerCard = file => ({ id: 'reader_1', label: 'Reader 1', type: 'reader', readerFileName: file, readerFilePath: `attachments/${file}`, readerKind: file.endsWith('pdf') ? 'pdf' : 'text' });
 
@@ -89,7 +94,9 @@ const readerCard = file => ({ id: 'reader_1', label: 'Reader 1', type: 'reader',
 ticket(`${CODE}-0001`, [readerCard('book.pdf')], { 'book.pdf': pdf(6), 'b.md': '# b\n\nThe second file of this ticket.\n' });
 // 2. a plain ticket, for the tab switch away and back
 ticket(`${CODE}-0002`, [{ id: 'notes', label: 'Notes', type: 'text' }], {});
-fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [CODE]: 2 }, null, 2));
+// 3. a Reader whose attachments folder is read-only: removing a file there cannot work (the error path of item 6)
+ticket(`${CODE}-0003`, [readerCard('c.txt')], { 'c.txt': 'A file of a read-only ticket.\n' }, true);
+fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [CODE]: 3 }, null, 2));
 
 /** A local OpenAI-compatible endpoint of THIS run only: a chat answer and a speech file (fake key, no outside service). */
 async function startFakeModel() {
@@ -161,9 +168,13 @@ const rec = async (key, fn) => {
 };
 
 const fake = await startFakeModel();
+// The test app runs with its own HOME (the harness sets it): its system trash is that HOME's `.Trash`. It is made here
+// BEFORE the app starts, so a file the card moves to the trash has a place to go (item 3 can then be seen).
+const testHome = fs.mkdtempSync('/tmp/rdr-small-four-home-');
+fs.mkdirSync(path.join(testHome, '.Trash'), { recursive: true });
 try {
 	h = await AnyAgentHarness.start({
-		name: `rdr-small-four-${theme}`, resultsDir, syntheticGlobal: true, workspaces: [{ src: WS, name: 'RDR Small Four' }],
+		name: `rdr-small-four-${theme}`, resultsDir, syntheticGlobal: true, home: testHome, workspaces: [{ src: WS, name: 'RDR Small Four' }],
 		settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' },
 		storage: { 'anyagent.centeredChat.sessions.v1': JSON.stringify([EARLIER_CHAT]) }
 	});
@@ -464,7 +475,16 @@ try {
 		// the file the user imported from their own computer is not touched: the fixture source (the copy the app runs on
 		// was made from it) still holds b.md next to book.pdf
 		const sourceUntouched = fs.existsSync(path.join(WS, `${CODE}-0001`, 'attachments', 'b.md')) && fs.existsSync(path.join(WS, `${CODE}-0001`, 'attachments', 'book.pdf'));
-		return { right: gone && kept, gone, kept, cardError, before: { shown: before.shown, files: before.files, notes: before.notes, recordings: before.recordings }, after: { shown: after.shown, files: after.files, notes: after.notes, recordings: after.recordings }, dirAfter, sourceUntouched };
+		// item 3: the copy in the ticket is asked for the system trash (fileService.del with useTrash; Electron does it
+		// with shell.trashItem). What the run shows: whether the trash took it (`trashed`: a `b.md` entry in the trash of
+		// the test HOME or of this computer), or whether the plain-delete fallback had to step in (`trashFallback`). An
+		// unreadable trash is left out of the answer, never an error; the fallback itself is not a failure of the card.
+		const trashFallback = (h.consoleLines ?? []).filter(l => l.includes('to the trash, it is deleted instead'));
+		const trash = [path.join(h.home, '.Trash'), path.join(process.env.HOME || '', '.Trash')]
+			.map(d => { try { return { dir: d, entries: fs.readdirSync(d).filter(n => n.startsWith('b')).slice(0, 10) }; } catch { return { dir: d, entries: null }; } });
+		// the copy really sits in a trash folder now (an entry `b.md` there)
+		const trashed = trash.some(t => (t.entries ?? []).includes('b.md'));
+		return { right: gone && kept && sourceUntouched, gone, kept, sourceUntouched, trashed, trashFallback, trash, cardError, before: { shown: before.shown, files: before.files, notes: before.notes, recordings: before.recordings }, after: { shown: after.shown, files: after.files, notes: after.notes, recordings: after.recordings }, dirAfter };
 	});
 
 	// --- 8. the conversation from before is still in the History of the Reader chat ---
@@ -498,13 +518,49 @@ try {
 		const right = after.files.length === 1 && after.files[0] === '' && after.shown === '' && after.removeButtonVisible === false && dirAfter.filter(n => !n.startsWith('.')).length === 1 && dirAfter[0] === 'reader-audio';
 		return { right, after: { files: after.files, shown: after.shown, removeButtonVisible: after.removeButtonVisible }, dirAfter };
 	});
+
+	// --- 10. the file cannot be removed: one plain sentence first, then the original error (item 6) ---
+	// The third sample ticket has a read-only attachments folder, so the remove there cannot work.
+	await rec('removeFileFails', async () => {
+		await clearDialog();
+		await openCardAndWait(`${CODE}-0003`);
+		const before = await look();
+		const dir = path.join(h.ws['RDR Small Four'], `${CODE}-0003`, 'attachments');
+		const dirBefore = fs.readdirSync(dir).sort();
+		await h.clearNotifications();
+		await page.locator('.reader-widget .reader-file-remove:visible').first().click({ timeout: 8000 }); await sleep(1500);
+		await clickDialogButton('Yes'); await sleep(5000);
+		const after = await look();
+		const dirAfter = fs.readdirSync(dir).sort();
+		// the message of the card: the toasts the harness saw (they can vanish before the check reads them) and the ones
+		// still on the screen
+		const notes = (await h.notifications()).filter(t => t.trim());
+		const toast = await page.evaluate(() => [...document.querySelectorAll('.notification-toast-container, .notifications-toasts, .notification-center')]
+			.flatMap(c => [...c.querySelectorAll('.notification-list-item-description, .notification-list-item-message')])
+			.map(e => (e.textContent ?? '').trim()).filter(Boolean));
+		await h.shot('sf-9-remove-fails');
+		const all = [...notes, ...toast];
+		const plain = all.find(t => t.includes('Could not remove the file.')) ?? null;
+		const original = all.filter(t => t.includes('Original error:'));
+		// a plain sentence first and the original error after it; the file stays and the card does not change
+		const right = !!plain && original.length > 0 && after.files.includes('c.txt') && after.shown === 'c.txt'
+			&& after.removeButtonVisible === true && JSON.stringify(dirBefore) === JSON.stringify(dirAfter);
+		const pick = r => ({ shown: r?.shown ?? null, files: r?.files ?? [], removeButtonVisible: r?.removeButtonVisible ?? null });
+		return { right, plain, original, notes: notes.slice(-6), toast, before: pick(before), after: pick(after), dirBefore, dirAfter };
+	});
 } catch (e) {
 	console.log('ERROR', String(e?.stack ?? e).slice(0, 800));
 	fail = 1;
 } finally {
 	await h?.stop().catch(() => { });
 	await fake.close().catch(() => { });
+	// the read-only attachments folder of the third sample ticket would keep its file from being removed, so every
+	// sample folder is writable again before the temp folders go
+	for (const id of [`${CODE}-0001`, `${CODE}-0002`, `${CODE}-0003`]) {
+		try { fs.chmodSync(path.join(WS, id, 'attachments'), 0o755); } catch { }
+	}
 	removeTempDirs([src]);
+	try { fs.rmSync(testHome, { recursive: true, force: true }); } catch { }
 	console.log(`${fail ? 'FAIL' : 'DONE'} facts: ${path.join(resultsDir, 'facts.json')}`);
 	setTimeout(() => process.exit(fail), 300);
 }
