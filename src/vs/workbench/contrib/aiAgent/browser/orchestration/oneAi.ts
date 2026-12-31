@@ -38,6 +38,7 @@ import { COULD_NOT, isCaseOf, NO_COMMANDS, ONLY_READ, runOutcome } from '../../c
 import { Circles, ICircle } from '../../common/orchestration/circles.js';
 import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/orchestration/getsFurther.js';
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
+import { CHOOSE_PROMPT, chooseText, IRecountCase, IRecounted, readChosen, readRecount, RECOUNT_PROMPT, recountedWhy, recountText } from '../../common/orchestration/recount.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { ILeftFault, LEFT_PROMPT, leftWhy, readLeft } from '../../common/orchestration/leftFaults.js';
 import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld, usesNewFile } from '../../common/orchestration/olderFaults.js';
@@ -74,6 +75,9 @@ const LEFT = `${TASK}-left`;
 const STILL = `${TASK}-still-wrong`;
 const OWN = `${TASK}-own-results`;
 const FURTHER = `${TASK}-gets-further`;
+const RECOUNT = `${TASK}-recount`;
+/** AI-125: so many turns for reading what the words lean on. */
+const RECOUNT_TURNS = 8;
 const AGAIN = `${TASK}-seen-again`;
 const SECOND = `${TASK}-check-again`;
 /** The model turns of the list: it may have to read what the request names. */
@@ -266,6 +270,8 @@ class OneAi {
 	private readonly lastCalls = new LastCalls();
 	/** AI-83: what its calls gave. */
 	private readonly ownResults = new OwnResults();
+	/** AI-125: cases with another result than the list had first. */
+	private readonly recounted = new Set<string>();
 	/** What they showed not to be as asked for, and how many there were then. */
 	private shown: { readonly found: readonly INotAsAsked[]; readonly at: number; readonly why?: string } | undefined;
 	/** The answer that went back because of them. */
@@ -1323,6 +1329,11 @@ class OneAi {
 		}
 		const older = commands && !open ? await this.wasOlder(findings, list, calls, token) : new Map<string, IOtherProblem>();
 		findings = findings.filter(f => !older.has(f.id));
+		if (commands && !open) {
+			const now = await this.recount(findings, list, verdict, token);
+			[findings, verdict] = [now.findings, now.verdict];
+			now.evidence.forEach((e, id) => evidence.set(id, e));
+		}
 		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
 		const other = doubts.flatMap((d): IFinding[] => d.other === undefined || !verdict!.right.has(d.id) ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true, evidence: evidence.get(d.id) }]);
 		const unseen = new Map(doubts.filter(d => d.other === undefined).map(({ id }) => [id, list.caseOf(id)!.case.asBefore ? NO_OLD : NOT_SEEN]));
@@ -1486,6 +1497,69 @@ class OneAi {
 			}, () => now ? undefined : 'Its reply could not be read', token);
 		}));
 		return all;
+	}
+
+	/**
+	 * AI-125: before something goes back to work, the cases it is about are worked out once more from the request alone, by one
+	 * who does not know what the work gives, and what is another result then by a second one. Only when both come to the same the
+	 * case is put right, and what came out is compared with that.
+	 */
+	private async recount(findings: readonly IFinding[], list: LookList, verdict: IVerdict, token: CancellationToken): Promise<{ readonly findings: IFinding[]; readonly verdict: IVerdict; readonly evidence: ReadonlyMap<string, IEvidence> }> {
+		const { host, store } = this;
+		const evidence = new Map<string, IEvidence>();
+		const cases = [...new Set(findings.filter(f => f.evidence).map(f => f.id))].flatMap((id): IRecountCase[] => {
+			const { point, case: c } = list.caseOf(id)!;
+			return c.fault || c.asBefore || c.inFiles || point.from === 'AnyAgent' ? [] : [{ id, point: point.point, text: c.text }];
+		});
+		if (!cases.length || token.isCancellationRequested || this.budget.isShort) {
+			return { findings: [...findings], verdict, evidence };
+		}
+		const changed = new Set(this.changedSoFar().paths);
+		const texts = [host.userMessage, host.rules ?? '', ...this.known.filter(k => k.kind !== 'project').map(k => k.text)];
+		const ask = async <T>(what: string, systemPrompt: string, text: string, read: (reply: string) => readonly T[] | undefined): Promise<readonly T[]> => {
+			let said: readonly T[] | undefined;
+			await this.aside(RECOUNT, what, { systemPrompt, userMessage: [listRequest({ message: host.userMessage, rules: host.rules, known: this.known }), text].join('\n\n'), tools: host.readTools.filter(t => t.name === READ_FILE_TOOL), maxSteps: RECOUNT_TURNS }, {
+				invokeTool: async (call, t) => {
+					const path = String(call.args.path ?? '');
+					// (what the work has written would tell what it gives)
+					if (call.name !== READ_FILE_TOOL || [...changed].some(c => c === path || this.inProject(c) === this.inProject(path))) {
+						return { text: 'This file was changed since. It decides nothing here.', isError: true };
+					}
+					const got = await host.read({ ...call, id: `${RECOUNT}/${call.id}` }, t);
+					if (!got.isError) {
+						texts.push(got.text);
+					}
+					return got;
+				},
+				onAnswer: reply => (said = read(reply)) ? undefined : 'Reply with the JSON only.'
+			}, () => said ? undefined : 'Its reply could not be read', token);
+			return said ?? [];
+		};
+		const first = await ask<IRecounted>('work out once more what the list says must come out', RECOUNT_PROMPT, recountText(cases), reply => readRecount(reply, cases, texts));
+		const now = first.length && !token.isCancellationRequested ? await ask<IRecounted>('see which of two results follows from the request', CHOOSE_PROMPT, chooseText(cases, first), reply => readChosen(reply, cases, first)) : [];
+		if (!now.length || token.isCancellationRequested) {
+			return { findings: [...findings], verdict, evidence };
+		}
+		const ids = new Map<string, string>();
+		for (const n of now) {
+			store.add({ e: 'case_out', id: this.caseId(n.id), why: host.mask(recountedWhy(n)) });
+			ids.set(n.id, list.correct(n.id, n.text)!);
+			this.recounted.add(ids.get(n.id)!);
+		}
+		const renamed = findings.map(f => ({ ...f, id: ids.get(f.id) ?? f.id }));
+		const own = new Map([...ids.values()].map(id => [id, renamed.find(f => f.id === id && f.evidence)!.evidence!] as const));
+		const said = await this.compare(new Map([...own].map(([id, e]) => [id, e.quote] as const)), list, new Map(), {
+			changed: [...changed], hasOld: false, shown: new Map([...own].map(([id, e]) => [id, { now: e.quote }] as const)), commandOf: () => undefined
+		}, token);
+		const isRight = (id: string) => said.has(id) && !said.get(id)!.doubt;
+		const right = [...own.keys()].filter(isRight);
+		right.forEach(id => evidence.set(id, own.get(id)!));
+		return {
+			// (it is wrong by the new words too: then it goes back with them)
+			findings: renamed.filter(f => !right.includes(f.id)).map(f => own.has(f.id) ? { ...f, what: `${said.get(f.id)?.doubt?.other ?? 'Something else came out'}. It must be: ${list.caseOf(f.id)!.case.text}`, proof: undefined } : f),
+			verdict: { ...verdict, right: new Map([...verdict.right, ...right.map(id => [id, own.get(id)!.quote] as const)]), wrong: verdict.wrong.map(w => ({ ...w, id: ids.get(w.id) ?? w.id })).filter(w => !right.includes(w.id)) },
+			evidence
+		};
 	}
 
 	/** What each command printed on the files from before the work. They stay as they are, so it runs there once. Undefined: not known. */
@@ -1680,7 +1754,8 @@ class OneAi {
 		for (const p of points) {
 			const id = `R${p.n}`;
 			const doneWhen = p.cases.map(c => mask(caseWords(c)));
-			if (store.job.requirements.find(r => r.id === id)?.doneWhen.length !== doneWhen.length) {
+			const had = store.job.requirements.find(r => r.id === id)?.doneWhen;
+			if (had?.length !== doneWhen.length || p.cases.some((c, i) => this.recounted.has(c.id) && had[i] !== doneWhen[i])) {
 				const stage = this.stages.get(p.n);
 				store.add({ e: 'req', id, title: mask(oneLine(p.point, 160)), quote: mask(p.point), doneWhen, ...(stage ? { stage } : {}) });
 			}

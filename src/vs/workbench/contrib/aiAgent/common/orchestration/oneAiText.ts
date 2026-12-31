@@ -494,6 +494,18 @@ export class LookList {
 		return out;
 	}
 
+	/** AI-125: what must come out was worked out anew: the case gets a number of its own, and the one before it is none any more. */
+	correct(id: string, text: string): string | undefined {
+		const had = this.caseOf(id);
+		if (!had) {
+			return undefined;
+		}
+		const { n, cases } = had.point;
+		const next = `${n}.${1 + Math.max(...cases.map(c => Number(c.id.split('.')[1])))}`;
+		cases.splice(cases.indexOf(had.case), 1, { ...had.case, id: next, text });
+		return next;
+	}
+
 	/** The numbered points of the documents that no line of the list is about. */
 	private missing(documents: readonly { readonly name: string; readonly text: string }[]): string[] {
 		return documents.flatMap(d => {
