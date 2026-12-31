@@ -9,6 +9,8 @@ import { DatabasesNodeService } from '../../node/databasesNodeService.js';
 
 /** The server side of the driver, as far as it is used here. */
 interface IServerConnection {
+	/** The number of the next packet; every query starts a new count. */
+	sequenceId: number;
 	readonly stream: { destroy(): void };
 	on(event: 'query', listener: (sql: string) => void): void;
 	on(event: 'error', listener: () => void): void;
@@ -27,9 +29,10 @@ suite('CI-316 MySQL / MariaDB connection', () => {
 		const s = mysql.createServer(c => {
 			seen.push('connected');
 			c.on('error', () => { });
-			c.serverHandshake({ protocolVersion: 10, serverVersion: '8.4.0', connectionId: 1, statusFlags: 2, characterSet: 45, capabilityFlags: 0xffffff & ~0x800, authCallback: (_: unknown, done: (err: null, mysqlError: null) => void) => done(null, null) });
+			c.serverHandshake({ protocolVersion: 10, serverVersion: '8.4.0', connectionId: 1, statusFlags: 2, characterSet: 45, capabilityFlags: 0xffffff & ~0x800, authCallback: (_: unknown, done: (err: null, mysqlError: null) => void) => { done(null, null); c.sequenceId = 0; } });
 			c.on('query', sql => {
 				seen.push(sql);
+				c.sequenceId = 1;
 				if (/SLEEP/.test(sql)) {
 					c.stream.destroy();
 				} else if (/VERSION/.test(sql)) {
@@ -38,6 +41,7 @@ suite('CI-316 MySQL / MariaDB connection', () => {
 				} else {
 					c.writeOk({ affectedRows: 0 });
 				}
+				c.sequenceId = 0;
 			});
 		});
 		store.add({ dispose: () => s.close() });
