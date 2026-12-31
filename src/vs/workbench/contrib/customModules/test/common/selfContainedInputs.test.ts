@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
-import { addVariablesToInputs, extractVariableReferences, findUndefinedCardVariables, inputNamesOf, inputsFromRunContext, TICKET_BUILT_IN_VARIABLES, undefinedVariableNames, undefinedVariablesWarning, usedByMap } from '../../common/selfContainedInputs.js';
+import { addVariablesToInputs, extractVariableReferences, findUndefinedCardVariables, inputNamesOf, inputsFromRunContext, runnableCardTexts, TICKET_BUILT_IN_VARIABLES, undefinedVariableNames, undefinedVariablesWarning, usedByMap } from '../../common/selfContainedInputs.js';
 
 /* CI-159: every {variable} a runnable card uses comes from the ticket's Inputs or its own cards. */
 suite('CI-159 self-contained ticket Inputs', () => {
@@ -119,5 +119,13 @@ suite('CI-159 self-contained ticket Inputs', () => {
 		assert.deepStrictEqual(inputNamesOf(tpl), ['search_city', 'max_results', 'keyword', 'resume_path', 'blank']);
 		const context = { search_city: 'Paris', max_results: 50, keyword: 'engineer', resume_path: '/r.pdf' };
 		assert.deepStrictEqual(inputsFromRunContext(names, {}, context), { keyword: 'engineer', resume_path: '/r.pdf' });
+	});
+
+	test('UI-178 Reader (T9): the reader card reads its file paths; the stored ticket value wins over the template', () => {
+		const reader: ICustomField = { id: 'reader_1', label: 'Reader', type: 'reader', readerFilePath: 'attachments/template.pdf', readerFileName: 'Template' };
+		assert.deepStrictEqual(runnableCardTexts(reader), ['attachments/template.pdf', 'Template']);
+		// the ticket's stored value uses filePath / fileName / kind (IReaderCardValue); its paths win
+		const stored = JSON.stringify({ filePath: 'attachments/stored.md', fileName: 'Stored', kind: 'markdown', page: 3, zoom: 120 });
+		assert.deepStrictEqual(runnableCardTexts(reader, stored), ['attachments/stored.md', 'Stored']);
 	});
 });

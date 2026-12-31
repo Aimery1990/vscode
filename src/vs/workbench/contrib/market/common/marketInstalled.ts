@@ -65,9 +65,9 @@ export const MARKET_INSTALLED_FILE = 'installed.json';
 /** Env var that replaces the Market folder (tests run on a temporary folder and never touch the real file). */
 export const MARKET_ROOT_ENV = 'ANYAGENT_MARKET_ROOT';
 
-/** The 26 components a new install starts with (design_market.md section 3; CI-179 adds Schedule, CI-220 Quiz); the other 13 are in the Market for Get. */
+/** The 28 components a new install starts with (design_market.md section 3; CI-179 adds Schedule, CI-220 Quiz, UI-178 Reader); the other 13 are in the Market for Get. */
 export const DEFAULT_INSTALLED_COMPONENTS: readonly ComponentType[] = [
-	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'date_range', 'dynamic_list', 'attachment',
+	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'date_range', 'dynamic_list', 'attachment', 'reader',
 	'parameters', 'output',
 	'prompt', 'ai_agent',
 	'python', 'shell', 'http_request',

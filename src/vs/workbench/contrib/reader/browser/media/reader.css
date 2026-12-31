@@ -1,0 +1,802 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-178 Reader: the card styles. Every colour is a workbench theme variable (--vscode-*), so the
+ * card is readable in the dark AND the light theme (B9). No hard-coded white or black anywhere.
+ */
+
+/* --- the card body: two columns, FIXED height (design section 1, A5) ---
+ * DEMOW-0149 (the chat fix): the card is a fixed 740px tall (the design's 560px was too short for the right column:
+ * the read aloud box, the notes with six body lines and the chat with its whole input area need about 700px; the
+ * limit the fix allows is 750px). The height never changes with the number of recordings or with a note opened or
+ * closed: the three boxes of the right column share this fixed height by themselves (the read aloud box a fixed
+ * 120px when it has recordings and hidden when it has none, the chat a fixed 372px, the notes box the rest), so
+ * nothing is pushed past the bottom of the card and nothing below the card jumps when a reading is made.
+ * The three boxes inside - the document (.reader-document-view), the notes list (.reader-notes-list) and the chat
+ * (.reader-chat-docked) - each scroll in their own fixed-height box, so a long document never stretches the card.
+ * DEMOW-0136: `min-width: 0` lets the card shrink inside a narrow editor (a flex item does not shrink
+ * below its content otherwise) instead of pushing the card wider than the page, and `overflow-x: auto`
+ * lets a very narrow card scroll sideways instead of squeezing the document below its 200px minimum. */
+.reader-widget {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	height: 740px;
+	min-width: 0;
+	overflow-x: auto;
+	box-sizing: border-box;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+}
+
+/* --- toolbar row: file select + Import --- */
+.reader-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	flex-shrink: 0;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.reader-toolbar-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+/* the file dropdown: theme colours, readable in dark and light (B9) */
+.reader-file-select {
+	min-width: 180px;
+	background: var(--vscode-dropdown-background);
+	color: var(--vscode-dropdown-foreground);
+	border: 1px solid var(--vscode-dropdown-border);
+	border-radius: 2px;
+	padding: 2px 4px;
+}
+
+/* --- the two columns --- */
+.reader-columns {
+	display: flex;
+	gap: 10px;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+}
+
+.reader-left {
+	flex: 58;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+/* DEMOW-0149 (the chat fix): the right column fills the card's fixed height. Its three boxes share it by themselves:
+ * the read aloud box a fixed 120px when the card has recordings (hidden when it has none), the chat a fixed 372px
+ * (its header 40 + the messages at least 80 + the whole input area with the Send button and the model picker), and
+ * the notes box the rest (`flex: 1 1 auto`). So the input box, the Send button and the model picker are always inside
+ * the card, with no, one or three recordings and with a note open or closed, and the card height never changes. */
+.reader-right {
+	flex: 42;
+	min-width: 260px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+}
+
+/* DEMOW-0136: a card that is too narrow for two columns keeps one column above the other, so the
+ * document keeps at least its 200px reading width and nothing is squeezed into a thin strip.
+ * DEMOW-0150 (the chat fix): the stacked card keeps the SAME fixed height as the two-column card (740px).
+ * The boxes are a grid: the document on top (full width), the notes box and the read aloud box side by
+ * side under it, and the chat with its whole 372px below them (full width, so its input box, Send button
+ * and model picker fit). The middle row is 200px so the notes box can show six body lines of an open note
+ * with its buttons (the same minimum as the two-column notes box); the document takes the room the others
+ * leave, so the card height never changes with the number of recordings or with a note opened or closed.
+ * The note detail stays INSIDE the notes box (the general `.reader-notes-detail` rule, inset: 0): it never
+ * covers the document or the read aloud box, so the play buttons stay visible and clickable and every
+ * recording row is reached by scrolling its own box while a note is open.
+ * `display: contents` on the right column lets its three boxes be rows of the card's grid directly (they
+ * stay children of it in the DOM, so the card's own code keeps working). Every box scrolls inside its own
+ * height, so a long document never stretches the card and nothing spills past it. The class is set by
+ * ReaderWidget when the card is narrower than READER_STACK_BELOW_WIDTH; the widths are pixels of the card,
+ * not of the window. */
+.reader-widget.reader-stacked .reader-columns {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr) 200px 372px;
+	grid-template-areas:
+		"document document"
+		"notes audio"
+		"chat chat";
+	gap: 8px;
+}
+
+/* No recording: the read aloud box is hidden (readerWidget.ts), so the notes list takes its half too.
+ * The card height stays the same. */
+.reader-widget.reader-stacked:not(.reader-has-clips) .reader-columns {
+	grid-template-areas:
+		"document document"
+		"notes notes"
+		"chat chat";
+}
+
+.reader-widget.reader-stacked .reader-left {
+	grid-area: document;
+	/* the document never goes below its 200px reading width, even in a very narrow card: the card
+	 * scrolls sideways (its own overflow-x) instead of squeezing it */
+	min-width: 200px;
+	min-height: 0;
+}
+
+.reader-widget.reader-stacked .reader-right {
+	display: contents;
+}
+
+.reader-widget.reader-stacked .reader-audio-host {
+	grid-area: audio;
+	flex: 0 0 auto;
+	height: 100%;
+	max-height: none;
+}
+
+.reader-widget.reader-stacked .reader-notes-host {
+	grid-area: notes;
+	flex: 0 0 auto;
+	height: 100%;
+	/* the box keeps `position: relative` (the general rule): the note detail fills THIS box only */
+}
+
+.reader-widget.reader-stacked .reader-chat-host {
+	grid-area: chat;
+	flex: 0 0 auto;
+	height: 100%;
+}
+
+/* DEMOW-0139: the read aloud box keeps a share of the right column and scrolls inside it, so it never takes the
+ * room the notes and the chat need. DEMOW-0149 (the chat fix): a FIXED 120px when the card has recordings (its rows
+ * scroll inside that height, so every row's play button is reached by scrolling and the first is visible without
+ * scrolling); with no recording the box is hidden (readerWidget.ts) and takes no room. The height never changes
+ * with the number of recordings, so the card height stays the same. */
+.reader-audio-host {
+	flex: 0 0 120px;
+	min-height: 0;
+	overflow-y: auto;
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	background: var(--vscode-editor-background);
+}
+
+.reader-audio-title {
+	color: var(--vscode-descriptionForeground);
+	font-weight: 600;
+}
+
+/* DEMOW-0142 (fix 4): the message of a failed / hint row is written ONCE, in the status line of its own row
+ * (`.reader-audio-status`, wrapped below), so no second message box repeats it. The class stays for a message that
+ * is shown on its own (a note of the card outside a row): wrapped, never cut off, also when the window is narrow */
+.reader-audio-message {
+	color: var(--vscode-editor-foreground);
+	font-size: 11px;
+	line-height: 1.4;
+	margin: 4px 0 6px;
+	white-space: normal;
+	overflow-wrap: break-word;
+	word-break: break-word;
+	/* DEMOW-0142 item 5: the message keeps its own height, so the host's flex shrink cannot squeeze it */
+	flex-shrink: 0;
+	min-height: fit-content;
+}
+
+/* --- B4: one read aloud clip = one row: the codicon play button on the left, the words it speaks and
+ * one line saying where they came from on the right. Theme colours only, so dark and light are both
+ * readable (B9). */
+.reader-audio-clip {
+	padding: 4px 0;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.reader-audio-clip:last-child {
+	border-bottom: none;
+}
+
+.reader-audio-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	/* DEMOW-0142 item 5: a row keeps its own height, so the host's flex shrink cannot squeeze the text */
+	flex-shrink: 0;
+	min-height: fit-content;
+}
+
+.reader-audio-play {
+	flex-shrink: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 2px;
+	padding: 3px 6px;
+	min-width: 26px;
+	cursor: pointer;
+}
+
+.reader-audio-play:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-audio-body {
+	min-width: 0;
+}
+
+.reader-audio-text {
+	color: var(--vscode-editor-foreground);
+	font-size: 12px;
+	line-height: 1.4;
+	border-radius: 3px;
+	padding: 1px 3px;
+}
+
+/* where the words came from (`(Source: book.pdf, page 3)`), a quieter line under them */
+.reader-audio-origin {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	margin-top: 2px;
+}
+
+.reader-audio-status {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	margin-top: 2px;
+	/* DEMOW-0142 item 5: a long status line (a failed read aloud: plain sentence + original error)
+	 * wraps in full and is never cut off, also when the window is narrow */
+	white-space: normal;
+	overflow-wrap: break-word;
+	word-break: break-word;
+}
+
+/* the "Open note" button of a clip that made a note, theme colours like the other card buttons */
+.reader-audio-note {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: 6px;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 2px;
+	padding: 2px 6px;
+	cursor: pointer;
+}
+
+.reader-audio-note:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-audio-note-label {
+	font-size: 11px;
+}
+
+/* DEMOW-0135 / DEMOW-0139: the right column is the notes above and the chat below. DEMOW-0149 (the chat fix): the
+ * notes box takes the room the fixed-height read aloud box (120px, or none) and the fixed-height chat (372px) leave
+ * of the card's fixed height (`flex: 1 1 auto`), so it is about 328px with recordings and about 456px without. The
+ * note detail is laid over the whole box (six body lines at least, its buttons visible); the list scrolls inside it.
+ * The box never pushes the chat or the read aloud box past the bottom of the card. */
+.reader-notes-host {
+	flex: 1 1 auto;
+	min-height: 0;
+	position: relative; /* the note detail is laid over this box (`.reader-notes-detail`, inset: 0) */
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+.reader-notes-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.reader-notes-title {
+	color: var(--vscode-editor-foreground);
+	font-weight: 600;
+}
+
+/* the notes refresh button (B9): the class carries only its place in the header; its theme colours come
+ * from the shared .reader-card-btn rule below, so one rule sets the colours of every card button. */
+.reader-notes-refresh {
+	margin-left: auto;
+}
+
+/* --- the card buttons (B9): ONE rule for the Import button and the notes refresh button, so both use
+ * the same workbench theme colours and the codicon glyph is visible in dark AND light. A browser default
+ * button is white with a light glyph, which is why the old default buttons were hard to see in dark. */
+.reader-import-btn,
+.reader-notes-refresh {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+	font-family: inherit;
+	font-size: 11px;
+}
+
+.reader-import-btn:hover,
+.reader-notes-refresh:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-notes-list {
+	overflow: auto;
+	flex: 1;
+	min-height: 0;
+}
+
+.reader-note-row {
+	padding: 5px 6px;
+	border-radius: 4px;
+	cursor: pointer;
+	border: 1px solid transparent;
+}
+
+.reader-note-row:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.reader-note-row-title {
+	color: var(--vscode-editor-foreground);
+	font-weight: 600;
+}
+
+.reader-note-row-page {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	white-space: nowrap;
+}
+
+/* DEMOW-0128 item 1: the row also shows where the quote came from (`From <file>`) */
+.reader-note-row-source {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.reader-note-row-excerpt {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.reader-notes-empty {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.reader-notes-detail {
+	border-top: 1px solid var(--vscode-panel-border);
+	padding-top: 6px;
+	/* DEMOW-0149: the detail is a flex column whose body scrolls; the card sets the height it gives the detail
+	 * (ReaderNotesView.setDetailHeight), the share below is what a notes view outside the card keeps */
+	max-height: 45%;
+	min-height: 0;
+	overflow: auto;
+	flex-shrink: 0;
+}
+
+.reader-note-detail-title {
+	color: var(--vscode-editor-foreground);
+	font-weight: 700;
+}
+
+.reader-note-detail-body {
+	color: var(--vscode-editor-foreground);
+	white-space: pre-wrap;
+	font-size: 12px;
+}
+
+/* the note detail body: rendered Markdown (a note description is Markdown), readable in dark and light */
+.reader-note-detail-body {
+	color: var(--vscode-editor-foreground);
+	font-size: 12px;
+}
+
+.reader-note-detail-body.reader-doc-markdown blockquote {
+	border-left: 3px solid var(--vscode-panel-border);
+	margin: 6px 0;
+	padding: 2px 8px;
+	color: var(--vscode-descriptionForeground);
+}
+
+/* DEMOW-0128 item 3: the "Open note" button of the detail, theme colours like the other card buttons */
+.reader-note-open {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+}
+
+.reader-note-open:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-note-goto {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+}
+
+.reader-note-goto:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+/* DEMOW-0149: the note detail is a flex column (title row, body, button row), so its title and its buttons keep
+ * their own height and the body takes the room between them: at least six lines of the body are visible at once and
+ * the "Open note" button is seen without scrolling the detail. The buttons keep their own row, so a long title or a
+ * wrapped button row never pushes them out of the detail. The detail is laid over the notes box (the box is
+ * `position: relative`, the detail fills it with `inset: 0`), so a note that is open covers the list instead of
+ * pushing the chat and the read aloud box out of the card. Theme colours only (B9). */
+.reader-notes-detail {
+	position: absolute;
+	inset: 0;
+	box-sizing: border-box;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	padding: 6px 8px;
+	z-index: 1;
+}
+
+.reader-note-detail-head {
+	color: var(--vscode-editor-foreground);
+}
+
+.reader-note-detail-title {
+	color: var(--vscode-editor-foreground);
+	cursor: pointer; /* a click on the title goes back to the list (DEMOW-0149 item 5) */
+}
+
+.reader-note-back {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: none;
+	border-radius: 2px;
+	padding: 3px 8px;
+	cursor: pointer;
+	font-family: inherit;
+	font-size: 11px;
+}
+
+.reader-note-back:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-note-detail-buttons {
+	color: var(--vscode-editor-foreground);
+}
+
+/* DEMOW-0135 / DEMOW-0139 / T8: the docked chat fills the card's chat box. DEMOW-0149 (the chat fix): a FIXED 372px
+ * (its header 40 + the messages at least 80 + the whole input area about 234 with the Send button and the model
+ * picker, plus a few pixels of slack), so the input box, the Send button and the model picker are always inside the
+ * card, however many recordings the card has and whether a note is open or not; the messages take the room the
+ * header and the input area leave (at least 80px) and scroll inside their own box. All colours are theme variables,
+ * so dark and light are both readable. */
+.reader-chat-host {
+	flex: 0 0 372px;
+	min-height: 0;
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	/* DEMOW-0150: the model picker's dropdown opens UPWARD over the notes box; `overflow: hidden` here
+	 * clipped it to a thin strip. The messages scroll inside their own box, so nothing else spills. */
+	overflow: visible;
+	display: flex;
+	flex-direction: column;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+}
+
+/* DEMOW-0139: the docked chat host itself is a flex column that fills the card's chat box. The widget
+ * inside is a flex child that takes the room left by the box, so the header, the messages and the input
+ * area share the height instead of the widget being a fixed 100%-tall block whose bottom (the input
+ * area with the Send button) is clipped by the `overflow: hidden` when the card's chat box is short.
+ * `flex: 1 1 auto` with `min-height: 0` keeps the box from shrinking below the docked widget: the widget
+ * lays itself out with a floating-window minimum height (about 400px), so without it the box gives the
+ * widget less than it needs and the input row (Send button, model picker) is pushed past the box. */
+.reader-chat-docked {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: visible; /* DEMOW-0150: the model dropdown opens upward past the chat box (see .reader-chat-host) */
+}
+
+/* DEMOW-0135: the docked chat has no floating-window chrome: its header is not a drag handle and the
+ * chat takes the whole box of the card, so nothing of it can be dragged out of the card. */
+.reader-chat-host .centered-chat-popup-header {
+	cursor: default;
+}
+
+/* DEMOW-0128 item 5 + DEMOW-0135 + DEMOW-0139: the docked widget fills the card's chat box as a flex
+ * column (it is a flex child of `.reader-chat-docked`, `flex: 1` + `min-height: 0` let it take the room
+ * the host has), so the header, the messages and the input area share the height: the messages take the
+ * rest (at least 80px, see below) and the input area keeps its own height, so the input box, the Send
+ * button and the model picker stay inside the card even when the chat box is short. */
+.reader-chat-host .centered-chat-popup-container.agent-central-docked {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	width: 100%;
+	min-width: 0;
+	min-height: 0;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	resize: none;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+	/* DEMOW-0150: the shared floating-window rule clips its children (`overflow: hidden`); the model
+	 * picker's dropdown opens upward past the input area, so the docked chat inside the card does not
+	 * clip it. The messages list scrolls inside its own box (below). */
+	overflow: visible;
+}
+
+/* DEMOW-0135 / DEMOW-0139: the messages list of the docked chat inside the card: at least 80px high, a
+ * few lines of an answer visible, and it scrolls. `flex: 1 1 auto` lets it absorb the height the header
+ * and the input area leave; `min-height: 80px` keeps the list readable; `overflow-y: auto` scrolls the
+ * list inside it. Theme colours only, so dark and light are both readable.
+ * DEMOW-0149 (the chat fix): the chat box is a fixed 372px (header 40 + messages at least 80 + the input area about
+ * 234 + slack), so the 80px minimum always fits and the whole input area (the Send button and the model picker)
+ * stays inside the card; the messages scroll inside their own box. */
+.reader-chat-host .centered-chat-popup-messages {
+	flex: 1 1 auto;
+	min-height: 80px;
+	overflow-y: auto;
+	user-select: text;
+}
+
+/* DEMOW-0135 / DEMOW-0139: the input area keeps its own height and is never compressed, so the input
+ * box, the Send button and the model picker stay inside the card even when the messages take the rest.
+ * The side bar's `margin: 8px` is tightened to 4px here: the card's chat box is short, and the extra
+ * 8px top and bottom of the side bar margin pushed the input area's bottom (the model picker row) past
+ * the box. Theme colours. */
+.reader-chat-host .centered-chat-popup-input-area {
+	flex: 0 0 auto;
+	min-height: 0;
+	margin: 4px 8px 8px;
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border);
+	border-radius: 10px;
+	padding: 8px 12px;
+	box-sizing: border-box;
+}
+
+.reader-chat-host .centered-chat-popup-input,
+.reader-chat-host .centered-chat-popup-input:focus,
+.reader-chat-host .centered-chat-popup-input:focus-visible {
+	color: var(--vscode-input-foreground);
+	caret-color: var(--vscode-inputOption-activeForeground, var(--vscode-input-foreground));
+}
+
+.reader-chat-host .centered-chat-popup-send-btn {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+}
+
+.reader-chat-host .centered-chat-popup-send-btn:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+/* --- document view: toolbar, page label, PDF pages --- */
+.reader-document-view {
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+}
+
+.reader-doc-toolbar {
+	border-bottom: 1px solid var(--vscode-panel-border);
+	background: var(--vscode-editor-background);
+}
+
+.reader-doc-page-label {
+	color: var(--vscode-descriptionForeground);
+}
+
+/* the PDF toolbar buttons: theme colours so the codicon glyph is visible in dark AND light
+ * (DEMOW-0121 item 3; a white default button made the icon hard to see in dark) */
+.reader-doc-toolbar button {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+	padding: 2px 6px;
+	cursor: pointer;
+}
+
+.reader-doc-toolbar button:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+/* the PDF page host and its canvas: the page fits the column, never spills out */
+.reader-pdf-page {
+	overflow: hidden;
+	box-sizing: border-box;
+	background: var(--vscode-editor-background);
+}
+
+.reader-pdf-canvas {
+	display: block;
+}
+
+/* the transparent text layer over the canvas: it only carries the mouse selection (B2). It covers
+	 * the whole page and is the selectable surface, so a press and drag anywhere on the page picks up
+	 * the words; the canvas below only paints (pointer-events:none, set in readerDocumentView.ts). */
+.reader-pdf-textlayer {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	line-height: 1;
+	pointer-events: auto;
+	user-select: text;
+}
+
+.reader-pdf-textlayer span {
+	color: transparent;
+	user-select: text;
+	display: block;
+	box-sizing: border-box;
+	/* pdfjs' renderTextLayer places each span with a percentage left / top (over the page), so the
+	 * span must be absolutely positioned for those offsets to take effect; transparent over the canvas
+	 * (the words are drawn once by the canvas, the layer only carries the selection, DEMOW-0125). */
+	position: absolute;
+	white-space: pre;
+	line-height: 1;
+}
+
+.reader-pdf-status {
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
+.reader-pdf-page-error {
+	color: var(--vscode-errorForeground);
+	font-size: 12px;
+	padding: 4px 8px;
+}
+
+/* --- Markdown rendering (A3): headings, bold, paragraphs, links, code --- */
+.reader-doc-markdown {
+	color: var(--vscode-editor-foreground);
+	line-height: 1.5;
+}
+
+.reader-doc-markdown h1,
+.reader-doc-markdown h2,
+.reader-doc-markdown h3 {
+	color: var(--vscode-editor-foreground);
+	font-weight: 600;
+	margin: 12px 0 6px;
+}
+
+.reader-doc-markdown h1 {
+	font-size: 1.5em;
+	border-bottom: 1px solid var(--vscode-panel-border);
+	padding-bottom: 4px;
+}
+
+.reader-doc-markdown h2 {
+	font-size: 1.25em;
+}
+
+.reader-doc-markdown h3 {
+	font-size: 1.1em;
+}
+
+.reader-doc-markdown p {
+	margin: 8px 0;
+}
+
+.reader-doc-markdown strong {
+	font-weight: 700;
+}
+
+/* Markdown links: readable in the dark theme too (B9) */
+.reader-doc-markdown a {
+	color: var(--vscode-textLink-foreground);
+	text-decoration: underline;
+}
+
+.reader-doc-markdown a:hover {
+	color: var(--vscode-textLink-activeForeground);
+}
+
+.reader-doc-markdown code {
+	background: var(--vscode-textCodeBlock-background);
+	color: var(--vscode-textPreformat-foreground);
+	border-radius: 3px;
+	padding: 1px 4px;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 0.95em;
+}
+
+.reader-doc-markdown pre {
+	background: var(--vscode-textCodeBlock-background);
+	border-radius: 4px;
+	padding: 8px;
+	overflow-x: auto;
+}
+
+.reader-doc-markdown pre code {
+	background: transparent;
+	padding: 0;
+}
+
+.reader-doc-markdown blockquote {
+	border-left: 3px solid var(--vscode-panel-border);
+	margin: 8px 0;
+	padding: 2px 10px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.reader-doc-markdown ul,
+.reader-doc-markdown ol {
+	margin: 8px 0;
+	padding-left: 22px;
+}
+
+.reader-doc-markdown li {
+	margin: 2px 0;
+}
+
+.reader-doc-markdown hr {
+	border: none;
+	border-top: 1px solid var(--vscode-panel-border);
+	margin: 12px 0;
+}
+
+/* --- plain text (A5): monospace, selectable --- */
+.reader-doc-text {
+	color: var(--vscode-editor-foreground);
+	font-family: var(--monaco-monospace-font, monospace);
+	background: var(--vscode-editor-background);
+}
+
+/* --- empty state and errors --- */
+.reader-doc-empty {
+	color: var(--vscode-descriptionForeground);
+}
+
+.reader-doc-error {
+	color: var(--vscode-errorForeground);
+}
+
+.reader-doc-error-line1 {
+	color: var(--vscode-errorForeground);
+	margin-bottom: 4px;
+}

@@ -47,6 +47,7 @@ export type CustomFieldType =
 	| 'python'
 	| 'tts'
 	| 'media_player'
+	| 'reader'
 	| 'voice_note'
 	| 'table'
 	| 'create_tickets'
@@ -911,6 +912,18 @@ export interface ICustomField {
 	mediaDictationUnit?: 'segment' | 'seconds';
 	mediaDictationSeconds?: number;
 	mediaDictationAutoPause?: boolean;
+	/** Reader component: the study material file (PDF / Markdown / TXT), a path relative to the ticket folder (usually attachments/...). */
+	readerFilePath?: string;
+	/** Reader component: file name of the imported material. */
+	readerFileName?: string;
+	/** Reader component: detected material kind. */
+	readerKind?: 'pdf' | 'markdown' | 'text' | string;
+	/** Reader component: last viewed PDF page (1-based), kept between opens. */
+	readerPage?: number | string;
+	/** Reader component: zoom factor of the document pane (0.5 - 3). */
+	readerZoom?: number;
+	/** Reader component: generated read-aloud audio files (name inside attachments/reader-audio/ + the spoken text). See `reader/common/reader.ts` IReaderAudioClip. */
+	readerAudioClips?: Array<{ fileName: string; text: string; source?: string; createdAt?: number }>;
 	voiceClips?: IVoiceNoteClip[];
 	voiceTranscript?: string;
 	voiceAutoTranscribe?: boolean;

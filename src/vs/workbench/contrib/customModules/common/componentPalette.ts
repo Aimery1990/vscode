@@ -216,6 +216,14 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.mediaDictationSeconds = 5;
 			field.mediaDictationAutoPause = true;
 			break;
+		case 'reader':
+			field.readerFilePath = '';
+			field.readerFileName = '';
+			field.readerKind = '';
+			field.readerPage = 1;
+			field.readerZoom = 1;
+			field.readerAudioClips = [];
+			break;
 		case 'voice_note':
 			field.voiceClips = [];
 			field.voiceTranscript = '';

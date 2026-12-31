@@ -63,3 +63,5 @@ src/vs/base/common/signals-core/**
 # AnyAgent: vendored pdf.js (minified)
 extensions/media-preview/media/pdf.min.js
 extensions/media-preview/media/pdf.worker.min.js
+src/vs/workbench/contrib/reader/browser/media/pdf.min.js
+src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js

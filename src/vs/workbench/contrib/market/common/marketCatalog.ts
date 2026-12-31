@@ -81,6 +81,7 @@ export const COMPONENT_TAGS: { readonly [T in ComponentType]: readonly MarketTag
 	datetime_range: ['Input'],
 	dynamic_list: ['Input', 'Data'],
 	attachment: ['Input', 'Files'],
+	reader: ['Documents', 'Input', 'Files'],
 	button_group: ['Input', 'Notifications'],
 	ssh: ['DevOps'],
 	sub_workflow: ['Tickets']
