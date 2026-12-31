@@ -132,7 +132,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ReaderWidget } from '../../reader/browser/readerWidget.js';
-import { parseReaderCardValue, stringifyReaderCardValue } from '../../reader/common/reader.js';
+import { parseReaderCardValue, stringifyReaderCardValue, readerCardSettings } from '../../reader/common/reader.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -1430,6 +1430,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	/** UI-264: cards that are filled in already, and what has to end when a card leaves the page. */
 	private readonly _filledCards = new WeakSet<HTMLElement>();
 	private readonly _cardCleanups = new Map<HTMLElement, Array<() => void>>();
+	/** DEMOW-0159: the Reader widget of each Reader card of this page, so a card filled again drops its old one. */
+	private readonly _readerWidgets = new WeakMap<HTMLElement, ReaderWidget>();
 	/** UI-264: a changed card that was in use is still to be drawn. */
 	private _isCardPutOff = false;
 	/** Values changed on both sides that the person was told about, until the page shows them (told once). */
@@ -2545,7 +2547,17 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		}
 		const field = module?.fields?.find(f => (id && f.id === id) || (f.label || f.id) === label);
 		const custom = parsed?.customMetadata ?? {};
-		const text = JSON.stringify([custom[label] ?? custom[key] ?? custom[id], field]);
+		// DEMOW-0159 (fix 2): a Reader card's data is its value (the document and its clips) plus the identity of its
+		// structure field (id, label, type) and the document it shows. Everything else on the field - the Component
+		// settings (Speech Model, Voice, Make ticket creates) and what the dialog or a drawing adds to it (an output
+		// variable name, the Enabled / Ignore errors marks) - does NOT count: a settings save then never draws the card
+		// anew (its document place, the half written chat message and a playing reading stay), and the running widget
+		// takes the new settings with updateSettings instead. A new document (Import) changes readerFileName /
+		// readerFilePath / readerKind, so that still draws the card anew.
+		const data = card.classList.contains('reader-primitive-card') && field
+			? { id: field.id, label: field.label, type: field.type, readerFileName: field.readerFileName, readerFilePath: field.readerFilePath, readerKind: field.readerKind }
+			: field;
+		const text = JSON.stringify([custom[label] ?? custom[key] ?? custom[id], data]);
 		return `${text.length} ${hash(text)}`;
 	}
 
@@ -3284,6 +3296,27 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				const folder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 				const current = await readFreestyleSchema(this._ownFileService, folder).catch(() => undefined);
 				const next = current && draftAtOpen ? mergeStructureEdit(draftAtOpen, edited, current) : edited;
+				// DEMOW-0159 (fix 2): a settings save does NOT draw the Reader cards again. The page keeps every card it
+				// shows (patchPage), so the document stays where it is, a half written chat message stays and a reading
+				// that plays is not stopped. Each existing widget takes the settings its card saved (the same lookup a
+				// filling does), so the next Read aloud and Make ticket use the new model, voice and ticket type.
+				if (sameTicket && (field.type === 'reader' || (edited.fields ?? []).some(f => f.type === 'reader'))) {
+					for (const el of this._pageCards()) {
+						if (!el.classList.contains('reader-primitive-card')) {
+							continue;
+						}
+						const widget = this._readerWidgets.get(el);
+						if (!widget) {
+							continue;
+						}
+						const savedFieldId = el.getAttribute('data-field-id') || '';
+						const savedFieldKey = el.getAttribute('data-field-key') || '';
+						const savedField = (edited.fields ?? []).find(f => (savedFieldId && f.id === savedFieldId) || f.label === savedFieldKey);
+						if (savedField) {
+							widget.updateSettings(readerCardSettings(savedField));
+						}
+					}
+				}
 				return { next, rename, revealFieldId: fieldId };
 			});
 		};
@@ -16391,8 +16424,18 @@ ${rawErr}
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const mount = partsOf(card).readerCardMountHost as HTMLElement | null;
 			if (!mount || !fieldKey) { continue; }
+			// DEMOW-0159: a card filled again (after a settings save) drops the widget of the filling before, so only one
+			// widget of a card runs and the one on the screen carries the settings that were saved
+			const oldWidget = this._readerWidgets.get(card);
+			oldWidget?.dispose();
 			clearNode(mount);
 			const stored = parseReaderCardValue(card.getAttribute('data-reader-json') || '');
+			// DEMOW-0159: the card's own settings (Speech Model, Voice, Make ticket creates) are read from its
+			// structure field (the Freestyle schema, else the template module). A card without those keys (made
+			// before the settings existed) gets the empty settings: the defaults apply, as before.
+			const readerFieldId = card.getAttribute('data-field-id') || '';
+			const readerSchemaFields: readonly ICustomField[] = this._freestyleSchema?.fields ?? this._lastCustomModule?.fields ?? [];
+			const readerSchemaField = readerSchemaFields.find(f => (readerFieldId && f.id === readerFieldId) || f.label === fieldKey);
 			const widget = new ReaderWidget(mount, {
 				ticketFolder,
 				workspaceRoot,
@@ -16405,6 +16448,7 @@ ${rawErr}
 				logService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(ILogService)); } catch { return undefined!; } })(),
 				themeService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(IThemeService)); } catch { return undefined!; } })(),
 				fileDialogService: this._fileDialogService,
+				settings: readerCardSettings(readerSchemaField),
 				onSave: value => {
 					const str = stringifyReaderCardValue(value);
 					card.setAttribute('data-reader-json', str);
@@ -16413,7 +16457,8 @@ ${rawErr}
 					}
 				}
 			}, stored);
-			this._onCardGone(card, () => widget.dispose());
+			this._readerWidgets.set(card, widget);
+			this._onCardGone(card, () => { this._readerWidgets.delete(card); widget.dispose(); });
 		}
 	}
 
@@ -27942,6 +27987,14 @@ ${rawErr}
 					))));
 				} else if (fType === 'reader') {
 					const readerValue = parseReaderCardValue(v);
+					// DEMOW-0159: the "..." button of the card, like every other card: "Component settings..." opens
+					// the Reader settings (Speech Model, Voice, Make ticket creates). It is shown only when this card
+					// has a settings target (a Freestyle ticket, else a template with this component); the shared click
+					// handler for .acc-card-menu-btn opens its menu.
+					const readerCardFieldId = textOf(fieldItem.id || '');
+					const readerCardMenuBtn = this._componentSettingsMenuItem(readerCardFieldId)
+						? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-id': readerCardFieldId }, 'acc-card-menu-btn')
+						: undefined;
 					customFieldsContent.push(part(['sectionCards', 'readerPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card reader-primitive-card${stepCardClass}`, 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'reader', 'data-field-key': textOf(rawKey), 'data-reader-json': textOf(stringifyReaderCardValue(readerValue)), style: 'background: rgba(56, 189, 248, 0.04); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-height: 560px;' },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
@@ -27950,7 +28003,9 @@ ${rawErr}
 									'READER'
 								)
 							),
-							...stepBadge()
+							$('div', { style: 'flex: 1;' }),
+							...stepBadge(),
+							...(readerCardMenuBtn ? [readerCardMenuBtn] : [])
 						))),
 						part(['customFieldView', 'customFieldViews', 'readerCardMountHost'], $('div.reader-card-mount', { style: 'flex: 1; min-height: 480px; display: flex; flex-direction: column;' }))
 					))));

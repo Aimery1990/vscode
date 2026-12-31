@@ -17,7 +17,6 @@ import { IViewsService } from '../../../../workbench/services/views/common/views
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
-import { orderSelectionTicketTypes } from '../../quickNotes/common/selectionTicket.js';
 import { BUILT_IN_DEFAULT_TICKET_TYPE } from '../../quickNotes/common/quickNotesConversion.js';
 import { revealResourceInPane } from '../../workspacesExplorer/browser/workspaceRevealInPane.js';
 import { buildAskAiPrompt, makeNoteTitle } from '../common/reader.js';
@@ -32,9 +31,10 @@ import { IReaderContextMenuService } from './readerWidget.js';
  * UI-178 Reader: the right-click menu of a text selection (document, note detail or chat):
  * Ask AI (the quote goes into the embedded chat), Make note (a Note child ticket of the current
  * ticket; the title can be edited first and the notes list refreshes right after), Read aloud
- * (default voice, audio saved under attachments/reader-audio/ and played in the card) and
- * Make ticket... (a ticket of any workspace template type; cancelling the type picker makes
- * nothing at all).
+ * (the speech model and voice the card's settings picked, or the Settings Speech Model, audio saved
+ * under attachments/reader-audio/ and played in the card) and Make ticket... (DEMOW-0159: a ticket of
+ * the type the card's settings picked - Task by default - is built directly; no type picker opens;
+ * when that type was deleted from the workspace, one plain sentence says so and where to pick a new one).
  */
 
 /** Everything a selection menu needs to know (plus the widget parts it acts on). */
@@ -47,10 +47,11 @@ export interface IReaderMenuHost {
 	readonly refreshNotes?: () => void;
 	/** The latest chat answer, for "Add to note" (B6); undefined when the chat has no answer. */
 	readonly latestChatAnswer?: () => string | undefined;
-}
-
-interface ITypeItem extends IQuickPickItem {
-	readonly typeId: string;
+	/**
+	 * DEMOW-0159: the card's "Make ticket creates" setting. Make ticket builds this type directly (no type picker
+	 * opens); undefined or blank: the built-in task type is used.
+	 */
+	readonly makeTicketType?: () => string | undefined;
 }
 
 /** Shows the Reader selection menu at `x` / `y` (plain menu, codicons only). */
@@ -101,7 +102,7 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 		}
 		items.push(new Separator());
 		items.push(menuStore.add(new Action('reader.makeTicket', 'Make ticket...', ThemeIcon.asClassName(Codicon.newFile), true, async () => {
-			await this.makeTicket(context, host.ticketFolder, text);
+			await this.makeTicket(context, host.ticketFolder, text, host.makeTicketType?.());
 		})));
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => ({ x, y }),
@@ -274,30 +275,25 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 		return readNoteChildren(host.ticketFolder, host.fileService);
 	}
 
-	/** Makes a ticket of a workspace template type from the selection (quick pick of the types). */
-	private async makeTicket(context: IReaderSelectionContext, ticketFolder: URI, text: string): Promise<void> {
+	/**
+	 * Makes a ticket of the card's "Make ticket creates" type from the selection (DEMOW-0159): the type the user picked
+	 * in the card's settings is used directly - no type picker opens at the top of the window. When the picked type was
+	 * deleted from the workspace, one plain sentence says so and where to pick a new one; no other type is taken.
+	 * Without a setting the built-in task type is used (the workspace templates may also be empty; the type is still
+	 * built then). The notification carries the Open button as before (B7).
+	 */
+	private async makeTicket(context: IReaderSelectionContext, ticketFolder: URI, text: string, wantedType?: string): Promise<void> {
 		try {
+			const typeId = (wantedType ?? '').trim() || BUILT_IN_DEFAULT_TICKET_TYPE;
 			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
-			const ordered = orderSelectionTicketTypes(types.map((t: { id: string; name: string }) => ({ id: t.id, name: t.name })));
-			// Design item 4 (T8): the workspace templates can be empty (getTicketTypes returns [] when the
-			// module list is empty or fails). Then the built-in default type (task) is offered as the one
-			// option, so Make ticket... still opens the Quick Pick and still makes a ticket under this
-			// ticket instead of only showing an error and making nothing.
-			const choices: ITypeItem[] = ordered.length
-				? ordered.map((t): ITypeItem => ({ label: t.name, description: t.id, typeId: t.id }))
-				: [{ label: 'Task', description: BUILT_IN_DEFAULT_TICKET_TYPE, typeId: BUILT_IN_DEFAULT_TICKET_TYPE }];
-			const picked = await this.quickInputService.pick(
-				choices,
-				{ placeHolder: ordered.length ? `New ticket of which type? Selected: "${text.slice(0, 40)}${text.length > 40 ? '...' : ''}"` : `No ticket type in the workspace templates; the default task type is used. Selected: "${text.slice(0, 40)}${text.length > 40 ? '...' : ''}"` }
-			);
-			// A4: Esc in the type picker cancels the whole action - no ticket is made
-			if (!picked) {
+			// the picked type is gone from the workspace: say so and where to pick another one; nothing is substituted
+			if (types.length && !types.some(t => (t.id || '').toLowerCase() === typeId.toLowerCase())) {
+				this.notificationService.warn(`The ticket type '${typeId}' is not in this workspace anymore. Pick another one in the Reader card's "..." menu, "Component settings...", then select the text and make the ticket again.`);
 				return;
 			}
-			const typeId = picked.typeId;
 			const result = await this.conversionService.createTicketFromText({
 				parent: ticketFolder,
-				ticketType: typeId || BUILT_IN_DEFAULT_TICKET_TYPE,
+				ticketType: typeId,
 				title: makeNoteTitle(text),
 				description: text,
 				userRequest: 'Make a ticket from text selected in the Reader component.',

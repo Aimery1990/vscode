@@ -437,7 +437,7 @@ export const COMPONENT_USER_GUIDES: Partial<Record<CustomFieldType, IComponentUs
 	reader: {
 		about: 'A reading room: your study material on the left, your notes and the AI chat on the right. Read a PDF, Markdown or text file, select a passage and ask the AI about it, save a note, listen to it, or turn it into a ticket.',
 		howToUse: [
-			'Add the card to a ticket (Freestyle tickets are the usual choice).',
+			'Add the card to a ticket; its "..." menu, "Component settings..." picks the speech model, the voice and the ticket type.',
 			'Pick a PDF, Markdown (.md) or text (.txt) file on the card, or drag the file onto it. The file is copied into the ticket\'s attachments.',
 			'Select a passage in the document and right-click: Ask AI, Make note, Read aloud or Make ticket.',
 			'Notes and tickets you make stay under this ticket; the same menu works in the notes and in the chat.'
@@ -446,8 +446,8 @@ export const COMPONENT_USER_GUIDES: Partial<Record<CustomFieldType, IComponentUs
 			'PDF pages with selectable text, Markdown and plain text.',
 			'Ask AI takes the selected text into the chat as a quote.',
 			'Make note creates a Note ticket under this ticket.',
-			'Read aloud uses the default voice you set up in Settings, and keeps the text and the audio on that note.',
-			'Make ticket creates a ticket of any type of this workspace from the selected text.'
+			'Read aloud uses the speech model and voice of the card settings; without a pick it uses the Speech Model you set up in Settings.',
+			'Make ticket builds the type the card settings picked (Task by default); every card keeps its own settings, also after a re-start.'
 		],
 		sample: { readerFileName: 'chapter-1.pdf', readerKind: 'pdf' }
 	},

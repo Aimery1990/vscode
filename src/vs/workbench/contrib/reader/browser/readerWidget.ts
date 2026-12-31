@@ -28,7 +28,7 @@ import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
 import { ReaderTts, ReaderAudioPlayer } from './readerTts.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
-import { IReaderCardValue, IReaderAudioClip, readerKindForFileName, makeNoteTitle } from '../common/reader.js';
+import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName, makeNoteTitle } from '../common/reader.js';
 
 import { IReaderMenuHost } from './readerContextMenu.js';
 import type { IReaderNoteEntry } from '../common/readerNotes.js';
@@ -74,6 +74,12 @@ export interface IReaderWidgetOptions {
 	readonly themeService: IThemeService;
 	/** The system file dialog used by Import (the ticket page passes its own). */
 	readonly fileDialogService: IFileDialogService;
+	/**
+	 * DEMOW-0159: the card's own settings ("Component settings..."): the speech model and the voice Read aloud uses and
+	 * the ticket type Make ticket creates. A card without settings keeps the defaults (the Settings Speech Model, the
+	 * model's default voice, the task type), so an older card works as before.
+	 */
+	readonly settings?: IReaderCardSettings;
 }
 
 /** The workbench theme colours the Reader card controls use (B9: readable in dark AND light). */
@@ -142,6 +148,8 @@ export class ReaderWidget extends Disposable {
 	private readonly options: IReaderWidgetOptions;
 
 	private value: IReaderCardValue;
+	/** DEMOW-0159: the card's own settings (its speech model, voice and Make ticket type); defaults when unset. */
+	private settings: IReaderCardSettings;
 	private knownFiles: Array<{ name: string; kind: string }> = [];
 	/** The read aloud players shown in the card (B4), rebuilt when the clips change. */
 	private audioPlayers: ReaderAudioPlayer[] = [];
@@ -164,6 +172,7 @@ export class ReaderWidget extends Disposable {
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
 		this.options = options;
+		this.settings = options.settings ?? {};
 		this.cardId = `${options.ticketFolder.toString()}#${parent.closest('[data-field-key]')?.getAttribute('data-field-key') ?? ''}`;
 		this.hostEditor = this.isTicketPageShown() ? undefined : options.instantiationService.invokeFunction(accessor => accessor.get(IEditorService).activeEditor);
 		readerCardsOnPage.set(this.cardId, this);
@@ -284,6 +293,8 @@ export class ReaderWidget extends Disposable {
 			conversionService: options.conversionService,
 			ticketFolder: options.ticketFolder,
 			card: this.cardId,
+			// DEMOW-0159: the card's own settings are read at every Read aloud (its speech model and voice win when set)
+			getSettings: () => this.settings,
 			// DEMOW-0142 (fix 3): the card decides whether this message is the same one it already showed, so the
 			// same text can notice a DIFFERENT message again (no speech model first, a model error after setting one)
 			// and never shows the same one twice (the row below carries it once, the box above would repeat it).
@@ -379,6 +390,16 @@ export class ReaderWidget extends Disposable {
 	private rememberCardPlace(): void {
 		this.keepScrollPlace = this.placeOfCard();
 		this.keepScrollSavedAt = Date.now();
+	}
+
+	/**
+	 * DEMOW-0159 (fix 2): takes the settings a Component settings save wrote, WITHOUT drawing the card again: the
+	 * document keeps its place, a half written chat message stays and a reading that plays is not stopped. The next
+	 * Read aloud (its speech model, voice) and Make ticket (its ticket type) use the new settings; everything the
+	 * card shows now stays as it is.
+	 */
+	updateSettings(settings: IReaderCardSettings): void {
+		this.settings = settings;
 	}
 
 	get domNode(): HTMLElement {
@@ -607,7 +628,9 @@ export class ReaderWidget extends Disposable {
 				chatHost: this.chatHostWidget,
 				tts: this.tts,
 				refreshNotes: () => { void this.notesView.refresh(); }, // B5: refresh right after Make note
-				latestChatAnswer: () => this.chatHostWidget.latestAnswer() // B6: Add to note uses the latest answer
+				latestChatAnswer: () => this.chatHostWidget.latestAnswer(), // B6: Add to note uses the latest answer
+				// DEMOW-0159: Make ticket creates the type the card's settings picked (task by default)
+				makeTicketType: () => this.settings.makeTicketType
 			}, x, y);
 		});
 	}
