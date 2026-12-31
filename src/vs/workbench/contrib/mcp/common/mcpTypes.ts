@@ -772,7 +772,8 @@ export namespace McpConnectionState {
 
 	export interface Stopped {
 		readonly state: Kind.Stopped;
-		readonly reason?: 'needs-user-interaction';
+		/** `needs-client-id`: the server offers no registration, and the user has not given a client ID. */
+		readonly reason?: 'needs-user-interaction' | 'needs-client-id';
 	}
 
 	export interface Starting {
@@ -785,6 +786,7 @@ export namespace McpConnectionState {
 
 	export interface Error {
 		readonly state: Kind.Error;
+		/** The code of the system (`ENOENT`), or `REGISTRATION_FAILED` when the server did not register this app. */
 		readonly code?: string;
 		readonly shouldRetry?: boolean;
 		readonly message: string;

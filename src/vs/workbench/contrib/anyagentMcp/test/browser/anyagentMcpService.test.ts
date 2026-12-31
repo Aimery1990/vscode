@@ -13,6 +13,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { FileOperationError, FileOperationResult, IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IInstallableMcpServer } from '../../../../../platform/mcp/common/mcpManagement.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
 import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IAuthenticationQueryService, IMcpServerQuery } from '../../../../services/authentication/common/authenticationQuery.js';
 import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
@@ -107,6 +109,8 @@ suite('AnyAgent MCP - service', () => {
 			},
 			new class extends mock<IPathService>() { override userHome(): never { return URI.file('/home/u') as never; } },
 			new NullLogService(),
+			new class extends mock<IQuickInputService>() { },
+			new class extends mock<ISecretStorageService>() { },
 		));
 		return { service, installed, secrets };
 	}
@@ -129,6 +133,22 @@ suite('AnyAgent MCP - service', () => {
 		]);
 		assert.ok(servers.every(s => s.starts.every(o => o.errorOnUserInteraction && !o.autoTrustChanges)));
 		assert.strictEqual(servers[5].starts.length, 0);
+	});
+
+	test('a refused registration and a missing client ID keep their own reason', async () => {
+		const failed = (message: string) => (): McpConnectionState => ({ state: McpConnectionState.Kind.Error, code: 'REGISTRATION_FAILED', message: `Registration to https://a.example/register failed: ${message}` });
+		const { service } = create([
+			new FakeServer('a-401', USER, http('https://a.example'), failed('401 Unauthorized: no')),
+			new FakeServer('b-id', USER, http('https://a.example'), () => ({ state: McpConnectionState.Kind.Stopped, reason: 'needs-client-id' })),
+			new FakeServer('c-id-quiet', USER, http('https://a.example'), () => { throw new UserInteractionRequiredError('auth-client-id'); }),
+		]);
+		await service.startEnabled();
+		const [refused, needsId, needsIdQuiet] = service.servers.get();
+		assert.deepStrictEqual([refused.state, refused.isRegistrationFailed, refused.originalError], ['failed', true, 'Registration to https://a.example/register failed: 401 Unauthorized: no']);
+		assert.match(refused.problem ?? '', /refused Any Agent/);
+		for (const server of [needsId, needsIdQuiet]) {
+			assert.deepStrictEqual([server.state, server.isRegistrationFailed, /client ID/.test(server.problem ?? '')], ['needsSignIn', undefined, true]);
+		}
 	});
 
 	test('running without an answer of the server is not connected yet', () => {

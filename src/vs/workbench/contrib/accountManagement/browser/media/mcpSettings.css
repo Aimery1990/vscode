@@ -33,6 +33,7 @@
 .mcp-details-error { display: flex; align-items: flex-start; gap: 8px; }
 .mcp-details-error-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; color: var(--aas-danger); }
 .mcp-raw { max-height: 120px; overflow-y: auto; font-family: var(--aas-mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--aas-muted); }
+.mcp-client-id { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; color: var(--aas-muted); }
 .mcp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; }
 .mcp-fact-name { color: var(--aas-muted); }
 .mcp-fact-value { overflow-wrap: anywhere; }

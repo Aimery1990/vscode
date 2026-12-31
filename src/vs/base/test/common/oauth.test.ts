@@ -19,6 +19,8 @@ import {
 	isAuthorizationTokenResponse,
 	parseWWWAuthenticateHeader,
 	fetchDynamicRegistration,
+	ClientRegistrationError,
+	registerClient,
 	fetchResourceMetadata,
 	fetchAuthorizationServerMetadata,
 	scopesMatch,
@@ -843,6 +845,36 @@ suite('OAuth', () => {
 				async () => await fetchDynamicRegistration(serverMetadata, 'Test Client'),
 				/Registration to https:\/\/auth\.example\.com\/register failed: DCR not supported/
 			);
+		});
+	});
+
+	suite('registerClient', () => {
+		let fetchStub: sinon.SinonStub;
+
+		setup(() => { fetchStub = sinon.stub(globalThis, 'fetch'); });
+		teardown(() => fetchStub.restore());
+
+		const offered: IAuthorizationServerMetadata = { issuer: 'https://a.example', registration_endpoint: 'https://a.example/reg', response_types_supported: ['code'] };
+		const guessed = getDefaultMetadataForUrl(new URL('https://a.example'));
+		const answer = (status: number) => fetchStub.resolves(new Response('<H1>Access Denied</H1>', { status, statusText: 'Text' }));
+
+		test('no registration offered: undefined', async () => {
+			assert.strictEqual(await registerClient({ issuer: 'https://a.example', response_types_supported: ['code'] }, 'App'), undefined);
+			assert.strictEqual(fetchStub.callCount, 0);
+			answer(404);
+			assert.strictEqual(await registerClient(guessed, 'App'), undefined);
+		});
+
+		test('refused or not found where it is offered: the original answer', async () => {
+			for (const [metadata, status] of [[offered, 403], [offered, 404], [guessed, 403]] as const) {
+				answer(status);
+				await assert.rejects(registerClient(metadata, 'App'), (e: Error) => ClientRegistrationError.is(e) && e.message === `Registration to ${metadata.registration_endpoint} failed: ${status} Text: <H1>Access Denied</H1>`);
+			}
+		});
+
+		test('no answer: the network error with its cause', async () => {
+			fetchStub.rejects(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') }));
+			await assert.rejects(registerClient(offered, 'App'), (e: Error) => ClientRegistrationError.is(e) && e.message === 'Registration to https://a.example/reg failed: fetch failed (connect ECONNREFUSED)');
 		});
 	});
 

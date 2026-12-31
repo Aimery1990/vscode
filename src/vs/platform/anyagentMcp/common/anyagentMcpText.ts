@@ -124,6 +124,17 @@ export function explainError(raw: string, transport: 'stdio' | 'http'): string {
 	return localize('anyagentMcp.unreachable', "The server could not be reached. Check the web address and your connection.");
 }
 
+/** One sentence for a server that did not register this app, which it has to do before anyone can sign in. */
+export function explainRegistrationError(raw: string): string {
+	const status = Number(/ failed: (\d{3})\b/.exec(raw)?.[1]);
+	if (status >= 400 && status < 500) {
+		return localize('anyagentMcp.registrationRefused', "The server refused Any Agent, so you cannot sign in to it.");
+	}
+	return / failed: /.test(raw) && !status
+		? localize('anyagentMcp.registrationUnreachable', "The sign-in service of this server could not be reached. Check your connection, or try again later.")
+		: localize('anyagentMcp.registrationProblem', "The sign-in service of this server has a problem of its own. Try again later.");
+}
+
 export function describeServer(server: IAnyAgentMcpServerInfo): string {
 	const lines = [
 		server.name,

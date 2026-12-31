@@ -873,8 +873,8 @@ export class McpServer extends Disposable implements IMcpServer {
 						}
 
 						const s = connection.state.read(reader);
-						if (s.state === McpConnectionState.Kind.Stopped && s.reason === 'needs-user-interaction') {
-							reject(new UserInteractionRequiredError('auth'));
+						if (s.state === McpConnectionState.Kind.Stopped && s.reason) {
+							reject(new UserInteractionRequiredError(s.reason === 'needs-client-id' ? 'auth-client-id' : 'auth'));
 						}
 
 						if (!McpConnectionState.isRunning(s)) {

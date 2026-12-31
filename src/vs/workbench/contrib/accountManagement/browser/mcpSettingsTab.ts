@@ -189,6 +189,11 @@ export class McpSettingsTab extends Disposable {
 			copy.onclick = () => this._clipboard.writeText(raw);
 			append(box, $('div.mcp-details-error', undefined,
 				$('div.mcp-details-error-text', undefined, $('div', undefined, server.problem), $('div.mcp-raw', undefined, this._original(raw))), copy));
+			if (server.isRegistrationFailed && server.scope === 'user') {
+				const enter = accButton(localize('mcpTab.enterClientId', "Enter a client ID"), 'secondary', { small: true, attrs: { 'data-focus': `${server.id} clientId` } });
+				enter.onclick = () => this._run(server, this._mcp.enterClientId(server.id));
+				append(box, $('div.mcp-client-id', undefined, $('span', undefined, localize('mcpTab.clientIdHint', "If the provider of this server gave you a client ID, you can use it instead.")), enter));
+			}
 		}
 		const facts: [string, string][] = [
 			[server.transport === 'http' ? localize('mcpTab.address', "Web address") : localize('mcpTab.command', "Local command"), server.target],
