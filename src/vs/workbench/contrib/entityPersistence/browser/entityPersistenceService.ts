@@ -148,6 +148,10 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			const newUri = URI.joinPath(configDir, fileName);
 			if (await this.fileService.exists(oldUri) && !await this.fileService.exists(newUri)) {
 				try {
+					// CI-324: only files that AnyAgent wrote; the README.md of the user's own repository stays where it is
+					if (!/^- \*\*(Ticket ID|Workspace ID|Ticket Type)\*\*:/m.test((await this.fileService.readFile(oldUri)).value.toString())) {
+						continue;
+					}
 					await this.fileService.move(oldUri, newUri, true);
 				} catch {
 					// ignore
