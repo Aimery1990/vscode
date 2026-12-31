@@ -1978,7 +1978,7 @@ export const COMPONENT_SPECS = {
 		usableIn: ['ticket'],
 		ai: 'exposed',
 		purpose: 'Read a document (PDF / Markdown / text) with notes, AI chat and read-aloud side by side.',
-		description: 'A study reader for one document. Import a PDF, Markdown (.md) or plain text (.txt) file: it is copied into the ticket attachments/ folder and shown on the left (PDF page by page with selectable text; Markdown rendered; text as-is). On the right you see the reading notes of this ticket (Note child tickets) and the Agent Central chat. Select text on the left (or inside a note / the chat) and use the context menu: Ask AI (quote it into the chat), Make note (create a Note child ticket from the quote), Read aloud (synthesize speech with your default voice; the audio file is saved under attachments/reader-audio/ and paired with its text), or Make ticket... (create a ticket of any template type from the quote). Ticket only.',
+		description: 'A study reader for one document. Import a PDF, Markdown (.md) or plain text (.txt) file: it is copied into the ticket attachments/ folder and shown on the left (PDF page by page with selectable text; Markdown rendered; text as-is). On the right you see the reading notes of this ticket (Note child tickets) and the Agent Central chat. Select text on the left (or inside a note / the chat) and use the context menu: Ask AI (quote it into the chat), Make note (create a Note child ticket from the quote), Read aloud (synthesize speech with the card\'s Speech Model and Voice, or the Speech Model set in Settings; the audio file is saved under attachments/reader-audio/ and paired with its text), or Make ticket (create a ticket of the type the card\'s "Make ticket creates" setting picked, Task by default, from the quote). The card\'s "..." menu opens "Component settings..." with the three settings of this card. Ticket only.',
 		runtime: 'Passes the stored reader value (selected file, page, zoom) to later steps; the card itself is a UI reader and does not download anything.',
 		props: [
 			{ name: 'readerFilePath', kind: 'string', role: 'state', description: 'Selected document file path (in the ticket attachments/ folder).' },
@@ -1986,7 +1986,10 @@ export const COMPONENT_SPECS = {
 			{ name: 'readerKind', kind: 'string', role: 'state', description: 'Document kind: pdf | markdown | text.' },
 			{ name: 'readerPage', kind: 'number', role: 'state', description: 'Current PDF page (1-based).' },
 			{ name: 'readerZoom', kind: 'number', role: 'state', description: 'Zoom factor for the PDF view (default 1).' },
-			{ name: 'readerAudioClips', kind: 'objectArray', role: 'state', description: 'Generated read-aloud clips: [{fileName, text, source?, createdAt?}] (audio file name inside attachments/reader-audio/ and the text it speaks).' }
+			{ name: 'readerAudioClips', kind: 'objectArray', role: 'state', description: 'Generated read-aloud clips: [{fileName, text, source?, createdAt?}] (audio file name inside attachments/reader-audio/ and the text it speaks).' },
+			{ name: 'readerSpeechModel', kind: 'string', role: 'editor', description: 'Component settings > Speech Model: the speech model Read aloud uses (the same list as the TTS card). Unset: the Speech Model set in Settings > AI LLM Providers > Speech Model is used.' },
+			{ name: 'readerVoice', kind: 'string', role: 'editor', description: 'Component settings > Voice: the voice Read aloud uses (the voices of the picked speech model). Unset: the default voice of that model.' },
+			{ name: 'readerMakeTicketType', kind: 'string', role: 'editor', description: 'Component settings > Make ticket creates: the ticket type Make ticket builds from a selection (the types this workspace can create). Default: task.' }
 		],
 		outputs: [
 			{ name: '{var}', type: 'object', when: 'both', description: 'the stored reader value (selected file, page, zoom, audio clips)' },
@@ -1996,15 +1999,17 @@ export const COMPONENT_SPECS = {
 		notes: [
 			'Not available in workflow nodes.',
 			'Notes are Note child tickets of the current ticket; read-aloud audio files are saved under attachments/reader-audio/ of the current ticket.',
-			'Read aloud uses the default voice model configured in Settings (the same one the TTS Audio component uses).'
+			'Read aloud uses the speech model and voice of the card\'s settings; without a card pick it uses the Speech Model configured in Settings (the same one the TTS Audio component uses).',
+			'Make ticket builds the ticket type the card\'s "Make ticket creates" setting picked (Task by default); a deleted type is named in a notice, nothing is substituted.'
 		],
 		help: {
 			badge: 'Assets & Media',
-			summary: 'A two-column study reader: the document (PDF / Markdown / text) on the left, the ticket notes and the Agent Central chat on the right, with a text-selection menu (Ask AI, Make note, Read aloud, Make ticket).',
+			summary: 'A two-column study reader: the document (PDF / Markdown / text) on the left, the ticket notes and the Agent Central chat on the right, with a text-selection menu (Ask AI, Make note, Read aloud, Make ticket) and a "..." menu with the card settings.',
 			designerConfig: [
 				{ name: 'Document', desc: 'Import the document on the ticket: the file is copied into the ticket attachments/ folder and can be switched from the file dropdown.' },
 				{ name: 'Notes & Chat', desc: 'Reading notes are Note child tickets of this ticket; the chat panel is Agent Central with the selected text quoted in.' },
-				{ name: 'Read Aloud', desc: 'Speech is synthesized with the configured default voice model; the audio file is saved under attachments/reader-audio/ and listed with its text.' }
+				{ name: 'Read Aloud', desc: 'Speech is synthesized with the card\'s Speech Model and Voice (defaults: the Settings Speech Model and its default voice); the audio file is saved under attachments/reader-audio/ and listed with its text.' },
+				{ name: 'Component Settings', desc: 'Speech Model (the same list as the TTS card), Voice (the voices of that model) and Make ticket creates (the ticket types of this workspace, Task by default). Every card keeps its own settings.' }
 			],
 			headline: 'How RUN_TICKETS Executes Reader',
 			steps: [

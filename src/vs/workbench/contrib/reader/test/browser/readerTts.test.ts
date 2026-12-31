@@ -170,6 +170,66 @@ function makeNotificationService(notices: INotice[]): INotificationService {
 suite('UI-178 Reader read aloud', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('the card settings pick the speech model and the voice; a failure names that model (DEMOW-0159)', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+		const notes: IConversionRecord[] = [];
+		const clips: IReaderAudioClip[] = [];
+		const calls: ISynthesisCall[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-2'),
+			// the Settings Speech Model exists but the card picked another one: the card wins
+			credentialService: makeCredentialService({
+				speechModel: { providerId: 'aliyun', modelId: 'qwen3-tts-flash', credentialId: 'c1', voice: 'Serena' },
+				synthesis: { success: false, error: 'HTTP 500 the model is down' }
+			}, calls),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: clip => { clips.push(clip); },
+			getSettings: () => ({ speechModel: 'gpt-4o-mini-tts', speechProvider: 'custom-openai', speechCredentialId: 'c9', voice: 'nova' }),
+		});
+		await tts.readAloud('A passage read with the model this card picked.', 'doc.md');
+		assert.strictEqual(calls.length, 1, `the picked model is tried exactly once, calls: ${calls.length}`);
+		assert.strictEqual(calls[0].modelId, 'gpt-4o-mini-tts', `the card's Speech Model is used, got: ${calls[0].modelId}`);
+		assert.strictEqual(calls[0].voice, 'nova', `the card's Voice is used, got: ${calls[0].voice}`);
+		assert.strictEqual(calls[0].providerId, 'custom-openai', 'the provider saved with the model is used');
+		assert.strictEqual(calls[0].credentialId, 'c9', 'the account saved with the model is used');
+		const failure = notices.find(n => /Could not generate audio/.test(n.message));
+		assert.ok(failure, `a plain sentence names the model: ${JSON.stringify(notices)}`);
+		assert.ok(/gpt-4o-mini-tts/.test(failure!.message), 'the sentence names the picked model');
+		assert.ok(/Original error: HTTP 500/.test(failure!.message), `the original error follows: ${failure!.message}`);
+		assert.ok(clips.length >= 1, 'the card keeps a row for this reading');
+		tts.dispose();
+	});
+
+	test('without card settings the Settings Speech Model is used, with no voice of its own (DEMOW-0159)', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+		const notes: IConversionRecord[] = [];
+		const calls: ISynthesisCall[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-3'),
+			credentialService: makeCredentialService({
+				speechModel: { providerId: 'openai', modelId: 'tts-1', credentialId: 'c2', voice: 'alloy' },
+				synthesis: { success: true, audioBuffer: files.audioBytes }
+			}, calls),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: () => { /* not looked at here */ },
+			getSettings: () => ({}), // an older card: no settings at all
+		});
+		const clip = await tts.readAloud('An old card without settings still reads aloud.', 'doc.md');
+		assert.ok(clip, 'the old card still makes audio');
+		assert.strictEqual(calls.length, 1, 'one request');
+		assert.strictEqual(calls[0].modelId, 'tts-1', 'the Settings Speech Model is used');
+		assert.strictEqual(calls[0].voice, 'alloy', 'its voice is used');
+		tts.dispose();
+	});
+
 	test('the speech model the user set is used exactly once, with its model, account and voice', async () => {
 		const notices: INotice[] = [];
 		const files = new FakeFileService();

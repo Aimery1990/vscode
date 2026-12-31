@@ -61,6 +61,63 @@ export interface IReaderCardValue {
 	readonly autoplayClip?: IReaderAudioClip;
 }
 
+/**
+ * DEMOW-0159: the settings of ONE Reader card (its "Component settings..."): which speech model and voice
+ * Read aloud uses and which ticket type Make ticket creates. Stored in the card's structure (the ticket's
+ * Freestyle schema / template field), so every card has its own settings and they survive a re-start. A card
+ * without settings (an older card) uses the defaults: the Speech Model from Settings, the default voice of
+ * that model and the {@link READER_DEFAULT_MAKE_TICKET_TYPE} type.
+ */
+export interface IReaderCardSettings {
+	/** The speech model Read aloud speaks with; unset: the Speech Model the user set in Settings is used. */
+	readonly speechModel?: string;
+	/** The provider of `speechModel` (saved with it, so the request goes to the right provider). */
+	readonly speechProvider?: string;
+	/** The account (credential id) `speechModel` belongs to; unset: the service picks one that fits. */
+	readonly speechCredentialId?: string;
+	/** The voice Read aloud speaks with; unset: the default voice of the speech model. */
+	readonly voice?: string;
+	/** The ticket type Make ticket creates; unset: {@link READER_DEFAULT_MAKE_TICKET_TYPE}. */
+	readonly makeTicketType?: string;
+}
+
+/** DEMOW-0159: the ticket type "Make ticket" creates when the card did not pick one. */
+export const READER_DEFAULT_MAKE_TICKET_TYPE = 'task';
+
+/** The Reader keys of a card's structure field (`entityPersistence` `ICustomField`), as {@link readerCardSettings} reads them. */
+export interface IReaderCardSettingsField {
+	readonly readerSpeechModel?: string;
+	readonly readerSpeechProvider?: string;
+	readonly readerSpeechCredentialId?: string;
+	readonly readerVoice?: string;
+	readonly readerMakeTicketType?: string;
+}
+
+/**
+ * DEMOW-0159: the settings of a card structure field. Blank values stay out of the result (an empty setting is
+ * the same as no setting: the default applies); a field without any of them (a card made before the settings
+ * existed) gives the empty settings back.
+ */
+export function readerCardSettings(field: IReaderCardSettingsField | undefined | null): IReaderCardSettings {
+	if (!field) {
+		return {};
+	}
+	const text = (value: string | undefined): string | undefined =>
+		typeof value === 'string' && value.trim() ? value.trim() : undefined;
+	const settings: { -readonly [K in keyof IReaderCardSettings]: IReaderCardSettings[K] } = {};
+	const model = text(field.readerSpeechModel);
+	const provider = text(field.readerSpeechProvider);
+	const credentialId = text(field.readerSpeechCredentialId);
+	const voice = text(field.readerVoice);
+	const makeTicketType = text(field.readerMakeTicketType);
+	if (model) { settings.speechModel = model; }
+	if (provider) { settings.speechProvider = provider; }
+	if (credentialId) { settings.speechCredentialId = credentialId; }
+	if (voice) { settings.voice = voice; }
+	if (makeTicketType) { settings.makeTicketType = makeTicketType; }
+	return settings;
+}
+
 /** Folder (inside the ticket's `attachments/`) where the Reader puts reading aloud audio. */
 export const READER_AUDIO_FOLDER = 'reader-audio';
 

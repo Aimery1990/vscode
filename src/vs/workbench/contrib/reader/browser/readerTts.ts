@@ -14,7 +14,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IAgentCredentialService, SPEECH_MODEL_SETTING_PLACE } from '../../agentsManager/common/agentsManager.js';
 import { IQuickNotesConversionService, ITextTicketResult } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
-import { makeNoteTitle, quoteSelection, readerSourceLabel, readerAudioFileName, readerAudioRelativePath, READER_AUDIO_FOLDER, IReaderAudioClip } from '../common/reader.js';
+import { makeNoteTitle, quoteSelection, readerSourceLabel, readerAudioFileName, readerAudioRelativePath, READER_AUDIO_FOLDER, IReaderAudioClip, IReaderCardSettings } from '../common/reader.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
 
 /**
@@ -42,6 +42,12 @@ export interface IReaderTtsOptions {
 	readonly conversionService: IQuickNotesConversionService;
 	/** The Reader card the readings belong to (default: the ticket folder). */
 	readonly card?: string;
+	/**
+	 * DEMOW-0159: the card's own settings ("Component settings..."): its speech model, voice and Make ticket type.
+	 * Read at every Read aloud, so a setting changed on the card is used by the next reading; a card without
+	 * settings (an older card) keeps the old behaviour (the Speech Model from Settings).
+	 */
+	readonly getSettings?: () => IReaderCardSettings | undefined;
 	/** Called with the saved clip (file name + text) so the card can store it. `reading` is the reading the click
 	 * began; the row of the clip plays it. A message (no speech model, a failure) has none. */
 	readonly onClipSaved: (clip: IReaderAudioClip, reading?: IReaderReading) => void;
@@ -91,9 +97,21 @@ export class ReaderTts extends Disposable {
 		// already on the card and notices nothing; a DIFFERENT result for the same text (for example no speech
 		// model first, then a model error after setting one) is noticed again. The repeat check lives in the two
 		// places that notice (the hint below and `reportFailure`), so it compares the FINAL message.
-		// DEMOW-0142: only the speech model the user set is used. A chat model, another key and the browser's own voice
-		// are never tried; when none is set the user is told what is missing and where to set it.
-		const speech = this.options.credentialService.getSpeechModel();
+		// DEMOW-0142 + DEMOW-0159 (the Reader settings): the card's own Speech Model setting wins when the user picked
+		// one on the card ("Component settings..."); without one the Speech Model the user set in Settings is used, as
+		// before. A chat model, another key and the browser's own voice are never tried; when neither is set the user is
+		// told what is missing and where to set it.
+		const cardSettings = this.options.getSettings?.();
+		const pickedModel = (cardSettings?.speechModel ?? '').trim();
+		const speech = pickedModel
+			? {
+				modelId: pickedModel,
+				providerId: (cardSettings?.speechProvider ?? '').trim() || undefined,
+				credentialId: (cardSettings?.speechCredentialId ?? '').trim() || undefined,
+				// no voice picked on the card: the default voice of the model (synthesizeSpeech takes the provider's first)
+				voice: (cardSettings?.voice ?? '').trim() || undefined
+			}
+			: this.options.credentialService.getSpeechModel();
 		if (!speech) {
 			// No speech model is set: no request is sent and no sound is made. One plain sentence saying what is missing
 			// and where to set it (Settings > AI LLM Providers > Speech Model), on the notification AND on the card, so

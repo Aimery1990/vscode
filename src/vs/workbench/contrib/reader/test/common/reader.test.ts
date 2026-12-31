@@ -13,11 +13,13 @@ import {
 	quoteSelection,
 	readerAudioFileName,
 	readerAudioRelativePath,
+	readerCardSettings,
 	readerKindForFileName,
 	readerSourceLabel,
 	stringifyReaderCardValue,
 	READER_AUDIO_FOLDER,
 	READER_AUDIO_PREFIX,
+	READER_DEFAULT_MAKE_TICKET_TYPE,
 	READER_MAX_QUOTE,
 } from '../../common/reader.js';
 
@@ -55,6 +57,20 @@ suite('UI-178 Reader helpers', () => {
 		assert.strictEqual(readerKindForFileName('plain.txt'), 'text');
 		assert.strictEqual(readerKindForFileName('photo.png'), 'unknown');
 		assert.strictEqual(readerKindForFileName(undefined), 'unknown');
+	});
+
+	test('readerCardSettings reads the three settings of a card and drops blank ones (DEMOW-0159)', () => {
+		assert.deepStrictEqual(readerCardSettings(undefined), {}, 'a card without a structure field has no settings');
+		assert.deepStrictEqual(readerCardSettings({}), {}, 'a card made before the settings existed keeps none');
+		assert.deepStrictEqual(
+			readerCardSettings({ readerSpeechModel: ' tts-1 ', readerSpeechProvider: ' custom-openai ', readerSpeechCredentialId: ' c9 ', readerVoice: ' nova ', readerMakeTicketType: ' issue ' }),
+			{ speechModel: 'tts-1', speechProvider: 'custom-openai', speechCredentialId: 'c9', voice: 'nova', makeTicketType: 'issue' },
+			'the picked values are kept, trimmed');
+		assert.deepStrictEqual(
+			readerCardSettings({ readerSpeechModel: '   ', readerVoice: '', readerMakeTicketType: undefined }),
+			{},
+			'a blank setting is the same as no setting: the default applies');
+		assert.strictEqual(READER_DEFAULT_MAKE_TICKET_TYPE, 'task', 'Make ticket creates Task when the card picked none');
 	});
 
 	test('readerSourceLabel names the document and the page', () => {

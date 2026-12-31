@@ -132,7 +132,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ReaderWidget } from '../../reader/browser/readerWidget.js';
-import { parseReaderCardValue, stringifyReaderCardValue } from '../../reader/common/reader.js';
+import { parseReaderCardValue, stringifyReaderCardValue, readerCardSettings } from '../../reader/common/reader.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -16393,6 +16393,12 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const stored = parseReaderCardValue(card.getAttribute('data-reader-json') || '');
+			// DEMOW-0159: the card's own settings (Speech Model, Voice, Make ticket creates) are read from its
+			// structure field (the Freestyle schema, else the template module). A card without those keys (made
+			// before the settings existed) gets the empty settings: the defaults apply, as before.
+			const readerFieldId = card.getAttribute('data-field-id') || '';
+			const readerSchemaFields: readonly ICustomField[] = this._freestyleSchema?.fields ?? this._lastCustomModule?.fields ?? [];
+			const readerSchemaField = readerSchemaFields.find(f => (readerFieldId && f.id === readerFieldId) || f.label === fieldKey);
 			const widget = new ReaderWidget(mount, {
 				ticketFolder,
 				workspaceRoot,
@@ -16405,6 +16411,7 @@ ${rawErr}
 				logService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(ILogService)); } catch { return undefined!; } })(),
 				themeService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(IThemeService)); } catch { return undefined!; } })(),
 				fileDialogService: this._fileDialogService,
+				settings: readerCardSettings(readerSchemaField),
 				onSave: value => {
 					const str = stringifyReaderCardValue(value);
 					card.setAttribute('data-reader-json', str);
@@ -27942,6 +27949,14 @@ ${rawErr}
 					))));
 				} else if (fType === 'reader') {
 					const readerValue = parseReaderCardValue(v);
+					// DEMOW-0159: the "..." button of the card, like every other card: "Component settings..." opens
+					// the Reader settings (Speech Model, Voice, Make ticket creates). It is shown only when this card
+					// has a settings target (a Freestyle ticket, else a template with this component); the shared click
+					// handler for .acc-card-menu-btn opens its menu.
+					const readerCardFieldId = textOf(fieldItem.id || '');
+					const readerCardMenuBtn = this._componentSettingsMenuItem(readerCardFieldId)
+						? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-id': readerCardFieldId }, 'acc-card-menu-btn')
+						: undefined;
 					customFieldsContent.push(part(['sectionCards', 'readerPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card reader-primitive-card${stepCardClass}`, 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'reader', 'data-field-key': textOf(rawKey), 'data-reader-json': textOf(stringifyReaderCardValue(readerValue)), style: 'background: rgba(56, 189, 248, 0.04); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-height: 560px;' },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
@@ -27950,7 +27965,9 @@ ${rawErr}
 									'READER'
 								)
 							),
-							...stepBadge()
+							$('div', { style: 'flex: 1;' }),
+							...stepBadge(),
+							...(readerCardMenuBtn ? [readerCardMenuBtn] : [])
 						))),
 						part(['customFieldView', 'customFieldViews', 'readerCardMountHost'], $('div.reader-card-mount', { style: 'flex: 1; min-height: 480px; display: flex; flex-direction: column;' }))
 					))));

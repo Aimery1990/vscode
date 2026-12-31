@@ -189,8 +189,14 @@ async function buildView(doc: Document, numPages: number, state: { page?: number
 	// container, a stand-in node answers `queryAll`, both are read below.
 	const body = doc.body as { appendChild(node: unknown): unknown };
 	const make = (doc as { __readerShimMake?: (tag: string) => unknown }).__readerShimMake;
-	const container = (typeof make === 'function' ? make('div') : doc.createElement('div')) as HTMLElement;
-	body.appendChild(container);
+	// A document that can make a node makes it: under the project's browser test page that is a real <div>, so the
+	// view is built in the page and the cases read it with querySelectorAll. A plain-object document (a Node unit
+	// entry) takes the stand-in element the test entry put on it, which answers queryAll instead. A body that takes
+	// no node at all only loses the attachment; the view still builds its tree in the container.
+	const container = (typeof (doc as { createElement?: unknown }).createElement === 'function'
+		? doc.createElement('div')
+		: (typeof make === 'function' ? make('div') : doc.createElement('div'))) as HTMLElement;
+	try { body.appendChild(container); } catch { /* a runner whose body takes no node */ }
 	store.add(toDisposable(() => (container as { remove?(): void }).remove?.()));
 	// the view reads the pdfjs library from the window; the fake hands out the fake document
 	(mainWindow as unknown as { pdfjsLib?: unknown }).pdfjsLib = { getDocument: () => ({ promise: Promise.resolve(fakePdf(numPages)) }), renderTextLayer: undefined };
@@ -210,8 +216,10 @@ async function buildView(doc: Document, numPages: number, state: { page?: number
 	viewState['setPdfZoom'] = (zoom: number) => { counts.zoom++; return setZoom.call(view, zoom); };
 	const pickAll = (node: { querySelectorAll?(s: string): unknown[]; queryAll?(s: string): unknown[] }, selector: string): HTMLElement[] => {
 		const byReal = node.querySelectorAll?.(selector);
-		if (Array.isArray(byReal) && byReal.length > 0) {
-			return byReal as HTMLElement[]; // a real browser page answers querySelectorAll with its nodes
+		// a real browser page answers querySelectorAll with a NodeList (it has a length, it is no Array), a bare
+		// node answers queryAll with an Array; both are read here
+		if (byReal && typeof (byReal as { length?: unknown }).length === 'number') {
+			return Array.from(byReal as ArrayLike<HTMLElement>);
 		}
 		return (node.queryAll?.(selector) ?? []) as HTMLElement[]; // a bare node answers queryAll (the stand-in)
 	};
