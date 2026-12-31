@@ -8,7 +8,8 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
-import { databaseAddressProblem, DatabaseKind, databaseKindOf, databaseLabel, DatabaseSsl, formatDatabaseAddress, IDatabaseAddress, isNetworkAddress, parseDatabaseAddress, SERVER_DATABASES, ServerDatabaseKind, serverDatabaseInfo } from '../../../../platform/databases/common/databaseAddress.js';
+import { databaseAddressProblem, DatabaseKind, databaseKindOf, databaseLabel, DatabaseSsl, DEFAULT_SSH_PORT, formatDatabaseAddress, formatSshServer, IDatabaseAddress, isNetworkAddress, ISshServer, parseDatabaseAddress, parseSshServer, SERVER_DATABASES, ServerDatabaseKind, serverDatabaseInfo, SshSignIn } from '../../../../platform/databases/common/databaseAddress.js';
+import type { ISshHostKey } from '../../../../platform/databases/common/databases.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -33,11 +34,11 @@ export class ResultBox {
 
 	constructor(private readonly clipboardService: IClipboardService) { }
 
-	show(kind: 'info' | 'busy' | 'ok' | 'error', text: string): void {
+	show(kind: 'info' | 'busy' | 'ok' | 'error', text: string, action?: HTMLElement): void {
 		clearNode(this.element);
 		this.element.dataset.state = kind;
 		const symbol = kind === 'busy' ? ThemeIcon.modify(Codicon.loading, 'spin') : kind === 'ok' ? Codicon.pass : kind === 'error' ? Codicon.error : Codicon.info;
-		append(this.element, icon(symbol), $('div.db-result-text', undefined, text));
+		append(this.element, icon(symbol), $('div.db-result-text', undefined, text), ...(action ? [action] : []));
 		if (kind === 'error') {
 			const copy = append(this.element, copyIconButton('acc-icon-btn', 'Copy the whole message'));
 			copy.onclick = () => this.clipboardService.writeText(text).then(() => showCopied(copy), () => showCopied(copy, false));
@@ -79,7 +80,8 @@ export interface IDatabaseConnectionChoice {
 	readonly drafts: Record<string, string>;
 }
 
-type ServerForm = { host: string; port: string; database: string; user: string; ssl: DatabaseSsl; caFile: string; password: string };
+type ServerForm = { host: string; port: string; database: string; user: string; ssl: DatabaseSsl; caFile: string; password: string; ssh: SshForm };
+type SshForm = { on: boolean; host: string; port: string; user: string; signIn: SshSignIn; keyFile: string; secret: string };
 
 const SQLITE_FILTERS = [{ name: 'SQLite Database', extensions: ['sqlite', 'db', 'sqlite3'] }, { name: 'All Files', extensions: ['*'] }];
 
@@ -90,16 +92,18 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 	}));
 
 	let sqlitePath = databaseKindOf(input.dbPath) === 'sqlite' ? input.dbPath : input.drafts?.sqlite ?? '';
+	const sshFormOf = (s: ISshServer | undefined, on: boolean): SshForm => ({ on, host: s?.host ?? '', port: String(s?.port ?? DEFAULT_SSH_PORT), user: s?.user ?? '', signIn: s?.signIn ?? 'key', keyFile: s?.keyFile ?? '', secret: '' });
 	const forms = new Map<ServerDatabaseKind, ServerForm>();
 	for (const { kind, defaultPort } of SERVER_DATABASES) {
 		const a = parseDatabaseAddress(databaseKindOf(input.dbPath) === kind ? input.dbPath : input.drafts?.[kind])?.address;
-		forms.set(kind, { host: a?.host ?? '', port: String(a?.port ?? defaultPort), database: a?.database ?? '', user: a?.user ?? '', ssl: a?.ssl ?? 'off', caFile: a?.caFile ?? '', password: '' });
+		forms.set(kind, { host: a?.host ?? '', port: String(a?.port ?? defaultPort), database: a?.database ?? '', user: a?.user ?? '', ssl: a?.ssl ?? 'off', caFile: a?.caFile ?? '', password: '', ssh: sshFormOf(a?.ssh ?? parseSshServer(input.drafts?.ssh), Boolean(a?.ssh)) });
 	}
 	let kind = input.kind ?? databaseKindOf(input.dbPath);
 
+	const sshOf = (s: SshForm): ISshServer => ({ host: s.host.trim(), port: Number(s.port), user: s.user.trim(), signIn: s.signIn, ...(s.signIn === 'key' && s.keyFile.trim() ? { keyFile: s.keyFile.trim() } : {}) });
 	const addressOf = (k: ServerDatabaseKind): IDatabaseAddress => {
 		const f = forms.get(k)!;
-		return { kind: k, host: f.host.trim(), port: Number(f.port), database: f.database.trim(), user: f.user.trim(), ssl: f.ssl, ...(f.caFile.trim() ? { caFile: f.caFile.trim() } : {}) };
+		return { kind: k, host: f.host.trim(), port: Number(f.port), database: f.database.trim(), user: f.user.trim(), ssl: f.ssl, ...(f.caFile.trim() ? { caFile: f.caFile.trim() } : {}), ...(f.ssh.on ? { ssh: sshOf(f.ssh) } : {}) };
 	};
 	const isFilledIn = (k: ServerDatabaseKind) => { const f = forms.get(k)!; return Boolean(f.host.trim() || f.user.trim() || f.database.trim()); };
 
@@ -114,6 +118,19 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 		append(typeSelect, $('option', { value: k }, databaseLabel(k)));
 	}
 	const form = $('div.db-form');
+	/** The two pages of a server connection. */
+	let page: 'database' | 'ssh' = 'database';
+	const databasePage = $<HTMLButtonElement>('button', { type: 'button', 'data-db-page': 'database' }, 'Database');
+	const sshPage = $<HTMLButtonElement>('button', { type: 'button', 'data-db-page': 'ssh' });
+	const pages = $('div.acc-segment.db-pages', { role: 'group', 'aria-label': 'Connection settings' }, databasePage, sshPage);
+	const paintPages = () => {
+		pages.style.visibility = kind === 'sqlite' ? 'hidden' : '';
+		databasePage.setAttribute('aria-pressed', String(page === 'database'));
+		sshPage.setAttribute('aria-pressed', String(page === 'ssh'));
+		sshPage.textContent = `SSH Tunnel: ${kind !== 'sqlite' && forms.get(kind)!.ssh.on ? 'On' : 'Off'}`;
+	};
+	databasePage.onclick = () => { page = 'database'; draw(); };
+	sshPage.onclick = () => { page = 'ssh'; draw(); };
 
 	const textInput = (field: string, value: string, placeholder: string, onInput: (value: string) => void, type = 'text'): HTMLInputElement => {
 		const el = $<HTMLInputElement>('input.acc-input', { type, placeholder, spellcheck: 'false', autocomplete: 'off', 'data-db-field': field });
@@ -186,7 +203,7 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 			const a = parsed.address;
 			// MySQL and MariaDB share addresses: a mysql:// address does not change MariaDB to MySQL
 			const to = a.kind === 'mysql' && k === 'mariadb' ? k : a.kind;
-			forms.set(to, { host: a.host, port: String(a.port), database: a.database, user: a.user, ssl: a.ssl, caFile: a.caFile ?? '', password: parsed.password ?? '' });
+			forms.set(to, { host: a.host, port: String(a.port), database: a.database, user: a.user, ssl: a.ssl, caFile: a.caFile ?? '', password: parsed.password ?? '', ssh: a.ssh ? sshFormOf(a.ssh, true) : { ...f.ssh } });
 			kind = to;
 			typeSelect.value = to;
 			changed();
@@ -213,10 +230,90 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 		return note;
 	};
 
+	const drawSsh = (k: ServerDatabaseKind) => {
+		const s = forms.get(k)!.ssh;
+		const target = () => formatDatabaseAddress({ ...addressOf(k), ssh: sshOf(s) });
+
+		const on = $<HTMLInputElement>('input', { type: 'checkbox', 'data-db-field': 'ssh-on' });
+		on.checked = s.on;
+		on.onchange = () => { s.on = on.checked; changed(); paintPages(); paint(); };
+		const edit = (field: 'host' | 'port' | 'user' | 'keyFile' | 'secret') => (value: string) => { s[field] = value; void showSaved(); };
+		const host = textInput('ssh-host', s.host, 'bastion.example.com', edit('host'));
+		const port = textInput('ssh-port', s.port, String(DEFAULT_SSH_PORT), edit('port'));
+		const user = textInput('ssh-user', s.user, '', edit('user'));
+		const signIn = $<HTMLSelectElement>('select', { 'data-db-field': 'ssh-signin' },
+			$('option', { value: 'key' }, 'Key file'),
+			$('option', { value: 'agent' }, 'SSH agent of this computer'),
+			$('option', { value: 'password' }, 'Password'));
+		signIn.value = s.signIn;
+		const keyFile = textInput('ssh-key', s.keyFile, 'For example ~/.ssh/id_ed25519', edit('keyFile'));
+		const chooseKey = accButton('Choose File', 'secondary', { icon: Codicon.folderOpened });
+		chooseKey.onclick = async () => {
+			const uris = await fileDialogs.showOpenDialog({ canSelectFiles: true, canSelectFolders: false, canSelectMany: false, title: 'Choose a Private SSH Key File' });
+			if (uris?.[0]) {
+				keyFile.value = s.keyFile = uris[0].fsPath;
+				void showSaved();
+				changed();
+			}
+		};
+		const secret = textInput('ssh-secret', s.secret, '', edit('secret'), 'password');
+		const eye = accIconButton(Codicon.eye, 'Show or hide the password');
+		eye.onclick = () => { secret.type = secret.type === 'password' ? 'text' : 'password'; };
+		const secretField = accField('Password', $('div.db-row', undefined, secret, eye));
+		const forget = accLink('Forget the saved password', () => { void connections.saveSshSecret(target(), '').then(showSaved); });
+		const known = $('span.db-ssh-key', { 'data-db-field': 'ssh-known' });
+		const forgetKey = accLink('Forget This Key', () => { void connections.setKnownSshHostKey(target(), undefined).then(() => { changed(); return showSaved(); }); }, 'The next test shows the key of the server again and asks whether you trust it');
+		const showSaved = async () => {
+			const asked = target();
+			const [saved, hostKey] = await Promise.all([connections.hasSshSecret(asked), connections.knownSshHostKey(asked)]);
+			if (asked === target()) {
+				secret.placeholder = s.signIn === 'agent' ? 'Not needed' : saved ? 'Saved on this computer' : s.signIn === 'key' ? 'Only if the key file has one' : 'Not saved on this computer yet';
+				forget.style.visibility = saved ? '' : 'hidden';
+				known.textContent = hostKey ? `Trusted key: ${hostKey.type} ${hostKey.fingerprint}` : 'No key of this server is trusted yet. Test Connection shows it and asks you.';
+				known.title = known.textContent;
+				forgetKey.style.visibility = hostKey ? '' : 'hidden';
+			}
+		};
+		forget.style.visibility = forgetKey.style.visibility = 'hidden';
+		const paint = () => {
+			host.disabled = port.disabled = user.disabled = signIn.disabled = !s.on;
+			keyFile.disabled = chooseKey.disabled = !s.on || s.signIn !== 'key';
+			secret.disabled = eye.disabled = !s.on || s.signIn === 'agent';
+			secretField.firstChild!.textContent = s.signIn === 'key' ? 'Passphrase of the key file' : 'Password';
+		};
+		signIn.onchange = () => {
+			s.signIn = signIn.value === 'agent' ? 'agent' : signIn.value === 'password' ? 'password' : 'key';
+			// a passphrase is not the password of the server
+			s.secret = secret.value = '';
+			paint();
+			void showSaved();
+			changed();
+		};
+		append(form,
+			$('label.db-row', undefined, on, $('span', undefined, 'Connect through an SSH server')),
+			$('div.db-note.db-note-wrap', undefined, 'For a database that is only reachable from another computer. Host and port on the Database page are then as the SSH server sees them: "localhost" is the SSH server itself.'),
+			$('div.db-row', undefined,
+				$('div.db-grow', undefined, accField('SSH host', host)),
+				$('div.db-port', undefined, accField('Port', port))),
+			$('div.db-row', undefined,
+				$('div.db-grow', undefined, accField('SSH user', user)),
+				$('div.db-grow', undefined, accField('Sign in with', accSelectWrap(signIn)))),
+			$('div.db-row', undefined,
+				$('div.db-grow', undefined, accField('Private key file', $('div.db-row', undefined, keyFile, chooseKey))),
+				$('div.db-grow', undefined, secretField)),
+			$('div.db-note.db-row', undefined, $('span', undefined, 'Kept only in the encrypted storage of this computer. Of the key file only its path is stored.'), forget),
+			$('div.db-note.db-row', undefined, known, forgetKey));
+		paint();
+		void showSaved();
+	};
+
 	const draw = (message = '') => {
 		clearNode(form);
+		paintPages();
 		if (kind === 'sqlite') {
 			drawSqlite();
+		} else if (page === 'ssh') {
+			drawSsh(kind);
 		} else {
 			drawServer(kind).textContent = message;
 		}
@@ -233,6 +330,20 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 	};
 
 	const testButton = accButton('Test Connection', 'secondary', { icon: Codicon.debugDisconnect, attrs: { 'data-db-action': 'test' } });
+	/** The person decides whether an SSH server that was never seen is the right one; only then something is sent to it. */
+	const askToTrust = (target: string, ssh: ISshServer, key: ISshHostKey) => {
+		const trust = accButton('Trust This Server', 'primary', { small: true, attrs: { 'data-db-action': 'trust' } });
+		trust.onclick = async () => {
+			trust.disabled = true;
+			await connections.setKnownSshHostKey(target, key);
+			if (page === 'ssh' && kind !== 'sqlite') {
+				draw();
+			}
+			testButton.click();
+		};
+		result.show('info', `The SSH server ${ssh.host}:${ssh.port} is new for this computer. Nothing was sent to it yet. Is this its key?\n${key.type} ${key.fingerprint}\nThe administrator of the server can tell you.`, trust);
+	};
+
 	testButton.onclick = async () => {
 		const wrong = problem() ?? (kind === 'sqlite' && !sqlitePath.trim() ? 'Fill in the SQLite file first.' : undefined);
 		if (wrong) {
@@ -258,9 +369,20 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 				text = res.success ? `Opened in ${seconds(since)}: ${(res.tableList?.length ?? 0) - views} table(s), ${views} view(s).` : res.error || 'The file could not be opened.';
 			}
 		} else {
-			const res = await connections.test(formatDatabaseAddress(addressOf(kind)), forms.get(kind)!.password || undefined);
+			const f = forms.get(kind)!;
+			const address = addressOf(kind);
+			const target = formatDatabaseAddress(address);
+			const res = await connections.test(target, { password: f.password, sshSecret: f.ssh.secret });
+			if (address.ssh && res.sshHostKey?.state === 'new') {
+				if (mine === testNumber) {
+					testButton.disabled = false;
+					askToTrust(target, address.ssh, res.sshHostKey);
+				}
+				return;
+			}
 			state = res.ok ? 'ok' : 'error';
-			text = res.ok ? `Connected in ${seconds(since)}: ${res.version ?? databaseLabel(kind)}.` : `Not connected (${seconds(since)}). ${res.error ?? ''}`;
+			text = res.ok ? `Connected in ${seconds(since)}${address.ssh ? ' through the SSH server' : ''}: ${res.version ?? databaseLabel(kind)}.`
+				: `${res.failedPart === 'ssh' ? 'SSH server: not connected. Database: not tried' : res.failedPart === 'database' ? 'SSH server: connected. Database: not connected' : 'Not connected'} (${seconds(since)}). ${res.error ?? ''}`;
 		}
 		if (mine === testNumber) {
 			testButton.disabled = false;
@@ -274,7 +396,7 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 		const save = accButton('Save', 'primary', { attrs: { 'data-db-action': 'save' } });
 		const frame = accDialogFrame({
 			icon: Codicon.database, title: 'Database Connection', className: 'db-dialog db-connection-dialog',
-			body: $('div', undefined, accField('Database type', accSelectWrap(typeSelect)), form, result.element),
+			body: $('div', undefined, accField('Database type', accSelectWrap(typeSelect)), pages, form, result.element),
 			footerStart: [testButton], footerEnd: [cancel, save], onClose: () => close()
 		});
 		const close = openOverlay(frame.element, false, () => { testNumber++; resolve(answer); });
@@ -294,11 +416,20 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 					drafts[k] = formatDatabaseAddress(addressOf(k));
 				}
 			}
+			// a switched off SSH server stays filled in for the next time
+			const kept = (kind === 'sqlite' ? [...forms.values()].map(f => f.ssh) : [forms.get(kind)!.ssh]).find(s => !s.on && s.host.trim());
+			if (kept) {
+				drafts.ssh = formatSshServer(sshOf(kept));
+			}
 			const dbPath = kind === 'sqlite' ? sqlitePath.trim() : formatDatabaseAddress(addressOf(kind));
 			const typed = kind === 'sqlite' ? '' : forms.get(kind)!.password;
+			const typedSsh = kind !== 'sqlite' && forms.get(kind)!.ssh.on ? forms.get(kind)!.ssh.secret : '';
 			try {
 				if (typed) {
 					await connections.savePassword(dbPath, typed);
+				}
+				if (typedSsh) {
+					await connections.saveSshSecret(dbPath, typedSsh);
 				}
 			} catch (err) {
 				result.show('error', `The password could not be saved in the encrypted storage. Original error: ${err instanceof Error ? err.message : String(err)}`);

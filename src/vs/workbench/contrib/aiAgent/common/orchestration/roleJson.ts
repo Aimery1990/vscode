@@ -67,6 +67,52 @@ export function listsIn(text: string, keys: readonly string[], first: string): I
 	return broken.length || Object.values(lists).some(l => l.length) ? { lists, broken } : undefined;
 }
 
+/**
+ * AI-123: what is left when neither of the two above can read a reply: every whole entry for which it is certain which list
+ * it is of, by its own words and by the list it stands in. `of`: the keys of the lists, and the word only an entry of that
+ * list has ('' for a list whose entries have none: there the name of the list has to stand right before them). An entry that
+ * stands in two lists is in none: whoever wrote it is asked again.
+ */
+export function entriesIn(text: string, of: Readonly<Record<string, string>>, first: string): Readonly<Record<string, readonly Record<string, unknown>[]>> | undefined {
+	const t = stripThinking(text);
+	const keys = Object.keys(of);
+	const marks = [...t.matchAll(new RegExp(`"(${keys.join('|')})"\\s*:\\s*\\[|\\{\\s*"${first}"\\s*:`, 'g'))];
+	const lists: Record<string, Record<string, unknown>[]> = {};
+	/** The list the text is in; undefined: not certain. */
+	let within: string | undefined;
+	for (const [i, m] of marks.entries()) {
+		let rest = t.slice(m.index, marks[i + 1]?.index);
+		if (m[1] !== undefined) {
+			within = m[1];
+			if (!of[within]) {
+				// (said a second time: the last one counts)
+				lists[within] = [];
+			}
+			rest = rest.slice(m[0].length);
+		} else {
+			const end = endOfObjectAt(rest);
+			if (end) {
+				const entry: Record<string, unknown> = JSON.parse(rest.slice(0, end));
+				const own = keys.filter(k => of[k] && entry[of[k]]);
+				const list = own.length ? own.length === 1 && (within === undefined || within === own[0]) ? own[0] : undefined : within !== undefined && !of[within] ? within : undefined;
+				if (list) {
+					(lists[list] ??= []).push(entry);
+				}
+			}
+			rest = rest.slice(end);
+		}
+		// (words, a bracket or a slip between two entries: the next one may be of another list)
+		within = /^[\s,]*$/.test(rest) ? within : undefined;
+	}
+	const inLists = new Map<string, Set<string>>();
+	for (const [k, entries] of Object.entries(lists)) {
+		entries.forEach(e => inLists.set(String(e[first]), (inLists.get(String(e[first])) ?? new Set()).add(k)));
+	}
+	// (only a number names one certain entry: "none" may be said of many)
+	const sure = Object.entries(lists).map(([k, entries]) => [k, entries.filter(e => !/\d/.test(String(e[first])) || inLists.get(String(e[first]))!.size === 1)] as const).filter(([, entries]) => entries.length);
+	return sure.length ? Object.fromEntries(sure) : undefined;
+}
+
 /** Where the object ends that the text begins with; 0: it is none. */
 function endOfObjectAt(text: string): number {
 	for (let end = text.startsWith('{') ? text.indexOf('}') : -1; end >= 0; end = text.indexOf('}', end + 1)) {

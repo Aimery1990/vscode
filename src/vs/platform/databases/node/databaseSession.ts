@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { Duplex } from 'stream';
 import { IDatabaseRows, IDatabaseStatement, IDatabaseTableInfo, IDatabaseTableName } from '../common/databases.js';
 import { IDatabaseAddress } from '../common/databaseAddress.js';
 
@@ -23,6 +24,8 @@ export interface IDatabaseSessionOptions {
 	readonly exactCountRows: number | undefined;
 	/** Gets, before connecting, what closes the connection at once. */
 	readonly onDestroyer: (destroy: () => void) => void;
+	/** Set: the database is reached over this instead of a network connection of its own (an SSH tunnel). */
+	readonly openStream?: () => Promise<Duplex>;
 }
 
 export interface IStatementOutcome {

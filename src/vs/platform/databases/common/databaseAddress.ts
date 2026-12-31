@@ -14,6 +14,19 @@ export type ServerDatabaseKind = Exclude<DatabaseKind, 'sqlite'>;
 /** `on`: encrypted, the certificate is not checked; `verify`: encrypted and the certificate must be valid. */
 export type DatabaseSsl = 'off' | 'on' | 'verify';
 
+/** How the SSH server is signed in to. The secret (password, or passphrase of the key file) is never part of an address. */
+export type SshSignIn = 'key' | 'agent' | 'password';
+
+/** CI-316: the SSH server the connection goes through; `host` of the database is then as that server sees it. */
+export interface ISshServer {
+	readonly host: string;
+	readonly port: number;
+	readonly user: string;
+	readonly signIn: SshSignIn;
+	/** `key`: the path of the private key file. */
+	readonly keyFile?: string;
+}
+
 export interface IDatabaseAddress {
 	readonly kind: ServerDatabaseKind;
 	readonly host: string;
@@ -23,6 +36,7 @@ export interface IDatabaseAddress {
 	readonly ssl: DatabaseSsl;
 	/** `verify`: a certificate file (PEM) to trust besides the known authorities. */
 	readonly caFile?: string;
+	readonly ssh?: ISshServer;
 }
 
 export interface IServerDatabaseInfo {
@@ -44,6 +58,8 @@ export function serverDatabaseInfo(kind: ServerDatabaseKind): IServerDatabaseInf
 export function databaseLabel(kind: DatabaseKind): string {
 	return kind === 'sqlite' ? 'SQLite' : serverDatabaseInfo(kind).label;
 }
+
+export const DEFAULT_SSH_PORT = 22;
 
 const KIND_BY_SCHEME: Readonly<Record<string, ServerDatabaseKind>> = {
 	postgres: 'postgres',
@@ -176,6 +192,7 @@ export function parseDatabaseAddress(text: string | undefined): IParsedDatabaseA
 	const port = Number(hostPort[2]) || serverDatabaseInfo(kind).defaultPort;
 	let ssl: DatabaseSsl | undefined;
 	let caFile: string | undefined;
+	const sshSettings = new Map<string, string>();
 	const ignored: string[] = [];
 	for (const pair of (parts[3] ?? '').split('&')) {
 		if (!pair) {
@@ -190,6 +207,8 @@ export function parseDatabaseAddress(text: string | undefined): IParsedDatabaseA
 			ssl = ssl && isWeakerSsl(asSsl, ssl) ? ssl : asSsl;
 		} else if (/^(ca|sslrootcert|sslca|ssl-ca)$/i.test(name)) {
 			caFile = value.trim() || undefined;
+		} else if (/^ssh(auth|key)?$/i.test(name)) {
+			sshSettings.set(name.toLowerCase(), value.trim());
 		} else if (PASSWORD_PARAM.test(name)) {
 			password = password || value;
 		} else if (/^(user|username)$/i.test(name)) {
@@ -198,11 +217,57 @@ export function parseDatabaseAddress(text: string | undefined): IParsedDatabaseA
 			ignored.push(name);
 		}
 	}
+	const ssh = readSshServer(sshSettings);
 	return {
-		address: { kind, host, port, database: decode(parts[2] ?? '').trim(), user: user.trim(), ssl: ssl ?? 'off', ...(caFile ? { caFile } : {}) },
+		address: { kind, host, port, database: decode(parts[2] ?? '').trim(), user: user.trim(), ssl: ssl ?? 'off', ...(caFile ? { caFile } : {}), ...(ssh ? { ssh } : {}) },
 		...(password ? { password } : {}),
 		ignored
 	};
+}
+
+function readSshServer(settings: ReadonlyMap<string, string>): ISshServer | undefined {
+	const target = settings.get('ssh');
+	if (!target) {
+		return undefined;
+	}
+	const at = target.lastIndexOf('@');
+	// `user:password@host` is read, the password is dropped
+	const user = at < 0 ? '' : target.slice(0, at).split(':')[0];
+	const m = /^(\[[^\]]*\]|[^:]*)(?::(\d+))?$/.exec(target.slice(at + 1));
+	const auth = settings.get('sshauth');
+	const signIn: SshSignIn = auth === 'agent' || auth === 'password' ? auth : 'key';
+	const keyFile = signIn === 'key' ? settings.get('sshkey') : undefined;
+	return { host: (m?.[1] ?? '').replace(/^\[|\]$/g, '').trim(), port: Number(m?.[2]) || DEFAULT_SSH_PORT, user: user.trim(), signIn, ...(keyFile ? { keyFile } : {}) };
+}
+
+const hostPortText = (host: string, port: number) => `${host.includes(':') ? `[${host}]` : host}:${port}`;
+
+/** The SSH server as settings of an address; also how a switched off tunnel is kept for later. */
+export function formatSshServer(ssh: ISshServer): string {
+	return [
+		`ssh=${encodeURIComponent(`${ssh.user ? `${ssh.user}@` : ''}${hostPortText(ssh.host, ssh.port)}`)}`,
+		`sshauth=${ssh.signIn}`,
+		ssh.signIn === 'key' && ssh.keyFile ? `sshkey=${encodeURIComponent(ssh.keyFile)}` : ''
+	].filter(Boolean).join('&');
+}
+
+export function parseSshServer(text: string | undefined): ISshServer | undefined {
+	return parseDatabaseAddress(`postgres://h/d?${text ?? ''}`)?.address.ssh;
+}
+
+/** Whose secret it is: another SSH server, user or key file never gets it. */
+export function sshSecretKey(ssh: ISshServer): string {
+	return `anyagent.database.ssh:${formatSshServer({ ...ssh, host: ssh.host.toLowerCase() })}`;
+}
+
+/** Whose identity it is. */
+export function sshHostKeyKey(ssh: ISshServer): string {
+	return `anyagent.database.sshhost:${hostPortText(ssh.host.toLowerCase(), ssh.port)}`;
+}
+
+/** `ops@bastion.example.com:22` */
+export function describeSshServer(ssh: ISshServer): string {
+	return `${ssh.user ? `${ssh.user}@` : ''}${hostPortText(ssh.host, ssh.port)}`;
 }
 
 /** The address as it is stored and shown: never with a password. */
@@ -210,7 +275,8 @@ export function formatDatabaseAddress(a: IDatabaseAddress): string {
 	const host = a.host.includes(':') ? `[${a.host}]` : encodeURIComponent(a.host);
 	const query = [
 		a.ssl !== 'off' ? `ssl=${a.ssl}` : '',
-		a.ssl !== 'off' && a.caFile ? `ca=${encodeURIComponent(a.caFile)}` : ''
+		a.ssl !== 'off' && a.caFile ? `ca=${encodeURIComponent(a.caFile)}` : '',
+		a.ssh ? formatSshServer(a.ssh) : ''
 	].filter(Boolean).join('&');
 	return `${a.kind}://${a.user ? `${encodeURIComponent(a.user)}@` : ''}${host}:${a.port}/${encodeURIComponent(a.database)}${query ? `?${query}` : ''}`;
 }
@@ -222,14 +288,17 @@ export function safeDatabaseTarget(target: string | undefined): string {
 	return parsed ? formatDatabaseAddress(parsed.address) : text;
 }
 
-/** Whose password it is: another server, port, database or user never gets it. SSL is not part (see isWeakerSsl). */
+/**
+ * Whose password it is: another server, port, database or user never gets it. SSL is not part (see isWeakerSsl). Behind
+ * another SSH server the same host name (`localhost`) is another database server.
+ */
 export function databasePasswordKey(a: IDatabaseAddress): string {
-	return `anyagent.database.password:${formatDatabaseAddress({ ...a, host: a.host.toLowerCase(), ssl: 'off', caFile: undefined })}`;
+	return `anyagent.database.password:${formatDatabaseAddress({ ...a, host: a.host.toLowerCase(), ssl: 'off', caFile: undefined, ssh: undefined })}${a.ssh ? `|${hostPortText(a.ssh.host.toLowerCase(), a.ssh.port)}` : ''}`;
 }
 
 /** Short text for a status line: `ann@db.example.com:5432/shop`. */
 export function describeDatabaseAddress(a: IDatabaseAddress): string {
-	return `${a.user ? `${a.user}@` : ''}${a.host}:${a.port}${a.database ? `/${a.database}` : ''}`;
+	return `${a.user ? `${a.user}@` : ''}${a.host}:${a.port}${a.database ? `/${a.database}` : ''}${a.ssh ? ` via ${describeSshServer(a.ssh)}` : ''}`;
 }
 
 /** What is missing before a connection can be tried, in plain words. */
@@ -242,7 +311,17 @@ export function databaseAddressProblem(a: IDatabaseAddress): string | undefined 
 	if (missing.length > 0) {
 		return `Fill in ${missing.join(', ')} first.`;
 	}
-	return a.port > 0 && a.port < 65536 ? undefined : 'The port must be a number from 1 to 65535.';
+	if (!(a.port > 0 && a.port < 65536)) {
+		return 'The port must be a number from 1 to 65535.';
+	}
+	if (!a.ssh) {
+		return undefined;
+	}
+	const missingSsh = [a.ssh.host ? '' : 'Host', a.ssh.user ? '' : 'User', a.ssh.signIn !== 'key' || a.ssh.keyFile ? '' : 'Key file'].filter(Boolean);
+	if (missingSsh.length > 0) {
+		return `Fill in ${missingSsh.join(', ')} of the SSH server first.`;
+	}
+	return a.ssh.port > 0 && a.ssh.port < 65536 ? undefined : 'The port of the SSH server must be a number from 1 to 65535.';
 }
 
 /** `text` without the password, also in its percent-encoded forms. */

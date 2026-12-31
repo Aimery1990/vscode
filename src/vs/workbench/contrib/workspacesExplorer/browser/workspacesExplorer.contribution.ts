@@ -56,6 +56,8 @@ import './tools/ticketTools.contribution.js';
 import './workspaceRequestInbox.contribution.js';
 import './tools/aiToolDevInvoke.contribution.js';
 import './ticketSummary.contribution.js';
+import { IWorkspaceGitService } from '../common/workspaceGit.js';
+import { WorkspaceGitService } from '../common/workspaceGitService.js';
 import './ticketPageFind.contribution.js';
 // CI-242: renamed Freestyle cards keep their values (registers the structure save handler)
 import './ticketCardValueKeys.js';
@@ -63,6 +65,7 @@ import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/edit
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 
 // 1. Register Singleton Service
+registerSingleton(IWorkspaceGitService, WorkspaceGitService, InstantiationType.Delayed); // CI-324
 registerSingleton(IWorkspacesExplorerService, WorkspacesExplorerService, InstantiationType.Delayed);
 registerSingleton(ITicketMentionService, TicketMentionService, InstantiationType.Delayed);
 

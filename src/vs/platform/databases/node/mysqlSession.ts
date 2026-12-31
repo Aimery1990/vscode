@@ -2,7 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isIP } from 'net';
 import type { Connection, FieldPacket, QueryOptions } from 'mysql2';
+import { databaseLabel } from '../common/databaseAddress.js';
 import { DATABASE_EXACT_COUNT_ROWS, DATABASE_MAX_RESULT_ROWS, IDatabaseColumn, IDatabaseRows, IDatabaseStatement, IDatabaseTableInfo } from '../common/databases.js';
 import { columnValueKind, isSqlNumberText, joinTableName, quoteServerIdent, splitTableName } from '../common/sqlDialect.js';
 import { PlainDatabaseError } from './databaseErrors.js';
@@ -26,6 +28,10 @@ interface IRelation {
 export async function openMySqlSession(options: IDatabaseSessionOptions): Promise<IDatabaseSession> {
 	const { address: a } = options;
 	const kind = a.kind === 'mariadb' ? 'mariadb' as const : 'mysql' as const;
+	if (a.ssl === 'verify' && isIP(a.host)) {
+		// mysql2 would compare the certificate with the name "localhost" then
+		throw new PlainDatabaseError(`The certificate of a ${databaseLabel(kind)} server can only be checked when the host is a name, not the IP address ${a.host}. Fill in the host name the certificate was made for, or set SSL to "On" (encrypted, without checking the certificate).`);
+	}
 	const mysql = await import('mysql2');
 	const settings = {
 		host: a.host, port: a.port, user: a.user, password: options.password ?? '', ...(a.database ? { database: a.database } : {}),
@@ -38,11 +44,12 @@ export async function openMySqlSession(options: IDatabaseSessionOptions): Promis
 		// without SSL the server's key is asked for only on this computer: on a network somebody could send another key and read the password
 		allowPublicKeyRetrieval: a.ssl === 'off' && /^(localhost|127(\.\d+){3}|::1)$/i.test(a.host)
 	};
-	const connection: Connection = mysql.createConnection(settings);
+	const overTunnel = async () => options.openStream ? { stream: await options.openStream() } : {};
+	const connection: Connection = mysql.createConnection({ ...settings, ...await overTunnel() });
 	let lost: Error | undefined;
-	connection.on('error', err => { lost = err; });
-	// mysql2 leaves a waiting query without an answer when its connection is destroyed
+	// mysql2 leaves a waiting query without an answer when its connection is destroyed or breaks
 	let end: (err: Error) => void = () => { };
+	connection.on('error', err => { lost = err; end(err); });
 	const ended = new Promise<never>((_, reject) => { end = reject; });
 	ended.catch(() => { });
 	const destroy = () => {
@@ -228,7 +235,7 @@ export async function openMySqlSession(options: IDatabaseSessionOptions): Promis
 		},
 		destroy,
 		async stopStatement() {
-			const other = mysql.createConnection(settings);
+			const other = mysql.createConnection({ ...settings, ...await overTunnel() });
 			other.on('error', () => { });
 			await new Promise<void>((resolve, reject) => other.query(`KILL QUERY ${Number(connection.threadId)}`, err => err ? reject(err) : resolve())).finally(() => other.destroy());
 		}

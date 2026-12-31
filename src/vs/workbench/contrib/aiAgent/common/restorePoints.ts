@@ -82,6 +82,8 @@ export interface IRestoreTry {
 	readonly files: readonly string[];
 	/** Whose work is taken away for the try, for the user. None: a test runs once more. */
 	readonly work?: string;
+	/** AI-120: a try that may leave nothing. The files are as it left them at `before`, and go to what they were before it at `after`. */
+	readonly isBack?: true;
 }
 
 /** Who else worked on a file, up to one moment. */

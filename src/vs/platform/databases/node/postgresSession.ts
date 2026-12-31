@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { checkServerIdentity, type PeerCertificate } from 'tls';
 import type { Client, QueryArrayConfig, QueryArrayResult } from 'pg';
 import { DATABASE_EXACT_COUNT_ROWS, DATABASE_MAX_RESULT_ROWS, IDatabaseColumn, IDatabaseRows, IDatabaseTableInfo } from '../common/databases.js';
 import { joinTableName, quoteServerIdent, splitTableName } from '../common/sqlDialect.js';
@@ -32,16 +33,24 @@ interface IRelation {
 export async function openPostgresSession(options: IDatabaseSessionOptions): Promise<IDatabaseSession> {
 	const { address: a, password } = options;
 	const pg = await import('pg');
+	const overTunnel = async () => {
+		const stream = await options.openStream?.();
+		return stream ? { stream: () => stream } : {};
+	};
 	const connection = {
 		host: a.host, port: a.port, database: a.database, user: a.user,
 		// a function: the driver must not look for another password (PGPASSWORD, ~/.pgpass) when there is none
 		password: () => password ?? '',
-		ssl: a.ssl === 'off' ? false : { rejectUnauthorized: a.ssl === 'verify', ...(options.ca ? { ca: options.ca } : {}) },
+		ssl: a.ssl === 'off' ? false : {
+			rejectUnauthorized: a.ssl === 'verify', ...(options.ca ? { ca: options.ca } : {}),
+			// a tunnel has no host name of its own to compare the certificate with
+			...(options.openStream ? { checkServerIdentity: (_: string, cert: PeerCertificate) => checkServerIdentity(a.host, cert) } : {})
+		},
 		connectionTimeoutMillis: options.connectTimeoutMs,
 		application_name: 'AnyAgent',
 		types: cellTypes as never
 	};
-	const client: Client = new pg.Client(connection);
+	const client: Client = new pg.Client({ ...connection, ...await overTunnel() });
 	const socket = () => (client as unknown as { connection?: { stream?: { destroy?(): void } } }).connection?.stream;
 	let lost: Error | undefined;
 	client.on('error', err => { lost = err; });
@@ -187,7 +196,7 @@ export async function openPostgresSession(options: IDatabaseSessionOptions): Pro
 		async close() { await client.end(); },
 		destroy() { socket()?.destroy?.(); },
 		async stopStatement() {
-			const other: Client = new pg.Client(connection);
+			const other: Client = new pg.Client({ ...connection, ...await overTunnel() });
 			other.on('error', () => { });
 			await other.connect();
 			try {

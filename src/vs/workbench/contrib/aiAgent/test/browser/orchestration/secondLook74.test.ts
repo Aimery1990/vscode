@@ -18,7 +18,7 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 
 	const [INSIDE, BOARD, HOURS, REST] = ['node inside.js', 'node board.js', 'node hours.js', 'node rest.js'];
 	const attempt = (command: string) => ({ name: TRY_COMMAND_TOOL, args: { command } });
-	const POINTS = { points: [{ from: 'request', point: 'The board shows the time of a clock', cases: ['A bus at 24:40 is shown as 00:40'] }, { from: 'request', point: 'The hours stay', cases: ['A trip of 25 hours is shown as 25:00'] }] };
+	const POINTS = { points: [{ from: 'request', point: 'The board shows the time of a clock', cases: ['A bus at 24:40 is shown as 00:40'] }, { from: 'request', point: 'The hours stay', cases: ['A trip of 25 hours is shown as 25:00'] }, { from: 'request', point: 'The rest stays', cases: ['The rest is as ever'] }] };
 	const right = (n: string, call: number, quote: string) => ({ case: n, call, quote });
 	/** What the clock function gives, and what the board and the hours show, by the state of the file. */
 	const PRINTS: Record<string, Record<string, string>> = {
@@ -46,7 +46,8 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 
 	test('the work is right, only the function inside gives something else now: tried on the board, it is right, and the run is done', async () => {
 		const { b, r, ran, got } = await run('moved', { lookAgain: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40')] } : act(attempt(BOARD)) });
-		assert.deepStrictEqual([r.finalText, b.story('end'), got[0], ran], ['Now the hours are right too.', ['end done'], 'got T1/S1/C1 pass', [INSIDE, HOURS, REST, INSIDE, HOURS, REST, BOARD]]);
+		assert.deepStrictEqual([r.finalText, b.story('end'), got[0], ran], ['Now the hours are right too.', ['end done'], 'got T1/S1/C1 pass', [INSIDE, HOURS, REST, INSIDE, HOURS, REST, INSIDE, BOARD]]);
+		// (AI-121: the three ran at the same time, and the one that says something else then once more by itself)
 		assert.match(b.store.events.flatMap(e => e.e === 'got' && e.got === 'pass' ? [e.evidence] : []).find(e => e?.includes(BOARD))!, /^case 1\.1: 00:40\n\(The check ran this at [^)]*\)\n\$ node board\.js$/);
 		// (only what is not right goes to it, with what was changed, the old command, what that prints now, and what somebody read in it)
 		const asked = b.readBy('lookAgain');
@@ -81,7 +82,8 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 		const words = (state: string) => `case 3.1: the ${state === 'moved' ? 'town' : 'city'} is missing`;
 		for (const [command, before, is] of [[REST, true, 'fail'], [REST, false, 'fail'], [WHOLE, false, 'fail'], [WHOLE, true, 'pass']] as const) {
 			const { b, got } = await run('moved', {
-				look: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 3, words('first'))], wrong: [{ case: '2.1', what: 'A trip of 25 hours is shown as 01:00', call: 2, quote: 'case 2.1: 01:00' }] } : act(attempt(INSIDE), attempt(HOURS), attempt(REST)),
+				list: () => act({ name: LIST_POINTS_TOOL, args: { points: [...POINTS.points.slice(0, 2), { from: 'request', point: 'The rest stays', as_before: ['The rest is as ever'] }] } }),
+				look: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 3, words('first'))], wrong: [{ case: '2.1', what: 'A trip of 25 hours is shown as 01:00', call: 2, quote: 'case 2.1: 01:00' }] } : act(attempt(INSIDE), attempt(HOURS), { name: TRY_COMMAND_TOOL, args: { command: REST, before: true } }),
 				seenAgain: () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }], wrong: [{ n: 2, what: 'It is still 24:40', quote: 'case 1.1: 24:40' }, { n: 3, what: 'The words are others now', quote: words('moved') }] }),
 				lookAgain: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('3.1', 2, command === REST ? words('moved') : 'case 3.1: 7 lines')] } : act(attempt(BOARD), { name: TRY_COMMAND_TOOL, args: { command, before } })
 			}, { runCheck: async c => { const state = files().get('clock.js')!; return { exitCode: 0, output: c === REST ? words(state) : c === WHOLE ? 'case 3.1: 7 lines' : PRINTS[state]?.[c] ?? 'none', ms: 1000, changed: [] }; } });

@@ -49,7 +49,7 @@ suite('CI-320 the work is done when what was asked for is right', () => {
 		assert.strictEqual(b.store.job.tasks[0].steps[0].state, 'accepted', 'without a condition');
 		assert.deepStrictEqual([b.story('end'), r.stopReason, r.otherProblems?.map(({ title, howToSee, seen, byThisRun }) => ({ title, howToSee, seen, byThisRun }))],
 			[['end done'], 'done', [{ title: small.title, howToSee: small.how, seen: 'clip: jumps', byThisRun: true }]]);
-		assert.strictEqual(r.finalText, 'The page stays where it is.\n\nNew problem found (it came with this work, and what you asked for is right without it):\n- The page jumps while a clip is made');
+		assert.strictEqual(r.finalText, 'The page stays where it is.\n\nNew problem found (it came with this work, and what you asked for is right without it):\n- The page jumps while a clip is made\n\nWhat your request does not name was not run again. The changes were read for faults.');
 	});
 
 	test('it falls under a sentence that is said of everything: done as well', async () => {

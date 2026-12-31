@@ -7741,7 +7741,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** UI-201: the user chose the workspace of the chat on screen (a code, '' for None, undefined: follow the focus). */
 	private setChatWorkspace(choice: string | undefined): void {
-		const session = this.getOrCreateCurrentSession();
+		const session = this.chatOnScreen();
 		session.workspaceChoice = choice;
 		if (hasChatMessages(session)) {
 			this.saveSessions(this.sessions, session.id);
@@ -7749,6 +7749,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		this.renderFocusChips();
 		this.workspaceChip?.refresh();
 		void this.memoryChip?.refresh();
+	}
+
+	/** (getOrCreateCurrentSession opens the chat that was used last instead of a new, empty one) */
+	private chatOnScreen(): IChatSessionRecord {
+		return this.sessions.find(x => x.id === this.currentSessionId) ?? this.getOrCreateCurrentSession();
 	}
 
 	/** CI-310: the tools of the user's MCP servers for an answer: their servers are started now, for a limited time. */

@@ -667,6 +667,63 @@ suite('AI-07 a test must not touch the work', () => {
 		}
 	});
 
+	test('AI-120: a try that is stopped before its second run has written anything, takes too long there, or breaks: what the first run changed does not stay', async () => {
+		for (const how of ['stop', 'time', 'error']) {
+			const t = await lone({ 'a.txt': 'a', 'c.txt': 'c' }, (disk, n) => {
+				if (n === 1) {
+					disk['a.txt'] = 'x';
+					disk['c.txt'] = 'y';
+					disk['new.txt'] = 'z';
+				}
+				return { timedOut: how === 'time' && n === 2 };
+			}, {
+				command: 'node try.js a.txt', allBack: true, during: async n => {
+					if (n === 2 && how === 'stop') {
+						t.stop.cancel();
+					} else if (n === 2 && how === 'error') {
+						throw new Error('broken');
+					}
+				}
+			});
+			await t.run().catch(err => assert.deepStrictEqual([how, err.message], ['error', 'broken']));
+			assert.deepStrictEqual([await t.disk(), (await t.index()).tries], [{ 'a.txt': 'a', 'c.txt': 'c' }, undefined], `${how}: ${t.notes.join('\n')}`);
+			assert.match(t.notes.join('\n'), /c\.txt.*restore point \d/, how);
+		}
+	});
+
+	test('AI-120: what only the second run changed before it was stopped does not stay either', async () => {
+		const t = await lone({ 'a.txt': 'a', 'b.txt': 'b' }, (disk, n) => { disk['a.txt'] = 'x'; disk['b.txt'] = n === 2 ? 'y' : disk['b.txt']; }, { allBack: true, onRun: n => { if (n === 2) { t.stop.cancel(); } } });
+		await t.run();
+		assert.deepStrictEqual(await t.disk(), { 'a.txt': 'a', 'b.txt': 'b' });
+		assert.match(t.notes.join('\n'), /b\.txt changed while the test C1 ran once more, and then it was stopped\. It was put back[^]*restore point \d/);
+	});
+
+	test('AI-120: AnyAgent ends while a try runs once more: the next start leaves nothing of it, also when it ran on the files from before the work', async () => {
+		for (const isOld of [false, true]) {
+			for (const isWritten of [false, true]) {
+				const seen: unknown[] = [];
+				let said = '';
+				const look = async (n: number) => {
+					if (n === 2 && !said) {
+						said = (await RestorePointRun.open(t.host, 'card', t.id)).broughtBack ?? 'nothing';
+						seen.push(await t.disk());
+					}
+				};
+				const t = await lone({ 'a.txt': 'old', 'data.json': 'mine' }, disk => { disk['a.txt'] = 'x'; disk['data.json'] = 'x'; }, { allBack: true, ...(isWritten ? { onRun: look } : { during: look }) });
+				const from = (await t.points.keep('before the work'))!;
+				await t.change({ 'a.txt': 'the work' });
+				const work = (await t.points.keep('the work'))!;
+				if (isOld) {
+					await t.points.tryOut(from, work, ['/p/a.txt'], 'Make it red');
+					await t.points.putBack(from, ['/p/a.txt'], true);
+				}
+				await t.run();
+				assert.deepStrictEqual(seen, [{ 'a.txt': 'the work', 'data.json': 'mine' }], `${isOld} ${isWritten}: ${said}`);
+				assert.match(said, /data\.json[^]*again as before that try\.[^]*a copy is in restore point \d/);
+			}
+		}
+	});
+
 	test('AI-66: nothing a try changed stays, also a file that gets another text each time: its texts are in points that are named', async () => {
 		const words = ['one of them', 'quite another'];
 		const t = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['a.txt'] = words[n - 1]; }, { allBack: true });
@@ -865,11 +922,17 @@ suite('AI-07 a test must not touch the work', () => {
 				assert.deepStrictEqual([r.changed.length > 0, r.lacks?.why.endsWith(why), r.lacks?.asks], [true, true, undefined], r.lacks?.why);
 			}
 			const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toTimeString().slice(0, 5);
-			for (const [opens, isFine] of [['09:00', true], ['10:00', false]] as const) {
-				const t = await lone({ 'reports/summary.txt': `Report of ${at(90)}\nopens ${opens}` }, disk => { disk['reports/summary.txt'] = `Report of ${at(0)}\nopens 09:00 `; }, { results: { asked: ['reports/summary.txt'] } });
-				const isNow = [at(-10), at(10)].some(x => x.slice(1, 2) === '9' || x.slice(1, 2) === '0');
+			// (a time that is far from what the clock says, here and in UTC, of 12 or 24 hours)
+			const now = new Date();
+			const far = [1, 4, 7, 10].find(h => [now.getHours() * 60 + now.getMinutes(), now.getUTCHours() * 60 + now.getUTCMinutes()].every(clock => {
+				const off = Math.abs(clock - h * 60) % 720;
+				return Math.min(off, 720 - off) > 60;
+			}))!;
+			const [right, wrong] = [far, far + 1].map(h => `${String(h).padStart(2, '0')}:00`);
+			for (const opens of [right, wrong]) {
+				const t = await lone({ 'reports/summary.txt': `Report of ${at(90)}\nopens ${opens}` }, disk => { disk['reports/summary.txt'] = `Report of ${at(0)}\nopens ${right} `; }, { results: { asked: ['reports/summary.txt'] } });
 				const r = await t.run();
-				assert.ok(isNow || !r.lacks === isFine, r.lacks?.why);
+				assert.strictEqual(!r.lacks, opens === right, r.lacks?.why);
 			}
 		});
 

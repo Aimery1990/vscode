@@ -954,6 +954,16 @@ export interface ICustomField {
 	readerZoom?: number;
 	/** Reader component: generated read-aloud audio files (name inside attachments/reader-audio/ + the spoken text). See `reader/common/reader.ts` IReaderAudioClip. */
 	readerAudioClips?: Array<{ fileName: string; text: string; source?: string; createdAt?: number }>;
+	/** Reader component (DEMOW-0159): the speech model the card reads aloud with (empty: the Speech Model from Settings is used). */
+	readerSpeechModel?: string;
+	/** Reader component (DEMOW-0159): the provider of `readerSpeechModel` (saved with it, so the request goes to the right provider). */
+	readerSpeechProvider?: string;
+	/** Reader component (DEMOW-0159): the account (credential id) of `readerSpeechModel` (empty: the service picks one that fits). */
+	readerSpeechCredentialId?: string;
+	/** Reader component (DEMOW-0159): the voice the card reads aloud with (empty: the default voice of the speech model). */
+	readerVoice?: string;
+	/** Reader component (DEMOW-0159): the ticket type "Make ticket" creates (empty: task). */
+	readerMakeTicketType?: string;
 	voiceClips?: IVoiceNoteClip[];
 	voiceTranscript?: string;
 	voiceAutoTranscribe?: boolean;

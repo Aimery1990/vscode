@@ -81,9 +81,10 @@ export interface IJobPoints {
 	/**
 	 * Right before these files go back to `before` only to try something out: when AnyAgent ends before the result is
 	 * called, its next start brings them to what they are at `after`. `work`: whose work is taken away for that, as the
-	 * user reads it (without it: a test runs once more).
+	 * user reads it (without it: a test runs once more). `isBack`: `before` is what a try left in the files, and `after` what
+	 * they were before it.
 	 */
-	tryOut(before: string, after: string, paths: readonly string[], work?: string): Promise<() => Promise<void>>;
+	tryOut(before: string, after: string, paths: readonly string[], work?: string, isBack?: true): Promise<() => Promise<void>>;
 	/** AI-36: what a file was at the point, as it is on the disk. Undefined: it was not there, or there is no copy of it. */
 	contentOf(point: string, path: string): Promise<VSBuffer | undefined>;
 }

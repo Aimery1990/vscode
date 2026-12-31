@@ -24,6 +24,9 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { FileOperation, IFileService } from '../../../../platform/files/common/files.js';
+import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
+import { cloneRepository, filesInTheWay, workspaceFolderName } from '../common/gitFolder.js';
+import { publicGitUrl } from '../common/gitRemote.js';
 import { computeExternalWatchRoots, MANAGED_WORKSPACE_WATCH_EXCLUDES } from '../common/workspaceWatchRoots.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -820,6 +823,10 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		return { isWorkspace: false };
 	}
 
+	async isWorkspaceFolder(folder: URI): Promise<boolean> {
+		return (await this._readWorkspaceFolderFacts(folder)).isWorkspace;
+	}
+
 	/**
 	 * UI-86: the code written in `folder`'s own ticket.md / README.md (`.agents` first, see WORKSPACE_MARKER_FILES):
 	 * `Ticket Code`, else the `Workspace ID` prefix; undefined when none of the files has one. Read only.
@@ -976,12 +983,11 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		// UI-40: nothing is created before the signed-in account is confirmed
 		assertAnyAgentWriteAllowed();
 		// A workspace is only created where the user chose (CI-26): there is no default location
-		if (!options.targetParentUri) {
+		if (!options.targetParentUri && !options.workspaceFolderUri) {
 			throw new Error('No location was chosen for the new workspace. Pick the parent folder with the folder picker and try again.');
 		}
-		const parentFolderUri = URI.file(options.targetParentUri.fsPath);
-		const sanitizedName = options.name.replace(/[^a-zA-Z0-9_-]/g, '-');
-		const targetBaseUri = URI.joinPath(parentFolderUri, sanitizedName);
+		const targetBaseUri = options.workspaceFolderUri ? URI.file(options.workspaceFolderUri.fsPath)
+			: URI.joinPath(URI.file(options.targetParentUri!.fsPath), workspaceFolderName(options.name));
 
 		const wsCode = options.code ? options.code.toUpperCase().replace(/[^A-Z0-9]/g, '') : this.generateWorkspaceCodeFromName(options.name);
 
@@ -997,17 +1003,21 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			return { alreadyExists: true, registeredOnly: true, uri: existing.workspaceUri ?? targetBaseUri };
 		}
 
-		// If git repository is specified, ensure Git is cloned / initialized and ready BEFORE creating files
+		if (options.workspaceFolderUri) {
+			// CI-324: the user's own repository: none of its files is replaced
+			const own = await filesInTheWay(this.fileService, targetBaseUri);
+			if (own.length > 0) {
+				throw new Error(`${targetBaseUri.fsPath} has its own ${own.join(', ')}. A workspace needs these file names, so nothing was changed.`);
+			}
+		}
 		if (options.gitRepoUrl) {
-			await this.ensureGitRepositoryReady(targetBaseUri, options.gitRepoUrl, options.gitBranch);
-		} else {
-			if (!alreadyExists) {
-				try {
-					await this.fileService.createFolder(targetBaseUri);
-				} catch (err) {
-					// Permission denied (e.g. macOS privacy): stop with a clear error, never fall back to another folder
-					throw toFolderAccessError(err, targetBaseUri);
-				}
+			await this.cloneForNewItem(targetBaseUri, options);
+		} else if (!alreadyExists) {
+			try {
+				await this.fileService.createFolder(targetBaseUri);
+			} catch (err) {
+				// Permission denied (e.g. macOS privacy): stop with a clear error, never fall back to another folder
+				throw toFolderAccessError(err, targetBaseUri);
 			}
 		}
 
@@ -1019,10 +1029,14 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			}
 			attachmentNames = [];
 			for (const attUri of options.attachments) {
-				const fileName = attUri.path.split('/').filter(Boolean).pop() || 'attachment';
+				const wanted = attUri.path.split('/').filter(Boolean).pop() || 'attachment';
+				let fileName = wanted;
+				for (let i = 1; await this.fileService.exists(URI.joinPath(attachmentsDir, fileName)); i++) {
+					fileName = wanted.replace(/(\.[^.]*)?$/, ext => `-${i}${ext}`); // (never replaces a file that is there)
+				}
 				const destUri = URI.joinPath(attachmentsDir, fileName);
 				try {
-					await this.fileService.copy(attUri, destUri, true);
+					await this.fileService.copy(attUri, destUri, false);
 					attachmentNames.push(fileName);
 				} catch {
 					// ignore
@@ -1030,6 +1044,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			}
 		}
 
+		const gitRemote = (options.gitRemoteUrl ?? options.gitRepoUrl) && publicGitUrl((options.gitRemoteUrl ?? options.gitRepoUrl)!);
 		const customMetadata = options.customMetadata || {};
 		if (options.labelDefinitions && options.labelDefinitions.length > 0) {
 			customMetadata[TICKET_LABELS_METADATA_KEY] = serializeLabelDefinitions(options.labelDefinitions);
@@ -1053,150 +1068,25 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			typeDefinition: options.typeDefinition,
 			typePrompt: options.typePrompt,
 			ticketPrompt: options.ticketPrompt,
-			git: (options.gitRepoUrl || options.gitBranch) ? { remoteUrl: options.gitRepoUrl, branch: options.gitBranch } : undefined,
+			git: (gitRemote || options.gitBranch) ? { remoteUrl: gitRemote, branch: options.gitBranch } : undefined,
 			customMetadata
 		}, targetBaseUri, false, options.createdBy);
 
 		await this.addWorkspace(targetBaseUri, options.name);
-		return { alreadyExists, uri: targetBaseUri };
+		if (options.workspaceFolderUri) {
+			this.commandService.executeCommand('git.openRepository', targetBaseUri.fsPath).catch(() => undefined);
+		}
+		return { alreadyExists: alreadyExists && !options.workspaceFolderUri, uri: targetBaseUri };
 	}
 
 	async createWorkspaceWithNameAndPath(name: string, parentLocationUri: URI, description?: string): Promise<ICreateWorkspaceResult> {
 		return this.createWorkspace({ name, targetParentUri: parentLocationUri, description, type: 'workspace' });
 	}
 
-	private async ensureGitRepositoryReady(targetFolderUri: URI, gitRepoUrl: string, gitBranch?: string): Promise<void> {
-		const targetPath = targetFolderUri.fsPath;
-		const dotGitUri = URI.joinPath(targetFolderUri, '.git');
-
-		// 1. If .git already exists in target folder, ensure remote & branch are aligned
-		if (await this.fileService.exists(dotGitUri)) {
-			await this._configureExistingGitRepo(dotGitUri, gitRepoUrl, gitBranch);
-			try {
-				await this.commandService.executeCommand('git.openRepository', targetPath);
-			} catch { }
-			return;
-		}
-
-		// 2. Check if target folder exists
-		const folderExists = await this.fileService.exists(targetFolderUri);
-		if (folderExists) {
-			const stat = await this.fileService.resolve(targetFolderUri);
-			const children = (stat.children || []).filter(c => c.name !== '.DS_Store');
-			if (children.length > 0) {
-				// Non-empty folder without git: initialize git directly in this folder
-				await this._initGitInExistingFolder(targetFolderUri, gitRepoUrl, gitBranch);
-				try {
-					await this.commandService.executeCommand('git.openRepository', targetPath);
-				} catch { }
-				return;
-			} else {
-				// Empty folder: remove it so git clone can create it cleanly without collision
-				try {
-					await this.fileService.del(targetFolderUri, { recursive: true });
-				} catch { }
-			}
-		}
-
-		// 3. Ensure parent folder exists before clone
-		const parentUri = dirname(targetFolderUri);
-		if (!await this.fileService.exists(parentUri)) {
-			await this.fileService.createFolder(parentUri);
-		}
-
-		// 4. Execute clone via VS Code's git extension command
-		let cloneError: unknown = null;
-		try {
-			await this.commandService.executeCommand('_git.cloneRepository', gitRepoUrl, targetPath);
-		} catch (err) {
-			cloneError = err;
-		}
-
-		// 5. Verify whether .git exists
-		const gitCreated = await this.fileService.exists(dotGitUri);
-		if (!gitCreated) {
-			// If clone command was unavailable or failed, attempt direct repo init fallback
-			try {
-				await this._initGitInExistingFolder(targetFolderUri, gitRepoUrl, gitBranch);
-			} catch (fallbackErr) {
-				const errMsg = cloneError ? ((cloneError as { message?: unknown }).message || cloneError) : ((fallbackErr as { message?: unknown }).message || fallbackErr);
-				throw new Error(`Git clone failed for '${gitRepoUrl}': ${errMsg}`);
-			}
-		} else {
-			if (gitBranch) {
-				await this._ensureGitBranch(dotGitUri, gitBranch);
-			}
-		}
-
-		// 6. Tell VS Code Git extension to immediately open and manage this repository
-		try {
-			await this.commandService.executeCommand('git.openRepository', targetPath);
-		} catch { }
-	}
-
-	private async _initGitInExistingFolder(folderUri: URI, gitRepoUrl: string, gitBranch?: string): Promise<void> {
-		if (!await this.fileService.exists(folderUri)) {
-			await this.fileService.createFolder(folderUri);
-		}
-		const dotGitUri = URI.joinPath(folderUri, '.git');
-		if (!await this.fileService.exists(dotGitUri)) {
-			await this.fileService.createFolder(dotGitUri);
-		}
-		const objectsUri = URI.joinPath(dotGitUri, 'objects');
-		if (!await this.fileService.exists(objectsUri)) {
-			await this.fileService.createFolder(objectsUri);
-		}
-		const refsHeadsUri = URI.joinPath(dotGitUri, 'refs', 'heads');
-		if (!await this.fileService.exists(refsHeadsUri)) {
-			await this.fileService.createFolder(refsHeadsUri);
-		}
-		const refsTagsUri = URI.joinPath(dotGitUri, 'refs', 'tags');
-		if (!await this.fileService.exists(refsTagsUri)) {
-			await this.fileService.createFolder(refsTagsUri);
-		}
-
-		const branch = gitBranch || 'main';
-		const headUri = URI.joinPath(dotGitUri, 'HEAD');
-		await this.fileService.writeFile(headUri, VSBuffer.fromString(`ref: refs/heads/${branch}\n`));
-
-		const configUri = URI.joinPath(dotGitUri, 'config');
-		const configStr = `[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n\tignorecase = true\n\tprecomposeunicode = true\n[remote "origin"]\n\turl = ${gitRepoUrl}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "${branch}"]\n\tremote = origin\n\tmerge = refs/heads/${branch}\n`;
-		await this.fileService.writeFile(configUri, VSBuffer.fromString(configStr));
-
-		const descUri = URI.joinPath(dotGitUri, 'description');
-		await this.fileService.writeFile(descUri, VSBuffer.fromString('Unnamed repository\n'));
-	}
-
-	private async _configureExistingGitRepo(dotGitUri: URI, gitRepoUrl: string, gitBranch?: string): Promise<void> {
-		try {
-			const configUri = URI.joinPath(dotGitUri, 'config');
-			if (await this.fileService.exists(configUri)) {
-				let content = (await this.fileService.readFile(configUri)).value.toString();
-				if (!content.includes('[remote "origin"]')) {
-					content += `\n[remote "origin"]\n\turl = ${gitRepoUrl}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
-					await this.fileService.writeFile(configUri, VSBuffer.fromString(content));
-				}
-			}
-			if (gitBranch) {
-				await this._ensureGitBranch(dotGitUri, gitBranch);
-			}
-		} catch (err) {
-			console.warn('Failed to configure existing git repo:', err);
-		}
-	}
-
-	private async _ensureGitBranch(dotGitUri: URI, gitBranch: string): Promise<void> {
-		try {
-			const headUri = URI.joinPath(dotGitUri, 'HEAD');
-			if (await this.fileService.exists(headUri)) {
-				const currentHead = (await this.fileService.readFile(headUri)).value.toString().trim();
-				if (currentHead.startsWith('ref: refs/heads/') && currentHead !== `ref: refs/heads/${gitBranch}`) {
-					await this.fileService.writeFile(headUri, VSBuffer.fromString(`ref: refs/heads/${gitBranch}\n`));
-				}
-			}
-		} catch (err) {
-			console.warn('Failed to ensure git branch:', err);
-		}
+	/** Downloads the repository of a new item into its (new) folder and shows it in Source Control; throws when that fails. */
+	private async cloneForNewItem(folder: URI, options: ICreateResourceOptions): Promise<void> {
+		await cloneRepository(this.fileService, this.instantiationService.invokeFunction(a => a.get(ILocalGitService)), folder, options.gitRepoUrl!, options.gitBranch, options.gitCancellationToken);
+		this.commandService.executeCommand('git.openRepository', folder.fsPath).catch(() => undefined);
 	}
 
 	async reorderWorkspaces(sourceId: string, targetId: string): Promise<void> {
@@ -2533,6 +2423,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			}
 		}
 
+		// Before any file of the ticket is written: a repository is only cloned into an empty folder
+		if (options.gitRepoUrl) {
+			await this.cloneForNewItem(entityFolderUri, options);
+		}
+		const gitRemote = options.gitRepoUrl && publicGitUrl(options.gitRepoUrl);
+
 		let attachmentNames: string[] | undefined;
 		if (options.attachments && options.attachments.length > 0) {
 			const attachmentsDir = URI.joinPath(entityFolderUri, 'attachments');
@@ -2550,11 +2446,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					console.error('Failed to copy attachment:', err);
 				}
 			}
-		}
-
-		// If git repository is specified, ensure Git is cloned / initialized and ready BEFORE creating files
-		if (options.gitRepoUrl) {
-			await this.ensureGitRepositoryReady(entityFolderUri, options.gitRepoUrl, options.gitBranch);
 		}
 
 		await this.entityPersistenceService.writeEntity4MDFiles({
@@ -2578,7 +2469,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			linkTo: options.linkTo,
 			linkedBy: options.linkedBy,
 			attachments: attachmentNames,
-			git: (options.gitRepoUrl || options.gitBranch) ? { remoteUrl: options.gitRepoUrl, branch: options.gitBranch } : undefined,
+			git: (gitRemote || options.gitBranch) ? { remoteUrl: gitRemote, branch: options.gitBranch } : undefined,
 			customMetadata: subWorkflowDraft ? { ...(options.customMetadata || {}), ...buildSubWorkflowTicketMetadata(subWorkflowDraft) } : options.customMetadata
 		}, targetFolderUri, true, options.createdBy).catch(err => {
 			// Permission denied (e.g. macOS privacy): stop with a clear error, never fall back to another folder

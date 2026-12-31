@@ -34,7 +34,7 @@ function record(events: readonly JobEvent[], state: RunLogState, more: readonly 
 suite('UI-260 the record of a run says which stages it had, and that a second AI checked the work', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	const POINTS = { points: [{ from: 'request', point: 'It plays by itself', cases: ['The player plays by itself'] }] };
+	const POINTS = { points: [{ from: 'request', point: 'It plays by itself', cases: ['The player plays by itself'] }, { from: 'request', point: 'It says so', cases: ['The state is printed'] }] };
 	async function run(script: Omit<IScript, 'work'> & { work: IScript['work'][string] }) {
 		const b: EngineBench = disposables.add(new EngineBench({ 'player.js': 'none' }, {
 			bare: true, list: () => act({ name: LIST_POINTS_TOOL, args: POINTS }),

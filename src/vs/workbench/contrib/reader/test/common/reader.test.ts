@@ -13,11 +13,15 @@ import {
 	quoteSelection,
 	readerAudioFileName,
 	readerAudioRelativePath,
+	readerCardSettings,
+	readerDefaultVoice,
 	readerKindForFileName,
 	readerSourceLabel,
+	readerVoiceForModel,
 	stringifyReaderCardValue,
 	READER_AUDIO_FOLDER,
 	READER_AUDIO_PREFIX,
+	READER_DEFAULT_MAKE_TICKET_TYPE,
 	READER_MAX_QUOTE,
 } from '../../common/reader.js';
 
@@ -55,6 +59,20 @@ suite('UI-178 Reader helpers', () => {
 		assert.strictEqual(readerKindForFileName('plain.txt'), 'text');
 		assert.strictEqual(readerKindForFileName('photo.png'), 'unknown');
 		assert.strictEqual(readerKindForFileName(undefined), 'unknown');
+	});
+
+	test('readerCardSettings reads the three settings of a card and drops blank ones (DEMOW-0159)', () => {
+		assert.deepStrictEqual(readerCardSettings(undefined), {}, 'a card without a structure field has no settings');
+		assert.deepStrictEqual(readerCardSettings({}), {}, 'a card made before the settings existed keeps none');
+		assert.deepStrictEqual(
+			readerCardSettings({ readerSpeechModel: ' tts-1 ', readerSpeechProvider: ' custom-openai ', readerSpeechCredentialId: ' c9 ', readerVoice: ' nova ', readerMakeTicketType: ' issue ' }),
+			{ speechModel: 'tts-1', speechProvider: 'custom-openai', speechCredentialId: 'c9', voice: 'nova', makeTicketType: 'issue' },
+			'the picked values are kept, trimmed');
+		assert.deepStrictEqual(
+			readerCardSettings({ readerSpeechModel: '   ', readerVoice: '', readerMakeTicketType: undefined }),
+			{},
+			'a blank setting is the same as no setting: the default applies');
+		assert.strictEqual(READER_DEFAULT_MAKE_TICKET_TYPE, 'task', 'Make ticket creates Task when the card picked none');
 	});
 
 	test('readerSourceLabel names the document and the page', () => {
@@ -212,5 +230,36 @@ suite('UI-178 Reader helpers', () => {
 		assert.strictEqual(empty.filePath, undefined, 'a failed reading aloud leaves no file path');
 		assert.strictEqual(empty.audioClips, undefined, 'a failed reading aloud stores no clip');
 		assert.strictEqual(empty.kind, undefined, 'a failed reading aloud leaves no kind');
+	});
+});
+
+suite('DEMOW-0159 fix 3 and 4: the voice decisions of a Reader card', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+	const OPENAI = ['alloy', 'nova', 'shimmer', 'echo', 'onyx', 'fable', 'coral', 'sage', 'ash', 'ballad', 'verse'];
+	const GEMINI = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Zephyr', 'Leda', 'Orus'];
+
+	test('fix 3: the Default voice is the voice a reading actually uses', () => {
+		// no voice picked, the Settings Speech Model carries one (qwen3-tts-flash with Cherry): that one
+		assert.strictEqual(readerDefaultVoice('', 'Cherry', GEMINI), 'Cherry', 'the Settings Speech Model voice wins when the card picked no model');
+		assert.strictEqual(readerDefaultVoice(undefined, 'Cherry', GEMINI), 'Cherry', 'an undefined card model is the same as none');
+		// no voice picked, the Settings Speech Model has no voice of its own: the provider's first one
+		assert.strictEqual(readerDefaultVoice('', undefined, OPENAI), 'alloy', 'the provider first voice is the default when the model carries no voice');
+		// the card picked a model: the provider's first one of that model
+		assert.strictEqual(readerDefaultVoice('gpt-4o-mini-tts', 'Cherry', OPENAI), 'alloy', 'a card model uses the provider first voice, not the Settings voice');
+		// an empty provider list still gives a defined label part (the label is never empty)
+		assert.strictEqual(readerDefaultVoice('', 'Cherry', ['Cherry']), 'Cherry', 'a one-voice provider keeps its voice');
+	});
+
+	test('fix 4: changing the model keeps a voice the new model has, else goes back to Default', () => {
+		// the new model has the voice: kept, in its spelling
+		assert.strictEqual(readerVoiceForModel('nova', OPENAI), 'nova', 'a voice the new model has is kept');
+		assert.strictEqual(readerVoiceForModel('NOVA', OPENAI), 'nova', 'matched without case, kept in the list spelling');
+		assert.strictEqual(readerVoiceForModel('kore', GEMINI), 'Kore', 'matched without case on the gemini list');
+		// the new model does not have the voice: back to Default (undefined)
+		assert.strictEqual(readerVoiceForModel('nova', GEMINI), undefined, 'a voice the new model does not have goes back to Default');
+		assert.strictEqual(readerVoiceForModel('Cherry', OPENAI), undefined, 'a Settings voice the card model does not have goes back to Default');
+		// no voice saved: stays Default
+		assert.strictEqual(readerVoiceForModel(undefined, OPENAI), undefined, 'no saved voice stays Default');
+		assert.strictEqual(readerVoiceForModel('  ', GEMINI), undefined, 'a blank voice stays Default');
 	});
 });
