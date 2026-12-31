@@ -9,7 +9,7 @@ import { McpCommand, parseMcpCommand, parseMcpCommandText, parsePasted, splitCom
 import { importPath, readImportFile, readServersJson, readToml, toClaudeVariables, toClientVariables } from '../../common/anyagentMcpFormats.js';
 import { destinationId, isSecretName, isSecretValue, maskSecrets, takeOutSecrets } from '../../common/anyagentMcpSecrets.js';
 import { createMcpLink, parseMcpLink } from '../../common/anyagentMcpLink.js';
-import { changeProjectFile, describeImport, describeList, describeServer, describeTarget, explainError, helpText, projectProblem, toUserConfig } from '../../common/anyagentMcpText.js';
+import { changeProjectFile, describeImport, describeList, describeServer, describeTarget, explainError, explainRegistrationError, helpText, projectProblem, toUserConfig } from '../../common/anyagentMcpText.js';
 import { AnyAgentMcpState, IAnyAgentMcpServerInfo, IMcpServerSpec } from '../../common/anyagentMcpTypes.js';
 
 const KEY = 'sk-test0123456789abcdefXYZ';
@@ -241,5 +241,6 @@ suite('AnyAgent MCP - saving and texts', () => {
 		assert.ok(helpText('mcp').includes('mcp add-json'));
 		assert.match(explainError('spawn foo ENOENT', 'stdio'), /not found/);
 		assert.match(explainError('404 status', 'http'), /no MCP server/);
+		assert.deepStrictEqual(['403 Forbidden: <HTML>', '500: down', 'fetch failed (connect ECONNREFUSED 127.0.0.1:9)'].map(raw => explainRegistrationError(`Registration to https://a.example/register failed: ${raw}`).replace(/^.*?(refused|problem|reached).*$/, '$1')), ['refused', 'problem', 'reached']);
 	});
 });

@@ -46,6 +46,8 @@ export interface IAnyAgentMcpService {
 	stop(id: string): Promise<IAnyAgentMcpResult>;
 	/** Opens the sign-in page of the service in the browser and waits until the user is done. */
 	signIn(id: string): Promise<IAnyAgentMcpResult>;
+	/** For a server that did not register this app: asks for the client ID its provider gave the user, saves it and signs in. */
+	enterClientId(id: string): Promise<IAnyAgentMcpResult>;
 	signOut(id: string): Promise<IAnyAgentMcpResult>;
 
 	/** Connects to every server that is on, approved and not running yet. Never asks the user anything. */

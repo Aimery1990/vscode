@@ -164,7 +164,7 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 		this._register(authenticationService.registerAuthenticationProviderHostDelegate({
 			// Prefer Node.js extension hosts when they're available. No CORS issues etc.
 			priority: extHostContext.extensionHostKind === ExtensionHostKind.LocalWebWorker ? 0 : 1,
-			create: async (authorizationServer, serverMetadata, resource, overrideClientId, overrideClientSecret) => {
+			create: async (authorizationServer, serverMetadata, resource, overrideClientId, overrideClientSecret, mayAskForClientId) => {
 				const authProviderId = getDynamicAuthenticationProviderId(authorizationServer, resource);
 				const clientDetails = await this.dynamicAuthProviderStorageService.getClientRegistration(authProviderId);
 				let clientId = overrideClientId ?? clientDetails?.clientId;
@@ -185,7 +185,8 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 					resource,
 					clientId,
 					clientSecret,
-					initialTokens
+					initialTokens,
+					mayAskForClientId
 				);
 			},
 			createXaa: async (issuer) => {
@@ -637,13 +638,13 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 		const redirectUrls = 'http://127.0.0.1:33418/';
 
 		// Show modal dialog first to explain the situation and get user consent
-		const result = await this.dialogService.prompt({
+		const { result } = await this.dialogService.prompt({
 			type: Severity.Info,
-			message: nls.localize('dcrNotSupported', "Dynamic Client Registration not supported"),
-			detail: nls.localize('dcrNotSupportedDetail', "The authorization server '{0}' does not support automatic client registration. Do you want to proceed by manually providing a client registration (client ID)?\n\nNote: When registering your OAuth application, make sure to include these redirect URIs:\n{1}", authorizationServerUrl, redirectUrls),
+			message: nls.localize('dcrNotSupported', "This server needs a client ID"),
+			detail: nls.localize('dcrNotSupportedDetail', "'{0}' does not register apps by itself. Its provider can give you a client ID for Any Agent, usually on a page for developers. The provider asks for a redirect address there: use {1}. It is copied when you click \"Enter client ID\".", authorizationServerUrl, redirectUrls),
 			buttons: [
 				{
-					label: nls.localize('dcrCopyUrlsAndProceed', "Copy URIs & Proceed"),
+					label: nls.localize('dcrCopyUrlsAndProceed', "Enter client ID"),
 					run: async () => {
 						try {
 							await this.clipboardService.writeText(redirectUrls);
@@ -664,12 +665,12 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 			return undefined;
 		}
 
-		const sharedTitle = nls.localize('addClientRegistrationDetails', "Add Client Registration Details");
+		const sharedTitle = nls.localize('addClientRegistrationDetails', "Client ID from the provider");
 
 		const clientId = await this.quickInputService.input({
 			title: sharedTitle,
-			prompt: nls.localize('clientIdPrompt', "Enter an existing client ID that has been registered with this redirect URI: http://127.0.0.1:33418/"),
-			placeHolder: nls.localize('clientIdPlaceholder', "OAuth client ID (azye39d...)"),
+			prompt: nls.localize('clientIdPrompt', "The client ID that the provider of this server gave you."),
+			placeHolder: nls.localize('clientIdPlaceholder', "Client ID"),
 			ignoreFocusLost: true,
 			validateInput: async (value: string) => {
 				if (!value || value.trim().length === 0) {
@@ -685,8 +686,8 @@ export class MainThreadAuthentication extends Disposable implements MainThreadAu
 
 		const clientSecret = await this.quickInputService.input({
 			title: sharedTitle,
-			prompt: nls.localize('clientSecretPrompt', "(optional) Enter an existing client secret associated with the client id '{0}' or leave this field blank", clientId),
-			placeHolder: nls.localize('clientSecretPlaceholder', "OAuth client secret (wer32o50f...) or leave it blank"),
+			prompt: nls.localize('clientSecretPrompt', "The client secret, only if the provider gave you one. Leave it empty if not."),
+			placeHolder: nls.localize('clientSecretPlaceholder', "Client secret (optional)"),
 			password: true,
 			ignoreFocusLost: true
 		});

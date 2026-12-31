@@ -56,6 +56,8 @@ export interface IAnyAgentMcpServerInfo {
 	/** Names only, never the values. */
 	readonly envNames: readonly string[];
 	readonly state: AnyAgentMcpState;
+	/** The server did not register this app: a client ID typed by hand may still work. */
+	readonly isRegistrationFailed?: boolean;
 	/** One plain sentence when something is wrong or missing. */
 	readonly problem?: string;
 	/** The raw error of the server or the network, with secrets masked. */

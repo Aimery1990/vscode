@@ -9,6 +9,7 @@ import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, IObservable, IReader, observableSignalFromEvent, observableValue, waitForState } from '../../../../base/common/observable.js';
+import { DEFAULT_AUTH_FLOW_PORT } from '../../../../base/common/oauth.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -16,11 +17,14 @@ import { localize } from '../../../../nls.js';
 import { McpNameCommand, parseMcpCommandText } from '../../../../platform/anyagentMcp/common/anyagentMcpCommand.js';
 import { importPath, IMPORT_SOURCES, IMcpImportSource, readImportFile } from '../../../../platform/anyagentMcp/common/anyagentMcpFormats.js';
 import { maskSecrets, takeOutSecrets } from '../../../../platform/anyagentMcp/common/anyagentMcpSecrets.js';
-import { changeProjectFile, describeImport, describeList, describeServer, describeTarget, explainError, helpText, projectProblem, scopeSentence, stateLabel, toolCount, toUserConfig } from '../../../../platform/anyagentMcp/common/anyagentMcpText.js';
+import { changeProjectFile, describeImport, describeList, describeServer, describeTarget, explainError, explainRegistrationError, helpText, projectProblem, scopeSentence, stateLabel, toolCount, toUserConfig } from '../../../../platform/anyagentMcp/common/anyagentMcpText.js';
 import { AnyAgentMcpScope, AnyAgentMcpState, IAnyAgentMcpServerInfo, IMcpServerSpec } from '../../../../platform/anyagentMcp/common/anyagentMcpTypes.js';
 import { ConfigurationTarget } from '../../../../platform/configuration/common/configuration.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { McpServerType } from '../../../../platform/mcp/common/mcpPlatformTypes.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { StorageScope } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IAccountQuery, IAuthenticationQueryService } from '../../../services/authentication/common/authenticationQuery.js';
@@ -29,7 +33,7 @@ import { IWorkbenchMcpManagementService, LocalMcpServerScope, USER_CONFIG_ID } f
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ContributionEnablementState, isContributionEnabled } from '../../chat/common/enablement.js';
 import { IMcpRegistry } from '../../mcp/common/mcpRegistryTypes.js';
-import { IMcpServer, IMcpServerStartOpts, IMcpService, McpConnectionState, McpServerCacheState, McpServerTransportType, UserInteractionRequiredError } from '../../mcp/common/mcpTypes.js';
+import { IMcpServer, IMcpServerStartOpts, IMcpService, mcpOAuthClientSecretStorageKey, McpConnectionState, McpServerCacheState, McpServerTransportType, UserInteractionRequiredError } from '../../mcp/common/mcpTypes.js';
 import { IAnyAgentMcpResult, IAnyAgentMcpService } from '../common/anyagentMcpService.js';
 
 const USER_COLLECTION = `mcp.config.${USER_CONFIG_ID}`;
@@ -48,6 +52,15 @@ const APPEAR_LIMIT_MS = 10_000;
 interface IStartProblem {
 	readonly state: AnyAgentMcpState.NeedsSignIn | AnyAgentMcpState.NeedsTrust | AnyAgentMcpState.NeedsValue | AnyAgentMcpState.Failed;
 	readonly raw?: string;
+	/** What is missing for the sign-in, or who failed: see `McpConnectionState`. */
+	readonly reason?: 'needs-client-id' | 'registration-failed';
+}
+
+interface IShownState {
+	readonly state: AnyAgentMcpState;
+	readonly problem?: string;
+	readonly raw?: string;
+	readonly isRegistrationFailed?: boolean;
 }
 
 export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpService {
@@ -73,6 +86,8 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 		@IFileService private readonly _files: IFileService,
 		@IPathService private readonly _paths: IPathService,
 		@ILogService private readonly _log: ILogService,
+		@IQuickInputService private readonly _quickInput: IQuickInputService,
+		@ISecretStorageService private readonly _secretStorage: ISecretStorageService,
 	) {
 		super();
 		const accountsChanged = observableSignalFromEvent(this, Event.any<unknown>(this._authentication.onDidChangeSessions, this._authenticationQuery.onDidChangeAccess, this._authenticationQuery.onDidChangePreferences));
@@ -115,7 +130,7 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 		const scope = this._scopeOf(server);
 		const transport = launch?.type === McpServerTransportType.HTTP ? 'http' : 'stdio';
 		const headerNames = launch?.type === McpServerTransportType.HTTP ? launch.headers.map(([name]) => name) : [];
-		const { state, problem, raw } = this._stateOf(server, transport, headerNames, reader);
+		const { state, problem, raw, isRegistrationFailed } = this._stateOf(server, transport, headerNames, reader);
 		return {
 			id: server.definition.id,
 			name: server.definition.label,
@@ -130,6 +145,7 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 			headerNames,
 			envNames: launch?.type === McpServerTransportType.Stdio ? Object.keys(launch.env) : [],
 			state,
+			isRegistrationFailed,
 			problem,
 			originalError: raw === undefined ? undefined : maskSecrets(raw, this._savedSecrets),
 			tools: server.tools.read(reader).map(tool => ({ name: tool.definition.name, description: tool.definition.description ?? '' })),
@@ -137,7 +153,7 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 		};
 	}
 
-	private _stateOf(server: IMcpServer, transport: 'stdio' | 'http', headerNames: readonly string[], reader: IReader | undefined): { state: AnyAgentMcpState; problem?: string; raw?: string } {
+	private _stateOf(server: IMcpServer, transport: 'stdio' | 'http', headerNames: readonly string[], reader: IReader | undefined): IShownState {
 		if (!isContributionEnabled(server.enablement.read(reader))) {
 			return { state: AnyAgentMcpState.Off };
 		}
@@ -149,6 +165,9 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 				return { state: server.connection.read(reader)?.handler.read(reader) ? AnyAgentMcpState.Connected : AnyAgentMcpState.Starting };
 			case McpConnectionState.Kind.Starting: return { state: AnyAgentMcpState.Starting };
 			case McpConnectionState.Kind.Error: {
+				if (connection.code === 'REGISTRATION_FAILED') {
+					return this._problemOf({ state: AnyAgentMcpState.Failed, raw: connection.message, reason: 'registration-failed' }, transport);
+				}
 				const hasOwnKey = headerNames.some(h => h.toLowerCase() === 'authorization');
 				if (transport === 'http' && !hasOwnKey && /\b401\b/.test(connection.message)) {
 					return this._problemOf({ state: AnyAgentMcpState.NeedsSignIn }, transport);
@@ -156,16 +175,22 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 				return this._problemOf({ state: AnyAgentMcpState.Failed, raw: connection.message }, transport);
 			}
 			case McpConnectionState.Kind.Stopped:
-				if (connection.reason === 'needs-user-interaction') {
-					return this._problemOf({ state: AnyAgentMcpState.NeedsSignIn }, transport);
+				if (connection.reason) {
+					return this._problemOf({ state: AnyAgentMcpState.NeedsSignIn, reason: connection.reason === 'needs-client-id' ? connection.reason : undefined }, transport);
 				}
 				return last ? this._problemOf(last, transport) : { state: AnyAgentMcpState.NotStarted };
 		}
 	}
 
-	private _problemOf(problem: IStartProblem, transport: 'stdio' | 'http'): { state: AnyAgentMcpState; problem: string; raw?: string } {
+	private _problemOf(problem: IStartProblem, transport: 'stdio' | 'http'): IShownState {
+		if (problem.reason === 'registration-failed') {
+			return { state: problem.state, problem: explainRegistrationError(problem.raw ?? ''), raw: problem.raw, isRegistrationFailed: true };
+		}
 		switch (problem.state) {
 			case AnyAgentMcpState.NeedsSignIn:
+				if (problem.reason === 'needs-client-id') {
+					return { state: problem.state, problem: localize('anyagentMcp.clientIdFirst', "This server needs a client ID or a key from its provider. Click Sign in to enter a client ID, or add the server again with the key in its headers.") };
+				}
 				return { state: problem.state, problem: localize('anyagentMcp.signInFirst', "Sign in to use the tools of this server.") };
 			case AnyAgentMcpState.NeedsTrust:
 				return { state: problem.state, problem: localize('anyagentMcp.trustFirst', "This server came with the folder. It starts only after you allow it.") };
@@ -306,6 +331,9 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 					return this._notFound();
 				}
 				await this._management.uninstall(installed);
+				if (installed.config.type === McpServerType.REMOTE && installed.config.oauth?.clientId) {
+					await this._secretStorage.delete(mcpOAuthClientSecretStorageKey(URI.parse(installed.config.url).toString(true), installed.config.oauth.clientId));
+				}
 				for (const [input] of JSON.stringify(installed.config).matchAll(/\$\{input:[^}"\\]+\}/g)) {
 					await this._registry.clearSavedInputs(StorageScope.PROFILE, input);
 				}
@@ -406,12 +434,14 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 				const state = await server.start(options);
 				if (state.state === McpConnectionState.Kind.Running) {
 					// The tools are read right after the connection: a result that says "0 tools" would be wrong.
-					await raceTimeout(waitForState(server.cacheState, s => s === McpServerCacheState.Live), TOOLS_LIMIT_MS);
+					// A sign-in that ends without a connection ends the wait too.
+					const isSettled = derived(reader => server.cacheState.read(reader) === McpServerCacheState.Live || !McpConnectionState.isRunning(server.connectionState.read(reader)));
+					await raceTimeout(waitForState(isSettled, settled => settled), TOOLS_LIMIT_MS);
 				}
 				if (state.state === McpConnectionState.Kind.Stopped && this._find(id)) {
 					// No connection and no error: the user said no, or was not asked.
 					const collection = this._scopeOf(server);
-					this._setProblem(id, state.reason === 'needs-user-interaction' ? { state: AnyAgentMcpState.NeedsSignIn }
+					this._setProblem(id, state.reason ? { state: AnyAgentMcpState.NeedsSignIn, reason: state.reason === 'needs-client-id' ? state.reason : undefined }
 						: collection === 'project' ? { state: AnyAgentMcpState.NeedsTrust } : undefined);
 				}
 			} catch (error) {
@@ -425,7 +455,7 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 		if (error instanceof Error && UserInteractionRequiredError.is(error)) {
 			const reason = error instanceof UserInteractionRequiredError ? error.reason : error.message;
 			if (/auth/i.test(reason)) {
-				return { state: AnyAgentMcpState.NeedsSignIn };
+				return { state: AnyAgentMcpState.NeedsSignIn, reason: /client-id/.test(reason) ? 'needs-client-id' : undefined };
 			}
 			if (/trust/i.test(reason)) {
 				return { state: AnyAgentMcpState.NeedsTrust };
@@ -468,6 +498,40 @@ export class AnyAgentMcpService extends Disposable implements IAnyAgentMcpServic
 		if (this._describe(server, undefined).transport !== 'http') {
 			return { ok: false, message: localize('anyagentMcp.noSignInLocal', "\"{0}\" runs on this computer and has no sign-in here.", server.definition.label) };
 		}
+		return this.start(id);
+	}
+
+	async enterClientId(id: string): Promise<IAnyAgentMcpResult> {
+		const server = this._find(id);
+		const launch = server?.readDefinitions().get().server?.launch;
+		const installed = (await this._management.getInstalled()).find(s => s.scope === LocalMcpServerScope.User && s.name === server?.definition.label);
+		if (!server || this._scopeOf(server) !== 'user' || launch?.type !== McpServerTransportType.HTTP || installed?.config.type !== McpServerType.REMOTE) {
+			return this._notFound();
+		}
+		const title = localize('anyagentMcp.clientIdTitle', "Client ID for \"{0}\"", server.definition.label);
+		const clientId = (await this._quickInput.input({
+			title,
+			prompt: localize('anyagentMcp.clientIdPrompt', "The client ID that the provider of this server gave you. The redirect address to give the provider is {0}.", `http://127.0.0.1:${DEFAULT_AUTH_FLOW_PORT}/`),
+			ignoreFocusLost: true,
+			validateInput: async value => value.trim() ? undefined : localize('anyagentMcp.clientIdEmpty', "Type the client ID, or press Escape."),
+		}))?.trim();
+		const secret = clientId ? await this._quickInput.input({
+			title,
+			prompt: localize('anyagentMcp.clientSecretPrompt', "The client secret, only if the provider gave you one. It is kept in the secure storage of this computer."),
+			password: true,
+			ignoreFocusLost: true,
+		}) : undefined;
+		if (!clientId || secret === undefined) {
+			return { ok: true, message: '' }; // the user pressed Escape: nothing is changed
+		}
+		const { config } = installed;
+		await this._changes.queue(async () => {
+			const key = mcpOAuthClientSecretStorageKey(launch.uri.toString(true), clientId);
+			await (secret.trim() ? this._secretStorage.set(key, secret.trim()) : this._secretStorage.delete(key));
+			await this._management.install({ name: installed.name, config: { ...config, oauth: { ...config.oauth, clientId } } });
+		});
+		// The bundled client reads its file again before the new value is used.
+		await raceTimeout(waitForState(server.readDefinitions(), ({ server: saved }) => saved?.launch.type === McpServerTransportType.HTTP && saved.launch.oauth?.clientId === clientId), APPEAR_LIMIT_MS);
 		return this.start(id);
 	}
 

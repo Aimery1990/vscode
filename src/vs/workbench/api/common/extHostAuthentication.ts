@@ -13,7 +13,7 @@ import { IAuthenticationGetSessionsOptions, IAuthenticationProviderSessionOption
 import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
 import { IExtHostRpcService } from './extHostRpcService.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
-import { AuthorizationErrorType, fetchDynamicRegistration, getClaimsFromJWT, IAuthorizationJWTClaims, IAuthorizationProtectedResourceMetadata, IAuthorizationServerMetadata, IAuthorizationTokenResponse, isAuthorizationErrorResponse, isAuthorizationTokenResponse } from '../../../base/common/oauth.js';
+import { AuthorizationErrorType, ClientIdNeededError, getClaimsFromJWT, IAuthorizationJWTClaims, IAuthorizationProtectedResourceMetadata, IAuthorizationServerMetadata, IAuthorizationTokenResponse, isAuthorizationErrorResponse, isAuthorizationTokenResponse, registerClient } from '../../../base/common/oauth.js';
 import { IExtHostWindow } from './extHostWindow.js';
 import { IExtHostInitDataService } from './extHostInitDataService.js';
 import { ILogger, ILoggerService, ILogService } from '../../../platform/log/common/log.js';
@@ -268,25 +268,23 @@ export class ExtHostAuthentication implements ExtHostAuthenticationShape {
 		resourceMetadata: IAuthorizationProtectedResourceMetadata | undefined,
 		clientId: string | undefined,
 		clientSecret: string | undefined,
-		initialTokens: IAuthorizationToken[] | undefined
+		initialTokens: IAuthorizationToken[] | undefined,
+		mayAskForClientId: boolean = true
 	): Promise<string> {
 		if (!clientId) {
 			const authorizationServer = URI.revive(authorizationServerComponents);
-			if (serverMetadata.registration_endpoint) {
-				try {
-					const registration = await fetchDynamicRegistration(serverMetadata, this._initData.environment.appName, resourceMetadata?.scopes_supported);
-					clientId = registration.client_id;
-					clientSecret = registration.client_secret;
-				} catch (err) {
-					this._logService.warn(`Dynamic registration failed for ${authorizationServer.toString()}: ${err.message}. Prompting user for client ID and client secret...`);
-				}
-			}
-			// Still no client id so dynamic client registration was either not supported or failed
+			// A refusal ends here with its own error: a client ID is asked for only where no registration is offered.
+			const registration = await registerClient(serverMetadata, this._initData.environment.appName, resourceMetadata?.scopes_supported);
+			clientId = registration?.client_id;
+			clientSecret = registration ? registration.client_secret : clientSecret;
 			if (!clientId) {
+				if (!mayAskForClientId) {
+					throw new ClientIdNeededError();
+				}
 				this._logService.info(`Prompting user for client registration details for ${authorizationServer.toString()}`);
 				const clientDetails = await this._proxy.$promptForClientRegistration(authorizationServer.toString());
 				if (!clientDetails) {
-					throw new Error('User did not provide client details');
+					throw new ClientIdNeededError();
 				}
 				clientId = clientDetails.clientId;
 				clientSecret = clientDetails.clientSecret;
@@ -801,35 +799,21 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	}
 
 	protected async _generateNewClientId(): Promise<void> {
-		try {
-			const registration = await fetchDynamicRegistration(this._serverMetadata, this._initData.environment.appName, this._resourceMetadata?.scopes_supported);
+		// A refusal is thrown with its own error: a client ID is asked for only where no registration is offered.
+		const registration = await registerClient(this._serverMetadata, this._initData.environment.appName, this._resourceMetadata?.scopes_supported);
+		if (registration) {
 			this._clientId = registration.client_id;
 			this._clientSecret = registration.client_secret;
-			this._onDidChangeClientId.fire();
-		} catch (err) {
-			// When DCR fails, try to prompt the user for a client ID and client secret
-			this._logger.info(`Dynamic registration failed for ${this.authorizationServer.toString()}: ${err}. Prompting user for client ID and client secret.`);
-
-			try {
-				const clientDetails = await this._proxy.$promptForClientRegistration(this.authorizationServer.toString());
-				if (!clientDetails) {
-					throw new Error('User did not provide client details');
-				}
-				this._clientId = clientDetails.clientId;
-				this._clientSecret = clientDetails.clientSecret;
-				this._logger.info(`User provided client ID for ${this.authorizationServer.toString()}`);
-				if (clientDetails.clientSecret) {
-					this._logger.info(`User provided client secret for ${this.authorizationServer.toString()}`);
-				} else {
-					this._logger.info(`User did not provide client secret for ${this.authorizationServer.toString()} (optional)`);
-				}
-
-				this._onDidChangeClientId.fire();
-			} catch (promptErr) {
-				this._logger.error(`Failed to fetch new client ID and user did not provide one: ${err}`);
-				throw new Error(`Failed to fetch new client ID and user did not provide one: ${err}`);
+		} else {
+			const clientDetails = await this._proxy.$promptForClientRegistration(this.authorizationServer.toString());
+			if (!clientDetails) {
+				throw new ClientIdNeededError();
 			}
+			this._clientId = clientDetails.clientId;
+			this._clientSecret = clientDetails.clientSecret;
+			this._logger.info(`User provided client ID for ${this.authorizationServer.toString()}`);
 		}
+		this._onDidChangeClientId.fire();
 	}
 }
 

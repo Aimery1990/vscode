@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { decodeBase64 } from './buffer.js';
+import { equals } from './objects.js';
 
 const WELL_KNOWN_ROUTE = '/.well-known';
 export const AUTH_PROTECTED_RESOURCE_METADATA_DISCOVERY_PATH = `${WELL_KNOWN_ROUTE}/oauth-protected-resource`;
@@ -941,6 +942,64 @@ const grantTypesSupported = ['authorization_code', 'refresh_token', 'urn:ietf:pa
  * the spec and require an exact match.
  */
 export const DEFAULT_AUTH_FLOW_PORT = 33418;
+
+/** The provider was asked to register this app and did not do it. Recognized by its name, which survives the way between processes. */
+export class ClientRegistrationError extends Error {
+	private static readonly NAME = 'ClientRegistrationError';
+
+	static is(error: unknown): error is Error {
+		return error instanceof Error && error.name === ClientRegistrationError.NAME;
+	}
+
+	/** @param status The HTTP status of the answer, or undefined when there was no answer. */
+	constructor(message: string, readonly status: number | undefined) {
+		super(message);
+		this.name = ClientRegistrationError.NAME;
+	}
+}
+
+/** A client ID is needed from the user, who was not asked or did not give one. Recognized by its name as well. */
+export class ClientIdNeededError extends Error {
+	private static readonly NAME = 'ClientIdNeededError';
+
+	static is(error: unknown): boolean {
+		return error instanceof Error && error.name === ClientIdNeededError.NAME;
+	}
+
+	constructor() {
+		super('A client ID is needed');
+		this.name = ClientIdNeededError.NAME;
+	}
+}
+
+/**
+ * Registers this app with the provider.
+ * @returns undefined when the provider offers no registration, so only the user can give a client ID.
+ * @throws ClientRegistrationError when the provider refused, or did not answer.
+ */
+export async function registerClient(serverMetadata: IAuthorizationServerMetadata, clientName: string, scopes?: string[]): Promise<IAuthorizationDynamicClientRegistrationResponse | undefined> {
+	if (!serverMetadata.registration_endpoint) {
+		return undefined;
+	}
+	try {
+		return await fetchDynamicRegistration(serverMetadata, clientName, scopes);
+	} catch (error) {
+		if (!(error instanceof ClientRegistrationError)) {
+			const cause = error?.cause instanceof Error && error.cause.message ? ` (${error.cause.message})` : '';
+			throw new ClientRegistrationError(`Registration to ${serverMetadata.registration_endpoint} failed: ${error?.message ?? error}${cause}`, undefined);
+		}
+		// The address was only a guess, and there is nothing: this provider never offered a registration.
+		if (error.status !== undefined && [404, 405, 501].includes(error.status) && isDefaultMetadata(serverMetadata)) {
+			return undefined;
+		}
+		throw error;
+	}
+}
+
+function isDefaultMetadata(serverMetadata: IAuthorizationServerMetadata): boolean {
+	return URL.canParse(serverMetadata.issuer) && equals(serverMetadata, getDefaultMetadataForUrl(new URL(serverMetadata.issuer)));
+}
+
 export async function fetchDynamicRegistration(serverMetadata: IAuthorizationServerMetadata, clientName: string, scopes?: string[]): Promise<IAuthorizationDynamicClientRegistrationResponse> {
 	if (!serverMetadata.registration_endpoint) {
 		throw new Error('Server does not support dynamic registration');
@@ -987,7 +1046,8 @@ export async function fetchDynamicRegistration(serverMetadata: IAuthorizationSer
 			// JSON parsing failed, use raw text
 		}
 
-		throw new Error(`Registration to ${serverMetadata.registration_endpoint} failed: ${errorDetails}`);
+		const status = response.status ? `${[response.status, response.statusText].filter(Boolean).join(' ')}: ` : '';
+		throw new ClientRegistrationError(`Registration to ${serverMetadata.registration_endpoint} failed: ${status}${errorDetails}`, response.status);
 	}
 
 	const registration = await response.json();
@@ -995,7 +1055,7 @@ export async function fetchDynamicRegistration(serverMetadata: IAuthorizationSer
 		return registration;
 	}
 	// The values can include a client secret: name the fields only.
-	throw new Error(`Invalid authorization dynamic client registration response. It has these fields: ${Object.keys(registration ?? {}).join(', ')}`);
+	throw new ClientRegistrationError(`Invalid authorization dynamic client registration response. It has these fields: ${Object.keys(registration ?? {}).join(', ')}`, response.status);
 }
 
 export interface IAuthenticationChallenge {

@@ -9,7 +9,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../base/common
 import { CancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { AUTH_SCOPE_SEPARATOR, fetchAuthorizationServerMetadata, fetchResourceMetadata, getDefaultMetadataForUrl, IAuthorizationProtectedResourceMetadata, IAuthorizationServerMetadata, parseWWWAuthenticateHeader, scopesMatch } from '../../../base/common/oauth.js';
+import { AUTH_SCOPE_SEPARATOR, ClientIdNeededError, ClientRegistrationError, fetchAuthorizationServerMetadata, fetchResourceMetadata, getDefaultMetadataForUrl, IAuthorizationProtectedResourceMetadata, IAuthorizationServerMetadata, parseWWWAuthenticateHeader, scopesMatch } from '../../../base/common/oauth.js';
 import { SSEParser } from '../../../base/common/sseParser.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { vArray, vNumber, vObj, vObjAny, vOptionalProp, vString } from '../../../base/common/validation.js';
@@ -365,6 +365,8 @@ export class McpHTTPHandle extends Disposable {
 	private readonly _cts = new CancellationTokenSource();
 	private readonly _abortCtrl = new AbortController();
 	private _authMetadata?: AuthMetadata;
+	/** False when nothing says that a sign-in would help, such as an address that is simply closed or a wrong key. */
+	private _asksForSignIn = false;
 	private _didSendClose = false;
 
 	constructor(
@@ -391,8 +393,9 @@ export class McpHTTPHandle extends Disposable {
 				await this._send(message);
 			}
 		} catch (err) {
-			const msg = maskSecrets(`Error sending message to ${this._launch.uri}: ${stringifyError(err)}`);
-			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: msg });
+			const isRegistration = ClientRegistrationError.is(err);
+			const msg = maskSecrets(isRegistration ? err.message : `Error sending message to ${this._launch.uri}: ${stringifyError(err)}`);
+			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: msg, code: isRegistration ? 'REGISTRATION_FAILED' : undefined });
 		}
 	}
 
@@ -742,7 +745,8 @@ export class McpHTTPHandle extends Disposable {
 					authDetails,
 					{
 						errorOnUserInteraction,
-						forceNewRegistration: options?.forceNewRegistration
+						forceNewRegistration: options?.forceNewRegistration,
+						mayAskForClientId: !errorOnUserInteraction && this._asksForSignIn,
 					});
 				if (token) {
 					setHostHeader(headers, 'Authorization', `Bearer ${token}`);
@@ -753,6 +757,13 @@ export class McpHTTPHandle extends Disposable {
 					throw new CancellationError();
 				}
 				this._log(LogLevel.Warning, `Error getting token from server metadata: ${String(e)}`);
+				if (ClientRegistrationError.is(e) && this._asksForSignIn) {
+					throw e;
+				}
+				if (ClientIdNeededError.is(e) && this._asksForSignIn) {
+					this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Stopped, reason: 'needs-client-id' });
+					throw new CancellationError();
+				}
 			}
 		}
 		if (this._launch.authentication) {
@@ -818,6 +829,8 @@ export class McpHTTPHandle extends Disposable {
 					fetch: (url, init) => this._fetch(url, init as MinimalRequestInit),
 					log: (level, message) => this._log(level, message)
 				});
+				const hasOwnKey = this._launch.headers.some(([name]) => name.toLowerCase() === 'authorization');
+				this._asksForSignIn = !!this._authMetadata.resourceMetadata || this._authMetadata.telemetry.serverMetadataSource !== IAuthServerMetadataSource.Default || (res.status === 401 && !hasOwnKey);
 				this._proxy.$logMcpAuthSetup(this._authMetadata.telemetry);
 				await this._addAuthHeader(headers);
 				if (headers['Authorization']) {
