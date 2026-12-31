@@ -112,6 +112,23 @@ suite('CI-217 access: levels, workspace grants, the 10 s card, Allow access', ()
 		assert.strictEqual(protectedGrantFor(s, 'e2', '/p', now + 2 * 3600_000, f, 'read'), undefined, 'ran out');
 	});
 
+	test('AI-122: a path in a variable is asked for like the path written out; a whole folder outside the project too', async () => {
+		const t = await setup(store);
+		await t.write('/home/u/.ssh/id_rsa', 'x');
+		await t.write('/home/u/docs/a.txt', 'x');
+		await t.write('/ext/conf/.env', 'A=1');
+		const consent = ctx({ permissions: ['files.read', 'files.change', 'commands.run'], commandsConsent: true });
+		const project = ctx({ permissions: consent.permissions });
+		const asked = async (command: string, c = consent) => (await t.coding.run('anyagent_run_command', { command }, c, CancellationToken.None)).ask?.kind ?? 'ran';
+		const both = async (commands: string[], c = consent) => Object.fromEntries(await Promise.all(commands.map(async x => [x, await asked(x, c)])));
+		const protectedOnes = ['cp -R ~/.ssh x', 'cp -R ~/. x', 'cp -R "$HOME" x', 'X=~/.ssh; cp -R "$X" x', 'cat "$HOME/.ssh/id_rsa"', 'X=/ext/conf; tar czf a.tgz "$X"', 'cp -R /ext/conf x'];
+		assert.deepStrictEqual(await both(protectedOnes), Object.fromEntries(protectedOnes.map(x => [x, 'protected'])));
+		const fine = ['cp -R ~/docs x', 'X=/home/u/docs; cat "$X/a.txt"', 'cp -R src "$HOME/docs"', 'D=$(mktemp -d); cp -R src "$D/"', 'D=/ext/new; [ -f "$D/a" ] && cat "$D/a"', 'cp src/a.ts /ext/conf'];
+		assert.deepStrictEqual(await both(fine), Object.fromEntries(fine.map(x => [x, 'ran'])));
+		// without "Run commands" ticked: outside the project is asked, written out or not
+		assert.deepStrictEqual(await both(['cp src/a.ts /ext/new', 'X=/ext; cp src/a.ts "$X/new"', 'X=src; cp "$X/a.ts" "$X/b.ts"'], project), { 'cp src/a.ts /ext/new': 'high', 'X=/ext; cp src/a.ts "$X/new"': 'high', 'X=src; cp "$X/a.ts" "$X/b.ts"': 'ran' });
+	});
+
 	test('CI-231: the PIN box opened by "Allow access…" stays (with what was typed) when the live card redraws', async () => {
 		await setup(store);
 		const r: IPermissionRequest = { id: 'pin231', key: 'k231', asker: 'card', who: 'AI Agent "R"', kind: 'protected', missing: 'protected', tool: 'anyagent_run_command', args: 'git show HEAD -- a.ts | head', sentence: 'x', heading: 'Protected location', hit: { entry: 'e1', path: '/p/Vault', holds: true } } as unknown as IPermissionRequest;

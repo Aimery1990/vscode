@@ -32,7 +32,7 @@ import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRe
 import { filesOfCommand } from '../common/commandFiles.js';
 import { classifyCommand, CommandKind, ICommandClass, ICommandPath, RiskKind } from '../common/commandKind.js';
 import { tellingWhereItFails } from '../common/failedCommand.js';
-import { emptiedPath, emptiedPathText, ShellValues, withOldPwd } from '../common/shellValues.js';
+import { emptiedPath, emptiedPathText, IPathWithValue, pathsWithValues, ShellValues, withOldPwd } from '../common/shellValues.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { INotRun } from '../common/notRun.js';
 import { IAgentImage } from '../common/agentLoop.js';
@@ -2690,15 +2690,19 @@ export class CodingToolsService implements ICodingToolsService {
 		return p.isAbsolute(t) ? p.normalize(t) : p.join(dir, t);
 	}
 
+	/** AI-122: the values the variables of a command line have when it begins in `cwd`. */
+	private shellValues(command: string, cls: ICommandClass, cwd: string, home: string): ShellValues {
+		return new ShellValues(command, cls.segments, name => name === 'PWD' || name === 'OLDPWD' ? cwd : name === 'HOME' ? home : processEnv[name]);
+	}
+
 	/** AI-122: a copy, move or delete of the whole disk, or of the home folder only because a variable is empty: why it is not run. */
 	private async emptiedPathOf(command: string, cls: ICommandClass, cwd: string): Promise<string | undefined> {
 		const home = isWindows ? undefined : await this.userHome();
 		if (!home) {
 			return undefined;
 		}
-		const given = (name: string) => name === 'PWD' || name === 'OLDPWD' ? cwd : name === 'HOME' ? home : processEnv[name];
 		const places = { home, cwd, at: (dir: string, path: string) => this.commandPath(dir, path), isIn: (inner: string, outer: string) => isInsideFolder(this.path, inner, outer) };
-		const hit = emptiedPath(command, cls, new ShellValues(command, cls.segments, given), places);
+		const hit = emptiedPath(command, cls, this.shellValues(command, cls, cwd, home), places);
 		return hit && emptiedPathText(hit, home);
 	}
 
@@ -2772,9 +2776,12 @@ export class CodingToolsService implements ICodingToolsService {
 		const folders: string[] = [];
 		const isGlob = (t: string) => /[*?[\]{}]/.test(t);
 		const abs = (dir: string, raw: string) => this.commandPath(dir, raw);
+		// AI-122: a path in a variable is checked like the same path written out
+		const home = isWindows ? undefined : await this.userHome();
+		const paths: readonly IPathWithValue[] = home ? pathsWithValues(cls, this.shellValues(command, cls, cwd, home)) : cls.paths;
 		// the folder the last part runs in (after the cd's of the line)
 		let effCwd = cwd;
-		for (const item of cls.paths.filter(x => x.role === 'cd')) {
+		for (const item of paths.filter(x => x.role === 'cd')) {
 			let dir = cwd;
 			for (const b of item.base) {
 				dir = abs(dir, b);
@@ -2798,7 +2805,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const reads: IAccessRefusal[] = [];
 		let closedRead = false;
 		const missing: IMissingPlace[] = [];
-		for (const item of cls.paths) {
+		for (const item of paths) {
 			let dir = cwd;
 			for (const b of item.base) {
 				dir = abs(dir, b);
@@ -2810,7 +2817,8 @@ export class CodingToolsService implements ICodingToolsService {
 					// a protected location (asks; the model reads the outside-folder words), a secret file or AnyAgent's own data
 					return { run: this.refusedPath(ctx, r), outside, cwd: effCwd, repo };
 				}
-				const gone = item.role === 'repo' ? undefined : await this.missingInCommand(command, cls, item, full, r, cwd, ctx);
+				// (AI-122: one from a variable may be made or asked about by the line itself)
+				const gone = item.role === 'repo' || item.fromValue ? undefined : await this.missingInCommand(command, cls, item, full, r, cwd, ctx);
 				if (gone) {
 					missing.push(gone);
 					continue;
@@ -2819,6 +2827,13 @@ export class CodingToolsService implements ICodingToolsService {
 					reads.push(r.refusal);
 					closedRead ||= !!r.closed;
 					continue;
+				}
+				if (item.whole && r.outsidePath && !await ctx.ownWrites?.(r.outsidePath)) {
+					// AI-122: a folder outside the project that is copied whole: like one in it
+					const inside = await this.insideDeep(r.outsidePath, ctx);
+					if (inside) {
+						return { run: holds(inside), outside: true, cwd: effCwd, repo };
+					}
 				}
 				outside = true;
 				continue;

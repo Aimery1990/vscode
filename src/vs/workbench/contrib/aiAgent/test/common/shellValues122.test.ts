@@ -7,7 +7,7 @@ import { posix } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { isInsideFolder } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
-import { emptiedPath, emptiedPathText, IPlaces, ShellValues, withOldPwd } from '../../common/shellValues.js';
+import { emptiedPath, emptiedPathText, IPlaces, pathsWithValues, ShellValues, withOldPwd } from '../../common/shellValues.js';
 
 /** AI-122: a check copied "$OLDPWD/." while OLDPWD was empty: the whole disk, 84 GB. Commands are only judged here, never run. */
 suite('AI-122 a path that is the whole disk only because a variable is empty', () => {
@@ -96,6 +96,20 @@ suite('AI-122 a path that is the whole disk only because a variable is empty', (
 		assert.strictEqual(text('cp -R "$NOPE/." /tmp/x/copy'), 'Not run: $NOPE has no value in this command, so "$NOPE/." is the whole disk ("/"). Give it a value in the same command, or write the folder itself.');
 		assert.strictEqual(text('cp -R /. /tmp/x/copy'), 'Not run: "/." is the whole disk ("/"), and it is never copied, moved or deleted. Name the folder that is meant.');
 		assert.match(text('rm -rf "$HOME/$NOPE"'), /is the user's home folder \("\/Users\/u"\)/);
+	});
+
+	test('the paths with their values; what only the shell knows stays', () => {
+		const paths = (line: string) => {
+			const cls = classifyCommand(line);
+			return pathsWithValues(cls, new ShellValues(line, cls.segments, n => given[n])).map(p => [...p.base, `${p.path}${p.whole ? ' (whole)' : ''}`].join(' > '));
+		};
+		assert.deepStrictEqual(paths('X=/x; cat "$X/a.txt"'), ['/x/a.txt']);
+		assert.deepStrictEqual(paths('X=/x; cd "$X/b" && cat a.txt'), ['/x/b', '/x/b > a.txt']);
+		assert.deepStrictEqual(paths('X=/x; cat $X/a; X=/y; cat $X/a'), ['/x/a', '/y/a', '/x/a', '/y/a']);
+		assert.deepStrictEqual(paths('cat "$NOPE/etc/hosts" "$HOME/a"'), ['/etc/hosts', `${home}/a`]);
+		assert.deepStrictEqual(paths('D=$(mktemp -d); cat "$D/a" \'$HOME/b\''), ['$D/a', '$HOME/b']);
+		assert.deepStrictEqual(paths('cp -R a "$HOME/b"').slice(0, 2), ['a (whole)', `${home}/b`]);
+		assert.deepStrictEqual(paths('tar -czf a.tgz b c'), ['a.tgz (whole)', 'b (whole)', 'c (whole)']);
 	});
 
 	test('bash gets OLDPWD, only for a line that uses it', () => {

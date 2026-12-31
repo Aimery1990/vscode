@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { ICommandClass, innerCommand } from './commandKind.js';
+import { ICommandClass, ICommandPath, innerCommand } from './commandKind.js';
 
 /*
  * AI-122: what the variables of a command line stand for, as far as the line itself tells it. A path like "$OUT/." says
@@ -125,6 +125,43 @@ export class ShellValues {
 		}
 		return { texts: texts.map(t => t + text.slice(last)), unset: [...unset] };
 	}
+}
+
+/**
+ * The paths of a line with the values their variables have in it: several when a variable has several, the same path when only
+ * the shell knows. `fromValue`: it was put together here. `whole`: a folder that is copied or packed with all that is in it
+ * (not the place a copy goes to).
+ */
+export interface IPathWithValue extends ICommandPath {
+	readonly fromValue?: true;
+	readonly whole?: true;
+}
+
+export function pathsWithValues(cls: ICommandClass, values: ShellValues): IPathWithValue[] {
+	const words = cls.segments.flatMap(s => s.words);
+	// (in single quotes a "$" is a "$")
+	const literal = (t: string) => words.some(w => w.v === t && !w.dyn) && !words.some(w => w.v === t && w.dyn);
+	const textsOf = (t: string) => !/[$`]/.test(t) || literal(t) ? [t] : values.expand(t)?.texts;
+	return cls.paths.flatMap((p, i): IPathWithValue[] => {
+		const [before, after] = [cls.paths[i - 1], cls.paths[i + 1]];
+		const goesTo = p.role === 'archive' && before?.role === 'archive' && after?.role !== 'archive' && cls.paths.some(x => x.role === 'write' && x.path === p.path);
+		const path: IPathWithValue = p.role === 'archive' && !goesTo ? { ...p, whole: true } : p;
+		let bases: string[][] = [[]];
+		for (const b of p.base) {
+			const texts = textsOf(b);
+			if (!texts) {
+				return [path];
+			}
+			bases = bases.flatMap(x => texts.map(t => [...x, t || '~'])).slice(0, MAX_TEXTS);
+		}
+		const texts = textsOf(p.path);
+		if (!texts || texts.length === 1 && texts[0] === p.path && bases.length === 1 && bases[0].every((b, k) => b === p.base[k])) {
+			return [path];
+		}
+		// (a cd to nothing goes home; any other path that is nothing is none)
+		const ends = p.role === 'cd' ? texts.map(t => t || '~') : texts.filter(t => t);
+		return bases.flatMap(base => ends.map((t): IPathWithValue => ({ ...path, path: t, base, fromValue: true }))).slice(0, MAX_TEXTS);
+	});
 }
 
 /** The programs that take, move or remove a whole folder; PACKS: "/" can also be the folder they start in (tar -C /). */
