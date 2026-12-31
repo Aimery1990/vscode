@@ -167,9 +167,9 @@ function userCacheFolder(): Promise<string | undefined> {
 	return new Promise(done => cp.execFile('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR'], { timeout: 5000 }, (err, out) => done(err || !out.trim().startsWith('/') ? undefined : out.trim())));
 }
 
-/** Where the programs of ssh are: they may read `.ssh`, so a push still works. */
+/** The programs of ssh that may read `.ssh`, so a push still works. Not scp and sftp: they would send a key as a file, and for the connection they start ssh. */
 const SSH_FOLDERS = ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin'];
-const SSH_PROGRAMS = ['ssh', 'ssh-add', 'ssh-keygen', 'scp', 'sftp'];
+const SSH_PROGRAMS = ['ssh', 'ssh-add', 'ssh-keygen'];
 
 /** The limit with real paths, for a program that starts in `cwd`. */
 export async function resolveWriteLimit(limit: IWriteLimit, cwd: string | undefined, places: ILimitPlaces): Promise<IResolvedWriteLimit> {

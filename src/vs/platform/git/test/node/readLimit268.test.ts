@@ -3,8 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import * as fs from 'fs';
+import { AddressInfo, connect, createServer } from 'net';
 import * as os from 'os';
 import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -44,6 +45,7 @@ suite('CI-268 read limit', () => {
 		let service: LocalGitService;
 		let limit: IWriteLimit;
 		const sh = (script: string, l: IWriteLimit = limit) => service.execShell(`op${Math.random()}`, { shell: 'zsh', script, cwd: work, env: { TMPDIR: join(root, 'tmp'), HOME: home }, limit: l });
+		const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: work });
 		const reads = (r: { readonly blocked?: readonly { readonly kind: string; readonly path?: string }[] }) => [...new Set((r.blocked ?? []).filter(b => b.kind === 'read').map(b => b.path))];
 
 		setup(async function () {
@@ -116,6 +118,41 @@ suite('CI-268 read limit', () => {
 			assert.ok(signed.exitCode === 0 && signed.stdout.includes('BEGIN SSH SIGNATURE'), signed.stderr);
 			const allowed = await sh(`cat '${key}'`, { ...limit, closedReads: [] });
 			assert.ok(allowed.stdout.includes('PRIVATE KEY'));
+		});
+
+		test('push, scp and sftp work with a key they cannot send away', async function () {
+			this.timeout(60_000);
+			// a server of its own on this computer, with a key made here
+			const [ssh, srv] = [join(home, '.ssh'), join(root, 'srv')];
+			fs.mkdirSync(srv);
+			for (const f of [join(ssh, 'id_k'), join(srv, 'host')]) { execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', f]); }
+			const port = await new Promise<number>(done => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => done(p)); }); });
+			fs.copyFileSync(join(ssh, 'id_k.pub'), join(srv, 'auth'));
+			fs.writeFileSync(join(ssh, 'known'), `[127.0.0.1]:${port} ${fs.readFileSync(join(srv, 'host.pub'), 'utf8')}`);
+			fs.writeFileSync(join(ssh, 'config'), `Host t\n HostName 127.0.0.1\n Port ${port}\n User ${os.userInfo().username}\n IdentityFile ${ssh}/id_k\n IdentitiesOnly yes\n IdentityAgent none\n UserKnownHostsFile ${ssh}/known\n GlobalKnownHostsFile /dev/null\n BatchMode yes\n`);
+			fs.writeFileSync(join(srv, 'conf'), `Port ${port}\nListenAddress 127.0.0.1\nHostKey ${srv}/host\nAuthorizedKeysFile ${srv}/auth\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPidFile none\nSubsystem sftp internal-sftp\n`);
+			execFileSync('git', ['init', '-q', '--bare', join(srv, 'r.git')]);
+			git('commit', '-q', '--allow-empty', '-m', 'x');
+			git('remote', 'add', 'o', `t:${srv}/r.git`);
+			const server = spawn('/usr/sbin/sshd', ['-D', '-f', join(srv, 'conf')], { stdio: 'ignore' });
+			try {
+				for (let i = 0; i < 50 && !await new Promise<boolean>(done => { const c = connect(port, '127.0.0.1', () => { c.destroy(); done(true); }).on('error', () => done(false)); }); i++) {
+					await new Promise(r => setTimeout(r, 100));
+				}
+				const F = `-F '${ssh}/config'`;
+				const good = await sh(`export GIT_SSH_COMMAND="ssh ${F}"; git push -q o HEAD:refs/heads/main && scp -q ${F} a.txt t:${srv}/a1 && echo 'put a.txt ${srv}/a2' | sftp -q ${F} -b - t && ssh ${F} t 'cat > ${srv}/a3' < a.txt`);
+				assert.deepStrictEqual([good.exitCode, reads(good), ['a1', 'a2', 'a3'].map(f => fs.readFileSync(join(srv, f), 'utf8'))], [0, [], ['text', 'text', 'text']], good.stderr);
+				fs.writeFileSync(join(work, 'send.sh'), `scp -q ${F} '${ssh}/id_k' t:${srv}/k1\nscp -O -q ${F} '${ssh}/id_k' t:${srv}/k2\necho 'put ${ssh}/id_k ${srv}/k3' | sftp -q ${F} -b - t\nssh ${F} t 'cat > ${srv}/k4' < '${ssh}/id_k'\nrsync -e "ssh ${F}" '${ssh}/id_k' t:${srv}/k5\nln '${ssh}/id_k' own; scp -q ${F} own t:${srv}/k6\ntrue`);
+				const bad = await sh('sh send.sh');
+				const sent = () => fs.readdirSync(srv).filter(f => /^k\d/.test(f) && fs.statSync(join(srv, f)).size).sort();
+				assert.deepStrictEqual(sent(), []);
+				assert.ok(reads(bad).includes(join(ssh, 'id_k')));
+				// the same script does send it where the place is open (k6: a hard link to a file that may not be changed is never made)
+				await sh('sh send.sh', { ...limit, closedReads: [] });
+				assert.deepStrictEqual(sent(), ['k1', 'k2', 'k3', 'k4', 'k5']);
+			} finally {
+				server.kill();
+			}
 		});
 	});
 });
