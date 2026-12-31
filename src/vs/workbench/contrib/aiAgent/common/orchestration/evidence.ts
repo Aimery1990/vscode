@@ -103,6 +103,8 @@ const PARTS_AND_BETWEEN = new RegExp(`(${PARTS.source})`);
 const BARE = /^(?:-?[\d.]+|true|false|null|undefined|none|ok|pass|yes|no|fail|done|error|[^\p{L}\p{N}]+)$/u;
 /** "# pass 12" has a name and a value. */
 const COUNT = /\b(?:pass|fail|errors?)\W{1,3}\d/i;
+/** CI-320: a command that counts: the number it prints has no name. (Seen in a real run: `tsc | grep -c "error TS"` printed 122, and the case stayed open.) */
+const COUNTS = /\bgrep\b[^|;&\n]*\s(?:-[a-zA-Z]*c[a-zA-Z]*|--count)(?=\s|$)|\bwc\s+(?:-[a-zA-Z]*l|--lines)/;
 const CASE_HEAD = /^\W{0,8}case\W{1,4}(\d+\.\d+)[a-z]?(?![\d.]*\d)\W*/i;
 /** "case 1.2: []": nothing in the list is a value as 0 is, and often what has to come out. */
 const EMPTY_FOR = /^\W{0,8}case\W{1,4}(\d+\.\d+)[a-z]?\s*[:=]?\s*(?:\[\s*\]|\{\s*\}|\(\s*\)|""|'')$/i;
@@ -354,7 +356,8 @@ function foundIn(quote: string, call: ILookCall, isNamed: boolean, of: string | 
 		}
 		// (one word is enough when it is a whole line: "*.log"; and a number is, when the line was printed for this very case)
 		const isValue = of !== undefined && CASE_HEAD.exec(said)?.[1] === of && !VERDICT_WORD.test(said.replace(CASE_HEAD, ''));
-		const line = isValue || wordsOf(said.replace(CASE_HEAD, '')).some(w => !BARE.test(w.word)) ? out.split('\n').find(l => squash(l) === squash(said)) : undefined;
+		const isCount = isNamed && call.isCommand && /^\d+$/.test(said) && COUNTS.test(call.what) && out.split('\n').filter(l => squash(l) === said).length === 1;
+		const line = isValue || isCount || wordsOf(said.replace(CASE_HEAD, '')).some(w => !BARE.test(w.word)) ? out.split('\n').find(l => squash(l) === squash(said)) : undefined;
 		return line === undefined ? { why: bareText(quote) } : { lines: line };
 	}
 	for (const output of readingsOfOutput(call)) {

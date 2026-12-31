@@ -19,7 +19,7 @@ import { THEY_WAITED } from '../../common/commandUseText.js';
 import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
 import { notRunHead } from '../../common/notRun.js';
-import { IOtherProblem } from '../../common/otherProblems.js';
+import { IKnownProblem, IOtherProblem } from '../../common/otherProblems.js';
 import { someNames } from '../../common/restorePoints.js';
 import { errorAsReason } from '../../common/writtenCalls.js';
 import { buildsProgram, inFolder, isTemporaryFolder } from '../../common/orchestration/builtProgram.js';
@@ -38,12 +38,13 @@ import { Circles, ICircle } from '../../common/orchestration/circles.js';
 import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/orchestration/getsFurther.js';
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
+import { ILeftFault, LEFT_PROMPT, leftWhy, readLeft } from '../../common/orchestration/leftFaults.js';
 import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld } from '../../common/orchestration/olderFaults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
-import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, mayHangText, NOBODY_LOOKED, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, lookRequest, lookTools, mayHangText, NOBODY_LOOKED, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -68,6 +69,7 @@ const LIST = `${TASK}-list`;
 const COMPARE = `${TASK}-compare`;
 const READ = `${TASK}-read`;
 const OLDER = `${TASK}-older`;
+const LEFT = `${TASK}-left`;
 const STILL = `${TASK}-still-wrong`;
 const OWN = `${TASK}-own-results`;
 const FURTHER = `${TASK}-gets-further`;
@@ -1404,31 +1406,63 @@ class OneAi {
 		if (!things.length || token.isCancellationRequested) {
 			return new Map();
 		}
-		// (what the look before this one found is known by now as well)
-		const mine = this.otherProblems.map((p, i) => ({ ticket: `found ${i + 1}`, key: p.key, title: p.title, what: p.what }));
-		const known = [...await host.knownProblems?.().catch(() => []) ?? [], ...mine];
+		const known = await this.knownByNow();
 		let older: ReturnType<typeof readOlder>;
 		await this.aside(OLDER, 'see what was wrong before the work too', { systemPrompt: OLDER_PROMPT, userMessage: olderRequest(things, known, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language, ran: this.ranAndDid().map(r => host.mask(r)) }), tools: [], maxSteps: 2 }, {
 			invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
 			onAnswer: reply => (older = readOlder(reply, things, known)) ? undefined : 'Reply with the JSON only.'
 		}, () => older ? undefined : 'Its reply could not be read', token);
+		return this.handOver(things, older, known);
+	}
+
+	/** The problems with a ticket, and what the look before this one found. */
+	private async knownByNow(): Promise<readonly IKnownProblem[]> {
+		return [...await this.host.knownProblems?.().catch(() => []) ?? [], ...this.otherProblems.map((p, i) => ({ ticket: `found ${i + 1}`, key: p.key, title: p.title, what: p.what }))];
+	}
+
+	/** They go to the user with the result, each once. */
+	private handOver(things: readonly { readonly id: string; readonly what: string; readonly seen: string }[], verdicts: ReadonlyMap<string, Pick<IOtherProblem, 'title' | 'howToSee' | 'sameAs'> & { readonly like?: string }> | undefined, known: readonly IKnownProblem[], byThisRun?: true): ReadonlyMap<string, IOtherProblem> {
+		const { host } = this;
 		const all = new Map<string, IOtherProblem>();
 		for (const { id, what, seen } of things) {
-			const o = older?.get(id);
+			const o = verdicts?.get(id);
 			if (!o) {
 				continue;
 			}
-			const same = this.otherProblems[mine.findIndex(p => p.ticket === o.sameAs)] ?? (o.like !== undefined ? all.get(o.like) : undefined);
+			const same = this.otherProblems[Number(/^found (\d+)$/.exec(o.sameAs ?? '')?.[1]) - 1] ?? (o.like !== undefined ? all.get(o.like) : undefined);
 			if (same) {
 				all.set(id, same);
 				continue;
 			}
 			const [title, words, howToSee] = [o.title, what, o.howToSee].map(t => host.mask(t));
 			const key = known.find(k => k.ticket === o.sameAs)?.key ?? stringHash(words, 0).toString(36);
-			all.set(id, { key, title, what: words, howToSee, seen: host.mask(seen), ...(o.sameAs ? { sameAs: o.sameAs } : {}) });
+			all.set(id, { key, title, what: words, howToSee, seen: host.mask(seen), ...(o.sameAs ? { sameAs: o.sameAs } : {}), ...(byThisRun ? { byThisRun } : {}) });
 		}
 		this.otherProblems.push(...new Set([...all.values()].filter(p => !this.otherProblems.includes(p))));
 		return all;
+	}
+
+	/**
+	 * CI-320: what is still wrong after the corrections, was not there before the work and is about nothing that was asked for. All
+	 * of it goes to the user; what is not serious does not count against the work. The rest stays wrong, also when nobody can tell.
+	 */
+	private async whatIsLeft(faults: readonly IFinding[], list: LookList, token: CancellationToken): Promise<ReadonlyMap<string, IOtherProblem>> {
+		const { host } = this;
+		const things = faults.flatMap((f): ILeftFault[] => {
+			const { text, fault } = list.caseOf(f.id)!.case;
+			return f.evidence && !faults.some(x => x !== f && x.id === f.id) ? [{ id: f.id, ...(fault ? {} : { of: text }), what: f.what || f.seen, seen: f.evidence.quote, command: f.evidence.call.what, now: f.evidence.call.text }] : [];
+		});
+		if (!things.length || token.isCancellationRequested) {
+			return new Map();
+		}
+		const known = await this.knownByNow();
+		let said: ReturnType<typeof readLeft>;
+		await this.aside(LEFT, 'see whether what is left concerns what was asked for', { systemPrompt: LEFT_PROMPT, userMessage: leftRequest(things, known, { message: host.userMessage, rules: host.rules, known: this.known, language: host.language }), tools: [], maxSteps: 2 }, {
+			invokeTool: async () => ({ text: 'There are no tools.', isError: true }),
+			onAnswer: reply => (said = readLeft(reply, things, known)) ? undefined : 'Reply with the JSON only.'
+		}, () => said ? undefined : 'Its reply could not be read', token);
+		const all = this.handOver(things, said, known, true);
+		return new Map([...all].filter(([id]) => !said!.get(id)!.isSerious));
 	}
 
 	/** CI-313: they are handed over with the result, also when the run stops early. */
@@ -1924,12 +1958,15 @@ class OneAi {
 			await this.onOldFiles(stillThere, list, calls, text, token);
 		}
 		const older = await this.wasOlder(stillThere, list, calls, token);
+		// (what somebody could not try, or what no run shows, is not known well enough to leave it)
+		const isUnclear = (id: string) => tried.some(t => t.finding.id === id && (t.is === 'open' || t.is === 'wrong' && !t.now));
+		const left = await this.whatIsLeft(stillThere.filter(f => !older.has(f.id) && !isUnclear(f.id)), list, token);
 		let broken = 0;
 		for (const id of list.ids().filter(id => !this.isOut.has(id))) {
-			const other = older.get(id);
-			if (other) {
+			const [other, small] = [older.get(id), left.get(id)];
+			if (other || small) {
 				this.isOut.add(id);
-				this.store.add({ e: 'case_out', id: this.caseId(id), why: olderWhy(other.title) });
+				this.store.add({ e: 'case_out', id: this.caseId(id), why: other ? olderWhy(other.title) : leftWhy(small!.title) });
 				continue;
 			}
 			const mine = tried.filter(t => t.finding.id === id);
@@ -1974,7 +2011,7 @@ class OneAi {
 		if (token.isCancellationRequested) {
 			return;
 		}
-		const [wrong, open] = ['wrong', 'open'].map(is => tried.filter(t => t.is === is && !older.has(t.finding.id)).length);
+		const [wrong, open] = ['wrong', 'open'].map(is => tried.filter(t => t.is === is && !older.has(t.finding.id) && !left.has(t.finding.id)).length);
 		const all = `The ${findings.length === 1 ? 'thing that was wrong' : `${findings.length} things that were wrong`}`;
 		const lost = broken ? `. ${broken} ${broken === 1 ? 'case that was right before the corrections is' : 'cases that were right before the corrections are'} wrong now` : '';
 		this.judge('continue', wrong || broken ? 'partial' : 'progress', (wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`) + lost);
