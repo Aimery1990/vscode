@@ -11,6 +11,7 @@ import { ICommandPath, RISK_KIND_WORDS, RiskKind } from './commandKind.js';
 import { protectedPlaceWords } from './agentProtection.js';
 import { toolActionText } from './requestActions.js';
 import { INotRun, noAnswerWords } from './notRun.js';
+import { READ_SKILL_TOOL } from '../../skills/common/skillText.js';
 import type { ILimitRequest } from './aiRunLimit.js';
 import { allowedAlone } from './unanswered.js';
 
@@ -678,6 +679,20 @@ export function buildOnceRequest(o: {
 		...(o.onceLabel ? { onceLabel: o.onceLabel } : {}),
 		...(o.details ? { details: o.details } : {})
 	};
+}
+
+/**
+ * CI-210: reading the installed skills that were picked, asked before anything of them goes to the AI. For this run only, and
+ * nobody but the user allows it (allowedAlone never does). `where`: one run of a card, or one answer of a chat.
+ */
+export function buildSkillRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly skills: readonly string[]; readonly folders: readonly string[] }): IPermissionRequest {
+	const many = o.skills.length > 1;
+	return buildOnceRequest({
+		id: o.id, key: o.key, asker: o.asker, who: o.who, tool: READ_SKILL_TOOL, args: { skills: o.skills, folders: o.folders },
+		action: `Read the skill${many ? 's' : ''} ${o.skills.join(', ')}`,
+		why: `Your answer is for this ${o.asker === 'card' ? 'run' : 'message'} only. If you do not allow it, the AI works without the skill${many ? 's' : ''}.`,
+		needs: 'your OK to read an installed skill'
+	});
 }
 
 /** CI-203: what an AI-written Shell script of a ticket the AI runs is, for the Confirm request. */

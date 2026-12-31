@@ -1074,8 +1074,8 @@ export function aiAgentRunSettingsMismatch(cardTitle: string, shown: IAiAgentRun
  * automatic choice are resolved), the key, the thinking strength (CI-273: "Model default" for a model whose levels are not
  * known: nothing is sent) and the limits.
  */
-export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string; readonly thinkingKnown?: boolean; readonly skills?: string }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
-	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${thinkingWord(used.thinkingKnown === false ? 'default' : c.agentEffort)}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.${used.skills ? ` Skills: ${used.skills}.` : ''}`;
+export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string; readonly thinkingKnown?: boolean }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
+	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${thinkingWord(used.thinkingKnown === false ? 'default' : c.agentEffort)}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.`;
 }
 
 export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentConfig): IResolvedAiAgentConfig {

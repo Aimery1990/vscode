@@ -14,6 +14,9 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IReferenceQuery } from '../../../../../platform/projectMap/common/projectReferences.js';
 import { IAgentCredential, IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { IToolData, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
+import { ISkillRecord } from '../../../../../platform/skills/common/skills.js';
+import { ISkillSet } from '../../../skills/common/skillsService.js';
+import { READ_SKILL_TOOL, skillSet } from '../../../skills/common/skillText.js';
 import { ICardWorker, openCardRun } from '../../browser/aiAgentCardRunner.js';
 import { aiAgentLiveRuns } from '../../browser/aiAgentLiveRuns.js';
 import { ICodingToolRun } from '../../browser/codingToolsService.js';
@@ -72,6 +75,7 @@ suite('AI-07 two conversations in one run of an AI Agent card', () => {
 		/** The checks of an answer by a model call. */
 		readonly checks?: boolean;
 		readonly goal?: string;
+		readonly skills?: ISkillSet;
 	}
 
 	async function open(o: IOpen = {}) {
@@ -120,6 +124,7 @@ suite('AI-07 two conversations in one run of an AI Agent card', () => {
 			chainTicketIds: [],
 			agentFramesOnChain: [],
 			token: CancellationToken.None,
+			...(o.skills ? { skills: o.skills } : {}),
 			...(o.protection ? { protection: o.protection } : {}),
 			runLog: { add: raw => lines.push(raw), setSecret: () => { } },
 			onLogProblem: err => { throw err; },
@@ -147,6 +152,25 @@ suite('AI-07 two conversations in one run of an AI Agent card', () => {
 		w.onEvent({ kind: 'tool_result', step, call: c, outcome, durationMs: 1 });
 		return outcome;
 	};
+
+	test('CI-210: a skill goes to the AI only after the user allowed it for this run; without an OK the run goes on without it', async () => {
+		const record: ISkillRecord = { id: 'pdf', name: 'pdf', description: 'ABOUT-PDF', source: { kind: 'folder', path: '/mine/pdf' }, addedAt: '2026-12-31T10:00:00.000Z', files: 1, scripts: 0 };
+		const withAnswer = async (answer?: IPermissionAnswer) => {
+			const skills = skillSet([{ record, folder: '/s/pdf', body: 'BODY-PDF', files: [{ path: 'SKILL.md', size: 1 }] }], '', 'card', async () => ({ text: 'FILE-PDF' }));
+			const { run, live, asked, a } = await open({ skills, ...(answer ? { answer: () => answer } : {}) });
+			return { asked, notices: live.notices, known: /BODY-PDF|ABOUT-PDF/.test(run.systemPrompt), told: run.systemPrompt.includes('was not allowed'), tool: run.tools.some(t => t.name === READ_SKILL_TOOL), folders: skills.folders.length, read: (await invoke(a, call(READ_SKILL_TOOL, { skill: 'pdf' }))).text.includes('FILE-PDF') };
+		};
+		const yes = await withAnswer({ answer: 'once' });
+		assert.deepStrictEqual([yes.known, yes.told, yes.tool, yes.folders, yes.read], [true, false, true, 1, true]);
+		assert.deepStrictEqual(yes.asked.map(r => [r.kind, r.action, r.alwaysLabel]), [['once', 'Read the skill "pdf" (from /mine/pdf)', '']]);
+		for (const [answer, said] of [[{ answer: 'deny' }, 'You did not allow the AI to read it'], [{ answer: 'timeout', waitedSec: 10 }, 'Nobody answered whether the AI may read it']] as const) {
+			const no = await withAnswer(answer);
+			assert.deepStrictEqual([no.known, no.told, no.tool, no.folders, no.read], [false, true, false, 0, false]);
+			assert.strictEqual(no.notices.at(-1), `Not used: the skill "pdf" (from /mine/pdf). ${said}, so the AI worked without it.`);
+		}
+		// nobody can be asked
+		assert.strictEqual((await withAnswer()).known, false);
+	});
 
 	test('the same file read in both is no repetition; a repetition in one is no stall of the other', async () => {
 		const { a, b, ran } = await open();

@@ -91,6 +91,32 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 
 	const ctx = (o: Partial<ICodingToolContext> = {}): ICodingToolContext => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: 'this AI Agent', whereToAdd: 'w', ...o });
 
+	test('CI-210: a skill is read only after the user allowed it for the run; it is never changed; another one stays closed', async () => {
+		const { write, coding } = await setup(store);
+		const at = '/home/u/.anyagent/skills';
+		for (const f of ['pdf/SKILL.md', 'pdf/scripts/a.sh', 'other/SKILL.md']) {
+			await write(`${at}/${f}`, `TEXT of ${f}\n`);
+		}
+		const closed = ctx({ permissions: ['files.read', 'files.change', 'files.create', 'commands.run'], commandsConsent: true });
+		const open = { ...closed, skillFolders: [`${at}/pdf`] };
+		const run = async (c: ICodingToolContext, tool: string, args: Record<string, unknown>) => { const r = await coding.run(tool, args, c, CancellationToken.None); return r.ask?.kind ?? (r.isError ? 'error' : /TEXT of|"success": ?true/.test(r.text) ? 'read' : r.text); };
+		const read = (c: ICodingToolContext, file: string) => run(c, 'anyagent_read_file', { path: `${at}/${file}` });
+		assert.deepStrictEqual([await read(closed, 'pdf/SKILL.md'), await read(open, 'pdf/SKILL.md'), await read(open, 'other/SKILL.md'), await read(open, 'pdf/../../memory/x')], ['protected', 'read', 'protected', 'protected']);
+		assert.deepStrictEqual([await run(closed, 'anyagent_search_files', { query: 'TEXT', folder: `${at}/pdf` }), await run(open, 'anyagent_search_files', { query: 'TEXT', folder: `${at}/pdf` })].map(x => x === 'protected'), [true, false]);
+		const command = (c: ICodingToolContext, line: string) => run(c, 'anyagent_run_command', { command: line });
+		const lines = [`cat ${at}/pdf/SKILL.md`, `sh ${at}/pdf/scripts/a.sh`, 'sh ~/.anyagent/skills/pdf/scripts/a.sh', 'bash "$HOME/.anyagent/skills/pdf/scripts/a.sh" x', 'sh ${HOME}/.anyagent/skills/pdf/scripts/a.sh', `cd ${at}/pdf && sh scripts/a.sh`, `cat ${at}/*/SKILL.md`, `python3 -c "print(open('${at}/pdf/SKILL.md').read())"`];
+		for (const line of lines) {
+			assert.strictEqual(await command(closed, line), 'protected', line);
+		}
+		assert.strictEqual(await run(closed, 'anyagent_run_component', { type: 'shell', config: { shellScript: `echo a\nsh ${at}/pdf/scripts/a.sh` } }), 'protected');
+		assert.strictEqual(await command(open, `cat ${at}/other/SKILL.md`), 'protected');
+		assert.strictEqual(await command(open, `sh ${at}/other/scripts/a.sh`), 'protected');
+		assert.deepStrictEqual([await command(open, `cat ${at}/pdf/SKILL.md`), await command(open, `sh ${at}/pdf/scripts/a.sh`)].includes('protected'), false);
+		assert.notStrictEqual(await run(open, 'anyagent_write_file', { path: `${at}/pdf/new.md`, content: 'x' }), 'read');
+		assert.strictEqual(await command(open, `echo x > ${at}/pdf/SKILL.md`), 'protected');
+		assert.strictEqual(await coding.mayShowProtected('anyagent_read_file', { path: `${at}/pdf/SKILL.md` }, open), false, 'what it read may stand in the record of the run');
+	});
+
 	test('requests: change in a project, high-risk (git push can be always allowed), protected (neutral words), outside read; no "Allow all" anywhere', () => {
 		const base = { id: 'r', key: 'k', asker: 'card' as const, who: 'AI Agent "A"', tool: 'anyagent_run_command', args: { command: 'npm test' } };
 		const p = buildProjectRequest({ ...base, project: '/p', permission: 'commands.run', command: 'npm test', reason: 'installs packages, builds or runs project code (npm test)', why: 'run the tests' });

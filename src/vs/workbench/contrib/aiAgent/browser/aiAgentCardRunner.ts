@@ -43,7 +43,7 @@ import { withUserWords } from '../common/userSaid.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, otherWorkspaceNamed, withGuardGrant, withOwnWorkspace, withRealWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, buildSkillRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
@@ -51,7 +51,7 @@ import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../commo
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
 import type { ISkillSet } from '../../skills/common/skillsService.js';
-import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF } from '../../skills/common/skillText.js';
+import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillsNotUsedText, skillWords } from '../../skills/common/skillText.js';
 import type { IOtherProblemsHost } from './otherProblemTickets.js';
 import { IOtherProblemsRecord, issueLines, issuesIn, withoutTicket } from '../common/otherProblems.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../common/mcpTools.js';
@@ -577,7 +577,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	}
 	// CI-236: the card shows plainly what this run really uses (provider and model after the key and the automatic
 	// choice are resolved, thinking, limits)
-	const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name, thinkingKnown: isThinkingKnown(model.provider, thinkingApiOf(model.provider.providerId, true)), ...(input.skills ? { skills: input.skills.used } : {}) }, c);
+	const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name, thinkingKnown: isThinkingKnown(model.provider, thinkingApiOf(model.provider.providerId, true)) }, c);
 	live.usedSettings = startLine;
 	aiAgentLiveRuns.changed(input.cardKey);
 	// CI-193: which model does what in this run (the card's switch, the key's Fast model)
@@ -624,7 +624,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const ownSystemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
 		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
 		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
-	const systemPrompt = [ownSystemPrompt, mcp?.prompt, input.skills?.prompt].filter(Boolean).join('\n\n');
+	let systemPrompt = [ownSystemPrompt, mcp?.prompt].filter(Boolean).join('\n\n');
 	// (a round that never got them does not lose them for the next Continue)
 	const pointsId = restore?.id ?? input.resume?.restorePoints;
 	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && pointsId ? { ...p, restorePoints: pointsId } : p;
@@ -865,6 +865,24 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const protectedFiles = new Map<string, string>();
 	let taskKnown = false;
 	const checkNotices: string[] = [];
+	if (input.skills) {
+		// CI-210: nothing of a skill goes to the AI before the user allowed it, each run anew; without an OK the run goes on without them
+		const { labels, places } = input.skills;
+		const a = await askOnCard(buildSkillRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who: `AI Agent "${input.cardLabel || 'AI Agent'}"`, skills: labels, folders: places }), live.cts.token);
+		if (isAllowAnswer(a)) {
+			input.skills.allow();
+		} else {
+			tools.splice(tools.findIndex(t => t.name === READ_SKILL_TOOL), 1);
+		}
+		systemPrompt += `\n\n${input.skills.prompt}`;
+		if (a.answer !== 'cancelled') {
+			const note = isAllowAnswer(a) ? `Used: ${skillWords(labels.length)} ${input.skills.used}.` : skillsNotUsedText(labels, a.answer === 'timeout');
+			live.notices.push(note);
+			checkNotices.push(note);
+			trace.push({ step: 0, kind: 'notice', text: note });
+			changed();
+		}
+	}
 	/** CI-208: the files this run read (CI-247: a command may change them). */
 	const readFiles = new Set<string>();
 	/** What each conversation read: a change by one makes it out of date in all of them. */

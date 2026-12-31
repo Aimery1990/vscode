@@ -14,7 +14,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { getAnyAgentBaseFolder } from '../../customModules/common/anyagentGlobalPaths.js';
-import { describeSkill, fillSkillText, findSkill, ISkillForRun, missingSkillsText, skillBody, skillFilePart, skillsPrompt, skillsUsedText } from '../common/skillText.js';
+import { describeSkill, fillSkillText, findSkill, ISkillForRun, missingSkillsText, skillBody, skillFilePart, skillSet } from '../common/skillText.js';
 import { ISkillSet, ISkillsService, ISkillUpdate, SKILLS_VIEW_ID } from '../common/skillsService.js';
 
 const words = (err: unknown) => err instanceof Error ? err.message : String(err);
@@ -170,12 +170,7 @@ export class SkillsService extends Disposable implements ISkillsService {
 				return `the skill "${record.id}" could not be read. Original error: ${words(err)}`;
 			}
 		}
-		return {
-			prompt: skillsPrompt(skills, said, where),
-			folders: skills.map(s => s.folder),
-			used: skillsUsedText(skills),
-			read: args => this.read(skills, said, args)
-		};
+		return skillSet(skills, said, where, args => this.read(skills, said, args));
 	}
 
 	private async read(skills: readonly ISkillForRun[], said: string, args: Readonly<Record<string, unknown>>): Promise<{ text: string; isError?: boolean }> {

@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ISkillRecord } from '../../../../../platform/skills/common/skills.js';
-import { describeSkill, findSkill, ISkillForRun, licenseText, missingSkillsText, READ_SKILL_TOOL, skillBody, skillCommand, skillFilePart, skillRef, skillsPrompt, skillsUsedText } from '../../common/skillText.js';
+import { describeSkill, findSkill, ISkillForRun, licenseText, missingSkillsText, READ_SKILL_TOOL, skillBody, skillCommand, skillFilePart, skillRef, skillSet, skillsNotUsedText, skillsPrompt, skillsUsedText } from '../../common/skillText.js';
 
 suite('CI-210 skills as text', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -57,6 +57,17 @@ suite('CI-210 skills as text', () => {
 		assert.ok(large.length < 5000 && large.includes('About: About pdf') && large.includes('=== SKILL docx') && large.includes(`read its SKILL.md with ${READ_SKILL_TOOL}`));
 		assert.strictEqual(skillsPrompt([], '', 'chat'), '');
 		assert.strictEqual(skillsUsedText([run('pdf', '')]), 'pdf (ab12cd3, github.com/abc/skills/pdf)');
+	});
+
+	test('the skills of a run are closed until the user allowed them', async () => {
+		const set = skillSet([run('pdf', 'BODY'), run('docx', 'BODY')], '', 'card', async () => ({ text: 'FILE' }));
+		const folders = set.folders;
+		assert.deepStrictEqual([set.prompt.includes('BODY'), set.prompt.includes('About pdf'), folders.length, (await set.read({ skill: 'pdf' })).isError, set.places], [false, false, 0, true, ['/s/pdf', '/s/docx']]);
+		set.allow();
+		assert.deepStrictEqual([set.prompt.includes('BODY'), folders, (await set.read({ skill: 'pdf' })).text], [true, ['/s/pdf', '/s/docx'], 'FILE']);
+		assert.strictEqual(skillsNotUsedText(set.labels, false), 'Not used: the skills "pdf" (from github.com/abc/skills/pdf), "docx" (from github.com/abc/skills/docx). You did not allow the AI to read them, so the AI worked without them.');
+		const only = (path: string) => skillSet([{ ...run('pdf', 'x'), files: [{ path: 'SKILL.md', size: 1 }, { path, size: 1 }] }], '', 'chat', async () => ({ text: '' })).needsTools;
+		assert.deepStrictEqual([only('LICENSE.txt'), only('scripts/a.py')], [false, true]);
 	});
 
 	test('a long file comes in parts', () => {

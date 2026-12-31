@@ -35,6 +35,7 @@ import { FOLDER_ACCESS_EXPLAINED, folderAccessSelect } from '../../aiAgent/brows
 import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accLink, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accToggle, accToggleRow } from './componentCardStyles.js';
 import { drawSkillChips, ISkillPickHost, showSkillPicker, SKILLS_ICON } from '../../skills/browser/skillPicker.js';
 import type { ISkillsService } from '../../skills/common/skillsService.js';
+import { isSkillsNotUsed } from '../../skills/common/skillText.js';
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, callOfSteps, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -2002,6 +2003,8 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 	const parts: IKeyedPart[] = [
 		...(!state.running && state.startError !== undefined ? [stillBy('startError', state.startError, host => renderErrorBox(host, 'The AI Agent could not be started. Please try again.', state.startError))] : []),
 		...(interrupted ? [still('interrupted', job === 'shown', () => interruptedNote(interrupted, !!rec, job === 'shown'))] : []),
+		// CI-210: the answer was made without the skills of the card: not only in the closed notes
+		...(rec?.notices ?? []).filter(isSkillsNotUsed).map(n => still('skills not used', n, () => $('div.ai-agent-skills-not-used', { role: 'status', style: 'font-size: 12.5px; line-height: 1.45;' }, n))),
 		// 1. Answer (the AI Prompt card's output section)
 		{ key: 'answer', sig: '', create: () => accSection('acc-output-section ai-agent-answer-box'), update: section => drawAnswerSection(view, section, rec) }
 	];
@@ -2058,7 +2061,7 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 function notesPart(view: IRunView, rec: IAiAgentRunRecord | undefined): IKeyedPart[] {
 	const { state } = view;
 	const usedSettings = state.running ? state.usedSettings : rec?.usedSettings;
-	const notes = state.running ? state.notices : (rec?.notices ?? []);
+	const notes = state.running ? state.notices : (rec?.notices ?? []).filter(n => !isSkillsNotUsed(n));
 	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
 	const toAllow = [...(state.running ? state.leftOut ?? [] : []), ...state.notAllowed ?? []];
 	const count = (usedSettings ? 1 : 0) + notes.length + toAllow.length;

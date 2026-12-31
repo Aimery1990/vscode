@@ -14,9 +14,17 @@ export const SKILLS_VIEW_ID = 'workbench.view.anyagentSkills.main';
 
 /** The skills of one run of a card or one answer of a chat. */
 export interface ISkillSet {
-	/** For the system prompt; '' without skills. */
+	/** Each with where it is from, for the question to the user. */
+	readonly labels: readonly string[];
+	/** The full paths of their folders, for the same question. */
+	readonly places: readonly string[];
+	/** The user allowed reading them, for this run or answer. Before that `folders` is empty, and neither `prompt` nor `read` gives anything of them. */
+	allow(): void;
+	/** Whether the AI can open more than the text it starts with (other files, scripts, a text that is too long). */
+	readonly needsTools: boolean;
+	/** For the system prompt: their text, or that they were not allowed. */
 	readonly prompt: string;
-	/** The full paths of their folders: readable for the run, not writable. */
+	/** The folders it may read now, not write; the same list all the time. */
 	readonly folders: readonly string[];
 	/** For the record of the run. */
 	readonly used: string;
