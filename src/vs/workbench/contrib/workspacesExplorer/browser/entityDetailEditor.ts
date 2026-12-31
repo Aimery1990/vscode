@@ -1426,8 +1426,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	private readonly _cardCleanups = new Map<HTMLElement, Array<() => void>>();
 	/** UI-264: a changed card that was in use is still to be drawn. */
 	private _isCardPutOff = false;
-	/** Values that a save took from the file: in the page's memory already, but its cards do not show them yet. */
-	private readonly _valuesNotShown = new Set<string>();
+	/** Values changed on both sides that the person was told about, until the page shows them (told once). */
+	private readonly _valuesTold = new Set<string>();
 	/** Values that a card saved itself: it shows them already, a change elsewhere does not draw it anew. */
 	private readonly _valuesShownByCard = new Set<string>();
 	/** Media cards whose player is in the fullscreen overlay, outside the card. */
@@ -4807,10 +4807,15 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			}
 
 			shownFiles = { state: fileState, attributes: ticketMdAttributes(ticketContent) };
-			this._lastParsedData = parsed;
+			// UI-264: a page that shows this ticket keeps its values until it shows the new ones (what a card saves meanwhile
+			// is compared with what the card shows, so a change from outside is never written over unnoticed)
+			const isPatched = !load.isWhole && !!this._drawn && this._drawn.uri === this._entityUri?.toString() && this._drawn.parsed === this._lastParsedData && this._container.childElementCount > 0;
+			if (!isPatched) {
+				this._lastParsedData = parsed;
+				// CI-109: the values the page's edits start from (a save writes only what changed since)
+				this._customBase = { ...(parsed.customMetadata || {}) };
+			}
 			this._valuesReadAt = Date.now();
-			// CI-109: the values the page's edits start from (a save writes only what changed since)
-			this._customBase = { ...(parsed.customMetadata || {}) };
 			this._entityType = parsed.ticketType || 'task';
 
 			if (this._entityUri && this._workspacesExplorerService) {
@@ -4864,7 +4869,9 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					const moves = await repairTicketCardValueKeys(this._ownFileService, this._ticketFileUri, customModule.fields, 'System');
 					if (moves.length > 0) {
 						parsed.customMetadata = applyCardValueKeyMoves(parsed.customMetadata, moves);
-						this._customBase = { ...parsed.customMetadata };
+						if (!isPatched) {
+							this._customBase = { ...parsed.customMetadata };
+						}
 					}
 				} catch (err) {
 					console.warn('[EntityDetailEditor] Failed to move values of renamed cards:', err);
@@ -4977,7 +4984,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			}
 			const drawnFrom = JSON.stringify([workLogContent, attachments, this._attachmentManifest, customModule, freestyleSchema, stepMarks, this._statusInfo, this._workspaceLabels,
 				this._templateChange, this._ticketSealed, this._removedComponentValues, this._typePromptSource, this._inheritedRunStatus, this._titlesOfRelated(parsed, allTickets)]);
-			if (load.isOnlyIfChanged && !before.isCardPutOff && this._valuesNotShown.size === 0 && this._savedEditors.size === 0 && drawnFrom === this._drawnFrom && before.parsed && this._container.childElementCount > 0 && JSON.stringify(before.parsed) === JSON.stringify(parsed)) {
+			if (load.isOnlyIfChanged && !before.isCardPutOff && this._savedEditors.size === 0 && drawnFrom === this._drawnFrom && before.parsed && this._container.childElementCount > 0 && JSON.stringify(before.parsed) === JSON.stringify(parsed)) {
 				// (its cards may hold what the page read before)
 				if (this._lastParsedData === parsed) {
 					this._lastParsedData = before.parsed;
@@ -5008,11 +5015,11 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			this._placeHolder.value?.release();
 			this._isDrawingPage = true;
 			// (before the new data takes the place of the old one)
-			const shownData = new Map(shown ? this._pageCards().map(card => [card, this._isValueOfCard(card, this._valuesNotShown) ? 'not shown' : this._dataOfCard(card, shown.module, shown.parsed)]) : []);
+			const shownData = new Map(shown ? this._pageCards().map(card => [card, this._dataOfCard(card, shown.module, shown.parsed)]) : []);
+			const shownValues = { ...shown?.parsed.customMetadata }, shownBase = { ...this._customBase };
+			this._customBase = { ...(parsed.customMetadata || {}) };
 			if (shown) {
-				const custom = parsed.customMetadata;
 				parsed = takeOver(shown.parsed, parsed);
-				this._customBase = { ...(custom || {}) };
 				customModule = shown.module && customModule ? takeOver(shown.module, customModule) : customModule;
 				this._freestyleSchema = shown.freestyleSchema && this._freestyleSchema ? takeOver(shown.freestyleSchema, this._freestyleSchema) : this._freestyleSchema;
 				attachments = takeOver(shown.attachments, attachments);
@@ -5048,7 +5055,14 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				added = patch.added;
 				this._isCardPutOff = patch.putOff.length > 0;
 				if (!this._isCardPutOff) {
-					this._valuesNotShown.clear();
+					this._valuesTold.clear();
+				}
+				// a card that waits goes on with the values it shows
+				for (const card of patch.putOff) {
+					for (const name of ['data-field-id', 'data-field-key', 'data-field-label'].map(a => card.getAttribute(a) || '')) {
+						this._setValue(parsed.customMetadata, name, shownValues[name]);
+						this._setValue(this._customBase, name, shownBase[name]);
+					}
 				}
 				this._pageParts = collectTaggedParts([...this._container.childNodes]);
 				added.forEach(el => refreshPartsAround(el));
@@ -5081,7 +5095,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				// what the user looks at stays until the new page stands at the same place
 				cover = this._rootEl && this._container.childElementCount > 0 ? coverPage(this._rootEl, this._container) : undefined;
 				this._disposeMediaCleanupFns();
-				this._valuesNotShown.clear();
+				this._valuesTold.clear();
 				this._valuesShownByCard.clear();
 				this._pageParts = parts;
 				focusKey = this._captureEditableFocus();
@@ -12827,8 +12841,8 @@ ${rawErr}
 	}
 
 	/**
-	 * CI-109: after the page wrote `updated` (merged by {@link _mergeCustomForWrite}): the new base, the values taken
-	 * from the file into the page's memory, a reload to show them and a note when both changed the same value.
+	 * CI-109: after the page wrote `updated` (merged by {@link _mergeCustomForWrite}): the new base, a reload to show the
+	 * values taken from the file and a note when both changed the same value.
 	 */
 	private _afterCustomWrite(targetUri: URI, updated: string, merge: ICustomValuesMerge & { readonly snapshot: Record<string, string> }): void {
 		if (this._ticketFileUri?.toString() !== targetUri.toString()) {
@@ -12836,30 +12850,34 @@ ${rawErr}
 		}
 		const written = parseTicketMdValues(updated).custom;
 		this._customBase = { ...written };
-		const memory = this._lastParsedData?.customMetadata;
 		const taken = [...merge.external, ...merge.reapplied, ...merge.conflicts];
-		if (memory) {
-			for (const k of taken) {
-				// a value the page did not change again while this save ran follows the file
-				if (memory[k] === merge.snapshot[k]) {
-					if (written[k] === undefined) {
-						delete memory[k];
-					} else {
-						memory[k] = written[k];
-					}
-				}
-			}
+		// UI-264: the page still shows its own values of these; the next save is compared with them
+		for (const k of taken) {
+			this._setValue(this._customBase, k, merge.snapshot[k]);
 		}
 		if (taken.length > 0 && this._entityUri) {
-			taken.forEach(k => this._valuesNotShown.add(k));
+			const both = [...merge.conflicts, ...merge.reapplied], isTold = both.every(k => this._valuesTold.has(k));
+			both.forEach(k => this._valuesTold.add(k));
 			const who = 'This ticket was updated by a run or another editor while you were editing';
 			const names = (keys: readonly string[]) => keys.map(k => `'${k}'`).join(', ');
-			if (merge.conflicts.length > 0) {
+			if (isTold) {
+				// (once is enough while a card waits to show the other value)
+			} else if (merge.conflicts.length > 0) {
 				this._notificationService.warn(`${who}. Kept the run's result for ${names(merge.conflicts)}; your change to the same value was not applied.${merge.reapplied.length ? ` Your edit to ${names(merge.reapplied)} was reapplied.` : ''}`);
 			} else if (merge.reapplied.length > 0) {
 				this._notificationService.info(`${who}. Your edit to ${names(merge.reapplied)} was reapplied on top of it.`);
 			}
 			this._reloadAfterExternalRun(this._entityUri);
+		}
+	}
+
+	private _setValue(values: Record<string, string> | undefined, key: string, value: string | undefined): void {
+		if (values && key) {
+			if (value === undefined) {
+				delete values[key];
+			} else {
+				values[key] = value;
+			}
 		}
 	}
 
