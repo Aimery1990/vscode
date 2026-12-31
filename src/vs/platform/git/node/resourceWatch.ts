@@ -19,6 +19,7 @@ import { IProcessInfo } from './processSnapshot.js';
  * computer that other programs filled.
  * Disk: free space under 1 % of the disk (at least 200 MB, at most 2 GB) AND at least half of that was lost while the
  * command ran: a command on a disk that was full before is not stopped.
+ * AI-122: also under 10 GB when at least 5 GB were lost while the command ran.
  * CPU never stops anything. A program is only named (`heavy`) when it holds more than a quarter of the memory or kept two or
  * more cores busy for over a minute.
  * AI-60: the other way round, a command whose programs together use almost no CPU for a minute is `idle`: it may wait for
@@ -71,6 +72,10 @@ export function memoryLow(m: IMemoryState, growthPerSec: number, l: IWatchLimits
 }
 
 const MB = 1024 * 1024;
+const GB = 1024 * MB;
+/** AI-122: a big disk is stopped at earlier when much went at once: a copy of the whole disk takes 1 GB a second. */
+const DISK_LOW = 10 * GB;
+const DISK_LOST = 5 * GB;
 
 export function diskLine(size: number): number {
 	return Math.min(2048 * MB, Math.max(200 * MB, size / 100));
@@ -78,7 +83,8 @@ export function diskLine(size: number): number {
 
 export function diskDanger(before: IDiskState, now: IDiskState): boolean {
 	const line = diskLine(now.size);
-	return now.free < line && before.free - now.free >= Math.min(line, before.free) / 2;
+	const lost = before.free - now.free;
+	return now.free < line && lost >= Math.min(line, before.free) / 2 || now.free < DISK_LOW && lost >= DISK_LOST;
 }
 
 function run(file: string, args: string[], timeout: number): Promise<string> {

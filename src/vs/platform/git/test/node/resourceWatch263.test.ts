@@ -36,7 +36,9 @@ suite('CI-263 what endangers the computer', () => {
 
 	test('disk: nearly full AND much of it lost while the command ran', () => {
 		const danger = (size: number, before: number, now: number) => diskDanger({ size: size * GB, free: before * GB }, { size: size * GB, free: now * GB });
-		assert.deepStrictEqual([danger(1000, 60, 1.5), danger(1000, 60, 3), danger(1000, 1.8, 1.7), danger(1000, 1.8, 0.8), danger(10, 5, 0.1), danger(10, 5, 0.3)], [true, false, false, true, true, false]);
+		assert.deepStrictEqual([danger(1000, 60, 1.5), danger(1000, 60, 3), danger(1000, 1.8, 1.7), danger(1000, 1.8, 0.8), danger(10, 5, 0.1), danger(10, 5, 0.3)], [true, true, false, true, true, false]);
+		// AI-122: under 10 GB, and 5 GB or more went since it began
+		assert.deepStrictEqual([danger(1000, 60, 9), danger(1000, 60, 11), danger(1000, 9, 6), danger(1000, 12, 7), danger(1000, 9.5, 9)], [true, false, false, true, false]);
 	});
 
 	const program = (pid: number, ppid: number, rssMb: number, cpuSec: number, startedAt = 0): IUsedProcess => {
