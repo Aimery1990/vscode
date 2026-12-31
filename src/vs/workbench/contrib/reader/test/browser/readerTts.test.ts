@@ -258,6 +258,61 @@ suite('UI-178 Reader read aloud', () => {
 		tts.dispose();
 	});
 
+	test('a Default Speech Model with another voice (shimmer) sends the Settings model with that voice (DEMOW-0159 fix 1)', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+		const notes: IConversionRecord[] = [];
+		const calls: ISynthesisCall[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-3c'),
+			credentialService: makeCredentialService({
+				// the Settings Speech Model: tts-1 on a custom-openai account, no voice of its own
+				speechModel: { providerId: 'custom-openai', modelId: 'tts-1', credentialId: 'c6' },
+				synthesis: { success: true, audioBuffer: files.audioBytes }
+			}, calls),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: () => { /* not looked at here */ },
+			getSettings: () => ({ voice: 'shimmer' }), // Default Speech Model, another voice than the default one
+		});
+		const clip = await tts.readAloud('The Default model with a picked voice still reads aloud.', 'doc.md');
+		assert.ok(clip, 'the card makes audio');
+		assert.strictEqual(calls.length, 1, 'one request');
+		assert.strictEqual(calls[0].modelId, 'tts-1', 'the Settings Speech Model is kept');
+		assert.strictEqual(calls[0].credentialId, 'c6', 'its account is kept');
+		assert.strictEqual(calls[0].voice, 'shimmer', `the picked voice is sent, got: ${calls[0].voice}`);
+		tts.dispose();
+	});
+
+	test('a Settings Speech Model with a voice of its own is used with that voice when the card picked none (DEMOW-0159 fix 3)', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+		const notes: IConversionRecord[] = [];
+		const calls: ISynthesisCall[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-3d'),
+			credentialService: makeCredentialService({
+				// qwen3-tts-flash with the voice Cherry, as the standard Speech Model carries it
+				speechModel: { providerId: 'aliyun', modelId: 'qwen3-tts-flash', credentialId: 'c7', voice: 'Cherry' },
+				synthesis: { success: true, audioBuffer: files.audioBytes }
+			}, calls),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: () => { /* not looked at here */ },
+			getSettings: () => ({}), // the card picked nothing: the Settings model and its voice are used as they are
+		});
+		const clip = await tts.readAloud('A model with its own voice reads with that voice.', 'doc.md');
+		assert.ok(clip, 'the card makes audio');
+		assert.strictEqual(calls.length, 1, 'one request');
+		assert.strictEqual(calls[0].modelId, 'qwen3-tts-flash', 'the Settings Speech Model is used');
+		assert.strictEqual(calls[0].voice, 'Cherry', `the voice the Settings Speech Model carries is sent, got: ${calls[0].voice}`);
+		tts.dispose();
+	});
+
 	test('the speech model the user set is used exactly once, with its model, account and voice', async () => {
 		const notices: INotice[] = [];
 		const files = new FakeFileService();

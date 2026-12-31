@@ -118,6 +118,26 @@ export function readerCardSettings(field: IReaderCardSettingsField | undefined |
 	return settings;
 }
 
+/**
+ * DEMOW-0159 (fix 3): the voice a card's Voice "Default" option names, which is the voice a reading actually uses
+ * when the card did not pick one: the voice the Settings Speech Model carries itself (for example qwen3-tts-flash
+ * with Cherry), else the first voice of the provider - the one a speech request sends for a model without a voice of
+ * its own. Never undefined when `providerVoices` has one, so the label is never empty.
+ */
+export function readerDefaultVoice(cardModel: string | undefined, speechVoice: string | undefined, providerVoices: readonly string[]): string | undefined {
+	return ((cardModel ?? '').trim() ? undefined : speechVoice) || providerVoices[0];
+}
+
+/**
+ * DEMOW-0159 (fix 4): the voice a card keeps when its Speech Model changes: a voice the new model has (matched
+ * without case) stays, in its spelling; a voice the new model does not have goes back to Default (undefined), so a
+ * reading never asks for a voice the model does not speak and no "voice (not available)" is left.
+ */
+export function readerVoiceForModel(voice: string | undefined, providerVoices: readonly string[]): string | undefined {
+	const v = (voice ?? '').trim();
+	return v ? providerVoices.find(x => x.toLowerCase() === v.toLowerCase()) : undefined;
+}
+
 /** Folder (inside the ticket's `attachments/`) where the Reader puts reading aloud audio. */
 export const READER_AUDIO_FOLDER = 'reader-audio';
 

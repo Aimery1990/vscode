@@ -68,6 +68,7 @@ import { renderVariableTable } from './variableTableView.js';
 import { IAgentCredentialService, IAgentCredential, ALIYUN_PROVIDER_ID, isOpenAICompatibleProvider, getGlobalDefaultModel, getGlobalSpeechModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsVoiceFor, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAccountOf, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsModelsOfAccounts, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
+import { readerDefaultVoice, readerVoiceForModel } from '../../reader/common/reader.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { BUILT_IN_DEFAULT_TICKET_TYPE } from '../../quickNotes/common/quickNotesConversion.js';
 import { MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsMissingAccountLabel, ttsModelLabel, ttsTargetOf } from '../common/ttsCardSettings.js';
@@ -9651,8 +9652,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						// DEMOW-0159 (fix 3): the Default option names the voice a reading ACTUALLY uses when no voice is
 						// picked: the voice the Settings Speech Model carries itself (for example qwen3-tts-flash with
 						// Cherry), else the first voice of the provider - the one synthesizeSpeech sends for a model
-						// without a voice of its own.
-						const defaultVoice = (model ? undefined : speech?.voice) || ttsVoicesFor(provider)[0];
+						// without a voice of its own (readerDefaultVoice).
+						const defaultVoice = readerDefaultVoice(model, speech?.voice, ttsVoicesFor(provider));
 						const def = append(voiceSelect, $('option', { value: '' }, `Default (${defaultVoice})`)) as HTMLOptionElement;
 						if (!(field.readerVoice || '').trim()) {
 							def.selected = true;
@@ -9689,12 +9690,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.readerSpeechCredentialId = choice?.credentialId;
 						// DEMOW-0159 (fix 4): a voice the newly picked model does not have does not stay on the card:
 						// Voice goes back to Default (the new model's own voice), so a reading never asks for a voice the
-						// model does not speak. A voice the new model has (matched without case) is kept, in its spelling.
+						// model does not speak. A voice the new model has (matched without case) is kept, in its spelling
+						// (readerVoiceForModel).
 						const voices = ttsVoicesFor(readerProviderFor((field.readerSpeechModel || '').trim() || getGlobalSpeechModel()?.modelId || ''));
-						const voice = (field.readerVoice || '').trim();
-						if (voice) {
-							field.readerVoice = voices.find(v => v.toLowerCase() === voice.toLowerCase());
-						}
+						field.readerVoice = readerVoiceForModel(field.readerVoice, voices);
 						populateReaderVoices(); // the voices follow the picked model
 						this._syncDraft();
 						this._persistCurrentModule().catch(() => { });
