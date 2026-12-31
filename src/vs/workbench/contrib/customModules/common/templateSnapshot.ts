@@ -421,7 +421,7 @@ const VALUE_SETTING_ALIASES: Record<string, ReadonlyArray<readonly [string, Sett
 	],
 	tts: [['text', 'defaultContent'], ['displayText', 'ttsDisplayText']],
 	browser: [['url', 'defaultUrl']],
-	table: [['columns', 'tableColumns'], ['dbEngine', 'tableDbEngine'], ['dbPath', 'tableDbPath'], ['tableName', 'tableDbTableName'], ['sqlQuery', 'tableSqlQuery']]
+	table: [['columns', 'tableColumns'], ['dbEngine', 'tableDbEngine'], ['dbPath', 'tableDbPath'], ['tableName', 'tableDbTableName'], ['dbTables', 'tableDbTables'], ['sqlQuery', 'tableSqlQuery']]
 };
 
 /** Ticket value properties that are run results / state, never settings. */

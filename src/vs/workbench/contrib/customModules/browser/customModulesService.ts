@@ -245,7 +245,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				delete f.debugPromptOutput;
 				delete f.debugSqlOutput;
 				delete f.debugOutput;
-				if (f.type === 'table' && (f.tableDbEngine || 'sqlite') === 'sqlite' && f.tableDbPath && String(f.tableDbPath).trim()) {
+				if (f.type === 'table' && f.tableDbEngine !== 'none' && f.tableDbPath && String(f.tableDbPath).trim()) {
 					f.tableRows = [];
 				}
 			}

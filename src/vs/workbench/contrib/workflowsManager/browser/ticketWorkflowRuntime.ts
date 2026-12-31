@@ -27,7 +27,10 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, TableColumnDataType, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
+import { databaseLabel, isNetworkAddress, isServerDatabase, safeDatabaseTarget } from '../../../../platform/databases/common/databaseAddress.js';
+import { IDatabaseConnectionsService } from '../../customModules/common/databaseConnections.js';
+import { runServerTableOperation } from './serverTableOperations.js';
+import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, ITableDbRelation, parseTableDbRelations, storedTableColumns, TableColumnDataType, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
 import { browserSecretVariableNames, effectiveBrowserVariables, maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
@@ -127,7 +130,7 @@ import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTi
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
 import { inputNamesOf, inputsFromRunContext, isReportableVariableName, templateVariableTokenRe } from '../../customModules/common/selfContainedInputs.js';
-import { buildTableSqlWorkLog, effectiveTableColumns, formatSqlChangeLogEntry, hasWritingSqlStatements, ISqlStatementRecord, ISqlTableColumn, ITableSqlWorkLogRecord, planTableHeaderUpdate, SQL_CHANGE_LOG_FILE, SQL_CHANGE_LOG_FOLDER, SQL_CHANGE_LOG_HEADER, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
+import { buildTableSqlWorkLog, effectiveTableColumns, formatSqlChangeLogEntry, hasWritingSqlStatements, ISqlStatementRecord, ISqlTableColumn, ITableSqlWorkLogRecord, planTableHeaderUpdate, serverKindOf, SQL_CHANGE_LOG_FILE, SQL_CHANGE_LOG_FOLDER, SQL_CHANGE_LOG_HEADER, TableSqlActor } from '../../customModules/common/tableSqlLog.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { isRowEditStatement, ITableRowKey, ITableRowStatement, rowEditFailureRecords } from '../../customModules/common/tableRowEdits.js';
 import { effectiveTableAutoWriteDb, ITableDbWriteChoice, keptTableValueOf, planSqlStatementDbWrite, TABLE_DB_WRITE_BUTTON, TABLE_DB_WRITE_BUTTONS, tableDbWriteWaitingPrompt } from '../../customModules/common/tableDbWrite.js';
@@ -615,6 +618,14 @@ export interface ISqliteTableOperationResult {
 	queryColumns?: ITableColumnDefinition[];
 	queryRows?: Array<Record<string, unknown>>;
 	tables?: string[];
+	/** CI-316, `list_tables`: the tables and views. */
+	tableList?: ITableDbRelation[];
+	/** CI-316, a database server: the version, whether the table is a view, whether `rowCount` is the server's estimate. */
+	serverVersion?: string;
+	tableKind?: 'table' | 'view';
+	rowCountEstimated?: boolean;
+	/** CI-316: the password of the connection is not on this computer (or was refused): the person has to type it. */
+	needsPassword?: boolean;
 	rowCount?: number;
 	affectedRows?: number;
 	message?: string;
@@ -1245,7 +1256,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						customMetadata[fKey] = JSON.stringify(httpValue);
 					} else if (f.type === 'table') {
 						const passedVal = lookupInitialField(fKey) ?? lookupInitialField(f.id) ?? lookupInitialField(f.outputVariableName);
-						const isBoundSqlite = (f.tableDbEngine || 'sqlite') === 'sqlite' && Boolean(f.tableDbPath && f.tableDbPath.trim());
+						const isBoundSqlite = f.tableDbEngine !== 'none' && Boolean(f.tableDbPath && f.tableDbPath.trim());
 						let rowsVal: unknown[] = !isBoundSqlite && Array.isArray(f.tableRows) ? f.tableRows : [];
 						if (Array.isArray(passedVal)) {
 							rowsVal = passedVal;
@@ -1257,7 +1268,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							rows: rowsVal,
 							dbEngine: f.tableDbEngine || 'sqlite',
 							dbPath: f.tableDbPath || '',
-							tableName: f.tableDbTableName || this._cleanKey(fKey) || 'ticket_table',
+							tableName: f.tableDbTableName || (isServerDatabase(f.tableDbPath) ? '' : this._cleanKey(fKey) || 'ticket_table'),
+							...(f.tableDbTables ? { dbTables: f.tableDbTables } : {}),
 							autoSyncDb: Boolean(f.tableAutoSyncDb),
 							sqlQuery: f.tableSqlQuery || '',
 							sqlOutput: ''
@@ -3399,11 +3411,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const defaultTableSlug = this._cleanKey(fieldLabel) || 'ticket_table';
 							let tableColumns: ITableColumnDefinition[] = Array.isArray(field.tableColumns) ? [...field.tableColumns] : [];
 							let tableRows: Record<string, unknown>[] = Array.isArray(field.tableRows) ? [...field.tableRows] : [];
-							let dbEngine: 'sqlite' | 'none' = (field.tableDbEngine as 'sqlite' | 'none') || 'sqlite';
+							let dbEngine: string = field.tableDbEngine || 'sqlite';
 							let dbPath = field.tableDbPath || '';
 							let dbTableName = field.tableDbTableName || defaultTableSlug;
 							let autoSyncDb = Boolean(field.tableAutoSyncDb);
 							let sqlQuery = field.tableSqlQuery || '';
+							let cardTables = field.tableDbTables;
 							// CI-123: the ticket's own "Write changes to the database automatically" wins over the template's
 							let ticketAutoWriteDb: boolean | undefined;
 							let keptTableValue: Record<string, unknown> = {};
@@ -3424,7 +3437,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								if (isWorkflowRecord(parsedObj)) {
 									if (Array.isArray(parsedObj.columns) && parsedObj.columns.length > 0) { tableColumns = parsedObj.columns; }
 									if (Array.isArray(parsedObj.rows) && parsedObj.rows.length > 0) { tableRows = parsedObj.rows; }
-									if (parsedObj.dbEngine) { dbEngine = parsedObj.dbEngine as typeof dbEngine; }
+									if (parsedObj.dbEngine) { dbEngine = String(parsedObj.dbEngine); }
+									cardTables = parseTableDbRelations(parsedObj.dbTables) ?? cardTables;
 									if (typeof parsedObj.dbPath === 'string' && parsedObj.dbPath.trim() !== '') { dbPath = parsedObj.dbPath; }
 									if (typeof parsedObj.tableName === 'string' && parsedObj.tableName.trim() !== '') {
 										if (!(field.tableDbTableName && parsedObj.tableName.trim() === defaultTableSlug && field.tableDbTableName !== defaultTableSlug)) {
@@ -3440,6 +3454,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const autoWriteDb = effectiveTableAutoWriteDb(field.tableAutoWriteDb, ticketAutoWriteDb);
 							let dbWriteChoice: ITableDbWriteChoice | undefined;
 
+							// CI-316: a card with a database server, or with several tables, takes names as they are and reads what
+							// the SQL returned; without SQL (or when it returned nothing) the first table or view
+							dbPath = safeDatabaseTarget(dbPath);
+							const onServer = isServerDatabase(dbPath);
+							const severalTables = onServer || (cardTables?.length ?? 0) > 1;
+							if (severalTables) {
+								dbTableName = cardTables?.[0]?.name || (onServer && !field.tableDbTableName && dbTableName === defaultTableSlug ? '' : dbTableName);
+							}
 							const rawDbTableName = dbTableName.trim();
 							const isParamTableExpr = /\{[^{}]+\}/.test(rawDbTableName);
 							const resolvedDbPath = this._interpolateVariables(dbPath.trim(), contextVariables).trim() || dbPath.trim();
@@ -3447,12 +3469,30 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							if (!resolvedTableName || /\{[^{}]+\}/.test(resolvedTableName)) {
 								resolvedTableName = rawDbTableName.replace(/\{|\}/g, '').trim();
 							}
-							resolvedTableName = resolvedTableName.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'ticket_table';
+							resolvedTableName = severalTables ? resolvedTableName : resolvedTableName.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'ticket_table';
 							const hasConfiguredSqlQuery = Boolean(sqlQuery && sqlQuery.trim());
 
 							let sqliteSyncResult: ISqliteTableOperationResult | undefined;
 							const tableAi = limitedStart(options.callChain?.aiLimit, `Change the database of the table "${fieldLabel}" of ticket ${ticketResult.ticketId}`);
-							if (dbEngine === 'sqlite' && resolvedDbPath && resolvedTableName) {
+							if (severalTables && !hasConfiguredSqlQuery) {
+								if (!resolvedTableName) {
+									throw new Error(`'${fieldLabel}' has no table and no SQL statement. Add a table or view to the card, or write an SQL statement.`);
+								}
+								const target = { ai: tableAi, workspaceUri: wsUri, ticketUri, dbPath: resolvedDbPath, tableName: resolvedTableName };
+								let loadRes = await this.executeSqliteTableOperation({ ...target, action: 'load' });
+								if (!loadRes.success && loadRes.tableExists === false && (isParamTableExpr || autoSyncDb) && tableColumns.length > 0) {
+									loadRes = await this.executeSqliteTableOperation({
+										...target, action: 'update_header', columns: tableColumns, rows: [],
+										sqlLog: { ticketUri, actor: 'Workflow', component: fieldLabel, action: 'Workflow run (create empty table if missing)' }
+									});
+								}
+								if (!loadRes.success) {
+									throw new Error(loadRes.error || `The table '${resolvedTableName}' could not be read.`);
+								}
+								tableColumns = storedTableColumns(loadRes.columns ?? []);
+								tableRows = loadRes.rows ?? [];
+								sqliteSyncResult = loadRes;
+							} else if (!severalTables && dbEngine === 'sqlite' && resolvedDbPath && resolvedTableName) {
 								if (hasConfiguredSqlQuery) {
 									// When sqlQuery is configured, execute the SQL statement according to its own semantics
 									// (INSERT, SELECT, UPDATE, DELETE) without pre-syncing static tableRows into SQLite.
@@ -3548,7 +3588,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									.trim();
 								// CI-123: SQL that changes the database waits for the user when "Write changes to the database
 								// automatically" is off: the run pauses at this card (Write to Database / Don't Write)
-								const dbWritePlan = dbEngine === 'sqlite' && resolvedDbPath ? planSqlStatementDbWrite(cleanedInterpolatedSql || interpolatedSql, resolvedTableName, resolvedDbPath) : undefined;
+								const dbWritePlan = dbEngine !== 'none' && resolvedDbPath ? planSqlStatementDbWrite(cleanedInterpolatedSql || interpolatedSql, resolvedTableName, resolvedDbPath) : undefined;
 								if (dbWritePlan && !autoWriteDb) {
 									const decisions = this._getHumanDecisionService();
 									if (!decisions) {
@@ -3593,7 +3633,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									sqlOutputText = [
 										`Status: NOT WRITTEN (Don't Write chosen by ${dbWriteChoice.by} at ${dbWriteChoice.at})`,
 										`Database: ${resolvedDbPath}`,
-										`Target Table: ${resolvedTableName}`,
+										`Target Table: ${resolvedTableName || '(none)'}`,
 										`Skipped: ${dbWriteChoice.summary}`,
 										'',
 										'--- [Resolved SQL Statement (not run)] ---',
@@ -3617,7 +3657,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									if (sqlRes.success) {
 										// Never overwrite tableColumns with arbitrary query result columns (e.g. PRAGMA or partial SELECT).
 										// Always synchronize tableColumns from the actual SQLite table schema (sqlRes.columns / sqlRes.tableExists).
-										if (sqlRes.tableExists === false) {
+										if (severalTables) {
+											tableColumns = storedTableColumns((sqlRes.isSelectQuery ? sqlRes.queryColumns : sqlRes.columns) ?? []);
+										} else if (sqlRes.tableExists === false) {
 											tableColumns = [];
 										} else if (Array.isArray(sqlRes.columns) && sqlRes.columns.length > 0) {
 											tableColumns = sqlRes.columns;
@@ -3633,7 +3675,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 										const summaryLines: string[] = [
 											`Status: SUCCESS (${elapsedSec}s)`,
 											`Database: ${resolvedDbPath || ':memory:'}`,
-											`Target Table: ${resolvedTableName}${rawDbTableName && rawDbTableName !== resolvedTableName ? ` (resolved from ${rawDbTableName})` : ''}`,
+											`Target Table: ${resolvedTableName || '(none)'}${rawDbTableName && rawDbTableName !== resolvedTableName ? ` (resolved from ${rawDbTableName})` : ''}`,
 											`Result: ${sqlRes.message || 'SQL statement executed successfully.'}`,
 											'',
 											'--- [Resolved SQL Statement] ---',
@@ -3656,7 +3698,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 										sqlOutputText = [
 											`Status: FAILED (${elapsedSec}s)`,
 											`Database: ${resolvedDbPath || ':memory:'}`,
-											`Target Table: ${resolvedTableName}`,
+											`Target Table: ${resolvedTableName || '(none)'}`,
 											`SQL Error: ${sqlRes.error || 'Execution failed'}`,
 											'',
 											'--- [Resolved SQL Statement] ---',
@@ -3669,6 +3711,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											dbEngine,
 											dbPath,
 											tableName: dbTableName,
+											...(cardTables ? { dbTables: cardTables } : {}),
 											autoSyncDb,
 											sqlQuery,
 											sqlOutput: sqlOutputText,
@@ -3699,6 +3742,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								dbEngine,
 								dbPath,
 								tableName: dbTableName,
+								...(cardTables ? { dbTables: cardTables } : {}),
 								autoSyncDb,
 								sqlQuery,
 								sqlOutput: sqlOutputText,
@@ -4750,12 +4794,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					break;
 				}
 				case 'table': {
-					const dbPath = this._interpolateVariables(field.tableDbPath || '', contextVariables).trim();
-					const tblName = this._interpolateVariables(field.tableDbTableName || this._cleanKey(fieldLabel) || 'node_table', contextVariables).trim();
+					const dbPath = safeDatabaseTarget(this._interpolateVariables(field.tableDbPath || '', contextVariables).trim());
+					// CI-316: see the ticket run (severalTables)
+					const severalTables = isServerDatabase(dbPath) || (field.tableDbTables?.length ?? 0) > 1;
+					const tblName = this._interpolateVariables((severalTables && field.tableDbTables?.[0]?.name) || field.tableDbTableName || (isServerDatabase(dbPath) ? '' : this._cleanKey(fieldLabel) || 'node_table'), contextVariables).trim();
 					const sqlQuery = this._interpolateVariables(field.tableSqlQuery || '', contextVariables).trim();
 					// CI-123: SQL that changes the database waits for the user when "Write changes to the database
 					// automatically" is off (the workflow waits at this node like an Action Buttons gate)
-					const nodeDbWritePlan = sqlQuery && dbPath && (field.tableDbEngine || 'sqlite') === 'sqlite' ? planSqlStatementDbWrite(sqlQuery, tblName, dbPath) : undefined;
+					const nodeDbWritePlan = sqlQuery && dbPath && field.tableDbEngine !== 'none' ? planSqlStatementDbWrite(sqlQuery, tblName, dbPath) : undefined;
+					if (isServerDatabase(dbPath) && !sqlQuery && !tblName) {
+						throw new Error(`'${fieldLabel}' has no table and no SQL statement. Add a table or view to the card, or write an SQL statement.`);
+					}
 					let nodeDbWriteChoice: ITableDbWriteChoice | undefined;
 					if (nodeDbWritePlan && !effectiveTableAutoWriteDb(field.tableAutoWriteDb)) {
 						const decisions = this._getHumanDecisionService();
@@ -4835,11 +4884,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					field.lastExecutionLog = field.debugSqlOutput;
 					field.lastExecutionOutput = stepOutput;
 					const nodeTablePayload = {
-						columns: field.tableColumns || [],
+						columns: severalTables && sqlRes.success ? storedTableColumns((sqlRes.isSelectQuery ? sqlRes.queryColumns : sqlRes.columns) ?? []) : field.tableColumns || [],
 						rows: Array.isArray(stepOutput) ? stepOutput : (field.tableRows || []),
 						dbEngine: field.tableDbEngine || 'sqlite',
 						dbPath,
 						tableName: tblName,
+						...(field.tableDbTables ? { dbTables: field.tableDbTables } : {}),
 						sqlQuery,
 						sqlOutput: field.debugSqlOutput,
 						output: (Array.isArray(stepOutput) && stepOutput.length > 0) ? JSON.stringify(stepOutput) : (field.debugSqlOutput || JSON.stringify(stepOutput))
@@ -10584,6 +10634,9 @@ atexit.register(_anyagent_capture_exit_output)
 			if (!inspect.success) {
 				return { ...inspect, action: 'update_header' };
 			}
+			if (inspect.tableKind === 'view') {
+				return { success: false, dbPath: inspect.dbPath, tableName: options.tableName, action: 'update_header', error: `'${inspect.tableName}' is a view, so its columns can not be changed here.` };
+			}
 			beforeColumns = inspect.tableExists && Array.isArray(inspect.columns) ? inspect.columns : [];
 			let after: ITableColumnDefinition[] = Array.isArray(options.columns) ? options.columns : [];
 			if (!effectiveTableColumns(after).length && !inspect.tableExists) {
@@ -10593,7 +10646,7 @@ atexit.register(_anyagent_capture_exit_output)
 					? Object.keys(firstRow).map((k, i) => ({ id: `col_${i + 1}`, name: k, label: k, dataType: 'TEXT' as TableColumnDataType, primaryKey: false, nullable: true }))
 					: [{ id: 'col_1', name: 'id', label: 'id', dataType: 'INTEGER', primaryKey: true, nullable: false }, { id: 'col_2', name: 'name', label: 'name', dataType: 'TEXT', primaryKey: false, nullable: true }];
 			}
-			const plan = planTableHeaderUpdate(inspect.tableExists ? (inspect.tableName || options.tableName) : options.tableName, beforeColumns, after, options.columnRenames);
+			const plan = planTableHeaderUpdate(inspect.tableExists ? (inspect.tableName || options.tableName) : options.tableName, beforeColumns, after, options.columnRenames, serverKindOf(options.dbPath));
 			if (plan.error) {
 				return { success: false, dbPath: inspect.dbPath, tableName: options.tableName, action: 'update_header', error: plan.error };
 			}
@@ -10614,11 +10667,12 @@ atexit.register(_anyagent_capture_exit_output)
 		}
 		// CI-134: the one place every database change passes: a statement that changes the database is always logged,
 		// whether or not the caller said where (read-only statements are not)
-		if (hasWritingSqlStatements(result.statements)) {
+		const server = serverKindOf(options.dbPath);
+		if (hasWritingSqlStatements(result.statements, server)) {
 			const log: ISqliteSqlLogOptions = options.sqlLog ?? {
 				ticketUri: options.ticketUri ?? options.workingDirUri,
 				actor: 'User',
-				action: `SQLite ${options.action}`
+				action: `${server ? databaseLabel(server) : 'SQLite'} ${options.action}`
 			};
 			if (!options.sqlLog) {
 				this.logService.warn(`[CI-134] SQLite '${options.action}' changed the database without log details from its caller; logged as "SQLite ${options.action}".`);
@@ -10717,11 +10771,38 @@ atexit.register(_anyagent_capture_exit_output)
 		}
 	}
 
+	/** CI-316: one Data Table operation on a database server; Stop closes its connection. */
+	private async _runServerTableOperation(options: ISqliteTableOperationOptions): Promise<ISqliteTableOperationResult> {
+		const connections = this.instantiationService.invokeFunction(accessor => {
+			try { return accessor.get(IDatabaseConnectionsService); } catch { return undefined; }
+		});
+		if (!connections) {
+			return { success: false, dbPath: '', tableName: options.tableName, action: options.action, error: 'Database servers can not be reached from here.' };
+		}
+		const controller = new AbortController();
+		const source = new CancellationTokenSource();
+		controller.signal.addEventListener('abort', () => source.cancel());
+		this._activeAbortControllers.add(controller);
+		try {
+			return await runServerTableOperation(options, tasks => connections.run(options.dbPath || '', tasks, source.token));
+		} finally {
+			this._activeAbortControllers.delete(controller);
+			source.dispose();
+		}
+	}
+
 	private async _runSqliteTableOperation(options: ISqliteTableOperationOptions): Promise<ISqliteTableOperationResult> {
 		const rawDbPath = (options.dbPath || '').trim();
 		const rawTableName = (options.tableName || 'ticket_table').trim() || 'ticket_table';
 		const action = options.action || 'save';
 
+		if (isServerDatabase(rawDbPath)) {
+			return this._runServerTableOperation(options);
+		}
+		if (isNetworkAddress(rawDbPath)) {
+			// CI-316: an address is never a file name: no file or folder is made for it
+			return { success: false, dbPath: '', tableName: rawTableName, action, error: 'This is the address of a server AnyAgent can not connect to, not a SQLite file. Choose a database type in the connection settings of the card.' };
+		}
 		if (!rawDbPath && action !== 'query') {
 			return {
 				success: false,
@@ -11056,6 +11137,8 @@ atexit.register(_anyagent_capture_exit_output)
 			'            res["message"] = f"Initialized SQLite database file \'{os.path.basename(db_path)}\' ({len(tbls)} existing table(s))."',
 			'        elif action == "list_tables":',
 			'            tbls = list_user_tables()',
+			'            cur.execute("SELECT name, type FROM sqlite_master WHERE type IN (\'table\', \'view\') AND name NOT LIKE \'sqlite_%\' ORDER BY name")',
+			'            res["tableList"] = [{"name": r[0], "kind": r[1]} for r in cur.fetchall()]',
 			'            res["success"] = True',
 			'            res["tables"] = tbls',
 			'            res["message"] = f"Found {len(tbls)} table(s) in {os.path.basename(db_path)}."',

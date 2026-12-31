@@ -658,6 +658,32 @@ export interface ITableColumnDefinition {
 	primaryKey?: boolean;
 	nullable?: boolean;
 	defaultValue?: string;
+	// CI-316: a column of a database server as read just now (never saved, see storedTableColumns)
+	autoValue?: boolean;
+	generated?: boolean;
+	definitionRest?: string;
+	primaryKeyName?: string;
+}
+
+/** The columns as they are saved: without what only a database server needs for a change right now. */
+export function storedTableColumns(columns: readonly ITableColumnDefinition[]): ITableColumnDefinition[] {
+	return columns.map(({ id, name, label, dataType, primaryKey, nullable, defaultValue }) => ({ id, name, label, dataType, primaryKey, nullable, defaultValue }));
+}
+
+/** CI-316: one table or view of a Data Table card. */
+export interface ITableDbRelation {
+	/** `orders`, or `sales.orders` outside the connection's own schema. */
+	readonly name: string;
+	readonly kind: 'table' | 'view';
+}
+
+/** The table list of a saved value; anything malformed is dropped. Undefined: no list. */
+export function parseTableDbRelations(raw: unknown): ITableDbRelation[] | undefined {
+	if (!Array.isArray(raw)) {
+		return undefined;
+	}
+	const list = raw.filter((t): t is ITableDbRelation => !!t && typeof t === 'object' && typeof (t as ITableDbRelation).name === 'string' && (t as ITableDbRelation).name.trim() !== '');
+	return list.map(t => ({ name: t.name, kind: t.kind === 'view' ? 'view' : 'table' }));
 }
 
 export interface IActionButton {
@@ -939,8 +965,13 @@ export interface ICustomField {
 	tableColumns?: ITableColumnDefinition[];
 	tableRows?: Array<Record<string, unknown>>;
 	tableDbEngine?: 'sqlite' | string;
+	/** A SQLite file, or (CI-316) the address of a database server without its password. */
 	tableDbPath?: string;
 	tableDbTableName?: string;
+	/** CI-316: the tables and views of the card; the first is `tableDbTableName`. Absent: a card with that one table. */
+	tableDbTables?: ITableDbRelation[];
+	/** CI-316: what was filled in for the database types that are not chosen now (type -> file or address). */
+	tableDbDrafts?: Record<string, string>;
 	tableAutoSyncDb?: boolean;
 	/** CI-123: write every change of the rows (run or AI) to the bound SQLite file at once; off: a person confirms each write. Absent: on. */
 	tableAutoWriteDb?: boolean;

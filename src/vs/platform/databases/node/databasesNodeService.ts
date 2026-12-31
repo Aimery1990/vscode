@@ -1,0 +1,184 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { promises as fs } from 'fs';
+import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { DATABASE_CONNECT_TIMEOUT_MS, DATABASE_STATEMENT_TIMEOUT_MS, DatabaseTask, IDatabaseRequest, IDatabaseResponse, IDatabasesNodeService, IDatabaseStatement, IDatabaseStatementRecord, IDatabaseTaskResult } from '../common/databases.js';
+import { parseDatabaseAddress, withoutPassword } from '../common/databaseAddress.js';
+import { describeDatabaseError, PlainDatabaseError, rawDatabaseError } from './databaseErrors.js';
+import { DatabaseLimits, IDatabaseSession, IDatabaseSessionOptions } from './databaseSession.js';
+import { openMySqlSession } from './mysqlSession.js';
+import { openPostgresSession } from './postgresSession.js';
+
+/** CI-316: opens a connection per request, runs its tasks in order and closes it, whatever happens. */
+export class DatabasesNodeService extends Disposable implements IDatabasesNodeService {
+
+	declare readonly _serviceBrand: undefined;
+
+	private readonly running = new Map<string, () => void>();
+
+	constructor(private readonly limits: DatabaseLimits = {}) {
+		super();
+		this._register(toDisposable(() => {
+			for (const stop of [...this.running.values()]) {
+				stop();
+			}
+		}));
+	}
+
+	async cancel(id: string): Promise<void> {
+		this.running.get(id)?.();
+	}
+
+	async run(request: IDatabaseRequest): Promise<IDatabaseResponse> {
+		const started = Date.now();
+		const results: IDatabaseTaskResult[] = [];
+		let session: IDatabaseSession | undefined;
+		let stopped = false;
+		let statementsFailure: { readonly rolledBack: boolean } | undefined;
+		const parsed = parseDatabaseAddress(request.address);
+		if (!parsed) {
+			return { ok: false, results, ms: 0, error: 'This is not the address of a database server AnyAgent knows.' };
+		}
+		const address = parsed.address;
+		let destroy: () => void = () => { };
+		const stop = () => {
+			stopped = true;
+			this.stopStatement(session);
+			destroy();
+		};
+		this.running.set(request.id, stop);
+		let phase: 'connect' | 'work' = 'connect';
+		try {
+			const ca = address.ssl === 'verify' && address.caFile ? await this.readCaFile(address.caFile) : undefined;
+			const options: IDatabaseSessionOptions = {
+				address, password: request.password, ca,
+				connectTimeoutMs: this.limits.connectTimeoutMs ?? DATABASE_CONNECT_TIMEOUT_MS,
+				maxRows: this.limits.maxRows, exactCountRows: this.limits.exactCountRows,
+				onDestroyer: d => {
+					destroy = d;
+					if (stopped) {
+						d();
+					}
+				}
+			};
+			session = await (address.kind === 'postgres' ? openPostgresSession(options) : openMySqlSession(options));
+			phase = 'work';
+			for (const task of request.tasks) {
+				if (stopped) {
+					throw new Error('Stopped.');
+				}
+				if (task.type === 'statements') {
+					const records: IDatabaseStatementRecord[] = [];
+					try {
+						results.push({ statements: records, result: await this.runStatements(session, task, records) });
+					} catch (err) {
+						results.push({ statements: records.map(r => r.error ? { ...r, error: withoutPassword(r.error, request.password) } : r) });
+						statementsFailure = { rolledBack: await this.undo(session, task, records) };
+						throw err;
+					}
+				} else {
+					results.push(await this.timed(session, async s => {
+						switch (task.type) {
+							case 'tables': return { tables: await s.tables() };
+							case 'describe': return { info: await s.describe(task.table) };
+							case 'page': return { page: await s.page(task.table, task.limit, task.offset) };
+						}
+					}));
+				}
+			}
+			return { ok: true, results, version: session.version, ms: Date.now() - started };
+		} catch (err) {
+			const problem = stopped ? { text: 'Stopped: the connection to the database was closed.' } : describeDatabaseError(err, address, phase, Boolean(request.password));
+			return {
+				ok: false, results, version: session?.version, ms: Date.now() - started,
+				error: withoutPassword(problem.text, request.password),
+				...(problem.signInFailed ? { signInFailed: true } : {}),
+				...(statementsFailure?.rolledBack ? { rolledBack: true } : {})
+			};
+		} finally {
+			this.running.delete(request.id);
+			await session?.close().catch(() => { });
+			destroy();
+		}
+	}
+
+	private async readCaFile(path: string): Promise<string> {
+		try {
+			return await fs.readFile(path, 'utf8');
+		} catch (err) {
+			throw new PlainDatabaseError(`The certificate file could not be read: ${path}`, err);
+		}
+	}
+
+	/** Best effort: the user may have no right to do it, or the server is gone. */
+	private stopStatement(session: IDatabaseSession | undefined): void {
+		session?.stopStatement().catch(() => { });
+	}
+
+	/** Runs `work` with the time limit of one statement; when it is over, the connection is closed. */
+	private async timed<T>(session: IDatabaseSession, work: (session: IDatabaseSession) => Promise<T>): Promise<T> {
+		const limit = this.limits.statementTimeoutMs ?? DATABASE_STATEMENT_TIMEOUT_MS;
+		let timer: Timeout | undefined;
+		try {
+			return await Promise.race([
+				work(session),
+				new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						reject(new PlainDatabaseError(`The database did not answer within ${Math.round(limit / 1000)} seconds, so the statement was stopped.`));
+						this.stopStatement(session);
+						session.destroy();
+					}, limit);
+				})
+			]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	private async runStatements(session: IDatabaseSession, task: Extract<DatabaseTask, { type: 'statements' }>, records: IDatabaseStatementRecord[]): Promise<IDatabaseTaskResult['result']> {
+		if (task.mode !== 'single') {
+			await session.begin(task.mode === 'readOnly');
+		}
+		let result: IDatabaseTaskResult['result'];
+		for (const st of task.statements) {
+			result = await this.runStatement(session, st, records);
+		}
+		if (task.mode === 'readOnly') {
+			await session.rollback();
+		} else if (task.mode === 'transaction') {
+			await session.commit();
+		}
+		return result;
+	}
+
+	private async runStatement(session: IDatabaseSession, st: IDatabaseStatement, records: IDatabaseStatementRecord[]): Promise<IDatabaseTaskResult['result']> {
+		const base = { sql: st.sql, ...(st.params ? { params: st.params } : {}), ...(st.paramNames ? { paramNames: st.paramNames } : {}) };
+		try {
+			const outcome = await this.timed(session, s => s.execute(st));
+			const changed = outcome.changed ?? 0;
+			if (st.expectRows !== undefined && changed !== st.expectRows) {
+				throw new PlainDatabaseError(`${st.label || 'A row'}: the statement changed ${changed} row(s) instead of ${st.expectRows} (the row may have been changed or removed since it was loaded).`);
+			}
+			records.push({ ...base, ...(outcome.rows ? { resultRows: outcome.rows.rows.length } : outcome.changed !== undefined ? { rowCount: outcome.changed } : {}) });
+			return outcome.rows;
+		} catch (err) {
+			records.push({ ...base, error: rawDatabaseError(err) });
+			throw err;
+		}
+	}
+
+	/** Undoes a failed statements task; false when something of it stays (MySQL can not undo CREATE / ALTER / DROP). */
+	private async undo(session: IDatabaseSession, task: Extract<DatabaseTask, { type: 'statements' }>, records: readonly IDatabaseStatementRecord[]): Promise<boolean> {
+		if (task.mode === 'single') {
+			return false;
+		}
+		try {
+			await session.rollback();
+		} catch {
+			// the connection is gone: the server undoes what was not committed
+		}
+		return session.canUndoSchemaChanges || !records.some(r => !r.error && /^\s*(CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(r.sql));
+	}
+}

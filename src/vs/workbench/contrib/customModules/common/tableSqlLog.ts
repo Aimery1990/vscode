@@ -2,8 +2,17 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { databaseKindOf, databaseLabel, ServerDatabaseKind } from '../../../../platform/databases/common/databaseAddress.js';
+import { classifyServerSql, serverColumnType, splitServerSql } from '../../../../platform/databases/common/sqlDialect.js';
 import { CREDENTIAL_MASK, maskCredentialSecrets } from './credentialVault.js';
 import { looksLikeSecretVariableName } from './browserCredentials.js';
+import { serverHeaderStatements } from './serverTableSql.js';
+
+/** CI-316: the kind of database server a card's database path names; undefined for a SQLite file. */
+export function serverKindOf(dbPath: string | undefined): ServerDatabaseKind | undefined {
+	const kind = databaseKindOf(dbPath);
+	return kind === 'sqlite' ? undefined : kind;
+}
 
 /**
  * CI-54: the Data Table component writes every SQL statement it runs against its database into the ticket's work log
@@ -56,7 +65,10 @@ function stripLeadingComments(sql: string): string {
 }
 
 /** Read, write or DDL, from the statement text. A `PRAGMA x = y` or a CTE that writes counts as a write. */
-export function classifySqlStatement(sql: string): SqlStatementKind {
+export function classifySqlStatement(sql: string, server?: ServerDatabaseKind): SqlStatementKind {
+	if (server) {
+		return classifyServerSql(sql, server);
+	}
 	const s = stripLeadingComments(sql);
 	if (DDL_START.test(s)) {
 		return 'ddl';
@@ -109,6 +121,11 @@ export interface ISqlTableColumn {
 	readonly primaryKey?: boolean;
 	readonly nullable?: boolean;
 	readonly defaultValue?: string;
+	// CI-316: a column of a database server (see IDatabaseColumn)
+	readonly autoValue?: boolean;
+	readonly generated?: boolean;
+	readonly definitionRest?: string;
+	readonly primaryKeyName?: string;
 }
 
 /** The same normalization as the Data Table card (SQLite affinity names the card offers). */
@@ -128,6 +145,11 @@ export function normalizeTableColumnType(dt?: string): string {
 	return 'TEXT';
 }
 
+/** The type as the card's database writes it: one of the ten SQLite names, or the server's own type. */
+export function tableColumnType(dt: string | undefined, server?: ServerDatabaseKind): string {
+	return server ? serverColumnType(dt, server) : normalizeTableColumnType(dt);
+}
+
 /** SQLite identifier quoting: `"name"` with inner quotes doubled. */
 export function quoteSqlIdent(name: string): string {
 	const s = String(name ?? '').trim() || 'col';
@@ -135,11 +157,11 @@ export function quoteSqlIdent(name: string): string {
 }
 
 /** `name TYPE`, `name TYPE PK`, ... for the log and the confirm dialog. */
-export function describeTableColumns(cols: readonly ISqlTableColumn[] | undefined): string {
+export function describeTableColumns(cols: readonly ISqlTableColumn[] | undefined, server?: ServerDatabaseKind): string {
 	if (!cols || cols.length === 0) {
 		return '(none)';
 	}
-	return cols.map(c => `${c.name} ${normalizeTableColumnType(c.dataType)}${c.primaryKey ? ' PK' : ''}`).join(', ');
+	return cols.map(c => `${c.name} ${tableColumnType(c.dataType, server)}${c.primaryKey ? ' PK' : ''}`).join(', ');
 }
 
 /** Columns without empty or repeated (case-insensitive) names, as the runner treats them. */
@@ -215,8 +237,9 @@ function createTableSql(table: string, cols: readonly ISqlTableColumn[], constra
  *   `ALTER TABLE t__rebuild RENAME TO t`), which keeps the rows of every kept column.
  * `renames` maps an `after` column name (any case) to its name in the database (the card records it when a column is
  * renamed); without it a renamed column is a drop plus an add.
+ * `server` (CI-316): the same for a table of a database server, in its own SQL (a new column order is not applied).
  */
-export function planTableHeaderUpdate(table: string, before: readonly ISqlTableColumn[] | undefined, afterInput: readonly ISqlTableColumn[], renames?: ReadonlyMap<string, string>): ITableHeaderPlan {
+export function planTableHeaderUpdate(table: string, before: readonly ISqlTableColumn[] | undefined, afterInput: readonly ISqlTableColumn[], renames?: ReadonlyMap<string, string>, server?: ServerDatabaseKind): ITableHeaderPlan {
 	const after = effectiveTableColumns(afterInput);
 	const none = (error?: string): ITableHeaderPlan => ({ kind: 'none', statements: [], destructive: false, added: [], dropped: [], renamed: [], retyped: [], primaryKeyChanged: false, reordered: false, error });
 	if (after.length === 0) {
@@ -224,7 +247,7 @@ export function planTableHeaderUpdate(table: string, before: readonly ISqlTableC
 	}
 	const beforeCols = effectiveTableColumns(before ?? []);
 	if (beforeCols.length === 0) {
-		return { kind: 'create', statements: [createTableSql(table, after)], destructive: false, added: after.map(c => c.name), dropped: [], renamed: [], retyped: [], primaryKeyChanged: false, reordered: false };
+		return { kind: 'create', statements: server ? serverHeaderStatements(table, server, [], after, []) : [createTableSql(table, after)], destructive: false, added: after.map(c => c.name), dropped: [], renamed: [], retyped: [], primaryKeyChanged: false, reordered: false };
 	}
 
 	// match every `after` column to a database column: same name first, then a recorded rename
@@ -264,7 +287,7 @@ export function planTableHeaderUpdate(table: string, before: readonly ISqlTableC
 		if (b.name !== c.name) {
 			renamed.push({ from: b.name, to: c.name });
 		}
-		if (normalizeTableColumnType(b.dataType) !== normalizeTableColumnType(c.dataType)) {
+		if (tableColumnType(b.dataType, server) !== tableColumnType(c.dataType, server)) {
 			retyped.push(c.name);
 		}
 		if (Boolean(b.primaryKey) !== Boolean(c.primaryKey)) {
@@ -281,7 +304,7 @@ export function planTableHeaderUpdate(table: string, before: readonly ISqlTableC
 			seenAdded = true;
 			return;
 		}
-		if (bi < lastBi || seenAdded) {
+		if (!server && (bi < lastBi || seenAdded)) {
 			reordered = true;
 		}
 		lastBi = bi;
@@ -289,6 +312,10 @@ export function planTableHeaderUpdate(table: string, before: readonly ISqlTableC
 
 	if (!added.length && !dropped.length && !renamed.length && !retyped.length && !primaryKeyChanged && !reordered) {
 		return none();
+	}
+	if (server) {
+		const statements = serverHeaderStatements(table, server, beforeCols, after, matched, { primaryKeyChanged, retyped });
+		return { kind: 'alter', statements, destructive: dropped.length > 0 || renamed.length > 0 || retyped.length > 0 || primaryKeyChanged, added, dropped, renamed, retyped, primaryKeyChanged, reordered };
 	}
 	const t = quoteSqlIdent(table);
 	if (retyped.length || primaryKeyChanged || reordered) {
@@ -325,7 +352,7 @@ export function planTableHeaderUpdate(table: string, before: readonly ISqlTableC
 }
 
 /** The confirm-dialog text of a destructive plan: what changes, then the exact statements. */
-export function describeTableHeaderPlan(table: string, plan: ITableHeaderPlan): string {
+export function describeTableHeaderPlan(table: string, plan: ITableHeaderPlan, server?: ServerDatabaseKind): string {
 	const lines: string[] = [];
 	if (plan.dropped.length) { lines.push(`Drop column(s): ${plan.dropped.join(', ')} (their data is deleted)`); }
 	if (plan.renamed.length) { lines.push(`Rename column(s): ${plan.renamed.map(r => `${r.from} -> ${r.to}`).join(', ')}`); }
@@ -335,6 +362,9 @@ export function describeTableHeaderPlan(table: string, plan: ITableHeaderPlan): 
 	if (plan.added.length) { lines.push(`Add column(s): ${plan.added.join(', ')}`); }
 	if (plan.kind === 'rebuild') {
 		lines.push('', `SQLite can not change this in place, so table '${table}' is rebuilt: its rows are copied into a new table. Indexes and triggers on the table are not kept.`);
+	}
+	if (server === 'mysql' || server === 'mariadb') {
+		lines.push('', `${databaseLabel(server)} can not undo a change of a table's structure: once it has run, it stays.`);
 	}
 	lines.push('', 'Statements to execute:', ...plan.statements.map((s, i) => `${i + 1}. ${s};`));
 	return lines.join('\n');
@@ -436,7 +466,8 @@ export function buildTableSqlWorkLog(statements: readonly ISqlStatementRecord[] 
 	if (!all.length || !ctx.dbPath || ctx.dbPath === ':memory:') {
 		return undefined;
 	}
-	const kinds = all.map(s => classifySqlStatement(s.sql));
+	const server = serverKindOf(ctx.dbPath);
+	const kinds = all.map(s => classifySqlStatement(s.sql, server));
 	if (!kinds.some(k => k !== 'read')) {
 		return undefined;
 	}
@@ -476,8 +507,8 @@ export function buildTableSqlWorkLog(statements: readonly ISqlStatementRecord[] 
 		`- Result: ${result}`
 	];
 	if (ctx.beforeColumns !== undefined || ctx.afterColumns !== undefined) {
-		lines.push(`- Columns before: ${describeTableColumns(ctx.beforeColumns)}`);
-		lines.push(`- Columns after: ${describeTableColumns(ctx.afterColumns)}`);
+		lines.push(`- Columns before: ${describeTableColumns(ctx.beforeColumns, server)}`);
+		lines.push(`- Columns after: ${describeTableColumns(ctx.afterColumns, server)}`);
 	}
 	lines.push('', `**Statements (${all.length})**`, '');
 	all.slice(0, TABLE_SQL_LOG_MAX_STATEMENTS).forEach((st, i) => {
@@ -518,8 +549,8 @@ export function buildTableSqlWorkLog(statements: readonly ISqlStatementRecord[] 
 // ---------------------------------------------------------------------------------------------------------------
 
 /** True when at least one statement changes the database (INSERT / UPDATE / DELETE / CREATE / ALTER / DROP ...). */
-export function hasWritingSqlStatements(statements: readonly ISqlStatementRecord[] | undefined): boolean {
-	return (statements ?? []).some(s => s && typeof s.sql === 'string' && s.sql.trim() && classifySqlStatement(s.sql) !== 'read');
+export function hasWritingSqlStatements(statements: readonly ISqlStatementRecord[] | undefined, server?: ServerDatabaseKind): boolean {
+	return (statements ?? []).some(s => s && typeof s.sql === 'string' && s.sql.trim() && classifySqlStatement(s.sql, server) !== 'read');
 }
 
 /** The SQL Change Log is `<AnyAgent global folder>/logs/sql_changes.md`. */
@@ -551,7 +582,10 @@ export function formatSqlChangeLogEntry(record: ITableSqlWorkLogRecord, reason?:
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Splits a SQL script into statements at `;` outside quotes and comments. */
-export function splitSqlStatements(sql: string): string[] {
+export function splitSqlStatements(sql: string, server?: ServerDatabaseKind): string[] {
+	if (server) {
+		return splitServerSql(sql, server);
+	}
 	const out: string[] = [];
 	let buf = '';
 	let i = 0;
@@ -593,9 +627,12 @@ export function splitSqlStatements(sql: string): string[] {
 }
 
 /** The statements of `sql` that would change the database (anything but a read). */
-export function writingSqlStatements(sql: string): string[] {
-	return splitSqlStatements(sql).filter(s => classifySqlStatement(s) !== 'read');
+export function writingSqlStatements(sql: string, server?: ServerDatabaseKind): string[] {
+	return splitSqlStatements(sql, server).filter(s => classifySqlStatement(s, server) !== 'read');
 }
 
 /** CI-54: shown when Run SQL / Test on a page is asked to run a statement that changes the database. */
 export const PAGE_SQL_READ_ONLY_MESSAGE = 'Run SQL on this page only runs read-only statements (SELECT, PRAGMA reads). Rows can not be changed directly on the page: run the ticket or workflow to execute this statement (every statement is written to the work log). To change the columns, use "Apply columns to database" in Table Columns.';
+
+/** CI-316: the same for a card with a database server or several tables. */
+export const PAGE_SQL_READ_ONLY_TEXT = 'Run SQL on this page only reads (SELECT). To run a statement that changes the database, run the ticket or the workflow; it is then written to the work log. Rows and columns can be changed below.';

@@ -2,7 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { ICustomField, ICustomModule, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
+import { databaseKindOf, isNetworkAddress, isServerDatabase, safeDatabaseTarget } from '../../../../../platform/databases/common/databaseAddress.js';
+import { ICustomField, ICustomModule, normalizeNumberFieldValue, parseTableDbRelations, storedTableColumns } from '../../../entityPersistence/common/entityPersistence.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
 import { IFileService, IFileStat } from '../../../../../platform/files/common/files.js';
@@ -3098,7 +3099,7 @@ export class TicketDataEngine {
 				}
 				// CI-150: the rows the ticket shows until it has its own are its template's (the copy in its snapshot): the new
 				// rows go after them (a table bound to a SQLite file keeps its rows in that file, as before)
-				const boundToFile = (field.tableDbEngine || 'sqlite') === 'sqlite' && !!String(field.tableDbPath ?? '').trim();
+				const boundToFile = field.tableDbEngine !== 'none' && !!String(field.tableDbPath ?? '').trim();
 				const defaultRows: IJsonObject[] = !boundToFile && Array.isArray(field.tableRows) ? JSON.parse(JSON.stringify(field.tableRows)) : [];
 				return this._writeCustomLine(content, listKey, JSON.stringify({ columns, rows: [...defaultRows, ...rowsToAdd] }), propRegex, !!propMatch);
 			}
@@ -3415,7 +3416,8 @@ export class TicketDataEngine {
 			defaultValue?: string;
 		}> = [];
 		let rows: Record<string, unknown>[] = [];
-		let dbEngine: 'sqlite' | 'none' = matchedSchemaField?.tableDbEngine === 'none' ? 'none' : 'sqlite';
+		let dbEngine: string = matchedSchemaField?.tableDbEngine || 'sqlite';
+		let dbTables = matchedSchemaField?.tableDbTables;
 		let dbPath = '';
 		let tableName = canonicalKey.toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'ticket_table';
 		let autoSyncDb = Boolean(matchedSchemaField?.tableAutoSyncDb);
@@ -3430,7 +3432,8 @@ export class TicketDataEngine {
 			const existingObj = existingRaw as IJsonObject;
 			if (Array.isArray(existingObj.columns)) { columns = existingObj.columns; }
 			if (Array.isArray(existingObj.rows)) { rows = existingObj.rows; }
-			if (existingObj.dbEngine) { dbEngine = existingObj.dbEngine === 'none' ? 'none' : 'sqlite'; }
+			if (existingObj.dbEngine) { dbEngine = String(existingObj.dbEngine); }
+			dbTables = parseTableDbRelations(existingObj.dbTables) ?? dbTables;
 			if (existingObj.dbPath !== undefined) { dbPath = String(existingObj.dbPath); }
 			if (existingObj.tableName !== undefined) { tableName = String(existingObj.tableName); }
 			if (existingObj.autoSyncDb !== undefined) { autoSyncDb = Boolean(existingObj.autoSyncDb); }
@@ -3438,7 +3441,7 @@ export class TicketDataEngine {
 			if (typeof existingObj.autoWriteDb === 'boolean') { ticketAutoWriteDb = existingObj.autoWriteDb; }
 			pendingDbWrites = parsePendingTableDbWrites(existingObj.pendingDbWrites);
 			// kept as they are: the SQL statement, the page size, the ticket's own option and the last database choice
-			for (const key of ['sqlQuery', 'pageSize', 'autoWriteDb', 'lastDbWrite']) {
+			for (const key of ['dbTables', 'sqlQuery', 'pageSize', 'autoWriteDb', 'lastDbWrite']) {
 				if (existingObj[key] !== undefined) { keptTableValue[key] = existingObj[key]; }
 			}
 		} else if (Array.isArray(existingRaw)) {
@@ -3457,25 +3460,44 @@ export class TicketDataEngine {
 		if (matchedSchemaField?.tableDbTableName && (!existingRaw || !(existingRaw as IJsonObject).tableName)) {
 			tableName = String(matchedSchemaField.tableDbTableName);
 		}
-		if (columns.length === 0) {
+		if (columns.length === 0 && !isServerDatabase(dbPath)) {
 			columns = [
 				{ id: 'col_1', name: 'id', label: 'id', dataType: 'INTEGER', primaryKey: true, nullable: false },
 				{ id: 'col_2', name: 'name', label: 'name', dataType: 'TEXT', primaryKey: false, nullable: true }
 			];
 		}
 
+		const op = options.operation;
+		dbPath = safeDatabaseTarget(dbPath);
 		if (options.db_path !== undefined) {
-			dbPath = String(options.db_path).trim();
+			// CI-316: an AI uses the server the user connected this card to; it never points the card at another one
+			const wanted = safeDatabaseTarget(String(options.db_path).trim());
+			if (isNetworkAddress(wanted) && wanted !== dbPath) {
+				throw new Error(`'db_path' can not be another database server. Only the user connects a Data Table to a server, in the connection settings of the card.${isServerDatabase(dbPath) ? ` Leave db_path out to use the connected one (${dbPath}).` : ''}`);
+			}
+			if (isServerDatabase(dbPath) && wanted !== dbPath) {
+				throw new Error(`Table '${canonicalKey}' is connected to a database server (${dbPath}). Only the user changes that, in the connection settings of the card; leave db_path out.`);
+			}
+			dbPath = wanted;
+		}
+		const onServer = isServerDatabase(dbPath);
+		const cardTables = dbTables ?? [];
+		if (cardTables.length > 0 && !options.db_table_name) {
+			tableName = cardTables[0].name;
 		}
 		if (options.db_table_name !== undefined && String(options.db_table_name).trim()) {
-			tableName = String(options.db_table_name).trim().replace(/[^a-zA-Z0-9_]/g, '_');
+			const wanted = String(options.db_table_name).trim();
+			tableName = onServer || cardTables.some(t => t.name === wanted) ? wanted : wanted.replace(/[^a-zA-Z0-9_]/g, '_');
+		}
+		if (tableName !== (cardTables[0]?.name ?? tableName) && op !== 'load_from_sqlite' && op !== 'sql_query' && op !== 'get_table' && op !== 'bind_sqlite') {
+			// the rows and columns of the ticket's table belong to the first table of the card
+			throw new Error(`Rows and columns can be changed by this tool only in the card's first table '${cardTables[0].name}'. For '${tableName}' use operation 'sql_query' with an INSERT / UPDATE / DELETE statement.`);
 		}
 		if (options.auto_sync_db !== undefined) {
 			autoSyncDb = Boolean(options.auto_sync_db);
 		}
 
 		const autoWriteDb = effectiveTableAutoWriteDb(matchedSchemaField?.tableAutoWriteDb, ticketAutoWriteDb);
-		const op = options.operation;
 		if (op === 'get_table') {
 			return {
 				success: true,
@@ -3487,6 +3509,7 @@ export class TicketDataEngine {
 				db_engine: dbEngine,
 				db_path: dbPath,
 				db_table_name: tableName,
+				...(cardTables.length > 0 ? { db_tables: cardTables } : {}),
 				auto_sync_db: autoSyncDb,
 				auto_write_db: autoWriteDb,
 				pending_database_writes: pendingDbWrites.length,
@@ -3515,6 +3538,7 @@ export class TicketDataEngine {
 		let sqliteResult: ISqliteTableOperationResult | undefined = undefined;
 		const insertedRows: Record<string, unknown>[] = [];
 		let deletedRows: Record<string, unknown>[] = [];
+		const updatedRows: Record<string, unknown>[] = [];
 
 		if (op === 'define_columns') {
 			if (!Array.isArray(options.columns) || options.columns.length === 0) {
@@ -3524,7 +3548,7 @@ export class TicketDataEngine {
 				id: `col_${Date.now()}_${idx + 1}`,
 				name: String(c.name || `col_${idx + 1}`).trim(),
 				label: String(c.name || `col_${idx + 1}`).trim(),
-				dataType: String(c.dataType || 'TEXT').trim().toUpperCase(),
+				dataType: onServer ? String(c.dataType || 'TEXT').trim() : String(c.dataType || 'TEXT').trim().toUpperCase(),
 				primaryKey: Boolean(c.primaryKey),
 				nullable: c.nullable !== false,
 				defaultValue: c.defaultValue !== undefined ? String(c.defaultValue) : undefined
@@ -3547,7 +3571,7 @@ export class TicketDataEngine {
 					id: `col_${Date.now()}_${idx + 1}`,
 					name: String(c.name || `col_${idx + 1}`).trim(),
 					label: String(c.name || `col_${idx + 1}`).trim(),
-					dataType: String(c.dataType || 'TEXT').trim().toUpperCase(),
+					dataType: onServer ? String(c.dataType || 'TEXT').trim() : String(c.dataType || 'TEXT').trim().toUpperCase(),
 					primaryKey: Boolean(c.primaryKey),
 					nullable: c.nullable !== false,
 					defaultValue: c.defaultValue !== undefined ? String(c.defaultValue) : undefined
@@ -3575,6 +3599,7 @@ export class TicketDataEngine {
 					ensureColumnsForRow(incoming[0]);
 					for (const idx of sel.indices) {
 						rows[idx] = { ...rows[idx], ...incoming[0] };
+						updatedRows.push(rows[idx]);
 						updatedCount++;
 					}
 				} else if (sel.kind === 'indices') {
@@ -3585,6 +3610,7 @@ export class TicketDataEngine {
 						const patch = incoming.length === 1 ? incoming[0] : incoming[i];
 						ensureColumnsForRow(patch);
 						rows[rIdx] = { ...rows[rIdx], ...patch };
+						updatedRows.push(rows[rIdx]);
 						updatedCount++;
 					});
 				} else {
@@ -3598,9 +3624,11 @@ export class TicketDataEngine {
 						const existingIdx = hasAllPkValues ? rows.findIndex(r => r && pkCols.every(pk => String(r[pk]) === String(item[pk]))) : -1;
 						if (existingIdx >= 0) {
 							rows[existingIdx] = { ...rows[existingIdx], ...item };
+							updatedRows.push(rows[existingIdx]);
 							updatedCount++;
 						} else {
 							rows.push({ ...item });
+							updatedRows.push({ ...item });
 							insertedCount++;
 						}
 					}
@@ -3624,8 +3652,8 @@ export class TicketDataEngine {
 			if (!dbPath.trim()) {
 				throw new Error(`'db_path' is required for operation 'bind_sqlite': table '${canonicalKey}' has no SQLite file yet.`);
 			}
-			dbEngine = 'sqlite';
-			operationSummary = `Bound table '${canonicalKey}' to SQLite file '${dbPath}' (table: '${tableName}').`;
+			dbEngine = databaseKindOf(dbPath);
+			operationSummary = `Bound table '${canonicalKey}' to ${onServer ? 'the database' : 'SQLite file'} '${dbPath}' (table: '${tableName}').`;
 		}
 
 		// CI-123: what the operation means for the bound database. Reads run as before. A change (rows, columns, SQL that
@@ -3633,8 +3661,23 @@ export class TicketDataEngine {
 		// automatically" is on; when it is off, only the ticket's table changes and the write waits on the card for the
 		// user (Write to Database / Don't Write). delete_rows and clear_rows are written too (they never were before).
 		const isExplicitSqliteOp = isExplicitTableDbOperation(op);
-		const isBoundSqlite = dbEngine === 'sqlite' && Boolean(dbPath.trim());
-		const dbPlan = planOperateTableDbWrite({ op, columns, rows, insertedRows, deletedRows, sqlQuery: options.sql_query, tableName, dbPath });
+		const isBoundSqlite = dbEngine !== 'none' && Boolean(dbPath.trim());
+		const inspectColumns = async (): Promise<ISqliteTableOperationResult['columns'] | undefined> => {
+			const inspectRuntime = this.instantiationService.invokeFunction(accessor => {
+				try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+			});
+			const inspect = await inspectRuntime?.executeSqliteTableOperation({ ai: limitedStart(aiLimit, `Read the database of the table "${canonicalKey}"`), workspaceUri: wsUri, workingDirUri: paths.folderUri, dbPath, tableName, action: 'inspect_schema' });
+			if (onServer && inspect && !inspect.success) {
+				throw new Error(inspect.error || 'The database could not be read.');
+			}
+			if (inspect?.tableKind === 'view') {
+				throw new Error(`'${tableName}' is a view: its rows and columns can not be changed.`);
+			}
+			return inspect?.success ? (inspect.tableExists && Array.isArray(inspect.columns) ? inspect.columns : []) : undefined;
+		};
+		// CI-316: on a server the plan needs the real columns (key, types) from the start
+		let databaseColumns = onServer && isBoundSqlite && op !== 'bind_sqlite' && op !== 'load_from_sqlite' && op !== 'sql_query' ? await inspectColumns() : undefined;
+		const dbPlan = planOperateTableDbWrite({ op, columns, rows, insertedRows, deletedRows, updatedRows, sqlQuery: options.sql_query, tableName, dbPath, databaseColumns });
 		const dbDecision = decideTableDbWrite({ op, plan: dbPlan, autoWriteDb, bound: isBoundSqlite, syncDisabled: options.sync_sqlite === false });
 		let databaseWrite: TableDbWriteState = dbDecision.state;
 		let databaseWriteMessage = '';
@@ -3642,17 +3685,8 @@ export class TicketDataEngine {
 		if (dbDecision.mode === 'pending' && dbPlan) {
 			// the exact statements the user confirms: inspect the table (read-only) so a missing table is created and
 			// column changes are the real ALTER / CREATE statements
-			let databaseColumns: ISqliteTableOperationResult['columns'] | undefined;
-			const inspectRuntime = this.instantiationService.invokeFunction(accessor => {
-				try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
-			});
-			if (inspectRuntime) {
-				const inspect = await inspectRuntime.executeSqliteTableOperation({ ai: limitedStart(aiLimit, `Read the database of the table "${canonicalKey}"`), workspaceUri: wsUri, workingDirUri: paths.folderUri, dbPath, tableName, action: 'inspect_schema' });
-				if (inspect.success) {
-					databaseColumns = inspect.tableExists && Array.isArray(inspect.columns) ? inspect.columns : [];
-				}
-			}
-			const pendingPlan = databaseColumns ? planOperateTableDbWrite({ op, columns, rows, insertedRows, deletedRows, sqlQuery: options.sql_query, tableName, dbPath, databaseColumns }) : dbPlan;
+			databaseColumns ??= await inspectColumns();
+			const pendingPlan = databaseColumns ? planOperateTableDbWrite({ op, columns, rows, insertedRows, deletedRows, updatedRows, sqlQuery: options.sql_query, tableName, dbPath, databaseColumns }) : dbPlan;
 			if (pendingPlan && pendingPlan.statements.length > 0) {
 				pendingDbWrites = [...pendingDbWrites, createPendingTableDbWrite(pendingPlan, { by: 'AI Agent', dbPath, tableName })];
 				databaseWriteStatements = pendingPlan.statements;
@@ -3704,9 +3738,11 @@ export class TicketDataEngine {
 						databaseWriteMessage = sqRes.error || 'Writing to the database failed.';
 					}
 				} else {
-					if (op === 'load_from_sqlite') {
+					if (op === 'load_from_sqlite' && tableName !== (cardTables[0]?.name ?? tableName)) {
+						operationSummary = `Read ${sqRes.rows?.length ?? 0} row(s) of '${tableName}' (in sqlite_result.rows; the ticket's table still shows '${cardTables[0].name}').`;
+					} else if (op === 'load_from_sqlite') {
 						if (Array.isArray(sqRes.columns) && sqRes.columns.length > 0) {
-							columns = sqRes.columns;
+							columns = onServer ? storedTableColumns(sqRes.columns) : sqRes.columns;
 						}
 						if (Array.isArray(sqRes.rows)) {
 							rows = sqRes.rows;
@@ -3732,7 +3768,7 @@ export class TicketDataEngine {
 			rows,
 			dbEngine,
 			dbPath,
-			tableName,
+			tableName: cardTables[0]?.name ?? tableName,
 			autoSyncDb,
 			lastSynced,
 			pendingDbWrites: pendingDbWrites.length > 0 ? pendingDbWrites : undefined

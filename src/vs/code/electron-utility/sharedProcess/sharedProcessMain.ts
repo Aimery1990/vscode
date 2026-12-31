@@ -149,6 +149,8 @@ import { IProjectMapNodeService, PROJECT_MAP_CHANNEL } from '../../../platform/p
 import { ProjectMapNodeService } from '../../../platform/projectMap/node/projectMapNodeService.js';
 import { ISyntaxCheckService, SYNTAX_CHECK_CHANNEL } from '../../../platform/syntaxCheck/common/syntaxCheck.js';
 import { SyntaxCheckNodeService } from '../../../platform/syntaxCheck/node/syntaxCheckNodeService.js';
+import { DATABASES_CHANNEL, IDatabasesNodeService } from '../../../platform/databases/common/databases.js';
+import { DatabasesNodeService } from '../../../platform/databases/node/databasesNodeService.js';
 
 class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
@@ -428,6 +430,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// AnyAgent syntax check of files an AI changed (CI-258)
 		services.set(ISyntaxCheckService, new SyncDescriptor(SyntaxCheckNodeService, undefined, false /* proxied to other processes */));
 
+		// AnyAgent database servers of Data Table cards (CI-316)
+		services.set(IDatabasesNodeService, new SyncDescriptor(DatabasesNodeService, [{}], false /* proxied to other processes */));
+
 		// SSH Remote Agent Host
 		services.set(ISSHRemoteAgentHostMainService, new SyncDescriptor(SSHRemoteAgentHostMainService, undefined, true));
 
@@ -521,6 +526,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
 		// AnyAgent syntax check (CI-258)
 		this.server.registerChannel(SYNTAX_CHECK_CHANNEL, ProxyChannel.fromService(accessor.get(ISyntaxCheckService), this._store));
+
+		// AnyAgent database servers of Data Table cards (CI-316)
+		this.server.registerChannel(DATABASES_CHANNEL, ProxyChannel.fromService(accessor.get(IDatabasesNodeService), this._store));
 
 		// SSH Remote Agent Host
 		const sshRemoteAgentHostChannel = ProxyChannel.fromService(accessor.get(ISSHRemoteAgentHostMainService), this._store);

@@ -191,7 +191,7 @@ export function serializeFreestyleSchema(mod: ICustomModule): string {
 		for (const key of TRANSIENT_FIELD_KEYS) {
 			delete record[key];
 		}
-		if (field.type === 'table' && (field.tableDbEngine || 'sqlite') === 'sqlite' && field.tableDbPath && field.tableDbPath.trim()) {
+		if (field.type === 'table' && field.tableDbEngine !== 'none' && field.tableDbPath && field.tableDbPath.trim()) {
 			// Rows of a bound SQLite table live in the database, not in the structure
 			field.tableRows = [];
 		}
