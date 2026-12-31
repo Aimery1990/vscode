@@ -369,6 +369,10 @@
 
 /* ---------------- Edit ---------------- */
 
+.quiz-material-add {
+	margin: 6px 0;
+}
+
 .quiz-material-list {
 	display: flex;
 	flex-direction: column;

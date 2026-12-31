@@ -191,7 +191,7 @@ export const COMPONENT_USER_GUIDES: Partial<Record<CustomFieldType, IComponentUs
 		about: 'Practice questions on a ticket. Write them yourself, or let the AI make them from your study material, then answer them and see the score.',
 		howToUse: [
 			'Add the card to a ticket (Freestyle tickets are the usual choice).',
-			'Click "Edit questions". Paste text, or attach a PDF, Word, text, audio or video file to the ticket, and tick what to use.',
+			'Click "Edit questions". Paste or speak text, or click "Add files" to pick PDF, Word, text, image, audio or video files, and tick what to use.',
 			'Click "Make questions" or add questions by hand. Change, delete or reorder them.',
 			'Click "Take quiz", answer, and click "Submit answers".'
 		],

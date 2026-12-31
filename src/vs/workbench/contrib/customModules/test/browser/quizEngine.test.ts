@@ -9,7 +9,7 @@ import { IAgentCredentialService } from '../../../agentsManager/common/agentsMan
 import { readDocxText, readPdf, textOfContentStream } from '../../common/quizDocuments.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { cardMaterial, generateQuizQuestions, inflateRaw, inflateZlib, IQuizEnv, QUIZ_NO_SPEECH_MODEL, regenerateQuizQuestion, scoreOpenAnswerWithAi, splitSections } from '../../browser/quizEngine.js';
+import { addQuizMaterialFile, cardMaterial, generateQuizQuestions, inflateRaw, inflateZlib, IQuizEnv, QUIZ_NO_SPEECH_MODEL, regenerateQuizQuestion, scoreOpenAnswerWithAi, splitSections } from '../../browser/quizEngine.js';
 
 const enc = (s: string) => new Uint8Array(Array.from(s, c => c.charCodeAt(0) & 0xff));
 
@@ -166,5 +166,11 @@ suite('quizEngine (CI-220)', () => {
 		const wrong = await run({ providerId: 'openai', modelId: 'x' }, { success: false, error: 'no such model' });
 		assert.strictEqual(wrong.res.problems.length, 2);
 		assert.match(wrong.res.problems[0], /^Question q1: Could not make the audio\. Original error: no such model$/);
+	});
+
+	test('CI-317: files that can not be read, and templates, are refused before anything is written', async () => {
+		const env = { ...fakeEnv([], []), ticketFolder: URI.file('/ws/T-1') };
+		await assert.rejects(addQuizMaterialFile(env, 'tool.zip', new Uint8Array(1)), /"tool\.zip" can not be used as material/);
+		await assert.rejects(addQuizMaterialFile({ ...env, ticketFolder: undefined }, 'a.pdf', new Uint8Array(1)), /not in a template/);
 	});
 });

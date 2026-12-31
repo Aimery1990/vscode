@@ -1041,7 +1041,7 @@ export const COMPONENT_SPECS = {
 			badge: 'Learning',
 			summary: 'Practice questions on a ticket: one answer, several answers, fill in the blanks, written answers, putting things in order and matching with lines. Write them yourself or let the AI make them from the ticket\'s material (pasted text, PDF, Word, text, audio and video). Questions can show images and play audio or video.',
 			designerConfig: [
-				{ name: 'Material', desc: 'Pasted text, plus the files and cards of the ticket (ticked in a list).' },
+				{ name: 'Material', desc: 'Pasted or spoken text, files picked with "Add files" (copied into the attachments of the ticket), and the files and cards of the ticket (ticked in a list).' },
 				{ name: 'Make questions with AI', desc: 'How many of each type, difficulty, language, model, and "Instructions for the AI (optional)" (what you want, e.g. more scenario questions; typed or spoken with the mic). Each question cites its source; ones whose source is not found are marked.' },
 				{ name: 'Questions', desc: 'Change, delete or reorder questions; add an image, audio or video to any part; set points and a Play limit.' },
 				{ name: 'Times, password and answers', desc: 'From when until when the quiz is open, a password needed to see it, whether the learner sees the answers after submitting, and how often the quiz may be taken.' }

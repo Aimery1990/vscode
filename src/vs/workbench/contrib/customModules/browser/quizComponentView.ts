@@ -22,7 +22,7 @@ import { inQuizTurn, noteQuizBegun, quizBegunAfter } from './quizTurns.js';
 import { isQuizUnlockedHere, tryQuizPassword, unlockQuizHere } from './quizUnlock.js';
 import {
 	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
-	readQuizMedia, regenerateQuizQuestion, saveQuizMedia, scoreOpenAnswerWithAi
+	addQuizMaterialFile, QUIZ_MATERIAL_ACCEPT, readQuizMedia, regenerateQuizQuestion, saveQuizMedia, scoreOpenAnswerWithAi
 } from './quizEngine.js';
 import { canDownloadQuizPdf, downloadQuiz } from './quizDownload.js';
 import { QuizExportFormat } from '../common/quizExport.js';
@@ -1402,14 +1402,50 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		const has = !!config.quizQuestions?.length;
 		const matInfo = $('span.quiz-fold-info');
 		const mat = fold(append(host, accSection('quiz-material-section')), 'e:material', [$('span.quiz-group-title', undefined, 'Material'), matInfo], !has).body;
-		append(mat, $('div.quiz-hint', undefined, 'Paste text, or tick the files and cards of this ticket to make questions from.'));
+		append(mat, $('div.quiz-hint', undefined, options.env.ticketFolder ? 'Paste or speak text, add files, and tick what to make questions from.' : 'Paste or speak text to make questions from.'));
 		const paste = append(mat, $<HTMLTextAreaElement>('textarea.quiz-material-text', { rows: '4', placeholder: 'Paste study text here', 'aria-label': 'Pasted material' }));
 		paste.value = config.quizMaterialText ?? '';
 		paste.disabled = ro;
 		store.add(addDisposableListener(paste, 'input', () => { config.quizMaterialText = paste.value; saveSoon(); }));
 		store.add(addDisposableListener(paste, 'change', () => { saveNow(); void drawMaterials(); }));
+		// CI-317: talk instead of typing (the text is saved and listed like typed text)
+		const pasteMic = attachVoiceInput(paste, { isReadOnly: () => ro });
+		if (pasteMic) {
+			renderStore.add(pasteMic);
+		}
+		// CI-317: files from the computer, copied into the ticket's attachments and ticked
+		if (options.env.ticketFolder && !ro) {
+			const row = append(mat, $('div.quiz-material-add'));
+			const fileInput = append(row, $<HTMLInputElement>('input.quiz-material-file-input', { type: 'file', multiple: 'true', accept: QUIZ_MATERIAL_ACCEPT, style: 'display: none;', 'aria-label': 'Material files' }));
+			const addBtn = append(row, accButton('Add files', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-material-add-btn', attrs: { title: 'Pick PDF, Word, text, image, audio or video files from this computer. They are copied into the attachments of the ticket.' } }));
+			const status = append(mat, $('div.quiz-material-add-status', { role: 'status' }));
+			addBtn.onclick = e => { e.preventDefault(); fileInput.value = ''; fileInput.click(); };
+			store.add(addDisposableListener(fileInput, 'change', async () => {
+				const files = [...fileInput.files ?? []];
+				if (!files.length) {
+					return;
+				}
+				clearNode(status);
+				addBtn.disabled = true;
+				const added: string[] = [];
+				for (const f of files) {
+					try {
+						added.push(await addQuizMaterialFile(options.env, f.name, new Uint8Array(await f.arrayBuffer())));
+					} catch (err) {
+						append(status, errorBox(`Could not add ${f.name}.`, (err as Error).message));
+					}
+				}
+				addBtn.disabled = false;
+				// no ticks saved yet means everything is ticked, the new files too
+				if (added.length && config.quizMaterialSources) {
+					config.quizMaterialSources = [...new Set([...config.quizMaterialSources, ...added])];
+					saveNow();
+				}
+				await drawMaterials(true);
+			}));
+		}
 		const matList = append(mat, $('div.quiz-material-list'));
-		const drawMaterials = async () => {
+		const drawMaterials = async (again = false) => {
 			let items: IQuizMaterialItem[];
 			try {
 				items = await listQuizMaterials(options.env, config);
@@ -1418,7 +1454,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				matList.replaceChildren(errorBox('Could not list the material.', (e as Error).message));
 				return;
 			}
-			if (JSON.stringify(items) !== JSON.stringify(listedMaterials) || !matList.hasChildNodes()) {
+			if (again || JSON.stringify(items) !== JSON.stringify(listedMaterials) || !matList.hasChildNodes()) {
 				showMaterials(items);
 			}
 		};
@@ -1428,7 +1464,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			const showCount = () => { matInfo.textContent = items.length ? `${chosenMaterials(items, config).length} of ${items.length} ticked` : 'None yet'; };
 			showCount();
 			if (!items.length) {
-				append(matList, $('div.quiz-hint', undefined, options.env.ticketFolder ? 'No material yet: paste text above, attach a PDF, .md, .txt, .docx, audio or video file to the ticket, or add a text / audio card.' : 'In a template only pasted text is material; tickets also offer their own files and cards.'));
+				append(matList, $('div.quiz-hint', undefined, options.env.ticketFolder ? 'No material yet: paste text or add files above, or add a text / audio card to the ticket.' : 'In a template only pasted text is material; tickets also offer their own files and cards.'));
 				return;
 			}
 			const chosen = new Set(chosenMaterials(items, config).map(i => i.id));

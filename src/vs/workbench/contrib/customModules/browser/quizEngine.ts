@@ -196,6 +196,36 @@ export async function saveQuizMedia(env: IQuizEnv, name: string, bytes: Uint8Arr
 	return rel;
 }
 
+/** What "Add files" of the Material offers in the file dialog (the kinds {@link listQuizMaterials} lists). */
+export const QUIZ_MATERIAL_ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.text,.csv,image/*,audio/*,video/*';
+
+/**
+ * Adds a file from the computer as material (CI-317): a copy in the ticket's attachments, under its own name (a name
+ * in use gets "-2", "-3" ...; the same file again is not copied twice). Returns the material id.
+ */
+export async function addQuizMaterialFile(env: IQuizEnv, name: string, bytes: Uint8Array): Promise<string> {
+	const att = attachmentsOf(env);
+	if (!att || !env.ticketFolder) {
+		throw new Error('Files can be added on a ticket, not in a template.');
+	}
+	const clean = name.replace(/[/\\:*?"<>|\x00-\x1f]+/g, '-').replace(/^\.+/, '').trim() || 'file';
+	if (!kindOfMaterialFile(clean)) {
+		throw new Error(`"${name}" can not be used as material. Use a PDF, Word (.docx), text, image, audio or video file.`);
+	}
+	const dot = clean.lastIndexOf('.');
+	const data = VSBuffer.wrap(bytes);
+	let rel = clean;
+	for (let n = 2; await env.fileService.exists(joinRel(att, rel)); n++) {
+		const there = joinRel(att, rel);
+		if ((await env.fileService.stat(there)).size === bytes.byteLength && (await env.fileService.readFile(there)).value.equals(data)) {
+			return `file:${rel}`;
+		}
+		rel = `${clean.slice(0, dot)}-${n}${clean.slice(dot)}`;
+	}
+	await withTicketAttachmentChange(env.fileService, env.ticketFolder, 'User', () => env.fileService.writeFile(joinRel(att, rel), data).then(() => undefined));
+	return `file:${rel}`;
+}
+
 export function mimeOf(file: string): string {
 	const ext = file.slice(file.lastIndexOf('.') + 1).toLowerCase();
 	const map: Record<string, string> = {
