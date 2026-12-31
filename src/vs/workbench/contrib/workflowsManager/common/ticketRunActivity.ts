@@ -214,6 +214,9 @@ export function markPlannedInBatch(folders: readonly (URI | string)[]): () => vo
 	};
 }
 
+/** CI-321: a "Run Ticket and Its Children" is going on (also between two of its tickets). */
+export const hasPlannedBatch = (): boolean => plannedInBatch.size > 0;
+
 /** CI-132: whether a ticket (folder) is part of a running "Run Ticket and Its Children" plan. */
 export function isPlannedInBatch(folder: URI | string): boolean {
 	return plannedInBatch.has(ticketRunKey(folder));

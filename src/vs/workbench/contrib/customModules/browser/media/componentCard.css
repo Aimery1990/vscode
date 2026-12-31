@@ -549,6 +549,67 @@
 	color: var(--acc-muted);
 }
 
+/* CI-321: the issues and their repairs: a part of one height, whatever happens in it */
+.ai-agent-repairs-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 30px;
+	white-space: nowrap;
+}
+.ai-agent-repairs-now {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--acc-muted);
+}
+.ai-agent-repairs-list {
+	display: flex;
+	flex-direction: column;
+	height: 130px;
+	color: var(--vscode-foreground);
+}
+/* (the reason of a pause scrolls by itself: two issues and the top of the next one are always in sight) */
+.ai-agent-repairs-pause {
+	flex: 0 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+}
+.ai-agent-repairs-rows {
+	flex: 1 0 50px;
+	min-height: 0;
+	overflow-y: auto;
+}
+.ai-agent-repair {
+	display: flex;
+	gap: 6px;
+	height: 20px;
+	white-space: nowrap;
+}
+.ai-agent-repair-state {
+	flex: none;
+	width: 124px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--acc-muted);
+}
+.ai-agent-repair[data-state="repairing"] .ai-agent-repair-state {
+	color: var(--vscode-textLink-foreground);
+}
+.ai-agent-repair[data-state="done"] .ai-agent-repair-state {
+	color: var(--vscode-testing-iconPassed, #73c991);
+}
+.ai-agent-repair[data-state="not_done"] .ai-agent-repair-state,
+.ai-agent-repair[data-state="came_back"] .ai-agent-repair-state {
+	color: var(--vscode-errorForeground, #f48771);
+}
+.ai-agent-repair-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 /* ---------------- toggle switch ---------------- */
 .acc-toggle {
 	position: relative;

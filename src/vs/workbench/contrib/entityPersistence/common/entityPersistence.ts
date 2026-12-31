@@ -870,6 +870,10 @@ export interface ICustomField {
 	agentContextTokens?: number;
 	/** CI-313: AI Agent: "Create tickets for other problems under": 'this' (or missing), 'none', or a ticket ID. */
 	agentOtherProblems?: string;
+	/** CI-321: AI Agent: "Fix new issues automatically" (default true). */
+	agentFixNewIssues?: boolean;
+	/** CI-321: AI Agent: 'program' when its goal was written from an issue another card found (not the user's words). */
+	agentGoalBy?: 'program';
 	/**
 	 * AI Prompt card: "Use memory" (default off; CI-197: the full text of the saved memories is sent before the prompt).
 	 * AI Agent card: the old "Use workspace memory" switch (CI-163 / CI-194), only read: CI-197 turns it into the "Read
