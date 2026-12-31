@@ -8,7 +8,7 @@ import { dirname, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { checkGitRemote, explainGitFailure, gitInputProblem, gitOwnText, GitSetupError, publicGitUrl, runGit } from './gitRemote.js';
+import { checkGitRemote, explainGitFailure, gitInputProblem, gitOwnText, GitReportError, publicGitUrl, runGit } from './gitRemote.js';
 
 /** A clone may take long; it is stopped by the dialog's Cancel. */
 const CLONE_TIMEOUT_MS = 2 * 60 * 60 * 1000;
@@ -105,29 +105,29 @@ export async function filesInTheWay(fileService: IFileService, folder: URI): Pro
 
 /**
  * Downloads the repository at `url` into `folder` (on `branch`), which must not exist or be empty. When it fails it
- * throws a {@link GitSetupError} (or a CancellationError), and whatever this call has made is gone again; nothing that
+ * throws a {@link GitReportError} (or a CancellationError), and whatever this call has made is gone again; nothing that
  * was there before is touched.
  */
 export async function cloneRepository(fileService: IFileService, git: ILocalGitService, folder: URI, url: string, branch?: string, token?: CancellationToken): Promise<void> {
 	const problem = gitInputProblem(url, branch);
 	if (problem) {
-		throw new GitSetupError({ kind: 'failed', text: problem });
+		throw new GitReportError({ kind: 'failed', text: problem });
 	}
 	if (!await isFreeFolder(fileService, folder)) {
-		throw new GitSetupError({ kind: 'failed', text: `${folder.fsPath} already exists and is not empty. It was not changed. Choose another place for the download.` });
+		throw new GitReportError({ kind: 'failed', text: `${folder.fsPath} already exists and is not empty. It was not changed. Choose another place for the download.` });
 	}
 	const path = folder.fsPath;
 	const run = async (args: readonly string[], failure: string, cwd?: string, timeoutMs = LOCAL_TIMEOUT_MS) => {
 		const result = await runGit(git, args, timeoutMs, token, cwd);
 		if (result.exitCode !== 0 || result.timedOut) {
-			throw new GitSetupError({ kind: 'failed', text: explainGitFailure(result, failure), raw: gitOwnText(result, url) });
+			throw new GitReportError({ kind: 'failed', text: explainGitFailure(result, failure), raw: gitOwnText(result, url) });
 		}
 	};
 
 	// Asked first: a wrong address or branch is known before anything is made
 	const check = await checkGitRemote(git, url, branch, token);
 	if (check.kind === 'failed') {
-		throw new GitSetupError(check);
+		throw new GitReportError(check);
 	}
 	const existed = await fileService.exists(folder);
 	const missingParents: URI[] = [];

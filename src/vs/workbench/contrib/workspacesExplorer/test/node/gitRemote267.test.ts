@@ -20,7 +20,7 @@ import { IGitExecResult } from '../../../../../platform/git/common/localGitServi
 import { LocalGitService } from '../../../../../platform/git/node/localGitService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { cloneRepository, cloneTarget, countGitStatus, filesInTheWay, readRepository, repositoryFolderName } from '../../common/gitFolder.js';
-import { checkGitRemote, explainGitFailure, gitInputProblem, GitSetupError, parseLsRemote, publicGitUrl, withoutGitSecrets } from '../../common/gitRemote.js';
+import { checkGitRemote, explainGitFailure, gitInputProblem, GitReportError, parseLsRemote, publicGitUrl, withoutGitSecrets } from '../../common/gitRemote.js';
 
 /** With the real git, repositories in a temporary folder and a small server on this computer. */
 suite('UI-267 Git repository of a new item', () => {
@@ -38,7 +38,7 @@ suite('UI-267 Git repository of a new item', () => {
 		try {
 			await run;
 		} catch (err) {
-			assert.ok(err instanceof GitSetupError, String(err));
+			assert.ok(err instanceof GitReportError, String(err));
 			return err.report;
 		}
 		throw new Error('it did not fail');

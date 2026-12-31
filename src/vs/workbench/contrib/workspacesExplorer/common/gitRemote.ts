@@ -21,9 +21,11 @@ const NAMED_BRANCHES = 5;
 
 /**
  * Only these ways to reach a repository, also when git's own settings rewrite the address (`ext::` and other helpers
- * run commands). LC_ALL: git answers in English, so that the reason can be recognised.
+ * run commands).
  */
-export const GIT_REMOTE_ENV: Readonly<Record<string, string>> = { GIT_ALLOW_PROTOCOL: 'file:git:http:https:ssh', LC_ALL: 'C' };
+export const GIT_REMOTE_ENV: Readonly<Record<string, string>> = { GIT_ALLOW_PROTOCOL: 'file:git:http:https:ssh' };
+/** Git answers in English, so that the reason can be recognised. */
+const GIT_ENGLISH_ENV: Readonly<Record<string, string>> = { LC_ALL: 'en_US.UTF-8', LANGUAGE: 'en' };
 
 /** What is shown: one sentence, and git's own text (without passwords) when there is one. */
 export interface IGitReport {
@@ -38,8 +40,8 @@ export interface IGitRemoteCheck extends IGitReport {
 	readonly empty?: boolean;
 }
 
-/** A repository that could not be set up: `report` for the dialog, `message` for everybody else. */
-export class GitSetupError extends Error {
+/** Something with git that did not work: `report` for the dialog, `message` for everybody else. */
+export class GitReportError extends Error {
 	constructor(readonly report: IGitReport) {
 		super(report.raw ? `${report.text}\n${report.raw}` : report.text);
 	}
@@ -117,8 +119,10 @@ export function gitOwnText(result: IGitExecResult, url: string): string | undefi
 	return withoutGitSecrets([result.stderr.trim(), result.stderr.trim() ? '' : result.stdout.trim(), result.error ?? ''].filter(Boolean).join('\n'), url) || undefined;
 }
 
+type GitReasons = readonly (readonly [RegExp, string])[];
+
 /** Known reasons, in the words of git, ssh and curl. Anything else: said as unknown, never guessed. */
-const REASONS: readonly (readonly [RegExp, string])[] = [
+const SERVER_REASONS: GitReasons = [
 	[/xcode-select|invalid active developer path/i, 'Git is not installed on this computer.'],
 	[/REMOTE HOST IDENTIFICATION HAS CHANGED/i, 'The identity (host key) of this server is not the one this computer knows. Do not go on before you know why it changed.'],
 	[/Host key verification failed/i, 'This computer does not know this server yet. Connect to it once in a terminal with ssh and confirm its host key, then try again.'],
@@ -132,26 +136,26 @@ const REASONS: readonly (readonly [RegExp, string])[] = [
 	[/No space left on device/i, 'The disk is full.'],
 ];
 
-/** One sentence that says why git failed. `failure`: how it starts when the reason is not known. */
-export function explainGitFailure(result: IGitExecResult, failure: string): string {
+/** One sentence that says why git failed. `failure`: how it starts when the reason is not known; `reasons`: more known ones. */
+export function explainGitFailure(result: IGitExecResult, failure: string, reasons: GitReasons = [], server = true): string {
 	if (/git executable not found/i.test(result.error ?? '')) {
 		return 'Git is not installed on this computer.';
 	}
 	if (result.timedOut) {
-		return `${failure} The server took too long to answer.`;
+		return `${failure} ${server ? 'The server took too long to answer.' : 'It took too long and was stopped.'}`;
 	}
-	return REASONS.find(([pattern]) => pattern.test(result.stderr))?.[1] ?? `${failure} The original message is below.`;
+	return [...reasons, ...(server ? SERVER_REASONS : [])].find(([pattern]) => pattern.test(result.stderr))?.[1] ?? `${failure} The original message is below.`;
 }
 
 /** Runs `git <args>` in `cwd` (default: the root folder, so that no other repository's settings count); a cancel stops it and throws. */
-export async function runGit(git: ILocalGitService, args: readonly string[], timeoutMs: number, token: CancellationToken = CancellationToken.None, cwd = '/', maxOutputBytes?: number): Promise<IGitExecResult> {
+export async function runGit(git: ILocalGitService, args: readonly string[], timeoutMs: number, token: CancellationToken = CancellationToken.None, cwd = '/', maxOutputBytes?: number, env = GIT_REMOTE_ENV): Promise<IGitExecResult> {
 	if (token.isCancellationRequested) {
 		throw new CancellationError();
 	}
 	const id = generateUuid();
 	const cancel = token.onCancellationRequested(() => { void git.cancel(id); });
 	try {
-		const result = await git.exec(id, args, { cwd, timeoutMs, env: GIT_REMOTE_ENV, maxOutputBytes });
+		const result = await git.exec(id, args, { cwd, timeoutMs, env: { ...GIT_ENGLISH_ENV, ...env }, maxOutputBytes });
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
