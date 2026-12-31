@@ -784,7 +784,7 @@ function renderHeader(root: HTMLElement, opts: ITicketBoardRenderOptions): void 
 	const actions = append(head, $('div.ticket-board-head-actions'));
 	append(actions, opts.viewSwitch);
 	append(actions, button('ticket-board-btn', 'Edit Labels', Codicon.tag, 'Edit the labels tickets of this workspace can carry (statuses come from each ticket\'s template)', btn => opts.onEditLabels(btn)));
-	append(actions, button('ticket-board-btn primary', 'Create ticket', Codicon.add, 'Create a child ticket', () => opts.onCreate()));
+	append(actions, button('ticket-board-btn primary', 'Create', Codicon.add, 'Create a child ticket', () => opts.onCreate()));
 }
 
 function renderToolbar(root: HTMLElement, opts: ITicketBoardRenderOptions): void {
