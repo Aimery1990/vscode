@@ -19,7 +19,7 @@ import { GitReportError } from '../../common/gitRemote.js';
 import { WorkspaceGitService } from '../../common/workspaceGitService.js';
 
 /** With the real git, on repositories in a temporary folder. */
-suite('CI-324 Commit, Push and Pull', () => {
+suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let root: string, bare: string, ws: string, other: string, service: WorkspaceGitService, live: Partial<ILiveTicketRun>[];
 
@@ -67,8 +67,45 @@ suite('CI-324 Commit, Push and Pull', () => {
 		assert.deepStrictEqual((await service.getChanges(uri(), uri('T-1'))).files, [{ path: 'T-1/.agents/ticket.md', kind: 'deleted' }]);
 		await service.commit(uri(), uri('b.txt'), 'b');
 		assert.strictEqual(sh(ws, 'show', '--name-status', '--format=', 'HEAD'), 'M\tb.txt');
-		assert.strictEqual((await service.commit(uri(), uri(), 'rest')).files, 3);
+		assert.deepStrictEqual([(await service.commit(uri(), uri(), 'staged')).files, (await service.commit(uri(), uri(), 'rest')).files], [1, 2]);
 		assert.deepStrictEqual([sh(ws, 'status', '--porcelain'), (await service.getChanges(uri(), uri())).files, (await refused(service.commit(uri(), uri(), 'x'))).text], ['', [], 'There is nothing to commit here.']);
+	});
+
+	test('Add takes the item only; a commit then takes the added files of the item, as they were added, and nothing else', async () => {
+		put(join(ws, 'T-1', 'n.txt'), 'new'); put(join(ws, 'T-1', 'gone.txt'), 'g'); put(join(ws, 'T-1', 'c.txt'), 'c'); await service.commit(uri(), uri('T-1'), 'base');
+		fs.rmSync(join(ws, 'T-1', 'gone.txt')); put(join(ws, 'T-1', 'c.txt'), 'c2'); put(join(ws, 'T-1', 'ü [x]*.txt'), 'x'); put(join(ws, 'a.txt'), 'outside'); put(join(ws, 'T-10', 'x.txt'), 'other');
+		assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 3, before: 0, otherRepositories: [] });
+		assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 0, before: 3, otherRepositories: [] });
+		assert.deepStrictEqual(sh(ws, '-c', 'core.quotePath=false', 'diff', '--cached', '--name-status').split('\n'), ['M\tT-1/c.txt', 'D\tT-1/gone.txt', 'A\tT-1/ü [x]*.txt']);
+		// changed again after Add; another new file that is not added; an added file elsewhere, changed after that too
+		put(join(ws, 'T-1', 'c.txt'), 'c3'); put(join(ws, 'T-1', 'later.txt'), 'l'); await service.add(uri(), uri('a.txt')); put(join(ws, 'a.txt'), 'outside 2');
+		assert.deepStrictEqual((await service.getChanges(uri(), uri('T-1'))).files, [
+			{ path: 'T-1/c.txt', kind: 'changed', added: 'changed', changedAfterAdd: true }, { path: 'T-1/gone.txt', kind: 'deleted', added: 'deleted' },
+			{ path: 'T-1/ü [x]*.txt', kind: 'new', added: 'new' }, { path: 'T-1/later.txt', kind: 'new' }]);
+		assert.strictEqual((await service.commit(uri(), uri('T-1'), 'added')).files, 3);
+		assert.deepStrictEqual([sh(ws, '-c', 'core.quotePath=false', 'show', '--name-only', '--format=', 'HEAD').split('\n'), sh(ws, 'show', 'HEAD:T-1/c.txt'), sh(ws, 'show', ':a.txt'), fs.readFileSync(join(ws, 'T-1', 'c.txt'), 'utf8')],
+			[['T-1/c.txt', 'T-1/gone.txt', 'T-1/ü [x]*.txt'], 'c2', 'outside', 'c3']);
+		assert.deepStrictEqual(sh(ws, 'status', '--porcelain', '-uall').split('\n').map(l => l.trim()), ['M T-1/c.txt', 'MM a.txt', '?? T-1/later.txt', '?? T-10/x.txt']);
+		// the workspace: what is added in all of it; then nothing is added, so everything
+		assert.deepStrictEqual([(await service.commit(uri(), uri(), 'ws')).files, sh(ws, 'show', '--name-only', '--format=', 'HEAD'), sh(ws, 'show', 'HEAD:a.txt')], [1, 'a.txt', 'outside']);
+		assert.strictEqual((await service.commit(uri(), uri(), 'rest')).files, 4);
+		assert.deepStrictEqual([await service.add(uri(), uri()), sh(ws, 'status', '--porcelain'), fs.readdirSync(join(ws, '.git')).filter(f => f.startsWith('anyagent'))], [{ files: 0, before: 0, otherRepositories: [] }, '', []]);
+	});
+
+	test('Add leaves out what is ignored and other repositories, and does not touch a merge with conflicts', async () => {
+		put(join(ws, '.gitignore'), 'out/\n'); put(join(ws, 'out', 'kept.txt'), '1'); sh(ws, 'add', '-f', 'out/kept.txt'); sh(ws, 'add', '.gitignore'); sh(ws, 'commit', '-qm', 'i');
+		put(join(ws, 'out', 'o.txt'), 'o');
+		assert.deepStrictEqual(await service.add(uri(), uri('out', 'o.txt')), { files: 0, before: 0, otherRepositories: [], ignored: true });
+		put(join(ws, 'out', 'kept.txt'), '2'); sh(ws, 'clone', '-q', bare, join(ws, 'T-1', 'inner')); put(join(ws, 'T-1', 'n.txt'), 'n');
+		assert.deepStrictEqual([await service.add(uri(), uri('out')), await service.add(uri(), uri('T-1'))], [{ files: 1, before: 0, otherRepositories: [] }, { files: 1, before: 0, otherRepositories: ['T-1/inner'] }]);
+		assert.deepStrictEqual(sh(ws, 'diff', '--cached', '--name-only').split('\n'), ['T-1/n.txt', 'out/kept.txt']);
+		await service.commit(uri(), uri(), 'x');
+		sh(ws, 'switch', '-qc', 'b1'); put(join(ws, 'a.txt'), 'b1'); await service.commit(uri(), uri('a.txt'), 'b1'); sh(ws, 'switch', '-q', 'main'); put(join(ws, 'a.txt'), 'm'); await service.commit(uri(), uri('a.txt'), 'm');
+		assert.notStrictEqual(spawnSync('git', ['merge', 'b1'], { cwd: ws }).status, 0);
+		assert.match((await refused(service.add(uri(), uri('a.txt')))).text, /have conflicts/);
+		put(join(ws, 'b.txt'), 'x'); await service.add(uri(), uri('b.txt'));
+		assert.match((await refused(service.commit(uri(), uri('b.txt'), 'part'))).text, /A merge is not finished/);
+		assert.strictEqual(sh(ws, 'log', '-1', '--format=%s'), 'm');
 	});
 
 	test('a commit that does not work (a check of the repository refuses it) leaves the staging as it was', async () => {
@@ -138,8 +175,8 @@ suite('CI-324 Commit, Push and Pull', () => {
 		sh(root, 'init', '-q', '--bare', '-b', 'main', blank); sh(root, 'clone', '-q', blank, first); me(first); sh(first, 'symbolic-ref', 'HEAD', 'refs/heads/main');
 		assert.match((await refused(service.getUnpushed(URI.file(first)))).text, /no commit yet/);
 		put(join(first, 'T-1', 'a.txt'), 'a'); put(join(first, 'x.txt'), 'x');
-		await service.commit(URI.file(first), URI.file(join(first, 'T-1')), 'first');
+		await service.add(URI.file(first), URI.file(first)); await service.commit(URI.file(first), URI.file(join(first, 'T-1')), 'first');
 		await service.push(URI.file(first));
-		assert.deepStrictEqual([sh(blank, 'ls-tree', '-r', '--name-only', 'main'), sh(first, 'status', '--porcelain')], ['T-1/a.txt', '?? x.txt']);
+		assert.deepStrictEqual([sh(blank, 'ls-tree', '-r', '--name-only', 'main'), sh(first, 'status', '--porcelain')], ['T-1/a.txt', 'A  x.txt']);
 	});
 });

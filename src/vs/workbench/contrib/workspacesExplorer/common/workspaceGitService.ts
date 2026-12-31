@@ -6,12 +6,13 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { dirname, isEqual, isEqualOrParent, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IGitExecResult, ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { ITicketRunActivityService } from '../../workflowsManager/common/ticketRunActivity.js';
 import { countGitStatus } from './gitFolder.js';
 import { explainGitFailure, gitOwnText, GitReportError, publicGitUrl, runGit } from './gitRemote.js';
-import { IGitChange, IGitChanges, IGitUnpushed, IWorkspaceGitService } from './workspaceGit.js';
+import { GitChangeKind, IGitAdded, IGitChange, IGitChanges, IGitUnpushed, IWorkspaceGitService } from './workspaceGit.js';
 
 const READ_TIMEOUT_MS = 60_000;
 /** Hooks of the repository (checks, tests) run within a commit and a push. */
@@ -22,11 +23,16 @@ const MAX_LIST_BYTES = 32 * 1024 * 1024;
 const OWN_TEMPORARY_FILES = ['/.anyagent/index/', '**/.agents/cache/', '**/.agents/**/*.tmp', '**/.agents/ai_agent_runs/*.progress.json'];
 const EXCLUDE_TITLE = '# AnyAgent: caches and temporary files';
 
+const MERGE_NOT_FINISHED = 'A merge is not finished in this repository. Finish it first, then commit.';
+
 const COMMIT_REASONS: readonly (readonly [RegExp, string])[] = [
 	[/tell me who you are|unable to auto-detect email|empty ident name/i, 'Git does not know your name and e-mail yet. Set them once in a terminal: git config --global user.name "Your Name" and git config --global user.email "you@example.com".'],
 	[/index\.lock/i, 'Another Git program is working in this repository. Try again when it is done.'],
-	[/during a merge|during a cherry-pick|unmerged files|fix conflicts/i, 'A merge is not finished in this repository. Finish it first, then commit.'],
+	[/during a merge|during a cherry-pick|unmerged files|fix conflicts/i, MERGE_NOT_FINISHED],
 	[/failed to sign|gpg failed/i, 'The commit could not be signed, and your Git settings ask for a signature.'],
+];
+const ADD_REASONS: readonly (readonly [RegExp, string])[] = [
+	[/index\.lock/i, 'Another Git program is working in this repository. Try again when it is done.'],
 ];
 const PUSH_REASONS: readonly (readonly [RegExp, string])[] = [
 	[/fetch first|non-fast-forward|\[rejected\].*behind/i, 'The server has newer commits. Pull first, then push again. Nothing was pushed.'],
@@ -40,6 +46,8 @@ const PULL_REASONS: readonly (readonly [RegExp, string])[] = [
 	[/index\.lock/i, 'Another Git program is working in this repository. Try again when it is done.'],
 	[/no such ref was fetched|couldn't find remote ref/i, 'The server does not have this branch any more.'],
 ];
+
+const kindOf = (state: string): GitChangeKind => state === '??' || state.includes('A') ? 'new' : state.includes('D') ? 'deleted' : 'changed';
 
 const failed = (text: string, raw?: string) => new GitReportError({ kind: 'failed', text, raw });
 
@@ -75,11 +83,26 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 			if (path.endsWith('/')) {
 				otherRepositories.push(path.slice(0, -1)); // (single files are listed: a folder here has a .git of its own)
 			} else {
-				files.push({ path, kind: state === '??' || state.includes('A') ? 'new' : state.includes('D') ? 'deleted' : 'changed' });
+				const kind = kindOf(state);
+				files.push(' ?'.includes(state[0]) ? { path, kind } : { path, kind, added: kindOf(state[0]), ...(state[1] === ' ' ? {} : { changedAfterAdd: true }) });
 			}
 		}
 		const ignored = files.length === 0 && !isEqual(repository, item) && (await this.exec(repository, ['check-ignore', '-q', '--', relativePath(repository, item) ?? ''])).exitCode === 0;
 		return { branch, files, otherRepositories, ...(ignored ? { ignored } : {}) };
+	}
+
+	async add(repository: URI, item: URI, token?: CancellationToken): Promise<IGitAdded> {
+		const { files, otherRepositories, ignored } = await this.getChanges(repository, item);
+		const open = files.filter(f => !f.added || f.changedAfterAdd).length;
+		if (open > 0) {
+			const paths = [...this.pathsOf(repository, item), ...otherRepositories.map(p => `:(top,exclude,literal)${p}`)];
+			// adding a file with a conflict would tell git that the conflict is solved
+			if ((await this.run(repository, ['ls-files', '--unmerged', '-z', '--', ...paths], 'The files could not be read.')).stdout) {
+				throw failed('A merge is not finished here: files have conflicts. Solve them first. Nothing was added.');
+			}
+			await this.run(repository, ['add', await this.hasNewFiles(repository, paths) ? '--all' : '--update', '--', ...paths], 'The files could not be added.', { token, reasons: ADD_REASONS, timeoutMs: WRITE_TIMEOUT_MS });
+		}
+		return { files: open, before: files.length - open, otherRepositories, ...(ignored ? { ignored } : {}) };
 	}
 
 	async commit(repository: URI, item: URI, message: string, token?: CancellationToken): Promise<{ readonly id: string; readonly files: number }> {
@@ -90,8 +113,13 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		if (files.length === 0) {
 			throw failed('There is nothing to commit here.');
 		}
+		const added = files.filter(f => f.added).length;
+		if (added > 0) {
+			await this.commitAdded(repository, item, message.trim(), token);
+			return { id: await this.lastCommit(repository), files: added };
+		}
 		const paths = [...this.pathsOf(repository, item), ...otherRepositories.map(p => `:(top,exclude,literal)${p}`)];
-		const untracked = (await this.run(repository, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths], 'The new files could not be read.')).stdout.length > 0;
+		const untracked = await this.hasNewFiles(repository, paths);
 		// `commit --only` takes the files as they are now and leaves everything else that is staged alone; it needs to know the new ones
 		const before = untracked ? await this.run(repository, ['ls-files', '-z', '--', ...paths], 'The files could not be read.') : undefined;
 		try {
@@ -105,8 +133,46 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 			}
 			throw err;
 		}
-		const id = (await this.run(repository, ['rev-parse', '--short', 'HEAD'], 'The commit could not be read.')).stdout.trim();
-		return { id, files: files.length };
+		return { id: await this.lastCommit(repository), files: files.length };
+	}
+
+	/**
+	 * Commits what is staged below `item`, as it was staged. Git can only commit everything that is staged, so for a part the
+	 * commit is made from a copy of the index in which the rest is as in the last commit. The index itself is not touched: the
+	 * rest stays staged, and a commit that fails leaves everything as it was.
+	 */
+	private async commitAdded(repository: URI, item: URI, message: string, token?: CancellationToken): Promise<void> {
+		for (const unfinished of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
+			if ((await this.exec(repository, ['rev-parse', '--verify', '-q', unfinished])).exitCode === 0) {
+				throw failed(MERGE_NOT_FINISHED); // (it would become a merge with only a part of the files)
+			}
+		}
+		const commit = ['commit', '--quiet', '-m', message], options = { token, reasons: COMMIT_REASONS, timeoutMs: WRITE_TIMEOUT_MS };
+		if (isEqual(repository, item)) {
+			await this.run(repository, commit, 'The commit was not made.', options);
+			return;
+		}
+		const index = await this.gitFile(repository, 'index');
+		if (!index) {
+			throw failed('The commit was not made: the added files could not be read.');
+		}
+		const copy = URI.joinPath(dirname(index), `anyagent-index-${generateUuid()}`);
+		const env = { GIT_INDEX_FILE: copy.fsPath };
+		try {
+			await this.fileService.copy(index, copy);
+			await this.run(repository, ['reset', '--quiet', '--', ':(top)', `:(top,exclude,literal)${relativePath(repository, item)}`], 'The commit was not made.', { ...options, env });
+			await this.run(repository, commit, 'The commit was not made.', { ...options, env });
+		} finally {
+			await this.fileService.del(copy).catch(() => { /* not made, or gone already */ });
+		}
+	}
+
+	private async lastCommit(repository: URI): Promise<string> {
+		return (await this.run(repository, ['rev-parse', '--short', 'HEAD'], 'The commit could not be read.')).stdout.trim();
+	}
+
+	private async hasNewFiles(repository: URI, paths: readonly string[]): Promise<boolean> {
+		return (await this.run(repository, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths], 'The new files could not be read.')).stdout.length > 0;
 	}
 
 	async getUnpushed(repository: URI): Promise<IGitUnpushed> {
@@ -186,11 +252,10 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 	}
 
 	private async leaveOutTemporaryFiles(repository: URI): Promise<void> {
-		const path = (await this.exec(repository, ['rev-parse', '--git-path', 'info/exclude'])).stdout.trim();
-		if (!path) {
+		const file = await this.gitFile(repository, 'info/exclude');
+		if (!file) {
 			return;
 		}
-		const file = path.startsWith('/') || /^[A-Za-z]:/.test(path) ? URI.file(path) : URI.joinPath(repository, path);
 		const text = await this.fileService.exists(file) ? (await this.fileService.readFile(file)).value.toString() : '';
 		const missing = OWN_TEMPORARY_FILES.filter(line => !text.split(/\r?\n/).includes(line));
 		if (missing.length > 0) {
@@ -198,12 +263,18 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		}
 	}
 
-	private exec(repository: URI, args: readonly string[], timeoutMs = READ_TIMEOUT_MS, token?: CancellationToken): Promise<IGitExecResult> {
-		return runGit(this.git, args, timeoutMs, token, repository.fsPath, MAX_LIST_BYTES, {});
+	/** A file of git's own folder, which is elsewhere for a worktree. */
+	private async gitFile(repository: URI, name: string): Promise<URI | undefined> {
+		const path = (await this.exec(repository, ['rev-parse', '--git-path', name])).stdout.trim();
+		return !path ? undefined : path.startsWith('/') || /^[A-Za-z]:/.test(path) ? URI.file(path) : URI.joinPath(repository, path);
 	}
 
-	private async run(repository: URI, args: readonly string[], failure: string, options: { token?: CancellationToken; reasons?: readonly (readonly [RegExp, string])[]; server?: boolean; timeoutMs?: number; address?: string } = {}): Promise<IGitExecResult> {
-		const result = await this.exec(repository, args, options.timeoutMs, options.token);
+	private exec(repository: URI, args: readonly string[], timeoutMs = READ_TIMEOUT_MS, token?: CancellationToken, env: Record<string, string> = {}): Promise<IGitExecResult> {
+		return runGit(this.git, args, timeoutMs, token, repository.fsPath, MAX_LIST_BYTES, env);
+	}
+
+	private async run(repository: URI, args: readonly string[], failure: string, options: { token?: CancellationToken; reasons?: readonly (readonly [RegExp, string])[]; server?: boolean; timeoutMs?: number; address?: string; env?: Record<string, string> } = {}): Promise<IGitExecResult> {
+		const result = await this.exec(repository, args, options.timeoutMs, options.token, options.env);
 		if (result.exitCode !== 0 || result.timedOut) {
 			throw failed(explainGitFailure(result, failure, options.reasons, options.server ?? false), gitOwnText(result, options.address ?? ''));
 		}

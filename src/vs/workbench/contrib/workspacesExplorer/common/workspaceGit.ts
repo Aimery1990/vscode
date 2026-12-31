@@ -8,10 +8,24 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 
 export const IWorkspaceGitService = createDecorator<IWorkspaceGitService>('workspaceGitService');
 
+export type GitChangeKind = 'new' | 'changed' | 'deleted';
+
 export interface IGitChange {
 	/** Relative to the repository. */
 	readonly path: string;
-	readonly kind: 'new' | 'changed' | 'deleted';
+	readonly kind: GitChangeKind;
+	/** Add was used on it (it is staged): the change as it was then. undefined: not added. */
+	readonly added?: GitChangeKind;
+	/** It was changed again after Add: a commit of the added files does not take this later change. */
+	readonly changedAfterAdd?: boolean;
+}
+
+export interface IGitAdded {
+	/** Files that were added now, and files that had been added before and are the same since. */
+	readonly files: number;
+	readonly before: number;
+	readonly otherRepositories: readonly string[];
+	readonly ignored?: boolean;
 }
 
 export interface IGitChanges {
@@ -38,7 +52,7 @@ export interface IGitUnpushed {
 }
 
 /**
- * CI-324: Commit, Push and Pull for a workspace, without any dialog, so that menus and (later) AI tools use the same. Every
+ * CI-324, CI-325: Add, Commit, Push and Pull for a workspace, without any dialog, so that menus and (later) AI tools use the same. Every
  * method that does not work throws a `GitReportError`: one plain sentence and git's own text, without passwords.
  */
 export interface IWorkspaceGitService {
@@ -46,9 +60,14 @@ export interface IWorkspaceGitService {
 
 	/** The repository `item` (a ticket, a folder, a file) belongs to, not outside `workspace`; undefined: none. */
 	findRepository(item: URI, workspace: URI): Promise<URI | undefined>;
-	/** What {@link commit} would commit. Changes nothing. */
+	/** What is not committed yet; {@link commit} takes the added files, or all of them when none is added. Changes nothing. */
 	getChanges(repository: URI, item: URI): Promise<IGitChanges>;
-	/** Commits everything below `item` (or this file), new files too, and nothing else: other staged files stay staged. */
+	/** Adds (stages) every change below `item` (or this file), new and deleted files too, and nothing else. */
+	add(repository: URI, item: URI, token?: CancellationToken): Promise<IGitAdded>;
+	/**
+	 * Commits below `item` (or this file) only; other staged files stay staged. When files in it were added: those, as they
+	 * were when they were added. When none was: every change, new files too.
+	 */
 	commit(repository: URI, item: URI, message: string, token?: CancellationToken): Promise<{ readonly id: string; readonly files: number }>;
 	/** What {@link push} would push. Does not ask the server. */
 	getUnpushed(repository: URI): Promise<IGitUnpushed>;
