@@ -40,6 +40,8 @@ import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEdit
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
 import { publishStoredComponentResults, ticketRootFieldValue } from '../../workflowsManager/common/ticketRunContext.js';
 import { SUB_WORKFLOW_DEFINITION_REL_PATH, describeSubWorkflowSource, getSubWorkflowDefinitionUri, parseSubWorkflowDefinition } from '../../workflowsManager/common/subWorkflowTicket.js';
+import { hash } from '../../../../base/common/hash.js';
+import { deepClone } from '../../../../base/common/objects.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { isVoiceNoteAudioRelPath } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
@@ -191,7 +193,8 @@ import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, t
 import { IKeptPage } from './keptTicketPages.js';
 import { OwnFileWrites } from './ownFileWrites.js';
 import { PageFolds, putFolds, readFolds } from './pageFolds.js';
-import { coverPage } from './ticketPageCover.js';
+import { partName, patchPage, rememberBuilt, takeOver } from './pagePatch.js';
+import { coverPage, IPageCover } from './ticketPageCover.js';
 import { changedTicketFiles, readTicketFileState, TICKET_FILE_CHECK_MS, ticketMdAttributes } from './ticketFileState.js';
 import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
 import { ITicketLastRunCard, lastRunTicketOutcome, mergeCardRunIntoLastRun, parseTicketLastRunRecord, readTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME, writeTicketLastRunRecord } from '../common/ticketFailure.js';
@@ -1353,6 +1356,18 @@ interface IPageLoad {
 	readonly isPutOff?: () => boolean;
 	/** UI-264: something changed somewhere: the page is drawn only when what it shows is another now. */
 	readonly isOnlyIfChanged?: boolean;
+	/** The user asked for it (Refresh): every part of the page is drawn anew. */
+	readonly isWhole?: boolean;
+}
+
+/** What a page was drawn from: its cards hold these objects, so they are kept and get the new content. */
+interface IDrawnPage {
+	readonly uri: string;
+	readonly parsed: IParsedTicketData;
+	readonly module: ITicketTemplateModule | null | undefined;
+	readonly freestyleSchema: ITicketTemplateModule | undefined;
+	readonly attachments: string[];
+	readonly allTickets: ILinkableTicket[];
 }
 
 /** One ticket page. UI-264: a ticket tab keeps its own one (see TicketPagesEditor); it is also embedded elsewhere. */
@@ -1405,6 +1420,18 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	private _putOff: 'compare' | 'draw' | undefined;
 	/** UI-264: what the page was drawn from, besides `_lastParsedData`. */
 	private _drawnFrom: string | undefined;
+	private _drawn: IDrawnPage | undefined;
+	/** UI-264: cards that are filled in already, and what has to end when a card leaves the page. */
+	private readonly _filledCards = new WeakSet<HTMLElement>();
+	private readonly _cardCleanups = new Map<HTMLElement, Array<() => void>>();
+	/** UI-264: a changed card that was in use is still to be drawn. */
+	private _isCardPutOff = false;
+	/** Values that a save took from the file: in the page's memory already, but its cards do not show them yet. */
+	private readonly _valuesNotShown = new Set<string>();
+	/** Values that a card saved itself: it shows them already, a change elsewhere does not draw it anew. */
+	private readonly _valuesShownByCard = new Set<string>();
+	/** Media cards whose player is in the fullscreen overlay, outside the card. */
+	private readonly _fullscreenCards = new Set<HTMLElement>();
 	/** The page of a workflow editor (its Details and Board view). */
 	private _isWorkflowPage = false;
 	private readonly _playing = new Set<EventTarget>();
@@ -1414,6 +1441,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	private _liveRunMarks: Map<string, () => void> | undefined;
 	/** CI-109: elements that opened an inline editor (`data-inline-editing`); a reload waits while one is open. */
 	private readonly _inlineEditors = new Set<HTMLElement>();
+	/** UI-264: elements whose edit box was saved: they show the box until their part of the page is drawn anew. */
+	private readonly _savedEditors = new Set<HTMLElement>();
 	/** CI-133: ticket + Data Table whose rows were loaded for hand editing -> its page (loaded again after a page reload). */
 	private readonly _tableRowEditPages = new Map<string, number>();
 	private _ownFileServiceCache: IFileService | undefined;
@@ -1441,7 +1470,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	/** UI-41: how many Work Log entries the user paged in, for the ticket shown (`key` = its URI). */
 	private _worklogShown: { key: string; count: number } | undefined;
 	/** CI-163: the Summary section of the page shown (replaced on every render). */
-	private readonly _ticketSummarySection = this._register(new MutableDisposable<ITicketSummarySection>());
+	private _shownSummary: ITicketSummarySection | undefined;
 	/** CI-163: whether the user opened the Summary section, for the ticket shown (kept across re-renders). */
 	private _ticketSummaryExpanded: { key: string; expanded: boolean } | undefined;
 	private _currentScrollKey: string = '';
@@ -1815,6 +1844,10 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		if (this._activeSaveCount > 0 || this._ownWrites.busy || this._runWrites.busy || (this._container && getWindow(this._container).document.hidden)) {
 			return; // also not while the window is minimized or fully covered
 		}
+		if (this._isCardPutOff && !this._isTicketRunning && !this._pageCards().some(card => this._isCardInUse(card, true))) {
+			this._reloadAfterExternalRun(entityUri);
+			return;
+		}
 		this._isCheckingFiles = true;
 		try {
 			const now = await readTicketFileState(this._fileService, [...shown.state.keys()].map(key => URI.parse(key)));
@@ -1849,7 +1882,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		if (!container) {
 			return false;
 		}
-		const activeEl = mainWindow.document.activeElement as HTMLElement | null;
+		// UI-264: a box the user is in holds back its own card only (see _isCardInUse), on a page that is not drawn whole
+		const activeEl = this._drawn ? undefined : mainWindow.document.activeElement as HTMLElement | null;
 		if (activeEl && container.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
 			return true;
 		}
@@ -1895,7 +1929,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	}
 
 	public async refresh(): Promise<void> {
-		await this._resolvePathsAndLoadData();
+		await this._resolvePathsAndLoadData({ isWhole: true });
 	}
 
 	public async refreshPreviewModule(mod: ITicketTemplateModule): Promise<void> {
@@ -2346,6 +2380,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		}
 		this._saveFolds();
 		this._stopSounds();
+		this._shownSummary?.dispose();
 		this._disposeMediaCleanupFns();
 		if (this._isEmbeddedInWorkflow) {
 			setEmbeddedTicketPage(this.group, this, false);
@@ -2366,7 +2401,6 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		super.dispose();
 	}
 
-	private _mediaCleanupFns: Array<() => void> = [];
 	/** Subtitle panels of the media player cards currently on the page (CI-45). */
 	private readonly _mediaSubtitlePanels = new WeakMap<HTMLElement, MediaSubtitlesPanel>();
 	/** Pauses the audio / video of an MP3 / MP4 Player card (used while its configuration dialog plays the same file). */
@@ -2383,12 +2417,36 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	}
 
 	private _disposeMediaCleanupFns(): void {
-		while (this._mediaCleanupFns.length > 0) {
-			const fn = this._mediaCleanupFns.pop();
+		for (const card of [...this._cardCleanups.keys()]) {
+			this._endCard(card);
+		}
+	}
+
+	private _onCardGone(card: HTMLElement, fn: () => void): void {
+		const fns = this._cardCleanups.get(card);
+		if (fns) {
+			fns.push(fn);
+		} else {
+			this._cardCleanups.set(card, [fn]);
+		}
+	}
+
+	/** Ends what goes on for a card that leaves the page (last started first). */
+	private _endCard(card: HTMLElement): void {
+		const fns = this._cardCleanups.get(card) ?? [];
+		this._cardCleanups.delete(card);
+		for (const fn of fns.reverse()) {
 			try {
-				fn?.();
+				fn();
 			} catch { }
 		}
+	}
+
+	/** The cards that are not filled in yet: a card that stays when the page changes is filled once. */
+	private _cardsToFill(cards: readonly HTMLElement[] | undefined): HTMLElement[] {
+		const fresh = (cards ?? []).filter(card => !this._filledCards.has(card));
+		fresh.forEach(card => this._filledCards.add(card));
+		return fresh;
 	}
 
 	override setEditorVisible(visible: boolean): void {
@@ -2454,8 +2512,38 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		if (input.previewModule && input.previewModule !== this._previewModule) {
 			void this.refreshPreviewModule(input.previewModule as ITicketTemplateModule);
 		} else if (isForced) {
-			void this._resolvePathsAndLoadData();
+			void this._resolvePathsAndLoadData({ isWhole: true });
 		}
+	}
+
+	private _pageCards(): HTMLElement[] {
+		return [...new Set([...(this._pageParts.sectionCards ?? []), ...(this._pageParts.customFieldCards ?? [])])];
+	}
+
+	private _isValueOfCard(card: HTMLElement, names: ReadonlySet<string>): boolean {
+		return ['data-field-id', 'data-field-key', 'data-field-label'].some(name => names.has(card.getAttribute(name) || ''));
+	}
+
+	/** UI-264: the value and the settings behind a card, as the page has them in memory. */
+	private _dataOfCard(card: HTMLElement, module = this._lastCustomModule, parsed = this._lastParsedData): string | undefined {
+		const id = card.getAttribute('data-field-id') || '', key = card.getAttribute('data-field-key') || '';
+		const label = card.getAttribute('data-field-label') || key;
+		if (!id && !key) {
+			return undefined;
+		}
+		const field = module?.fields?.find(f => (id && f.id === id) || (f.label || f.id) === label);
+		const custom = parsed?.customMetadata ?? {};
+		const text = JSON.stringify([custom[label] ?? custom[key] ?? custom[id], field]);
+		return `${text.length} ${hash(text)}`;
+	}
+
+	/** UI-264: a card that plays, runs or (with `isFocusUse`) is typed in is not taken away: it is drawn when that is over. */
+	private _isCardInUse(card: HTMLElement, isFocusUse: boolean): boolean {
+		if (card.classList.contains('ticket-step-running') || [...this._fullscreenCards].some(el => card.contains(el)) || [...this._playing].some(el => isHTMLElement(el) && card.contains(el))) {
+			return true;
+		}
+		const active = getActiveElement();
+		return isFocusUse && isHTMLElement(active) && card.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
 	}
 
 	/** The titles the page shows of the tickets it is linked to. */
@@ -4555,6 +4643,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		this._isDrawingPage = true;
 
 		this._freestyleSchema = undefined;
+		this._drawn = undefined;
+		this._shownSummary?.dispose();
 		const { result: content, parts } = collectParts(() => this._buildContent(this._lastParsedData!, workLogContent, [], mod, allTickets));
 		this._disposeMediaCleanupFns();
 		this._pageParts = parts;
@@ -4627,7 +4717,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			return;
 		}
 		const { isPutOff } = load;
-		const before = { parsed: this._lastParsedData, base: this._customBase };
+		const before = { parsed: this._lastParsedData, base: this._customBase, isCardPutOff: this._isCardPutOff };
 
 		const loadSeq = ++this._loadSeq;
 		const startSaveEpoch = this._saveEpoch;
@@ -4648,7 +4738,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			const instructionContent = await this._safeReadFile(this._instructionUri);
 			const workLogContent = await this._safeReadFile(this._workLogUri);
 
-			const parsed = this._parseAllEntityData(ticketContent, readmeContent, instructionContent);
+			let parsed = this._parseAllEntityData(ticketContent, readmeContent, instructionContent);
 
 			// Fallback: discover local .git if remoteUrl or branch not recorded in metadata
 			let gitRemoteUrl = parsed.gitRemoteUrl || '';
@@ -4732,7 +4822,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				} catch { }
 			}
 
-			const attachments = await this._getAttachments(this._entityUri);
+			let attachments = await this._getAttachments(this._entityUri);
 			this._attachmentManifest = await readTicketAttachmentManifest(this._fileService, this._entityUri);
 			await this._loadSubWorkflowDefinition(parsed.ticketId);
 			await this._loadCanvasLockState();
@@ -4741,6 +4831,9 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				? (await readFreestyleSchema(this._fileService, this._entityUri) ?? createDefaultFreestyleSchema())
 				: undefined;
 			let customModule = freestyleSchema ?? await this._readCustomModule(this._entityUri, this._entityType);
+			if (customModule && !freestyleSchema) {
+				customModule = { ...customModule, fields: deepClone(customModule.fields) }; // (UI-264: this page's own, see takeOver)
+			}
 			// CI-83: a ticket with a template snapshot opens with ITS structure; a changed live template shows a notice
 			this._templateChange = undefined;
 			this._ticketSealed = false;
@@ -4837,7 +4930,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				}
 			}
 
-			const allTickets = await this._loadAllAvailableTickets();
+			let allTickets = await this._loadAllAvailableTickets();
 			// CI-242: the two sides of this ticket's links are repaired when it is read (a fix rewrites the file; the page
 			// reloads with it)
 			if (this._entityUri && (parsed.linkTo !== 'None' || parsed.linkedBy !== 'None')) {
@@ -4877,13 +4970,22 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			if (loadSeq !== this._loadSeq || startSaveEpoch !== this._saveEpoch || !this._container || isPutOff?.()) {
 				return;
 			}
+			for (const el of this._savedEditors) {
+				if (!this._container.contains(el)) {
+					this._savedEditors.delete(el);
+				}
+			}
 			const drawnFrom = JSON.stringify([workLogContent, attachments, this._attachmentManifest, customModule, freestyleSchema, stepMarks, this._statusInfo, this._workspaceLabels,
 				this._templateChange, this._ticketSealed, this._removedComponentValues, this._typePromptSource, this._inheritedRunStatus, this._titlesOfRelated(parsed, allTickets)]);
-			if (load.isOnlyIfChanged && drawnFrom === this._drawnFrom && before.parsed && this._container.childElementCount > 0 && JSON.stringify(before.parsed) === JSON.stringify(parsed)) {
+			if (load.isOnlyIfChanged && !before.isCardPutOff && this._valuesNotShown.size === 0 && this._savedEditors.size === 0 && drawnFrom === this._drawnFrom && before.parsed && this._container.childElementCount > 0 && JSON.stringify(before.parsed) === JSON.stringify(parsed)) {
 				// (its cards may hold what the page read before)
 				if (this._lastParsedData === parsed) {
 					this._lastParsedData = before.parsed;
 					this._customBase = before.base;
+				}
+				if (this._drawn) {
+					this._lastCustomModule = this._drawn.module;
+					this._freestyleSchema = this._drawn.freestyleSchema;
 				}
 				this._shownFiles = shownFiles;
 				return;
@@ -4893,8 +4995,10 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			this._stepMarks = this._liveRunMarks ? [] : stepMarks;
 			this._shownFiles = shownFiles;
 
-			// 3. Render directly into this._container as native high-performance DOM
+			// 3. Render directly into this._container as native high-performance DOM. UI-264: a page that shows this ticket
+			// already gets only the parts that are other ones now
 			const scrollKey = this._getScrollStateKey();
+			const shown = !load.isWhole && this._currentScrollKey === scrollKey && this._container.childElementCount > 0 && this._drawn?.uri === this._entityUri.toString() ? this._drawn : undefined;
 			if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0) {
 				this._saveCurrentScrollPosition();
 			}
@@ -4903,19 +5007,96 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			this._userHasScrolledSinceRender = false;
 			this._placeHolder.value?.release();
 			this._isDrawingPage = true;
+			// (before the new data takes the place of the old one)
+			const shownData = new Map(shown ? this._pageCards().map(card => [card, this._isValueOfCard(card, this._valuesNotShown) ? 'not shown' : this._dataOfCard(card, shown.module, shown.parsed)]) : []);
+			if (shown) {
+				const custom = parsed.customMetadata;
+				parsed = takeOver(shown.parsed, parsed);
+				this._customBase = { ...(custom || {}) };
+				customModule = shown.module && customModule ? takeOver(shown.module, customModule) : customModule;
+				this._freestyleSchema = shown.freestyleSchema && this._freestyleSchema ? takeOver(shown.freestyleSchema, this._freestyleSchema) : this._freestyleSchema;
+				attachments = takeOver(shown.attachments, attachments);
+				allTickets = takeOver(shown.allTickets, allTickets);
+			}
+			this._lastParsedData = parsed;
+			this._lastCustomModule = customModule;
+			this._drawn = { uri: this._entityUri.toString(), parsed, module: customModule, freestyleSchema: this._freestyleSchema, attachments, allTickets };
 
+			const oldFrames = new Map(this._freestyleComponentFrames), oldAddCard = this._freestyleAddComponentsCard, oldSummary = this._shownSummary;
 			const { result: content, parts } = collectParts(() => this._buildContent(parsed, workLogContent, attachments, customModule, allTickets));
-			// UI-264: what the user looks at stays until the new page stands at the same place
-			const cover = this._rootEl && this._container.childElementCount > 0 ? coverPage(this._rootEl, this._container) : undefined;
-			this._disposeMediaCleanupFns();
-			this._pageParts = parts;
-			const focusKey = this._captureEditableFocus();
-			reset(this._container, ...content);
+			rememberBuilt(content, card => this._dataOfCard(card));
+			this._isCardPutOff = false;
+			let cover: IPageCover | undefined;
+			let focusKey: IEditableFocusKey | undefined;
+			let added: HTMLElement[] | undefined;
+			if (shown) {
+				this._templateCompareUndo?.();
+				focusKey = this._captureEditableFocus();
+				const heights = new Map<string, number>();
+				const patch = patchPage(this._container, content, {
+					dataOf: card => shownData.get(card),
+					isBusy: card => this._isCardInUse(card, !!load.isOnlyIfChanged),
+					isStale: card => [...this._savedEditors].some(el => card.contains(el)) || !load.isOnlyIfChanged && [...this._inlineEditors].some(el => el.isConnected && card.contains(el) && el.getAttribute('data-inline-editing') === 'true'),
+					showsOwnSave: card => !!load.isOnlyIfChanged && this._isValueOfCard(card, this._valuesShownByCard),
+					onRemoved: card => {
+						heights.set(partName(card), card.offsetHeight);
+						for (const el of [...this._cardCleanups.keys()].filter(el => card.contains(el))) {
+							this._endCard(el);
+						}
+					}
+				});
+				added = patch.added;
+				this._isCardPutOff = patch.putOff.length > 0;
+				if (!this._isCardPutOff) {
+					this._valuesNotShown.clear();
+				}
+				this._pageParts = collectTaggedParts([...this._container.childNodes]);
+				added.forEach(el => refreshPartsAround(el));
+				// what was remembered of the parts that were built but not needed
+				for (const [id, frame] of this._freestyleComponentFrames) {
+					const kept = patch.kept.get(frame);
+					if (kept && oldFrames.get(id)) {
+						this._freestyleComponentFrames.set(id, kept);
+					}
+				}
+				if (this._freestyleAddComponentsCard && patch.kept.has(this._freestyleAddComponentsCard)) {
+					this._freestyleAddComponentsCard = oldAddCard;
+				}
+				if (this._shownSummary && this._shownSummary !== oldSummary) {
+					const isOldKept = patch.kept.has(this._shownSummary.element);
+					(isOldKept ? this._shownSummary : oldSummary)?.dispose();
+					this._shownSummary = isOldKept ? oldSummary : this._shownSummary;
+				} else if (!this._shownSummary) {
+					oldSummary?.dispose();
+				}
+				// a card is empty until it is filled in: the page must not get shorter for a moment
+				for (const el of added) {
+					const height = heights.get(partName(el));
+					if (height) {
+						el.style.minHeight = `${height}px`;
+					}
+				}
+			} else {
+				oldSummary?.dispose();
+				// what the user looks at stays until the new page stands at the same place
+				cover = this._rootEl && this._container.childElementCount > 0 ? coverPage(this._rootEl, this._container) : undefined;
+				this._disposeMediaCleanupFns();
+				this._valuesNotShown.clear();
+				this._valuesShownByCard.clear();
+				this._pageParts = parts;
+				focusKey = this._captureEditableFocus();
+				reset(this._container, ...content);
+			}
 			// UI-116: a workflow / Sub-Workflow ticket (also inside its workflow editor) has Board too, and a Workflow view
 			const hasWorkflowView = this._isEmbeddedInWorkflow || isWorkflowTicketType(parsed.ticketType);
-			this._ticketBoard.mount(this._pageParts.layoutContainer, this._entityUri, true, hasWorkflowView ? () => this._showWorkflowView() : undefined);
+			const layoutEl = this._pageParts.layoutContainer, headerEl = layoutEl?.previousElementSibling;
+			if (!added || added.some(el => el === layoutEl || el === headerEl)) {
+				this._ticketBoard.mount(layoutEl, this._entityUri, true, hasWorkflowView ? () => this._showWorkflowView() : undefined);
+			}
 			this._cardSelection.reapply();
-			this._syncComponentToolbox();
+			if (!added || added.length > 0) {
+				this._syncComponentToolbox();
+			}
 			this._applySavedScrollPosition(scrollKey);
 			this._hydratePythonPrimitiveCards();
 			await this._hydratePromptPrimitiveCards();
@@ -4938,6 +5119,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			this._checkAttachmentIntegrity(this._entityUri, loadSeq);
 			this._templateCompareUndo = undefined;
 			this._applyTemplateCompareDecorations();
+			added?.forEach(el => { el.style.minHeight = ''; });
 			this._putFolds(scrollKey);
 			this._applySavedScrollPosition(scrollKey);
 			this._restoreEditableFocus(focusKey);
@@ -4966,6 +5148,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		} catch (err) {
 			console.error('Failed to resolve and render entity detail:', err);
 			this._drawnFrom = undefined;
+			this._drawn = undefined;
 			this._shownFiles = shownFiles ?? this._shownFiles;
 			if (this._container) {
 				const errObj = err as { message?: unknown; stack?: unknown } | undefined;
@@ -5249,7 +5432,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					this._notificationService.status(`Refreshed template preview for '${this._previewModule?.name || this._entityName || 'ticket'}'.`, { hideAfter: 3000 });
 					return;
 				}
-				await this._resolvePathsAndLoadData();
+				await this._resolvePathsAndLoadData({ isWhole: true });
 				this._notificationService.status(`Refreshed ticket data for '${this._entityName || 'ticket'}'.`, { hideAfter: 3000 });
 				return;
 			}
@@ -9754,6 +9937,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					reset(viewEl, ...originalContent);
 					return;
 				}
+				this._savedEditors.add(viewEl);
 				await this._saveCustomFieldDirectly(fieldKey, newVal);
 			};
 
@@ -9821,6 +10005,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					reset(viewEl, ...originalContent);
 					return;
 				}
+				this._savedEditors.add(viewEl);
 				await this._saveCustomFieldDirectly(fieldKey, newVal);
 			};
 
@@ -9968,6 +10153,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			}
 			titleEl.removeAttribute('data-inline-editing');
 			if (newVal && newVal !== curTitle) {
+				this._savedEditors.add(titleEl);
 				await this._saveTitleDirectly(newVal);
 			} else {
 				reset(titleEl, ...originalContent);
@@ -10072,6 +10258,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				return;
 			}
 			descEl.removeAttribute('data-inline-editing');
+			this._savedEditors.add(descEl);
 			await this._saveDescriptionDirectly(newVal);
 		};
 
@@ -10156,6 +10343,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			committed = true;
 			promptEl.removeAttribute('data-inline-editing');
 			const newVal = textarea.value;
+			this._savedEditors.add(promptEl);
 			await this._saveInstructionPromptDirectly(promptKey, newVal);
 		};
 
@@ -10245,6 +10433,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			committed = true;
 			selectViewEl.removeAttribute('data-inline-editing');
 			const newVal = select.value;
+			this._savedEditors.add(selectViewEl);
 			await this._saveCustomFieldDirectly(fieldKey, newVal);
 		};
 
@@ -10337,6 +10526,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			const newVal = input.value;
 			if (item) {
 				item[subKey] = newVal;
+				this._savedEditors.add(subfieldValEl);
 				await this._saveCustomFieldDirectly(fieldKey, JSON.stringify(arr));
 			} else {
 				reset(subfieldValEl, ...originalContent);
@@ -12661,6 +12851,7 @@ ${rawErr}
 			}
 		}
 		if (taken.length > 0 && this._entityUri) {
+			taken.forEach(k => this._valuesNotShown.add(k));
 			const who = 'This ticket was updated by a run or another editor while you were editing';
 			const names = (keys: readonly string[]) => keys.map(k => `'${k}'`).join(', ');
 			if (merge.conflicts.length > 0) {
@@ -12674,6 +12865,7 @@ ${rawErr}
 
 	private async _persistCustomFieldQuietly(fieldKey: string, serializedValue: string): Promise<void> {
 		this._saveEpoch++;
+		this._valuesShownByCard.add(fieldKey);
 		const updatedCustom: Record<string, string> = {
 			...(this._lastParsedData?.customMetadata || {}),
 			[fieldKey]: serializedValue
@@ -14914,7 +15106,7 @@ ${rawErr}
 
 	private async _hydratePromptPrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.promptPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.promptPrimitiveCards);
 		if (cards.length === 0) { return; }
 
 		// Cached model lists are refreshed in place below
@@ -15201,7 +15393,7 @@ ${rawErr}
 
 	private async _hydrateTtsPrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.ttsPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.ttsPrimitiveCards);
 		if (cards.length === 0) { return; }
 
 		let allCredentials: IAgentCredential[] = [];
@@ -16195,7 +16387,7 @@ ${rawErr}
 
 	private async _hydrateMediaPlayerPrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.mediaPlayerPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.mediaPlayerPrimitiveCards);
 		if (cards.length === 0) { return; }
 
 		for (const card of cards) {
@@ -16407,7 +16599,7 @@ ${rawErr}
 			/** Where the subtitle panel lives in the card (it moves into the fullscreen player and back, CI-139). */
 			let cardSubtitlesMount: HTMLElement | undefined;
 			const cardFsDisposables = new DisposableStore();
-			this._mediaCleanupFns.push(() => cardFsDisposables.dispose());
+			this._onCardGone(card, () => cardFsDisposables.dispose());
 
 			const onCardFsKeyDown = (ev: KeyboardEvent) => {
 				if (!isCardVideoFullscreen) { return; }
@@ -16437,6 +16629,7 @@ ${rawErr}
 			const exitCardVideoFullscreen = () => {
 				if (!isCardVideoFullscreen) { return; }
 				isCardVideoFullscreen = false;
+				this._fullscreenCards.delete(card);
 				cardFsDisposables.clear();
 				mainWindow.removeEventListener('keydown', onCardFsKeyDown, true);
 				if (mainWindow.document.fullscreenElement) {
@@ -16499,6 +16692,7 @@ ${rawErr}
 			const enterCardVideoFullscreen = () => {
 				if (isCardVideoFullscreen || !getActiveEl().getAttribute('src')) { return; }
 				isCardVideoFullscreen = true;
+				this._fullscreenCards.add(card);
 				const activeMedia = getActiveEl();
 				const wasPlaying = !activeMedia.paused && !activeMedia.ended;
 				const hostRoot = this._layoutService.mainContainer || mainWindow.document.body;
@@ -16747,7 +16941,7 @@ ${rawErr}
 				timeBadge.textContent = '0:00 / 0:00';
 			};
 
-			this._mediaCleanupFns.push(cleanupCardMedia);
+			this._onCardGone(card, cleanupCardMedia);
 
 			const showErr = (msg: string) => {
 				errorBannerText.textContent = msg;
@@ -17230,7 +17424,7 @@ ${rawErr}
 				}, resolveMediaSubtitlesConfig(fieldProps), parseMediaSubtitlesState(this._storedMediaPlayerValue(fieldKey)));
 				cardSubtitlesPanel = panel;
 				this._mediaSubtitlePanels.set(card, panel);
-				this._mediaCleanupFns.push(() => {
+				this._onCardGone(card, () => {
 					// Dispose first: it flushes a pending save, which still reads this panel's state.
 					panel.dispose();
 					this._mediaSubtitlePanels.delete(card);
@@ -17506,7 +17700,7 @@ ${rawErr}
 
 	private async _hydrateTablePrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.tablePrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.tablePrimitiveCards);
 		if (cards.length === 0) { return; }
 
 		const sqliteDataTypes = [
@@ -20898,7 +21092,7 @@ ${rawErr}
 	 */
 	private _hydrateHttpPrimitiveCards(): void {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.httpPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.httpPrimitiveCards);
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const fieldId = card.getAttribute('data-field-id') || '';
@@ -21094,7 +21288,7 @@ ${rawErr}
 
 	private _hydrateAiAgentPrimitiveCards(): void {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.aiAgentPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.aiAgentPrimitiveCards);
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const fieldId = card.getAttribute('data-field-id') || '';
@@ -21161,7 +21355,7 @@ ${rawErr}
 					persist();
 				}
 			};
-			this._mediaCleanupFns.push(flushSave);
+			this._onCardGone(card, flushSave);
 			let agentWorkspaceFolder: string | undefined;
 			if (entityUri) {
 				void this._workspacesExplorerService?.findWorkspaceRootUri(entityUri).then(root => { agentWorkspaceFolder = root?.fsPath; }, () => undefined);
@@ -21199,7 +21393,7 @@ ${rawErr}
 			if (credService) {
 				// CI-212: a key changed in Settings (e.g. "Runs on my own server"): the form shows it (its Limits too)
 				const credListener = credService.onDidChangeCredentials(() => { if (formBox.isConnected) { void loadModelChoices(); } });
-				this._mediaCleanupFns.push(() => credListener.dispose());
+				this._onCardGone(card, () => credListener.dispose());
 			}
 
 			append(mount, accDivider());
@@ -21351,7 +21545,7 @@ ${rawErr}
 						liveDraw.retry();
 					}
 				}, 1000);
-				this._mediaCleanupFns.push(() => {
+				this._onCardGone(card, () => {
 					listener.dispose();
 					mainWindow.clearInterval(ticker);
 					liveDraw.dispose();
@@ -21419,7 +21613,7 @@ ${rawErr}
 
 	private _hydrateShellPrimitiveCards(): void {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.shellPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.shellPrimitiveCards);
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const fieldId = card.getAttribute('data-field-id') || '';
@@ -21590,7 +21784,7 @@ ${rawErr}
 	 */
 	private _hydrateCheckPrimitiveCards(): void {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.checkPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.checkPrimitiveCards);
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const fieldId = card.getAttribute('data-field-id') || '';
@@ -21666,7 +21860,7 @@ ${rawErr}
 		const entityUri = this._entityUri;
 		const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
 		const stateUri = ticketFolder ? URI.joinPath(ticketFolder, '.agents', SCHEDULE_STATE_FILE_NAME) : undefined;
-		const cards = Array.from((this._pageParts.schedulePrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.schedulePrimitiveCards);
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const fieldId = card.getAttribute('data-field-id') || '';
@@ -21715,7 +21909,7 @@ ${rawErr}
 			});
 			const win = getWindow(card);
 			const timer = win.setInterval(() => { void showStatus(); }, 30000);
-			this._mediaCleanupFns.push(() => { listener.dispose(); win.clearInterval(timer); });
+			this._onCardGone(card, () => { listener.dispose(); win.clearInterval(timer); });
 		}
 	}
 
@@ -21726,7 +21920,7 @@ ${rawErr}
 	 */
 	private async _hydrateQuizPrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.quizPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.quizPrimitiveCards);
 		if (!cards.length) { return; }
 		const entityUri = this._entityUri;
 		const ticketFolder = entityUri && !this._isPreviewMode ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
@@ -21744,7 +21938,6 @@ ${rawErr}
 			credentialService: (() => { try { return accessor.get(IAgentCredentialService); } catch { return undefined; } })(),
 			voiceModelService: (() => { try { return accessor.get(IVoiceModelService); } catch { return undefined; } })()
 		}));
-		const values = this._lastParsedData?.customMetadata ?? {};
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const fieldId = card.getAttribute('data-field-id') || '';
@@ -21752,7 +21945,9 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = mod?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const otherCards = (mod?.fields ?? []).filter(f => f !== schemaField && f.id !== 'title' && f.id !== 'description').map(f => {
+			// (asked each time: this card may stay while another one changes)
+			const otherCards = () => (mod?.fields ?? []).filter(f => f !== schemaField && f.id !== 'title' && f.id !== 'description').map(f => {
+				const values = this._lastParsedData?.customMetadata ?? {};
 				const key = f.label || f.id;
 				const raw = values[key] ?? values[f.id];
 				return { label: key, type: String(f.type || ''), value: typeof raw === 'string' ? raw : raw === undefined ? '' : JSON.stringify(raw), field: f as unknown as Record<string, unknown> };
@@ -21763,7 +21958,7 @@ ${rawErr}
 				ticketFolder,
 				mediaRoot: ticketFolder ? URI.joinPath(ticketFolder, 'attachments') : undefined,
 				templateMediaRoots,
-				otherCards,
+				get otherCards() { return otherCards(); },
 				fileDialogService: this._fileDialogService
 			};
 			// CI-238: a Freestyle card's settings (questions, material, model ...) are its structure's: shown as the card's own
@@ -21810,14 +22005,14 @@ ${rawErr}
 				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs, undefined, false),
 				copyText: text => { void this._clipboardService.writeText(text); }
 			});
-			this._mediaCleanupFns.push(() => view.dispose());
+			this._onCardGone(card, () => view.dispose());
 		}
 	}
 
 	/** Git component cards (CI-24): settings form (ticket values win over the template), Run button, last result. */
 	private _hydrateGitPrimitiveCards(): void {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.gitPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.gitPrimitiveCards);
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const fieldId = card.getAttribute('data-field-id') || '';
@@ -21935,7 +22130,7 @@ ${rawErr}
 
 	private async _hydrateSshPrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.sshPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.sshPrimitiveCards);
 		for (const card of cards) {
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const rawJson = card.getAttribute('data-ssh-json') || '{}';
@@ -23228,7 +23423,7 @@ ${rawErr}
 
 	private _hydratePythonPrimitiveCards(): void {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.pythonPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.pythonPrimitiveCards);
 		for (const card of cards) {
 			card.setAttribute('data-python-hydrated', 'true');
 			const fieldKey = card.getAttribute('data-field-key') || '';
@@ -25296,7 +25491,7 @@ ${rawErr}
 	 * section of the previous render is disposed.
 	 */
 	private _buildTicketSummaryCard(): HTMLElement[] {
-		this._ticketSummarySection.clear();
+		this._shownSummary = undefined; // (the caller ends the one that leaves the page)
 		if (this._isPreviewMode || !this._entityUri) {
 			return [];
 		}
@@ -25318,7 +25513,7 @@ ${rawErr}
 				this._notificationService.status('Copied the full summary.', { hideAfter: 3000 });
 			}
 		});
-		this._ticketSummarySection.value = section;
+		this._shownSummary = section;
 		return [section.element];
 	}
 
