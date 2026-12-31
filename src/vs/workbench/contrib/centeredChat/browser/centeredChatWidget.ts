@@ -7795,7 +7795,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** UI-201: the user chose the workspace of the chat on screen (a code, '' for None, undefined: follow the focus). */
 	private setChatWorkspace(choice: string | undefined): void {
-		const session = this.getOrCreateCurrentSession();
+		const session = this.chatOnScreen();
 		session.workspaceChoice = choice;
 		if (hasChatMessages(session)) {
 			this.saveSessions(this.sessions, session.id);
