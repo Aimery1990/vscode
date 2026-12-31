@@ -1430,6 +1430,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	/** UI-264: cards that are filled in already, and what has to end when a card leaves the page. */
 	private readonly _filledCards = new WeakSet<HTMLElement>();
 	private readonly _cardCleanups = new Map<HTMLElement, Array<() => void>>();
+	/** DEMOW-0159: the Reader widget of each Reader card of this page, so a card filled again drops its old one. */
+	private readonly _readerWidgets = new WeakMap<HTMLElement, ReaderWidget>();
 	/** UI-264: a changed card that was in use is still to be drawn. */
 	private _isCardPutOff = false;
 	/** Values changed on both sides that the person was told about, until the page shows them (told once). */
@@ -3284,6 +3286,17 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				const folder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 				const current = await readFreestyleSchema(this._ownFileService, folder).catch(() => undefined);
 				const next = current && draftAtOpen ? mergeStructureEdit(draftAtOpen, edited, current) : edited;
+				// DEMOW-0159: after a settings save the Reader cards of this ticket are drawn again; each one is filled once
+				// more, so its widget carries the settings that were saved (Read aloud and Make ticket then use the new model,
+				// voice and ticket type). Each card ends its own widget before it is filled again.
+				if (sameTicket && (field.type === 'reader' || (edited.fields ?? []).some(f => f.type === 'reader'))) {
+					for (const el of this._pageCards()) {
+						if (el.classList.contains('reader-primitive-card')) {
+							this._filledCards.delete(el);
+						}
+					}
+					void this._hydrateReaderPrimitiveCards();
+				}
 				return { next, rename, revealFieldId: fieldId };
 			});
 		};
@@ -16391,6 +16404,10 @@ ${rawErr}
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const mount = partsOf(card).readerCardMountHost as HTMLElement | null;
 			if (!mount || !fieldKey) { continue; }
+			// DEMOW-0159: a card filled again (after a settings save) drops the widget of the filling before, so only one
+			// widget of a card runs and the one on the screen carries the settings that were saved
+			const oldWidget = this._readerWidgets.get(card);
+			oldWidget?.dispose();
 			clearNode(mount);
 			const stored = parseReaderCardValue(card.getAttribute('data-reader-json') || '');
 			// DEMOW-0159: the card's own settings (Speech Model, Voice, Make ticket creates) are read from its
@@ -16420,7 +16437,8 @@ ${rawErr}
 					}
 				}
 			}, stored);
-			this._onCardGone(card, () => widget.dispose());
+			this._readerWidgets.set(card, widget);
+			this._onCardGone(card, () => { this._readerWidgets.delete(card); widget.dispose(); });
 		}
 	}
 

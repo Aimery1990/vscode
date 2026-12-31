@@ -147,7 +147,9 @@ try {
 	h = await AnyAgentHarness.start({ name: 'reader-settings', resultsDir, syntheticGlobal: true, persistedSecrets: true, workspaces: [{ src: WS, name: 'RDR Reader Settings' }], settings: { 'workbench.colorTheme': theme === 'light' ? 'Default Light Modern' : 'Default Dark Modern' } });
 	// `page` is re-read after a restart: the harness opens a new window then (restart() closes the old one)
 	let page = h.page;
-	await page.setViewportSize({ width: 1600, height: 1000 }); await h.openWorkspacesView();
+	// tall enough that BOTH Reader cards are on the screen at once, so a right-click on a card's text lands on that
+	// card and not on the one above or below it
+	await page.setViewportSize({ width: 1600, height: 1400 }); await h.openWorkspacesView();
 
 	const kids = id => fs.readdirSync(path.join(h.mainWs, id), { withFileTypes: true }).filter(d => d.isDirectory() && /-\d+/.test(d.name)).map(d => d.name);
 
@@ -200,6 +202,18 @@ try {
 		return 0;
 	};
 
+	/** The card's "..." button, as it is now (a settings save draws the cards again, so it is looked up each time). */
+	const menuBtnOf = (fieldId: string) => page.locator(`.reader-primitive-card[data-field-id="${fieldId}"] .acc-card-menu-btn`).first();
+
+	/** Waits until a card's "..." button is there and clicks it: its menu opens under the button. */
+	const openCardMenu = async (fieldId: string, timeout = 30000) => {
+		const btn = menuBtnOf(fieldId);
+		await btn.waitFor({ state: 'visible', timeout });
+		await btn.click({ timeout: 15000 });
+		await sleep(900);
+		return menuItems();
+	};
+
 	/** Marks the cards' mounts, so a rebuild after a settings save can be told from the old cards. */
 	const markCards = () => page.evaluate(() => {
 		[...document.querySelectorAll('.reader-primitive-card .reader-card-mount')].forEach((m, i) => m.setAttribute('data-rdr-mark', String(i)));
@@ -221,17 +235,32 @@ try {
 	};
 
 	/** Right-clicks a selection in a card until its menu is open, then clicks the named item. Every try measures
-	 *  the point again (a toast or a rebuild can move the card between two tries). */
+	 *  the point again and presses somewhere else first (a toast, a rebuild or the previous menu can move the card
+	 *  between two tries; a left click anywhere closes a menu that is still open). */
 	const cardMenuAction = async (fieldId, label) => {
 		let items: string[] = [];
-		for (let i = 0; i < 5 && !items.length; i++) {
+		const wanted = [label];
+		for (let i = 0; i < 8 && !items.length; i++) {
+			await page.keyboard.press('Escape'); await sleep(300); // close whatever menu is open now (Escape closes a context menu for sure)
 			const point = await selectInCard(fieldId);
 			if (!point) { throw new Error(`no text selected in card ${fieldId}`); }
-			await page.mouse.click(point.x, point.y, { button: 'right' }); await sleep(1200);
-			items = await menuItems();
+			if (!point.onCard) { continue; } // the point is covered by another element: measure it again
+			// a context menu in this app opens with a delay, so its items are polled instead of read once; the menu of
+			// an earlier step can still be on screen then, so only this card's items count
+			for (let j = 0; j < 12 && !items.length; j++) {
+				await page.mouse.click(point.x, point.y, { button: 'right' }); await sleep(500);
+				const open = await menuItems();
+				if (open.some(t => wanted.includes(t))) { items = open; }
+				else { await page.keyboard.press('Escape'); await sleep(200); }
+			}
 		}
 		if (!items.length) { throw new Error(`the menu of card ${fieldId} did not open`); }
 		await clickMenuItem(label);
+		// the menu is over before the next reading starts: a menu left open would be read again by the next try
+		for (let j = 0; j < 8; j++) {
+			if (!(await menuItems()).length) { break; }
+			await sleep(400);
+		}
 		return items;
 	};
 
@@ -256,9 +285,12 @@ try {
 
 	/** Opens a card's "..." menu and clicks "Component settings..."; waits for the dialog and its three selects. */
 	const openCardSettings = async fieldId => {
-		const btn = page.locator(`.reader-primitive-card[data-field-id="${fieldId}"] .acc-card-menu-btn`).first();
-		await btn.waitFor({ state: 'visible', timeout: 15000 });
-		await btn.click({ timeout: 5000 }); await sleep(800);
+		// the ticket page can still be drawing when a step opens the settings (a restart, a save): wait for the
+		// button of this card instead of pressing at a card that is not there yet
+		const items = await openCardMenu(fieldId);
+		if (!items.includes('Component settings...')) {
+			throw new Error(`the menu of card ${fieldId} has no "Component settings...": ${JSON.stringify(items)}`);
+		}
 		await clickMenuItem('Component settings...', { timeout: 8000 });
 		const overlay = page.locator('.component-settings-overlay').first();
 		await overlay.waitFor({ state: 'visible', timeout: 20000 });
@@ -305,12 +337,17 @@ try {
 		});
 		await step('closeDialog', async () => { await page.locator('.aas-close').first().click({ timeout: 10000 }); await sleep(1000); return 'closed'; });
 		await h.openTicket(`${CODE}-0001`); await sleep(5000);
+		// the ticket page can still be drawing (two Reader widgets, the notes and the chat): wait for both cards with
+		// their "..." button before reading them, so a slow start is not read as a missing button
+		for (let i = 0; i < 60; i++) {
+			const n = await page.locator('.reader-primitive-card .acc-card-menu-btn').count();
+			if (n >= 2) { break; }
+			await sleep(500);
+		}
 		const cards = await page.evaluate(() => [...document.querySelectorAll('.reader-primitive-card')].map(c => ({ fieldId: c.getAttribute('data-field-id'), menuBtn: !!c.querySelector('.acc-card-menu-btn') })));
 		await h.shot('settings-1-setup');
 		// the "..." menu of card A holds "Component settings..."
-		const menuBtn = page.locator('.reader-primitive-card[data-field-id="reader_a"] .acc-card-menu-btn').first();
-		await menuBtn.click({ timeout: 8000 }); await sleep(900);
-		const items = await menuItems();
+		const items = await openCardMenu('reader_a');
 		await h.shot('settings-1-card-menu');
 		await page.keyboard.press('Escape'); await sleep(500);
 		const speechSet = pickedSpeech === 'tts-1';
@@ -352,15 +389,20 @@ try {
 		await page.keyboard.press('Escape'); await sleep(300);
 		const callA = await waitSpeechCall(beforeA);
 		const beforeB = fake.speechCalls.length;
+		const clipsBeforeB = await page.locator('.reader-primitive-card[data-field-id="reader_b"] .reader-audio-clip').count();
 		await cardMenuAction('reader_b', 'Read aloud');
 		await page.keyboard.press('Escape'); await sleep(300);
 		const callB = await waitSpeechCall(beforeB);
+		// the new row is proof that the reading on this card was made by ITS widget (not by the other card's one)
+		const clipsAfterB = await page.locator('.reader-primitive-card[data-field-id="reader_b"] .reader-audio-clip').count();
 		await h.shot('settings-3-changed');
+		// which card got the new clip row tells whose widget made the reading (a fact, not a pass condition)
+		const clipsPerCard = await page.evaluate(() => [...document.querySelectorAll('.reader-primitive-card')].map(c => ({ fieldId: c.getAttribute('data-field-id'), clips: c.querySelectorAll('.reader-audio-clip').length })));
 		return {
 			// the two readings are the proof: A speaks with the model and the voice of its settings, B with the Settings model
-			right: !!callA && callA.model === 'gpt-4o-mini-tts' && callA.voice === 'nova' && !!callB && callB.model === 'tts-1'
+			right: !!callA && callA.model === 'gpt-4o-mini-tts' && callA.voice === 'nova' && !!callB && callB.model === 'tts-1' && clipsAfterB > clipsBeforeB
 				&& /^Default:/.test(defaultLabel ?? '') && voiceOptions.includes('nova'),
-			defaultLabel, speechOptions, voiceOptions, typeOptions, rebuilt, callA, callB
+			defaultLabel, speechOptions, voiceOptions, typeOptions, rebuilt, callA, callB, clipsBeforeB, clipsAfterB, clipsPerCard
 		};
 	});
 
@@ -369,11 +411,18 @@ try {
 		const before = kids(`${CODE}-0001`);
 		await h.clearNotifications();
 		const pickerSeen = [];
+		const quickSeen = [];
+		// a quick input left over from an earlier step (opening the ticket, closing a menu) is NOT the type picker of
+		// Make ticket: it is closed first, and what is seen later is read by its text, so only a real "which type"
+		// pick counts here
+		await page.keyboard.press('Escape'); await sleep(600);
 		const menuItemsSeen = await cardMenuAction('reader_a', 'Make ticket...');
 		// right after the press: either a type picker opened at the top of the window (a quick input) or a ticket is made
 		for (let i = 0; i < 40; i++) {
 			const quick = await page.locator('.quick-input-widget').first().isVisible().catch(() => false);
-			if (quick) { pickerSeen.push('quick-input visible'); }
+			const quickText = quick ? (await page.locator('.quick-input-widget').first().innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 120) : '';
+			if (quick && quickText) { quickSeen.push(quickText); }
+			if (quick && /type/i.test(quickText)) { pickerSeen.push(quickText); }
 			const now = kids(`${CODE}-0001`);
 			if (now.length > before.length) {
 				const created = now.find(n => !before.includes(n));
@@ -381,12 +430,14 @@ try {
 				const type = /Ticket Type\*\*: (\w+)/.exec(meta)?.[1];
 				const notes = await h.notifications();
 				await h.shot('settings-4a-task');
-				return { right: type === 'task' && !pickerSeen.length, menuItemsSeen, created, type, pickerSeen, notes: notes.slice(-3) };
+				return { right: type === 'task' && !pickerSeen.length, menuItemsSeen, created, type, pickerSeen, quickSeen, notes: notes.slice(-3) };
 			}
 			await sleep(500);
 		}
+		// no ticket was made: what is on the screen then is the result of this step, so it is photographed as it stands
+		await page.keyboard.press('Escape'); await sleep(600);
 		await h.shot('settings-4a-task-fail');
-		return { right: false, menuItemsSeen, before, pickerSeen };
+		return { right: false, menuItemsSeen, before, pickerSeen, quickSeen };
 	});
 
 	// --- 4b. change A's type to another workspace type (Issue) and make a ticket again ---
@@ -404,21 +455,35 @@ try {
 		const savedType = (schema.fields || []).find(f => f.id === 'reader_a')?.readerMakeTicketType ?? null;
 		const before = kids(`${CODE}-0001`);
 		await h.clearNotifications();
-		await cardMenuAction('reader_a', 'Make ticket...');
+		const pickerSeen = [];
 		for (let i = 0; i < 40; i++) {
+			// "Make ticket..." is in the right-click menu of a selection (the card's "..." menu only holds
+			// "Component settings..."), so the selection menu is the way to it, also while the page settles after the save
+			const menuItemsSeen = await cardMenuAction('reader_a', 'Make ticket...').catch(() => [] as string[]);
+			if (menuItemsSeen.length) { break; }
+			await sleep(500);
+		}
+		// right after the press: a type picker at the top of the window would mean no direct make; only a real "which
+		// type" pick counts here, and the ticket itself is the proof
+		for (let i = 0; i < 40; i++) {
+			const quick = await page.locator('.quick-input-widget').first().isVisible().catch(() => false);
+			const quickText = quick ? (await page.locator('.quick-input-widget').first().innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 120) : '';
+			if (quick && /type/i.test(quickText)) { pickerSeen.push(quickText); }
 			const now = kids(`${CODE}-0001`);
 			if (now.length > before.length) {
 				const created = now.find(n => !before.includes(n));
 				const meta = fs.readFileSync(path.join(h.mainWs, `${CODE}-0001`, created, '.agents', 'ticket.md'), 'utf8');
 				const type2 = /Ticket Type\*\*: (\w+)/.exec(meta)?.[1];
 				const notes = await h.notifications();
+				await page.keyboard.press('Escape'); await sleep(400);
 				await h.shot('settings-4b-issue');
-				return { right: type2 === 'issue', typeOptions, savedType, rebuilt, created, type: type2, notes: notes.slice(-3) };
+				return { right: type2 === 'issue' && !pickerSeen.length, typeOptions, savedType, rebuilt, created, type: type2, pickerSeen, notes: notes.slice(-3) };
 			}
 			await sleep(500);
 		}
+		await page.keyboard.press('Escape'); await sleep(600);
 		await h.shot('settings-4b-issue-fail');
-		return { right: false, typeOptions, savedType, rebuilt, before };
+		return { right: false, typeOptions, savedType, rebuilt, before, pickerSeen };
 	});
 
 	// --- extra (before the restart): the fake service fails the picked model, with a real request behind it ---
@@ -443,7 +508,7 @@ try {
 	await rec('restartKeepsSettings', async () => {
 		await h.restart();
 		page = h.page; // a new window: every helper below reads the new page from now on
-		await page.setViewportSize({ width: 1600, height: 1000 });
+		await page.setViewportSize({ width: 1600, height: 1400 });
 		await h.openWorkspacesView();
 		await h.openTicket(`${CODE}-0001`); await sleep(6000);
 		const overlay = await openCardSettings('reader_a');
@@ -453,7 +518,10 @@ try {
 			type: o.querySelector('select.reader-make-ticket-type-select')?.value ?? null
 		}));
 		await h.shot('settings-5-restart');
-		await page.keyboard.press('Escape'); await sleep(600);
+		// the dialog is closed with its own Cancel button: an Escape here would only reach the page behind it and leave
+		// the dialog open, and the next step right-clicks the card (a dialog would take that click)
+		await page.locator('.component-settings-overlay button.component-settings-cancel').first().click({ timeout: 10000 });
+		await page.locator('.component-settings-overlay').first().waitFor({ state: 'hidden', timeout: 10000 });
 		return { right: values.speech === 'gpt-4o-mini-tts' && values.voice === 'nova' && values.type === 'issue', values };
 	});
 
