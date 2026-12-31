@@ -220,6 +220,7 @@ import './contrib/keybindings/electron-browser/systemWideKeybindings.contributio
 import './contrib/aiAgent/electron-browser/projectMap.contribution.js';
 import './contrib/customModules/electron-browser/quizPdf.contribution.js';
 import './contrib/customModules/electron-browser/databases.contribution.js';
+import './contrib/skills/electron-browser/skills.contribution.js';
 
 //#endregion
 

@@ -110,6 +110,7 @@ import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
 import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, renderAiAgentConfigForm, renderAiAgentRunView, repairsOf } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
+import { ISkillsService } from '../../skills/common/skillsService.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
@@ -4809,6 +4810,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)).forWorkspace(() => this._agentMapWorkspace()),
 							// CI-196: the permission hint, judged by meaning
 							permissionHint: permissionHintHost(this._instantiationService),
+							// CI-210
+							skills: this._instantiationService.invokeFunction(accessor => accessor.get(ISkillsService)),
 							// CI-313: a template is for many workspaces, so only the card of a node can name a ticket
 							...(isFlowchartNodeMode ? { ticketChoice: this._instantiationService.invokeFunction(accessor => oneTicketChoice(new TicketRelationOps(accessor.get(IFileService), accessor.get(IWorkspacesExplorerService)), async () => { const root = await this._agentMapWorkspace(); return { root: root ? URI.file(root) : undefined }; }, 'Create tickets under')) } : {})
 						});

@@ -11,6 +11,7 @@ import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser
 import { IAiRunLimit, ILimitedStart, limitedStart, limitsOfTicketRuns, withLimitNote } from '../../aiAgent/common/aiRunLimit.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IMcpToolsService } from '../../aiAgent/browser/mcpToolsService.js';
+import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
 import { IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
@@ -7021,6 +7022,22 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			return notStarted(`AI Agent '${fieldLabel}' was not started: no value found for ${[...new Set(missing)].map(v => `{${v}}`).join(', ')}. Run the card that produces ${missing.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
 		}
 
+		// CI-210: a card runs with all of its skills or not at all
+		let skills: ISkillSet | undefined;
+		if (config.agentSkills.length) {
+			let service: ISkillsService | undefined;
+			try {
+				service = this.instantiationService.invokeFunction(accessor => accessor.get(ISkillsService));
+			} catch {
+				service = undefined;
+			}
+			const ready = await service?.prepare(config.agentSkills, goal, 'card') ?? 'skills can only be used in the desktop app.';
+			if (typeof ready === 'string') {
+				return notStarted(`AI Agent '${fieldLabel}' was not started: ${ready}`, true);
+			}
+			skills = ready;
+		}
+
 		const wsUri = where.workspaceUri;
 		const wsFolder = wsUri?.fsPath;
 		const ticketFolder = where.ticket?.folder;
@@ -7074,6 +7091,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				...(config.agentReadOnlyFolders.length ? { readOnlyFolders: config.agentReadOnlyFolders } : {}),
 				// CI-253: the workspace of the ticket (or the node) can always be read
 				readFolders: aiAgentReadFolders(config, wsFolder),
+				...(skills ? { skillFolders: skills.folders } : {}),
 				protectedFolders: await codingService.protectedFolders(),
 				permissions: config.agentTools,
 				keepEnvNames: config.agentKeepEnv,
@@ -7345,6 +7363,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				memoryBlock: aiAgentReadsMemory(config.agentTools) ? await this._aiAgentMemoryBlock(config.agentTools, wsCode, wsUri) : undefined,
 				// CI-199: the instruction.md of the workspace and of the ticket
 				instructionFiles: instructionFilesBlock(await readInstructionFiles(async p => (await this.fileService.readFile(URI.file(p))).value.toString(), wsFolder, where.ticket?.folder.fsPath)),
+				...(skills ? { skills } : {}),
 				chainTicketIds: callChainTicketIds(frames),
 				agentFramesOnChain: callChainAiAgentKeys(frames),
 				token: cts.token,

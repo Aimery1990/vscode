@@ -136,6 +136,8 @@ export const AI_AGENT_CONFIG_KEYS = [
 	'agentOtherProblems',
 	// CI-321: "Fix new issues automatically"
 	'agentFixNewIssues',
+	// CI-210: "Skills"
+	'agentSkills',
 	// CI-321: 'program': the goal was written by the program from an issue a card found: it is not the user's words
 	'agentGoalBy'
 ] as const;
@@ -199,6 +201,8 @@ export interface IAiAgentConfig {
 	agentOtherProblems?: string;
 	/** CI-321: "Fix new issues automatically" (missing: on). */
 	agentFixNewIssues?: boolean;
+	/** CI-210: the picked skills, each as "name (where it is from)" (skillRef in contrib/skills). */
+	agentSkills?: string[];
 	/** CI-321: the goal was written by the program from an issue: nothing is filled into it, and it allows nothing. */
 	agentGoalBy?: 'program';
 }
@@ -470,6 +474,7 @@ export interface IResolvedAiAgentConfig {
 	readonly agentContextTokens: number;
 	readonly agentOtherProblems: string;
 	readonly agentFixNewIssues: boolean;
+	readonly agentSkills: readonly string[];
 	readonly agentGoalBy?: 'program';
 }
 
@@ -645,6 +650,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	const otherProblems = otherProblemsPlaceOf(source.agentOtherProblems);
 	if (otherProblems) { out.agentOtherProblems = otherProblems; }
 	if (typeof source.agentFixNewIssues === 'boolean' || source.agentFixNewIssues === 'true' || source.agentFixNewIssues === 'false') { out.agentFixNewIssues = source.agentFixNewIssues === true || source.agentFixNewIssues === 'true'; }
+	if (source.agentSkills !== undefined && source.agentSkills !== null) { out.agentSkills = list(source.agentSkills); }
 	if (source.agentGoalBy === 'program') { out.agentGoalBy = 'program'; }
 	return out;
 }
@@ -1068,8 +1074,8 @@ export function aiAgentRunSettingsMismatch(cardTitle: string, shown: IAiAgentRun
  * automatic choice are resolved), the key, the thinking strength (CI-273: "Model default" for a model whose levels are not
  * known: nothing is sent) and the limits.
  */
-export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string; readonly thinkingKnown?: boolean }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
-	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${thinkingWord(used.thinkingKnown === false ? 'default' : c.agentEffort)}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.`;
+export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string; readonly thinkingKnown?: boolean; readonly skills?: string }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
+	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${thinkingWord(used.thinkingKnown === false ? 'default' : c.agentEffort)}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.${used.skills ? ` Skills: ${used.skills}.` : ''}`;
 }
 
 export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentConfig): IResolvedAiAgentConfig {
@@ -1111,6 +1117,7 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		agentContextTokens: pick('agentContextTokens') ?? AI_AGENT_DEFAULTS.agentContextTokens,
 		agentOtherProblems: pick('agentOtherProblems') ?? AI_AGENT_DEFAULTS.agentOtherProblems,
 		agentFixNewIssues: pick('agentFixNewIssues') ?? AI_AGENT_DEFAULTS.agentFixNewIssues,
+		agentSkills: pick('agentSkills') ?? [],
 		...(pick('agentGoalBy') ? { agentGoalBy: 'program' as const } : {})
 	};
 }

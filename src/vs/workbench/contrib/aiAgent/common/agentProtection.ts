@@ -238,6 +238,8 @@ export interface IBuiltInProtected {
 	readonly files?: RegExp;
 	/** CI-217: a pattern of the whole normalised path ('/'-separated). */
 	readonly pattern?: RegExp;
+	/** CI-210: folders in `paths` that are protected against changes only (what is in them may be read like any other folder). */
+	readonly readable?: readonly string[];
 	/**
 	 * True: the AI never reads it, even when the user allows it (the keychains only; AnyAgent's own secret storage is
 	 * refused by the file tools themselves). False: the user is asked, with the identity check.
@@ -267,7 +269,7 @@ export const BUILT_IN_PROTECTED: readonly IBuiltInProtected[] = [
 		]
 	},
 	// CI-234: the project map index (`<project>/.anyagent/index`) is no longer protected: it leaves every protected entry out itself
-	{ id: 'builtin:anyagent', label: '~/.anyagent (AnyAgent\'s own data)', paths: ['~/.anyagent'], never: false }
+	{ id: 'builtin:anyagent', label: '~/.anyagent (AnyAgent\'s own data)', paths: ['~/.anyagent'], readable: ['~/.anyagent/skills'], never: false }
 ];
 
 /**
@@ -339,9 +341,10 @@ function builtInPathsOf(b: IBuiltInProtected, f: IPathFlavor): readonly string[]
 	return paths;
 }
 
-/** True when a normalised path is in (or is) the built-in location `b`. */
-export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFlavor): boolean {
-	if (builtInPathsOf(b, f).some(loc => isInsideLocation(normalized, loc, f))) {
+/** True when a normalised path is in (or is) the built-in location `b`. `forChange`: also what is protected against changes only. */
+export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFlavor, forChange = false): boolean {
+	const isOpen = () => !forChange && !!b.readable?.some(raw => { const loc = normalizeLocation(raw, f); return !!loc && isInsideLocation(normalized, loc, f); });
+	if (builtInPathsOf(b, f).some(loc => isInsideLocation(normalized, loc, f)) && !isOpen()) {
 		return true;
 	}
 	if (b.pattern && b.pattern.test(normalized.replace(/\\/g, '/'))) {
@@ -360,8 +363,8 @@ export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFl
 }
 
 /** The built-in location (that asks the user) a normalised path is in, or undefined. */
-export function builtInProtectedOf(normalized: string, f: IPathFlavor): IBuiltInProtected | undefined {
-	return BUILT_IN_PROTECTED.find(b => !b.never && isInBuiltIn(normalized, b, f));
+export function builtInProtectedOf(normalized: string, f: IPathFlavor, access: AccessLevel = 'read'): IBuiltInProtected | undefined {
+	return BUILT_IN_PROTECTED.find(b => !b.never && isInBuiltIn(normalized, b, f, access === 'change'));
 }
 
 /** CI-217: true when a normalised path is in a built-in location the AI never reads (the keychains). */

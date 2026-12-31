@@ -151,6 +151,8 @@ import { ISyntaxCheckService, SYNTAX_CHECK_CHANNEL } from '../../../platform/syn
 import { SyntaxCheckNodeService } from '../../../platform/syntaxCheck/node/syntaxCheckNodeService.js';
 import { DATABASES_CHANNEL, IDatabasesNodeService } from '../../../platform/databases/common/databases.js';
 import { DatabasesNodeService } from '../../../platform/databases/node/databasesNodeService.js';
+import { ISkillsNodeService, SKILLS_CHANNEL } from '../../../platform/skills/common/skills.js';
+import { SkillsNodeService } from '../../../platform/skills/node/skillsNodeService.js';
 
 class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
@@ -433,6 +435,10 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// AnyAgent database servers of Data Table cards (CI-316)
 		services.set(IDatabasesNodeService, new SyncDescriptor(DatabasesNodeService, [{}], false /* proxied to other processes */));
 
+		// CI-210 (ANYAG-1302): Skills (the server of tests in place of github.com: dev builds only)
+		const skillsServer = environmentService.isBuilt ? undefined : process.env['ANYAGENT_AUTOTEST_GITHUB'];
+		services.set(ISkillsNodeService, new SyncDescriptor(SkillsNodeService, [skillsServer ? { server: skillsServer } : {}], false /* proxied to other processes */));
+
 		// SSH Remote Agent Host
 		services.set(ISSHRemoteAgentHostMainService, new SyncDescriptor(SSHRemoteAgentHostMainService, undefined, true));
 
@@ -529,6 +535,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
 		// AnyAgent database servers of Data Table cards (CI-316)
 		this.server.registerChannel(DATABASES_CHANNEL, ProxyChannel.fromService(accessor.get(IDatabasesNodeService), this._store));
+
+		// CI-210 (ANYAG-1302)
+		this.server.registerChannel(SKILLS_CHANNEL, ProxyChannel.fromService(accessor.get(ISkillsNodeService), this._store));
 
 		// SSH Remote Agent Host
 		const sshRemoteAgentHostChannel = ProxyChannel.fromService(accessor.get(ISSHRemoteAgentHostMainService), this._store);

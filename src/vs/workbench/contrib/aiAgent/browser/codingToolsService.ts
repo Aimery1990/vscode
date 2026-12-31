@@ -693,6 +693,10 @@ export class CodingToolsService implements ICodingToolsService {
 	private async contextFor(toolId: string, args: Record<string, unknown>, ctxIn: ICodingToolContext): Promise<ICodingToolContext> {
 		// CI-267: also what it wrote itself (a command that changes things may only run there)
 		let ctx = [...READING_TOOLS, RUN_COMMAND_TOOL, RUN_COMPONENT_TOOL].includes(toolId) ? this.withOwnWrites(ctxIn) : ctxIn;
+		if (ctx.skillFolders?.length) {
+			// CI-210
+			ctx = { ...ctx, readFolders: [...ctx.readFolders ?? [], ...ctx.skillFolders] };
+		}
 		const outputs = await this.runStates.get(ctx.commandRunId ?? CENTRAL_RUN)?.folder?.catch(() => undefined);
 		const namesOutputs = !!outputs && Object.values(args).some(v => typeof v === 'string' && v.includes(this.path.basename(outputs)));
 		if (!ctx.readFolders?.length && !namesOutputs) {
@@ -2770,6 +2774,17 @@ export class CodingToolsService implements ICodingToolsService {
 		return { refusals: out, missing, closed };
 	}
 
+	/** CI-210: whether a path really is in the folder of a picked skill. */
+	private async isInSkill(ctx: ICodingToolContext, path: string): Promise<boolean> {
+		const real = await this.realpath(path);
+		for (const f of real ? ctx.skillFolders ?? [] : []) {
+			if (isInsideFolder(this.path, real!, (await this.realpath(f)) ?? f)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * CI-216: the paths a command names (cd targets, files it reads or writes, folders it lists), resolved from its
 	 * working folder: a protected location (or a listing of a folder that holds one) asks the user; a read-only command
@@ -2818,6 +2833,10 @@ export class CodingToolsService implements ICodingToolsService {
 				dir = abs(dir, b);
 			}
 			const full = item.role === 'repo' ? p.join(repo ?? dir, item.path) : abs(dir, item.path);
+			if (item.role !== 'write' && ctx.skillFolders?.length && await this.isInSkill(ctx, full)) {
+				// CI-210: a script of a picked skill is run (or a file of it read): that changes nothing outside the project
+				continue;
+			}
 			const r = await resolveAllowedPath(p, ctx, full, x => this.realpath(x), item.role === 'read' || item.role === 'write' || item.role === 'repo' ? 'path' : 'folder', access);
 			if (isError(r)) {
 				if (r.protectedHit || !r.refusal) {
@@ -3578,6 +3597,10 @@ export class CodingToolsService implements ICodingToolsService {
 		const env: Record<string, string> = {};
 		if (processEnv['PATH']) {
 			env['PATH'] = processEnv['PATH'];
+		}
+		if (ctx.skillFolders?.length) {
+			// CI-210: Python writes its cache next to the script, and the folder of a skill cannot be changed
+			env['PYTHONDONTWRITEBYTECODE'] = '1';
 		}
 		// CI-276: the places outside its folders that it names: allowed with the command, else asked for now (once, not after it ran)
 		const limit = ctx.limit?.plus(ctx.changeOnce);

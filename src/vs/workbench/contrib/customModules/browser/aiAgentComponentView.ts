@@ -33,6 +33,8 @@ import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { FOLDER_ACCESS_EXPLAINED, folderAccessSelect } from '../../aiAgent/browser/folderAccessSelect.js';
 import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accLink, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accToggle, accToggleRow } from './componentCardStyles.js';
+import { drawSkillChips, ISkillPickHost, showSkillPicker, SKILLS_ICON } from '../../skills/browser/skillPicker.js';
+import type { ISkillsService } from '../../skills/common/skillsService.js';
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, callOfSteps, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -189,6 +191,8 @@ export interface IAiAgentConfigFormOptions {
 	readonly permissionHint?: IAiAgentPermissionHintHost;
 	/** CI-313: chooses the ticket the tickets for other problems go under; undefined: there is no workspace to choose from. */
 	readonly ticketChoice?: ITicketChoiceHost;
+	/** CI-210: the installed skills; undefined: this window has none to pick from. */
+	readonly skills?: ISkillsService;
 }
 
 /** CI-313 */
@@ -216,6 +220,13 @@ interface IFieldInfo {
 function infoButton(info: IFieldInfo): HTMLButtonElement {
 	return accInfoButton(info.label, info.lines, { 'data-role': info.role });
 }
+
+const SKILLS_EXPLAINED: readonly string[] = [
+	'A skill teaches the agent a way of working: instructions, files and scripts. You add skills in the Skills view (the side bar), from GitHub or from a folder.',
+	'The agent gets only the skills you choose here. A run says which skill and which version it used.',
+	'A skill gives no permission: its scripts run like any other command, only with "Run commands", and only inside the folders the agent may use.',
+	'A skill that is not installed on this computer stops the card before it starts.'
+];
 
 function field(parent: HTMLElement, label: string, hint?: string, info?: IFieldInfo): HTMLElement {
 	const box = append(parent, $('div.ai-agent-field', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
@@ -695,6 +706,39 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	}
 	scopeSelect.disabled = ro;
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
+
+	// CI-210: "Skills": only the picked ones reach the agent
+	if (options.skills) {
+		const service = options.skills;
+		const skillsBox = field(root, 'Skills', undefined, { label: 'About skills', role: 'ai-agent-skills-info', lines: () => SKILLS_EXPLAINED });
+		const chips = $('div.skill-chips.ai-agent-skill-chips');
+		const choose = accButton('Choose Skills', 'secondary', { small: true, icon: SKILLS_ICON, className: 'ai-agent-skills-choose' });
+		choose.disabled = ro;
+		append(skillsBox, $('div.ai-agent-skills-row', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }, choose, chips));
+		const host: ISkillPickHost = {
+			service,
+			picked: () => config.agentSkills ?? fb.agentSkills ?? [],
+			pick: refs => {
+				config.agentSkills = [...refs];
+				drawChips();
+				emit('agentSkills');
+			}
+		};
+		const drawChips = () => drawSkillChips(chips, host, { readOnly: ro });
+		choose.onclick = e => { e.preventDefault(); showSkillPicker(choose, host); };
+		drawChips();
+		let shown = false;
+		const listener = service.onDidChange(() => {
+			// (the form is thrown away without a word when it is drawn again)
+			shown ||= skillsBox.isConnected;
+			if (shown && !skillsBox.isConnected) {
+				listener.dispose();
+			} else {
+				drawChips();
+			}
+		});
+		void service.whenLoaded();
+	}
 
 	// CI-188: "Folders the agent may use" (shown when Files or Commands is ticked)
 	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders. The workspace folder of the ticket can always be read.', { label: 'About the folders', role: 'ai-agent-folders-info', lines: () => ['Files and commands work only inside these folders. Files that likely hold secrets (.env, keys) are never used.', FOLDER_ACCESS_EXPLAINED, 'The agent can always read the workspace folder of its ticket, also when it is not ticked: files with "Read files", and commands that only read. Private memories there stay closed. It asks you before it changes files there.', 'Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.', ENV_EXPLAINED] });

@@ -50,6 +50,8 @@ import { notFinishedText } from '../common/approachChange.js';
 import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
+import type { ISkillSet } from '../../skills/common/skillsService.js';
+import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF } from '../../skills/common/skillText.js';
 import type { IOtherProblemsHost } from './otherProblemTickets.js';
 import { IOtherProblemsRecord, issueLines, issuesIn, withoutTicket } from '../common/otherProblems.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../common/mcpTools.js';
@@ -290,6 +292,8 @@ export interface IAiAgentCardRunInput {
 	readonly memoryBlock?: string;
 	/** CI-199: the instruction.md of the workspace and of the ticket (common/instructionFiles.ts); undefined / '' when none. */
 	readonly instructionFiles?: string;
+	/** CI-210: the skills picked on the card. */
+	readonly skills?: ISkillSet;
 	readonly chainTicketIds: readonly string[];
 	/** Keys of the AI Agent cards running this one (outermost first). */
 	readonly agentFramesOnChain: readonly string[];
@@ -558,6 +562,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const mcpTicked = c.agentTools.includes(MCP_USE_PERMISSION);
 	const mcp = mcpTicked || deps.askPermission ? await deps.mcp?.prepare({ asker: 'card', start: mcpTicked }, live.cts.token) : undefined;
 	tools.push(...mcp?.tools.map(t => t.tool) ?? []);
+	if (input.skills) {
+		tools.push({ ...READ_SKILL_TOOL_DEF, group: 'core' });
+	}
 	const toolGroups = { sent: [...cardToolGroups(tools, ticked), ...mcpTicked ? mcp?.groupsAtStart() ?? [] : []] };
 	if (!c.targetModel?.trim() && c.agentAutoModel) {
 		// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
@@ -570,7 +577,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	}
 	// CI-236: the card shows plainly what this run really uses (provider and model after the key and the automatic
 	// choice are resolved, thinking, limits)
-	const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name, thinkingKnown: isThinkingKnown(model.provider, thinkingApiOf(model.provider.providerId, true)) }, c);
+	const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name, thinkingKnown: isThinkingKnown(model.provider, thinkingApiOf(model.provider.providerId, true)), ...(input.skills ? { skills: input.skills.used } : {}) }, c);
 	live.usedSettings = startLine;
 	aiAgentLiveRuns.changed(input.cardKey);
 	// CI-193: which model does what in this run (the card's switch, the key's Fast model)
@@ -617,7 +624,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const ownSystemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
 		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
 		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
-	const systemPrompt = mcp?.prompt ? `${ownSystemPrompt}\n\n${mcp.prompt}` : ownSystemPrompt;
+	const systemPrompt = [ownSystemPrompt, mcp?.prompt, input.skills?.prompt].filter(Boolean).join('\n\n');
 	// (a round that never got them does not lose them for the next Continue)
 	const pointsId = restore?.id ?? input.resume?.restorePoints;
 	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && pointsId ? { ...p, restorePoints: pointsId } : p;
@@ -742,7 +749,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	/** AI-07: the files the tasks of a job read and change at the same time. */
 	const shared = new SharedFiles(() => firstFolder);
 	/** UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change). */
-	const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
+	const readOnlyTools = new Set([...AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools), READ_SKILL_TOOL]);
 	/** AI-07: what one task of a job saw and changed is known to all: the next task and the answer are built on it. */
 	const seenInJob = new SeenInToolResults();
 	const changedInJob = new ChangeEvidence();
@@ -874,6 +881,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const text = maskToolText(r.text);
 			return { text, isError: r.isError, ...(r.images ? { images: r.images } : {}), ...(input.protection ? { protected: await protection.judge({ tool: call.name, args, result: text }) } : {}) };
 		};
+		if (call.name === READ_SKILL_TOOL && input.skills) {
+			return done(await input.skills.read(call.args), call.args);
+		}
 		if (isCodingTool(call.name) || isProjectMapTool(call.name)) {
 			return deps.coding ? done(await deps.coding.run(call.name, call.args, token, { ...deps.coding.context, protectedWaitMs: 0, ...(given ? { given } : {}) }), call.args) : { text: 'Files cannot be read here.', isError: true };
 		}
@@ -1670,6 +1680,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			if (call.name === RESTORE_POINTS_TOOL) {
 				// CI-259: it checks the permission and each path itself, like an edit
 				return runCoding(call, token);
+			}
+			if (call.name === READ_SKILL_TOOL && input.skills) {
+				return input.skills.read(call.args);
 			}
 			if (isMcpToolName(call.name)) {
 				return runMcp(call, token);

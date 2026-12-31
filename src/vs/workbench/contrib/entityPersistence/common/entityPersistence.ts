@@ -872,6 +872,8 @@ export interface ICustomField {
 	agentOtherProblems?: string;
 	/** CI-321: AI Agent: "Fix new issues automatically" (default true). */
 	agentFixNewIssues?: boolean;
+	/** CI-210: the picked skills. */
+	agentSkills?: string[];
 	/** CI-321: AI Agent: 'program' when its goal was written from an issue another card found (not the user's words). */
 	agentGoalBy?: 'program';
 	/**

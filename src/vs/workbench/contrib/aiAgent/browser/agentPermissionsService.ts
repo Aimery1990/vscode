@@ -445,7 +445,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		const projects = this.projectsOf(allowedFolders);
 		const project = projectOfPath(target, allowedFolders, this._flavor);
 		let hit: IProtectedHit | undefined;
-		const builtIn = builtInProtectedOf(target, this._flavor);
+		const builtIn = builtInProtectedOf(target, this._flavor, access);
 		if (builtIn) {
 			hit = { entry: builtIn.id, path: realPath, project, builtIn: builtIn.label };
 		} else if (this.state.entries.length) {

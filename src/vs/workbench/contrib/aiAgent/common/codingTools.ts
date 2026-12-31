@@ -283,6 +283,8 @@ export interface ICodingToolContext {
 	 * Agent card. The coding tools service adds them to `allowedFolders` for the calls that only read.
 	 */
 	readonly readFolders?: readonly string[];
+	/** CI-210: the folders of the skills picked for the run: it may read them and run their scripts, never change them. */
+	readonly skillFolders?: readonly string[];
 	/**
 	 * CI-253: what stays closed inside them (set by the service with the folders above): private memories and the indexes
 	 * that name them. `folder`: the folder the user is asked for instead.

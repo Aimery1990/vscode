@@ -198,6 +198,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentContextTokens: { kind: 'number', note: 'context size in tokens: 0 = Default (200000), else at least 50000' },
 			agentOtherProblems: { kind: 'text', note: '"this" (this ticket, the default), "none" (do not create) or a ticket ID: where tickets for problems that are not the task are created' },
 			agentFixNewIssues: { kind: 'boolean', note: '"Fix new issues automatically": true (default) runs the tickets of new issues one after another when the run is over; false: they stay for a person' },
+			agentSkills: { kind: 'textList', note: 'skills by name; only when the user asks for one, never on your own' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
 			useWorkspaceMemory: { kind: 'boolean', note: 'old setting, do not use: memory is memory.read in agentTools (true ticks it, false unticks it)' },

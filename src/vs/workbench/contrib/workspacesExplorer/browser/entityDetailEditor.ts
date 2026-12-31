@@ -106,6 +106,7 @@ import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
 import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView, repairsOf } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
+import { ISkillsService } from '../../skills/common/skillsService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
@@ -21460,6 +21461,15 @@ ${rawErr}
 		}
 	}
 
+	/** CI-210: the installed skills (undefined: the row is not shown). */
+	private _skillsService(): ISkillsService | undefined {
+		try {
+			return this._instantiationService.invokeFunction(accessor => accessor.get(ISkillsService));
+		} catch {
+			return undefined;
+		}
+	}
+
 	/** CI-192: the project map of the folders an AI Agent card may use (undefined: the lines are not shown). */
 	private _agentProjectMap(): IProjectMapService | undefined {
 		try {
@@ -21566,7 +21576,7 @@ ${rawErr}
 					ticketConfig = own;
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, ...(ticketFolder && !this._isPreviewMode ? { ticketChoice: oneTicketChoice(this._relationOps, async () => ({ root: await this._relationOps.workspaceRootOf(ticketFolder), self: ticketFolder }), 'Create tickets under', open => this._openSidebarPopover(open)) } : {}), projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, ...(ticketFolder && !this._isPreviewMode ? { ticketChoice: oneTicketChoice(this._relationOps, async () => ({ root: await this._relationOps.workspaceRootOf(ticketFolder), self: ticketFolder }), 'Create tickets under', open => this._openSidebarPopover(open)) } : {}), skills: this._skillsService(), projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
 			};
 			renderForm([], undefined);
 			const credService = this._agentCredentialService();

@@ -1,0 +1,430 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* CI-210: the Skills view, the Add Skills window, the list to pick from and the chips of picked skills */
+
+.skills-view {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	box-sizing: border-box;
+	height: 100%;
+	padding: 6px 10px 0;
+	font-size: 11.5px;
+}
+.skills-view > .skills-add-button {
+	align-self: flex-start;
+	flex-shrink: 0;
+}
+.skills-list {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding-bottom: 12px;
+}
+.skills-list > * {
+	flex-shrink: 0;
+}
+.skills-empty {
+	line-height: 1.5;
+	color: var(--vscode-descriptionForeground);
+}
+.skills-empty.error {
+	color: var(--vscode-errorForeground);
+	user-select: text;
+	-webkit-user-select: text;
+}
+.skill-card {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius);
+	background: var(--acc-bg);
+}
+.skill-name {
+	font-size: 12px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.skill-id,
+.skill-picker-id {
+	margin-left: 6px;
+	font-weight: 400;
+	color: var(--acc-muted);
+}
+.skill-about {
+	line-height: 1.4;
+	overflow: hidden;
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+}
+.skill-facts {
+	font-size: 11px;
+	line-height: 1.4;
+	color: var(--acc-muted);
+	overflow-wrap: anywhere;
+}
+.skill-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 2px;
+}
+.skill-said {
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.skill-said[data-state='busy'] {
+	color: var(--acc-muted);
+}
+.skill-said[data-state='error'] {
+	color: var(--vscode-errorForeground);
+}
+.skill-details {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-top: 6px;
+	border-top: 1px solid var(--acc-border);
+}
+.skill-file-name {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+	min-width: 0;
+	padding: 2px 4px;
+	border: none;
+	border-radius: var(--acc-radius-sm);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.skill-file-name:hover,
+.skill-file-name:focus-visible,
+.skill-file-name[aria-pressed='true'] {
+	outline: none;
+	background: var(--acc-hover);
+}
+.skill-file-name > .codicon {
+	font-size: 13px;
+	color: var(--acc-muted);
+}
+.skill-file-name > span:nth-child(2) {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.skill-file-said {
+	color: var(--acc-muted);
+}
+
+/* the Add Skills window: a fixed size, so nothing moves while something is looked for */
+.skill-dialog-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 100001;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(0, 0, 0, 0.5);
+	font-family: var(--vscode-font-family);
+	font-size: 12.5px;
+}
+.skill-add-dialog {
+	width: 760px;
+	max-width: calc(100vw - 32px);
+	max-height: calc(100vh - 32px);
+}
+.skill-add-dialog > .skill-add-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 14px 16px;
+	overflow: hidden;
+}
+.skill-add-body > .db-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.skill-add-body > .db-row > .acc-input {
+	flex: 1 1 0;
+	min-width: 0;
+}
+.skill-add-body > .db-row > .acc-btn {
+	flex-shrink: 0;
+}
+.skill-add-place {
+	height: 400px;
+	min-height: 0;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: var(--acc-field-bg);
+	overflow: hidden;
+}
+.skill-add-message {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	box-sizing: border-box;
+	height: 100%;
+	padding: 12px;
+	overflow-y: auto;
+	line-height: 1.5;
+	color: var(--acc-muted);
+}
+.skill-add-message[data-state='error'] {
+	color: var(--vscode-errorForeground);
+}
+.skill-add-message-text {
+	flex: 1;
+	min-width: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.skill-add-list {
+	height: 100%;
+	overflow-y: auto;
+}
+.skill-add-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--acc-border);
+}
+.skill-add-row > .acc-link {
+	flex-shrink: 0;
+}
+.skill-add-pick {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	flex: 1;
+	min-width: 0;
+	cursor: pointer;
+}
+.skill-add-pick > input {
+	flex-shrink: 0;
+	margin: 2px 0 0;
+	accent-color: var(--vscode-button-background);
+}
+.skill-add-words,
+.skill-picker-words {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.skill-badge {
+	margin-left: 8px;
+	padding: 0 6px;
+	border-radius: 8px;
+	font-size: 10.5px;
+	font-weight: 400;
+	background: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+}
+.skill-add-note {
+	height: 32px;
+	flex-shrink: 0;
+	line-height: 16px;
+	overflow-y: auto;
+	font-size: 11.5px;
+	color: var(--acc-muted);
+}
+.skill-add-hint {
+	font-size: 11.5px;
+	color: var(--acc-muted);
+}
+.skill-files-page {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+.skill-files-head {
+	display: flex;
+	gap: 14px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--acc-border);
+}
+.skill-files-body {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+}
+.skill-file-names {
+	display: flex;
+	flex-direction: column;
+	width: 230px;
+	flex-shrink: 0;
+	padding: 4px;
+	box-sizing: border-box;
+	overflow-y: auto;
+	border-right: 1px solid var(--acc-border);
+}
+.skill-file-text {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	padding: 8px 12px;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-family: var(--monaco-monospace-font);
+	font-size: 11.5px;
+	line-height: 1.5;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+/* picking: the list and the chips */
+.skill-picker {
+	width: 340px;
+	box-sizing: border-box;
+	gap: 6px;
+	padding: 8px;
+	font-size: 12px;
+}
+.skill-picker-list {
+	height: 240px;
+	overflow-y: auto;
+}
+.skill-picker-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 5px 6px;
+	border-radius: var(--acc-radius-sm);
+	cursor: pointer;
+}
+.skill-picker-row:hover {
+	background: var(--acc-hover);
+}
+.skill-picker-row > input {
+	flex-shrink: 0;
+	margin: 1px 0 0;
+	accent-color: var(--vscode-button-background);
+}
+.skill-picker-name {
+	font-weight: 600;
+}
+.skill-picker-about {
+	font-size: 11px;
+	color: var(--acc-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.skill-picker-empty {
+	padding: 6px;
+	line-height: 1.5;
+	color: var(--acc-muted);
+}
+.skill-picker-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.skill-picker-note {
+	font-size: 11px;
+	color: var(--acc-muted);
+}
+.skill-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.skill-chips:empty {
+	display: none;
+}
+.skill-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	box-sizing: border-box;
+	max-width: 100%;
+	min-width: 0;
+	padding: 1px 3px 1px 7px;
+	border: 1px solid color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 45%, transparent);
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 14%, transparent);
+	font-size: 11.5px;
+	line-height: 18px;
+}
+.skill-chip.missing {
+	border-color: var(--acc-warning);
+	color: var(--acc-warning);
+	background: transparent;
+}
+.skill-chip > .codicon {
+	font-size: 13px;
+	flex: none;
+}
+.skill-chip-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.skill-chip-remove {
+	width: 18px;
+	height: 18px;
+}
+.skill-commands {
+	position: absolute;
+	right: 0;
+	bottom: calc(100% + 4px);
+	left: 0;
+	z-index: 40;
+	box-sizing: border-box;
+	padding: 4px;
+	overflow-y: auto;
+	border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	border-radius: 6px;
+	background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground, #cccccc));
+	box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+	font-size: 12px;
+}
+.skill-command {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 26px;
+	box-sizing: border-box;
+	padding: 0 6px;
+	border-radius: 4px;
+	cursor: pointer;
+}
+.skill-command.chosen,
+.skill-command:hover {
+	background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.16));
+}
+.skill-command-name {
+	flex: none;
+	font-weight: 600;
+}
+.skill-command-about {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-descriptionForeground);
+}
