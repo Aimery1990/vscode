@@ -616,7 +616,7 @@ export class RestorePointRun {
 				await this.save();
 				return point.n;
 			}),
-			tryOut: (before, after, paths, work) => this.tryOut(before, after, paths, work),
+			tryOut: (before, after, paths, work, isBack) => this.tryOut(before, after, paths, work, isBack),
 			contentOf: (point, path) => this.order.queue(() => this.contentOf(point, path)),
 			since: (point, paths) => this.order.queue(() => this.since(point, paths)),
 			putBack: async (point, paths, proven) => {
@@ -641,7 +641,7 @@ export class RestorePointRun {
 	}
 
 	/** IJobPoints.tryOut */
-	private async tryOut(before: string, after: string, paths: readonly string[], work?: string): Promise<() => Promise<void>> {
+	private async tryOut(before: string, after: string, paths: readonly string[], work?: string, isBack?: true): Promise<() => Promise<void>> {
 		const [from, to] = [before, after].map(ref => this.pointNamed(ref).point);
 		const files = [...new Set(paths)].filter(p => Object.hasOwn(this.index.files, p) && !this.index.files[p].never);
 		if (!from || !to || !files.length) {
@@ -651,7 +651,7 @@ export class RestorePointRun {
 		const holding = this.holding ??= { over: this.host.hold?.(this.index.id) ?? Promise.resolve(undefined), tries: 0 };
 		holding.tries++;
 		await holding.over;
-		const now: IRestoreTry = { before: from.n, after: to.n, files, ...(work ? { work } : {}) };
+		const now: IRestoreTry = { before: from.n, after: to.n, files, ...(work ? { work } : {}), ...(isBack ? { isBack } : {}) };
 		const set = (tries: IRestoreTry[]) => this.inOrder(async () => {
 			this.index.tries = tries.length ? tries : undefined;
 			await this.save();
@@ -677,11 +677,12 @@ export class RestorePointRun {
 			const back: string[] = [];
 			const said: string[] = [];
 			// (going back makes points too)
-			this.index.tries?.forEach(t => this.inUse.set(t.after, 1));
+			this.index.tries?.forEach(t => [t.after, ...(t.isBack ? [t.before] : [])].forEach(n => this.inUse.set(n, 1)));
 			// (a test may be tried out while the work of a task is: what was first taken away comes back first. Of one test the newest text does)
 			const tries = this.index.tries ?? [];
 			const first = (t: IRestoreTry) => tries.findIndex(o => o.before === t.before && o.work === t.work);
-			for (const t of [...tries].reverse().sort((a, b) => first(a) - first(b))) {
+			// (what a try left goes before all: it may have run on the files from before the work)
+			for (const t of [...tries].reverse().sort((a, b) => Number(!!b.isBack) - Number(!!a.isBack) || (a.isBack ? 0 : first(a) - first(b)))) {
 				const point = this.pointOf(t.after);
 				if (!point) {
 					continue;
@@ -689,16 +690,21 @@ export class RestorePointRun {
 				const [from, to] = [t.before, t.after].map(n => contentsAt(this.index, n));
 				const still: string[] = [];
 				const changed: string[] = [];
+				const there: string[] = [];
 				for (const path of t.files) {
 					const now = await this.now(path);
 					if (now.hash !== at(to, path)) {
 						(now.hash !== NOT_KEPT && now.hash === at(from, path) ? still : changed).push(path);
+					} else if (t.isBack && at(from, path) !== at(to, path)) {
+						there.push(path);
 					}
 				}
-				if (still.length || changed.length) {
-					Object.assign(point, { kind: point.kind === 'test' ? 'saved' : point.kind });
+				if (still.length || changed.length || there.length) {
+					// (the one the user is told of)
+					const copy = t.isBack ? this.pointOf(t.before) ?? point : point;
+					Object.assign(copy, { kind: copy.kind === 'test' ? 'saved' : copy.kind });
 					const r = await this.goBack(point, still, { tool: false, proven: true, again: true });
-					said.push(this.afterTry(t, r.done.map(f => f.path), changed.filter(p => !back.includes(p)), changed.filter(p => back.includes(p)), r.failed ? [r.failed] : r.left));
+					said.push(this.afterTry(t, [...r.done.map(f => f.path), ...there], changed.filter(p => !back.includes(p)), changed.filter(p => back.includes(p)), r.failed ? [r.failed] : r.left));
 					back.push(...r.done.map(f => f.path));
 				}
 			}
@@ -711,6 +717,15 @@ export class RestorePointRun {
 	/** What the user reads: these files are as they were again, somebody changed those since, `other`: they are as the work left them, and had another text while a test ran. */
 	private afterTry(t: IRestoreTry, back: readonly string[], since: readonly string[], other: readonly string[], left: readonly string[]): string {
 		const [names, one] = [(paths: readonly string[]) => this.names(paths), (paths: readonly string[]) => paths.length === 1];
+		if (t.isBack) {
+			return [
+				'AnyAgent was closed or stopped working while the finished work was tried out.',
+				back.length ? `${names(back)} ${one(back) ? 'was' : 'were'} changed meanwhile, and ${one(back) ? 'is' : 'are'} again as before that try.` : '',
+				since.length ? `${names(since)} ${one(since) ? 'was' : 'were'} changed once more after that, so ${one(since) ? 'it stays as it is' : 'they stay as they are'} now.` : '',
+				left.length ? `Not brought back: ${left.slice(0, 10).join('; ')}.` : '',
+				`Should somebody else have saved ${one([...back, ...since]) ? 'it' : 'one of them'} just then: a copy is in restore point ${t.before}.`
+			].filter(x => x).join(' ');
+		}
 		return [
 			`AnyAgent was closed or stopped working while ${t.work ? `${t.work} was taken away for a try` : 'a test was tried out, and for that time some files were as before the test'}.`,
 			back.length ? t.work ? `It is there again: ${names(back)}.` : `As ${one(back) ? 'it was' : 'they were'} just before that again: ${names(back)}. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it.` : '',
