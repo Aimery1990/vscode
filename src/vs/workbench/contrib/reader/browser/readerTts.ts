@@ -103,15 +103,22 @@ export class ReaderTts extends Disposable {
 		// told what is missing and where to set it.
 		const cardSettings = this.options.getSettings?.();
 		const pickedModel = (cardSettings?.speechModel ?? '').trim();
+		const cardVoice = (cardSettings?.voice ?? '').trim() || undefined;
+		const settingsSpeech = this.options.credentialService.getSpeechModel();
+		// DEMOW-0159 (fix 1): a voice picked on the card is used with the Settings Speech Model too when the card did
+		// not pick a model of its own: the model and the account from Settings, the voice from the card. With no voice
+		// on the card the Settings model speaks with its own voice (the provider's first when it has none), as before.
 		const speech = pickedModel
 			? {
 				modelId: pickedModel,
 				providerId: (cardSettings?.speechProvider ?? '').trim() || undefined,
 				credentialId: (cardSettings?.speechCredentialId ?? '').trim() || undefined,
 				// no voice picked on the card: the default voice of the model (synthesizeSpeech takes the provider's first)
-				voice: (cardSettings?.voice ?? '').trim() || undefined
+				voice: cardVoice
 			}
-			: this.options.credentialService.getSpeechModel();
+			: settingsSpeech && cardVoice
+				? { ...settingsSpeech, voice: cardVoice }
+				: settingsSpeech;
 		if (!speech) {
 			// No speech model is set: no request is sent and no sound is made. One plain sentence saying what is missing
 			// and where to set it (Settings > AI LLM Providers > Speech Model), on the notification AND on the card, so

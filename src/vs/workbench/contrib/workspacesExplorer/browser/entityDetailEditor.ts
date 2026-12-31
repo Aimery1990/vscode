@@ -2547,7 +2547,17 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		}
 		const field = module?.fields?.find(f => (id && f.id === id) || (f.label || f.id) === label);
 		const custom = parsed?.customMetadata ?? {};
-		const text = JSON.stringify([custom[label] ?? custom[key] ?? custom[id], field]);
+		// DEMOW-0159 (fix 2): a Reader card's data is its value (the document and its clips) plus the identity of its
+		// structure field (id, label, type) and the document it shows. Everything else on the field - the Component
+		// settings (Speech Model, Voice, Make ticket creates) and what the dialog or a drawing adds to it (an output
+		// variable name, the Enabled / Ignore errors marks) - does NOT count: a settings save then never draws the card
+		// anew (its document place, the half written chat message and a playing reading stay), and the running widget
+		// takes the new settings with updateSettings instead. A new document (Import) changes readerFileName /
+		// readerFilePath / readerKind, so that still draws the card anew.
+		const data = card.classList.contains('reader-primitive-card') && field
+			? { id: field.id, label: field.label, type: field.type, readerFileName: field.readerFileName, readerFilePath: field.readerFilePath, readerKind: field.readerKind }
+			: field;
+		const text = JSON.stringify([custom[label] ?? custom[key] ?? custom[id], data]);
 		return `${text.length} ${hash(text)}`;
 	}
 
@@ -3286,16 +3296,26 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				const folder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 				const current = await readFreestyleSchema(this._ownFileService, folder).catch(() => undefined);
 				const next = current && draftAtOpen ? mergeStructureEdit(draftAtOpen, edited, current) : edited;
-				// DEMOW-0159: after a settings save the Reader cards of this ticket are drawn again; each one is filled once
-				// more, so its widget carries the settings that were saved (Read aloud and Make ticket then use the new model,
-				// voice and ticket type). Each card ends its own widget before it is filled again.
+				// DEMOW-0159 (fix 2): a settings save does NOT draw the Reader cards again. The page keeps every card it
+				// shows (patchPage), so the document stays where it is, a half written chat message stays and a reading
+				// that plays is not stopped. Each existing widget takes the settings its card saved (the same lookup a
+				// filling does), so the next Read aloud and Make ticket use the new model, voice and ticket type.
 				if (sameTicket && (field.type === 'reader' || (edited.fields ?? []).some(f => f.type === 'reader'))) {
 					for (const el of this._pageCards()) {
-						if (el.classList.contains('reader-primitive-card')) {
-							this._filledCards.delete(el);
+						if (!el.classList.contains('reader-primitive-card')) {
+							continue;
+						}
+						const widget = this._readerWidgets.get(el);
+						if (!widget) {
+							continue;
+						}
+						const savedFieldId = el.getAttribute('data-field-id') || '';
+						const savedFieldKey = el.getAttribute('data-field-key') || '';
+						const savedField = (edited.fields ?? []).find(f => (savedFieldId && f.id === savedFieldId) || f.label === savedFieldKey);
+						if (savedField) {
+							widget.updateSettings(readerCardSettings(savedField));
 						}
 					}
-					void this._hydrateReaderPrimitiveCards();
 				}
 				return { next, rename, revealFieldId: fieldId };
 			});

@@ -149,7 +149,7 @@ export class ReaderWidget extends Disposable {
 
 	private value: IReaderCardValue;
 	/** DEMOW-0159: the card's own settings (its speech model, voice and Make ticket type); defaults when unset. */
-	private readonly settings: IReaderCardSettings;
+	private settings: IReaderCardSettings;
 	private knownFiles: Array<{ name: string; kind: string }> = [];
 	/** The read aloud players shown in the card (B4), rebuilt when the clips change. */
 	private audioPlayers: ReaderAudioPlayer[] = [];
@@ -390,6 +390,16 @@ export class ReaderWidget extends Disposable {
 	private rememberCardPlace(): void {
 		this.keepScrollPlace = this.placeOfCard();
 		this.keepScrollSavedAt = Date.now();
+	}
+
+	/**
+	 * DEMOW-0159 (fix 2): takes the settings a Component settings save wrote, WITHOUT drawing the card again: the
+	 * document keeps its place, a half written chat message stays and a reading that plays is not stopped. The next
+	 * Read aloud (its speech model, voice) and Make ticket (its ticket type) use the new settings; everything the
+	 * card shows now stays as it is.
+	 */
+	updateSettings(settings: IReaderCardSettings): void {
+		this.settings = settings;
 	}
 
 	get domNode(): HTMLElement {

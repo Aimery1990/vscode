@@ -9645,8 +9645,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 					const populateReaderVoices = () => {
 						clearNode(voiceSelect);
-						const provider = readerProviderFor((field.readerSpeechModel || '').trim() || getGlobalSpeechModel()?.modelId || '');
-						const def = append(voiceSelect, $('option', { value: '' }, `Default (${defaultTtsVoiceFor(provider)})`)) as HTMLOptionElement;
+						const model = (field.readerSpeechModel || '').trim();
+						const speech = getGlobalSpeechModel();
+						const provider = readerProviderFor(model || speech?.modelId || '');
+						// DEMOW-0159 (fix 3): the Default option names the voice a reading ACTUALLY uses when no voice is
+						// picked: the voice the Settings Speech Model carries itself (for example qwen3-tts-flash with
+						// Cherry), else the first voice of the provider - the one synthesizeSpeech sends for a model
+						// without a voice of its own.
+						const defaultVoice = (model ? undefined : speech?.voice) || ttsVoicesFor(provider)[0];
+						const def = append(voiceSelect, $('option', { value: '' }, `Default (${defaultVoice})`)) as HTMLOptionElement;
 						if (!(field.readerVoice || '').trim()) {
 							def.selected = true;
 						}
@@ -9680,6 +9687,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						field.readerSpeechModel = speechSelect.value || undefined;
 						field.readerSpeechProvider = choice?.providerId;
 						field.readerSpeechCredentialId = choice?.credentialId;
+						// DEMOW-0159 (fix 4): a voice the newly picked model does not have does not stay on the card:
+						// Voice goes back to Default (the new model's own voice), so a reading never asks for a voice the
+						// model does not speak. A voice the new model has (matched without case) is kept, in its spelling.
+						const voices = ttsVoicesFor(readerProviderFor((field.readerSpeechModel || '').trim() || getGlobalSpeechModel()?.modelId || ''));
+						const voice = (field.readerVoice || '').trim();
+						if (voice) {
+							field.readerVoice = voices.find(v => v.toLowerCase() === voice.toLowerCase());
+						}
 						populateReaderVoices(); // the voices follow the picked model
 						this._syncDraft();
 						this._persistCurrentModule().catch(() => { });

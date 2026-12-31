@@ -230,6 +230,34 @@ suite('UI-178 Reader read aloud', () => {
 		tts.dispose();
 	});
 
+	test('a card that picked only a voice keeps the Settings Speech Model and adds its voice (DEMOW-0159 fix 1)', async () => {
+		const notices: INotice[] = [];
+		const files = new FakeFileService();
+		files.audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+		const notes: IConversionRecord[] = [];
+		const calls: ISynthesisCall[] = [];
+		const tts = new ReaderTts({
+			ticketFolder: URI.file('/tickets/T-3b'),
+			credentialService: makeCredentialService({
+				// the Settings Speech Model has no voice of its own: the provider's first would be sent without the card's voice
+				speechModel: { providerId: 'custom-openai', modelId: 'tts-1', credentialId: 'c5' },
+				synthesis: { success: true, audioBuffer: files.audioBytes }
+			}, calls),
+			fileService: files as unknown as IFileService,
+			notificationService: makeNotificationService(notices),
+			conversionService: makeConversionService(notes),
+			onClipSaved: () => { /* not looked at here */ },
+			getSettings: () => ({ voice: 'nova' }), // only a voice on the card, no model of its own
+		});
+		const clip = await tts.readAloud('A voice-only setting still reads aloud.', 'doc.md');
+		assert.ok(clip, 'the card makes audio');
+		assert.strictEqual(calls.length, 1, 'one request');
+		assert.strictEqual(calls[0].modelId, 'tts-1', 'the Settings Speech Model is used');
+		assert.strictEqual(calls[0].credentialId, 'c5', 'its account is used');
+		assert.strictEqual(calls[0].voice, 'nova', `the voice the card picked is added to it, got: ${calls[0].voice}`);
+		tts.dispose();
+	});
+
 	test('the speech model the user set is used exactly once, with its model, account and voice', async () => {
 		const notices: INotice[] = [];
 		const files = new FakeFileService();
