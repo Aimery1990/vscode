@@ -16350,7 +16350,7 @@ ${rawErr}
 	/** UI-178 Reader: each reader card mounts a ReaderWidget (document left, notes and chat right). */
 	private async _hydrateReaderPrimitiveCards(): Promise<void> {
 		if (!this._container) { return; }
-		const cards = Array.from((this._pageParts.readerPrimitiveCards ?? [])) as HTMLElement[];
+		const cards = this._cardsToFill(this._pageParts.readerPrimitiveCards);
 		if (cards.length === 0) { return; }
 		const ticketFolder = this._entityUri;
 		if (!ticketFolder) { return; }
@@ -16381,7 +16381,7 @@ ${rawErr}
 					}
 				}
 			}, stored);
-			this._mediaCleanupFns.push(() => widget.dispose());
+			this._onCardGone(card, () => widget.dispose());
 		}
 	}
 
