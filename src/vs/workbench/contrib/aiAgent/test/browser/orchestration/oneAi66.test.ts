@@ -864,11 +864,12 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual([r.finalText, b.story('got', 'step_state').slice(-2), b.store.job.requirements[0].state], ['It is red now.', ['got T1/S1/C1 pass', 'T1/S1 accepted'], 'met']);
 	});
 
-	test('nobody could look: three replies nobody can read, and the answer says so', async () => {
+	test('AI-123: three replies nobody can read: the answer names the case that is not checked', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { look: () => 'It looks fine to me.', work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] } });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([b.count('look'), b.story('step_state').at(-1)], [3, 'T1/S1 unproven']);
-		assert.match(r.finalText, /^It is red now\.\n\nNot checked:\n- Nobody else looked at the finished work/);
+		assert.match(r.finalText, /Not checked:\n- a\.txt says red: What the check said about this could not be read/);
+		assert.doesNotMatch(r.finalText, /Nobody else looked/);
 	});
 
 	test('who writes the list reads what the request names', async () => {
@@ -1167,5 +1168,72 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const b = bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'red')), () => ({ status: 400, error: 'bad request' }) as object] } });
 		const r = await b.run(runOneAi);
 		assert.deepStrictEqual([r.stopReason, b.story('end'), b.count('look')], ['error', ['end error'], 0]);
+	});
+
+	suite('AI-123: a reply of the look that cannot be read', () => {
+		const ids = Array.from({ length: 20 }, (_, i) => `1.${i + 1}`);
+		const list = { tools: [{ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'red', cases: ids.map((_, i) => `line ${i + 1} is red`) }] } }] };
+		const prints = act(attempt(`${PRINTS} ${ids.map(id => `case ${id}: red`).join(' / ')}`));
+		const right = (all: readonly string[]) => ({ right: all.map(id => ({ case: id, call: 1, quote: `case ${id}: red` })), wrong: [], not_tried: [] });
+		const asked = (text: string) => /for these cases only: ([\d., ]+)\. /.exec(text)?.[1].split(', ') ?? [];
+		const run = async (first: string, then: (asked: readonly string[], n: number) => object | string) => {
+			const b = bench({ 'a.txt': 'blue' }, {
+				list: (_user, n) => n ? say('') : list, bare: true, look: (user, n) => n === 0 ? prints : n === 1 ? first : then(asked(user), n),
+				work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] }
+			});
+			const r = await b.run(runOneAi);
+			const got = b.story('got');
+			const notes = b.events.flatMap(({ event }) => event.kind === 'notice' && /could not be read/.test(event.text) ? [event.text] : []);
+			return { b, r, notes, pass: got.filter(g => / pass$/.test(g)).length, open: got.filter(g => / not_run$/.test(g)).length };
+		};
+
+		test('cut off in the middle: what stands there counts, and only the others are asked for, a few at a time', async () => {
+			const whole = JSON.stringify(right(ids));
+			const { b, r, notes, pass } = await run(whole.slice(0, whole.indexOf('"1.6"') + 20), of => right(of));
+			assert.deepStrictEqual([asked(b.readBy('look', 2)), asked(b.readBy('look', 3)), pass, r.stopReason], [ids.slice(5, 13), ids.slice(13), 20, 'done']);
+			assert.strictEqual(notes.length, 1);
+			assert.ok(notes[0].includes(whole.slice(0, 200)), notes[0]);
+			assert.strictEqual(r.finalText, 'It is red now.');
+		});
+
+		test('text around the JSON is no slip', async () => {
+			const { b, notes, pass } = await run(`I tried {all} of it.\n\`\`\`json\n${JSON.stringify(right(ids))}\n\`\`\`\nThat is all.`, of => right(of));
+			assert.deepStrictEqual([b.count('look'), notes.length, pass], [2, 0, 20]);
+		});
+
+		test('one broken entry among good ones: only that one is asked for', async () => {
+			const { b, notes, pass } = await run(JSON.stringify(right(ids)).replace('{"case":"1.7","call":1,"quote":"case 1.7: red"}', '{"case":"1.7","quote":"case 1.7: red,"call":1}'), () => right(['1.7']));
+			assert.match(b.readBy('look', 2), /nothing about these cases: 1\.7\./);
+			assert.deepStrictEqual([b.count('look'), notes.length, pass], [3, 1, 20]);
+		});
+
+		test('nothing usable at first: small parts; one that cannot be read either is asked for in a smaller one', async () => {
+			const { b, notes, pass } = await run('All of it is red.', (of, n) => n === 2 ? 'Yes, red.' : right(of));
+			assert.deepStrictEqual([2, 3, 4].map(n => asked(b.readBy('look', n)).length), [8, 4, 4]);
+			assert.deepStrictEqual([notes.length, pass], [2, 20]);
+		});
+
+		test('nothing usable at all: it ends after three, every case is not checked, with what its command printed', async () => {
+			const { b, r, notes, pass, open } = await run('All of it is red.', () => 'Yes, red.');
+			assert.deepStrictEqual([b.count('look'), notes.length, pass, open], [4, 3, 0, 20]);
+			assert.match(r.finalText, /Not checked:\n- line 1 is red: What the check said about this could not be read\. Its command printed: case 1\.1: red/);
+			assert.doesNotMatch(r.finalText, /Nobody else looked/);
+		});
+
+		test('some parts come, the others never do: what was read stays, the others are not checked', async () => {
+			const { r, pass, open } = await run('All of it is red.', (of, n) => n === 2 ? right(of) : 'Yes, red.');
+			assert.deepStrictEqual([pass, open], [8, 12]);
+			assert.match(r.finalText, /Not checked:\n- line 9 is red: What the check said/);
+		});
+
+		test('a fault that was read goes back to work, whatever the other parts are', async () => {
+			const wrong = { right: [], wrong: [{ case: '1.2', what: 'line 2 is blue', call: 1, quote: 'case 1.2: red' }], not_tried: [] };
+			const b = bench({ 'a.txt': 'blue' }, {
+				list: (_user, n) => n ? say('') : list, bare: true, look: (_user, n) => n === 0 ? prints : n === 1 ? wrong : 'Yes, red.',
+				work: { T1: [act(write('a.txt', 'red')), say('It is red now.'), act(write('a.txt', 'red red')), say('Now it is.')] }
+			});
+			await b.run(runOneAi);
+			assert.match(b.readBy('T1', 2), /Wrong: line 2 is red/);
+		});
 	});
 });

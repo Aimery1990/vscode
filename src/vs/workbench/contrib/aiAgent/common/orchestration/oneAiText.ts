@@ -14,7 +14,7 @@ import { openPoints } from './jobText.js';
 import { runsSomething } from './longChecks.js';
 import { IEvidence, IShown, NOT_SAME, ON_OLD_FILES, PRINTED_NOTHING, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
 import { isOwnWords, ownWords } from './ownWords.js';
-import { listsIn, roleJsonIn } from './roleJson.js';
+import { entriesIn, listsIn, roleJsonIn } from './roleJson.js';
 import { ILeftFault, leftIn, leftText } from './leftFaults.js';
 import { IMaybeOlder, olderIn, olderText } from './olderFaults.js';
 import { NEW_PART } from './saidPoints.js';
@@ -524,6 +524,8 @@ export interface IVerdictReply extends IVerdict {
 	readonly says: ReadonlySet<string>;
 	/** AI-94: the entries that are no JSON, as they stand there. */
 	readonly broken: readonly string[];
+	/** AI-123: only single entries of the reply could be read; what else stood there is not known. */
+	readonly isPartly?: boolean;
 }
 
 /** The reply as a verdict on every case; a text: what is wrong with the reply. */
@@ -531,8 +533,9 @@ export function readVerdict(reply: string, list: LookList): IVerdictReply | stri
 	const keys = ['right', 'wrong', 'not_tried'];
 	const whole = roleJsonIn(reply);
 	const parts = whole ? undefined : listsIn(reply, keys, 'case');
+	const single = whole || parts ? undefined : entriesIn(reply, { right: '', wrong: 'what', not_tried: 'why' }, 'case');
 	// (what he calls wrong there is not lost, but nothing shows it yet)
-	const json: Record<string, unknown> | undefined = whole ?? (parts && { ...parts.lists, wrong: [...parts.lists.wrong ?? [], ...parts.broken.filter(b => b.of === 'wrong').map(b => brokenFault(b.text))] });
+	const json: Record<string, unknown> | undefined = whole ?? single ?? (parts && { ...parts.lists, wrong: [...parts.lists.wrong ?? [], ...parts.broken.filter(b => b.of === 'wrong').map(b => brokenFault(b.text))] });
 	if (!json || !keys.some(k => json[k] !== undefined)) {
 		return 'That was not the JSON asked for.';
 	}
@@ -555,7 +558,7 @@ export function readVerdict(reply: string, list: LookList): IVerdictReply | stri
 		const by = shownBy(o).shown;
 		return by && right.has(id(o.case)) ? [[id(o.case), by] as const] : [];
 	}));
-	return { right, wrong, notTried, shown, beside: faults.filter(w => !known(w.id)).map(w => ({ ...w, what: w.what || w.seen })), says: new Set([...right.keys(), ...open]), broken: parts?.broken.map(b => b.text) ?? [] };
+	return { right, wrong, notTried, shown, beside: faults.filter(w => !known(w.id)).map(w => ({ ...w, what: w.what || w.seen })), says: new Set([...right.keys(), ...open]), broken: parts?.broken.map(b => b.text) ?? [], ...(single ? { isPartly: true } : {}) };
 }
 
 /** AI-94: of an entry that is no JSON only which case it is about and what is wrong there; what came out may be cut anywhere. */
@@ -882,6 +885,28 @@ export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], ch
 		older ?? '',
 		'Then reply with the same JSON for these cases only. For the others your verdict stays.'
 	].filter(x => x).join('\n');
+}
+
+/**
+ * AI-123: a reply that nobody can read is not asked for once more as a whole: a long one gets the same slip again. (Seen in a
+ * real run: three replies of 7000 tokens each, none could be read, and 27 minutes of tries counted for nothing.)
+ * `reply`: how the JSON looks; `isLast`: nothing is left after these.
+ */
+export function partAgain({ ids, isLast, broken, printed, reply }: { readonly ids: readonly string[]; readonly isLast: boolean; readonly broken: readonly string[]; readonly printed: ReadonlyMap<string, readonly IPrinted[]>; readonly reply?: string }): string {
+	return [
+		reply !== undefined ? 'Your reply could not be read as JSON, or only parts of it. What could be read counts. Give the others in small parts.' : '',
+		`Give your verdict now for these cases only: ${ids.join(', ')}. ${isLast ? '' : 'You are asked for the others after that. '}${printedIn(ids, printed)} A case that you have not tried yet you try now, or you say why it cannot be tried.`,
+		broken.length ? `These entries of your reply were no JSON. Give each of them again, whole:\n${broken.map(b => `- ${oneLine(b, 160)}`).join('\n')}` : '',
+		isLast ? 'What you found wrong that no case is about, and have not said in a reply that could be read, belongs in it too.' : '',
+		reply ?? '',
+		'Reply with this JSON for the cases named here only, with nothing before or after it.'
+	].filter(x => x).join('\n');
+}
+
+/** AI-123: why a case is not checked whose verdict nobody could read, with what its try printed: the user can look at that. */
+export function unreadWhy(id: string, printed: ReadonlyMap<string, readonly IPrinted[]>, ended?: string): string {
+	const last = printed.get(id)?.at(-1)?.now.trim();
+	return `${ended ? `The check ended before it came to this: ${ended}` : 'What the check said about this could not be read'}${last ? `. Its command printed: ${oneLine(cutMiddle(last, 300))}` : ''}`;
 }
 
 export interface IFinding extends IWrong {

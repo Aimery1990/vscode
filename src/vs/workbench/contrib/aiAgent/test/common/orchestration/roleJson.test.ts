@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { listsIn, mendedJson, roleJsonIn } from '../../../common/orchestration/roleJson.js';
+import { entriesIn, listsIn, mendedJson, roleJsonIn } from '../../../common/orchestration/roleJson.js';
 
 suite('AI-07 the JSON of a role\'s reply', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -86,6 +86,24 @@ suite('AI-07 the JSON of a role\'s reply', () => {
 		assert.strictEqual(listsOf(`{"right":[${right}],"wrong":[]} No: {"right":[],"wrong":[${wrong}]} {`), undefined);
 		for (const none of ['It is fine.', '{"case":"1.1"}', '"right": []', '{"right":[', `{"right":[${right}],"wrong":[]},"others":[{"what":"x"}]`]) {
 			assert.strictEqual(listsIn(none, KEYS, 'case'), undefined, none);
+		}
+	});
+
+	test('AI-123: single entries count only when it is certain which list they are of', () => {
+		const of = { right: '', wrong: 'what', not_tried: 'why' };
+		const read = (t: string) => entriesIn(t, of, 'case');
+		const [a, b, w, n] = [{ case: '1.1', quote: 'a' }, { case: '1.2', quote: 'b' }, { case: '2.1', what: 'It is blue' }, { case: '3.1', why: 'no net' }];
+		const [A, B, W, N] = [a, b, w, n].map(x => JSON.stringify(x));
+		// (the name of a list has a slip: what is said to be wrong is never taken for right)
+		assert.deepStrictEqual(read(`{"right":[${A},${B}],wrong:[${W}],"not_tried":[${N}]}`), { right: [a, b], wrong: [w], not_tried: [n] });
+		assert.deepStrictEqual(read(`{"right":[${A}],wrong:[${B}]}`), { right: [a] });
+		assert.deepStrictEqual(read(`{"right":[${A} and ${B}]}`), { right: [a] });
+		assert.strictEqual(read(`{"right":[${W}]}`), undefined);
+		// (said twice: the last list of what is right counts, and a case in two lists is in none)
+		assert.deepStrictEqual(read(`{"right":[${A}],"wrong":[]} No: {"right":[${B}],"wrong":[${W}]}`), { right: [b], wrong: [w] });
+		assert.strictEqual(read(`{"right":[],"wrong":[{"case":"1.1","what":"x"}]} No: {"right":[${A}],"wrong":[]}`), undefined);
+		for (const none of ['', 'It is fine.', A, '{"right":[{"case":"1.1","quote":"a']) {
+			assert.strictEqual(read(none), undefined, none);
 		}
 	});
 });
