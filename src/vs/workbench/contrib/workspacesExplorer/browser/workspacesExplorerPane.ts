@@ -3,7 +3,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType, getActiveDocument, getActiveElement, getWindow, isHTMLInputElement } from '../../../../base/browser/dom.js';
-import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
+import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
+import { readRepository } from '../common/gitFolder.js';
+import { checkGitRemote, GitSetupError, IGitReport } from '../common/gitRemote.js';
+import { GitRemoteSection } from './gitRemoteSection.js';
+import { IWorkspaceGitChoice, WorkspaceGitStep } from './workspaceGitStep.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
@@ -3989,6 +3995,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 	}
 
+	private localGit(): ILocalGitService {
+		return this.instantiationService.invokeFunction(accessor => accessor.get(ILocalGitService));
+	}
+
+	/** UI-267: "Test & Verify Git" without an address: the repository the folder is in. */
+	private async describeLocalGit(folder: URI): Promise<IGitReport> {
+		const local = await readRepository(this.localGit(), folder);
+		const root = local.kind === 'inside' ? local.root : folder;
+		const facts = local.kind === 'inside' ? await readRepository(this.localGit(), root) : local;
+		return {
+			kind: 'info', text: facts.kind === 'root'
+				? `No address is filled in. The folder is in the Git repository ${root.fsPath} (${facts.branch ? `branch '${facts.branch}'` : 'no branch'}, ${facts.remote ? `remote ${facts.remote}` : 'no remote address'}).`
+				: 'No address is filled in, and the folder is not in a Git repository. The ticket will be created without Git.'
+		};
+	}
+
 	/**
 	 * Dedicated Modal for Creating a New Workspace
 	 */
@@ -4018,6 +4040,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 		overlay.style.zIndex = '10000';
 		overlay.style.padding = '20px';
 
+		// Closing the dialog stops a download that is still running (what it has made is removed). A finished one stays.
+		const closeDialog = () => {
+			gitStep.stop();
+			overlay.remove();
+			if (gitStep.cloned) {
+				this.notificationService.info(`No workspace was created. The downloaded repository is in ${gitStep.cloned.fsPath}.`);
+			}
+		};
+
 		const modal = append(overlay, $('.create-resource-modal'));
 		modal.style.width = '100%';
 		modal.style.maxWidth = '680px';
@@ -4043,19 +4074,21 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const modalTitle = append(modalHeader, $('div', { style: 'font-weight: 600; font-size: 14.5px; color: var(--vscode-textLink-foreground); display: flex; align-items: center; gap: 8px;' }));
 		append(modalTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.rootFolder)));
 		append(modalTitle, $('span', {}, 'Create New Workspace'));
+		const stepLabel = append(modalTitle, $('span', { style: 'font-weight: 400; font-size: 11.5px; color: var(--vscode-descriptionForeground);' }));
 
 		const closeIcon = append(modalHeader, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
 		closeIcon.style.cursor = 'pointer';
 		closeIcon.style.fontSize = '14px';
 		closeIcon.style.opacity = '0.7';
-		closeIcon.onclick = () => overlay.remove();
+		closeIcon.onclick = () => closeDialog();
 
-		// Scrollable Body Container
+		// Scrollable Body Containers: step 1 (Git) and step 2 (the workspace)
+		const gitBody = append(modal, $('.modal-body', { style: 'flex: 1; min-height: 0; overflow-y: auto; padding-right: 8px;' }));
 		const modalBody = append(modal, $('.modal-body'));
 		modalBody.style.flex = '1';
 		modalBody.style.minHeight = '0';
 		modalBody.style.overflowY = 'auto';
-		modalBody.style.display = 'flex';
+		modalBody.style.display = 'none';
 		modalBody.style.flexDirection = 'column';
 		modalBody.style.gap = '16px';
 		modalBody.style.paddingRight = '8px';
@@ -4106,12 +4139,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 			wsIdInput.value = rawCode ? `${rawCode}-0000` : '';
 		};
 
-		nameInput.oninput = () => {
+		const nameChanged = () => {
 			const cleanName = nameInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
 			if (cleanName.length >= 3 && !codeInput.dataset.userEdited) {
 				codeInput.value = cleanName.slice(0, 5);
 			}
 			updateWsId();
+		};
+		nameInput.oninput = () => {
+			nameInput.dataset.userEdited = 'true';
+			nameChanged();
 		};
 
 		codeInput.oninput = () => {
@@ -4160,6 +4197,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 				}
 			}
 		};
+
+		// CI-324: with Git, the folder of the repository is the workspace: shown, not asked again
+		const folderBox = append(modalBody, $('.form-group.workspace-folder-box', { style: 'display: none;' }));
+		append(folderBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Workspace Folder (the Git repository):'));
+		const folderText = append(folderBox, $('div', { style: 'font-size: 11.5px; overflow-wrap: anywhere; user-select: text;' }));
 
 		// Description Input (Full width, multi-line textarea)
 		const descBox = append(modalBody, $('.form-group'));
@@ -4474,173 +4516,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 		};
 
-		// Git Configuration Section (Collapsible, Default Collapsed)
-		const gitBox = append(modalBody, $('.form-group', { style: 'background: var(--anyag-dlg-sunken); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px;' }));
-
-		const gitHeaderRow = append(gitBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;' }));
-		const gitTitle = append(gitHeaderRow, $('div', { style: 'font-size: 11.5px; opacity: 0.9; font-weight: 600; display: flex; align-items: center; gap: 6px;' }));
-		const gitChevron = append(gitTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronRight)));
-		gitChevron.style.fontSize = '12px';
-		gitChevron.style.transition = 'transform 0.15s ease';
-		append(gitTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.sourceControl)));
-		append(gitTitle, $('span', {}, 'Git Repository & Branch Binding (Optional)'));
-
-		const gitToggleHint = append(gitHeaderRow, $('span', { style: 'font-size: 10.5px; color: var(--vscode-textLink-foreground);' }, 'Configure Git...'));
-
-		const gitContent = append(gitBox, $('div', { style: 'display: none; flex-direction: column; gap: 10px; margin-top: 4px; border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 6%, transparent); padding-top: 10px;' }));
-
-		let isGitExpanded = false;
-		gitHeaderRow.onclick = () => {
-			isGitExpanded = !isGitExpanded;
-			gitContent.style.display = isGitExpanded ? 'flex' : 'none';
-			gitChevron.className = ThemeIcon.asClassName(isGitExpanded ? Codicon.chevronDown : Codicon.chevronRight);
-			gitToggleHint.textContent = isGitExpanded ? 'Collapse' : 'Configure Git...';
-		};
-
-		// Git Remote URL Input
-		const gitRemoteRow = append(gitContent, $('div'));
-		append(gitRemoteRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Git Remote URL (e.g. GitHub / GitLab repository URL):'));
-		const gitRemoteInput = append(gitRemoteRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
-		})) as HTMLInputElement;
-		gitRemoteInput.placeholder = 'e.g. git@github.com:org/repo.git or https://github.com/org/repo.git';
-
-		// Target Branch Input
-		const gitBranchRow = append(gitContent, $('div'));
-		append(gitBranchRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Target Branch:'));
-		const gitBranchInput = append(gitBranchRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
-		})) as HTMLInputElement;
-		gitBranchInput.placeholder = 'e.g. main, master, feature/workspace-setup (leave blank for default)';
-
-		// Test & Diagnostic Row
-		const gitActionRow = append(gitContent, $('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px;' }));
-		const testGitBtn = append(gitActionRow, $('button', {
-			style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important; color: var(--vscode-textLink-foreground) !important; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent) !important; outline: none; transition: all 0.15s ease;'
-		})) as HTMLButtonElement;
-		testGitBtn.onmouseenter = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 18%, transparent) !important'; };
-		testGitBtn.onmouseleave = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important'; };
-		append(testGitBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.plug)));
-		append(testGitBtn, $('span', {}, 'Test & Verify Git'));
-
-		const gitStatusBadge = append(gitActionRow, $('div', {
-			style: 'font-size: 11px; padding: 4px 8px; border-radius: 4px; display: none; align-items: center; gap: 6px; flex: 1; word-break: break-word;'
-		}));
-
-		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
-		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
-		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); color: inherit; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent);';
-
-		let lastGitDiagnosticText = '';
-
-		testGitBtn.onclick = async () => {
-			testGitBtn.disabled = true;
-			testGitBtn.style.opacity = '0.6';
-			gitStatusBadge.style.display = 'flex';
-			gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent)';
-			gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
-			gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 30%, transparent)';
-			gitStatusBadge.textContent = 'Verifying Git repository & branch...';
-			copyDiagnosticBtn.style.display = 'none';
-
-			try {
-				const remoteUrl = gitRemoteInput.value.trim();
-				const targetBranch = gitBranchInput.value.trim();
-
-				let curr = selectedPathUri || (pathInput.value.trim() ? URI.file(pathInput.value.trim()) : undefined);
-				let foundGitUri: URI | undefined = undefined;
-				if (curr) {
-					while (curr.path !== '/' && curr.path !== '\\' && curr.path !== '.') {
-						const checkGit = URI.joinPath(curr, '.git');
-						if (await this.fileService.exists(checkGit)) {
-							foundGitUri = checkGit;
-							break;
-						}
-						const parent = dirname(curr);
-						if (parent.path === curr.path) { break; }
-						curr = parent;
-					}
-				}
-
-				let branchName = 'main';
-				const hasLocalGit = !!foundGitUri;
-				let gitConfigRemote = '';
-
-				if (foundGitUri) {
-					try {
-						const headUri = URI.joinPath(foundGitUri, 'HEAD');
-						if (await this.fileService.exists(headUri)) {
-							const headContent = (await this.fileService.readFile(headUri)).value.toString().trim();
-							if (headContent.startsWith('ref: refs/heads/')) {
-								branchName = headContent.replace('ref: refs/heads/', '').trim();
-							}
-						}
-					} catch { }
-
-					try {
-						const configUri = URI.joinPath(foundGitUri, 'config');
-						if (await this.fileService.exists(configUri)) {
-							const configContent = (await this.fileService.readFile(configUri)).value.toString();
-							const match = configContent.match(/url\s*=\s*(.+)/);
-							if (match && match[1]) {
-								gitConfigRemote = match[1].trim();
-							}
-						}
-					} catch { }
-				}
-
-				const desiredBranch = targetBranch || branchName;
-				const isBranchAligned = !targetBranch || targetBranch === branchName;
-
-				if (hasLocalGit) {
-					if (isBranchAligned) {
-						gitStatusBadge.style.backgroundColor = 'rgba(52, 211, 153, 0.15)';
-						gitStatusBadge.style.color = 'color-mix(in srgb, #34d399 var(--anyag-dlg-hue), var(--vscode-foreground))';
-						gitStatusBadge.style.border = '1px solid rgba(52, 211, 153, 0.35)';
-						gitStatusBadge.textContent = `Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
-						lastGitDiagnosticText = `Git Verification Success:\n- Path: ${curr?.fsPath || 'Local'}\n- Active Branch: ${branchName}\n- Remote URL: ${remoteUrl || gitConfigRemote || 'None'}\n- Status: OK / Aligned`;
-					} else {
-						gitStatusBadge.style.backgroundColor = 'rgba(251, 146, 60, 0.15)';
-						gitStatusBadge.style.color = 'color-mix(in srgb, #fb923c var(--anyag-dlg-hue), var(--vscode-foreground))';
-						gitStatusBadge.style.border = '1px solid rgba(251, 146, 60, 0.35)';
-						gitStatusBadge.textContent = `Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
-						lastGitDiagnosticText = `Git Branch Alert:\n- Local Active Branch: ${branchName}\n- Desired Target Branch: ${targetBranch}\n- Status: Target branch differs from current active branch.`;
-						copyDiagnosticBtn.style.display = 'inline-flex';
-					}
-				} else if (remoteUrl) {
-					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 15%, transparent)';
-					gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
-					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent)';
-					gitStatusBadge.textContent = `Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
-					lastGitDiagnosticText = `Remote Git Configured:\n- Remote URL: ${remoteUrl}\n- Target Branch: ${desiredBranch}\n- Status: Ready to track/clone`;
-				} else {
-					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-foreground) 5%, transparent)';
-					gitStatusBadge.style.color = 'var(--vscode-foreground)';
-					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent)';
-					gitStatusBadge.textContent = `No local .git repository found at target path. Workspace will be initialized as standard directory.`;
-					lastGitDiagnosticText = `No Git Repository:\n- Path: ${curr?.fsPath || 'Not selected'}\n- Note: Leave blank if Git tracking is not required for this workspace.`;
-					copyDiagnosticBtn.style.display = 'inline-flex';
-				}
-			} catch (err) {
-				gitStatusBadge.style.backgroundColor = 'rgba(248, 113, 113, 0.15)';
-				gitStatusBadge.style.color = 'var(--vscode-errorForeground)';
-				gitStatusBadge.style.border = '1px solid rgba(248, 113, 113, 0.35)';
-				gitStatusBadge.textContent = `Git Check Error: ${(err as Error | undefined)?.message || err}`;
-				lastGitDiagnosticText = `Git Check Error:\n- Error Details: ${(err as Error | undefined)?.stack || (err as Error | undefined)?.message || err}`;
-				copyDiagnosticBtn.style.display = 'inline-flex';
-			} finally {
-				testGitBtn.disabled = false;
-				testGitBtn.style.opacity = '1';
-			}
-		};
-
-		copyDiagnosticBtn.onclick = () => {
-			if (lastGitDiagnosticText) {
-				this.clipboardService.writeText(lastGitDiagnosticText).then(() => showCopied(copyDiagnosticBtn), () => showCopied(copyDiagnosticBtn, false));
-				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
-			}
-		};
-
 		// Ticket Type Prompt (Pre-populated)
 		const typePromptBox = append(modalBody, $('.form-group'));
 		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Ticket Type Prompt (Workspace Rules):'));
@@ -4671,14 +4546,68 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'padding: 6px 16px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); color: var(--vscode-button-secondaryForeground);'
 		}));
 		cancelBtn.innerText = 'Cancel';
-		cancelBtn.onclick = () => overlay.remove();
+		cancelBtn.onclick = () => closeDialog();
 
+		const backBtn = append(actionsRow, $('button.monaco-button', {
+			style: 'display: none; padding: 6px 16px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); color: var(--vscode-button-secondaryForeground);'
+		}));
+		backBtn.innerText = 'Back';
+		const nextBtn = append(actionsRow, $<HTMLButtonElement>('button.monaco-button', {
+			style: 'padding: 7px 18px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-background, #007acc); color: var(--vscode-button-foreground, #ffffff); border: none; font-weight: 600;'
+		}));
 		const submitBtn = append(actionsRow, $('button.monaco-button', {
 			style: 'padding: 7px 18px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-background, #007acc); color: var(--vscode-button-foreground, #ffffff); border: none; font-weight: 600;'
 		}));
 		submitBtn.innerText = 'Create Workspace';
 
-		submitBtn.onclick = async () => {
+		let gitChoice: IWorkspaceGitChoice = {};
+		const gitStep = new WorkspaceGitStep(gitBody, {
+			fileService: this.fileService,
+			git: this.localGit(),
+			isWorkspaceFolder: folder => this.workspacesExplorerService.isWorkspaceFolder(folder),
+			pickFolder: async title => (await this.fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title }))?.[0],
+			copy: text => this.clipboardService.writeText(text),
+			onDidChangeNext: text => { nextBtn.textContent = text; }
+		});
+		const showStep = (step: 1 | 2) => {
+			stepLabel.textContent = step === 1 ? 'Step 1 of 2: Git' : 'Step 2 of 2: Workspace';
+			gitBody.style.display = nextBtn.style.display = step === 1 ? '' : 'none';
+			modalBody.style.display = step === 2 ? 'flex' : 'none';
+			backBtn.style.display = submitBtn.style.display = step === 2 ? '' : 'none';
+		};
+		showStep(1);
+		backBtn.onclick = () => showStep(1);
+		nextBtn.onclick = async () => {
+			const text = nextBtn.textContent;
+			nextBtn.disabled = true;
+			nextBtn.style.opacity = '0.7';
+			nextBtn.textContent = text === 'Clone and Continue' ? 'Cloning...' : text;
+			const choice = await gitStep.next();
+			nextBtn.disabled = false;
+			nextBtn.style.opacity = '1';
+			if (nextBtn.textContent === 'Cloning...') {
+				nextBtn.textContent = text;
+			}
+			if (!choice || !overlay.isConnected) {
+				return;
+			}
+			gitChoice = choice;
+			pathBox.style.display = choice.folder ? 'none' : '';
+			folderBox.style.display = choice.folder ? '' : 'none';
+			folderText.textContent = choice.folder?.fsPath ?? '';
+			if (choice.folder && !nameInput.dataset.userEdited) {
+				nameInput.value = choice.name ?? basename(choice.folder);
+				nameChanged();
+			}
+			if (choice.isWorkspace) {
+				await create();
+				return;
+			}
+			showStep(2);
+			nameInput.focus();
+		};
+
+		const create = async () => {
 			const name = nameInput.value.trim();
 			if (!name) {
 				this.notificationService.warn('Please enter a workspace name.');
@@ -4688,19 +4617,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const pathStr = pathInput.value.trim();
 			const parentUri = selectedPathUri || (pathStr ? URI.file(pathStr) : undefined);
 
-			if (!parentUri) {
+			if (!parentUri && !gitChoice.folder) {
 				this.notificationService.warn('Please select or specify a valid location path.');
 				return;
 			}
 
-			const gitRepoUrl = gitRemoteInput.value.trim();
-			const originalBtnHtml = submitBtn.innerHTML;
 			const btn = submitBtn as HTMLButtonElement;
-			if (gitRepoUrl) {
-				btn.disabled = true;
-				btn.style.opacity = '0.7';
-				btn.textContent = 'Cloning Git Repository & Initializing...';
-			}
+			btn.disabled = true;
+			btn.style.opacity = '0.7';
 
 			try {
 				const wsCode = codeInput.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -4709,6 +4633,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					title: titleInput.value.trim() || name,
 					workspaceId: wsIdInput.value.trim() || (wsCode ? `${wsCode}-0000` : undefined),
 					targetParentUri: parentUri,
+					workspaceFolderUri: gitChoice.folder,
 					description: descInput.value.trim(),
 					code: wsCode,
 					type: 'workspace',
@@ -4719,8 +4644,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 					attachments: selectedAttachments.length > 0 ? selectedAttachments : undefined,
 					typePrompt: typePromptInput.value.trim() || undefined,
 					ticketPrompt: ticketPromptInput.value.trim() || undefined,
-					gitRepoUrl: gitRepoUrl || undefined,
-					gitBranch: gitBranchInput.value.trim() || undefined
+					gitRemoteUrl: gitChoice.remote,
+					gitBranch: gitChoice.branch
 				});
 
 				mainWindow.document.removeEventListener('click', wsLinkClickListener);
@@ -4745,10 +4670,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 			} catch (err) {
 				btn.disabled = false;
 				btn.style.opacity = '1';
-				btn.innerHTML = originalBtnHtml;
 				this.notificationService.error(`Failed to create workspace: ${(err as Error | undefined)?.message || err}`);
 			}
 		};
+		submitBtn.onclick = () => create();
 	}
 
 	/**
@@ -4800,7 +4725,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// Set once the document click listener (closing the dropdowns) is registered below
 		const docClickListener: { current?: (e: MouseEvent) => void } = {};
+		const cloning: { value?: CancellationTokenSource } = {}; // UI-267: closing stops a download that is still running
 		const removeOverlay = () => {
+			cloning.value?.dispose(true);
+			gitSection.stop();
 			if (docClickListener.current) {
 				mainWindow.document.removeEventListener('click', docClickListener.current);
 			}
@@ -5263,170 +5191,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'display: inline-block; padding: 4px 12px; border-radius: 4px; font-size: 11px; font-weight: 600; background: rgba(129, 140, 248, 0.18); color: color-mix(in srgb, #818cf8 var(--anyag-dlg-hue), var(--vscode-foreground)); border: 1px solid rgba(129, 140, 248, 0.4);'
 		}, 'Todo'));
 
-		// Git Configuration Section (Collapsible, Default Collapsed and Hidden unless schema contains git primitive)
-		const gitBox = append(modalBody, $('.form-group', { style: 'background: var(--anyag-dlg-sunken); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border-radius: 8px; padding: 10px 14px; display: none; flex-direction: column; gap: 8px;' }));
-
-		const gitHeaderRow = append(gitBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;' }));
-		const gitTitle = append(gitHeaderRow, $('div', { style: 'font-size: 11.5px; opacity: 0.9; font-weight: 600; display: flex; align-items: center; gap: 6px;' }));
-		const gitChevron = append(gitTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronRight)));
-		gitChevron.style.fontSize = '12px';
-		gitChevron.style.transition = 'transform 0.15s ease';
-		append(gitTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.sourceControl)));
-		append(gitTitle, $('span', {}, 'Git Repository & Branch Binding (Optional)'));
-
-		const gitToggleHint = append(gitHeaderRow, $('span', { style: 'font-size: 10.5px; color: var(--vscode-textLink-foreground);' }, 'Configure Git...'));
-
-		const gitContent = append(gitBox, $('div', { style: 'display: none; flex-direction: column; gap: 10px; margin-top: 4px; border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 6%, transparent); padding-top: 10px;' }));
-
-		let isGitExpanded = false;
-		gitHeaderRow.onclick = () => {
-			isGitExpanded = !isGitExpanded;
-			gitContent.style.display = isGitExpanded ? 'flex' : 'none';
-			gitChevron.className = ThemeIcon.asClassName(isGitExpanded ? Codicon.chevronDown : Codicon.chevronRight);
-			gitToggleHint.textContent = isGitExpanded ? 'Collapse' : 'Configure Git...';
-		};
-
-		// Git Remote URL Input
-		const gitRemoteRow = append(gitContent, $('div'));
-		append(gitRemoteRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Git Remote URL (Leave blank to inherit parent repository):'));
-		const gitRemoteInput = append(gitRemoteRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
-		})) as HTMLInputElement;
-		gitRemoteInput.placeholder = 'e.g. git@github.com:org/repo.git or https://github.com/org/repo.git';
-
-		// Target Branch Input
-		const gitBranchRow = append(gitContent, $('div'));
-		append(gitBranchRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Target Branch:'));
-		const gitBranchInput = append(gitBranchRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
-		})) as HTMLInputElement;
-		gitBranchInput.placeholder = 'e.g. main, master, feature/user-auth (leave blank for default)';
-
-		// Test & Diagnostic Row
-		const gitActionRow = append(gitContent, $('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px;' }));
-		const testGitBtn = append(gitActionRow, $('button', {
-			style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important; color: var(--vscode-textLink-foreground) !important; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent) !important; outline: none; transition: all 0.15s ease;'
-		})) as HTMLButtonElement;
-		testGitBtn.onmouseenter = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 18%, transparent) !important'; };
-		testGitBtn.onmouseleave = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important'; };
-		append(testGitBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.plug)));
-		append(testGitBtn, $('span', {}, 'Test & Verify Git'));
-
-		const gitStatusBadge = append(gitActionRow, $('div', {
-			style: 'font-size: 11px; padding: 4px 8px; border-radius: 4px; display: none; align-items: center; gap: 6px; flex: 1; word-break: break-word;'
-		}));
-
-		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
-		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
-		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); color: inherit; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent);';
-
-		let lastGitDiagnosticText = '';
-
-		testGitBtn.onclick = async () => {
-			testGitBtn.disabled = true;
-			testGitBtn.style.opacity = '0.6';
-			gitStatusBadge.style.display = 'flex';
-			gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent)';
-			gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
-			gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 30%, transparent)';
-			gitStatusBadge.textContent = 'Verifying Git repository & branch...';
-			copyDiagnosticBtn.style.display = 'none';
-
-			try {
-				const remoteUrl = gitRemoteInput.value.trim();
-				const targetBranch = gitBranchInput.value.trim();
-
-				let curr = targetUri;
-				let foundGitUri: URI | undefined = undefined;
-				while (curr.path !== '/' && curr.path !== '\\' && curr.path !== '.') {
-					const checkGit = URI.joinPath(curr, '.git');
-					if (await this.fileService.exists(checkGit)) {
-						foundGitUri = checkGit;
-						break;
-					}
-					const parent = dirname(curr);
-					if (parent.path === curr.path) { break; }
-					curr = parent;
-				}
-
-				let branchName = 'main';
-				const hasLocalGit = !!foundGitUri;
-				let gitConfigRemote = '';
-
-				if (foundGitUri) {
-					try {
-						const headUri = URI.joinPath(foundGitUri, 'HEAD');
-						if (await this.fileService.exists(headUri)) {
-							const headContent = (await this.fileService.readFile(headUri)).value.toString().trim();
-							if (headContent.startsWith('ref: refs/heads/')) {
-								branchName = headContent.replace('ref: refs/heads/', '').trim();
-							}
-						}
-					} catch { }
-
-					try {
-						const configUri = URI.joinPath(foundGitUri, 'config');
-						if (await this.fileService.exists(configUri)) {
-							const configContent = (await this.fileService.readFile(configUri)).value.toString();
-							const match = configContent.match(/url\s*=\s*(.+)/);
-							if (match && match[1]) {
-								gitConfigRemote = match[1].trim();
-							}
-						}
-					} catch { }
-				}
-
-				const desiredBranch = targetBranch || branchName;
-				const isBranchAligned = !targetBranch || targetBranch === branchName;
-
-				if (hasLocalGit) {
-					if (isBranchAligned) {
-						gitStatusBadge.style.backgroundColor = 'rgba(52, 211, 153, 0.15)';
-						gitStatusBadge.style.color = 'color-mix(in srgb, #34d399 var(--anyag-dlg-hue), var(--vscode-foreground))';
-						gitStatusBadge.style.border = '1px solid rgba(52, 211, 153, 0.35)';
-						gitStatusBadge.textContent = `Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
-						lastGitDiagnosticText = `Git Verification Success:\n- Path: ${targetUri.fsPath}\n- Active Branch: ${branchName}\n- Remote URL: ${remoteUrl || gitConfigRemote || 'None'}\n- Status: OK / Aligned`;
-					} else {
-						gitStatusBadge.style.backgroundColor = 'rgba(251, 146, 60, 0.15)';
-						gitStatusBadge.style.color = 'color-mix(in srgb, #fb923c var(--anyag-dlg-hue), var(--vscode-foreground))';
-						gitStatusBadge.style.border = '1px solid rgba(251, 146, 60, 0.35)';
-						gitStatusBadge.textContent = `Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
-						lastGitDiagnosticText = `Git Branch Alert:\n- Local Active Branch: ${branchName}\n- Desired Target Branch: ${targetBranch}\n- Status: Target branch differs from current active branch.`;
-						copyDiagnosticBtn.style.display = 'inline-flex';
-					}
-				} else if (remoteUrl) {
-					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 15%, transparent)';
-					gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
-					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent)';
-					gitStatusBadge.textContent = `Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
-					lastGitDiagnosticText = `Remote Git Configured:\n- Remote URL: ${remoteUrl}\n- Target Branch: ${desiredBranch}\n- Status: Ready to track/clone`;
-				} else {
-					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-foreground) 5%, transparent)';
-					gitStatusBadge.style.color = 'var(--vscode-foreground)';
-					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent)';
-					gitStatusBadge.textContent = `No local .git repository found at this path. Entity will be created as standard workspace ticket folder.`;
-					lastGitDiagnosticText = `No Git Repository:\n- Path: ${targetUri.fsPath}\n- Note: Leave blank if Git tracking is not required for this folder.`;
-					copyDiagnosticBtn.style.display = 'inline-flex';
-				}
-			} catch (err) {
-				gitStatusBadge.style.backgroundColor = 'rgba(248, 113, 113, 0.15)';
-				gitStatusBadge.style.color = 'var(--vscode-errorForeground)';
-				gitStatusBadge.style.border = '1px solid rgba(248, 113, 113, 0.35)';
-				gitStatusBadge.textContent = `Git Check Error: ${(err as Error | undefined)?.message || err}`;
-				lastGitDiagnosticText = `Git Check Error:\n- Error Details: ${(err as Error | undefined)?.stack || (err as Error | undefined)?.message || err}`;
-				copyDiagnosticBtn.style.display = 'inline-flex';
-			} finally {
-				testGitBtn.disabled = false;
-				testGitBtn.style.opacity = '1';
-			}
-		};
-
-		copyDiagnosticBtn.onclick = () => {
-			if (lastGitDiagnosticText) {
-				this.clipboardService.writeText(lastGitDiagnosticText).then(() => showCopied(copyDiagnosticBtn), () => showCopied(copyDiagnosticBtn, false));
-				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
-			}
-		};
+		// Git Configuration Section (collapsed at first; hidden unless the template has a git component)
+		const gitSection = new GitRemoteSection(modalBody, {
+			remoteLabel: 'Git Remote URL (Leave blank to inherit parent repository):',
+			branchPlaceholder: 'e.g. main, master, feature/user-auth (leave blank for default)',
+			check: (url, branch, token) => url ? checkGitRemote(this.localGit(), url, branch, token) : this.describeLocalGit(targetUri),
+			describeTarget: async () => ({ text: 'Create will download the repository into the folder of the new ticket.', attention: false }),
+			copy: text => this.clipboardService.writeText(text)
+		});
+		gitSection.element.style.display = 'none';
 
 		// Custom Fields Box for Custom Modules
 		const customFieldsBox = append(modalBody, $('.custom-fields-box', { style: 'display: flex; flex-direction: column; gap: 10px; margin-top: 8px;' }));
@@ -5862,18 +5635,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			// Git Section Visibility: Only displayed when module schema contains a 'git' primitive field!
 			const hasGitField = !!(matchingModule && matchingModule.fields && matchingModule.fields.some(f => f.type === 'git'));
-			gitBox.style.display = hasGitField ? 'flex' : 'none';
+			gitSection.element.style.display = hasGitField ? '' : 'none';
 			if (hasGitField) {
 				const gitField = matchingModule!.fields!.find(f => f.type === 'git');
-				if (gitField?.gitRemoteUrl && !gitRemoteInput.value) {
-					gitRemoteInput.value = gitField.gitRemoteUrl;
-				}
-				if (gitField?.gitBranch && !gitBranchInput.value) {
-					gitBranchInput.value = gitField.gitBranch;
-				}
+				gitSection.setDefaults(gitField?.gitRemoteUrl, gitField?.gitBranch);
 			} else {
-				gitRemoteInput.value = '';
-				gitBranchInput.value = '';
+				gitSection.clear();
 			}
 
 			if (matchingModule && matchingModule.fields && matchingModule.fields.length > 0) {
@@ -6644,8 +6411,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				}
 			}
 
-			const gitRepoUrl = gitRemoteInput.value.trim();
-			const originalBtnHtml = submitBtn.innerHTML;
+			const gitRepoUrl = gitSection.url;
+			const gitCancellation = cloning.value = new CancellationTokenSource();
+			const originalBtnText = submitBtn.textContent;
 			const btn = submitBtn as HTMLButtonElement;
 			if (gitRepoUrl) {
 				btn.disabled = true;
@@ -6936,7 +6704,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 					linkTo: selectedLinkTickets.length > 0 ? selectedLinkTickets.join(', ') : undefined,
 					attachments: undefined,
 					gitRepoUrl: gitRepoUrl || undefined,
-					gitBranch: gitBranchInput.value.trim() || undefined,
+					gitBranch: gitSection.branch || undefined,
+					gitCancellationToken: gitCancellation.token,
 					customMetadata,
 					// This dialog is the only place where Freestyle tickets may be created
 					allowFreestyle: isFreestyleTicketType(selectedType)
@@ -7012,7 +6781,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 			} catch (err) {
 				btn.disabled = false;
 				btn.style.opacity = '1';
-				btn.innerHTML = originalBtnHtml;
+				btn.textContent = originalBtnText; // (innerHTML is refused by the window: the button stayed as it was)
+				if (err instanceof GitSetupError) {
+					gitSection.showReport(err.report);
+					return;
+				}
+				if (isCancellationError(err)) {
+					return;
+				}
 				this.notificationService.error(`Failed to create entity: ${(err as Error | undefined)?.message || err}`);
 			}
 		};
