@@ -4024,21 +4024,52 @@ export class MainWorkspaceViewPane extends ViewPane {
 		});
 		const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
 		const commits = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`;
+		const notIncluded = (repositories: readonly string[]) => repositories.length ? `\nNot included, because they are Git repositories of their own: ${repositories.join(', ')}.` : '';
+		// CI-325: done at once; only a failure opens the dialog, with git's own text
+		const add = new Action('git_add', 'Add', ThemeIcon.asClassName(Codicon.add), true, async () => {
+			const working = this.notificationService.status(`Adding ${name}...`);
+			try {
+				const made = await service.add(repository, item);
+				this.notificationService.info((made.files > 0 ? `Added ${files(made.files)}. Use Commit to save ${made.files === 1 ? 'it' : 'them'}.`
+					: made.before > 0 ? `Nothing new to add: ${files(made.before)} ${made.before === 1 ? 'is' : 'are'} added already. Use Commit to save ${made.before === 1 ? 'it' : 'them'}.`
+						: made.ignored ? 'Git leaves this out (.gitignore), so it cannot be added.' : 'No changes to add: everything here is committed already.') + notIncluded(made.otherRepositories));
+			} catch (err) {
+				open(`Add ${name}`, Codicon.add, 'Adding...', async () => { throw err; });
+			} finally {
+				working.close();
+			}
+		});
+		add.tooltip = whole ? 'Choose all changes of this workspace for the next commit' : 'Choose the changes of this item for the next commit';
 		const commit = new Action('git_commit', 'Commit...', ThemeIcon.asClassName(Codicon.gitCommit), true, async () => open(`Commit ${name}`, Codicon.gitCommit, 'Reading the changes...', async () => {
 			const changes = await service.getChanges(repository, item);
-			const others = changes.otherRepositories.length ? `\nNot included, because they are Git repositories of their own: ${changes.otherRepositories.join(', ')}.` : '';
+			const others = notIncluded(changes.otherRepositories);
 			if (changes.files.length === 0) {
 				return { text: (changes.ignored ? 'Git leaves this out (.gitignore), so it cannot be committed.' : 'No changes: everything here is committed already.') + others };
 			}
-			return {
-				text: `Only ${whole ? 'the files of this workspace' : `the files of ${name}`} are committed: ${files(changes.files.length)}, on ${changes.branch ? `the branch '${changes.branch}'` : 'no branch'}. Commit saves them in the repository on this computer; Push sends them to the server.${others}`,
+			const added = changes.files.filter(f => f.added), later = added.filter(f => f.changedAfterAdd).length, left = changes.files.length - added.length;
+			const place = changes.branch ? `on the branch '${changes.branch}'` : 'on no branch', explain = 'Commit saves them in the repository on this computer; Push sends them to the server.';
+			const kinds = { new: 'New', changed: 'Changed', deleted: 'Deleted' };
+			const question = {
 				message: `Update ${name}`,
-				list: { title: 'Files:', lines: changes.files.map(f => ({ kind: f.kind === 'new' ? 'New' : f.kind === 'deleted' ? 'Deleted' : 'Changed', label: f.path })) },
 				button: 'Commit',
-				run: async (message, token) => {
+				run: async (message: string, token: CancellationToken) => {
 					const made = await service.commit(repository, item, message, token);
 					return `Committed ${files(made.files)} (${made.id}). Not on the server yet: use Push.`;
 				}
+			};
+			if (added.length > 0) {
+				return {
+					...question,
+					text: `Only the ${files(added.length)} you added ${added.length === 1 ? 'is' : 'are'} committed, ${place}. ${explain}`
+						+ (left ? `\nNot added, so not committed: ${files(left)} with changes. Use Add first to include ${left === 1 ? 'it' : 'them'}.` : '')
+						+ (later ? `\nChanged again after Add: ${files(later)}. The later changes are not committed; use Add again to include them.` : '') + others,
+					list: { title: 'Added files:', lines: added.map(f => ({ kind: kinds[f.added ?? f.kind], label: f.changedAfterAdd ? `${f.path} (changed after Add)` : f.path })) }
+				};
+			}
+			return {
+				...question,
+				text: `Only ${whole ? 'the files of this workspace' : `the files of ${name}`} are committed: ${files(changes.files.length)}, ${place}. ${explain}${others}`,
+				list: { title: 'Files:', lines: changes.files.map(f => ({ kind: kinds[f.kind], label: f.path })) }
 			};
 		}));
 		commit.tooltip = whole ? 'Commit all changes of this workspace' : 'Commit the changes of this item only';
@@ -4060,7 +4091,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}));
 		push.tooltip = 'Push all commits of the current branch (Git cannot push a single folder)';
 		if (!whole) {
-			return [commit, push];
+			return [add, commit, push];
 		}
 		const pull = new Action('git_pull', 'Pull', ThemeIcon.asClassName(Codicon.repoPull), true, async () => open('Pull', Codicon.repoPull, 'Pulling from the server...', async token => {
 			const count = await service.pull(repository, workspace, token);
@@ -4071,7 +4102,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return count > 0 ? `Pulled ${commits(count)}.` : 'Nothing to pull: this workspace has everything the server has.';
 		}));
 		pull.tooltip = 'Take the new commits of the server';
-		return [commit, push, pull];
+		return [add, commit, push, pull];
 	}
 
 	private localGit(): ILocalGitService {
