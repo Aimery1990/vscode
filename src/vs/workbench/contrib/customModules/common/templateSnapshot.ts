@@ -421,11 +421,11 @@ const VALUE_SETTING_ALIASES: Record<string, ReadonlyArray<readonly [string, Sett
 	],
 	tts: [['text', 'defaultContent'], ['displayText', 'ttsDisplayText']],
 	browser: [['url', 'defaultUrl']],
-	table: [['columns', 'tableColumns'], ['dbEngine', 'tableDbEngine'], ['dbPath', 'tableDbPath'], ['tableName', 'tableDbTableName'], ['sqlQuery', 'tableSqlQuery']]
+	table: [['columns', 'tableColumns'], ['dbEngine', 'tableDbEngine'], ['dbPath', 'tableDbPath'], ['tableName', 'tableDbTableName'], ['dbTables', 'tableDbTables'], ['dbDrafts', 'tableDbDrafts'], ['sqlQuery', 'tableSqlQuery']]
 };
 
 /** Ticket value properties that are run results / state, never settings. */
-const VALUE_RESULT_KEYS = new Set(['output', 'result', 'exitCode', 'durationMs', 'history', 'content', 'interpolatedCode', 'checkLastResult', 'rows', 'sqlOutput', 'prompt']);
+const VALUE_RESULT_KEYS = new Set(['output', 'result', 'exitCode', 'durationMs', 'history', 'content', 'interpolatedCode', 'checkLastResult', 'rows', 'rowsFrom', 'sqlOutput', 'prompt']);
 
 /** Components whose ticket value is the plain value itself (its template default is `defaultContent`). */
 const PLAIN_VALUE_TYPES = new Set(['text', 'textarea', 'select', 'single_select', 'multiselect', 'tags', 'number', 'date', 'time', 'datetime',

@@ -11,6 +11,7 @@ import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, ITo
 import { ICustomModulesService } from '../../common/customModules.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { STATUS_CATEGORIES } from '../../../workspacesExplorer/common/workspaceLifecycle.js';
+import { isNetworkAddress, isServerDatabase, safeDatabaseTarget } from '../../../../../platform/databases/common/databaseAddress.js';
 import { CustomFieldType, ICustomField, ICustomModule, IActionButton, IStatusDefinition, DEFAULT_STATUS_DEFINITIONS, normalizeFieldType } from '../../../entityPersistence/common/entityPersistence.js';
 import { resolveDefaultModel } from '../../../agentsManager/common/agentsManager.js';
 import { getTemplateNameClashError } from '../../common/templateNameClash.js';
@@ -737,11 +738,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								},
 								tableDbPath: {
 									type: 'string',
-									description: 'Optional SQLite database file path (.db / .sqlite) if type is \'table\'. The table\'s tableAutoWriteDb ("Write changes to the database automatically", in config) defaults to false: a new Data Table card is saved unchecked, so every change asks the user before writing; set true only when the user asks for automatic writes.'
+									description: 'Optional SQLite database file path (.db / .sqlite) if type is \'table\'. Never the address of a database server: the user connects the card to PostgreSQL, MySQL or MariaDB in its connection settings. The table\'s tableAutoWriteDb ("Write changes to the database automatically", in config) defaults to false: a new Data Table card is saved unchecked, so every change asks the user before writing; set true only when the user asks for automatic writes.'
 								},
 								tableDbTableName: {
 									type: 'string',
-									description: 'Optional target SQLite table name if type is \'table\'.'
+									description: 'Optional target table name (SQLite, or the connected server) if type is \'table\'.'
 								},
 								tableRows: {
 									type: 'array',
@@ -1058,22 +1059,26 @@ export class GenerateCustomModuleTool implements IToolImpl {
 
 					if (fieldType === 'table') {
 						// CI-150: the author's "In-Ticket JSON Only" (engine 'none') is a setting of the template: kept
-						cleanField.tableDbEngine = cleanField.tableDbEngine === 'none' ? 'none' : 'sqlite';
-						if (f.tableDbPath !== undefined) {
+						cleanField.tableDbEngine = cleanField.tableDbEngine || 'sqlite';
+						if (f.tableDbPath !== undefined && safeDatabaseTarget(String(f.tableDbPath).trim()) !== cleanField.tableDbPath) {
+							// CI-316: only the user connects a card to a database server (or changes that)
+							if (isNetworkAddress(String(f.tableDbPath)) || isServerDatabase(cleanField.tableDbPath)) {
+								return toolError(`${where}: 'tableDbPath' can only be a SQLite file here. A Data Table is connected to a database server (PostgreSQL, MySQL, MariaDB) by the user, in the connection settings of the card. Leave tableDbPath out and tell the user. Nothing was saved.`);
+							}
 							cleanField.tableDbPath = String(f.tableDbPath).trim();
 						} else if (!cleanField.tableDbPath) {
 							cleanField.tableDbPath = '';
 						}
 						if (f.tableDbTableName !== undefined) {
 							cleanField.tableDbTableName = String(f.tableDbTableName).trim();
-						} else if (!cleanField.tableDbTableName) {
+						} else if (!cleanField.tableDbTableName && !isServerDatabase(cleanField.tableDbPath)) {
 							cleanField.tableDbTableName = fieldId.toLowerCase().replace(/[^a-z0-9_]/g, '_');
 						}
 						if (Array.isArray(f.tableColumns) && f.tableColumns.length > 0) {
 							cleanField.tableColumns = f.tableColumns.map((col: IGenerateTableColumnParameter, cIdx: number) => ({
 								id: (col.id || `col_${cIdx + 1}`).trim(),
 								name: String(col.name || `column_${cIdx + 1}`).trim(),
-								dataType: String(col.dataType || 'TEXT').toUpperCase().trim(),
+								dataType: isServerDatabase(cleanField.tableDbPath) ? String(col.dataType || 'TEXT').trim() : String(col.dataType || 'TEXT').toUpperCase().trim(),
 								primaryKey: Boolean(col.primaryKey)
 							}));
 						} else if (!cleanField.tableColumns || cleanField.tableColumns.length === 0) {

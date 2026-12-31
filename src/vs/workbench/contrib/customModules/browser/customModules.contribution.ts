@@ -22,6 +22,8 @@ import { ICustomModulesService } from '../common/customModules.js';
 import { CustomModulesService } from './customModulesService.js';
 import { ICredentialVaultService } from '../common/credentialVault.js';
 import { CredentialVaultService } from './credentialVaultService.js';
+import { IDatabaseConnectionsService } from '../common/databaseConnections.js';
+import { DatabaseConnectionsService } from './databaseConnectionsService.js';
 import { CustomModulesPane, CustomModulesViewPaneId } from './customModulesPane.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
@@ -35,6 +37,7 @@ import { ComponentDetailEditorInput } from './componentDetailEditorInput.js';
 // 1. Register Singleton Service
 registerSingleton(ICustomModulesService, CustomModulesService, InstantiationType.Delayed);
 registerSingleton(ICredentialVaultService, CredentialVaultService, InstantiationType.Delayed);
+registerSingleton(IDatabaseConnectionsService, DatabaseConnectionsService, InstantiationType.Delayed);
 
 export { customModulesViewIcon };
 

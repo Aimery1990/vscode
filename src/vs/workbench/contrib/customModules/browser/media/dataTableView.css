@@ -1,0 +1,428 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* CI-316: the Data Table card with a database server or several tables, and its two windows. Boxes whose content is
+ * loaded have a fixed height, so the page never moves while something is read. */
+
+.db-dialog-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 100001;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(0, 0, 0, 0.5);
+	font-family: var(--vscode-font-family);
+	font-size: 12.5px;
+}
+.db-dialog {
+	width: 640px;
+	max-width: calc(100vw - 32px);
+	max-height: calc(100vh - 32px);
+}
+.db-dialog > .acc-dialog-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 14px 16px;
+	overflow-y: auto;
+}
+.db-form {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	height: 354px;
+	flex-shrink: 0;
+}
+.db-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.db-row > .acc-input,
+.db-row > .db-grow {
+	flex: 1 1 0;
+	min-width: 0 !important;
+}
+.db-row > .acc-btn {
+	flex-shrink: 0;
+}
+.db-port {
+	width: 90px;
+}
+.db-ssl {
+	width: 220px;
+}
+.db-dialog .acc-input {
+	width: 100%;
+}
+.db-dialog .acc-input:disabled {
+	opacity: 0.5;
+}
+.db-note {
+	min-height: 16px;
+	line-height: 16px;
+	font-size: 11.5px;
+	color: var(--acc-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.db-note.db-row {
+	justify-content: space-between;
+}
+.db-note .acc-link {
+	flex-shrink: 0;
+}
+.db-tables-dialog .db-note {
+	white-space: nowrap;
+}
+.db-result {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	box-sizing: border-box;
+	height: 84px;
+	flex-shrink: 0;
+	padding: 8px 10px;
+	overflow: auto;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: var(--acc-field-bg);
+	color: var(--acc-muted);
+}
+.db-result-text {
+	flex: 1;
+	min-width: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	line-height: 1.45;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.db-result[data-state='ok'] {
+	color: var(--acc-success);
+}
+.db-result[data-state='error'] {
+	color: var(--vscode-errorForeground);
+}
+.db-tables-dialog .db-result {
+	height: 58px;
+}
+.db-table-list {
+	height: 300px;
+	flex-shrink: 0;
+	overflow-y: auto;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: var(--acc-field-bg);
+}
+.db-table-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 10px;
+	cursor: pointer;
+}
+.db-table-row:hover {
+	background: var(--acc-hover);
+}
+.db-table-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--monaco-monospace-font, monospace);
+}
+.db-table-row .acc-pill,
+.dt-relation .acc-pill {
+	min-width: 44px;
+	justify-content: center;
+	text-transform: none;
+}
+.db-empty {
+	padding: 16px;
+	text-align: center;
+	color: var(--acc-muted);
+}
+
+/* ---------------- the card ---------------- */
+.dt-view {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	font-size: 12px;
+	color: var(--acc-fg);
+}
+.dt-section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 6px;
+	background: rgba(15, 23, 42, 0.55);
+	border: 1px solid rgba(20, 184, 166, 0.3);
+}
+.dt-section.dt-sql {
+	border-color: rgba(56, 189, 248, 0.3);
+}
+.dt-section.dt-columns,
+.dt-section.dt-data {
+	background: rgba(0, 0, 0, 0.22);
+	border-color: rgba(255, 255, 255, 0.1);
+}
+.vs .dt-section,
+.vs .dt-section.dt-columns,
+.vs .dt-section.dt-data {
+	background: var(--acc-field-bg);
+}
+.dt-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px 8px;
+	min-height: 26px;
+}
+/* one line that never wraps: its texts get shorter, so the height stays whatever buttons it has */
+.dt-line {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	height: 26px;
+	white-space: nowrap;
+}
+.dt-line > .dt-line {
+	flex-shrink: 0;
+}
+.dt-title {
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: #2dd4bf;
+}
+.vs .dt-title {
+	color: #0f766e;
+}
+.dt-spacer {
+	flex: 1;
+}
+.dt-target {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--monaco-monospace-font, monospace);
+}
+.dt-head > .dt-target {
+	flex: 1 1 170px;
+}
+.dt-head > .dt-status {
+	flex: 1 1 260px;
+}
+.dt-head label {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	cursor: pointer;
+}
+.dt-status {
+	height: 17px;
+	line-height: 17px;
+	font-size: 11.5px;
+	color: var(--acc-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex: 1;
+	min-width: 0;
+}
+.dt-status[data-state='error'] {
+	color: var(--vscode-errorForeground);
+}
+.dt-status[data-state='warning'] {
+	color: var(--acc-warning);
+}
+.dt-relations {
+	height: 92px;
+	overflow-y: auto;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: rgba(0, 0, 0, 0.2);
+}
+.dt-relation {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 3px 8px;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+}
+.dt-relation .db-table-name {
+	cursor: default;
+}
+.dt-sql-text {
+	box-sizing: border-box;
+	width: 100%;
+	height: 96px;
+	min-height: 60px;
+	resize: vertical;
+	padding: 8px 10px;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--vscode-input-foreground, var(--acc-fg));
+	background: var(--acc-field-bg);
+	border: 1px solid rgba(56, 189, 248, 0.35);
+	border-radius: var(--acc-radius-sm);
+	outline: none;
+}
+.dt-sql-text:focus {
+	border-color: var(--acc-focus);
+}
+.dt-chips {
+	max-height: 52px;
+	overflow-y: auto;
+}
+.dt-column-list {
+	height: 190px;
+	overflow-y: auto;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: rgba(0, 0, 0, 0.2);
+}
+.dt-column {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 8px;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+}
+.dt-column > .acc-input {
+	height: 24px;
+	flex: 1 1 142px;
+}
+.dt-column > .acc-input:disabled {
+	opacity: 0.75;
+}
+.dt-view .acc-btn {
+	flex-shrink: 0;
+}
+.dt-line .acc-select-wrap {
+	flex: 0 1 230px;
+	min-width: 80px;
+}
+.dt-line .acc-select-wrap.dt-page-size {
+	flex: 0 0 104px;
+}
+.dt-line .acc-select {
+	height: 26px;
+}
+.dt-grid {
+	height: 320px;
+	overflow: auto;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: rgba(0, 0, 0, 0.26);
+}
+.vs .dt-grid,
+.vs .dt-column-list,
+.vs .dt-relations {
+	background: var(--acc-bg);
+}
+.dt-grid > .db-result {
+	height: 100%;
+	border: none;
+	background: none;
+}
+.dt-grid table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 11.5px;
+	text-align: left;
+}
+.dt-grid th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	padding: 5px 8px;
+	white-space: nowrap;
+	font-weight: 600;
+	background: color-mix(in srgb, rgb(20, 184, 166) 16%, var(--vscode-editor-background, #1e1e1e));
+}
+.dt-grid th .dt-type {
+	margin-left: 5px;
+	font-size: 9.5px;
+	color: #5eead4;
+}
+.vs .dt-grid th .dt-type {
+	color: #0f766e;
+}
+.dt-grid td {
+	box-sizing: border-box;
+	height: 26px;
+	padding: 2px 8px;
+	max-width: 320px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	border-top: 1px solid rgba(128, 128, 128, 0.15);
+	border-right: 1px solid rgba(128, 128, 128, 0.12);
+	user-select: text;
+	-webkit-user-select: text;
+}
+.dt-grid td.dt-null {
+	color: var(--acc-muted);
+	font-style: italic;
+}
+.dt-grid td.dt-changed {
+	background: rgba(245, 158, 11, 0.16);
+}
+.dt-grid tr.dt-deleted td {
+	text-decoration: line-through;
+	opacity: 0.6;
+}
+.dt-grid tr.dt-new td {
+	background: rgba(16, 185, 129, 0.12);
+}
+.dt-grid td input[type='text'] {
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 60px;
+	height: 21px;
+	padding: 0 5px;
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	outline: none;
+}
+.dt-grid td input[type='text']:focus {
+	border-color: var(--acc-focus);
+	background: var(--acc-field-bg);
+}
+.dt-grid td input[aria-invalid='true'] {
+	border-color: var(--vscode-errorForeground);
+}
+.dt-pending {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px 10px;
+	border-radius: 6px;
+	color: var(--acc-warning);
+	background: color-mix(in srgb, var(--acc-warning) 14%, transparent);
+	border: 1px solid color-mix(in srgb, var(--acc-warning) 45%, transparent);
+}
+.dt-pending pre {
+	max-height: 180px;
+	margin: 0;
+	overflow: auto;
+	color: var(--acc-fg);
+	font-size: 11px;
+}

@@ -71,6 +71,8 @@ import { reconcileTtsSelection, ttsAccountOf, ttsAllowsCustomModelId, ttsFormats
 import { MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsMissingAccountLabel, ttsModelLabel, ttsTargetOf } from '../common/ttsCardSettings.js';
 import { openComponentDetail } from './componentDetailEditorInput.js';
 import { ISqliteSqlLogOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { isServerDatabase, SERVER_DATABASES } from '../../../../platform/databases/common/databaseAddress.js';
+import { changeDataTableConnection, changeDataTableTables, DataTableView, IDataTableHost, IDataTableMemory, IDataTableState, newDataTableMemory, savedDataTables, usesDataTableView } from './dataTableView.js';
 import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from './pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
@@ -763,6 +765,86 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		return fullAiAgentRunForNode(nodeRec, text);
 	}
 
+	private _designerSqlLog(field: ICustomField, action: string, beforeColumns?: ISqliteSqlLogOptions['beforeColumns']): ISqliteSqlLogOptions {
+		const moduleId = this.input instanceof CustomModuleSchemaEditorInput ? this.input.moduleId : '';
+		const freestyle = /^freestyle-component::(.+)::[^:]+$/.exec(moduleId);
+		if (freestyle) {
+			return { ticketUri: URI.parse(freestyle[1]), actor: 'User', component: field.label || field.id, action: `${action} (component settings)`, beforeColumns };
+		}
+		const templateName = this.input instanceof CustomModuleSchemaEditorInput ? (this.input.moduleName || moduleId) : '';
+		return { actor: 'User', component: field.label || field.id, action, beforeColumns, source: templateName ? `Template designer, template "${templateName}"` : 'Template designer' };
+	}
+
+	/** CI-316: what was read from the database, per card, while this designer is open. The rows never go into the template. */
+	private readonly _dataTables = new Map<string, { readonly memory: IDataTableMemory; shown?: Pick<IDataTableState, 'dbPath' | 'columns' | 'rows' | 'rowsFrom' | 'lastSynced'> }>();
+
+	/** CI-316: a Data Table component of this designer for the shared view (dataTableView.ts). */
+	private _dataTableHost(field: ICustomField, referenceTokens: () => string[], redraw: () => void): IDataTableHost {
+		const cardKey = `${this._activeModule?.id ?? ''}::${field.id}`;
+		const kept = this._dataTables.get(cardKey) ?? { memory: newDataTableMemory() };
+		this._dataTables.set(cardKey, kept);
+		const shown = kept.shown?.dbPath === (field.tableDbPath ?? '') ? kept.shown : undefined;
+		const state: IDataTableState = {
+			dbPath: field.tableDbPath ?? '',
+			dbEngine: field.tableDbEngine ?? 'sqlite',
+			drafts: field.tableDbDrafts,
+			tables: field.tableDbTables ?? (field.tableDbTableName ? [{ name: field.tableDbTableName, kind: 'table' }] : []),
+			columns: shown?.columns ?? field.tableColumns ?? [],
+			rows: shown?.rows ?? [],
+			rowsFrom: shown?.rowsFrom,
+			sqlQuery: field.tableSqlQuery ?? '',
+			sqlOutput: field.debugSqlOutput ?? '',
+			autoSyncDb: Boolean(field.tableAutoSyncDb),
+			pageSize: field.tablePageSize && field.tablePageSize > 0 ? field.tablePageSize : 10,
+			pendingDbWrites: [],
+			lastSynced: shown?.lastSynced
+		};
+		const workspaceUri = this._workspaceUri || (this.input instanceof CustomModuleSchemaEditorInput ? this.input.workspaceUri : undefined);
+		return {
+			state,
+			memory: kept.memory,
+			label: field.label || field.id,
+			baseUri: workspaceUri,
+			rowsReadOnlyReason: 'Look only here: rows are changed on the ticket page.',
+			autoWriteDb: {
+				get: () => effectiveTableAutoWriteDb(field.tableAutoWriteDb),
+				set: on => { field.tableAutoWriteDb = on; this._syncDraft(); }
+			},
+			save: options => {
+				kept.shown = { dbPath: state.dbPath, columns: state.columns, rows: state.rows, rowsFrom: state.rowsFrom, lastSynced: state.lastSynced };
+				field.tableDbPath = state.dbPath;
+				field.tableDbEngine = state.dbEngine;
+				field.tableDbDrafts = state.drafts;
+				field.tableDbTables = savedDataTables(state);
+				field.tableDbTableName = state.tables[0]?.name ?? '';
+				if (state.rowsFrom !== 'sql' && state.columns.length > 0) {
+					field.tableColumns = state.columns;
+				}
+				field.tableRows = [];
+				field.tableSqlQuery = state.sqlQuery;
+				field.debugSqlOutput = state.sqlOutput;
+				field.tableAutoSyncDb = state.autoSyncDb;
+				field.tablePageSize = state.pageSize;
+				this._syncDraft();
+				if (!options?.typing) {
+					void this._persistCurrentModule();
+				}
+			},
+			operate: async (options, action) => {
+				const runtime = this._instantiationService.invokeFunction(accessor => {
+					try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+				});
+				return runtime
+					? runtime.executeSqliteTableOperation({ workspaceUri, dbPath: state.dbPath, ...options, sqlLog: this._designerSqlLog(field, action) })
+					: { success: false, dbPath: state.dbPath, tableName: options.tableName, action: options.action, error: 'The database can not be read here.' };
+			},
+			referenceTokens,
+			resolveReferences: async sql => this._interpolateSchemaReferences(sql, field, this._activeModule?.fields ?? [field], await this._getHydratedWorkflowRuntimeContext()),
+			setUnsaved: () => { },
+			redraw
+		};
+	}
+
 	private _syncDraft(immediate: boolean = false): void {
 		if (this.input instanceof CustomModuleSchemaEditorInput && this._activeModule) {
 			this.input.draftModule = this._activeModule;
@@ -848,7 +930,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					delete f.lastPromptCheck;
 					delete f.debugSqlOutput;
 					delete (f as IRuntimeCustomField).debugOutput;
-					if (f.type === 'table' && (f.tableDbEngine || 'sqlite') === 'sqlite' && f.tableDbPath && f.tableDbPath.trim()) {
+					if (f.type === 'table' && f.tableDbEngine !== 'none' && f.tableDbPath && f.tableDbPath.trim()) {
 						// Never persist transient SQLite database rows or partial SELECT results into template .yaml files
 						f.tableRows = [];
 					}
@@ -2098,7 +2180,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			delete (clonedField as IRuntimeCustomField).lastExecutedAt;
 			delete (clonedField as IRuntimeCustomField).lastExecutionExitCode;
 			delete (clonedField as IRuntimeCustomField).lastAiAgentRun;
-			if (clonedField.type === 'table' && (clonedField.tableDbEngine || 'sqlite') === 'sqlite' && clonedField.tableDbPath && clonedField.tableDbPath.trim()) {
+			if (clonedField.type === 'table' && clonedField.tableDbEngine !== 'none' && clonedField.tableDbPath && clonedField.tableDbPath.trim()) {
 				clonedField.tableRows = [];
 			}
 
@@ -2166,7 +2248,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			delete (newField as IRuntimeCustomField).lastExecutedAt;
 			delete (newField as IRuntimeCustomField).lastExecutionExitCode;
 			delete (newField as IRuntimeCustomField).lastAiAgentRun;
-			if (newField.type === 'table' && (newField.tableDbEngine || 'sqlite') === 'sqlite' && newField.tableDbPath && newField.tableDbPath.trim()) {
+			if (newField.type === 'table' && newField.tableDbEngine !== 'none' && newField.tableDbPath && newField.tableDbPath.trim()) {
 				newField.tableRows = [];
 			}
 
@@ -12007,7 +12089,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					updateTabVisibility();
 				}
 
-				if (field.type === 'table') {
+				// CI-316: a card with a database server or several tables has its own view; the SQLite card below opens the same
+				// connection settings and table list
+				const dataTableHost = field.type === 'table' ? this._dataTableHost(field, () => getReferenceTokensForField(field).map(t => t.label), () => renderCanvas(new Set([field.id]))) : undefined;
+				if (dataTableHost && usesDataTableView(field.tableDbPath, field.tableDbTables)) {
+					const box = append(fieldCard, $('div', { style: 'margin-top: 4px;' }));
+					this._instantiationService.createInstance(DataTableView, box, dataTableHost);
+				} else if (dataTableHost) {
 					if (!Array.isArray(field.tableColumns) || field.tableColumns.length === 0) {
 						const ts = Date.now();
 						field.tableColumns = [
@@ -12664,15 +12752,25 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					})) as HTMLSelectElement;
 					[
 						{ value: 'sqlite', label: 'SQLite (.sqlite / .db)' },
+						...SERVER_DATABASES.map(d => ({ value: d.kind, label: d.label })),
 						{ value: 'none', label: 'In-Ticket JSON Only' }
 					].forEach(eng => {
 						const opt = append(engineSelect, $('option', { value: eng.value }, eng.label)) as HTMLOptionElement;
 						if ((field.tableDbEngine || 'sqlite') === eng.value) { opt.selected = true; }
 					});
-					engineSelect.onchange = () => {
+					engineSelect.onchange = async () => {
+						const server = SERVER_DATABASES.find(d => d.kind === engineSelect.value);
+						if (server) {
+							if (!await changeDataTableConnection(this._instantiationService, dataTableHost, server.kind)) {
+								engineSelect.value = field.tableDbEngine || 'sqlite';
+							}
+							return;
+						}
 						field.tableDbEngine = engineSelect.value as 'sqlite' | 'none';
 						this._syncDraft();
 					};
+					const connectionBtn = append(dbPathRow, accIconButton(Codicon.gear, 'Connection settings', { 'data-dt': 'connection' }));
+					connectionBtn.onclick = () => { void changeDataTableConnection(this._instantiationService, dataTableHost); };
 
 					const dbPathInp = append(dbPathRow, $('input.monaco-inputbox', {
 						type: 'text',
@@ -12712,6 +12810,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.35); background: #141c24; color: #7dd3fc; font-weight: 600; cursor: pointer; min-width: 185px;',
 						title: 'Choose an existing table in this SQLite database, select "+ Create New Table", or select "Use or create by INPUTS parameter" (e.g. {table name})'
 					})) as HTMLSelectElement;
+
+					const moreTablesBtn = append(dbTableRow, accButton('Add Tables or Views', 'secondary', { small: true, icon: Codicon.add, attrs: { title: 'Several tables and views of this database on one card; the SQL can join them', 'data-dt': 'tables' } }));
+					moreTablesBtn.onclick = () => {
+						if (!field.tableDbPath?.trim()) {
+							this.notificationService.warn('Choose a SQLite file first.');
+							return;
+						}
+						void changeDataTableTables(this._instantiationService, dataTableHost);
+					};
 
 					const tblNameWrapper = append(dbTableRow, $('div.prompt-input-container', {
 						style: 'flex: 1; min-width: 150px; position: relative;'
@@ -12946,15 +13053,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 					// CI-134: the template designer changes a database outside any ticket: its statements go into the SQL Change Log
 					// (the component settings of a Freestyle ticket, `freestyle-component::<ticket>::<field>`, log into that ticket)
-					const designerSqlLog = (action: string, beforeColumns?: ISqliteSqlLogOptions['beforeColumns']): ISqliteSqlLogOptions => {
-						const moduleId = this.input instanceof CustomModuleSchemaEditorInput ? this.input.moduleId : '';
-						const freestyle = /^freestyle-component::(.+)::[^:]+$/.exec(moduleId);
-						if (freestyle) {
-							return { ticketUri: URI.parse(freestyle[1]), actor: 'User', component: field.label || field.id, action: `${action} (component settings)`, beforeColumns };
-						}
-						const templateName = this.input instanceof CustomModuleSchemaEditorInput ? (this.input.moduleName || moduleId) : '';
-						return { actor: 'User', component: field.label || field.id, action, beforeColumns, source: templateName ? `Template designer, template "${templateName}"` : 'Template designer' };
-					};
+					const designerSqlLog = (action: string, beforeColumns?: ISqliteSqlLogOptions['beforeColumns']) => this._designerSqlLog(field, action, beforeColumns);
 					const sqlLoggedNote = (res: ISqliteTableOperationResult): string =>
 						res.sqlLoggedTo ? ` Statements logged in ${res.sqlLoggedTo.kind === 'ticket' ? 'the ticket work log' : 'the SQL Change Log'}.` : '';
 
@@ -18637,7 +18736,10 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				}
 			} else if (f.type === 'table') {
 				lines.push(`- **Database Engine**: \`${f.tableDbEngine || 'sqlite'}\``);
-				lines.push(`- **SQLite File Path**: \`${f.tableDbPath || '(default workspace database)'}\``);
+				lines.push(isServerDatabase(f.tableDbPath) ? `- **Database Server**: \`${f.tableDbPath}\`` : `- **SQLite File Path**: \`${f.tableDbPath || '(default workspace database)'}\``);
+				if (f.tableDbTables?.length) {
+					lines.push(`- **Tables And Views**: ${f.tableDbTables.map(t => `\`${t.name}\` (${t.kind})`).join(', ')}`);
+				}
 				lines.push(`- **Target Table Name / Parameter**: \`${f.tableDbTableName || '(not set)'}\``);
 				lines.push(`- **Create Empty Table If Missing**: \`${!!f.tableAutoSyncDb}\``);
 				lines.push(`- **Write Changes To The Database Automatically**: \`${effectiveTableAutoWriteDb(f.tableAutoWriteDb)}\``);
@@ -18661,7 +18763,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 						return `  "${cName}" ${cType}${cPk}`;
 					}).join(',\n');
 					lines.push('');
-					lines.push('- **Equivalent SQLite Table DDL**:');
+					lines.push(`- **Equivalent ${isServerDatabase(f.tableDbPath) ? '' : 'SQLite '}Table DDL**:`);
 					lines.push('```sql');
 					lines.push(`CREATE TABLE IF NOT EXISTS "${tblNameForDdl}" (\n${ddlCols}\n);`);
 					lines.push('```');

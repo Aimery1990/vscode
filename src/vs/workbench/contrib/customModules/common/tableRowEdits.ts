@@ -2,9 +2,12 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ServerDatabaseKind } from '../../../../platform/databases/common/databaseAddress.js';
+import { columnValueKind, quoteServerIdent, quoteServerTable } from '../../../../platform/databases/common/sqlDialect.js';
 import { CREDENTIAL_MASK } from './credentialVault.js';
 import { looksLikeSecretVariableName } from './browserCredentials.js';
 import { ISqlStatementRecord, ISqlTableColumn, normalizeTableColumnType, quoteSqlIdent } from './tableSqlLog.js';
+import { serverCellInput, serverEmptyInsert, serverPlaceholder } from './serverTableSql.js';
 
 /**
  * CI-133: rows of the Data Table card are edited by hand again. The edits are staged on the card; "Save changes" turns
@@ -60,6 +63,8 @@ export interface ITableRowStatement {
 	readonly params: readonly unknown[];
 	/** Column names of the parameters (masking secret-looking columns in the log). */
 	readonly paramNames: readonly string[];
+	/** CI-316, a database server: the column type of each parameter. */
+	readonly paramTypes?: readonly (string | undefined)[];
 	/** The statement must change exactly this many rows, else the whole change set is rolled back. */
 	readonly expectRows: number;
 	/** e.g. "Row 3" or "New row 1". */
@@ -91,8 +96,8 @@ export function tableCellText(value: unknown): string {
 }
 
 /** Cells of this type can not be edited on the card (binary data). */
-export function isReadOnlyCellType(dataType?: string): boolean {
-	return normalizeTableColumnType(dataType) === 'BLOB';
+export function isReadOnlyCellType(dataType?: string, server?: ServerDatabaseKind): boolean {
+	return server ? columnValueKind(dataType, server) === 'binary' : normalizeTableColumnType(dataType) === 'BLOB';
 }
 
 /** The only INTEGER primary key of a rowid table: SQLite gives a new row its number when the cell is left empty. */
@@ -114,7 +119,10 @@ export type CellInputResult =
  * The value to store for the text typed in a cell, by the column type. Empty text is NULL only when the column takes
  * NULL; in a new row it is left to the database when the column has a default or is the auto-numbered id.
  */
-export function cellInputValue(text: string, col: ISqlTableColumn, key: ITableRowKey, mode: 'insert' | 'update'): CellInputResult {
+export function cellInputValue(text: string, col: ISqlTableColumn, key: ITableRowKey, mode: 'insert' | 'update', server?: ServerDatabaseKind): CellInputResult {
+	if (server) {
+		return serverCellInput(text, col, isKeyColumn(col, key), mode, server);
+	}
 	const name = col.name;
 	const type = normalizeTableColumnType(col.dataType);
 	if (type === 'BLOB') {
@@ -183,7 +191,7 @@ export function cellInputValue(text: string, col: ISqlTableColumn, key: ITableRo
 	}
 }
 
-function whereByKey(change: ITableRowChange, key: ITableRowKey): { sql: string; params: unknown[]; names: string[] } | string {
+function whereByKey(change: ITableRowChange, key: ITableRowKey, quote: (name: string) => string, placeholder: (index: number) => string): { sql: string; params: unknown[]; names: string[] } | string {
 	if (key.kind === 'rowid') {
 		if (typeof change.rowid !== 'number' || !Number.isSafeInteger(change.rowid)) {
 			return `${change.label}: its row id is unknown; click "Query Data" to load the rows again.`;
@@ -197,11 +205,11 @@ function whereByKey(change: ITableRowChange, key: ITableRowKey): { sql: string; 
 		for (const k of key.columns) {
 			const v = change.original?.[k];
 			if (v === undefined || v === null) {
-				parts.push(`${quoteSqlIdent(k)} IS NULL`);
+				parts.push(`${quote(k)} IS NULL`);
 			} else if (typeof v === 'object') {
 				return `${change.label}: the primary key "${k}" has a value that can not be matched safely.`;
 			} else {
-				parts.push(`${quoteSqlIdent(k)} = ?`);
+				parts.push(`${quote(k)} = ${placeholder(params.length)}`);
 				params.push(v);
 				names.push(k);
 			}
@@ -213,26 +221,32 @@ function whereByKey(change: ITableRowChange, key: ITableRowKey): { sql: string; 
 
 /**
  * The statements of a change set: DELETEs first (they free key values), then UPDATEs, then INSERTs. Every UPDATE and
- * DELETE finds its row by the primary key (or the row id) as loaded, and must change exactly one row.
+ * DELETE finds its row by the primary key (or the row id) as loaded, and must change exactly one row. `server` (CI-316):
+ * in the SQL of that database server, with every value as text and its column type.
  */
-export function planTableRowEdits(table: string, columns: readonly ISqlTableColumn[], key: ITableRowKey, changes: readonly ITableRowChange[]): ITableRowEditPlan {
+export function planTableRowEdits(table: string, columns: readonly ISqlTableColumn[], key: ITableRowKey, changes: readonly ITableRowChange[], server?: ServerDatabaseKind): ITableRowEditPlan {
 	const errors: string[] = [];
 	const statements: ITableRowStatement[] = [];
 	const counts = { inserts: 0, updates: 0, deletes: 0 };
 	if (key.kind === 'none') {
 		return { statements, errors: changes.length ? [key.reason || TABLE_ROW_KEY_UNKNOWN_REASON] : [], ...counts };
 	}
-	const tbl = quoteSqlIdent(table);
+	const quote = server ? (name: string) => quoteServerIdent(name, server) : quoteSqlIdent;
+	const placeholder = server ? (index: number) => serverPlaceholder(index + 1, server) : () => '?';
+	const tbl = server ? quoteServerTable(table, server) : quoteSqlIdent(table);
 	const colByName = new Map(columns.map(c => [c.name, c]));
+	const typed = (params: readonly unknown[], names: readonly string[]) => server
+		? { params: params.map(v => v === null || v === undefined ? null : String(v)), paramNames: names, paramTypes: names.map(n => colByName.get(n)?.dataType) }
+		: { params, paramNames: names };
 	const ordered = [...changes.filter(c => c.kind === 'delete'), ...changes.filter(c => c.kind === 'update'), ...changes.filter(c => c.kind === 'insert')];
 	for (const change of ordered) {
 		if (change.kind === 'delete') {
-			const where = whereByKey(change, key);
+			const where = whereByKey(change, key, quote, placeholder);
 			if (typeof where === 'string') {
 				errors.push(where);
 				continue;
 			}
-			statements.push({ sql: `DELETE FROM ${tbl} WHERE ${where.sql}`, params: where.params, paramNames: where.names, expectRows: 1, label: change.label });
+			statements.push({ sql: `DELETE FROM ${tbl} WHERE ${where.sql}`, ...typed(where.params, where.names), expectRows: 1, label: change.label });
 			counts.deletes++;
 		} else if (change.kind === 'update') {
 			const sets: string[] = [];
@@ -244,11 +258,11 @@ export function planTableRowEdits(table: string, columns: readonly ISqlTableColu
 					errors.push(`${change.label}: the column "${name}" is not in the table.`);
 					continue;
 				}
-				const v = cellInputValue(text, col, key, 'update');
+				const v = cellInputValue(text, col, key, 'update', server);
 				if (v.kind === 'error') {
 					errors.push(`${change.label}: ${v.error}`);
 				} else if (v.kind === 'value') {
-					sets.push(`${quoteSqlIdent(name)} = ?`);
+					sets.push(`${quote(name)} = ${placeholder(params.length)}`);
 					params.push(v.value);
 					names.push(name);
 				}
@@ -256,18 +270,18 @@ export function planTableRowEdits(table: string, columns: readonly ISqlTableColu
 			if (!sets.length) {
 				continue;
 			}
-			const where = whereByKey(change, key);
+			const where = whereByKey(change, key, quote, i => placeholder(params.length + i));
 			if (typeof where === 'string') {
 				errors.push(where);
 				continue;
 			}
-			statements.push({ sql: `UPDATE ${tbl} SET ${sets.join(', ')} WHERE ${where.sql}`, params: [...params, ...where.params], paramNames: [...names, ...where.names], expectRows: 1, label: change.label });
+			statements.push({ sql: `UPDATE ${tbl} SET ${sets.join(', ')} WHERE ${where.sql}`, ...typed([...params, ...where.params], [...names, ...where.names]), expectRows: 1, label: change.label });
 			counts.updates++;
 		} else {
 			const cols: string[] = [];
 			const params: unknown[] = [];
 			for (const col of columns) {
-				const v = cellInputValue(change.cells?.[col.name] ?? '', col, key, 'insert');
+				const v = cellInputValue(change.cells?.[col.name] ?? '', col, key, 'insert', server);
 				if (v.kind === 'error') {
 					errors.push(`${change.label}: ${v.error}`);
 				} else if (v.kind === 'value') {
@@ -276,9 +290,9 @@ export function planTableRowEdits(table: string, columns: readonly ISqlTableColu
 				}
 			}
 			const sql = cols.length
-				? `INSERT INTO ${tbl} (${cols.map(quoteSqlIdent).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
-				: `INSERT INTO ${tbl} DEFAULT VALUES`;
-			statements.push({ sql, params, paramNames: cols, expectRows: 1, label: change.label });
+				? `INSERT INTO ${tbl} (${cols.map(quote).join(', ')}) VALUES (${cols.map((_, i) => placeholder(i)).join(', ')})`
+				: server ? serverEmptyInsert(table, server) : `INSERT INTO ${tbl} DEFAULT VALUES`;
+			statements.push({ sql, ...typed(params, cols), expectRows: 1, label: change.label });
 			counts.inserts++;
 		}
 	}

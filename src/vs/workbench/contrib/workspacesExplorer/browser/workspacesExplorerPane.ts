@@ -26,6 +26,7 @@ import { IWorkspacesService } from '../../../../platform/workspaces/common/works
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { countNoun, formatBulkProgress, formatBulkResult, IBulkFailure, IBulkResultMessage } from '../common/bulkActionReport.js';
+import { isServerDatabase } from '../../../../platform/databases/common/databaseAddress.js';
 import { FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -6695,7 +6696,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 								rows: Array.isArray(f.tableRows) ? f.tableRows : [],
 								dbEngine: f.tableDbEngine || 'sqlite',
 								dbPath: f.tableDbPath || '',
-								tableName: f.tableDbTableName || fKey.toLowerCase().replace(/[^a-z0-9_]/g, '_'),
+								tableName: f.tableDbTableName || (isServerDatabase(f.tableDbPath) ? '' : fKey.toLowerCase().replace(/[^a-z0-9_]/g, '_')),
+								...(f.tableDbTables ? { dbTables: f.tableDbTables } : {}),
 								autoSyncDb: Boolean(f.tableAutoSyncDb),
 								sqlQuery: f.tableSqlQuery || '',
 								sqlOutput: f.debugSqlOutput || ''

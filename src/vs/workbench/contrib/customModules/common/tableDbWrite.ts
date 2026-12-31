@@ -2,7 +2,10 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { effectiveTableColumns, ISqlTableColumn, normalizeTableColumnType, planTableHeaderUpdate, quoteSqlIdent, splitSqlStatements, sqlStatementVerb, writingSqlStatements } from './tableSqlLog.js';
+import { effectiveTableColumns, ISqlTableColumn, normalizeTableColumnType, planTableHeaderUpdate, quoteSqlIdent, serverKindOf, splitSqlStatements, sqlStatementVerb, writingSqlStatements } from './tableSqlLog.js';
+import { serverRowsWhere, serverRowWriteStatements } from './serverTableSql.js';
+import { describeDatabaseAddress, parseDatabaseAddress, ServerDatabaseKind } from '../../../../platform/databases/common/databaseAddress.js';
+import { quoteServerTable } from '../../../../platform/databases/common/sqlDialect.js';
 
 /*
  * CI-123: "Write changes to the database automatically" of the Data Table component. When it is on, every change of
@@ -180,22 +183,24 @@ export function buildRowsWhereClause(rows: readonly Record<string, unknown>[], c
 }
 
 function where(tableName: string, dbPath: string): string {
-	const file = String(dbPath || '').split(/[/\\]/).pop();
+	const server = parseDatabaseAddress(dbPath)?.address;
+	const file = server ? describeDatabaseAddress(server) : String(dbPath || '').split(/[/\\]/).pop();
 	return `table '${tableName}'${file ? ` (${file})` : ''}`;
 }
 
 /** The statements of a SQL text that change the database, as their verbs (e.g. ['INSERT', 'UPDATE']). */
-export function writingSqlVerbs(sql: string): string[] {
-	return writingSqlStatements(sql).map(sqlStatementVerb);
+export function writingSqlVerbs(sql: string, server?: ServerDatabaseKind): string[] {
+	return writingSqlStatements(sql, server).map(sqlStatementVerb);
 }
 
 /** A run's SQL statement as a write (undefined when it only reads). */
 export function planSqlStatementDbWrite(sql: string, tableName: string, dbPath: string): ITableDbWritePlan | undefined {
-	const verbs = writingSqlVerbs(sql);
+	const server = serverKindOf(dbPath);
+	const verbs = writingSqlVerbs(sql, server);
 	if (verbs.length === 0) {
 		return undefined;
 	}
-	return { op: 'run_sql', action: 'query', sqlQuery: sql, statements: splitSqlStatements(sql), summary: `Run ${verbs.length} SQL statement(s) that change ${where(tableName, dbPath)}: ${verbs.join(', ')}` };
+	return { op: 'run_sql', action: 'query', sqlQuery: sql, statements: splitSqlStatements(sql, server), summary: `Run ${verbs.length} SQL statement(s) that change ${where(tableName, dbPath)}: ${verbs.join(', ')}` };
 }
 
 /** Columns the rows are written with: the table's columns, else the keys of the rows. */
@@ -242,6 +247,22 @@ export function buildRowWriteStatements(tableName: string, kind: 'insert' | 'ups
 	return out;
 }
 
+/**
+ * CI-316, a database server: the statements that write `rows` into a table with the columns `before` (empty: the table does
+ * not exist and is made from the card's columns). A column the table does not have is added only when a row has a value for it.
+ */
+export function serverTableWriteStatements(table: string, mode: 'insert' | 'upsert', before: readonly ISqlTableColumn[], cardColumns: readonly ISqlTableColumn[], rows: readonly Record<string, unknown>[], server: ServerDatabaseKind): string[] {
+	const wanted = writeColumns([...cardColumns, ...writeColumns([], rows)], rows);
+	const added = before.length === 0 ? wanted : wanted
+		.filter(c => !before.some(b => b.name.toLowerCase() === c.name.toLowerCase()) && rows.some(r => r?.[c.name] !== undefined && r[c.name] !== null && r[c.name] !== ''))
+		.map(c => ({ ...c, primaryKey: false }));
+	const columns = [...before, ...added];
+	return [
+		...(added.length > 0 ? planTableHeaderUpdate(table, before, columns, undefined, server).statements : []),
+		...serverRowWriteStatements(table, mode, columns, rows, server)
+	];
+}
+
 export interface IOperateTableDbWriteInput {
 	readonly op: string;
 	readonly columns: readonly ISqlTableColumn[];
@@ -259,6 +280,8 @@ export interface IOperateTableDbWriteInput {
 	 * The statements then also create the table (rows) or hold the exact column changes (define_columns).
 	 */
 	readonly databaseColumns?: readonly ISqlTableColumn[];
+	/** update_rows: the rows it changed or added. On a database server only these are written: the ticket's other rows may be older than the server's. */
+	readonly updatedRows?: readonly Record<string, unknown>[];
 }
 
 /** The database write an operateTicketTable operation needs; undefined when it does not change the database. */
@@ -267,13 +290,20 @@ export function planOperateTableDbWrite(input: IOperateTableDbWriteInput): ITabl
 	const columns = input.columns.map(c => ({ ...c }));
 	const rows = input.rows.map(r => ({ ...r }));
 	const at = where(tableName, dbPath);
-	const table = quoteSqlIdent(tableName);
+	const server = serverKindOf(dbPath);
+	const table = server ? quoteServerTable(tableName, server) : quoteSqlIdent(tableName);
+	// CI-316: a server knows its own columns (types, key, numbered columns) better than the card
+	const known = input.databaseColumns?.length ? input.databaseColumns : columns;
 	// rows into a table that does not exist yet: create it first (as the runner does)
-	const createFirst = (rowsToWrite: readonly Record<string, unknown>[]): string[] =>
-		input.databaseColumns && input.databaseColumns.length === 0 ? planTableHeaderUpdate(tableName, [], writeColumns(columns, rowsToWrite)).statements : [];
+	const rowStatements = (kind: 'insert' | 'upsert', rowsToWrite: readonly Record<string, unknown>[]): string[] => server
+		? serverTableWriteStatements(tableName, kind, input.databaseColumns ?? columns, columns, rowsToWrite, server)
+		: [
+			...(input.databaseColumns && input.databaseColumns.length === 0 ? planTableHeaderUpdate(tableName, [], writeColumns(columns, rowsToWrite)).statements : []),
+			...buildRowWriteStatements(tableName, kind, columns, rowsToWrite)
+		];
 	switch (op) {
 		case 'define_columns': {
-			const plan = planTableHeaderUpdate(tableName, input.databaseColumns ?? [], columns);
+			const plan = planTableHeaderUpdate(tableName, input.databaseColumns ?? [], columns, undefined, server);
 			return plan.statements.length > 0 || input.databaseColumns === undefined
 				? { op, action: 'update_header', columns, rows: [], statements: plan.statements, summary: `Set the columns of ${at} (${columns.length} column(s))` }
 				: undefined;
@@ -281,18 +311,23 @@ export function planOperateTableDbWrite(input: IOperateTableDbWriteInput): ITabl
 		case 'insert_rows': {
 			const inserted = (input.insertedRows ?? []).filter(r => r && typeof r === 'object').map(r => ({ ...r }));
 			return inserted.length > 0
-				? { op, action: 'insert', columns, rows: inserted, rowCount: inserted.length, statements: [...createFirst(inserted), ...buildRowWriteStatements(tableName, 'insert', columns, inserted)], summary: `Insert ${inserted.length} row(s) into ${at}` }
+				? { op, action: 'insert', columns, rows: inserted, rowCount: inserted.length, statements: rowStatements('insert', inserted), summary: `Insert ${inserted.length} row(s) into ${at}` }
 				: undefined;
 		}
 		case 'set_rows':
 		case 'save_to_sqlite':
-			return { op, action: 'save', columns, rows, rowCount: rows.length, statements: [...createFirst(rows), ...buildRowWriteStatements(tableName, 'upsert', columns, rows)], summary: `Save ${rows.length} row(s) to ${at} (rows with the same key are replaced)` };
+			return { op, action: 'save', columns, rows, rowCount: rows.length, statements: rowStatements('upsert', rows), summary: `Save ${rows.length} row(s) to ${at} (rows with the same key are replaced)` };
 		case 'update_rows':
-		case 'update_in_sqlite':
-			return { op, action: 'update', columns, rows, rowCount: rows.length, statements: [...createFirst(rows), ...buildRowWriteStatements(tableName, 'upsert', columns, rows)], summary: `Update ${at} with ${rows.length} row(s) (matched by the primary key)` };
+		case 'update_in_sqlite': {
+			const changed = server && op === 'update_rows' && input.updatedRows ? input.updatedRows.map(r => ({ ...r })) : rows;
+			return { op, action: 'update', columns, rows: changed, rowCount: changed.length, statements: rowStatements('upsert', changed), summary: `Update ${at} with ${changed.length} row(s) (matched by the primary key)` };
+		}
 		case 'delete_rows': {
 			const deleted = (input.deletedRows ?? []).filter(r => r && typeof r === 'object');
-			const whereClause = buildRowsWhereClause(deleted, columns);
+			const whereClause = server ? serverRowsWhere(deleted, known, server) : buildRowsWhereClause(deleted, columns);
+			if (server && deleted.length > 0 && !whereClause) {
+				throw new Error(`Rows of table '${tableName}' can not be deleted one by one: it has no primary key, so other rows could be deleted too.`);
+			}
 			return whereClause ? { op, action: 'delete_data', whereClause, rowCount: deleted.length, statements: [`DELETE FROM ${table} WHERE ${whereClause}`], summary: `Delete ${deleted.length} row(s) from ${at}` } : undefined;
 		}
 		case 'clear_rows':
@@ -415,7 +450,7 @@ export interface ITableDbWriteChoice {
 /** The parts of a stored table value a run keeps as they are (the ticket's option, waiting writes, page size, last choice). */
 export function keptTableValueOf(value: Record<string, unknown>): Record<string, unknown> {
 	const kept: Record<string, unknown> = {};
-	for (const key of ['autoWriteDb', 'pendingDbWrites', 'pageSize', 'lastDbWrite']) {
+	for (const key of ['autoWriteDb', 'pendingDbWrites', 'pageSize', 'lastDbWrite', 'dbDrafts']) {
 		if (value[key] !== undefined) {
 			kept[key] = value[key];
 		}
