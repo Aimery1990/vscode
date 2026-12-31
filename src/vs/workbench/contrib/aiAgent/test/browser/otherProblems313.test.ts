@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { aiAgentConfigProblems, buildAiAgentTicketValue, effectiveAiAgentConfig, IAiAgentRunRecord, pickAiAgentConfig, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { aiAgentSettingsFromAi } from '../../common/aiAgentCardSettings.js';
-import { IOtherProblem, IOtherProblemsRecord, otherProblemDescription, otherProblemsPlaceOf } from '../../common/otherProblems.js';
+import { IOtherProblem, IOtherProblemsRecord, issueLines, issuesTitle, otherProblemDescription, otherProblemsPlaceOf } from '../../common/otherProblems.js';
 import { withoutRunDetailsForWeb } from '../../../anyagentWeb/common/anyagentWebAiAgent.js';
 import { IProblemTicket, IProblemTicketStore, OtherProblemTickets } from '../../browser/otherProblemTickets.js';
 
@@ -118,9 +118,9 @@ suite('Tickets for other problems (CI-313)', () => {
 		const t = new Tickets('P-1');
 		t.closed.add('/ws/P-1');
 		const r = await host(t).save([problem('a')], undefined);
-		assert.ok(!r!.tickets.length && /protected location\. Found: Title a/.test(r!.notes![0]), JSON.stringify(r));
+		assert.ok(!r!.tickets.length && /protected location\.$/.test(r!.notes![0]) && r!.noTicket?.[0].title === 'Title a', JSON.stringify(r));
 		const gone = await host(t, 'this', 'agent', 'P-77').save([problem('a')], undefined);
-		assert.ok(!gone!.tickets.length && /was not found\. Found: Title a/.test(gone!.notes![0]));
+		assert.ok(!gone!.tickets.length && /was not found\.$/.test(gone!.notes![0]) && gone!.noTicket?.[0].title === 'Title a');
 		assert.strictEqual(t.status.size, 1);
 	});
 
@@ -128,7 +128,7 @@ suite('Tickets for other problems (CI-313)', () => {
 		const t = new Tickets('P-1');
 		t.fail = 'Title a';
 		const r = await host(t).save([problem('a'), problem('b')], undefined);
-		assert.deepStrictEqual([ids(r), r!.notes], [['P-1/P-10'], ['The ticket for "Title a" was not finished. Original error: disk full']]);
+		assert.deepStrictEqual([ids(r), r!.noTicket, r!.notes], [['P-1/P-10'], [{ title: 'Title a' }], ['The ticket for "Title a" was not finished. Original error: disk full']]);
 		await Promise.all([host(t, 'this', 'c1').save([problem('x')], undefined), host(t, 'this', 'c2').save([problem('x')], undefined)]);
 		assert.deepStrictEqual([(await host(t, 'this', 'c1').known()).length, (await host(t, 'this', 'c2').known()).length, (await host(t).known()).length], [1, 1, 1]);
 	});
@@ -142,8 +142,19 @@ suite('Tickets for other problems (CI-313)', () => {
 		assert.deepStrictEqual([aiAgentConfigProblems({ agentOtherProblems: 'none' }).length, aiAgentConfigProblems({ agentOtherProblems: 'a b' }).length], [0, 1]);
 	});
 
+	test('CI-320: the words of the red lines; what this run caused is marked', async () => {
+		const t = new Tickets('P-1');
+		const first = await host(t).save([problem('a', { byThisRun: true })], undefined);
+		assert.deepStrictEqual([issuesTitle(first!), issueLines(first)], ['New issue found', ['P-10 Title a (caused by this run)']]);
+		const again = await host(t).save([problem('a')], undefined);
+		assert.deepStrictEqual([issuesTitle(again!), issueLines(again)], ['Known issue found again', ['P-10 T of P-1/P-10']]);
+		const both = await host(t).save([problem('a'), problem('b')], undefined);
+		assert.deepStrictEqual([issuesTitle(both!), issueLines(both)], ['New issues found', ['P-10 T of P-1/P-10 (found again)', 'P-11 Title b']]);
+		assert.deepStrictEqual([issuesTitle({ tickets: [], noTicket: [{ title: 'c' }] }), issueLines({ tickets: [], noTicket: [{ title: 'c' }] }), issueLines(undefined)], ['New issue found', ['c'], []]);
+	});
+
 	test('saved with the run, read again, and AnyAgent Web gets it', () => {
-		const otherProblems: IOtherProblemsRecord = { tickets: [{ id: 'P-10', path: 'P-1/P-10', title: 'x', again: true }], notes: ['n'] };
+		const otherProblems: IOtherProblemsRecord = { tickets: [{ id: 'P-10', path: 'P-1/P-10', title: 'x', again: true, byThisRun: true }], noTicket: [{ title: 'y' }], notes: ['n'] };
 		const record = { output: 'ok', trace: [], usage: { input: 0, output: 0, total: 0 }, stopReason: 'done', notices: [], lastExecuted: '', steps: 1, toolCalls: 0, durationMs: 1, otherProblems } as IAiAgentRunRecord;
 		const value = JSON.stringify(buildAiAgentTicketValue({ agentOtherProblems: 'P-5' }, record));
 		assert.deepStrictEqual([pickAiAgentRunRecord(value)!.otherProblems, pickAiAgentConfig(JSON.parse(value)).agentOtherProblems], [otherProblems, 'P-5']);

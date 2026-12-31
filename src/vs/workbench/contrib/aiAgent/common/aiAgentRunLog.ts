@@ -422,6 +422,8 @@ export class RunLogView {
 	ended = false;
 	private endText = '';
 	private answer = '';
+	/** CI-320: the problems it found besides its task. */
+	private issues: readonly string[] = [];
 	private lastAt = '';
 	/** The number of the last step (Continue counts on from it). */
 	lastStep = 0;
@@ -559,6 +561,7 @@ export class RunLogView {
 				this.waiting = undefined;
 				this.endText = str(l.reason_text) || str(l.reason);
 				this.answer = str(l.answer);
+				this.issues = Array.isArray(l.issues) ? l.issues.filter((x): x is string => typeof x === 'string') : [];
 				if (round) {
 					const t = l.totals as { input?: unknown; output?: unknown } | undefined;
 					round.input = num(t?.input) ?? round.input;
@@ -727,6 +730,9 @@ export class RunLogView {
 			: state === 'interrupted' ? `Interrupted: AnyAgent was closed or stopped working while it ran. The last line is of ${runLogTime(this.lastAt)}`
 				: `Ended: ${plain(this.endText || '-', 300)}`;
 		out.push(`- State: **${stateWords}**`);
+		if (state !== 'running') {
+			out.push(...this.issues.map(x => `- Issue found: ${plain(x, 300)}`));
+		}
 		out.push(`- This page was made: ${runLogTime(new Date(nowMs).toISOString())}${state === 'running' ? `. While the run goes on it is made again about every ${everyMs < 90_000 ? `${Math.round(everyMs / 1000)} seconds` : `${Math.round(everyMs / 60_000)} minutes`}, and at once by "Open run log"; if this time is much longer ago, the run was interrupted` : ''}`);
 		const items = this.sorted();
 		if (last) {

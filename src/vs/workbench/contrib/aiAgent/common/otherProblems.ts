@@ -53,6 +53,8 @@ export interface IKnownProblem {
 /** What a run did with the problems it found: saved with its result and shown there. */
 export interface IOtherProblemsRecord {
 	readonly tickets: readonly IOtherProblemTicket[];
+	/** CI-320: the problems that have no ticket: the setting is "Do not create", or it could not be made. */
+	readonly noTicket?: readonly IProblemWithoutTicket[];
 	/** What did not go as the setting says, one sentence each. */
 	readonly notes?: readonly string[];
 }
@@ -64,16 +66,49 @@ export interface IOtherProblemTicket {
 	readonly title: string;
 	/** It was there before: this run found the same problem again. */
 	readonly again?: true;
+	readonly byThisRun?: true;
 }
+
+export interface IProblemWithoutTicket {
+	readonly title: string;
+	readonly byThisRun?: true;
+}
+
+export const withoutTicket = (p: Pick<IOtherProblem, 'title' | 'byThisRun'>): IProblemWithoutTicket => ({ title: p.title.replace(/\s+/g, ' ').trim(), ...(p.byThisRun ? { byThisRun: true } : {}) });
+
+export const issuesIn = (r: IOtherProblemsRecord | undefined): number => r ? r.tickets.length + (r.noTicket?.length ?? 0) : 0;
+
+/** CI-320: the words before the problems of a run. */
+export function issuesTitle(r: IOtherProblemsRecord): string {
+	const isNew = !!r.noTicket?.length || r.tickets.some(t => !t.again);
+	return `${isNew ? 'New issue' : 'Known issue'}${issuesIn(r) > 1 ? 's' : ''} found${isNew ? '' : ' again'}`;
+}
+
+/** What is said after a title: only what `issuesTitle` does not say. */
+export function issueRemark(r: IOtherProblemsRecord, t: { readonly again?: true; readonly byThisRun?: true }): string {
+	return [t.again && r.tickets.some(x => !x.again) || t.again && r.noTicket?.length ? 'found again' : '', t.byThisRun ? 'caused by this run' : ''].filter(Boolean).join(', ');
+}
+
+/** The problems as lines of text, for the run log. */
+export function issueLines(r: IOtherProblemsRecord | undefined): string[] {
+	const line = (id: string, t: IProblemWithoutTicket) => {
+		const remark = issueRemark(r!, t);
+		return `${id}${t.title}${remark ? ` (${remark})` : ''}`;
+	};
+	return r ? [...r.tickets.map(t => line(`${t.id} `, t)), ...(r.noTicket ?? []).map(t => line('', t))] : [];
+}
+
 
 export function pickOtherProblems(value: unknown): IOtherProblemsRecord | undefined {
 	if (!isRecord(value)) {
 		return undefined;
 	}
 	const tickets = (Array.isArray(value.tickets) ? value.tickets : []).filter(isRecord).filter(t => typeof t.id === 'string' && t.id)
-		.map((t): IOtherProblemTicket => ({ id: String(t.id), path: String(t.path ?? t.id), title: String(t.title ?? ''), ...(t.again === true ? { again: true } : {}) }));
+		.map((t): IOtherProblemTicket => ({ id: String(t.id), path: String(t.path ?? t.id), title: String(t.title ?? ''), ...(t.again === true ? { again: true } : {}), ...(t.byThisRun === true ? { byThisRun: true } : {}) }));
+	const noTicket = (Array.isArray(value.noTicket) ? value.noTicket : []).filter(isRecord).filter(t => typeof t.title === 'string' && t.title)
+		.map((t): IProblemWithoutTicket => ({ title: String(t.title), ...(t.byThisRun === true ? { byThisRun: true } : {}) }));
 	const notes = (Array.isArray(value.notes) ? value.notes : []).filter((n): n is string => typeof n === 'string' && !!n);
-	return tickets.length || notes.length ? { tickets, ...(notes.length ? { notes } : {}) } : undefined;
+	return tickets.length || noTicket.length || notes.length ? { tickets, ...(noTicket.length ? { noTicket } : {}), ...(notes.length ? { notes } : {}) } : undefined;
 }
 
 const WORDS = {

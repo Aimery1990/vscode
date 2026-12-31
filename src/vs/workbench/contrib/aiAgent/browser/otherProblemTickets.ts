@@ -10,7 +10,7 @@ import type { TicketDataEngine } from '../../workspacesExplorer/browser/tools/ti
 import { readTicketStatus } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import type { AnswerLanguage } from '../common/answerLanguage.js';
-import { foundAgainLine, IKnownProblem, IMadeProblem, IOtherProblem, IOtherProblemsRecord, IOtherProblemTicket, IProblemFinder, OTHER_PROBLEMS_HERE, otherProblemDescription, readOtherProblemsList } from '../common/otherProblems.js';
+import { foundAgainLine, IKnownProblem, IMadeProblem, IOtherProblem, IOtherProblemsRecord, IOtherProblemTicket, IProblemFinder, IProblemWithoutTicket, OTHER_PROBLEMS_HERE, otherProblemDescription, readOtherProblemsList, withoutTicket } from '../common/otherProblems.js';
 
 /*
  * CI-313: makes the tickets of the problems a card found beside its task. The user's setting on the card is the consent: no
@@ -77,27 +77,31 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 	}
 
 	private async saveNow(problems: readonly IOtherProblem[], language: AnswerLanguage | undefined): Promise<IOtherProblemsRecord> {
-		const notes: string[] = [], tickets: IOtherProblemTicket[] = [];
+		const notes: string[] = [], tickets: IOtherProblemTicket[] = [], noTicket: IProblemWithoutTicket[] = [];
 		const own = await this.own();
 		if (!own) {
-			return { tickets, notes: [`No tickets were created for the other problems: the ticket of this card was not found. ${titlesOf(problems)}`] };
+			return { tickets, noTicket: problems.map(withoutTicket), notes: ['No tickets were created: the ticket of this card was not found.'] };
 		}
 		const parent = await this.parentOf(own, notes);
 		const open = await this.openOnes(own);
 		const finder: IProblemFinder = { card: this.card.title, ticket: own.id, at: this.at, language };
 		const done = new Set<string>();
 		for (const p of problems) {
+			const mark = p.byThisRun ? { byThisRun: true as const } : {};
+			const before = tickets.length;
 			try {
 				const again = open.find(o => o.made.key === p.key) ?? open.find(o => !!p.sameAs && o.made.ticket === p.sameAs);
 				if (again) {
 					if (!done.has(again.now.id)) {
 						if (await this.store.isProtected(again.now.folder)) {
 							notes.push(`${again.now.id} is in a protected location, so it was not noted there that the problem was found again.`);
+							done.add(again.now.id);
+							noTicket.push(withoutTicket(p));
 							continue;
 						}
 						done.add(again.now.id);
 						await this.store.addLine(again.now, foundAgainLine(finder));
-						tickets.push({ id: again.now.id, path: again.now.path, title: again.now.title, again: true });
+						tickets.push({ id: again.now.id, path: again.now.path, title: again.now.title, again: true, ...mark });
 					}
 					continue;
 				}
@@ -106,7 +110,7 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 				}
 				const title = p.title.replace(/\s+/g, ' ').trim();
 				const made = await this.store.create({ parent, title, description: otherProblemDescription(p, finder), ...(parent.id !== own.id ? { linkTo: own.path } : {}) });
-				tickets.push({ id: made.id, path: made.path, title });
+				tickets.push({ id: made.id, path: made.path, title, ...mark });
 				done.add(made.id);
 				if (made.warning) {
 					notes.push(made.warning);
@@ -117,15 +121,19 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 				await this.remember(own, entry);
 			} catch (err) {
 				notes.push(`The ticket for "${p.title}" was not finished. Original error: ${messageOf(err)}`);
+				if (tickets.length === before) {
+					noTicket.push(withoutTicket(p));
+				}
 			}
 		}
 		if (!parent) {
 			const left = problems.filter(p => !open.some(o => o.made.key === p.key || o.made.ticket === p.sameAs));
 			if (left.length) {
-				notes.push(`No tickets were created for the other problems, because the ticket of this card is in a protected location. ${titlesOf(left)}`);
+				notes.push('No tickets were created, because the ticket of this card is in a protected location.');
+				noTicket.push(...left.map(withoutTicket));
 			}
 		}
-		return { tickets, ...(notes.length ? { notes } : {}) };
+		return { tickets, ...(noTicket.length ? { noTicket } : {}), ...(notes.length ? { notes } : {}) };
 	}
 
 	/** Where new ones go; undefined: nowhere, all of it is protected. */
@@ -146,8 +154,6 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 		await this.store.writeList(own, JSON.stringify({ of: own.id, made: [...made.filter(m => m.card !== entry.card || m.key !== entry.key), entry] }, undefined, 2));
 	}
 }
-
-const titlesOf = (problems: readonly IOtherProblem[]) => `Found: ${problems.map(p => p.title).join('; ')}`;
 
 const LIST_FILE = 'other_problems.json';
 

@@ -61,6 +61,22 @@ suite('CI-152 AI Agent run view', () => {
 		assert.deepStrictEqual(order, ['ai-agent-answer-box', 'ai-agent-changes', 'ai-agent-steps']);
 	});
 
+	test('CI-320: the issues it found are under the status, the ID opens the ticket; without a ticket there is no link', () => {
+		const opened: (string | undefined)[] = [];
+		const draw = (otherProblems: IAiAgentRunRecord['otherProblems']) => {
+			const el = mainWindow.document.createElement('div');
+			renderAiAgentRunView(el, { running: false, maxSteps: 20, trace: [], notices: [], record: { ...doneRecord('ok'), otherProblems } }, () => { }, c => opened.push(c.target));
+			return el.querySelector<HTMLElement>('.ai-agent-answer-box .ai-agent-issues');
+		};
+		const one = draw({ tickets: [{ id: 'A-2', path: 'A-1/A-2', title: 'Late', byThisRun: true }] })!;
+		assert.deepStrictEqual([one.textContent, one.previousElementSibling?.className.includes('header')], ['New issue found: A-2 Late (caused by this run)', true]);
+		one.querySelector('a')!.click();
+		assert.deepStrictEqual(opened, ['A-1/A-2']);
+		const two = draw({ tickets: [], noTicket: [{ title: 'x' }, { title: 'y' }], notes: ['n'] })!;
+		assert.deepStrictEqual([[...two.children].map(e => e.textContent), two.querySelectorAll('li').length, two.querySelector('a')], [['New issues found:', 'xy', 'n'], 2, null]);
+		assert.strictEqual(draw(undefined), null);
+	});
+
 	test('JSON answer: pretty-printed', () => {
 		const { el } = render({ running: false, maxSteps: 20, trace: [], notices: [], record: doneRecord({ a: 1, b: ['x'] }) });
 		const box = el.querySelector('.acc-output.ai-agent-answer') as HTMLElement;
