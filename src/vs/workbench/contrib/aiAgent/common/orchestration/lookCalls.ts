@@ -198,7 +198,8 @@ function pathsMade(command: string): readonly string[] {
 			made.push(...files.slice(1).filter(f => f.includes('/')));
 		}
 		args.forEach((a, i) => {
-			const to = /^(?:-o|-C|--out(?:dir|put|file|-dir)?)$/i.test(a) ? args[i + 1] : /^--out(?:dir|put|file|-dir)?=(.+)$/i.exec(a)?.[1];
+			// ("tail -c 2800" makes no file 2800)
+			const to = /^(?:-o|-C)$/.test(a) || /^--out(?:dir|put|file|-dir)?$/i.test(a) ? args[i + 1] : /^--out(?:dir|put|file|-dir)?=(.+)$/i.exec(a)?.[1];
 			if (to) {
 				made.push(to);
 			}

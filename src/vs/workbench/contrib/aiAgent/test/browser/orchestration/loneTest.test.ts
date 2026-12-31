@@ -865,11 +865,17 @@ suite('AI-07 a test must not touch the work', () => {
 				assert.deepStrictEqual([r.changed.length > 0, r.lacks?.why.endsWith(why), r.lacks?.asks], [true, true, undefined], r.lacks?.why);
 			}
 			const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toTimeString().slice(0, 5);
-			for (const [opens, isFine] of [['09:00', true], ['10:00', false]] as const) {
-				const t = await lone({ 'reports/summary.txt': `Report of ${at(90)}\nopens ${opens}` }, disk => { disk['reports/summary.txt'] = `Report of ${at(0)}\nopens 09:00 `; }, { results: { asked: ['reports/summary.txt'] } });
-				const isNow = [at(-10), at(10)].some(x => x.slice(1, 2) === '9' || x.slice(1, 2) === '0');
+			// (a time that is far from what the clock says, here and in UTC, of 12 or 24 hours)
+			const now = new Date();
+			const far = [1, 4, 7, 10].find(h => [now.getHours() * 60 + now.getMinutes(), now.getUTCHours() * 60 + now.getUTCMinutes()].every(clock => {
+				const off = Math.abs(clock - h * 60) % 720;
+				return Math.min(off, 720 - off) > 60;
+			}))!;
+			const [right, wrong] = [far, far + 1].map(h => `${String(h).padStart(2, '0')}:00`);
+			for (const opens of [right, wrong]) {
+				const t = await lone({ 'reports/summary.txt': `Report of ${at(90)}\nopens ${opens}` }, disk => { disk['reports/summary.txt'] = `Report of ${at(0)}\nopens ${right} `; }, { results: { asked: ['reports/summary.txt'] } });
 				const r = await t.run();
-				assert.ok(isNow || !r.lacks === isFine, r.lacks?.why);
+				assert.strictEqual(!r.lacks, opens === right, r.lacks?.why);
 			}
 		});
 

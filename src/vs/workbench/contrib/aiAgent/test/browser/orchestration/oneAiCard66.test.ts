@@ -35,6 +35,8 @@ suite('AI-66 a card with One AI on the computer', () => {
 	const attempt = (line: string, more: Args = {}): [string, Args] => ['try_command', { command: line, ...more }];
 	const right = jsonReply({ right: [{ case: '1.1', call: 1, quote: 'a.txt says: red' }] });
 	const list: NonNullable<ICardWorld['roles']> = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] }]) };
+	/** The old files are tried only for what has to be as before. */
+	const asOld: NonNullable<ICardWorld['roles']> = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', as_before: ['a.txt says red'] }] }]) };
 	/** The look says these things one after the other, then that all is right. */
 	const looks = (...turns: ScriptedReply[]): NonNullable<ICardWorld['roles']> => ({ ...list, look: (_read, n) => turns[n] ?? right });
 	const work: ICardWorld['work'] = { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] };
@@ -46,9 +48,9 @@ suite('AI-66 a card with One AI on the computer', () => {
 		const { on, card } = await begin({ 'a.txt': 'green', 'data.json': 'mine', 'old.txt': 'old', [SHOT]: pictureOf('old') });
 		const r = await card.run({
 			config: ONE, goal: 'Make it red.', work,
-			roles: looks(act(attempt('put data.json example && has a.txt red')), act(attempt('shoot new && has a.txt red')), act(attempt('put new.txt x && erase old.txt')), act(attempt('has a.txt red', { before: true })))
+			roles: { ...looks(act(attempt('put data.json example && has a.txt red')), act(attempt('shoot new && has a.txt red')), act(attempt('put new.txt x && erase old.txt')), act(attempt('has a.txt red', { before: true }))), ...asOld }
 		});
-		assert.deepStrictEqual([r.stopReason, String(r.output), await on.text('a.txt'), await on.text('data.json'), await on.text('new.txt'), await on.text('old.txt')], ['done', 'It is red.', 'red', 'mine', undefined, 'old'], r.notices.join('\n'));
+		assert.deepStrictEqual([r.stopReason, String(r.output).includes('It is red.'), await on.text('a.txt'), await on.text('data.json'), await on.text('new.txt'), await on.text('old.txt')], ['done', true, 'red', 'mine', undefined, 'old'], r.notices.join('\n'));
 		assert.ok((await on.files.readFile(URI.file(`/p/${SHOT}`))).value.equals(pictureOf('old')), 'the picture is the old one, byte by byte');
 		const seen = lookRead(card).join('\n');
 		assert.match(seen, /It changed [^\n]*data\.json[^\n]*That is not kept/);
@@ -70,7 +72,7 @@ suite('AI-66 a card with One AI on the computer', () => {
 		const { on, card } = await begin();
 		const held = on.hold('trying');
 		void held.there.p.then(() => card.stop.cancel());
-		const r = await card.run({ config: ONE, goal: 'Make it red.', work, roles: looks(act(attempt('has a.txt green && hold trying', { before: true }))) });
+		const r = await card.run({ config: ONE, goal: 'Make it red.', work, roles: { ...looks(act(attempt('has a.txt green && hold trying', { before: true }))), ...asOld } });
 		assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), !!r.progress?.job], ['cancelled', 'red', true]);
 	});
 

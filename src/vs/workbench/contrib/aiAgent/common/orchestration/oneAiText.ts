@@ -69,8 +69,11 @@ Copy names, paths, commands, numbers and errors exactly. Nothing that is not in 
 
 export const LIST_POINTS_TOOL = 'list_points';
 export const TRY_COMMAND_TOOL = 'try_command';
-/** The longest a command of the look may take, and how long it gets when nothing else is said. */
-export const TRY_SECONDS = { most: 900, usual: 120 };
+/**
+ * The longest a command of the look may take, and how long it gets when nothing else is said. (`usual` was 120: five starts of
+ * a slow program in one command were cut off, twice, and none of their cases was seen. One that hangs is asked about long before.)
+ */
+export const TRY_SECONDS = { most: 900, usual: 600 };
 /** AI-107: what the look says of a command that may hang, instead of a command. */
 const GO_ON = 'wait';
 const STOP_IT = 'stop';
@@ -104,7 +107,7 @@ export const LIST_PROMPT = `You write down what has to be true when a request is
 - A point is only what is right or wrong when the work is finished. How something is started, what a script does, where a document is, what can be looked up: that is information, and no point. Of the way to work only that counts which has to be there at the end.
 - Under every point stand the cases its words name or imply. "Whoever is late, ill or absent" is three cases. "A stage that has not been ridden" is two: one that comes later and one that does not exist. "Everywhere" is one case for each place there is. Look at the words for: each thing in a list, one and many, none, the limit itself and just beside it, old data, wrong input, two of the new things together.
 - A case is a small example: what is there, what is done, and exactly what must come out ("three bookings of 1.5 h in March, one of them taken out: the sum for March is 3 h").
-- What the request itself says has to stay as it is ("the old report stays exactly as it is", "change nothing else there") goes into "as_before" and not into "cases". Later the same is run on the old files and on the new ones, and the very same has to come out, also when the new things are used. So it is something the program gives, never a rule for the work. What is wrong today, what is new and that something goes on working are ordinary cases.
+- What the request itself says has to stay as it is ("the old report stays exactly as it is", "change nothing else there") goes into "as_before" and not into "cases". Later the same is run on the old files and on the new ones, and the very same has to come out, also when the new things are used. So it is something the program gives, never a rule for the work. What is wrong today, what is new and that something goes on working are ordinary cases. Words that only say that everything else stays as it is, and name nothing ("everything else stays as it is", "change nothing else"), go into "rest_stays" and nowhere else: do not think up what this could be, neither as a point nor as a case. Somebody who reads the changes answers it.
 - What is seen by looking, and not by running anything, goes into "in_files" and not into "cases": that a file is there, what a text or a ticket says, which files were changed, that something was committed, what the user is told in the final answer. What a program does, shows or prints, and that it builds or its tests pass, is never one of these.
 - A rule for the work or the code ("do not push", "change only this folder", "no fixed colors") goes into "in_files" when the finished files or the history of git show whether it was kept. A rule that leaves nothing to see ("give long commands a time limit", "do not read the keys") is no point at all: leave it out.
 - No case without words for it. Where the request leaves open what happens, there is no case. Two cases that would find the same fault are one.
@@ -112,12 +115,22 @@ export const LIST_PROMPT = `You write down what has to be true when a request is
 - With six points or more, also give "stages": 2 to 6 parts of the work a reader would see it in, each with a short title and the ones it builds on, and with each point the title of its stage. They are only for the reader, and nothing in them is a requirement.`;
 
 const SAME_AS_BEFORE = `Something else than before is wrong, also something longer or in better words, unless the words of the request ask for it, or it comes along with what they ask for (the new option in the help, the new entry in a list).`;
-const AS_BEFORE = `A case marked [as before] is seen in what comes out, not in the code: run its command with "before": true. Then it runs twice by itself, on the files as they were before the work and on the finished work, and you read what is the same in both. Many such cases fit into one command. Try the changed files of the list in the same way, with inputs the changed lines have to do with, also odd ones: something missing, empty, old. That the code of one place is unchanged says nothing: what it gets from the others may be different now. How many lines there are, or how often a word stands in the code, says nothing either, the same number or another one. When the old files need the input in another form than the new ones, let the command choose: OLD is 1 while it runs on the old files. When you run a copy of your own of the old files instead, let the same command run both, print what came out of each on a line of its own, and quote both lines. ${SAME_AS_BEFORE}`;
-const AS_BEFORE_READING = `For a case marked [as before], and for the changed files of the list, look in the changes and in the places that use them whether anything comes out differently now. ${SAME_AS_BEFORE}`;
+const AS_BEFORE = `A case marked [as before] is seen in what comes out, not in the code: run its command with "before": true. Then it runs twice by itself, on the files as they were before the work and on the finished work, and you read what is the same in both. Many such cases fit into one call, and nothing else belongs into it: that would run twice too. That the code of one place is unchanged says nothing: what it gets from the others may be different now. How many lines there are, or how often a word stands in the code, says nothing either, the same number or another one. When the old files need the input in another form than the new ones, let the command choose: OLD is 1 while it runs on the old files. When you run a copy of your own of the old files instead, let the same command run both, print what came out of each on a line of its own, and quote both lines. ${SAME_AS_BEFORE}`;
+/**
+ * AI-121: how much is tried. (Seen in a real run: the tests of the user showed after 4 minutes that the work was right, and
+ * the check went on for 49 more, with programs of its own and with the old program beside the new one, for one rare fault.)
+ */
+const HOW_MUCH = `The user waits for you. Do what shows the cases, in this order, and nothing beside it:
+1. A check or tests that the request names are how the user measures this work. Run each of them once, whole, with enough "seconds", before anything else, without "before", and with nothing beside it but the tests of the project when a case is about them: then both go into one call, as "commands". What one of them shows is seen: do not try it in another way too.
+2. For the cases that are still open then: the shortest run that shows them, all of them in one call. What needs a start of the program of its own is a command of its own in "commands": they run at the same time.
+3. Somebody else reads the changes for faults meanwhile, and you are told what he suspects. For a suspicion of his, or one of your own that names the changed line and what has to be done so that it goes wrong, you make one try, the shortest one that shows it.
+What the list does not name is his part and not yours: write no tests for it, and do not run the old program beside the new one, but for a case marked [as before]. When every case has its line you are through, also when there is more that could be tried.
+`;
+const AS_BEFORE_READING = `For a case marked [as before] look in the changes and in the places that use them whether anything comes out differently now. ${SAME_AS_BEFORE}`;
 
 /** AI-85 */
 const EVIDENCE = `Every verdict, right or wrong, is shown by a call of your own: "call" is the number that stands before its result, "quote" is a line of what came out there, copied exactly, with the name and the value ("paused: true, time: 2.4"), never only "true" or "ok". AnyAgent looks for this line in that result, and a verdict it cannot find counts for nothing. What the work does has to run in the call. Reading the code, the files and pictures his runs have left behind, and what he wrote shows nothing of it, whatever it says. Only a case marked [in files] is shown by looking.
-One run may show many cases, and one line may show several: a case that asks for the same as another one is shown by the same line, and is not "not_tried". When the project has a check or tests that cover many of them, that comes first: run them once, whole, with enough "seconds", before you write a try of your own, and quote from that for each. What each of your calls showed counts until the end, also what a run of yours wrote into a file that you read later: give the number of that call, and run nothing a second time only to collect its lines. What the other one ran, when there is such a list, only tells you how it is run and how long it takes. What a case says of the real program is seen in the real program. A part of it that you start alone, with stand-ins for the rest, shows only what this part does with them.
+One run may show many cases, and one line may show several: a case that asks for the same as another one is shown by the same line, and is not "not_tried". When the project has a check or tests that cover many of the cases that are still open, they come before a try of your own: run them once, whole, with enough "seconds", and quote from that for each. What each of your calls showed counts until the end, also what a run of yours wrote into a file that you read later: give the number of that call, and run nothing a second time only to collect its lines. What the other one ran, when there is such a list, only tells you how it is run and how long it takes. What a case says of the real program is seen in the real program. A part of it that you start alone, with stand-ins for the rest, shows only what this part does with them.
 The pictures a command makes are put back with everything else: copy them to a temporary folder in the same command, look at them there, and give the number of that look.
 `;
 const RIGHT = `{"right":[{"case":"1.1","seen":"<what came out, copied, in a few words; when it has to be as before: what came out before and what comes out now>"}],`;
@@ -150,7 +163,7 @@ export const SECOND_LOOK = `The work was looked at once, corrected after that, a
 export const lookPrompt = (commands: boolean, isAgain = false) => `${LOOK_HEAD}
 You did not do this work: somebody else did, and says that it is finished. You find out whether it is what the user asked for. You have a list of points and cases that was written from the request before the work was seen. ${isAgain ? `${SECOND_LOOK} ` : ''}You change nothing in the project. What a command changes in the files of the project is put back right after it: everything that belongs to one try stands in one command. What it writes into a temporary folder outside the project stays there until you are through: a script you wrote there is there for your next commands, and so is what it wrote.
 Try every case for real: run the program, call the function, and compare what comes out with what the case says must come out. Many cases fit into one command, but print each result on a line that begins with "case" and its number ("case 2.1: ..."): the value itself as it came out, not only whether it is right. A test of the project proves only what it compares, and a comment or a name in the code proves nothing. What a point says about a text is read in the text.${isAgain ? '' : ` When you see that a case the request has words for is missing, add it with ${LIST_POINTS_TOOL}.`}
-${commands ? AS_BEFORE : AS_BEFORE_READING}
+${commands && !isAgain ? HOW_MUCH : ''}${commands ? AS_BEFORE : AS_BEFORE_READING}
 What the list says must come out was fixed before the work: do not make it weaker because the work does something else. Only when the words of the request really say it differently, the words count.
 ${commands ? EVIDENCE : ''}Only what you saw counts, for both: wrong is what you saw to be otherwise than asked for. What nobody could try or run, you or the other one, is not wrong, it goes into "not_tried". A case that does not apply here is right; ${commands ? 'quote what shows that' : 'say so in "seen"'}. No wishes of your own, no style, no tests or notes that nobody asked for. A test or a description that was asked for is right when it is there and says nothing wrong, whatever else it could cover or say.
 ${commands ? `${ANSWER_ASIDE}\n` : ''}${lookReply(commands)}`;
@@ -184,6 +197,7 @@ export function lookTools(o: { readonly commands: boolean; /** Of the one who wr
 						items: { type: 'object', properties: { title: { type: 'string', description: 'A few words.' }, needs: { type: 'array', items: { type: 'string' }, description: 'The titles of the stages it builds on.' } }, required: ['title'] }
 					}
 				} : {}),
+				rest_stays: { type: 'string', description: 'Only when the request has such words: those that say no more than that everything else stays as it is, copied. They get their one case by themselves, and are no point.' },
 				...(o.told ? { only_told: { type: 'array', items: { type: 'integer' }, description: 'Only when you were asked about sentences of the request: the numbers of those that become no point.' } } : {})
 			},
 			required: ['points']
@@ -194,11 +208,12 @@ export function lookTools(o: { readonly commands: boolean; /** Of the one who wr
 		inputSchema: {
 			type: 'object',
 			properties: {
-				command: { type: 'string' },
+				command: { type: 'string', description: 'One command.' },
+				commands: { type: 'array', items: { type: 'string' }, description: 'Instead of "command": several that do not disturb each other, each with data of its own. They run at the same time, so all of them take as long as the slowest one. You get what each of them printed, and its exit code.' },
 				before: { type: 'boolean', description: 'true: it runs twice, first on the files as they were before the work (OLD is 1 then), then on the finished work. You get both outputs, and which cases are the same in both. What was built and git ignores stays as it is now: for a program that has to be built, copy the project to a temporary folder in the same command and build it there.' },
 				seconds: { type: 'number', description: `How long it may take (${TRY_SECONDS.usual} when not given, at most ${TRY_SECONDS.most}).` }
 			},
-			required: ['command']
+			required: []
 		}
 	}] : [])];
 }
@@ -250,6 +265,8 @@ export interface ILookCase {
 	inFiles?: boolean;
 	/** AI-86: something wrong that no case of the request is about, in the words of whoever found it. */
 	readonly fault?: string;
+	/** AI-121: only suspected so far, by whoever read the changes: what he says about it. */
+	readonly suspect?: string;
 }
 export interface ILookPoint { readonly n: number; readonly from: string; readonly point: string; readonly cases: ILookCase[]; /** UI-246: the title of its stage, as it was said. */ stage?: string }
 /** `points`: the numbers of the points in it; `needs`: the places of other stages in the list. */
@@ -301,6 +318,11 @@ const OWN = 'AnyAgent';
 /** From so many points on a list has stages, and at most so many. */
 const STAGES = { points: 6, most: 8 };
 
+/** The one case of the words that everything else stays as it is. */
+export const ONLY_ASKED = 'Only what the request asks for was changed: the list of the changed files shows it';
+/** A point that says little more than these words is about nothing else. */
+const REST_OF_POINT = 0.6;
+
 type CaseMark = 'as before' | 'in files' | undefined;
 const marked = (cases: unknown, as?: CaseMark) => saidList(cases).map(c => c.trim()).map(c => ({ text: c.replace(MARK, '$1'), mark: MARK.exec(c)?.[2].toLowerCase() as CaseMark ?? as }));
 function markIt(c: ILookCase, mark: CaseMark): ILookCase {
@@ -325,6 +347,12 @@ export class LookList {
 		const stages = typeof args.stages === 'string' ? listIn(args.stages) : args.stages;
 		this.saidStages.push(...saidObjects(stages, 'title').map(s => ({ title: oneLine(said(s.title), 80), needs: saidList(s.needs) })).filter(s => s.title));
 		const given = saidObjects(points, 'point').map(p => ({ from: said(p.from).trim(), point: said(p.point).trim(), stage: oneLine(said(p.stage), 80), cases: [...marked(p.cases), ...marked(p.in_files, 'in files'), ...marked(p.as_before, 'as before')].filter(c => c.text).map(c => isSeen && c.mark === 'in files' ? { ...c, mark: undefined } : c) }));
+		// AI-121: seen in 7 of 13 test runs: "everything else stays as it is" became up to 7 cases that somebody made up, and for each the old program ran beside the new one
+		const rest = said(args.rest_stays).trim();
+		if (key(rest)) {
+			const isRest = (p: string) => !!key(p) && (key(rest).includes(key(p)) || key(p).includes(key(rest)) && key(rest).length > key(p).length * REST_OF_POINT);
+			given.splice(0, given.length, ...given.filter(p => !isRest(p.point)), { from: '', point: rest, stage: '', cases: [{ text: ONLY_ASKED, mark: 'in files' }] });
+		}
 		// (numbers of its own would not fit the ones given here, and a verdict would be about another case)
 		const all = given.flatMap(p => p.cases.map(c => c.text));
 		const own = all.length > 2 && all.filter(c => OWN_NUMBER.test(c)).length > all.length / 2;
@@ -336,7 +364,7 @@ export class LookList {
 				continue;
 			}
 			const had = this.points.find(x => key(x.point) === key(point));
-			const to: ILookPoint = had ?? { n: this.points.length + 1, from: from || 'request', point, cases: [] };
+			const to: ILookPoint = had ?? { n: this.nextPoint, from: from || 'request', point, cases: [] };
 			if (!had) {
 				this.points.push(to);
 			}
@@ -407,18 +435,63 @@ export class LookList {
 	also(what: string, asked: readonly string[] = []): string {
 		const fault = what.trim();
 		const text = `${NOT_THIS}${fault}`;
-		const again = asked.map(id => ({ id, like: alike(this.caseOf(id)?.case.fault ?? '', fault) })).filter(a => a.like >= ALIKE).sort((a, b) => b.like - a.like).at(0);
+		const again = asked.map(id => ({ id, of: this.caseOf(id)?.case })).map(({ id, of }) => ({ id, like: alike(of?.fault ?? (of?.suspect ? `${of.text} ${of.suspect}` : ''), fault) })).filter(a => a.like >= ALIKE).sort((a, b) => b.like - a.like).at(0);
 		const had = this.sameWords(text) ?? again;
 		if (had) {
 			return had.id;
 		}
+		return this.beside({ text, fault }).id;
+	}
+
+	/** A case no point of the request is about. */
+	private beside(of: Omit<ILookCase, 'id'>): ILookCase {
 		let to = this.points.find(p => p.point === NOTHING_ELSE);
 		if (!to) {
-			this.points.push(to = { n: this.points.length + 1, from: OWN, point: NOTHING_ELSE, cases: [] });
+			this.points.push(to = { n: this.nextPoint, from: OWN, point: NOTHING_ELSE, cases: [] });
 		}
-		const id = `${to.n}.${to.cases.length + 1}`;
-		to.cases.push({ id, text, fault });
-		return id;
+		const { n } = to;
+		const added = { ...of, id: `${n}.${to.cases.length + this.gone.filter(id => id.startsWith(`${n}.`)).length + 1}` };
+		to.cases.push(added);
+		return added;
+	}
+
+	private get nextPoint(): number {
+		return Math.max(0, ...this.points.map(p => p.n)) + 1;
+	}
+
+	/** The cases that were taken out again: nothing else gets their numbers. */
+	private readonly gone: string[] = [];
+
+	/** AI-121: what whoever read the changes suspects is a case like any other until somebody has seen how it is: it has a number, so nobody forgets it, and only a line that came out settles it. */
+	suspect(s: ISuspect): ILookCase {
+		return this.beside({ text: s.must, suspect: s.what });
+	}
+
+	/** It does go wrong: from now on it is a fault. */
+	isFault(id: string, what: string): void {
+		const at = this.caseOf(id);
+		if (at?.case.suspect && what.trim()) {
+			at.point.cases.splice(at.point.cases.indexOf(at.case), 1, { ...at.case, text: `${NOT_THIS}${what.trim()}`, fault: what.trim() });
+		}
+	}
+
+	/** Takes out what was suspected and is not wrong: it leaves nothing behind. What is wrong is a fault like any other. */
+	withoutSuspects(wrong: ReadonlySet<string>): readonly ILookCase[] {
+		const all = this.points.flatMap(p => p.cases).filter(c => c.suspect);
+		const out = all.filter(c => !wrong.has(c.id));
+		for (const c of all.filter(c => wrong.has(c.id))) {
+			const { cases } = this.caseOf(c.id)!.point;
+			cases.splice(cases.indexOf(c), 1, { ...c, suspect: undefined });
+		}
+		for (const { id } of out) {
+			const { point } = this.caseOf(id)!;
+			point.cases.splice(point.cases.findIndex(c => c.id === id), 1);
+			this.gone.push(id);
+			if (!point.cases.length) {
+				this.points.splice(this.points.indexOf(point), 1);
+			}
+		}
+		return out;
 	}
 
 	/** The numbered points of the documents that no line of the list is about. */
@@ -490,17 +563,18 @@ export const isCode = (file: IFileNow) => !(DATA_FILE.test(file.path) && !NO_DAT
 const upTo = (most: number, files: readonly string[]) => files.length > most ? [...files.slice(0, most - 1), files.slice(most - 1).join(', ')] : files;
 
 /**
- * What every work is looked at for, whatever the request says: the files that were there and are different now still do
- * everything else as before, and nothing made up is in the data of the user.
+ * What every work is looked at for, whatever the request says: nothing made up is in the data of the user. AI-121: that
+ * everything else is as before is no entry for each changed file any more. Whoever reads the changes looks for that, and only
+ * what he suspects is tried. `isRead`: somebody reads them. Without that, what only stands there is looked at.
  */
-export function pointsOfChanges(changed: readonly { readonly path: string; readonly before?: string; readonly after?: string }[]): Record<string, unknown> | undefined {
+export function pointsOfChanges(changed: readonly { readonly path: string; readonly before?: string; readonly after?: string }[], isRead: boolean): Record<string, unknown> | undefined {
 	// (what lies in a temporary folder outside the project is there to try something; the files of the project have no full path here)
 	const files = changed.filter(f => f.before !== undefined && f.after !== undefined && !(isAbsolute(f.path) && isTemporary(f.path)));
-	const [data, code, still] = [(f: IFileNow) => DATA_FILE.test(f.path) && !NO_DATA.test(f.path), isCode, (f: IFileNow) => !NO_CODE.test(f.path) && isOnlyThere(f)].map(is => files.filter(is).map(f => f.path));
+	const [data, still] = [(f: IFileNow) => DATA_FILE.test(f.path) && !NO_DATA.test(f.path), (f: IFileNow) => !isRead && !NO_CODE.test(f.path) && isOnlyThere(f)].map(is => files.filter(is).map(f => f.path));
 	const points = [
-		{ from: OWN, point: AS_EVER, cases: upTo(10, code).map(f => `${f}: what the request does not speak of gives the very same as before the work`), in_files: upTo(6, still).map(f => `${f}: what the request does not speak of stands in it as before`) },
+		{ from: OWN, point: AS_EVER, in_files: upTo(6, still).map(f => `${f}: what the request does not speak of stands in it as before`) },
 		{ from: OWN, point: DATA_STAYS, in_files: upTo(6, data).map(f => `${f}: everything that was in it before is still in it, and what is new in it the request asks for by its words; nothing was added as an example`) }
-	].filter(p => [...p.cases ?? [], ...p.in_files ?? []].length);
+	].filter(p => p.in_files.length);
 	return points.length ? { points } : undefined;
 }
 
@@ -710,7 +784,7 @@ function commandsText(commands: ReadonlyMap<number, ICommandRead>): string {
 	}).join('\n\n');
 }
 
-const COMPARE_AT_ONCE = 12;
+const COMPARE_AT_ONCE = 5;
 const ONLY_BY_ITSELF = (no: number) => `AnyAgent did not run it on the files as they were before the work. Whether command ${no} ran them itself is asked at the end.`;
 /** A case whose command ran without the old files, as far as AnyAgent knows: what it printed, all that was said of it, and which files are other ones now. */
 export interface IOwnRun { readonly printed: string; readonly about: string; readonly changed: readonly string[] }
@@ -821,9 +895,9 @@ export const LIST_FIRST = `First write your list with ${LIST_POINTS_TOOL}: every
 export const READ_PROMPT = `You read what was changed in a project for a request, and look for faults in it. You did not do the work, and you run nothing. Somebody else tries the finished program at the same time: you look for what trying easily misses.
 Go through the changes place by place, and look up in the project what you need: what a called function really does with what it gets here, and who else uses what was changed. Ask of each place:
 1. Does it do what the words of the request ask for, for everything that can come here and not only for the examples in it? Look at the last line of a decision: what happens to everything nobody thought of.
-2. Whom does it reach beside those it is meant for: other callers, other parts of the program, other moments? Does something change for them that nobody asked for?
+2. Whom does it reach beside those it is meant for: other callers, other parts of the program, other moments? Does something change for them that nobody asked for? When it does, go through the old code of that place for them, branch by branch: when it was given nothing, when what it asked failed, when there was more than one. Each situation in which something else comes out for them now is a fault of its own, with an example of its own: who corrects the work puts right only the situations you name.
 3. What becomes of data and settings that were saved before this change, and do not have what is new?
-A fault is something that comes out wrong for somebody. You can name the situation, and the lines that make it go wrong, and you have followed them to their end. The situation can happen in this project as it is: its own code, whoever uses it, or its saved data lead there, and you say which. A value that nothing here ever gives is no fault. No guesses, no style, no wishes, no missing tests, nothing that was the same before the change. Most works have none or one.
+A fault is something that comes out wrong for somebody. You can name the situation, and the lines that make it go wrong, and you have followed them to their end. The situation can happen in this project as it is: its own code, whoever uses it, or its saved data lead there, and you say which. A value that nothing here ever gives is no fault. No guesses, no style, no wishes, no missing tests, nothing that was the same before the change. Most works have none.
 Reply with JSON only: {"faults":[{"must":"<the situation, and what has to come out in it, as one short example>","from":"<what leads there in this project: the file and line that gives such a value, what its user does, or the saved file it is in>","what":"<what comes out instead, and why: the file, the line, and what the code does there>"}]}, the worst first, at most 5. When there is none: {"faults":[]}. In a text write ' for a quotation mark.`;
 
 export interface ISuspect { readonly must: string; /** What leads there in this project. */ readonly from: string; readonly what: string }
@@ -842,16 +916,27 @@ export function readSuspects(reply: string): readonly ISuspect[] | undefined {
 	return json?.faults !== undefined ? saidObjects(json.faults, 'what').map(f => ({ must: said(f.must).trim(), from: said(f.from).trim(), what: said(f.what).trim() })).filter(f => f.must && f.from && f.what).slice(0, 5) : undefined;
 }
 
+/** What the records keep of them (AI-121: nobody could see afterwards whether a fault had been suspected). */
+export const suspectsNote = (suspects: readonly ISuspect[]) => suspects.length ? `Suspected by whoever read the changes: ${suspects.map((s, i) => `${i + 1}) ${oneLine(s.must, 300)} He says: ${oneLine(s.what, 600)}`).join(' ')}` : 'Whoever read the changes suspects nothing.';
+
 /**
- * What the look reads of them. They are no cases of the list: one that turns out to be nothing leaves nothing behind.
+ * What the look reads of them. Each is a case of its list. (AI-121. Seen in a test run: told in between, it put the suspicion
+ * off, and never came back to it. It was the fault.)
  * `isBefore`: it has not replied yet. (Seen in real runs: asked this in between, it answered this alone, and left out every case
  * of its list. The rest was asked once more, and cost a minute and a half.)
  */
-export function suspectsText(suspects: readonly ISuspect[], isBefore = false): string {
-	return `Somebody who read the changes, and tried nothing, thinks that this goes wrong:
-${suspects.map(s => `- ${s.must}\n  He says: ${s.what}\n  What leads there: ${s.from}`).join('\n')}
-He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives. What does go wrong is in "wrong" of your reply, each with "case":"none". Of what is fine, or of what you have found already, say nothing.${isBefore ? '\nThis comes on top of your list and does not end the check. Go on with the list. You reply once, when you are through with both: every case number of the list is in that reply, and what went wrong here too.' : ''}`;
+export function suspectsText(suspects: readonly (ISuspect & { readonly id: string })[], isBefore = false): string {
+	return `Somebody who read the changes, and tried nothing, thinks that this goes wrong. Each is a case of your list from now on:
+${suspects.map(s => `- ${s.id} ${s.must}\n  He says: ${s.what}\n  What leads there: ${s.from}`).join('\n')}
+He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives, once and in the shortest way that shows it. When something else comes out, it is "wrong", also when that was meant so, unless the words of the request ask for it. When it comes out as the case says, it is "right". Both need the line that shows it. When nothing here leads there, it is "not_tried", and "why" says so. When it is the same fault as another case that you call wrong, its "what" is only: same as, and the number of that case.${isBefore ? '\nThis does not end the check. Go on with the list. You reply once, when you are through with all of it.' : ''}`;
 }
+/** The number of the other case, when he says no more than that. */
+export const sameAs = (what: string) => /^\W*(?:the )?same (?:fault )?as\W*(?:case\W*)?(\d+\.\d+)\W*$/i.exec(what)?.[1];
+/** AI-121 */
+export const NO_NEED_OF_OLD = '(It ran on the finished work only: no case of your list has to be as before.)\n';
+/** For the records: what became of a suspicion that is no fault. */
+export const suspectOut = (c: ILookCase, why: string) => `Suspected, and not found wrong: ${oneLine(c.text, 300)} (${why})`;
+export const NOT_LOOKED_AT = (c: ILookCase) => `Suspected by whoever read the changes, and nobody tried it: ${oneLine(c.text, 300)}`;
 
 /** (Seen in a real run: asked for the lines of 21 cases, it ran a script of 6 minutes from the beginning, and 20 of them had come out before.) */
 const ALREADY = 'What your calls have printed already counts, also a line of another case that asks for the same: give that call and that line, and run nothing again for it.';
@@ -1051,6 +1136,9 @@ export const NOBODY_LOOKED = 'Nobody else looked at the finished work';
 export const GO_ON_WITHOUT = 'Run commands is off for this card: a build, a test or a commit does not run here. Do not ask for another one. Write everything that can be written without it, read your changes through once, then give your final answer and say what was not built, tested or committed.';
 /** What the user can do about it. */
 const TRY_IT = '"Not checked" does not mean wrong. Try what matters to you.';
+/** AI-121: what nobody ran again is said, and not called checked. */
+export const REST_WAS_READ = 'What your request does not name was not run again. The changes were read for faults.';
+export const REST_NOT_READ = 'What your request does not name was not run again, and the changes were not read for faults.';
 /** So many cases are named that were not checked. */
 const NAMED = 8;
 
@@ -1075,12 +1163,15 @@ export function oneAiAnswer(text: string, job: IJob, step: IJobStep): string {
 	const more = unchecked.length > NAMED + 2 ? [`and ${unchecked.length - NAMED} more: the list of the task names them all`] : [];
 	// (the AI may begin with "all is checked": how much of what the user asked for nobody could check stands before that)
 	const { head: unseen, stopped } = unchecked.length ? runOutcome(job) ?? {} : {};
-	return [
+	const parts = [
 		unseen ? `${unseen} The end of this answer names what.${stopped ? ` ${stopped}` : ''}` : '',
 		text.trim(),
 		open.length ? `Not finished:\n${bullets(open)}` : '',
 		unchecked.length || nobody.length ? `Not checked:\n${bullets([...nobody, ...more.length ? unchecked.slice(0, NAMED) : unchecked, ...more])}\n\n${TRY_IT}` : '',
 		left.length ? `New problem found (it came with this work, and what you asked for is right without it):\n${bullets(left)}` : '',
 		older.length ? `Also found, not repaired (it was wrong before this work too, and the request does not name it):\n${bullets(older)}` : ''
-	].filter(x => x).join('\n\n');
+	].filter(x => x);
+	// (nothing is added to the answer of a run where all is well: another card may go on with it. The notes of the run have it always)
+	const rest = parts.length > 1 ? job.notes.findLast(n => n.text === REST_WAS_READ || n.text === REST_NOT_READ)?.text : undefined;
+	return [...parts, ...(rest ? [rest] : [])].join('\n\n');
 }

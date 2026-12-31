@@ -30,6 +30,8 @@ export interface ILookCall {
 	readonly old?: string;
 	/** Why nothing of it counts: it was stopped, it did not run. */
 	readonly failed?: string;
+	/** It changed files of the project, or built some. */
+	readonly changes?: boolean;
 	readonly code?: number;
 	/** When it began, how long it took, and when all of it was over: a try can run twice. */
 	readonly at: number;

@@ -20,6 +20,11 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 	const callOf = (no: number, what: string, more: Partial<ILookCall> = {}): ILookCall => ({ no, what, isCommand: true, runs: true, text: '', at: no * 1000, ms: 500, ...more });
 	const read = (command: string) => filesRead(command).map(f => [...f.folders, f.path].join(' > '));
 
+	test('AI-121: the same number in "tail -c" is no file that both of them use', () => {
+		const needs = (first: string, then: string) => neededBefore(callOf(2, then), [callOf(1, first)]).length;
+		assert.deepStrictEqual([needs('node a.js | tail -c 2800', 'node b.js | tail -c 2800'), needs('tar -xf a.tar -C was', 'node was/a.js')], [0, 1]);
+	});
+
 	test('the files it reads: not what it looks for, not what it writes', () => {
 		assert.deepStrictEqual([
 			read('cd app && grep -n "a.b" out/facts.json'), read('node check.mjs > /tmp/a/out.log 2>&1; tail -20 /tmp/a/out.log'), read('jq .plays out/facts.json; cat x.txt'),
