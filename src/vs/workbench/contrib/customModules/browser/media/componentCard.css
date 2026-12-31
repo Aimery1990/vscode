@@ -522,6 +522,33 @@
 	overflow-wrap: anywhere;
 }
 
+/* CI-320: under the status, the problems the run found besides its task */
+.ai-agent-issues {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--vscode-errorForeground, #f48771);
+	overflow-wrap: anywhere;
+}
+.ai-agent-issues-title {
+	font-weight: 600;
+}
+.ai-agent-issue-list {
+	margin: 0;
+	padding-left: 18px;
+}
+.ai-agent-issue-open {
+	color: inherit;
+	text-decoration: underline;
+	cursor: pointer;
+}
+.ai-agent-issue-remark,
+.ai-agent-issues-note {
+	color: var(--acc-muted);
+}
+
 /* ---------------- toggle switch ---------------- */
 .acc-toggle {
 	position: relative;
@@ -1888,8 +1915,12 @@ button.acc-select {
 	padding-left: 24px;
 }
 .ai-agent-run-label:empty,
+.ai-agent-run-issues:empty,
 .ai-agent-run-short:empty {
 	display: none;
+}
+.ai-agent-run-issues {
+	color: var(--vscode-errorForeground, #f48771);
 }
 .ai-agent-run-short,
 .ai-agent-run-round .ai-agent-run-when,

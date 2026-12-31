@@ -62,6 +62,8 @@ export interface IRunLogEnd {
 	readonly reasonText: string;
 	/** UI-216: it ended by itself with work left (runShortfall). */
 	readonly openWork?: string;
+	/** CI-320: the problems it found besides its task, one line each. */
+	readonly issues?: readonly string[];
 	readonly error?: string;
 	readonly answer?: string;
 	readonly steps: number;
@@ -411,7 +413,7 @@ export class AiAgentRunRecorder {
 			this.add('thinking', { after_step: this.n, turn: this.jobTurns || this.talk(undefined).turn, text: thinking.trim() });
 		}
 		this.add('run_end', {
-			reason: r.reason, reason_text: r.reasonText, open_work: r.openWork, error: r.error, answer: r.answer || undefined, after_step: this.n,
+			reason: r.reason, reason_text: r.reasonText, open_work: r.openWork, issues: r.issues, error: r.error, answer: r.answer || undefined, after_step: this.n,
 			totals: { model_turns: r.steps, tool_calls: r.toolCalls, duration_ms: r.durationMs, input: r.input, output: r.output, ...(r.cached ? { cached: r.cached } : {}) }, notices: r.notices.length ? r.notices : undefined
 		});
 	}

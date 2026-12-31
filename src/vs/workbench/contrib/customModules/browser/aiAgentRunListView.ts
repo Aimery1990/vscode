@@ -67,6 +67,7 @@ function createRow(id: string, round: boolean, onOpen: () => void): IRow {
 	const label = append(name, $('span.ai-agent-run-label'));
 	const when = append(name, $('span.ai-agent-run-when'));
 	const short = append(name, $('span.ai-agent-run-short'));
+	const issues = append(name, $('span.ai-agent-run-issues'));
 	const result = append(el, $('span.ai-agent-run-result'));
 	const icon = append(result, $('span', { 'aria-hidden': 'true' }));
 	const word = append(result, $('span'));
@@ -84,6 +85,8 @@ function createRow(id: string, round: boolean, onOpen: () => void): IRow {
 			text(label, name ?? '');
 			text(when, w.when);
 			text(short, f.short ? SHORT_RECORD_ONLY : '');
+			const found = f.issues ? `${f.issues} issue${f.issues === 1 ? '' : 's'} found` : '';
+			text(issues, found);
 			const said = f.open ?? (f.state ? RUN_RESULT_LABELS[f.state] : '');
 			const conditional = f.open === DONE_CONDITIONALLY;
 			const kind = conditional ? 'conditional' : f.open === NOT_CHECKED ? 'not_checked' : f.open ? 'open' : f.state ?? '';
@@ -94,7 +97,7 @@ function createRow(id: string, round: boolean, onOpen: () => void): IRow {
 				result.setAttribute('data-result', kind);
 				icon.className = f.state ? `${ThemeIcon.asClassName(conditional ? Codicon.pass : f.open === NOT_CHECKED ? Codicon.question : f.open ? Codicon.warning : RESULT_ICONS[f.state])}${f.state === 'running' ? ' codicon-modifier-spin' : ''}` : '';
 			}
-			el.setAttribute('aria-label', [name, w.when, said, w.steps, w.time, f.short ? SHORT_RECORD_ONLY : ''].filter(Boolean).join(', '));
+			el.setAttribute('aria-label', [name, w.when, said, found, w.steps, w.time, f.short ? SHORT_RECORD_ONLY : ''].filter(Boolean).join(', '));
 		}
 	};
 }

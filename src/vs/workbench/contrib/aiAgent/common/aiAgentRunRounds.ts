@@ -31,6 +31,8 @@ export interface IRunLogRound {
 	state?: Exclude<RunResult, 'running'>;
 	/** UI-216: it ended by itself with work left: the words of the card (runShortfall). */
 	open?: string;
+	/** CI-320: how many problems it found besides its task. */
+	issues?: number;
 	/** The steps as the card counts them (turns of the model). */
 	steps?: number;
 	ms?: number;
@@ -102,6 +104,7 @@ export class RunLogRounds {
 			now.steps = num(totals.model_turns) ?? now.steps;
 			now.ms = num(totals.duration_ms);
 			now.open = now.state === 'done' ? openWork(l.open_work) : undefined;
+			now.issues = Array.isArray(l.issues) && l.issues.length ? l.issues.length : undefined;
 		} else {
 			const turn = num(l.turn);
 			if (turn !== undefined) {
@@ -122,7 +125,7 @@ export class RunLogRounds {
 	/** The fields a `run_end` line gets. */
 	summary(): Record<string, unknown> {
 		const s = {
-			rounds: this.rounds.map(r => ({ n: r.n, at: r.at, last: r.last, state: r.state, open: r.open, steps: r.steps, ms: r.ms })),
+			rounds: this.rounds.map(r => ({ n: r.n, at: r.at, last: r.last, state: r.state, open: r.open, issues: r.issues, steps: r.steps, ms: r.ms })),
 			...(this.continuedFrom ? { continued_from: this.continuedFrom } : {}), ...(this.earlier ? { earlier: { rounds: this.earlier.rounds, steps: this.earlier.steps, duration_ms: this.earlier.ms, saved_at: this.earlier.savedAt } } : {}), ...(this.kept ? { earlier_kept: true } : {})
 		};
 		return JSON.stringify(s).length > MAX_SUMMARY_CHARS ? {} : s;
@@ -138,7 +141,7 @@ export class RunLogRounds {
 			if (!isRecord(r) || num(r.n) === undefined || str(r.at) === undefined || !ENDS.includes(r.state)) {
 				return undefined;
 			}
-			out.rounds.push({ n: num(r.n)!, at: str(r.at)!, last: str(r.last) ?? str(r.at)!, state: r.state as IRunLogRound['state'], ...(openWork(r.open) ? { open: openWork(r.open) } : {}), steps: num(r.steps), ms: num(r.ms) });
+			out.rounds.push({ n: num(r.n)!, at: str(r.at)!, last: str(r.last) ?? str(r.at)!, state: r.state as IRunLogRound['state'], ...(openWork(r.open) ? { open: openWork(r.open) } : {}), ...(num(r.issues) ? { issues: num(r.issues) } : {}), steps: num(r.steps), ms: num(r.ms) });
 		}
 		out.continuedFrom = str(l.continued_from);
 		out.earlier = isRecord(l.earlier) ? readEarlier(l.earlier) : undefined;

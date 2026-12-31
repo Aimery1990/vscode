@@ -51,7 +51,7 @@ import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../commo
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
 import type { IOtherProblemsHost } from './otherProblemTickets.js';
-import { IOtherProblemsRecord } from '../common/otherProblems.js';
+import { IOtherProblemsRecord, issueLines, issuesIn, withoutTicket } from '../common/otherProblems.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../common/mcpTools.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnverifiedNotice, ANSWER_ACCURACY_ROUNDS, ANSWER_CHECK, ChangeEvidence, checkAnswerAccuracy, ESTIMATE_RULE, EVIDENCE_RULE, modelIdentityLine } from '../common/answerAccuracy.js';
@@ -2304,13 +2304,15 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// CI-313: the problems beside the task become tickets (one AI only: the other ways of working hand over none)
 		const found = job?.result.otherProblems;
 		let otherProblems: IOtherProblemsRecord | undefined;
-		if (found?.length && deps.otherProblems) {
+		if (found?.length) {
 			const clean = (text: string) => protection.maskSeen(maskToolText(text ?? ''));
+			const problems = found.map(p => ({ ...p, title: clean(p.title), what: clean(p.what), howToSee: clean(p.howToSee), seen: clean(p.seen) }));
 			try {
-				otherProblems = await deps.otherProblems.save(found.map(p => ({ ...p, title: clean(p.title), what: clean(p.what), howToSee: clean(p.howToSee), seen: clean(p.seen) })), cardLanguage);
+				// (CI-320: "Do not create": they are shown all the same)
+				otherProblems = deps.otherProblems ? await deps.otherProblems.save(problems, cardLanguage) : { tickets: [], noTicket: problems.map(withoutTicket) };
 			} catch (err) {
 				// (the run itself is done: its result is never lost for this)
-				otherProblems = { tickets: [], notes: [`The tickets for the other problems were not created. Original error: ${err instanceof Error ? err.message : String(err)}`] };
+				otherProblems = { tickets: [], noTicket: problems.map(withoutTicket), notes: [`The tickets were not created. Original error: ${err instanceof Error ? err.message : String(err)}`] };
 			}
 		}
 		record = {
@@ -2346,7 +2348,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			r.sync(end.trace);
 			r.end({
 				reason: end.stopReason, reasonText: describeStopReason(end.stopReason, end.error), openWork: savedShortfall(aiAgentOpenWork(end)), error: end.error, answer: typeof end.output === 'string' ? end.output : JSON.stringify(end.output),
-				steps: end.steps, toolCalls: end.toolCalls, durationMs: end.durationMs, input: end.usage.input, output: end.usage.output, cached: end.usage.cached, notices: end.notices
+				steps: end.steps, toolCalls: end.toolCalls, durationMs: end.durationMs, input: end.usage.input, output: end.usage.output, cached: end.usage.cached, notices: end.notices,
+				...(issuesIn(end.otherProblems) ? { issues: issueLines(end.otherProblems) } : {})
 			}, lastThinking?.());
 		});
 		live.job?.dispose();

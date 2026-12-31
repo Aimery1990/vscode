@@ -21,7 +21,7 @@ import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, CONTEXT_TOKENS_MIN, contextTokensOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
-import { IOtherProblemsRecord, OTHER_PROBLEMS_HERE, OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
+import { IOtherProblemsRecord, IOtherProblemTicket, IProblemWithoutTicket, issueRemark, issuesTitle, OTHER_PROBLEMS_HERE, OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
 import { cardEffortLabel, ONE_AI_MODE } from '../../aiAgent/common/thinkingLevels.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { DEFAULT_FOLD_AT_TOKENS } from '../../aiAgent/common/contextLimits.js';
@@ -1294,17 +1294,33 @@ function changesPart(view: IRunView, changes: readonly IAiAgentChange[]): IKeyed
 	};
 }
 
-/** CI-313: the tickets made for problems that were not the task, each opens its ticket; and what did not go as the setting says. */
-function otherProblemsPart(view: IRunView, found: IOtherProblemsRecord): HTMLElement {
-	const box = $('div.ai-agent-other-problems', { style: 'display: flex; flex-direction: column; gap: 3px; min-width: 0;' });
-	append(box, $('div', { style: LABEL_STYLE }, `Tickets for other problems (${found.tickets.length})`));
-	append(box, $('div', { style: HINT_STYLE }, 'Problems that were not the task. The agent did not repair them.'));
-	for (const t of found.tickets) {
-		append(box, changeRow(view, { kind: 'created', id: t.id, title: t.title, open: 'ticket', target: t.path, tool: '', what: t.again ? 'found again' : 'created' }));
+/** CI-320: the problems the run found besides its task, in red under its status: each ticket opens; then what did not go as the setting says. */
+function issuesPart(view: IRunView, found: IOtherProblemsRecord): HTMLElement {
+	const box = $('div.ai-agent-issues');
+	const issue = (host: HTMLElement, { t, ticket }: { readonly t: IProblemWithoutTicket; readonly ticket?: IOtherProblemTicket }) => {
+		if (ticket) {
+			const open = () => view.onOpen?.({ kind: 'created', id: ticket.id, title: ticket.title, open: 'ticket', target: ticket.path, tool: '' });
+			const link = append(host, view.onOpen ? $('a.ai-agent-issue-open', { role: 'button', tabindex: '0', title: OPEN_TITLES.ticket, 'data-ticket': ticket.id }, ticket.id) : $('span', undefined, ticket.id));
+			if (view.onOpen) {
+				link.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); open(); };
+				link.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); open(); } };
+			}
+		}
+		append(host, $('span', undefined, `${ticket ? ' ' : ''}${t.title}`));
+		const remark = issueRemark(found, t);
+		if (remark) {
+			append(host, $('span.ai-agent-issue-remark', undefined, ` (${remark})`));
+		}
+		return host;
+	};
+	const all = [...found.tickets.map(ticket => ({ t: ticket, ticket })), ...(found.noTicket ?? []).map(t => ({ t }))];
+	if (all.length === 1) {
+		append(box, issue($('div.ai-agent-issue', undefined, $('span.ai-agent-issues-title', undefined, `${issuesTitle(found)}: `)), all[0]));
+	} else if (all.length) {
+		append(box, $('div.ai-agent-issues-title', undefined, `${issuesTitle(found)}:`), $('ul.ai-agent-issue-list', undefined, ...all.map(t => issue($('li.ai-agent-issue'), t))));
 	}
 	for (const note of found.notes ?? []) {
-		append(box, $('div.ai-agent-other-problems-note', { style: 'display: flex; align-items: flex-start; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0; overflow-wrap: anywhere;' },
-			$(`span${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #d7ba7d); flex: none;' }), $('span', { style: 'min-width: 0;' }, note)));
+		append(box, $('div.ai-agent-issues-note', undefined, note));
 	}
 	return box;
 }
@@ -1867,12 +1883,6 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 		});
 	}
 
-	// CI-313: the tickets for the problems that were not the task (an own part below the job: nothing above it moves)
-	const other = rec?.otherProblems;
-	if (other) {
-		parts.push(still('otherProblems', objectSig(other), () => otherProblemsPart(view, other)));
-	}
-
 	// 2. the notes
 	parts.push(...notesPart(view, rec));
 	// 3. what the agent changed
@@ -2040,6 +2050,10 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		// Steps header only
 		return accSectionHeader(state.running && !state.starting ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill, ...(toLook.length ? [lookButton(view, toLook.length, inJob)] : [])], aside: [view.format.button] })[0];
 	})];
+	const issues = rec?.otherProblems;
+	if (issues) {
+		parts.push(still('issues', issues, () => issuesPart(view, issues)));
+	}
 	if (looks && toLook.length) {
 		parts.push(still('look', toLook, () => $('ul.ai-agent-look-list', undefined, ...toLook.map(x => $('li', undefined, x)))));
 	}

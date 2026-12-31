@@ -243,6 +243,18 @@ suite('UI-211 the runs of an AI Agent card', () => {
 		assert.strictEqual(savedRunOfRecord(record({ steps: 2, stopReason: 'max_steps', lastExecuted: at(9) }))?.open, undefined);
 	});
 
+	test('CI-320: the list says how many issues a run found, from its log or from the saved run', () => {
+		const line = (min: number, l: object) => ({ at: at(min), ...l }) as IRunLogLine;
+		const rounds = new RunLogRounds();
+		rounds.add(line(0, { t: 'run_start', round: 1 }));
+		rounds.add(line(5, { t: 'run_end', reason: 'done', issues: ['P-10 Late', 'Slow'] }));
+		const back = RunLogRounds.ofEnd(line(5, { t: 'run_end', ...rounds.summary() }))!;
+		const listed = (r: RunLogRounds) => buildRunList([{ stem: 's', order: '1', rounds: r, running: false }], [], T0 + 3_600_000).runs[0];
+		assert.deepStrictEqual([listed(rounds).issues, listed(back).issues, listed(back).state], [2, 2, 'done']);
+		const saved = savedRunOfRecord(record({ steps: 2, stopReason: 'done', lastExecuted: at(9), otherProblems: { tickets: [], noTicket: [{ title: 'Late' }] } }));
+		assert.strictEqual(buildRunList([], [saved], T0 + 3_600_000).runs[0].issues, 1);
+	});
+
 	test('protected locations are not in a short record, also when it was saved before they were masked', async () => {
 		const text = '=== EARLIER NOTES ===\nThe price in the vault is 4200000\n\n=== WHAT WAS DONE IN ROUND 1 ===\n1. Read 3 files: /p/a.ts; /p/Vault/plan.txt; /p/b.ts.\n2. Changed 1 file: /p/c.ts\n\n=== LAST STEPS ===\nresult: Zebrafish';
 		assert.strictEqual(whatWasDoneOnly(text.replace('/p/Vault/plan.txt', MARKER)), `${MARKER}\n\n=== WHAT WAS DONE IN ROUND 1 ===\n1. Read 3 files: /p/a.ts; ${MARKER}; /p/b.ts.\n2. Changed 1 file: /p/c.ts\n\n${MARKER}`);
