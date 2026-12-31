@@ -170,7 +170,9 @@ export async function openSubWorkflowLiveView(
 	const parentGroup = parentUriStr ? editorGroupsService.groups.find(g => g.editors.some(e => e instanceof WorkflowEditorInput && e.workflowUri.toString() === parentUriStr)) : undefined;
 	const parentGroupId = parentGroup ? parentGroup.id : editorGroupsService.activeGroup.id;
 	const sideGroup = editorGroupsService.groups.find(g => g.id !== parentGroupId);
-	await editorService.openEditor(input, { pinned: true, preserveFocus: options?.preserveFocus ?? true }, sideGroup ? sideGroup.id : SIDE_GROUP);
+	// UI-265: opened by a run, not by a click: its tab waits behind what the person looks at there
+	const inactive = !!options?.onlyIfNotOpen && !!sideGroup?.activeEditor;
+	await editorService.openEditor(input, { pinned: true, preserveFocus: options?.preserveFocus ?? true, inactive }, sideGroup ? sideGroup.id : SIDE_GROUP);
 	return input;
 }
 

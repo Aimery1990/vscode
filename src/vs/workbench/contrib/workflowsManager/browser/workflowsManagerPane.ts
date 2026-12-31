@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/workflowsManager.css';
-import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { $, append } from '../../../../base/browser/dom.js';
+import { drawKeeping } from '../../workspacesExplorer/browser/keepBoard.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -177,8 +178,10 @@ export class WorkflowsManagerPane extends ViewPane {
 			return;
 		}
 
-		clearNode(this.containerEl);
+		drawKeeping(this.containerEl, next => this.drawContent(next, all));
+	}
 
+	private drawContent(container: HTMLElement, all: readonly IWorkflowItem[]): void {
 		const targetScope = this.getTargetScope();
 		let scoped = all;
 
@@ -207,7 +210,7 @@ export class WorkflowsManagerPane extends ViewPane {
 		});
 
 		// 1. Filter Row
-		const filterRow = append(this.containerEl, $('.workflows-filter-row'));
+		const filterRow = append(container, $('.workflows-filter-row'));
 		const filterInput = append(filterRow, $('input.filter-input')) as HTMLInputElement;
 		filterInput.type = 'text';
 		filterInput.placeholder = `Search workflows by name or description...`;
@@ -219,7 +222,7 @@ export class WorkflowsManagerPane extends ViewPane {
 		};
 
 		// 2. List Body
-		const listBody = append(this.containerEl, $('.workflows-list-body'));
+		const listBody = append(container, $('.workflows-list-body'));
 
 		if (filtered.length === 0) {
 			const placeholder = append(listBody, $('.workflows-empty-placeholder'));
@@ -244,7 +247,7 @@ export class WorkflowsManagerPane extends ViewPane {
 	}
 
 	private renderWorkflowCard(parent: HTMLElement, workflow: IWorkflowItem): void {
-		const card = append(parent, $('.workflow-item-card'));
+		const card = append(parent, $('.workflow-item-card', { 'data-keep': workflow.id }));
 
 		let isDraggable = !workflow.isMissing;
 		const activeInput = this.editorService.activeEditor;
@@ -263,10 +266,10 @@ export class WorkflowsManagerPane extends ViewPane {
 					e.dataTransfer.setData('text/plain', `any-agent-import:workflow:${workflow.name}`);
 					e.dataTransfer.effectAllowed = 'copy';
 				}
-				card.style.opacity = '0.5';
+				(e.currentTarget as HTMLElement).style.opacity = '0.5';
 			};
-			card.ondragend = () => {
-				card.style.opacity = '1';
+			card.ondragend = e => {
+				(e.currentTarget as HTMLElement).style.opacity = '1';
 			};
 		}
 

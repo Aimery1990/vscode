@@ -17,7 +17,7 @@ import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { ComponentPreviewView, componentDetailToMarkdown, IComponentDetail } from '../common/componentDetail.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Event } from '../../../../base/common/event.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -389,11 +389,19 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, 
 	select('details');
 }
 
+interface IComponentPage extends IDisposable {
+	readonly element: HTMLElement;
+	readonly store: DisposableStore;
+	scrollTop: number;
+}
+
 export class ComponentDetailEditor extends EditorPane {
 	static readonly ID = 'workbench.editor.anyagentComponentDetail';
 
 	private _root: HTMLElement | undefined;
-	private readonly _renderDisposables = this._register(new DisposableStore());
+	/** UI-265: the page of every open tab, kept as the person left it. */
+	private readonly _pages = this._register(new DisposableMap<ComponentDetailEditorInput, IComponentPage>());
+	private _page: IComponentPage | undefined;
 
 	constructor(
 		group: IEditorGroup,
@@ -419,13 +427,33 @@ export class ComponentDetailEditor extends EditorPane {
 		if (!this._root || !(input instanceof ComponentDetailEditorInput)) {
 			return;
 		}
-		clearNode(this._root);
-		this._root.scrollTop = 0;
-		this._renderDisposables.clear();
-		const d = input.detail;
+		this._leavePage();
+		let page = this._pages.get(input);
+		if (!page) {
+			page = this._drawPage(this._root, input.detail);
+			this._pages.set(input, page);
+			page.store.add(input.onWillDispose(() => this._pages.deleteAndDispose(input)));
+		}
+		this._page = page;
+		page.element.style.display = '';
+		this._root.scrollTop = page.scrollTop;
+	}
+
+	private _leavePage(): void {
+		if (this._page && this._root) {
+			this._page.scrollTop = this._root.scrollTop;
+			this._page.element.style.display = 'none';
+			this._page = undefined;
+		}
+	}
+
+	private _drawPage(root: HTMLElement, d: IComponentDetail): IComponentPage {
+		const store = new DisposableStore(), element = append(root, $('div'));
+		store.add(toDisposable(() => element.remove()));
 		const factory = getComponentCardPreviewFactory();
-		const renderPreview = factory && d.preview ? (host: HTMLElement, view: ComponentPreviewView) => { this._renderDisposables.add(factory(this._instantiationService, this.group, host, d.preview!, view)); } : undefined;
-		renderComponentDetail(this._root, d, text => this._clipboardService.writeText(text), this._renderDisposables, this._marketFor(d), renderPreview);
+		const renderPreview = factory && d.preview ? (host: HTMLElement, view: ComponentPreviewView) => { store.add(factory(this._instantiationService, this.group, host, d.preview!, view)); } : undefined;
+		renderComponentDetail(element, d, text => this._clipboardService.writeText(text), store, this._marketFor(d), renderPreview);
+		return { element, store, scrollTop: 0, dispose: () => store.dispose() };
 	}
 
 	/** UI-153: Get / Delete of a component (a Reusable Class is not a Market App: no Market part). */
@@ -473,10 +501,7 @@ export class ComponentDetailEditor extends EditorPane {
 	}
 
 	override clearInput(): void {
-		this._renderDisposables.clear();
-		if (this._root) {
-			clearNode(this._root);
-		}
+		this._leavePage();
 		super.clearInput();
 	}
 

@@ -4,6 +4,7 @@
 
 import './media/customModules.css';
 import { $, append, clearNode, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
+import { drawKeeping } from '../../workspacesExplorer/browser/keepBoard.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -98,7 +99,6 @@ export class CustomModulesPane extends ViewPane {
 		}
 
 		const currentVersion = ++this.renderVersion;
-		const prevScrollTop = this.containerEl.scrollTop;
 
 		const [customModules, compositeClasses, categories, usage] = await Promise.all([
 			// UI-203: the list shows the global templates (the ones edited here); a workspace's version only when there is no global one
@@ -122,9 +122,10 @@ export class CustomModulesPane extends ViewPane {
 			return;
 		}
 
-		const refocusSearch = this.focusSearchPending || isAncestorOfActiveElement(this.containerEl);
-		this.focusSearchPending = false;
-		clearNode(this.containerEl);
+		// UI-265: drawn off screen; what did not change stays the very element it is
+		const container = this.containerEl;
+		const next = $('div');
+		const hadFocus = isAncestorOfActiveElement(container);
 
 		// Use actual persisted modules directly (sorted by most recently edited first). CI-228: a leftover workflow.yaml is
 		// not a template: Workflow is listed once, as the built-in canvas type
@@ -134,14 +135,10 @@ export class CustomModulesPane extends ViewPane {
 		this.updateTitle(`Custom Modules (${allModules.length})`);
 
 		// 1. Clean Search Input Box with New Category Button
-		const filterRow = append(this.containerEl, $('.custom-modules-filter-row'));
-		const searchInput = append(filterRow, $('input.custom-modules-search-input')) as HTMLInputElement;
+		const filterRow = append(next, $('.custom-modules-filter-row'));
+		let searchInput = append(filterRow, $('input.custom-modules-search-input')) as HTMLInputElement;
 		searchInput.placeholder = 'Search modules by name or description...';
 		searchInput.value = this.filterText;
-		this.searchInputEl = searchInput;
-		if (refocusSearch) {
-			searchInput.focus();
-		}
 		searchInput.style.flex = '1';
 		searchInput.oninput = () => {
 			this.filterText = searchInput.value.toLowerCase().trim();
@@ -166,10 +163,10 @@ export class CustomModulesPane extends ViewPane {
 		};
 
 		// 2. Modules List Container
-		const listContainer = append(this.containerEl, $('.custom-modules-list'));
+		let listContainer = append(next, $('.custom-modules-list'));
 
 		// Module cards currently rendered in `listContainer` (reset whenever the list is re-rendered).
-		const moduleCards: HTMLElement[] = [];
+		let moduleCards: HTMLElement[] = [];
 
 		const updateSelectedCardStyle = () => {
 			moduleCards.forEach(cardEl => {
@@ -390,7 +387,7 @@ export class CustomModulesPane extends ViewPane {
 					}
 
 					const isCollapsed = this.collapsedCategories.has(cat);
-					const groupEl = append(listContainer, $('.custom-modules-category-group'));
+					const groupEl = append(listContainer, $('.custom-modules-category-group', { 'data-keep': cat }));
 
 					const catHeader = append(groupEl, $('.custom-modules-category-header'));
 					if (!isCollapsed) {
@@ -478,7 +475,7 @@ export class CustomModulesPane extends ViewPane {
 				append(compHeader, $('span', { style: 'color: #06b6d4;' }, `Reusable Composite Classes (${compositeClasses.length})`));
 
 				sortByComponentLabel(compositeClasses, cc => cc.name).forEach(cc => {
-					const ccCard = append(compSection, $('.custom-module-card'));
+					const ccCard = append(compSection, $('.custom-module-card', { 'data-keep': cc.name }));
 
 					const top = append(ccCard, $('.custom-module-card-top'));
 					const titleLeft = append(top, $('.custom-module-card-title-left'));
@@ -510,7 +507,14 @@ export class CustomModulesPane extends ViewPane {
 		};
 
 		renderList();
-		this.containerEl.scrollTop = prevScrollTop;
+		const onScreen = drawKeeping(container, el => el.append(...next.children));
+		listContainer = onScreen(listContainer);
+		searchInput = this.searchInputEl = onScreen(searchInput);
+		moduleCards = moduleCards.map(onScreen);
+		if (this.focusSearchPending || hadFocus && !isAncestorOfActiveElement(container)) {
+			searchInput.focus();
+		}
+		this.focusSearchPending = false;
 	}
 
 	/**

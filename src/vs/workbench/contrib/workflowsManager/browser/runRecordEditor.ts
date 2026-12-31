@@ -4,6 +4,7 @@
 
 import { AgentStopReason, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { $, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
+import { drawKeeping } from '../../workspacesExplorer/browser/keepBoard.js';
 import { createStyleSheet } from '../../../../base/browser/domStylesheets.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -122,6 +123,9 @@ export class RunRecordEditor extends EditorPane {
 	private _content!: HTMLElement;
 	private _recordId: string | undefined;
 	private _seq = 0;
+	/** What the page shows (UI-265), and where each record was scrolled to. */
+	private _look: string | undefined;
+	private readonly _places = new Map<string, number>();
 	private readonly _inputDisposables = this._register(new DisposableStore());
 
 	constructor(
@@ -144,18 +148,28 @@ export class RunRecordEditor extends EditorPane {
 
 	override async setInput(input: RunRecordEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
-		this._inputDisposables.clear();
+		this._leave();
 		this._recordId = input.recordId;
 		// a run still in progress: its record fills in when it ends
 		this._inputDisposables.add(this._activity.onDidChangeHistory(() => { void this._load(); }));
 		await this._load();
+		if (this._recordId === input.recordId) {
+			this._root.scrollTop = this._places.get(input.recordId) ?? 0;
+		}
 	}
 
 	override clearInput(): void {
-		this._inputDisposables.clear();
-		this._recordId = undefined;
-		clearNode(this._content);
+		this._leave();
 		super.clearInput();
+	}
+
+	private _leave(): void {
+		this._inputDisposables.clear();
+		if (this._recordId) {
+			this._places.set(this._recordId, this._root.scrollTop);
+		}
+		this._recordId = this._look = undefined;
+		clearNode(this._content);
 	}
 
 	override layout(dimension: Dimension): void {
@@ -179,9 +193,16 @@ export class RunRecordEditor extends EditorPane {
 	}
 
 	private _render(r: ITicketRunRecord | undefined, d: ITicketRunDetails | undefined, all: readonly ITicketRunRecord[]): void {
-		const scrollTop = this._root.scrollTop;
-		clearNode(this._content);
-		const c = this._content;
+		// UI-265: another run that begins or ends does not touch this page
+		const look = JSON.stringify([this._recordId, r, d, r && all.filter(x => x.parentRunId === r.id || x.id === r.parentRunId || r.batchId && x.batchId === r.batchId && x.ticketId === r.batchRootId)]);
+		if (look === this._look) {
+			return;
+		}
+		this._look = look;
+		drawKeeping(this._content, next => this._draw(next, r, d, all));
+	}
+
+	private _draw(c: HTMLElement, r: ITicketRunRecord | undefined, d: ITicketRunDetails | undefined, all: readonly ITicketRunRecord[]): void {
 		if (!r) {
 			append(c, $('div.anyag-runrec-empty', undefined, 'This run is no longer in the history (it was cleared or is older than what is kept).'));
 			return;
@@ -266,7 +287,6 @@ export class RunRecordEditor extends EditorPane {
 			append(c, $('div.anyag-runrec-section-title', undefined, 'Steps'));
 			this._renderSteps(c, d?.steps, r);
 		}
-		this._root.scrollTop = scrollTop;
 	}
 
 	private _recordLink(r: ITicketRunRecord): HTMLElement {

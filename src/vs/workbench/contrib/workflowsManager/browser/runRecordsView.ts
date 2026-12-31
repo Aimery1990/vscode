@@ -2,7 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
+import { $, append, getWindow } from '../../../../base/browser/dom.js';
+import { drawKeeping } from '../../workspacesExplorer/browser/keepBoard.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { IntervalTimer } from '../../../../base/common/async.js';
 import { createStyleSheet } from '../../../../base/browser/domStylesheets.js';
@@ -165,6 +166,7 @@ export class RunRecordsView extends ViewPane {
 	private readonly _collapsedWorkspaces = new Set<string>();
 	private readonly _expandedTickets = new Set<string>();
 	private readonly _statusByTicket = new Map<string, ITicketStatusInfo>();
+	private readonly _statusOutdated = new Set<string>();
 	private readonly _visualsByWorkspace = new Map<string, CustomModulesVisualMap>();
 	private readonly _tick = this._register(new IntervalTimer());
 	private _ticking = false;
@@ -196,15 +198,23 @@ export class RunRecordsView extends ViewPane {
 		this._register(this._activity.onDidChangeHistory(() => this._load()));
 		this._register(this._activity.onDidChangeRunState(e => {
 			if (e.state === 'ended') {
-				this._statusByTicket.delete(e.ticketUri);
+				this._statusOutdated.add(e.ticketUri);
 			}
 			this._scheduleRender();
 		}));
-		this._register(this._explorer.onDidChangeWorkspaces(() => {
-			this._statusByTicket.clear();
+		this._register(this._explorer.onDidChangeWorkspaces(e => {
+			// UI-265: only the tickets that changed are read again; their chips stay until then
+			const changed = e?.tickets && new Set(e.tickets.map(t => canonicalTreeKey(t)));
+			for (const path of this._statusByTicket.keys()) {
+				if (!changed || changed.has(canonicalTreeKey(path))) {
+					this._statusOutdated.add(path);
+				}
+			}
 			// UI-67: ticket.md / last_run.json changes (watcher) refresh the Recent tab from the re-assembled summaries
 			this._recentStale = true;
-			this._load();
+			if (this.isBodyVisible()) {
+				this._load();
+			}
 		}));
 		this._register(this._storageService.onDidChangeValue(StorageScope.PROFILE, SHOW_REMOVED_STORAGE_KEY, this._store)(() => {
 			this._recentStale = true;
@@ -250,7 +260,7 @@ export class RunRecordsView extends ViewPane {
 			records = [];
 		}
 		// statuses and type visuals of the tickets shown (read once per ticket / workspace)
-		await Promise.all([...new Set(records.map(r => r.ticketPath))].filter(p => !this._statusByTicket.has(p)).map(p => this._loadStatus(p)));
+		await Promise.all([...new Set(records.map(r => r.ticketPath))].filter(p => !this._statusByTicket.has(p) || this._statusOutdated.has(p)).map(p => this._loadStatus(p)));
 		await Promise.all([...new Set(records.map(r => r.workspace || ''))].filter(w => w && !this._visualsByWorkspace.has(w)).map(async w => {
 			try {
 				this._visualsByWorkspace.set(w, buildCustomModulesVisualMap(await this._customModules.getCustomModules(URI.parse(w))));
@@ -303,6 +313,7 @@ export class RunRecordsView extends ViewPane {
 	}
 
 	private async _loadStatus(ticketPath: string): Promise<void> {
+		this._statusOutdated.delete(ticketPath);
 		try {
 			const uri = URI.parse(ticketPath);
 			const text = (await this._fileService.readFile(URI.joinPath(uri, '.agents', 'ticket.md'), { length: 16384 })).value.toString();
@@ -331,14 +342,16 @@ export class RunRecordsView extends ViewPane {
 		return [...this._records, ...pending];
 	}
 
+	/** UI-265: what did not change stays the very element it is. */
 	private _render(): void {
-		const root = this._root;
-		if (!root) {
-			return;
+		if (this._root) {
+			this._liveDurations = [];
+			const onScreen = drawKeeping(this._root, next => this._draw(next));
+			this._liveDurations = this._liveDurations.map(({ el, record }) => ({ el: onScreen(el), record }));
 		}
-		const scrollTop = root.scrollTop;
-		clearNode(root);
-		this._liveDurations = [];
+	}
+
+	private _draw(root: HTMLElement): void {
 		const now = Date.now();
 		const all = this._allRecords();
 		const isLive = (r: ITicketRunRecord) => this._activity.isLive(r.id);
@@ -384,8 +397,6 @@ export class RunRecordsView extends ViewPane {
 		append(root, $('div.anyag-rec-help', undefined, this._filter === 'recent'
 			? `Tickets created or updated in the last ${RECENT_TICKETS_MAX_AGE_DAYS} days (Created At / Last Updated At of the ticket), newest first. The run part shows the ticket's last run. Click a ticket to open it.`
 			: `${RUN_HISTORY_RETENTION_TEXT} ${RUN_DETAIL_TRUNCATION_TEXT} Click a ticket to open it, or a run #n to see what happened in that run.`));
-		root.scrollTop = scrollTop;
-
 		if (sections.running.length > 0) {
 			this._startTick();
 		} else {
@@ -623,7 +634,7 @@ export class RunRecordsView extends ViewPane {
 		};
 
 		if (expanded) {
-			const list = append(body, $('div.anyag-rec-runs', { role: 'group', 'aria-label': `Runs of ${latest.ticketId}` }));
+			const list = append(body, $('div.anyag-rec-runs', { 'data-keep': key, role: 'group', 'aria-label': `Runs of ${latest.ticketId}` }));
 			for (const r of t.runs) {
 				this._renderRunRow(list, r, now, isLive, false);
 				for (const child of childrenOf.get(r.id) ?? []) {
