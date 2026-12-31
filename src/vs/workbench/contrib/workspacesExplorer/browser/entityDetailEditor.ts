@@ -21638,7 +21638,7 @@ ${rawErr}
 				const start = key ? aiAgentLiveRuns.startOf(key) : undefined;
 				if (start && start.error === undefined) {
 					// UI-218: Run / Continue was pressed: nothing of the last run is shown any more
-					return { running: true, starting: true, maxSteps: 0, trace: [], notices: [], startedAt: start.at, title: fieldLabel };
+					return { running: true, starting: true, startWaits: start.waits?.text, maxSteps: 0, trace: [], notices: [], startedAt: start.at, title: fieldLabel };
 				}
 				const running = !!live && !live.result;
 				if (live) {
@@ -21655,12 +21655,12 @@ ${rawErr}
 			/** CI-321: the repairs of the issues the card found (known once its workspace is). */
 			let repairPlace: IRepairPlace | undefined;
 			/** UI-218: the corner of the card while the run it shows is this card's own (a run of the whole ticket writes its progress there itself). */
-			let corner: 'Starting...' | 'Running...' | undefined;
+			let corner: 'Starting...' | 'Waiting...' | 'Running...' | undefined;
 			/** The result the corner shows since that run ended. */
 			let cornerOk: boolean | undefined;
 			const showCorner = (state: IAiAgentRunViewState) => {
 				if (state.running) {
-					const now = state.starting ? 'Starting...' : 'Running...';
+					const now = state.startWaits ? 'Waiting...' : state.starting ? 'Starting...' : 'Running...';
 					if (corner !== now && (corner || !card.classList.contains('ticket-step-running'))) {
 						corner = now;
 						cornerOk = undefined;
@@ -21692,7 +21692,7 @@ ${rawErr}
 				hasRuns ||= state.running && !state.starting;
 				runBtn.disabled = state.running || this._isPreviewMode;
 				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
-				stopBtn.style.display = state.running && !state.starting ? '' : 'none';
+				stopBtn.style.display = state.running && (!state.starting || state.startWaits) ? '' : 'none';
 				showCorner(state);
 				renderAiAgentRunView(runMount, { ...state, ...repairsOf(repairPlace), current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
 				sayState();

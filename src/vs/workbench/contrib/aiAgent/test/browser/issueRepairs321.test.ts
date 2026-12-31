@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IProblemTicket, IProblemTicketStore, ISeriesProblem, OtherProblemTickets } from '../../browser/otherProblemTickets.js';
 import { effectiveAiAgentConfig, IAiAgentConfig, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { aiAgentSettingsFromAi } from '../../common/aiAgentCardSettings.js';
-import { IFoundIssue, IIssueRepairList, nextRepair, pauseOf, readRepairList, repairCardSettings, repairGoal, repairsView, withCameBack, withFound, withoutOld, withRest, withState, withStop } from '../../common/issueRepairs.js';
+import { changeSameFolders, foldersRunChanges, IFoundIssue, IIssueRepairList, nextRepair, pauseOf, readRepairList, repairCardSettings, repairGoal, repairsView, withCameBack, withFound, withoutOld, withRest, withState, withStop } from '../../common/issueRepairs.js';
 import { IOtherProblem } from '../../common/otherProblems.js';
 
 const issue = (n: number): IFoundIssue => ({ ticket: `P-${n}`, path: `P-1/P-${n}`, title: `Issue ${n}`, key: `k${n}`, what: `What ${n}` });
@@ -73,8 +73,37 @@ suite('Fix new issues automatically (CI-321)', () => {
 		});
 		assert.strictEqual(effectiveAiAgentConfig(made, {}).agentFixNewIssues, true);
 		assert.deepStrictEqual(aiAgentSettingsFromAi({ fix_new_issues: false }), { settings: { agentFixNewIssues: false } });
-		const goal = repairGoal({ title: 'The\nlist is empty', what: 'w', howToSee: 'h', seen: '' }, { card: 'Agent', ticket: 'P-1', at: 'now' });
+		const goal = repairGoal({ title: 'The\nlist is empty', what: 'w', howToSee: 'h', seen: '' }, { card: 'Agent', ticket: 'P-1', at: 'now' }, { goal: '', isRepair: false });
+		assert.doesNotMatch(goal, /Background/);
 		assert.match(goal, /^Repair this one issue, and nothing else: The list is empty\n\nWhat is wrong:\nw\n\nHow to see it:\nh\n\nIt is repaired when/);
+	});
+
+	test('the goal of the card that found it is told as background, whole; a repair of a repair has the first one, not a chain', () => {
+		const p = { title: 't', what: 'w', howToSee: 'h', seen: 's' }, own = 'Write {x}.\n\nOnly change a.txt. Do not merge.';
+		const first = repairGoal(p, { card: 'A', ticket: 'P-1', at: 'now' }, { goal: own, isRepair: false });
+		// allow-any-unicode-next-line
+		const second = repairGoal({ ...p, title: 't2' }, { card: 'B', ticket: 'P-2', at: 'now', language: 'Chinese' }, { goal: first, isRepair: true });
+		const third = repairGoal({ ...p, title: 't3' }, { card: 'C', ticket: 'P-3', at: 'now' }, { goal: second, isRepair: true });
+		for (const g of [first, second, third]) {
+			assert.ok(g.endsWith(`\n${own}`), g);
+			assert.strictEqual(g.split('Write {x}.').length, 2);
+		}
+		// allow-any-unicode-next-line
+		assert.deepStrictEqual([/\n\nBackground only: the task of the card/.test(first), /背景/.test(second), /Background/.test(second), /背景/.test(third)], [true, true, false, false]);
+	});
+
+	test('which runs change files in the same folders', () => {
+		assert.deepStrictEqual([['/a/b', '/a/b/'], ['/a', '/A/b'], ['/a/b/c', '/a/b'], ['/a/b', '/a/bc']].map(([x, y]) => changeSameFolders([x], [y])), [true, true, true, false]);
+		assert.deepStrictEqual([changeSameFolders(undefined, []), changeSameFolders([], ['/a']), changeSameFolders(['/x', '/a/b'], ['/y', '/a'])], [true, false, true]);
+		const agent = (more: IAiAgentConfig) => ({ type: 'ai_agent', label: 'A', agentToolsVersion: 2, agentUseWorkspaceFolder: false, agentTools: ['files.read', 'files.change'], agentFolders: ['/p'], ...more });
+		const of = (parts: unknown, values?: Record<string, unknown>) => foldersRunChanges(parts, values, false, '/ws');
+		assert.deepStrictEqual(of([agent({}), { type: 'text' }]), ['/p']);
+		assert.deepStrictEqual(of([agent({ agentUseWorkspaceFolder: true, agentFolders: ['/p', '/q'], agentReadOnlyFolders: ['/q'] })]), ['/ws', '/p']);
+		assert.deepStrictEqual(of([agent({ agentTools: ['files.read'] })]), []);
+		assert.deepStrictEqual(of([agent({})], { A: JSON.stringify({ agentFolders: ['/other'] }) }), ['/other']);
+		assert.deepStrictEqual(of([{ type: 'shell' }]), []);
+		assert.deepStrictEqual(of({ nodes: [{ type: 'rect', pipeline: [agent({})] }] }), ['/p']);
+		assert.deepStrictEqual([of([{ type: 'run_tickets' }]), of({ nodes: [{ pipeline: [agent({}), { type: 'sub_workflow' }] }] }), of([{ type: 'python', pythonCode: 'RUN_TICKETS(x)' }])], [undefined, undefined, undefined]);
 	});
 
 	test('a run that repairs: the issues of the series get no second ticket; a repaired one came back; its own is not told to it', async () => {

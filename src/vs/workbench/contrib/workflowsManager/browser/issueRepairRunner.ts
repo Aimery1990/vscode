@@ -16,21 +16,32 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
-import { IIssueRepairs, IRepairPlace, setIssueRepairs } from '../../aiAgent/browser/issueRepairs.js';
+import { ICardThatStarts, IIssueRepairs, IRepairPlace, setIssueRepairs } from '../../aiAgent/browser/issueRepairs.js';
 import type { ISeriesProblem } from '../../aiAgent/browser/otherProblemTickets.js';
 import { IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
-import { IIssueRepair, IIssueRepairList, IRepairPause, IRepairsView, nextRepair, pauseOf, readRepairList, repairResult, REPAIRS_FILE, repairsView, withCameBack, withFound, withoutOld, withRest, withState, withStop } from '../../aiAgent/common/issueRepairs.js';
+import { changeSameFolders, foldersRunChanges, IIssueRepair, IIssueRepairList, IRepairPause, IRepairsView, nextRepair, pauseOf, readRepairList, repairResult, REPAIRS_FILE, repairsView, withCameBack, withFound, withoutOld, withRest, withState, withStop } from '../../aiAgent/common/issueRepairs.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
+import { getSubWorkflowDefinitionUri } from '../common/subWorkflowTicket.js';
 import type { ISubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { hasPlannedBatch, ILiveTicketRun, ITicketRunActivityService, ticketRunKey, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { isCalledBy } from '../common/runWaits.js';
-import { ITicketRunOptions, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
+import { ITicketGetResult, ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 
-/** So long nothing else ran before a repair starts: what follows the run (the next ticket of a batch, "Run After ...") goes first. */
-const QUIET_MS = 1500;
-const LOOK_MS = 500;
-/** Locks all windows of the program see; a closed window loses them. */
-const RUNS_LOCK = 'anyagent.runs:', TURN_LOCK = 'anyagent.issueRepair', LIST_LOCK = 'anyagent.issueRepairs:';
+/** Locks all windows of the program see; a closed window loses them. The name of a run's lock says what it is (IRunSeen). */
+const RUN_LOCK = 'anyagent.run:', TURN_LOCK = 'anyagent.issueRepair', LIST_LOCK = 'anyagent.issueRepairs:';
+
+/** A run going on, or a card that is about to start, in any window. */
+interface IRunSeen {
+	readonly id: string;
+	readonly window: string;
+	/** Its ticket. */
+	readonly by: string;
+	/** Where it may change files; undefined: not known. */
+	readonly folders?: readonly string[];
+	/** It is the repair of this ticket, or part of it. */
+	readonly repair?: string;
+}
 
 interface ISeries {
 	place: Omit<IRepairPlace, 'card'>;
@@ -38,6 +49,10 @@ interface ISeries {
 	/** The runs around the card that found the first issues: stopped by a person, they take the repairs with them. */
 	around: Set<string>;
 	unlock?: () => void;
+	/** The next repair, as far as it is looked up, and since when nothing is in its way. */
+	next?: { readonly ticket: string; readonly folders: readonly string[] | undefined; freeSince?: number };
+	/** Whose run is in its way. */
+	waitsFor?: string;
 }
 
 /** The repair that runs now. */
@@ -45,18 +60,37 @@ interface IRunningRepair {
 	readonly series: ISeries;
 	readonly repair: IIssueRepair;
 	readonly folder: string;
-	readonly run: ITicketRunOptions;
+	readonly folders: readonly string[] | undefined;
 	readonly over: Promise<void>;
-	cancel?: 'stop' | 'room';
+	isStopped?: boolean;
 	record?: IAiAgentRunRecord;
 }
 
-/** Holds a lock until the returned function is called. */
-function hold(name: string): () => void {
+/** Holds a lock until `release` is called. `held`: the other windows see it now. */
+function hold(name: string): { readonly release: () => void; readonly held: Promise<void> } {
 	let release = () => { };
-	const held = new Promise<void>(resolve => { release = resolve; });
-	mainWindow.navigator?.locks?.request(name, () => held).catch(() => { /* no locks here */ });
-	return release;
+	const until = new Promise<void>(resolve => { release = resolve; });
+	const held = new Promise<void>(resolve => {
+		const { locks } = mainWindow.navigator;
+		if (locks) {
+			locks.request(name, () => { resolve(); return until; }).catch(() => resolve());
+		} else {
+			resolve();
+		}
+	});
+	return { release, held };
+}
+
+/** One repair at a time, in all windows. Undefined: another window has its turn. */
+function takeTurn(): Promise<(() => void) | undefined> {
+	return new Promise(resolve => {
+		const { locks } = mainWindow.navigator;
+		if (!locks) {
+			resolve(() => { });
+			return;
+		}
+		locks.request(TURN_LOCK, { ifAvailable: true }, lock => lock ? new Promise<void>(release => resolve(release)) : resolve(undefined)).catch(() => resolve(() => { }));
+	});
 }
 
 async function heldLocks(): Promise<readonly string[]> {
@@ -68,9 +102,11 @@ async function heldLocks(): Promise<readonly string[]> {
 }
 
 /**
- * CI-321: repairs the issues AI Agent cards found, one after another, each as a normal run of its ticket. The user's own runs
- * go first: a repair starts only when nothing else runs, and one that is running stops for a run that starts (its progress is
- * kept) and goes on afterwards. Nothing starts by itself after AnyAgent was closed.
+ * CI-321: repairs the issues AI Agent cards found, one after another, each as a normal run of its ticket. A repair and a run
+ * whose AI Agent cards may change files in the same folders are never at work at the same time: the next repair starts when
+ * no such run is left, and a card that starts while a repair is at work waits for the end of this one repair (it is never
+ * stopped halfway: that would leave half a change). Every other run goes on beside a repair. Nothing starts by itself after
+ * AnyAgent was closed.
  */
 export class IssueRepairRunner extends Disposable implements IWorkbenchContribution, IIssueRepairs {
 	static readonly ID = 'workbench.contrib.issueRepairRunner';
@@ -84,10 +120,12 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 	private readonly shown = new Map<string, { readonly list: IIssueRepairList; readonly isElsewhere: boolean } | undefined>();
 	private now: IRunningRepair | undefined;
 	private worker: Promise<void> | undefined;
-	private waitsFor: string | undefined;
 	private readonly writes = new Sequencer();
-	private readonly windowLock = `${RUNS_LOCK}${generateUuid()}`;
-	private releaseRuns: (() => void) | undefined;
+	private readonly window = generateUuid();
+	/** The runs and cards of this window. */
+	private readonly seen = new Map<string, { run: IRunSeen; release: () => void }>();
+	/** `quiet`: so long nothing is in the way of a repair before it starts: what follows a run (the next ticket of a batch, "Run After ...") goes first. */
+	protected readonly ms: { readonly quiet: number; readonly look: number } = { quiet: 1500, look: 500 };
 
 	constructor(
 		@ITicketRunActivityService private readonly activity: ITicketRunActivityService,
@@ -99,7 +137,8 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 	) {
 		super();
 		this._register(setIssueRepairs(this));
-		this._register(toDisposable(() => { this.releaseRuns?.(); this.active.forEach(s => s.unlock?.()); }));
+		this._register(toDisposable(() => { this.seen.forEach(s => s.release()); this.active.forEach(s => s.unlock?.()); }));
+		activity.getLiveRuns().forEach(run => this.runStarted(run));
 		this._register(activity.onDidChangeRunState(e => {
 			if (e.state === 'ended' && e.outcome === 'stopped') {
 				for (const s of this.active.values()) {
@@ -107,11 +146,12 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 						void this.end(s);
 					}
 				}
-			} else if (e.state === 'running' && e.run.kind === 'workflow') {
-				// (who called it is noted right after this event)
-				queueMicrotask(() => { if (this.now && !this.isPartOfRepair(e.run)) { this.now.cancel ??= 'room'; } });
 			}
-			this.tellWindows();
+			if (e.state === 'ended') {
+				this.forget(e.run.runId);
+			} else {
+				this.runStarted(e.run);
+			}
 		}));
 		this._register(files.onDidFilesChange(e => {
 			for (const folder of this.shown.keys()) {
@@ -127,7 +167,7 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 	viewOf(place: IRepairPlace): IRepairsView | undefined {
 		const key = place.folder.fsPath, series = this.active.get(key);
 		if (series) {
-			return repairsView(series.list, place.card, true, this.now ? this.now.series !== series ? this.now.repair.ticket : undefined : this.waitsFor);
+			return repairsView(series.list, place.card, true, this.now && this.now.series !== series ? this.now.repair.ticket : series.waitsFor);
 		}
 		if (!this.shown.has(key)) {
 			this.shown.set(key, undefined);
@@ -177,13 +217,27 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 		return !!this.now && (run.ticketUri === ticketRunKey(URI.file(this.now.folder)) || isCalledBy(run.runId, this.now.repair.ticket));
 	}
 
-	async makeRoom(chain: ISubWorkflowCallChain | undefined, run?: object): Promise<void> {
-		const { now } = this;
-		if (now && now.run !== run && !this.repairOf(chain)) {
-			this.log.info(`[IssueRepairs] The repair of ${now.repair.ticket} makes room for another run.`);
-			now.cancel ??= 'room';
-			await now.over;
+	async enterCard({ chain, by, folders: asWritten, isCancelled, onWait }: ICardThatStarts): Promise<() => void> {
+		const id = generateUuid(), own = this.repairOf(chain), folders = await this.real(asWritten) ?? [];
+		await this.see({ id, window: this.window, by, folders, ...(own ? { repair: own.repair.ticket } : {}) });
+		let waits: string | undefined;
+		while (!own && folders.length && !isCancelled()) {
+			const { now } = this;
+			const repair = now && changeSameFolders(now.folders, folders) ? now.repair.ticket : (await this.elsewhere()).find(r => r.repair && changeSameFolders(r.folders, folders))?.repair;
+			if (!repair) {
+				break;
+			}
+			if (repair !== waits) {
+				waits = repair;
+				this.log.info(`[IssueRepairs] A card of ${by} waits for the repair of ${repair}.`);
+				onWait(`Waits for the repair of ${repair}`);
+			}
+			await Promise.race([timeout(this.ms.look), ...(now ? [now.over] : [])]);
 		}
+		if (waits) {
+			onWait(undefined);
+		}
+		return () => this.forget(id);
 	}
 
 	async seriesOf(place: IRepairPlace, chain: ISubWorkflowCallChain | undefined): Promise<readonly ISeriesProblem[]> {
@@ -201,7 +255,7 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 				now.record = end.record;
 			}
 			let list = withCameBack(now.series.list, end.cameBack);
-			if (end.isOn && !(isStopped && now.cancel !== 'room')) {
+			if (end.isOn && !isStopped) {
 				list = withFound(list, now.repair.card, now.repair.series, end.made);
 			}
 			if (list !== now.series.list && this.active.get(now.series.place.folder.fsPath) === now.series) {
@@ -242,7 +296,7 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 			around.forEach(a => live.around.add(a));
 			await this.update(live, now);
 		} else {
-			const series: ISeries = { place, list: now, around, unlock: hold(LIST_LOCK + key) };
+			const series: ISeries = { place, list: now, around, unlock: hold(LIST_LOCK + key).release };
 			this.active.set(key, series);
 			await this.update(series, now);
 		}
@@ -251,96 +305,124 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 
 	private async work(): Promise<void> {
 		while (this.active.size && !this._store.isDisposed) {
-			if (!await this.isQuiet()) {
-				await timeout(LOOK_MS);
-				continue;
-			}
-			const series = this.active.values().next().value!;
-			const repair = nextRepair(series.list);
-			if (repair) {
-				await this.repair(series, repair);
-			} else {
-				await this.finish(series);
+			if (!await this.workOnce()) {
+				await timeout(this.ms.look);
 			}
 		}
-		this.waitsFor = undefined;
 	}
 
-	/** Nothing ran for a moment, in any window. */
-	private async isQuiet(): Promise<boolean> {
-		for (let waited = 0; ; waited += LOOK_MS) {
-			const live = this.activity.getLiveRuns()[0];
-			const card = [...aiAgentLiveRuns.running()][0];
-			const isElsewhere = (await heldLocks()).some(l => l === TURN_LOCK || l.startsWith(RUNS_LOCK) && l !== this.windowLock);
-			const busy = live?.ticketId ?? (card ? 'an AI Agent card' : hasPlannedBatch() ? 'the tickets started before' : isElsewhere ? 'another window' : undefined);
-			if (busy !== this.waitsFor) {
-				this.waitsFor = busy;
-				this.active.forEach((_, folder) => this._onDidChange.fire(folder));
-			}
-			if (busy) {
-				return false;
-			}
-			if (waited >= QUIET_MS) {
+	/** Ends a list that is done, or runs the first repair nothing is in the way of. False: all have to wait. */
+	private async workOnce(): Promise<boolean> {
+		for (const series of [...this.active.values()]) {
+			const repair = nextRepair(series.list);
+			if (!repair) {
+				await this.finish(series);
 				return true;
 			}
-			await timeout(LOOK_MS);
+			if (series.next?.ticket !== repair.ticket) {
+				series.next = { ticket: repair.ticket, folders: (await this.look(series, repair)).folders };
+			}
+			const { next } = series, inTheWay = await this.inTheWay(series, next.folders);
+			if (inTheWay !== series.waitsFor) {
+				series.waitsFor = inTheWay;
+				this._onDidChange.fire(series.place.folder.fsPath);
+			}
+			if (inTheWay) {
+				next.freeSince = undefined;
+				continue;
+			}
+			next.freeSince ??= Date.now();
+			if (Date.now() - next.freeSince >= this.ms.quiet && this.active.get(series.place.folder.fsPath) === series) {
+				// (the others wait anew: what follows this repair goes first)
+				this.active.forEach(s => { s.next = undefined; });
+				await this.repair(series, repair);
+				return true;
+			}
 		}
+		return false;
+	}
+
+	/** Whose run has to be over before a repair that changes these folders. */
+	private async inTheWay(series: ISeries, folders: readonly string[] | undefined): Promise<string | undefined> {
+		if (hasPlannedBatch()) {
+			return 'the tickets started before';
+		}
+		// (the run that found the issues, whatever it may change)
+		const finder = this.activity.getLiveRuns().find(r => series.around.has(r.ticketId.toUpperCase()) || series.around.has(ticketRunKey(r.ticketUri)));
+		if (finder) {
+			return finder.ticketId;
+		}
+		const elsewhere = await this.elsewhere();
+		return [...[...this.seen.values()].map(s => s.run), ...elsewhere].find(r => r.repair ? r.window !== this.window && !this.now : changeSameFolders(r.folders, folders))?.by;
+	}
+
+	/** The ticket of an issue as it is now, and where its card may change files. */
+	private async look({ place: { workspace } }: ISeries, repair: IIssueRepair): Promise<{ readonly ticket?: ITicketGetResult; readonly folder?: URI; readonly folders: readonly string[] | undefined }> {
+		const ticket = await this.runtime.getTicket(workspace, repair.path).then(t => t.success ? t : this.runtime.getTicket(workspace, repair.ticket));
+		if (!ticket.success || !ticket.entityUri) {
+			return { folders: undefined };
+		}
+		const uri = URI.parse(ticket.entityUri), folder = uri.path.endsWith('.md') ? URI.joinPath(uri, '..', '..') : uri;
+		return { ticket, folder, folders: await this.real(foldersRunChanges(ticket.schema?.fields, ticket.customMetadata, isFreestyleTicketType(ticket.ticketType), workspace.fsPath)) };
 	}
 
 	private async repair(series: ISeries, repair: IIssueRepair): Promise<void> {
-		const { workspace } = series.place;
-		const ticket = await this.runtime.getTicket(workspace, repair.path).then(t => t.success ? t : this.runtime.getTicket(workspace, repair.ticket));
-		if (!ticket.success || !ticket.entityUri) {
+		const { workspace } = series.place, { ticket, folder, folders } = await this.look(series, repair);
+		if (!ticket || !folder) {
 			await this.update(series, withState(series.list, repair.ticket, 'not_done', 'Its ticket was not found'));
 			return;
 		}
-		const uri = URI.parse(ticket.entityUri), folder = uri.path.endsWith('.md') ? URI.joinPath(uri, '..', '..') : uri;
 		if (await this.isClosed(folder, ticket.ticketType, ticket.status)) {
 			await this.update(series, withState(series.list, repair.ticket, 'done', ticket.status));
 			return;
 		}
 		const canContinue = await this.hasProgress(folder, ticket.schema?.fields, ticket.customMetadata);
+		if (this.active.get(series.place.folder.fsPath) !== series) {
+			return; // (Stop was pressed meanwhile)
+		}
 		let over = () => { };
-		const run: ITicketRunOptions = {
-			workspaceUri: workspace, ticketIdOrPath: folder.toString(), runBy: 'Workflow', runByName: `repair of an issue found by ${series.place.ticket}`,
-			isCancelled: () => !!now.cancel, ...(canContinue ? { aiAgentContinue: true } : {})
-		};
-		const now: IRunningRepair = { series, repair, folder: folder.fsPath, run, over: new Promise<void>(resolve => { over = resolve; }) };
-		const freeTurn = hold(TURN_LOCK);
-		const look = mainWindow.setInterval(async () => {
-			if ((await heldLocks()).some(l => l.startsWith(RUNS_LOCK) && l !== this.windowLock)) {
-				now.cancel ??= 'room';
-			}
-		}, 2000);
+		const now: IRunningRepair = { series, repair, folder: folder.fsPath, folders, over: new Promise<void>(resolve => { over = resolve; }) };
+		const id = generateUuid();
 		this.now = now;
-		series.around.clear();
-		let error: string | undefined;
+		let freeTurn: (() => void) | undefined, isRun = false, error: string | undefined;
 		try {
+			// (a card that starts now sees the repair, or the repair sees the card and lets it go first)
+			await this.see({ id, window: this.window, by: repair.ticket, folders, repair: repair.ticket });
+			if (await this.inTheWay(series, folders) || now.isStopped) {
+				return;
+			}
+			freeTurn = await takeTurn();
+			if (!freeTurn) {
+				return;
+			}
+			series.around.clear();
 			// (written before it starts: known also when the program ends in between)
 			await this.update(series, withState(series.list, repair.ticket, 'repairing'));
 			this.log.info(`[IssueRepairs] ${repair.ticket}: the repair ${canContinue ? 'goes on' : 'starts'} (found by ${series.place.ticket}).`);
-			error = (await this.runtime.runTicket(run)).error;
+			isRun = true;
+			error = (await this.runtime.runTicket({
+				workspaceUri: workspace, ticketIdOrPath: folder.toString(), runBy: 'Workflow', runByName: `repair of an issue found by ${series.place.ticket}`,
+				isCancelled: () => !!now.isStopped, ...(canContinue ? { aiAgentContinue: true } : {})
+			})).error;
 		} catch (err) {
 			error = err instanceof Error ? err.message : String(err);
 		} finally {
-			mainWindow.clearInterval(look);
-			freeTurn();
+			freeTurn?.();
+			this.forget(id);
 			this.now = undefined;
 			over();
 		}
-		await this.after(now, error);
+		if (isRun) {
+			await this.after(now, error);
+		}
 	}
 
-	private async after({ series, repair, record, cancel }: IRunningRepair, error: string | undefined): Promise<void> {
-		if (cancel === 'stop' || this.active.get(series.place.folder.fsPath) !== series) {
+	private async after({ series, repair, record, isStopped }: IRunningRepair, error: string | undefined): Promise<void> {
+		if (isStopped || this.active.get(series.place.folder.fsPath) !== series) {
 			return; // (the list says so already)
 		}
-		if (record?.stopReason === 'cancelled' || !record && cancel) {
-			if (cancel === 'room') {
-				await this.update(series, withState(series.list, repair.ticket, 'waiting'));
-			} else {
-				await this.end(series);
-			}
+		if (record?.stopReason === 'cancelled') {
+			await this.end(series); // (Stop on the ticket of the repair)
 			return;
 		}
 		const pause = record ? pauseOf(record) : { sentence: 'The ticket could not be run.', ...(error ? { original: error } : {}) };
@@ -362,7 +444,7 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 	/** A person stopped it. */
 	private async end(series: ISeries): Promise<void> {
 		if (this.now?.series === series) {
-			this.now.cancel = 'stop';
+			this.now.isStopped = true;
 		}
 		await this.finish(series, withStop(series.list));
 	}
@@ -423,15 +505,65 @@ export class IssueRepairRunner extends Disposable implements IWorkbenchContribut
 		});
 	}
 
-	/** The other windows wait while something other than a repair runs here. */
-	private tellWindows(): void {
-		const isBusy = this.activity.getLiveRuns().some(r => !this.isPartOfRepair(r));
-		if (isBusy && !this.releaseRuns) {
-			this.releaseRuns = hold(this.windowLock);
-		} else if (!isBusy) {
-			this.releaseRuns?.();
-			this.releaseRuns = undefined;
+	// ----- the runs of all windows -----
+
+	private see(run: IRunSeen): Promise<void> {
+		this.forget(run.id);
+		const { release, held } = hold(RUN_LOCK + JSON.stringify(run));
+		this.seen.set(run.id, { run, release });
+		return held;
+	}
+
+	private forget(id: string): void {
+		this.seen.get(id)?.release();
+		this.seen.delete(id);
+	}
+
+	private async elsewhere(): Promise<readonly IRunSeen[]> {
+		return (await heldLocks()).filter(l => l.startsWith(RUN_LOCK)).map((l): IRunSeen => JSON.parse(l.slice(RUN_LOCK.length))).filter(r => r.window !== this.window);
+	}
+
+	/** A run counts as one that may change everything until its cards are read. */
+	private runStarted(live: ILiveTicketRun): void {
+		if (this.seen.has(live.runId)) {
+			return;
 		}
+		const run: IRunSeen = { id: live.runId, window: this.window, by: live.ticketId };
+		void this.see(run);
+		// (who called it is noted right after this event)
+		queueMicrotask(async () => {
+			const repair = this.now && this.isPartOfRepair(live) ? this.now.repair.ticket : undefined;
+			if (repair) {
+				if (this.seen.has(run.id)) {
+					void this.see({ ...run, repair });
+				}
+				return;
+			}
+			const folders = await this.foldersOf(live).catch(() => undefined);
+			if (folders && this.seen.has(run.id)) {
+				void this.see({ ...run, folders });
+			}
+		});
+	}
+
+	private async foldersOf(live: ILiveTicketRun): Promise<readonly string[] | undefined> {
+		if (!live.workspace) {
+			return undefined;
+		}
+		const workspace = URI.parse(live.workspace), folder = URI.parse(ticketRunKey(live.ticketUri));
+		const ticket = await this.runtime.getTicket(workspace, folder.toString());
+		const charts = await Promise.all([URI.joinPath(folder, '.agents', 'workflow_flowchart.json'), getSubWorkflowDefinitionUri(folder)]
+			.map(f => this.files.readFile(f).then((r): unknown => JSON.parse(r.value.toString()), () => undefined)));
+		const isWorkflow = live.kind === 'workflow' || /workflow/i.test(ticket.ticketType ?? '');
+		if (!ticket.success || isWorkflow && !charts.some(c => c)) {
+			return undefined;
+		}
+		return this.real(foldersRunChanges([ticket.schema?.fields, charts], ticket.customMetadata, isFreestyleTicketType(ticket.ticketType), workspace.fsPath));
+	}
+
+	/** Where links on the way to the folders lead. */
+	private async real(folders: readonly string[] | undefined): Promise<readonly string[] | undefined> {
+		return folders && Promise.all(folders.map(async f => (await this.files.realpath(URI.file(f)).catch(() => undefined))?.fsPath ?? f));
 	}
 }
 

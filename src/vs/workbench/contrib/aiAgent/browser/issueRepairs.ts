@@ -20,6 +20,16 @@ export interface IRepairPlace {
 	readonly card: string;
 }
 
+export interface ICardThatStarts {
+	readonly chain?: ISubWorkflowCallChain;
+	/** The ticket of the card, or the title of a workflow's card. */
+	readonly by: string;
+	/** The folders it may change files in. */
+	readonly folders: readonly string[];
+	readonly isCancelled: () => boolean;
+	readonly onWait: (text: string | undefined) => void;
+}
+
 export interface IIssueRepairs {
 	/** Fires with the folder (fsPath) of the ticket whose list changed. */
 	readonly onDidChange: Event<string>;
@@ -29,8 +39,12 @@ export interface IIssueRepairs {
 	/** "Continue". */
 	goOn(place: IRepairPlace): Promise<void>;
 
-	/** A run is about to start: a repair that is running makes room for it, unless the run is part of that repair. `run`: the options object of a ticket run. */
-	makeRoom(chain: ISubWorkflowCallChain | undefined, run?: object): Promise<void>;
+	/**
+	 * The run of a card is about to start. While a repair runs that can change files in the same folders, it waits, unless it is
+	 * part of that repair (`onWait`: what the card says meanwhile; undefined: it goes on). The repairs that wait let it go first
+	 * until the returned function is called.
+	 */
+	enterCard(card: ICardThatStarts): Promise<() => void>;
 	/** What the card on `place` should know of its series. */
 	seriesOf(place: IRepairPlace, chain: ISubWorkflowCallChain | undefined): Promise<readonly ISeriesProblem[]>;
 	/** The run of a card is over, and its tickets are made. `isOn`: "Fix new issues automatically". */

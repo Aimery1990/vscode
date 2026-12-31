@@ -97,7 +97,7 @@ import { AiAgentRunLogWriter, runLogFolderOfWorkflow } from '../../aiAgent/brows
 import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
 import { IOtherProblemsHost, IProblemRepairs, localTimeText, OtherProblemTickets, WorkspaceProblemTickets } from '../../aiAgent/browser/otherProblemTickets.js';
 import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.js';
-import { IFoundIssue, repairCardSettings, repairGoal } from '../../aiAgent/common/issueRepairs.js';
+import { foldersCardChanges, IFoundIssue, repairCardSettings, repairGoal } from '../../aiAgent/common/issueRepairs.js';
 import { IOtherProblem, IProblemFinder, OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
 import { savedJobOfRun } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
@@ -1948,8 +1948,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * Resolves parameters, performs browser extractions, executes AI prompts, formats outputs, and returns result.
 	 */
 	async runTicket(options: ITicketRunOptions): Promise<ITicketRunResult> {
-		// CI-321: a repair the program started by itself never runs beside another run
-		await issueRepairs()?.makeRoom(options.callChain, options);
 		const startTime = Date.now();
 		const startEpoch = this._cancelEpoch;
 		const isCancelled = () => this._cancelEpoch !== startEpoch || Boolean(options.isCancelled?.());
@@ -7037,7 +7035,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} catch {
 			priceOf = undefined;
 		}
-		await issueRepairs()?.makeRoom(where.callChain);
 		const cts = new CancellationTokenSource();
 		const startEpoch = this._cancelEpoch;
 		const poll = mainWindow.setInterval(() => {
@@ -7235,7 +7232,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		};
 		const repairs = {
 			found: [] as IFoundIssue[], cameBack: [] as string[],
-			card: (p: IOtherProblem, f: IProblemFinder) => repairCardSettings(...settingsNow(), instructions, repairGoal(p, f)),
+			card: (p: IOtherProblem, f: IProblemFinder) => repairCardSettings(...settingsNow(), instructions, repairGoal(p, f, { goal, isRepair: isText })),
 			series: async () => {
 				const place = await repairPlace();
 				return place && await issueRepairs()?.seriesOf(place, where.callChain) || [];
@@ -7246,7 +7243,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
 		let record: IAiAgentRunRecord;
 		let stopped = false;
+		let leave: (() => void) | undefined;
 		try {
+			// CI-321: never beside a repair that changes files in the same folders (Stop while it waits: the run ends as stopped)
+			leave = aiAgentLiveRuns.isRunning(where.cardKey) ? undefined : await issueRepairs()?.enterCard({
+				chain: where.callChain, by: where.ticket?.id ?? `"${fieldLabel}"`, folders: foldersCardChanges(config, wsFolder), isCancelled: () => cts.token.isCancellationRequested,
+				onWait: text => {
+					aiAgentLiveRuns.startWaits(where.cardKey, text ? { text, cancel: () => cts.cancel() } : undefined);
+					if (text) {
+						onMessage?.(text);
+					}
+				}
+			});
 			record = await runAiAgentCard({
 				credentials: services.credentials,
 				tools: services.tools,
@@ -7356,6 +7364,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			stopped = record.stopReason === 'cancelled';
 		} finally {
 			mainWindow.clearInterval(poll);
+			leave?.();
 			// (Stop on the card ends the run itself: what goes on beside it, like the check above, ends with it)
 			cts.dispose(stopped);
 			// CI-257: also when the run failed before its end (nothing to do after a normal end)

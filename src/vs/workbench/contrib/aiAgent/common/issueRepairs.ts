@@ -2,7 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AI_AGENT_CONFIG_KEYS, AI_AGENT_TOOLS_VERSION, effectiveAiAgentConfig, explainAiAgentError, IAiAgentConfig, IAiAgentRunRecord, modelProblemSentence } from './aiAgentConfig.js';
+import { pythonScriptNeedsHostRpc } from '../../workflowsManager/common/pythonScriptLimit.js';
+import { AI_AGENT_CONFIG_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, cardAiAgentConfig, effectiveAiAgentConfig, explainAiAgentError, IAiAgentConfig, IAiAgentRunRecord, IResolvedAiAgentConfig, modelProblemSentence, parseAiAgentTicketValue, pickAiAgentConfig } from './aiAgentConfig.js';
 import { aiAgentRunStatus } from './aiAgentOutput.js';
 import type { AnswerLanguage } from './answerLanguage.js';
 import type { IMadeProblem, IOtherProblem, IOtherProblemsRecord, IProblemFinder } from './otherProblems.js';
@@ -176,19 +177,27 @@ export function repairsView(list: IIssueRepairList, card: string, working: boole
 }
 
 /** The words of an issue ticket's card. */
-const GOAL: Readonly<Record<AnswerLanguage, { readonly what: string; readonly how: string; readonly seen: string; readonly repair: (title: string) => string; readonly end: string; readonly by: (card: string, ticket: string) => string }>> = {
+const GOAL: Readonly<Record<AnswerLanguage, { readonly what: string; readonly how: string; readonly seen: string; readonly repair: (title: string) => string; readonly end: string; readonly by: (card: string, ticket: string) => string; readonly background: string }>> = {
 	English: {
 		repair: title => `Repair this one issue, and nothing else: ${title}`, what: 'What is wrong', how: 'How to see it', seen: 'What was seen',
-		end: 'It is repaired when these steps do not show it any more, and all else works as before.', by: (card, ticket) => `The card "${card}" of ${ticket} found it while it worked on its own task.`
+		end: 'It is repaired when these steps do not show it any more, and all else works as before.', by: (card, ticket) => `The card "${card}" of ${ticket} found it while it worked on its own task.`,
+		background: 'Background only: the task of the card that found the issue first. It is not part of this repair: do not do it again and do not check it. Only its limits hold for this repair too (what may not be changed, not merged, not pushed). Its words, unchanged:'
 	},
 	// allow-any-unicode-next-line
-	Chinese: { repair: title => `只修复这一个问题，其他都不要改：${title}`, what: '问题', how: '怎样看到', seen: '当时看到的', end: '按上面的步骤不再看到它，并且其他一切照旧，就算修好了。', by: (card, ticket) => `它由 ${ticket} 的卡片「${card}」在做自己的任务时发现。` }
+	Chinese: { repair: title => `只修复这一个问题，其他都不要改：${title}`, what: '问题', how: '怎样看到', seen: '当时看到的', end: '按上面的步骤不再看到它，并且其他一切照旧，就算修好了。', by: (card, ticket) => `它由 ${ticket} 的卡片「${card}」在做自己的任务时发现。`, background: '仅供参考的背景：最先发现问题的那张卡片的任务。它不属于这次修复：不要重做，也不要检查它。只有其中的限制对这次修复同样有效（哪些不能改、不能合并、不能推送）。原文如下：' }
 };
 
-export function repairGoal(p: Pick<IOtherProblem, 'title' | 'what' | 'howToSee' | 'seen'>, f: IProblemFinder): string {
-	const w = GOAL[f.language ?? 'English'];
+/** The background a repair's goal ends with. */
+function backgroundOf(goal: string): string {
+	const found = Object.values(GOAL).map(w => ({ w, at: goal.indexOf(`\n\n${w.background}\n`) })).filter(x => x.at >= 0).sort((a, b) => a.at - b.at)[0];
+	return found ? goal.slice(found.at + found.w.background.length + 3) : '';
+}
+
+/** `finder`: the goal of the card that found it, as its run had it. The goal of a repair hands on the background it has itself, so the chain does not grow. */
+export function repairGoal(p: Pick<IOtherProblem, 'title' | 'what' | 'howToSee' | 'seen'>, f: IProblemFinder, finder: { readonly goal: string; readonly isRepair: boolean }): string {
+	const w = GOAL[f.language ?? 'English'], background = (finder.isRepair ? backgroundOf(finder.goal) : finder.goal).trim();
 	const parts = ([[w.what, p.what], [w.how, p.howToSee], [w.seen, p.seen]] as const).filter(([, text]) => text?.trim());
-	return [w.repair(p.title.replace(/\s+/g, ' ').trim()), ...parts.map(([name, text]) => `${name}:\n${text.trim()}`), w.end, w.by(f.card, f.ticket)].join('\n\n');
+	return [w.repair(p.title.replace(/\s+/g, ' ').trim()), ...parts.map(([name, text]) => `${name}:\n${text.trim()}`), w.end, w.by(f.card, f.ticket), ...(background ? [`${w.background}\n${background}`] : [])].join('\n\n');
 }
 
 /** Not taken from the card that found the issue: what it was asked, and the shape of its answer. */
@@ -220,3 +229,48 @@ export function repairCardSettings(template: IAiAgentConfig, ticket: IAiAgentCon
 
 /** The issues of a run's result that are not in the list (found again, or never queued). */
 export const issuesOutside = (found: IOtherProblemsRecord | undefined, view: IRepairsView) => (found?.tickets ?? []).filter(t => !view.rows.some(r => r.ticket === t.id));
+
+// ----- which runs a repair must not run beside -----
+
+/** What the programs of a card can change files with. */
+const CHANGES_FILES = new Set<string>(['files.create', 'files.change', 'files.delete', 'commands.run', 'components.run']);
+
+/** The folders a card may change files in. */
+export function foldersCardChanges(config: Pick<IResolvedAiAgentConfig, 'agentTools' | 'agentFolders' | 'agentReadOnlyFolders' | 'agentUseWorkspaceFolder'>, workspaceFolder: string | undefined): string[] {
+	return config.agentTools.some(t => CHANGES_FILES.has(t)) ? aiAgentAllowedFolders(config, workspaceFolder).filter(f => !config.agentReadOnlyFolders.includes(f)) : [];
+}
+
+/** Cards that run other tickets or workflows: what those change is not known. */
+const RUNS_OTHERS = new Set<unknown>(['run_tickets', 'create_tickets', 'sub_workflow']);
+
+/**
+ * The folders the AI Agent cards of a ticket or a workflow may change files in. `parts`: the cards of the ticket, or its
+ * flowchart; `values`: what the ticket stores, by the title of the card. Undefined: it cannot be told.
+ */
+export function foldersRunChanges(parts: unknown, values: Readonly<Record<string, unknown>> | undefined, isFreestyle: boolean, workspaceFolder: string | undefined): string[] | undefined {
+	const out: string[] = [];
+	const look = (v: unknown): boolean => {
+		if (Array.isArray(v)) {
+			return v.every(look);
+		}
+		if (!isRecord(v)) {
+			return true;
+		}
+		if (RUNS_OTHERS.has(v.type) || v.type === 'python' && pythonScriptNeedsHostRpc(JSON.stringify([v, values?.[String(v.label)]]))) {
+			return false;
+		}
+		if (v.type !== 'ai_agent') {
+			return Object.values(v).every(look);
+		}
+		const config = effectiveAiAgentConfig(cardAiAgentConfig(pickAiAgentConfig(v), pickAiAgentConfig(parseAiAgentTicketValue(values?.[String(v.label || v.id || '')])), isFreestyle), {});
+		out.push(...foldersCardChanges(config, workspaceFolder));
+		return true;
+	};
+	return look(parts) ? [...new Set(out)] : undefined;
+}
+
+/** Whether two runs can change the same files: a folder of one is the same as, inside or around one of the other. Undefined: not known, so it counts as the same. */
+export function changeSameFolders(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+	const key = (f: string) => `${f.replace(/[/\\]+$/, '').replace(/\\/g, '/').toLowerCase()}/`;
+	return !a || !b || a.some(x => b.some(y => key(x).startsWith(key(y)) || key(y).startsWith(key(x))));
+}

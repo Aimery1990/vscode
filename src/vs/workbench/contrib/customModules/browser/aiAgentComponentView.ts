@@ -1122,6 +1122,8 @@ export interface IAiAgentRunViewState {
 	readonly running: boolean;
 	/** UI-218: Run / Continue was pressed, the run has not started yet (`running` is true too). */
 	readonly starting?: boolean;
+	/** CI-321: ... and what it waits for before it starts. */
+	readonly startWaits?: string;
 	/** UI-218: the last start failed before there was a run: the error as it came. */
 	readonly startError?: string;
 	/** CI-202: the permission request the running run waits on (shown with its buttons; status "Waiting for your permission"). */
@@ -2127,10 +2129,10 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	const inJob = toLook.length > 0 && looksAreInJob(view, rec);
 	const looks = !inJob && view.kept.opened.has('look');
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob, hasFailed, rec && aiAgentRunStatus(rec).label], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.startWaits, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob, hasFailed, rec && aiAgentRunStatus(rec).label], () => {
 		let statusPill: HTMLElement;
 		if (state.starting) {
-			statusPill = accPill('Starting', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
+			statusPill = accPill(state.startWaits ? 'Waiting' : 'Starting', state.startWaits ? 'warning' : 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
 		} else if (state.running && state.permissionRequest) {
 			statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
 		} else if (state.running && state.reach) {
@@ -2159,9 +2161,9 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		parts.push(still('look', toLook, () => $('ul.ai-agent-look-list', undefined, ...toLook.map(x => $('li', undefined, x)))));
 	}
 	if (state.running || rec) {
-		const statusText = state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
+		const statusText = state.startWaits ?? (state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
 			? `${state.job || state.step || state.toolCalls ? '' : `${GETTING_READY} · `}${formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0, earlierSteps: state.earlierSteps })}`
-			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'}${thisRoundCalls(rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${durationText(Math.round(rec!.durationMs / 1000) * 1000)} · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
+			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'}${thisRoundCalls(rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${durationText(Math.round(rec!.durationMs / 1000) * 1000)} · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`);
 		parts.push({
 			key: 'status', sig: '', create: () => {
 				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px;` });
@@ -2227,7 +2229,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		});
 	}
 	parts.push({
-		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json, !!state.starting, view.job === 'shown' && !state.running]), create: () => {
+		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json, !!state.starting, !!state.startWaits, view.job === 'shown' && !state.running]), create: () => {
 			const answerWrap = $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' });
 			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 			view.format.release();
@@ -2253,7 +2255,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 					copy.style.cssText += 'position: absolute; top: 6px; right: 6px;';
 				}
 			} else if (state.running) {
-				append(box, accOutputPlaceholder(state.starting ? 'The agent is starting. The answer appears here when it is done.' : 'The agent is working. The answer appears here when it is done.'));
+				append(box, accOutputPlaceholder(state.startWaits ? 'The agent has not started yet. The answer appears here when it is done.' : state.starting ? 'The agent is starting. The answer appears here when it is done.' : 'The agent is working. The answer appears here when it is done.'));
 			} else if (rec) {
 				append(box, accOutputPlaceholder(done ? 'The agent gave an empty answer.' : 'No answer: the run did not finish. See the error above.'));
 			} else {
