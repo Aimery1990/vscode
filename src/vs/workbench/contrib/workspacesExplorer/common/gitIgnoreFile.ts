@@ -17,6 +17,20 @@ export const isRunLog = (path: string) => /(^|\/)\.agents\/ai_agent_runs\//.test
 
 export const leavesOutRunLogs = (ignoreFile: string) => ignoreFile.split(/\r?\n/).includes(RUN_LOGS_LINE);
 
+/** A name for a repository, as GitHub allows it: `URBAY-0001 Urbay Store` is `URBAY-0001-Urbay-Store`. */
+export function repositoryName(text: string): string {
+	return text.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[-.]+/, '').slice(0, 100).replace(/\.git$/i, '').replace(/[-.]+$/, '') || 'repository';
+}
+
+export const isRepositoryName = (text: string) => repositoryName(text) === text;
+
+/** {@link NEW_IGNORE_FILE} for a folder of another repository: what that one leaves out here (`leftOut`) stays left out. */
+export function newIgnoreFile(leftOut: readonly string[]): string {
+	const known = (path: string) => isRunLog(path) || /(^|\/)(\.DS_Store|\.env)$|(^|\/)\.agents\/(cache\/|.*\.tmp$)|^\.anyagent\/index\//.test(path);
+	const lines = leftOut.filter(path => !known(path)).map(path => `/${path.replace(/[\\[\]*?!#]/g, '\\$&').replace(/ $/, '\\ ')}`);
+	return lines.length ? `${NEW_IGNORE_FILE}\n# Left out by the upper repository\n${lines.join('\n')}\n` : NEW_IGNORE_FILE;
+}
+
 /** `ignoreFile` with the line for the run logs at its end; everything else in it is unchanged. */
 export function withRunLogsLeftOut(ignoreFile: string): string {
 	if (leavesOutRunLogs(ignoreFile)) {

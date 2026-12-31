@@ -15,9 +15,12 @@ export interface IGitDialogQuestion {
 	/** Commit: the message, filled in. */
 	readonly message?: string;
 	readonly list?: { readonly title: string; readonly lines: readonly { readonly label: string; readonly kind?: string }[] };
+	/** More to fill in, below the text; what is filled in is read by `run`. */
+	form?(parent: HTMLElement): void;
 	/** The button that does it. undefined: there is nothing to do, only Close. */
 	readonly button?: string;
-	run?(message: string, token: CancellationToken): Promise<string>;
+	/** A text: it is done. A question: there is something to ask first. */
+	run?(message: string, token: CancellationToken): Promise<IGitDialogQuestion | string>;
 	/** Buttons that lead to the next question (or do it: a text) instead of `button`. */
 	readonly answers?: readonly { readonly button: string; readonly working: string; next(token: CancellationToken): Promise<IGitDialogQuestion | string> }[];
 }
@@ -108,6 +111,7 @@ export function openGitDialog(parent: HTMLElement, options: IGitDialogOptions): 
 		actions = [];
 		result.style.display = 'none';
 		append(body, $('.workspace-git-dialog-text', {}, question.text));
+		question.form?.(body);
 		let message: HTMLTextAreaElement | undefined;
 		if (question.message !== undefined) {
 			append(body, $('label.workspace-git-choice-detail', {}, 'Message:'));

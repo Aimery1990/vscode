@@ -13,6 +13,7 @@ import { cloneRepository, cloneTarget, filesInTheWay, isFreeFolder, readReposito
 import { NEW_IGNORE_FILE } from '../common/gitIgnoreFile.js';
 import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
 import { GitRemoteSection, showGitReport } from './gitRemoteSection.js';
+import { appendCheckBox } from './gitSetUpForm.js';
 
 type Mode = 'clone' | 'folder' | 'none';
 
@@ -108,12 +109,7 @@ export class WorkspaceGitStep {
 		this.folderResult = append(this.parts.folder, $('.git-remote-result', { role: 'status' }));
 		this.folderActions = append(this.parts.folder, $('.workspace-git-actions'));
 		this.ignoreFile = append(this.parts.folder, $('.workspace-git-ignore'));
-		const ignoreLabel = append(this.ignoreFile, $('label.workspace-git-ignore-label'));
-		this.ignoreFileInput = append(ignoreLabel, $<HTMLInputElement>('input', { type: 'checkbox' }));
-		this.ignoreFileInput.checked = true;
-		const ignoreText = append(ignoreLabel, $('span'));
-		append(ignoreText, $('span.workspace-git-choice-title', {}, 'Add a .gitignore file'));
-		this.ignoreFileDetail = append(ignoreText, $('span.workspace-git-choice-detail'));
+		({ input: this.ignoreFileInput, detail: this.ignoreFileDetail } = appendCheckBox(this.ignoreFile, 'Add a .gitignore file', ''));
 		append(this.ignoreFile, $('pre.workspace-git-list.workspace-git-ignore-content', { 'aria-label': 'Content of the .gitignore file' }, NEW_IGNORE_FILE));
 		append(this.parts.none, $('.workspace-git-choice-detail', {}, 'The next step asks for the place of the workspace. A new folder with the name of the workspace is made there.'));
 		this.setMode('clone');

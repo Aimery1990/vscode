@@ -6,6 +6,8 @@ import assert from 'assert';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { dirname, join } from '../../../../../base/common/path.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -15,7 +17,9 @@ import { DiskFileSystemProvider } from '../../../../../platform/files/node/diskF
 import { LocalGitService } from '../../../../../platform/git/node/localGitService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ILiveTicketRun, ITicketRunActivityService } from '../../../workflowsManager/common/ticketRunActivity.js';
+import { repositoryName } from '../../common/gitIgnoreFile.js';
 import { GitReportError } from '../../common/gitRemote.js';
+import { IGitSetUpOptions } from '../../common/workspaceGit.js';
 import { WorkspaceGitService } from '../../common/workspaceGitService.js';
 
 /** With the real git, on repositories in a temporary folder. */
@@ -58,7 +62,7 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 	test('a ticket is committed alone: with its new files, without other changes and without what the user has staged', async () => {
 		put(join(ws, 'T-1', '.agents', 'ticket.md'), 'one'); put(join(ws, 'T-1', 'T-2', 'ü [x]*.txt'), 'two'); put(join(ws, 'T-10', 'x.txt'), 'other');
 		put(join(ws, 'a.txt'), 'staged'); sh(ws, 'add', 'a.txt'); put(join(ws, 'b.txt'), 'changed');
-		assert.deepStrictEqual((await service.getChanges(uri(), uri('T-1'))), { branch: 'main', files: [{ path: 'T-1/.agents/ticket.md', kind: 'new' }, { path: 'T-1/T-2/ü [x]*.txt', kind: 'new' }], otherRepositories: [] });
+		assert.deepStrictEqual((await service.getChanges(uri(), uri('T-1'))), { branch: 'main', files: [{ path: 'T-1/.agents/ticket.md', kind: 'new' }, { path: 'T-1/T-2/ü [x]*.txt', kind: 'new' }], otherRepositories: [], withoutCommit: [] });
 		const made = await service.commit(uri(), uri('T-1'), 'Update T-1 "quoted"\n\nmore');
 		assert.deepStrictEqual([made.files, sh(ws, 'log', '-1', '--format=%s'), sh(ws, '-c', 'core.quotePath=false', 'show', '--name-only', '--format=', 'HEAD').split('\n')], [2, 'Update T-1 "quoted"', ['T-1/.agents/ticket.md', 'T-1/T-2/ü [x]*.txt']]);
 		assert.deepStrictEqual(sh(ws, 'status', '--porcelain').split('\n').map(l => l.trim()), ['M  a.txt', 'M b.txt', '?? T-10/']);
@@ -74,8 +78,8 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 	test('Add takes the item only; a commit then takes the added files of the item, as they were added, and nothing else', async () => {
 		put(join(ws, 'T-1', 'n.txt'), 'new'); put(join(ws, 'T-1', 'gone.txt'), 'g'); put(join(ws, 'T-1', 'c.txt'), 'c'); await service.commit(uri(), uri('T-1'), 'base');
 		fs.rmSync(join(ws, 'T-1', 'gone.txt')); put(join(ws, 'T-1', 'c.txt'), 'c2'); put(join(ws, 'T-1', 'ü [x]*.txt'), 'x'); put(join(ws, 'a.txt'), 'outside'); put(join(ws, 'T-10', 'x.txt'), 'other');
-		assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 3, before: 0, otherRepositories: [] });
-		assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 0, before: 3, otherRepositories: [] });
+		assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 3, before: 0, otherRepositories: [], withoutCommit: [] });
+		assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 0, before: 3, otherRepositories: [], withoutCommit: [] });
 		assert.deepStrictEqual(sh(ws, '-c', 'core.quotePath=false', 'diff', '--cached', '--name-status').split('\n'), ['M\tT-1/c.txt', 'D\tT-1/gone.txt', 'A\tT-1/ü [x]*.txt']);
 		// changed again after Add; another new file that is not added; an added file elsewhere, changed after that too
 		put(join(ws, 'T-1', 'c.txt'), 'c3'); put(join(ws, 'T-1', 'later.txt'), 'l'); await service.add(uri(), uri('a.txt')); put(join(ws, 'a.txt'), 'outside 2');
@@ -89,15 +93,15 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 		// the workspace: what is added in all of it; then nothing is added, so everything
 		assert.deepStrictEqual([(await service.commit(uri(), uri(), 'ws')).files, sh(ws, 'show', '--name-only', '--format=', 'HEAD'), sh(ws, 'show', 'HEAD:a.txt')], [1, 'a.txt', 'outside']);
 		assert.strictEqual((await service.commit(uri(), uri(), 'rest')).files, 4);
-		assert.deepStrictEqual([await service.add(uri(), uri()), sh(ws, 'status', '--porcelain'), fs.readdirSync(join(ws, '.git')).filter(f => f.startsWith('anyagent'))], [{ files: 0, before: 0, otherRepositories: [] }, '', []]);
+		assert.deepStrictEqual([await service.add(uri(), uri()), sh(ws, 'status', '--porcelain'), fs.readdirSync(join(ws, '.git')).filter(f => f.startsWith('anyagent'))], [{ files: 0, before: 0, otherRepositories: [], withoutCommit: [] }, '', []]);
 	});
 
 	test('Add leaves out what is ignored and other repositories, and does not touch a merge with conflicts', async () => {
 		put(join(ws, '.gitignore'), 'out/\n'); put(join(ws, 'out', 'kept.txt'), '1'); sh(ws, 'add', '-f', 'out/kept.txt'); sh(ws, 'add', '.gitignore'); sh(ws, 'commit', '-qm', 'i');
 		put(join(ws, 'out', 'o.txt'), 'o');
-		assert.deepStrictEqual(await service.add(uri(), uri('out', 'o.txt')), { files: 0, before: 0, otherRepositories: [], ignored: true });
+		assert.deepStrictEqual(await service.add(uri(), uri('out', 'o.txt')), { files: 0, before: 0, otherRepositories: [], withoutCommit: [], ignored: true });
 		put(join(ws, 'out', 'kept.txt'), '2'); sh(ws, 'clone', '-q', bare, join(ws, 'T-1', 'inner')); put(join(ws, 'T-1', 'n.txt'), 'n');
-		assert.deepStrictEqual([await service.add(uri(), uri('out')), await service.add(uri(), uri('T-1'))], [{ files: 1, before: 0, otherRepositories: [] }, { files: 1, before: 0, otherRepositories: ['T-1/inner'] }]);
+		assert.deepStrictEqual([await service.add(uri(), uri('out')), await service.add(uri(), uri('T-1'))], [{ files: 1, before: 0, otherRepositories: [], withoutCommit: [] }, { files: 1, before: 0, otherRepositories: ['T-1/inner'], withoutCommit: [] }]);
 		assert.deepStrictEqual(sh(ws, 'diff', '--cached', '--name-only').split('\n'), ['T-1/n.txt', 'out/kept.txt']);
 		await service.commit(uri(), uri(), 'x');
 		sh(ws, 'switch', '-qc', 'b1'); put(join(ws, 'a.txt'), 'b1'); await service.commit(uri(), uri('a.txt'), 'b1'); sh(ws, 'switch', '-q', 'main'); put(join(ws, 'a.txt'), 'm'); await service.commit(uri(), uri('a.txt'), 'm');
@@ -133,7 +137,7 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 			put(join(ws, '.gitignore'), '# mine\r\nout/'); log('T-0', 'old.log.md'); sh(ws, 'add', '.'); sh(ws, 'commit', '-qm', 'old');
 			log('T-1', 'c.log.md'); log('T-0', 'old.log.md', 'changed'); put(join(ws, 'T-1', 'n.txt'), 'n'); put(join(ws, 'a.txt'), 'mine'); sh(ws, 'add', 'a.txt'); put(join(ws, 'b.txt'), 'other');
 			assert.strictEqual((await service.getRunLogsQuestion(uri(), uri('T-1'), 'commit'))?.committed, 1);
-			assert.deepStrictEqual(await service.getChanges(uri(), uri('T-1'), 'leaveOut'), { branch: 'main', otherRepositories: [], logsTakenOff: 1, files: [{ path: '.gitignore', kind: 'changed' }, { path: 'T-1/n.txt', kind: 'new' }] });
+			assert.deepStrictEqual(await service.getChanges(uri(), uri('T-1'), 'leaveOut'), { branch: 'main', otherRepositories: [], withoutCommit: [], logsTakenOff: 1, files: [{ path: '.gitignore', kind: 'changed' }, { path: 'T-1/n.txt', kind: 'new' }] });
 			assert.strictEqual(ignoreFile(), '# mine\r\nout/'); // (looking changes nothing)
 			assert.strictEqual((await service.commit(uri(), uri('T-1'), 'm', 'leaveOut')).files, 2);
 			assert.deepStrictEqual([sh(ws, 'show', '--name-status', '--format=', 'HEAD').split('\n'), ignoreFile()], [['M\t.gitignore', 'D\tT-0/.agents/ai_agent_runs/old.log.md', 'A\tT-1/n.txt'], `# mine\r\nout/\r\n\r\n# AnyAgent: run logs of AI Agent cards\r\n${LINE}\r\n`]);
@@ -146,10 +150,10 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 			log('T-0', 'old.log.md'); sh(ws, 'add', '.'); sh(ws, 'commit', '-qm', 'old');
 			log('T-1', 'c.log.md'); put(join(ws, 'T-1', 'n.txt'), 'n');
 			assert.deepStrictEqual(await ask('T-1', 'add'), ['T-1/.agents/ai_agent_runs/c.log.md']);
-			assert.deepStrictEqual(await service.add(uri(), uri('T-1'), 'leaveOut'), { files: 2, before: 0, otherRepositories: [] });
+			assert.deepStrictEqual(await service.add(uri(), uri('T-1'), 'leaveOut'), { files: 2, before: 0, otherRepositories: [], withoutCommit: [] });
 			assert.deepStrictEqual(sh(ws, 'diff', '--cached', '--name-status').split('\n'), ['A\t.gitignore', 'D\tT-0/.agents/ai_agent_runs/old.log.md', 'A\tT-1/n.txt']);
 			assert.strictEqual(await ask('T-1'), undefined);
-			assert.deepStrictEqual(await service.getChanges(uri(), uri('T-1')), { branch: 'main', otherRepositories: [], logsTakenOff: 1, files: [{ path: '.gitignore', kind: 'new', added: 'new' }, { path: 'T-1/n.txt', kind: 'new', added: 'new' }] });
+			assert.deepStrictEqual(await service.getChanges(uri(), uri('T-1')), { branch: 'main', otherRepositories: [], withoutCommit: [], logsTakenOff: 1, files: [{ path: '.gitignore', kind: 'new', added: 'new' }, { path: 'T-1/n.txt', kind: 'new', added: 'new' }] });
 			assert.strictEqual((await service.commit(uri(), uri('T-1'), 'm')).files, 2);
 			assert.deepStrictEqual([inHead(), sh(ws, 'status', '--porcelain')], [['.gitignore', 'T-1/n.txt', 'a.txt', 'b.txt'], '']);
 			// from now on .gitignore is a file like any other
@@ -160,7 +164,7 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 
 		test('Leave Out with Add on one ticket does not keep the changes of another ticket out of its commit', async () => {
 			log('T-1', 'c.log.md'); put(join(ws, 'T-1', 'n.txt'), 'n'); await service.add(uri(), uri('T-1'), 'leaveOut'); put(join(ws, 'T-2', 'm.txt'), 'm');
-			assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 0, before: 1, otherRepositories: [] });
+			assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 0, before: 1, otherRepositories: [], withoutCommit: [] });
 			assert.strictEqual((await service.commit(uri(), uri('T-2'), 'two')).files, 2);
 			assert.deepStrictEqual([sh(ws, 'show', '--name-only', '--format=', 'HEAD').split('\n'), sh(ws, 'status', '--porcelain')], [['.gitignore', 'T-2/m.txt'], 'A  T-1/n.txt']);
 		});
@@ -194,6 +198,137 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 			assert.deepStrictEqual(await made('c4', at => sh(root, 'init', '-q', '-b', 'main', at)), {});
 			fs.writeFileSync(join(ws, '.gitignore'), 'own'); const head = sh(ws, 'rev-parse', 'HEAD');
 			assert.deepStrictEqual([await service.addIgnoreFile(uri()), ignoreFile(), sh(ws, 'rev-parse', 'HEAD')], [{}, 'own', head]);
+		});
+	});
+
+	suite('CI-326 Set Up Git', () => {
+		const inHead = (at: string, rev = 'HEAD') => sh(at, 'ls-tree', '-r', '--name-only', rev).split('\n');
+		const inIndex = () => sh(ws, 'ls-files').split('\n');
+		/** Every file on the disk with its content, without those of git. */
+		const disk = (at = ws) => fs.readdirSync(at, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name !== '.git' && !join(e.parentPath, e.name).includes('/.git/')).map(e => `${join(e.parentPath, e.name).slice(at.length)}=${fs.readFileSync(join(e.parentPath, e.name), 'utf8')}`).sort();
+		const setUp = (folder: string, options: Partial<IGitSetUpOptions> = {}, token?: CancellationToken) => service.setUp(uri(folder), uri(), { name: 'T-1-Shop', addIgnoreFile: true, firstCommit: true, ...options }, token);
+		const blankServer = (name: string) => { const at = join(root, name); sh(root, 'init', '-q', '--bare', '-b', 'main', at); return at; };
+		const ticket = () => {
+			put(join(ws, 'T-1', '.agents', 'ticket.md'), 'ticket'); put(join(ws, 'T-1', 'src', 'ü [x]*.txt'), 'x'); put(join(ws, 'T-2', 'n.txt'), 'n');
+			sh(ws, 'add', '.'); sh(ws, 'commit', '-qm', 'tickets'); put(join(ws, 'T-1', 'later.txt'), 'later');
+		};
+		let env: NodeJS.ProcessEnv;
+		// (the new repository has no name of its own for the commits)
+		setup(() => { env = { ...process.env }; Object.assign(process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }); });
+		teardown(() => { process.env = env; });
+
+		test('names', () => {
+			assert.deepStrictEqual(['URBAY-0001 Urbay Store / OPLs', 'T-1 商店', '..', 'a.git', 'ok_1.x'].map(repositoryName), ['URBAY-0001-Urbay-Store-OPLs', 'T-1', 'repository', 'a', 'ok_1.x']);
+		});
+
+		test('files the upper repository has: all stay on the disk; its next commit has only the commit of the sub-repository', async () => {
+			ticket(); const shop = blankServer('shop1.git'), before = disk(), listBefore = sh(ws, 'ls-files', '-s');
+			const facts = await service.getSetUpFacts(uri('T-1'), uri());
+			assert.deepStrictEqual([facts.upper?.root.fsPath, facts.upper?.inWorkspace, facts.upper?.listed, facts.files], [ws, true, 2, ['.agents/ticket.md', 'src/ü [x]*.txt', 'later.txt']]);
+			assert.deepStrictEqual(await setUp('T-1', { url: shop }), { committed: 4, pushedTo: shop });
+			assert.deepStrictEqual([inHead(shop, 'main').length, sh(join(ws, 'T-1'), 'status', '--porcelain'), sh(ws, 'ls-files', '-s') === listBefore, await service.getName(uri('T-1'))], [4, '', true, 'T-1-Shop']);
+			assert.strictEqual((await service.findRepository(uri('T-1', 'src'), uri()))?.fsPath, join(ws, 'T-1'));
+			// the upper one: staged things elsewhere stay as they are
+			put(join(ws, 'a.txt'), 'staged'); sh(ws, 'add', 'a.txt'); put(join(ws, 'T-1', 'open.txt'), 'open');
+			const head = sh(join(ws, 'T-1'), 'rev-parse', 'HEAD'), T1 = (await service.getChanges(uri(), uri())).files.find(f => f.path === 'T-1');
+			assert.deepStrictEqual(T1, { path: 'T-1', kind: 'new', repository: { commit: head.slice(0, 7), address: shop, uncommitted: 1, unpushed: 0, filesTakenOff: 2 } });
+			sh(ws, 'reset', '-q');
+			assert.strictEqual((await service.commit(uri(), uri(), 'upper')).files, 3);
+			assert.deepStrictEqual([inHead(ws), sh(ws, 'ls-tree', 'HEAD', 'T-1'), sh(ws, 'status', '--porcelain', '--ignore-submodules=dirty')], [['.gitmodules', 'T-1', 'T-2/n.txt', 'a.txt', 'b.txt'], `160000 commit ${head}\tT-1`, '']);
+			assert.deepStrictEqual(disk().filter(l => !/^\/(T-1\/\.gitignore|T-1\/open|\.gitmodules|a\.txt)/.test(l)), before.filter(l => !l.startsWith('/a.txt')));
+			assert.deepStrictEqual((await service.getChanges(uri(), uri())).files, []);
+			// others get it with the upper one
+			await service.push(uri());
+			sh(root, '-c', 'protocol.file.allow=always', 'clone', '-q', '--recurse-submodules', bare, join(root, 'theirs'));
+			assert.deepStrictEqual(disk(join(root, 'theirs', 'T-1')), disk(join(ws, 'T-1')).filter(l => !l.startsWith('/open')));
+			// a new commit in it is one change of the upper one; Add, then commit of it alone
+			await service.commit(uri('T-1'), uri('T-1'), 'more');
+			assert.deepStrictEqual((await service.getChanges(uri(), uri())).files.map(f => [f.path, f.kind, f.repository?.unpushed]), [['T-1', 'changed', 1]]);
+			assert.strictEqual((await service.add(uri(), uri())).files, 1);
+			assert.strictEqual((await service.add(uri(), uri())).before, 1);
+			await service.commit(uri(), uri(), 'more');
+			assert.strictEqual(sh(ws, 'rev-parse', 'HEAD:T-1'), sh(join(ws, 'T-1'), 'rev-parse', 'HEAD'));
+		});
+
+		test('Add in the upper repository, then a commit of the ticket above: .gitmodules goes with it', async () => {
+			ticket(); put(join(ws, 'T-1', 'T-3', 'in.txt'), 'in'); sh(ws, 'add', '.'); sh(ws, 'commit', '-qm', 'more');
+			await setUp('T-1/T-3', { name: 'T-3', url: blankServer('shop2.git') });
+			assert.strictEqual((await service.add(uri(), uri('T-1'))).files, 2);
+			put(join(ws, 'b.txt'), 'b2'); await service.add(uri(), uri('b.txt'));
+			assert.deepStrictEqual((await service.getChanges(uri(), uri('T-1'))).files.map(f => [f.path, f.added]), [['T-1/T-3', 'new'], ['.gitmodules', 'new']]);
+			assert.strictEqual((await service.commit(uri(), uri('T-1'), 'm')).files, 2);
+			assert.deepStrictEqual([sh(ws, 'show', '--name-status', '--format=', '--no-renames', 'HEAD').split('\n'), sh(ws, 'status', '--porcelain')], [['A\t.gitmodules', 'A\tT-1/T-3', 'D\tT-1/T-3/in.txt'], 'M  b.txt']);
+		});
+
+		test('without an address nothing is written to .gitmodules; without a commit the upper one leaves the files alone', async () => {
+			ticket();
+			assert.deepStrictEqual(await setUp('T-1', { firstCommit: false, addIgnoreFile: false }), { committed: 0 });
+			put(join(ws, 'b.txt'), 'b2'); const list = inIndex();
+			assert.deepStrictEqual(await service.getChanges(uri(), uri()), { branch: 'main', files: [{ path: 'b.txt', kind: 'changed' }], otherRepositories: [], withoutCommit: ['T-1'] });
+			await service.commit(uri(), uri(), 'b');
+			assert.deepStrictEqual([inHead(ws), inIndex()], [list, list]);
+			assert.match((await refused(service.push(uri('T-1')))).text, /for example with the name T-1-Shop/);
+			await service.commit(uri('T-1'), uri('T-1'), 'first'); await service.commit(uri(), uri(), 'record');
+			assert.deepStrictEqual([inHead(ws), fs.existsSync(join(ws, '.gitmodules'))], [['T-1', 'T-2/n.txt', 'a.txt', 'b.txt'], false]);
+		});
+
+		test('what the upper one leaves out never gets into the first commit; run logs are asked for here again', async () => {
+			put(join(ws, '.gitignore'), 'secret*\n/T-1/build/\n.env\n'); ticket(); put(join(ws, 'T-1', 'secret.key'), 's'); put(join(ws, 'T-1', 'build', 'o'), 'o'); put(join(ws, 'T-1', '.env'), 'e');
+			put(join(ws, 'T-1', '.agents', 'ai_agent_runs', 'c.log.md'), 'log');
+			const facts = await service.getSetUpFacts(uri('T-1'), uri());
+			assert.deepStrictEqual([facts.runLogs?.files, facts.ignoreFile?.endsWith('# Left out by the upper repository\n/build/\n/secret.key\n')], [[{ path: '.agents/ai_agent_runs/c.log.md', size: 3 }], true]);
+			assert.match((await refused(setUp('T-1'))).text, /Choose first/);
+			assert.strictEqual(fs.existsSync(join(ws, 'T-1', '.git')), false);
+			await setUp('T-1', { runLogs: 'leaveOut' });
+			assert.deepStrictEqual([sh(join(ws, 'T-1'), '-c', 'core.quotePath=false', 'ls-files').split('\n'), (await service.getChanges(uri('T-1'), uri('T-1'))).files], [['.agents/ticket.md', '.gitignore', 'later.txt', 'src/ü [x]*.txt'], []]);
+		});
+
+		test('it fails or is cancelled: both levels are as they were', async () => {
+			ticket(); const state = () => [disk(), sh(ws, 'status', '--porcelain', '-uall'), sh(ws, 'ls-files', '-s'), fs.readFileSync(join(ws, '.git', 'config'), 'utf8'), fs.existsSync(join(ws, 'T-1', '.git'))];
+			await service.getChanges(uri(), uri()); const before = state();
+			assert.match((await refused(setUp('T-1', { url: bare }))).text, /has files already/);
+			assert.ok((await refused(setUp('T-1', { url: join(root, 'missing.git') }))).raw);
+			assert.match((await refused(setUp('T-1', { name: 'T 1' }))).text, /for example: T-1/);
+			assert.deepStrictEqual(state(), before);
+			// a check of git refuses the first commit
+			const templates = join(root, 'templates'); put(join(templates, 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n'); fs.chmodSync(join(templates, 'hooks', 'pre-commit'), 0o755);
+			process.env['GIT_TEMPLATE_DIR'] = templates;
+			assert.match((await refused(setUp('T-1'))).text, /first commit was not made/);
+			assert.deepStrictEqual(state(), before);
+			// cancelled in the middle of it
+			put(join(templates, 'hooks', 'pre-commit'), '#!/bin/sh\nsleep 20\n');
+			const source = new CancellationTokenSource(), running = setUp('T-1', {}, source.token);
+			for (let i = 0; i < 200 && !fs.existsSync(join(ws, 'T-1', '.gitignore')); i++) { await new Promise(r => setTimeout(r, 20)); }
+			await new Promise(r => setTimeout(r, 300)); source.cancel();
+			await assert.rejects(running, isCancellationError); source.dispose();
+			assert.deepStrictEqual(state(), before);
+		});
+
+		test('the upper commit fails: its list and .gitmodules are as they were', async () => {
+			ticket(); await setUp('T-1', { url: blankServer('shop3.git') });
+			put(join(ws, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n'); fs.chmodSync(join(ws, '.git', 'hooks', 'pre-commit'), 0o755);
+			const list = sh(ws, 'ls-files', '-s');
+			await refused(service.commit(uri(), uri(), 'm'));
+			assert.deepStrictEqual([sh(ws, 'ls-files', '-s'), fs.existsSync(join(ws, '.gitmodules'))], [list, false]);
+		});
+
+		test('a folder without an upper repository; a repository that lies there by chance is still left alone', async () => {
+			const plain = join(root, 'plain'); put(join(plain, 'T-1', 'n.txt'), 'n');
+			const at = (p: string) => URI.file(join(plain, p));
+			assert.deepStrictEqual((await service.getSetUpFacts(at('T-1'), URI.file(plain))).upper, undefined);
+			assert.deepStrictEqual(await service.setUp(at('T-1'), URI.file(plain), { name: 'T-1', addIgnoreFile: true, firstCommit: false }), { committed: 1 });
+			assert.deepStrictEqual([inHead(join(plain, 'T-1')), sh(join(plain, 'T-1'), 'status', '--porcelain')], [['.gitignore'], '?? n.txt']);
+			// the workspace gets one later: it records the one that was set up, not the one that lies there
+			sh(root, 'clone', '-q', bare, join(plain, 'chance'));
+			await service.setUp(URI.file(plain), URI.file(plain), { name: 'plain', addIgnoreFile: true, firstCommit: false });
+			const changes = await service.getChanges(URI.file(plain), URI.file(plain));
+			assert.deepStrictEqual([changes.files.map(f => f.path), changes.otherRepositories], [['T-1'], ['chance']]);
+			await service.commit(URI.file(plain), URI.file(plain), 'm');
+			assert.deepStrictEqual(inHead(plain), ['.gitignore', 'T-1']);
+			// moved with its ticket
+			fs.mkdirSync(join(plain, 'T-9')); fs.renameSync(join(plain, 'T-1'), join(plain, 'T-9', 'T-1'));
+			await service.commit(URI.file(plain), URI.file(plain), 'moved');
+			assert.deepStrictEqual(inHead(plain), ['.gitignore', 'T-9/T-1']);
 		});
 	});
 

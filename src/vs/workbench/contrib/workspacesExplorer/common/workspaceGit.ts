@@ -19,6 +19,21 @@ export interface IGitChange {
 	readonly added?: GitChangeKind;
 	/** It was changed again after Add: a commit of the added files does not take this later change. */
 	readonly changedAfterAdd?: boolean;
+	/** `path` is a folder with a repository of its own: not its files are committed, but which commit it is on. */
+	readonly repository?: ISubRepository;
+}
+
+/** CI-326: a repository below another one, made with Set Up Git or registered as a submodule. */
+export interface ISubRepository {
+	/** Its last commit, short. */
+	readonly commit: string;
+	/** How many of its files are not committed, and how many of its commits are on no server; undefined: not known. */
+	readonly uncommitted?: number;
+	readonly unpushed?: number;
+	/** Where others get it from, without passwords. */
+	readonly address?: string;
+	/** Files in it that belonged to the upper repository until now. They stay on the disk. */
+	readonly filesTakenOff: number;
 }
 
 export interface IGitAdded {
@@ -26,6 +41,7 @@ export interface IGitAdded {
 	readonly files: number;
 	readonly before: number;
 	readonly otherRepositories: readonly string[];
+	readonly withoutCommit: readonly string[];
 	readonly ignored?: boolean;
 }
 
@@ -34,6 +50,8 @@ export interface IGitChanges {
 	readonly files: readonly IGitChange[];
 	/** Folders in it that are repositories of their own: they are not committed here. */
 	readonly otherRepositories: readonly string[];
+	/** Repositories made with Set Up Git that have no commit yet, so nothing can be recorded for them. */
+	readonly withoutCommit: readonly string[];
 	/** Git leaves this file or folder out (`.gitignore`). */
 	readonly ignored?: boolean;
 	/** Run logs that are taken off the list of the repository (Leave Out); they stay on the disk. Not in `files`. */
@@ -58,6 +76,41 @@ export interface IGitIgnoreFileResult {
 	readonly pushedTo?: string;
 	/** Why it was not pushed, when there is a server. */
 	readonly notPushed?: IGitReport;
+}
+
+/** What Set Up Git finds in a folder that has no repository of its own. */
+export interface IGitSetUpFacts {
+	readonly upper?: {
+		readonly root: URI;
+		/** The name it was given by Set Up Git. */
+		readonly name?: string;
+		/** false: AnyAgent does not manage it, and never changes anything in it. */
+		readonly inWorkspace: boolean;
+		/** How many files of the folder are in its list. */
+		readonly listed: number;
+	};
+	/** For a first commit: the files that belong to the upper repository, and new ones it does not leave out. Relative to the folder. */
+	readonly files: readonly string[];
+	/** To be asked when `files` are committed. */
+	readonly runLogs?: IGitRunLogsQuestion;
+	/** The `.gitignore` that is offered; undefined: the folder has one. */
+	readonly ignoreFile?: string;
+}
+
+export interface IGitSetUpOptions {
+	readonly name: string;
+	/** An empty repository on a server. */
+	readonly url?: string;
+	readonly branch?: string;
+	readonly addIgnoreFile: boolean;
+	/** Commits {@link IGitSetUpFacts.files}. */
+	readonly firstCommit: boolean;
+	readonly runLogs?: GitRunLogsAnswer;
+}
+
+export interface IGitSetUpResult extends IGitIgnoreFileResult {
+	/** How many files were committed; 0: there is no commit yet. */
+	readonly committed: number;
 }
 
 export interface IGitUnpushed {
@@ -99,6 +152,15 @@ export interface IWorkspaceGitService {
 	commit(repository: URI, item: URI, message: string, runLogs?: GitRunLogsAnswer, token?: CancellationToken): Promise<{ readonly id: string; readonly files: number }>;
 	/** Makes a `.gitignore` in a repository that has none, commits this file alone and pushes it, when nothing else would be pushed with it. */
 	addIgnoreFile(repository: URI, token?: CancellationToken): Promise<IGitIgnoreFileResult>;
+	/** Looks at a folder that is to get a repository of its own. Changes nothing. */
+	getSetUpFacts(folder: URI, workspace: URI): Promise<IGitSetUpFacts>;
+	/**
+	 * Makes a repository in `folder`. When it fails or is cancelled, everything is as it was; only a push that does not work
+	 * is no reason to undo it. The upper repository changes its list with its next commit, not here.
+	 */
+	setUp(folder: URI, workspace: URI, options: IGitSetUpOptions, token?: CancellationToken): Promise<IGitSetUpResult>;
+	/** The name given by Set Up Git. */
+	getName(repository: URI): Promise<string | undefined>;
 	/** What {@link push} would push. Does not ask the server. */
 	getUnpushed(repository: URI): Promise<IGitUnpushed>;
 	/** Pushes all commits of the current branch (git cannot push one folder only). Never forces. */

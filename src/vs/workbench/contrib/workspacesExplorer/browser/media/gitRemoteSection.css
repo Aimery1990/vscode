@@ -368,6 +368,20 @@
 	flex-direction: column;
 	gap: 8px;
 	min-height: 0;
+	overflow-y: auto;
+	scrollbar-gutter: stable;
+}
+
+.workspace-git-dialog .git-remote-target {
+	display: none;
+}
+
+.workspace-git-dialog-body > * {
+	flex-shrink: 0;
+}
+
+.workspace-git-ignore-content.small {
+	height: 90px;
 }
 
 .workspace-git-dialog-text {

@@ -9,8 +9,10 @@ import { ILocalGitService } from '../../../../platform/git/common/localGitServic
 import { readRepository } from '../common/gitFolder.js';
 import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
 import { GitRemoteSection } from './gitRemoteSection.js';
+import { GitSetUpForm } from './gitSetUpForm.js';
+import { repositoryName } from '../common/gitIgnoreFile.js';
 import { IGitDialogQuestion, openGitDialog } from './workspaceGitDialog.js';
-import { GitRunLogsAnswer, IGitRunLogsQuestion, IWorkspaceGitService } from '../common/workspaceGit.js';
+import { GitRunLogsAnswer, IGitChange, IGitRunLogsQuestion, IGitSetUpOptions, IWorkspaceGitService } from '../common/workspaceGit.js';
 import { IWorkspaceGitChoice, WorkspaceGitStep } from './workspaceGitStep.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
@@ -47,7 +49,7 @@ import { renderAnyAgentIdentityPlaceholder } from '../../accountManagement/brows
 import { describeTreeLoadError, describeTreeLoadProgress, workspacesViewPlaceholder, WorkspacesTreeLoadState } from '../common/workspacesTreeLoading.js';
 import { mark } from '../../../../base/common/performance.js';
 import { URI } from '../../../../base/common/uri.js';
-import { basename, dirname } from '../../../../base/common/resources.js';
+import { basename, dirname, isEqual } from '../../../../base/common/resources.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -2887,7 +2889,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					e.preventDefault();
 					e.stopPropagation();
 					const wsFolder = ws.uri.path.endsWith('.code-workspace') ? dirname(ws.uri) : ws.uri;
-					const gitActions = await this.gitMenuActions(wsFolder, wsFolder, ws.name, true);
+					const gitActions = await this.gitMenuActions(wsFolder, wsFolder, ws.name, true, `${ws.code ? `${ws.code}-0000 ` : ''}${ws.name}`);
 
 					const actions = [
 						new Action('toggle_pin_workspace', isPinned ? 'Unpin' : 'Pin to Top', ThemeIcon.asClassName(isPinned ? Codicon.pinned : Codicon.pin), true, async () => {
@@ -3682,7 +3684,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (selectedChildren.length <= 1) {
 					const plain = child.type === 'file' || child.type === 'folder';
 					const itemName = plain ? child.name : child.title && child.title !== realTicketId ? `${realTicketId} ${child.title}` : realTicketId;
-					const gitActions = await this.gitMenuActions(child.uri, await this.workspacesExplorerService.findWorkspaceRootUri(child.uri), itemName);
+					const gitActions = await this.gitMenuActions(child.uri, await this.workspacesExplorerService.findWorkspaceRootUri(child.uri), itemName, false, child.type === 'file' ? undefined : itemName);
 					if (gitActions.length) {
 						childActions.push(new Separator(), ...gitActions);
 					}
@@ -4015,15 +4017,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 	}
 
 	/**
-	 * CI-324: Commit, Push and (on the workspace) Pull; nothing when the workspace has no Git repository. A ticket whose
-	 * own folder is a repository belongs to that one.
+	 * CI-324: Add, Commit, Push and (on the workspace) Pull; nothing when the item belongs to no Git repository. A ticket
+	 * whose own folder is a repository belongs to that one. CI-326: `setUpName` (a folder): Set Up Git, when it has none.
 	 */
-	private async gitMenuActions(item: URI, workspace: URI, name: string, whole = false): Promise<IAction[]> {
+	private async gitMenuActions(item: URI, workspace: URI, name: string, whole: boolean, setUpName: string | undefined): Promise<IAction[]> {
 		const service = this.instantiationService.invokeFunction(accessor => accessor.get(IWorkspaceGitService));
 		const repository = await service.findRepository(item, workspace).catch(() => undefined);
-		if (!repository) {
-			return [];
-		}
 		const open = (title: string, icon: ThemeIcon, working: string, prepare: (token: CancellationToken) => Promise<IGitDialogQuestion | string>) => openGitDialog(this.containerEl!, {
 			title, icon, working, prepare,
 			done: text => this.notificationService.info(text),
@@ -4031,29 +4030,27 @@ export class MainWorkspaceViewPane extends ViewPane {
 		});
 		const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
 		const commits = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`;
-		const notIncluded = (repositories: readonly string[]) => repositories.length ? `\nNot included, because they are Git repositories of their own: ${repositories.join(', ')}.` : '';
-		// CI-326: asked once in every repository
-		const askRunLogs = (question: IGitRunLogsQuestion, working: string, next: (answer: GitRunLogsAnswer, token: CancellationToken) => Promise<IGitDialogQuestion | string>): IGitDialogQuestion => ({
-			text: `Do the run logs of AI Agent cards belong in this Git repository? There ${question.files.length === 1 ? 'is' : 'are'} ${files(question.files.length)} here, ${ByteSize.formatSize(question.files.reduce((sum, f) => sum + f.size, 0))}. They can contain text of files the AI has read and the output of commands.`
-				+ `\n\nInclude: they are committed like all other files, and Push sends them to the server.\nLeave Out: they stay on this computer only. A line is added to .gitignore, which goes with the same commit.`
-				+ (question.committed ? `\n\n${files(question.committed)} with run logs ${question.committed === 1 ? 'was' : 'were'} committed earlier in this repository. Leave Out takes ${question.committed === 1 ? 'it' : 'them'} off the list of the repository. The files stay on this computer; other copies of the repository lose them with their next pull. The earlier commits still contain them.` : '')
-				+ `\n\nYou are asked only once for this repository.`,
-			list: { title: 'Run logs:', lines: question.files.map(f => ({ label: `${f.path} (${ByteSize.formatSize(f.size)})` })) },
-			answers: [{ button: 'Include', working, next: token => next('include', token) }, { button: 'Leave Out', working, next: token => next('leaveOut', token) }]
-		});
+		const setUp = setUpName === undefined || repository && isEqual(repository, item) || /\/\.agents(\/|$)/.test(item.path) ? [] : [this.gitSetUpAction(item, workspace, name, repositoryName(setUpName), open)];
+		if (!repository) {
+			return setUp;
+		}
+		const notIncluded = ({ otherRepositories, withoutCommit }: { readonly otherRepositories: readonly string[]; readonly withoutCommit: readonly string[] }) =>
+			(otherRepositories.length ? `\nNot included, because they are Git repositories of their own: ${otherRepositories.join(', ')}.` : '')
+			+ (withoutCommit.length ? `\nNot changed, because the Git repository there has no commit yet: ${withoutCommit.join(', ')}. Use Commit on it first.` : '');
 		// CI-325: done at once; only a failure opens the dialog, with git's own text
 		const addNow = async (runLogs?: GitRunLogsAnswer, token?: CancellationToken) => {
 			const made = await service.add(repository, item, runLogs, token);
-			return (made.files > 0 ? `Added ${files(made.files)}. Use Commit to save ${made.files === 1 ? 'it' : 'them'}.`
+			const own = await service.getName(repository);
+			return (made.files > 0 ? `Added ${files(made.files)}${own ? ` to ${own}` : ''}. Use Commit to save ${made.files === 1 ? 'it' : 'them'}.`
 				: made.before > 0 ? `Nothing new to add: ${files(made.before)} ${made.before === 1 ? 'is' : 'are'} added already. Use Commit to save ${made.before === 1 ? 'it' : 'them'}.`
-					: made.ignored ? 'Git leaves this out (.gitignore), so it cannot be added.' : 'No changes to add: everything here is committed already.') + notIncluded(made.otherRepositories);
+					: made.ignored ? 'Git leaves this out (.gitignore), so it cannot be added.' : 'No changes to add: everything here is committed already.') + notIncluded(made);
 		};
 		const add = new Action('git_add', 'Add', ThemeIcon.asClassName(Codicon.add), true, async () => {
 			const working = this.notificationService.status(`Adding ${name}...`);
 			try {
 				const question = await service.getRunLogsQuestion(repository, item, 'add');
 				if (question) {
-					open(`Add ${name}`, Codicon.add, 'Reading the changes...', async () => askRunLogs(question, 'Adding...', addNow));
+					open(`Add ${name}`, Codicon.add, 'Reading the changes...', async () => this.askRunLogs(question, 'Adding...', addNow));
 					return;
 				}
 				this.notificationService.info(await addNow());
@@ -4066,18 +4063,26 @@ export class MainWorkspaceViewPane extends ViewPane {
 		add.tooltip = whole ? 'Choose all changes of this workspace for the next commit' : 'Choose the changes of this item for the next commit';
 		const commit = new Action('git_commit', 'Commit...', ThemeIcon.asClassName(Codicon.gitCommit), true, async () => open(`Commit ${name}`, Codicon.gitCommit, 'Reading the changes...', async () => {
 			const question = await service.getRunLogsQuestion(repository, item, 'commit');
-			return question ? askRunLogs(question, 'Reading the changes...', askCommit) : askCommit();
+			return question ? this.askRunLogs(question, 'Reading the changes...', askCommit) : askCommit();
 		}));
+		const label = (f: IGitChange) => f.repository ? `${f.path} (Git repository, commit ${f.repository.commit})` : f.path;
+		/** Of a folder with its own repository only the commit is recorded: what that leaves out has to be said. */
+		const subRepositories = (all: readonly IGitChange[]) => all.map(({ path, repository: sub }) => !sub ? '' : `\n${path} has its own Git repository: only its last commit (${sub.commit}) is recorded here, not its files.`
+			+ (sub.filesTakenOff ? ` ${files(sub.filesTakenOff)} of it ${sub.filesTakenOff === 1 ? 'is' : 'are'} taken off the list here, and ${sub.filesTakenOff === 1 ? 'stays' : 'stay'} on the disk; earlier commits still have ${sub.filesTakenOff === 1 ? 'it' : 'them'}.` : '')
+			+ (sub.uncommitted ? `\nATTENTION: ${files(sub.uncommitted)} in it ${sub.uncommitted === 1 ? 'is' : 'are'} not committed there yet. Use Commit on ${path} first to include ${sub.uncommitted === 1 ? 'it' : 'them'}.` : '')
+			+ (!sub.address ? ' It has no address, so others who pull this repository do not get its files.' : sub.unpushed ? ` ${commits(sub.unpushed)} in it ${sub.unpushed === 1 ? 'is' : 'are'} not on its server yet: use Push on it too, or others cannot get ${sub.unpushed === 1 ? 'it' : 'them'}.` : '')).join('');
 		const askCommit = async (runLogs?: GitRunLogsAnswer): Promise<IGitDialogQuestion> => {
 			const changes = await service.getChanges(repository, item, runLogs);
-			const others = notIncluded(changes.otherRepositories)
+			const own = await service.getName(repository);
+			const others = notIncluded(changes)
+				+ subRepositories(changes.files)
 				+ (changes.logsTakenOff !== undefined ? `\nThe run logs of AI Agent cards are left out from now on: .gitignore is committed too.` : '')
 				+ (changes.logsTakenOff ? ` ${files(changes.logsTakenOff)} with run logs ${changes.logsTakenOff === 1 ? 'is' : 'are'} taken off the list of the repository; ${changes.logsTakenOff === 1 ? 'it stays' : 'they stay'} on this computer, and the earlier commits still contain ${changes.logsTakenOff === 1 ? 'it' : 'them'}.` : '');
 			if (changes.files.length === 0) {
 				return { text: (changes.ignored ? 'Git leaves this out (.gitignore), so it cannot be committed.' : 'No changes: everything here is committed already.') + others };
 			}
 			const added = changes.files.filter(f => f.added), later = added.filter(f => f.changedAfterAdd).length, left = changes.files.length - added.length;
-			const place = changes.branch ? `on the branch '${changes.branch}'` : 'on no branch', explain = 'Commit saves them in the repository on this computer; Push sends them to the server.';
+			const place = `${changes.branch ? `on the branch '${changes.branch}'` : 'on no branch'}${own ? ` of ${own}` : ''}`, explain = 'Commit saves them in the repository on this computer; Push sends them to the server.';
 			const kinds = { new: 'New', changed: 'Changed', deleted: 'Deleted' };
 			const question = {
 				message: `Update ${name}`,
@@ -4093,24 +4098,24 @@ export class MainWorkspaceViewPane extends ViewPane {
 					text: `Only the ${files(added.length)} you added ${added.length === 1 ? 'is' : 'are'} committed, ${place}. ${explain}`
 						+ (left ? `\nNot added, so not committed: ${files(left)} with changes. Use Add first to include ${left === 1 ? 'it' : 'them'}.` : '')
 						+ (later ? `\nChanged again after Add: ${files(later)}. The later changes are not committed; use Add again to include them.` : '') + others,
-					list: { title: 'Added files:', lines: added.map(f => ({ kind: kinds[f.added ?? f.kind], label: f.changedAfterAdd ? `${f.path} (changed after Add)` : f.path })) }
+					list: { title: 'Added files:', lines: added.map(f => ({ kind: kinds[f.added ?? f.kind], label: `${label(f)}${f.changedAfterAdd ? ' (changed after Add)' : ''}` })) }
 				};
 			}
 			return {
 				...question,
 				text: `Only ${whole ? 'the files of this workspace' : `the files of ${name}`} are committed: ${files(changes.files.length)}, ${place}. ${explain}${others}`,
-				list: { title: 'Files:', lines: changes.files.map(f => ({ kind: kinds[f.kind], label: f.path })) }
+				list: { title: 'Files:', lines: changes.files.map(f => ({ kind: kinds[f.kind], label: label(f) })) }
 			};
 		};
 		commit.tooltip = whole ? 'Commit all changes of this workspace' : 'Commit the changes of this item only';
 		const push = new Action('git_push', 'Push...', ThemeIcon.asClassName(Codicon.repoPush), true, async () => open('Push', Codicon.repoPush, 'Reading the commits...', async () => {
-			const unpushed = await service.getUnpushed(repository);
+			const [unpushed, own] = await Promise.all([service.getUnpushed(repository), service.getName(repository)]);
 			const left = unpushed.uncommitted ? `\nThere are changes that are not committed; they are not pushed.` : '';
 			if (unpushed.count === 0 && !unpushed.newBranch) {
 				return { text: `Nothing to push: the server has all commits of the branch '${unpushed.branch}'.${left}` };
 			}
 			return {
-				text: `Push the branch '${unpushed.branch}' to ${unpushed.address ?? unpushed.remote}. All its commits that are not on the server yet are pushed, not only those of one ticket: Git cannot push a single folder.${unpushed.newBranch ? '\nThe server does not have this branch yet; it will be made there.' : ''}${left}`,
+				text: `${own ? `${own}: push` : 'Push'} the branch '${unpushed.branch}' to ${unpushed.address ?? unpushed.remote}. All its commits that are not on the server yet are pushed, not only those of one ticket: Git cannot push a single folder.${unpushed.newBranch ? '\nThe server does not have this branch yet; it will be made there.' : ''}${left}`,
 				list: { title: `${commits(unpushed.count)}:`, lines: unpushed.subjects.map(label => ({ label })) },
 				button: 'Push',
 				run: async (_message, token) => {
@@ -4121,7 +4126,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}));
 		push.tooltip = 'Push all commits of the current branch (Git cannot push a single folder)';
 		if (!whole) {
-			return [add, commit, push];
+			return [add, commit, push, ...setUp];
 		}
 		const pull = new Action('git_pull', 'Pull', ThemeIcon.asClassName(Codicon.repoPull), true, async () => open('Pull', Codicon.repoPull, 'Pulling from the server...', async token => {
 			const count = await service.pull(repository, workspace, token);
@@ -4133,6 +4138,51 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}));
 		pull.tooltip = 'Take the new commits of the server';
 		return [add, commit, push, pull];
+	}
+
+	/** CI-326: asked once in every repository. */
+	private askRunLogs(question: IGitRunLogsQuestion, working: string, next: (answer: GitRunLogsAnswer, token: CancellationToken) => Promise<IGitDialogQuestion | string>): IGitDialogQuestion {
+		const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
+		return {
+			text: `Do the run logs of AI Agent cards belong in this Git repository? There ${question.files.length === 1 ? 'is' : 'are'} ${files(question.files.length)} here, ${ByteSize.formatSize(question.files.reduce((sum, f) => sum + f.size, 0))}. They can contain text of files the AI has read and the output of commands.`
+				+ `\n\nInclude: they are committed like all other files, and Push sends them to the server.\nLeave Out: they stay on this computer only. A line is added to .gitignore, which goes with the same commit.`
+				+ (question.committed ? `\n\n${files(question.committed)} with run logs ${question.committed === 1 ? 'was' : 'were'} committed earlier in this repository. Leave Out takes ${question.committed === 1 ? 'it' : 'them'} off the list of the repository. The files stay on this computer; other copies of the repository lose them with their next pull. The earlier commits still contain them.` : '')
+				+ `\n\nYou are asked only once for this repository.`,
+			list: { title: 'Run logs:', lines: question.files.map(f => ({ label: `${f.path} (${ByteSize.formatSize(f.size)})` })) },
+			answers: [{ button: 'Include', working, next: token => next('include', token) }, { button: 'Leave Out', working, next: token => next('leaveOut', token) }]
+		};
+	}
+
+	/** CI-326: a repository for this folder. It is only made after the user has seen what changes and has pressed the button. */
+	private gitSetUpAction(folder: URI, workspace: URI, name: string, suggestedName: string, open: (title: string, icon: ThemeIcon, working: string, prepare: (token: CancellationToken) => Promise<IGitDialogQuestion | string>) => void): IAction {
+		const service = this.instantiationService.invokeFunction(accessor => accessor.get(IWorkspaceGitService));
+		const action = new Action('git_set_up', 'Set Up Git...', ThemeIcon.asClassName(Codicon.sourceControl), true, async () => open(`Set Up Git: ${name}`, Codicon.sourceControl, 'Reading the folder...', async () => {
+			const facts = await service.getSetUpFacts(folder, workspace);
+			const { upper } = facts, files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
+			const form = new GitSetUpForm(facts, suggestedName, this.localGit(), text => this.clipboardService.writeText(text));
+			const run = async (options: IGitSetUpOptions, token: CancellationToken) => {
+				const made = await service.setUp(folder, workspace, options, token);
+				const text = `Git is set up for ${name}: ${options.name}. ${made.committed ? `${files(made.committed)} ${made.committed === 1 ? 'is' : 'are'} committed${made.pushedTo ? ` and pushed to ${made.pushedTo}` : ''}.` : 'Use Commit to save the files in it.'}`;
+				if (made.notPushed) {
+					open('Set Up Git', Codicon.sourceControl, '', async () => { throw new GitReportError({ kind: 'failed', text: `${text} The push did not work: ${made.notPushed?.text}`, raw: made.notPushed?.raw }); });
+				}
+				return text;
+			};
+			return {
+				text: !upper ? `A Git repository is made in ${folder.fsPath}. It manages this folder and everything in it.`
+					: `Now ${name} belongs to the Git repository ${upper.name ? `${upper.name} (${upper.root.fsPath})` : upper.root.fsPath}. It gets a repository of its own:\nAdd, Commit and Push on ${name} and on everything in it use the new repository.\n`
+					+ (upper.inWorkspace ? `The upper repository then only records which commit the new one is on.${upper.listed ? ` With its next commit it takes ${files(upper.listed)} off its list. The files stay on the disk, and its earlier commits still have them.` : ''}\nWithout an address, others who pull the upper repository do not get the files of the new one.`
+						: 'The upper repository is outside this workspace. AnyAgent does not change it.'),
+				form: parent => form.render(parent),
+				button: 'Set Up Git',
+				run: async (_message, token) => {
+					const options = form.options;
+					return options.firstCommit && facts.runLogs ? this.askRunLogs(facts.runLogs, 'Setting up...', (runLogs, inner) => run({ ...options, runLogs }, inner)) : run(options, token);
+				}
+			};
+		}));
+		action.tooltip = 'Make a Git repository for this folder and everything in it';
+		return action;
 	}
 
 	/** CI-326: the `.gitignore` of a new workspace. The workspace is there already, whatever happens here. */
