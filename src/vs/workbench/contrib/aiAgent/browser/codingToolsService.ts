@@ -32,6 +32,7 @@ import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRe
 import { filesOfCommand } from '../common/commandFiles.js';
 import { classifyCommand, CommandKind, ICommandClass, ICommandPath, RiskKind } from '../common/commandKind.js';
 import { tellingWhereItFails } from '../common/failedCommand.js';
+import { emptiedPath, emptiedPathText, ShellValues, withOldPwd } from '../common/shellValues.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { INotRun } from '../common/notRun.js';
 import { IAgentImage } from '../common/agentLoop.js';
@@ -2689,6 +2690,18 @@ export class CodingToolsService implements ICodingToolsService {
 		return p.isAbsolute(t) ? p.normalize(t) : p.join(dir, t);
 	}
 
+	/** AI-122: a copy, move or delete of the whole disk, or of the home folder only because a variable is empty: why it is not run. */
+	private async emptiedPathOf(command: string, cls: ICommandClass, cwd: string): Promise<string | undefined> {
+		const home = isWindows ? undefined : await this.userHome();
+		if (!home) {
+			return undefined;
+		}
+		const given = (name: string) => name === 'PWD' || name === 'OLDPWD' ? cwd : name === 'HOME' ? home : processEnv[name];
+		const places = { home, cwd, at: (dir: string, path: string) => this.commandPath(dir, path), isIn: (inner: string, outer: string) => isInsideFolder(this.path, inner, outer) };
+		const hit = emptiedPath(command, cls, new ShellValues(command, cls.segments, given), places);
+		return hit && emptiedPathText(hit, home);
+	}
+
 	/**
 	 * CI-276: the files a command writes, by the line itself, that the run may not change. Only where a limit holds the programs (macOS), or in a folder that
 	 * is set to "Read only".
@@ -3427,6 +3440,10 @@ export class CodingToolsService implements ICodingToolsService {
 		if (never) {
 			return fail(`Refused: the command names "${never}", which looks like a file that holds secrets (passwords, keys, tokens). ${ctx.who} never reads or copies such files.`);
 		}
+		const emptied = await this.emptiedPathOf(command, cls, g.real);
+		if (emptied) {
+			return { ...fail(emptied), notRun: { by: 'rule' } };
+		}
 		const checked = await this.checkCommandPaths(command, cls, g.real, ctx);
 		if (checked.run) {
 			return checked.run;
@@ -3597,11 +3614,13 @@ export class CodingToolsService implements ICodingToolsService {
 			try {
 				// CI-265: right before the rest of the line runs
 				job.closedNote = closes.byNumber.length ? await this.closeByNumber(svc, closes.byNumber, ctx, look) : undefined;
+				const shell = ctx.shell ?? (isMacintosh ? 'zsh' : 'bash');
+				const told = ctx.shell === 'bash' && !isWindows ? tellingWhereItFails(script) : waited ? withoutLeadingSleep(script) : script;
 				const run1 = (limit?: IWriteLimit) => svc.execShell(job.opId, {
-					shell: ctx.shell ?? (isMacintosh ? 'zsh' : 'bash'),
+					shell,
 					platformShell: true,
 					// AI-07: (a test: when it fails, its shell says at which command)
-					script: ctx.shell === 'bash' && !isWindows ? tellingWhereItFails(script) : waited ? withoutLeadingSleep(script) : script,
+					script: shell === 'bash' && !isWindows ? withOldPwd(told) : told,
 					cwd: g.real,
 					env,
 					timeoutMs: timeoutSec * 1000,

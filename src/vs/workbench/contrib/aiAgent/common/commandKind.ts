@@ -1125,7 +1125,7 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 }
 
 /** UI-210: the command behind `sudo`, `time`, `X=1`, `do`, `if` ... ([]: there is none, e.g. `done`, `for x in a b`). */
-function innerCommand(words: IWord[]): { readonly rest: IWord[]; readonly admin: boolean } {
+export function innerCommand<T extends { readonly v: string; readonly quoted: boolean }>(words: T[]): { readonly rest: T[]; readonly admin: boolean } {
 	let rest = words;
 	let admin = false;
 	for (; ;) {

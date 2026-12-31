@@ -128,6 +128,25 @@ suite('CI-260 slow commands', () => {
 		return { coding, ctx, call, until, files, list, programs };
 	}
 
+	test('AI-122: a copy of the whole disk through an empty variable does not start; a check gets OLDPWD', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const no = await t.call({ command: 'cp -R "$AI122_NOPE/." /tmp/copy' });
+		assert.deepStrictEqual([no.isError, no.notRun, t.list.length], [true, { by: 'rule' }, 0]);
+		assert.match(no.text, /\$AI122_NOPE has no value in this command/);
+		const all = await t.call({ command: 'cp -R /. /tmp/copy' });
+		assert.deepStrictEqual([all.isError, all.notRun, t.list.length], [true, { by: 'rule' }, 0]);
+		const check: ICodingToolContext = { ...t.ctx, shell: 'bash' };
+		const scripts: string[] = [];
+		for (const command of ['cp "$OLDPWD/src/a.ts" src/b.ts', 'node build.js']) {
+			const run = t.call({ command }, check);
+			const p = await t.until(scripts.length + 1);
+			scripts.push(p.req.script);
+			p.end();
+			await run;
+		}
+		assert.deepStrictEqual([scripts[0].startsWith('OLDPWD=$PWD; '), scripts[1].includes('OLDPWD')], [true, false]);
+	}));
+
 	test('start, look, wait, end: only what is new is given, filtered and masked; the whole output is in the file', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const t = await setup();
 		const starting = t.call({ command: 'node build.js', background: true });
