@@ -108,6 +108,95 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 		assert.strictEqual(sh(ws, 'log', '-1', '--format=%s'), 'm');
 	});
 
+	suite('CI-326 .gitignore and the run logs of AI Agent cards', () => {
+		const log = (ticket: string, name: string, text = 'log') => put(join(ws, ticket, '.agents', 'ai_agent_runs', name), text);
+		const LINE = '**/.agents/ai_agent_runs/';
+		const inHead = () => sh(ws, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n');
+		const ignoreFile = () => fs.readFileSync(join(ws, '.gitignore'), 'utf8');
+		const ask = async (item: string, purpose: 'add' | 'commit' = 'commit') => (await service.getRunLogsQuestion(uri(), uri(item), purpose))?.files.map(f => f.path);
+
+		test('asked once; Include keeps the answer in .git/config and changes no file', async () => {
+			log('T-1', 'c.1.log.md', '12345'); log('T-1', 'c.1.log.jsonl'); put(join(ws, 'T-1', '.agents', 'worklog.md'), 'w'); put(join(ws, 'T-1', '.agents', 'Worklogs', 'w.md'), 'w'); put(join(ws, 'T-2', 'n.txt'), 'n');
+			assert.deepStrictEqual(await service.getRunLogsQuestion(uri(), uri('T-1'), 'commit'), { files: [{ path: 'T-1/.agents/ai_agent_runs/c.1.log.jsonl', size: 3 }, { path: 'T-1/.agents/ai_agent_runs/c.1.log.md', size: 5 }], committed: 0 });
+			assert.strictEqual(await ask('T-2'), undefined);
+			const status = sh(ws, 'status', '--porcelain', '-uall');
+			assert.match((await refused(service.commit(uri(), uri('T-1'), 'm'))).text, /Choose first/);
+			assert.match((await refused(service.add(uri(), uri('T-1')))).text, /Choose first/);
+			assert.strictEqual(sh(ws, 'status', '--porcelain', '-uall'), status);
+			assert.strictEqual((await service.commit(uri(), uri('T-1'), 'm', 'include')).files, 4);
+			log('T-2', 'd.log.md');
+			assert.deepStrictEqual([await ask('T-2'), await ask('T-2', 'add'), fs.existsSync(join(ws, '.gitignore')), sh(ws, 'config', '--local', 'anyagent.runLogs')], [undefined, undefined, false, 'include']);
+			assert.strictEqual((await service.commit(uri(), uri('T-2'), 'm2')).files, 2);
+		});
+
+		test('Leave Out with a commit: .gitignore goes with it, what was committed earlier is taken off the list, all files stay on the disk', async () => {
+			put(join(ws, '.gitignore'), '# mine\r\nout/'); log('T-0', 'old.log.md'); sh(ws, 'add', '.'); sh(ws, 'commit', '-qm', 'old');
+			log('T-1', 'c.log.md'); log('T-0', 'old.log.md', 'changed'); put(join(ws, 'T-1', 'n.txt'), 'n'); put(join(ws, 'a.txt'), 'mine'); sh(ws, 'add', 'a.txt'); put(join(ws, 'b.txt'), 'other');
+			assert.strictEqual((await service.getRunLogsQuestion(uri(), uri('T-1'), 'commit'))?.committed, 1);
+			assert.deepStrictEqual(await service.getChanges(uri(), uri('T-1'), 'leaveOut'), { branch: 'main', otherRepositories: [], logsTakenOff: 1, files: [{ path: '.gitignore', kind: 'changed' }, { path: 'T-1/n.txt', kind: 'new' }] });
+			assert.strictEqual(ignoreFile(), '# mine\r\nout/'); // (looking changes nothing)
+			assert.strictEqual((await service.commit(uri(), uri('T-1'), 'm', 'leaveOut')).files, 2);
+			assert.deepStrictEqual([sh(ws, 'show', '--name-status', '--format=', 'HEAD').split('\n'), ignoreFile()], [['M\t.gitignore', 'D\tT-0/.agents/ai_agent_runs/old.log.md', 'A\tT-1/n.txt'], `# mine\r\nout/\r\n\r\n# AnyAgent: run logs of AI Agent cards\r\n${LINE}\r\n`]);
+			assert.deepStrictEqual([fs.readFileSync(join(ws, 'T-0', '.agents', 'ai_agent_runs', 'old.log.md'), 'utf8'), fs.existsSync(join(ws, 'T-1', '.agents', 'ai_agent_runs', 'c.log.md')), sh(ws, 'status', '--porcelain').split('\n').map(l => l.trim())], ['changed', true, ['M  a.txt', 'M b.txt']]);
+			log('T-1', 'd.log.md');
+			assert.deepStrictEqual([await ask('T-1'), (await service.getChanges(uri(), uri('T-1'))).files], [undefined, []]);
+		});
+
+		test('Leave Out with Add: the next commit of the ticket takes .gitignore with it; nothing is asked again', async () => {
+			log('T-0', 'old.log.md'); sh(ws, 'add', '.'); sh(ws, 'commit', '-qm', 'old');
+			log('T-1', 'c.log.md'); put(join(ws, 'T-1', 'n.txt'), 'n');
+			assert.deepStrictEqual(await ask('T-1', 'add'), ['T-1/.agents/ai_agent_runs/c.log.md']);
+			assert.deepStrictEqual(await service.add(uri(), uri('T-1'), 'leaveOut'), { files: 2, before: 0, otherRepositories: [] });
+			assert.deepStrictEqual(sh(ws, 'diff', '--cached', '--name-status').split('\n'), ['A\t.gitignore', 'D\tT-0/.agents/ai_agent_runs/old.log.md', 'A\tT-1/n.txt']);
+			assert.strictEqual(await ask('T-1'), undefined);
+			assert.deepStrictEqual(await service.getChanges(uri(), uri('T-1')), { branch: 'main', otherRepositories: [], logsTakenOff: 1, files: [{ path: '.gitignore', kind: 'new', added: 'new' }, { path: 'T-1/n.txt', kind: 'new', added: 'new' }] });
+			assert.strictEqual((await service.commit(uri(), uri('T-1'), 'm')).files, 2);
+			assert.deepStrictEqual([inHead(), sh(ws, 'status', '--porcelain')], [['.gitignore', 'T-1/n.txt', 'a.txt', 'b.txt'], '']);
+			// from now on .gitignore is a file like any other
+			put(join(ws, '.gitignore'), `${ignoreFile()}x/\n`); await service.add(uri(), uri('.gitignore')); put(join(ws, 'T-1', 'n.txt'), 'n2');
+			await service.commit(uri(), uri('T-1'), 'm2');
+			assert.strictEqual(sh(ws, 'show', '--name-only', '--format=', 'HEAD'), 'T-1/n.txt');
+		});
+
+		test('Leave Out with Add on one ticket does not keep the changes of another ticket out of its commit', async () => {
+			log('T-1', 'c.log.md'); put(join(ws, 'T-1', 'n.txt'), 'n'); await service.add(uri(), uri('T-1'), 'leaveOut'); put(join(ws, 'T-2', 'm.txt'), 'm');
+			assert.deepStrictEqual(await service.add(uri(), uri('T-1')), { files: 0, before: 1, otherRepositories: [] });
+			assert.strictEqual((await service.commit(uri(), uri('T-2'), 'two')).files, 2);
+			assert.deepStrictEqual([sh(ws, 'show', '--name-only', '--format=', 'HEAD').split('\n'), sh(ws, 'status', '--porcelain')], [['.gitignore', 'T-2/m.txt'], 'A  T-1/n.txt']);
+		});
+
+		test('a commit that fails leaves .gitignore and the list as they were; logs that are not in the commit are not asked for', async () => {
+			log('T-0', 'old.log.md'); sh(ws, 'add', '.'); sh(ws, 'commit', '-qm', 'old'); log('T-1', 'c.log.md'); put(join(ws, 'T-1', 'n.txt'), 'n');
+			put(join(ws, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n'); fs.chmodSync(join(ws, '.git', 'hooks', 'pre-commit'), 0o755);
+			const before = sh(ws, 'status', '--porcelain', '-uall');
+			await refused(service.commit(uri(), uri('T-1'), 'm', 'leaveOut'));
+			assert.deepStrictEqual([sh(ws, 'status', '--porcelain', '-uall'), fs.existsSync(join(ws, '.gitignore')), await ask('T-1')], [before, false, ['T-1/.agents/ai_agent_runs/c.log.md']]);
+			await service.add(uri(), uri('T-1', 'n.txt'));
+			assert.deepStrictEqual([await ask('T-1'), await ask('T-1', 'add')], [undefined, ['T-1/.agents/ai_agent_runs/c.log.md']]);
+			put(join(ws, '.gitignore'), 'ai_agent_runs/\n');
+			assert.strictEqual(await ask('T-1', 'add'), undefined);
+		});
+
+		test('a new .gitignore: committed and pushed alone; not pushed when other commits would go with it', async () => {
+			put(join(ws, 'a.txt'), 'staged'); sh(ws, 'add', 'a.txt'); put(join(ws, 'n.txt'), 'n');
+			assert.deepStrictEqual(await service.addIgnoreFile(uri()), { pushedTo: bare });
+			assert.deepStrictEqual([sh(bare, 'show', '--name-only', '--format=%s', 'main').split('\n').filter(Boolean), sh(ws, 'diff', '--cached', '--name-only')], [['Add .gitignore', '.gitignore'], 'a.txt']);
+			put(join(ws, '.env'), 'secret'); put(join(ws, 'T', '.agents', 'cache', 'c'), 'x');
+			assert.deepStrictEqual((await service.getChanges(uri(), uri())).files.map(f => f.path), ['a.txt', 'n.txt']);
+			// an empty server; a commit that is not pushed yet; a server that is gone; no server; a file that exists is never changed
+			const made = async (name: string, prepare: (at: string) => void) => { const at = join(root, name); prepare(at); me(at); return service.addIgnoreFile(URI.file(at)); };
+			const blank = join(root, 'blank.git'); sh(root, 'init', '-q', '--bare', '-b', 'main', blank);
+			assert.deepStrictEqual([await made('c1', at => sh(root, 'clone', '-q', blank, at)), sh(blank, 'ls-tree', '--name-only', 'main')], [{ pushedTo: blank }, '.gitignore']);
+			const waiting = await made('c2', at => { sh(root, 'clone', '-q', '--branch', 'main', bare, at); sh(at, 'rm', '-q', '.gitignore'); sh(at, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'mine'); });
+			assert.deepStrictEqual([/other commits that are not on the server/.test(waiting.notPushed?.text ?? ''), sh(join(root, 'c2'), 'log', '-1', '--format=%s'), sh(bare, 'log', '-1', '--format=%s', 'main')], [true, 'Add .gitignore', 'Add .gitignore']);
+			const gone = await made('c3', at => { sh(root, 'clone', '-q', bare, at); sh(at, 'reset', '-q', '--hard', 'HEAD~1'); sh(at, 'remote', 'set-url', 'origin', join(root, 'gone.git')); });
+			assert.deepStrictEqual([gone.notPushed?.kind, !!gone.notPushed?.raw], ['failed', true]);
+			assert.deepStrictEqual(await made('c4', at => sh(root, 'init', '-q', '-b', 'main', at)), {});
+			fs.writeFileSync(join(ws, '.gitignore'), 'own'); const head = sh(ws, 'rev-parse', 'HEAD');
+			assert.deepStrictEqual([await service.addIgnoreFile(uri()), ignoreFile(), sh(ws, 'rev-parse', 'HEAD')], [{}, 'own', head]);
+		});
+	});
+
 	test('a commit that does not work (a check of the repository refuses it) leaves the staging as it was', async () => {
 		put(join(ws, 'T-1', 'n.txt'), 'n'); put(join(ws, 'T-1', 'mine.txt'), 'm'); sh(ws, 'add', 'T-1/mine.txt'); put(join(ws, 'a.txt'), 'x');
 		put(join(ws, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho "file does not exist in the list" >&2\nexit 1\n'); fs.chmodSync(join(ws, '.git', 'hooks', 'pre-commit'), 0o755);

@@ -11,17 +11,20 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { IGitExecResult, ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { ITicketRunActivityService } from '../../workflowsManager/common/ticketRunActivity.js';
 import { countGitStatus } from './gitFolder.js';
+import { isRunLog, leavesOutRunLogs, NEW_IGNORE_FILE, OWN_TEMPORARY_FILES, TEMPORARY_FILES_TITLE, withRunLogsLeftOut } from './gitIgnoreFile.js';
 import { explainGitFailure, gitOwnText, GitReportError, publicGitUrl, runGit } from './gitRemote.js';
-import { GitChangeKind, IGitAdded, IGitChange, IGitChanges, IGitUnpushed, IWorkspaceGitService } from './workspaceGit.js';
+import { GitChangeKind, GitRunLogsAnswer, IGitAdded, IGitChange, IGitChanges, IGitIgnoreFileResult, IGitRunLogsQuestion, IGitUnpushed, IWorkspaceGitService } from './workspaceGit.js';
 
 const READ_TIMEOUT_MS = 60_000;
 /** Hooks of the repository (checks, tests) run within a commit and a push. */
 const WRITE_TIMEOUT_MS = 30 * 60_000;
 const MAX_LIST_BYTES = 32 * 1024 * 1024;
 
-/** Files AnyAgent makes for itself and can make again: written into `.git/info/exclude`, never into the user's `.gitignore`. */
-const OWN_TEMPORARY_FILES = ['/.anyagent/index/', '**/.agents/cache/', '**/.agents/**/*.tmp', '**/.agents/ai_agent_runs/*.progress.json'];
-const EXCLUDE_TITLE = '# AnyAgent: caches and temporary files';
+const IGNORE_FILE = '.gitignore';
+const IGNORE_FILE_PATHS = `:(top,literal)${IGNORE_FILE}`;
+const RUN_LOG_PATHS = ':(top,glob)**/.agents/ai_agent_runs/**';
+/** In the `.git/config` of the repository, which is never pushed. */
+const RUN_LOGS_KEY = 'anyagent.runLogs';
 
 const MERGE_NOT_FINISHED = 'A merge is not finished in this repository. Finish it first, then commit.';
 
@@ -49,7 +52,20 @@ const PULL_REASONS: readonly (readonly [RegExp, string])[] = [
 
 const kindOf = (state: string): GitChangeKind => state === '??' || state.includes('A') ? 'new' : state.includes('D') ? 'deleted' : 'changed';
 
+/** What a commit takes: the added files, or all when none is added. */
+const committed = (files: readonly IGitChange[]) => files.some(f => f.added) ? files.filter(f => f.added) : files;
+const notAddedYet = (files: readonly IGitChange[]) => files.filter(f => !f.added || f.changedAfterAdd);
+
 const failed = (text: string, raw?: string) => new GitReportError({ kind: 'failed', text, raw });
+
+interface IRunOptions {
+	readonly token?: CancellationToken;
+	readonly reasons?: readonly (readonly [RegExp, string])[];
+	readonly server?: boolean;
+	readonly timeoutMs?: number;
+	readonly address?: string;
+	readonly env?: Record<string, string>;
+}
 
 export class WorkspaceGitService implements IWorkspaceGitService {
 	declare readonly _serviceBrand: undefined;
@@ -72,10 +88,30 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		return undefined;
 	}
 
-	async getChanges(repository: URI, item: URI): Promise<IGitChanges> {
+	async getChanges(repository: URI, item: URI, runLogs?: GitRunLogsAnswer): Promise<IGitChanges> {
+		const own = { branch: await this.branchOf(repository), ...await this.changesOf(repository, item) };
+		if (runLogs !== 'leaveOut' && !await this.isLeaveOutPending(repository)) {
+			return own;
+		}
+		// .gitignore goes with it, wherever the item is
+		const ignoreFile = (await this.readChanges(repository, [IGNORE_FILE_PATHS])).files[0] ?? { path: IGNORE_FILE, kind: await this.fileService.exists(URI.joinPath(repository, IGNORE_FILE)) ? 'changed' as const : 'new' as const };
+		const others = own.files.filter(f => f.path !== IGNORE_FILE && !isRunLog(f.path));
+		// (it only counts as added next to other added files: alone it must not keep the rest of the item out of the commit)
+		const mine: IGitChange = { path: IGNORE_FILE, kind: ignoreFile.kind, ...(others.some(f => f.added) ? { added: ignoreFile.kind } : {}) };
+		const takenOff = runLogs === 'leaveOut' ? (await this.committedRunLogs(repository)).length : (await this.readChanges(repository, [RUN_LOG_PATHS])).files.filter(f => f.added === 'deleted').length;
+		return { branch: own.branch, files: [mine, ...others], otherRepositories: own.otherRepositories, logsTakenOff: takenOff };
+	}
+
+	/** The changes of the item itself. */
+	private async changesOf(repository: URI, item: URI): Promise<{ readonly files: IGitChange[]; readonly otherRepositories: string[]; readonly ignored?: boolean }> {
 		await this.leaveOutTemporaryFiles(repository);
-		const paths = this.pathsOf(repository, item);
-		const [branch, status] = [await this.branchOf(repository), await this.run(repository, ['--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--', ...paths], 'The changes could not be read.')];
+		const changes = await this.readChanges(repository, this.pathsOf(repository, item));
+		const ignored = changes.files.length === 0 && !isEqual(repository, item) && (await this.exec(repository, ['check-ignore', '-q', '--', relativePath(repository, item) ?? ''])).exitCode === 0;
+		return { ...changes, ...(ignored ? { ignored } : {}) };
+	}
+
+	private async readChanges(repository: URI, paths: readonly string[]): Promise<{ readonly files: IGitChange[]; readonly otherRepositories: string[] }> {
+		const status = await this.run(repository, ['--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--', ...paths], 'The changes could not be read.');
 		const files: IGitChange[] = [];
 		const otherRepositories: string[] = [];
 		for (const entry of status.stdout.split('\0').filter(Boolean)) {
@@ -87,92 +123,183 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 				files.push(' ?'.includes(state[0]) ? { path, kind } : { path, kind, added: kindOf(state[0]), ...(state[1] === ' ' ? {} : { changedAfterAdd: true }) });
 			}
 		}
-		const ignored = files.length === 0 && !isEqual(repository, item) && (await this.exec(repository, ['check-ignore', '-q', '--', relativePath(repository, item) ?? ''])).exitCode === 0;
-		return { branch, files, otherRepositories, ...(ignored ? { ignored } : {}) };
+		return { files, otherRepositories };
 	}
 
-	async add(repository: URI, item: URI, token?: CancellationToken): Promise<IGitAdded> {
-		const { files, otherRepositories, ignored } = await this.getChanges(repository, item);
-		const open = files.filter(f => !f.added || f.changedAfterAdd).length;
+	async getRunLogsQuestion(repository: URI, item: URI, purpose: 'add' | 'commit'): Promise<IGitRunLogsQuestion | undefined> {
+		const { files } = await this.changesOf(repository, item);
+		const logs = (purpose === 'add' ? notAddedYet(files) : committed(files)).filter(f => isRunLog(f.path) && f.kind !== 'deleted');
+		if (logs.length === 0 || await this.config(repository, RUN_LOGS_KEY) === 'include'
+			|| (await this.exec(repository, ['check-ignore', '--quiet', '--no-index', '--', logs[0].path])).exitCode === 0) {
+			return undefined;
+		}
+		const size = (path: string) => this.fileService.stat(URI.joinPath(repository, path)).then(s => s.size, () => 0);
+		return { files: await Promise.all(logs.map(async f => ({ path: f.path, size: await size(f.path) }))), committed: (await this.committedRunLogs(repository)).length };
+	}
+
+	async add(repository: URI, item: URI, runLogs?: GitRunLogsAnswer, token?: CancellationToken): Promise<IGitAdded> {
+		await this.checkAnswer(repository, item, 'add', runLogs);
+		const { files, otherRepositories, ignored }: IGitChanges = runLogs === 'leaveOut' ? await this.getChanges(repository, item, runLogs) : await this.changesOf(repository, item);
+		// (the answer Leave Out: `.gitignore` is added in any case)
+		const open = runLogs === 'leaveOut' ? files.filter(f => !f.added || f.changedAfterAdd || f.path === IGNORE_FILE).length : notAddedYet(files).length;
 		if (open > 0) {
-			const paths = [...this.pathsOf(repository, item), ...otherRepositories.map(p => `:(top,exclude,literal)${p}`)];
+			const paths = this.pathsWithout(repository, item, otherRepositories);
 			// adding a file with a conflict would tell git that the conflict is solved
 			if ((await this.run(repository, ['ls-files', '--unmerged', '-z', '--', ...paths], 'The files could not be read.')).stdout) {
 				throw failed('A merge is not finished here: files have conflicts. Solve them first. Nothing was added.');
 			}
-			await this.run(repository, ['add', await this.hasNewFiles(repository, paths) ? '--all' : '--update', '--', ...paths], 'The files could not be added.', { token, reasons: ADD_REASONS, timeoutMs: WRITE_TIMEOUT_MS });
+			const undo = runLogs === 'leaveOut' ? await this.writeRunLogsLine(repository) : undefined;
+			try {
+				if (undo) {
+					await this.leaveOutRunLogs(repository, { token });
+				}
+				await this.addPaths(repository, paths, { token });
+			} catch (err) {
+				if (undo) {
+					await undo();
+					await this.exec(repository, ['reset', '--quiet', '--', IGNORE_FILE_PATHS, RUN_LOG_PATHS]);
+				}
+				throw err;
+			}
 		}
+		await this.keepAnswer(repository, runLogs);
 		return { files: open, before: files.length - open, otherRepositories, ...(ignored ? { ignored } : {}) };
 	}
 
-	async commit(repository: URI, item: URI, message: string, token?: CancellationToken): Promise<{ readonly id: string; readonly files: number }> {
+	/**
+	 * Git can only commit everything that is added, so the commit is made from a copy of the index: outside of `item` it is
+	 * as in the last commit. The index itself is only touched afterwards, for the files that were committed: the rest stays
+	 * added, and a commit that fails leaves everything as it was.
+	 */
+	async commit(repository: URI, item: URI, message: string, runLogs?: GitRunLogsAnswer, token?: CancellationToken): Promise<{ readonly id: string; readonly files: number }> {
 		if (!message.trim()) {
 			throw failed('Write a message for the commit.');
 		}
-		const { files, otherRepositories } = await this.getChanges(repository, item);
+		await this.checkAnswer(repository, item, 'commit', runLogs);
+		const { files, otherRepositories, logsTakenOff } = await this.getChanges(repository, item, runLogs);
 		if (files.length === 0) {
 			throw failed('There is nothing to commit here.');
 		}
-		const added = files.filter(f => f.added).length;
-		if (added > 0) {
-			await this.commitAdded(repository, item, message.trim(), token);
-			return { id: await this.lastCommit(repository), files: added };
-		}
-		const paths = [...this.pathsOf(repository, item), ...otherRepositories.map(p => `:(top,exclude,literal)${p}`)];
-		const untracked = await this.hasNewFiles(repository, paths);
-		// `commit --only` takes the files as they are now and leaves everything else that is staged alone; it needs to know the new ones
-		const before = untracked ? await this.run(repository, ['ls-files', '-z', '--', ...paths], 'The files could not be read.') : undefined;
-		try {
-			if (untracked) {
-				await this.run(repository, ['add', '--intent-to-add', '--', ...paths], 'The new files could not be added.', { token });
-			}
-			await this.run(repository, ['commit', '--quiet', '--only', '-m', message.trim(), '--', ...paths], 'The commit was not made.', { token, reasons: COMMIT_REASONS, timeoutMs: WRITE_TIMEOUT_MS });
-		} catch (err) {
-			if (before) {
-				await this.forgetNewFiles(repository, paths, new Set(before.stdout.split('\0')));
-			}
-			throw err;
-		}
-		return { id: await this.lastCommit(repository), files: files.length };
-	}
-
-	/**
-	 * Commits what is staged below `item`, as it was staged. Git can only commit everything that is staged, so for a part the
-	 * commit is made from a copy of the index in which the rest is as in the last commit. The index itself is not touched: the
-	 * rest stays staged, and a commit that fails leaves everything as it was.
-	 */
-	private async commitAdded(repository: URI, item: URI, message: string, token?: CancellationToken): Promise<void> {
 		for (const unfinished of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
 			if ((await this.exec(repository, ['rev-parse', '--verify', '-q', unfinished])).exitCode === 0) {
 				throw failed(MERGE_NOT_FINISHED); // (it would become a merge with only a part of the files)
 			}
 		}
-		const commit = ['commit', '--quiet', '-m', message], options = { token, reasons: COMMIT_REASONS, timeoutMs: WRITE_TIMEOUT_MS };
-		if (isEqual(repository, item)) {
-			await this.run(repository, commit, 'The commit was not made.', options);
-			return;
-		}
 		const index = await this.gitFile(repository, 'index');
 		if (!index) {
-			throw failed('The commit was not made: the added files could not be read.');
+			throw failed('The commit was not made: the list of files could not be read.');
 		}
+		if (await this.fileService.exists(index.with({ path: `${index.path}.lock` }))) {
+			throw failed('Another Git program is working in this repository. Try again when it is done.');
+		}
+		const all = !files.some(f => f.added), withIgnoreFile = logsTakenOff !== undefined;
+		const paths = this.pathsWithout(repository, item, otherRepositories);
 		const copy = URI.joinPath(dirname(index), `anyagent-index-${generateUuid()}`);
-		const env = { GIT_INDEX_FILE: copy.fsPath };
+		const options = { token, env: { GIT_INDEX_FILE: copy.fsPath } }, failure = 'The commit was not made.';
+		const undo = runLogs === 'leaveOut' ? await this.writeRunLogsLine(repository) : undefined;
 		try {
-			await this.fileService.copy(index, copy);
-			await this.run(repository, ['reset', '--quiet', '--', ':(top)', `:(top,exclude,literal)${relativePath(repository, item)}`], 'The commit was not made.', { ...options, env });
-			await this.run(repository, commit, 'The commit was not made.', { ...options, env });
+			if (await this.fileService.exists(index)) { // (a new repository has none)
+				await this.fileService.copy(index, copy);
+			}
+			if (!isEqual(repository, item)) {
+				const taken = [...this.pathsOf(repository, item), ...(withIgnoreFile ? [IGNORE_FILE_PATHS, RUN_LOG_PATHS] : [])];
+				await this.run(repository, ['reset', '--quiet', '--', ':(top)', ...taken.map(p => p.replace('(top,', '(top,exclude,'))], failure, options);
+			}
+			if (undo) {
+				await this.leaveOutRunLogs(repository, options);
+			}
+			if (all) {
+				await this.addPaths(repository, paths, options);
+			}
+			await this.run(repository, ['commit', '--quiet', '-m', message.trim()], failure, { ...options, reasons: COMMIT_REASONS, timeoutMs: WRITE_TIMEOUT_MS });
+		} catch (err) {
+			await undo?.();
+			throw err;
 		} finally {
 			await this.fileService.del(copy).catch(() => { /* not made, or gone already */ });
+		}
+		const changed = [...(all ? paths : []), ...(undo ? [IGNORE_FILE_PATHS, RUN_LOG_PATHS] : [])];
+		if (changed.length > 0) {
+			await this.run(repository, ['reset', '--quiet', '--', ...changed], 'The commit was made, but Git could not update its list of added files.', { reasons: ADD_REASONS });
+		}
+		await this.keepAnswer(repository, runLogs);
+		return { id: await this.lastCommit(repository), files: committed(files).length };
+	}
+
+	async addIgnoreFile(repository: URI, token?: CancellationToken): Promise<IGitIgnoreFileResult> {
+		const file = URI.joinPath(repository, IGNORE_FILE);
+		if (await this.fileService.exists(file)) {
+			return {};
+		}
+		if (!await this.branchOf(repository)) {
+			throw failed('No .gitignore was added: the repository is on no branch (a single commit was checked out).');
+		}
+		const hasCommit = (await this.exec(repository, ['rev-parse', '--verify', '-q', 'HEAD'])).exitCode === 0;
+		const before = hasCommit ? await this.getUnpushed(repository).catch(() => undefined) : undefined;
+		const serverIsEmpty = !(await this.exec(repository, ['for-each-ref', '--count=1', 'refs/remotes'])).stdout.trim();
+		await this.fileService.writeFile(file, VSBuffer.fromString(NEW_IGNORE_FILE));
+		await this.commit(repository, file, 'Add .gitignore', undefined, token);
+		if (!(await this.run(repository, ['remote'], 'The remote addresses could not be read.')).stdout.trim()) {
+			return {};
+		}
+		if (hasCommit && (!before || before.count > 0 || before.newBranch && !serverIsEmpty)) {
+			return { notPushed: { kind: 'info', text: 'It was not pushed, because the repository has other commits that are not on the server, and they would be pushed with it. Use Push when you want that.' } };
+		}
+		try {
+			await this.push(repository, token);
+			const { address, remote } = await this.getUnpushed(repository);
+			return { pushedTo: address ?? remote };
+		} catch (err) {
+			return { notPushed: err instanceof GitReportError ? err.report : { kind: 'failed', text: 'The push did not work.', raw: String((err as Error | undefined)?.message ?? err) } };
+		}
+	}
+
+	private async addPaths(repository: URI, paths: readonly string[], options: IRunOptions): Promise<void> {
+		// (--all refuses a folder that is ignored, even when files in it belong to the repository)
+		const isNew = (await this.run(repository, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths], 'The new files could not be read.', { env: options.env })).stdout.length > 0;
+		await this.run(repository, ['add', isNew ? '--all' : '--update', '--', ...paths], 'The files could not be added.', { ...options, reasons: ADD_REASONS, timeoutMs: WRITE_TIMEOUT_MS });
+	}
+
+	/** `.gitignore` has the line on the disk already: adds that file, and takes the run logs off the list (not off the disk). */
+	private async leaveOutRunLogs(repository: URI, options: IRunOptions): Promise<void> {
+		await this.run(repository, ['rm', '-r', '--cached', '--quiet', '--force', '--ignore-unmatch', '--', RUN_LOG_PATHS], 'The run logs could not be left out.', { ...options, reasons: ADD_REASONS });
+		await this.run(repository, ['add', '--force', '--', IGNORE_FILE_PATHS], 'The .gitignore could not be added.', { ...options, reasons: ADD_REASONS });
+	}
+
+	/** Returns what puts the file back as it was. */
+	private async writeRunLogsLine(repository: URI): Promise<() => Promise<void>> {
+		const file = URI.joinPath(repository, IGNORE_FILE);
+		const before = await this.fileService.exists(file) ? (await this.fileService.readFile(file)).value : undefined;
+		await this.fileService.writeFile(file, VSBuffer.fromString(withRunLogsLeftOut(before?.toString() ?? '')));
+		return async () => { await (before ? this.fileService.writeFile(file, before) : this.fileService.del(file)); };
+	}
+
+	/** Leave Out was answered with Add, and `.gitignore` is not committed since: it goes with the next commit, whatever that is for. */
+	private async isLeaveOutPending(repository: URI): Promise<boolean> {
+		const inIndex = await this.exec(repository, ['show', `:${IGNORE_FILE}`]);
+		return inIndex.exitCode === 0 && leavesOutRunLogs(inIndex.stdout) && !leavesOutRunLogs((await this.exec(repository, ['show', `HEAD:${IGNORE_FILE}`])).stdout);
+	}
+
+	/** The run logs in the list of the repository that belong to its last commit. */
+	private async committedRunLogs(repository: URI): Promise<string[]> {
+		const known = await this.exec(repository, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', 'HEAD']);
+		return known.exitCode === 0 ? known.stdout.split('\0').filter(isRunLog) : [];
+	}
+
+	private async checkAnswer(repository: URI, item: URI, purpose: 'add' | 'commit', runLogs: GitRunLogsAnswer | undefined): Promise<void> {
+		if (!runLogs && await this.getRunLogsQuestion(repository, item, purpose)) {
+			throw failed('There are run logs of AI Agent cards in it. Choose first whether they belong in this repository.');
+		}
+	}
+
+	private async keepAnswer(repository: URI, runLogs: GitRunLogsAnswer | undefined): Promise<void> {
+		if (runLogs === 'include') {
+			await this.run(repository, ['config', '--local', RUN_LOGS_KEY, runLogs], 'The answer about the run logs could not be saved.');
 		}
 	}
 
 	private async lastCommit(repository: URI): Promise<string> {
 		return (await this.run(repository, ['rev-parse', '--short', 'HEAD'], 'The commit could not be read.')).stdout.trim();
-	}
-
-	private async hasNewFiles(repository: URI, paths: readonly string[]): Promise<boolean> {
-		return (await this.run(repository, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths], 'The new files could not be read.')).stdout.length > 0;
 	}
 
 	async getUnpushed(repository: URI): Promise<IGitUnpushed> {
@@ -218,6 +345,11 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		return isEqual(repository, item) ? [':(top)'] : [`:(top,literal)${relativePath(repository, item)}`];
 	}
 
+	/** The item without the folders in it that are repositories of their own. */
+	private pathsWithout(repository: URI, item: URI, otherRepositories: readonly string[]): string[] {
+		return [...this.pathsOf(repository, item), ...otherRepositories.map(p => `:(top,exclude,literal)${p}`)];
+	}
+
 	/** The branch that is used, and where it is pushed to and pulled from. */
 	private async connection(repository: URI): Promise<{ readonly branch: string; readonly remote: string; readonly upstream: boolean }> {
 		const branch = await this.branchOf(repository);
@@ -243,14 +375,6 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		return value.exitCode === 0 ? value.stdout.trim() : undefined;
 	}
 
-	/** A commit that failed: the new files are unknown to git again, as before; what the user had staged stays. */
-	private async forgetNewFiles(repository: URI, paths: readonly string[], known: ReadonlySet<string>): Promise<void> {
-		const now = (await this.exec(repository, ['ls-files', '-z', '--', ...paths])).stdout.split('\0').filter(p => p && !known.has(p));
-		for (let i = 0; i < now.length; i += 200) {
-			await this.exec(repository, ['rm', '--cached', '--quiet', '--force', '--', ...now.slice(i, i + 200).map(p => `:(top,literal)${p}`)]);
-		}
-	}
-
 	private async leaveOutTemporaryFiles(repository: URI): Promise<void> {
 		const file = await this.gitFile(repository, 'info/exclude');
 		if (!file) {
@@ -259,7 +383,7 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		const text = await this.fileService.exists(file) ? (await this.fileService.readFile(file)).value.toString() : '';
 		const missing = OWN_TEMPORARY_FILES.filter(line => !text.split(/\r?\n/).includes(line));
 		if (missing.length > 0) {
-			await this.fileService.writeFile(file, VSBuffer.fromString(`${text}${text && !text.endsWith('\n') ? '\n' : ''}${text.includes(EXCLUDE_TITLE) ? '' : `${EXCLUDE_TITLE}\n`}${missing.join('\n')}\n`));
+			await this.fileService.writeFile(file, VSBuffer.fromString(`${text}${text && !text.endsWith('\n') ? '\n' : ''}${text.includes(TEMPORARY_FILES_TITLE) ? '' : `${TEMPORARY_FILES_TITLE}\n`}${missing.join('\n')}\n`));
 		}
 	}
 
@@ -273,7 +397,7 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		return runGit(this.git, args, timeoutMs, token, repository.fsPath, MAX_LIST_BYTES, env);
 	}
 
-	private async run(repository: URI, args: readonly string[], failure: string, options: { token?: CancellationToken; reasons?: readonly (readonly [RegExp, string])[]; server?: boolean; timeoutMs?: number; address?: string; env?: Record<string, string> } = {}): Promise<IGitExecResult> {
+	private async run(repository: URI, args: readonly string[], failure: string, options: IRunOptions = {}): Promise<IGitExecResult> {
 		const result = await this.exec(repository, args, options.timeoutMs, options.token, options.env);
 		if (result.exitCode !== 0 || result.timedOut) {
 			throw failed(explainGitFailure(result, failure, options.reasons, options.server ?? false), gitOwnText(result, options.address ?? ''));

@@ -18,6 +18,8 @@ export interface IGitDialogQuestion {
 	/** The button that does it. undefined: there is nothing to do, only Close. */
 	readonly button?: string;
 	run?(message: string, token: CancellationToken): Promise<string>;
+	/** Buttons that lead to the next question (or do it: a text) instead of `button`. */
+	readonly answers?: readonly { readonly button: string; readonly working: string; next(token: CancellationToken): Promise<IGitDialogQuestion | string> }[];
 }
 
 export interface IGitDialogOptions {
@@ -45,8 +47,17 @@ export function openGitDialog(parent: HTMLElement, options: IGitDialogOptions): 
 	const result = append(modal, $('.git-remote-result', { role: 'status' }));
 	const buttons = append(modal, $('.workspace-git-dialog-buttons'));
 	const cancel = append(buttons, $<HTMLButtonElement>('button.workspace-git-button', { type: 'button' }, 'Cancel'));
-	const go = append(buttons, $<HTMLButtonElement>('button.workspace-git-button.primary', { type: 'button' }));
-	go.style.display = 'none';
+	let actions: HTMLButtonElement[] = [];
+	const action = (text: string, primary: boolean, click: () => Promise<void>) => {
+		const button = append(buttons, $<HTMLButtonElement>(`button.workspace-git-button${primary ? '.primary' : ''}`, { type: 'button' }, text));
+		button.onclick = async () => {
+			actions.forEach(b => b.disabled = true);
+			await click();
+			actions.forEach(b => b.disabled = false);
+		};
+		actions.push(button);
+		return button;
+	};
 
 	let running: CancellationTokenSource | undefined;
 	const close = () => {
@@ -84,8 +95,17 @@ export function openGitDialog(parent: HTMLElement, options: IGitDialogOptions): 
 		options.done(text);
 	};
 
+	const goOn = (question: IGitDialogQuestion | string | undefined) => {
+		if (typeof question === 'string') {
+			finish(question);
+		} else if (question && overlay.isConnected) {
+			ask(question);
+		}
+	};
 	const ask = (question: IGitDialogQuestion) => {
 		clearNode(body);
+		actions.forEach(b => b.remove());
+		actions = [];
 		result.style.display = 'none';
 		append(body, $('.workspace-git-dialog-text', {}, question.text));
 		let message: HTMLTextAreaElement | undefined;
@@ -108,34 +128,29 @@ export function openGitDialog(parent: HTMLElement, options: IGitDialogOptions): 
 				append(list, $('.workspace-git-list-row', {}, `and ${question.list.lines.length - MAX_LINES} more`));
 			}
 		}
-		const { button, run } = question;
+		const { button, run, answers } = question;
+		if (answers) {
+			for (const answer of answers) {
+				action(answer.button, false, async () => goOn(await work(answer.working, token => answer.next(token))));
+			}
+			cancel.focus(); // (Enter alone must not decide this)
+			return;
+		}
 		if (!button || !run) {
 			cancel.textContent = 'Close';
 			cancel.focus();
 			return;
 		}
-		go.textContent = button;
-		go.style.display = '';
-		go.onclick = async () => {
-			go.disabled = true;
-			const text = await work(`${button} is running...`, token => run(message?.value ?? '', token));
-			go.disabled = false;
-			if (text !== undefined) {
-				finish(text);
-			}
-		};
+		const go = action(button, true, async () => goOn(await work(`${button} is running...`, token => run(message?.value ?? '', token))));
 		(message ?? go).focus();
 		message?.select();
 	};
 
 	modal.focus();
 	void work(options.working, token => options.prepare(token)).then(question => {
-		if (typeof question === 'string') {
-			finish(question);
-		} else if (question && overlay.isConnected) {
-			ask(question);
-		} else {
+		if (question === undefined) {
 			cancel.textContent = 'Close';
 		}
+		goOn(question);
 	});
 }
