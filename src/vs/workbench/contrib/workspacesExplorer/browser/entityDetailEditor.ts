@@ -8819,7 +8819,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		}
 	}
 
-	private static _buildTicketJsonObject(data: IParsedTicketData): Record<string, unknown> {
+	/** `folder`: the folder of the ticket on this computer (UI-270); a paste never takes it over. */
+	private static _buildTicketJsonObject(data: IParsedTicketData, folder: URI | undefined): Record<string, unknown> {
 		const internalKeys = new Set(['ticket statuses', 'status mapping', 'removed status']);
 		const fields: Record<string, unknown> = {};
 		for (const [k, rawVal] of Object.entries(data.customMetadata || {})) {
@@ -8846,6 +8847,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			ticketCode: data.ticketCode || '',
 			ticketType: data.ticketType || 'task',
 			workspaceId: data.workspaceId || '',
+			folderPath: folder?.fsPath ?? '',
 			title: data.title || '',
 			description: data.description || '',
 			status: data.status || 'Todo',
@@ -9398,7 +9400,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				return;
 			}
 
-			const payload = EntityDetailEditor._buildTicketJsonObject(this._lastParsedData);
+			const payload = EntityDetailEditor._buildTicketJsonObject(this._lastParsedData, this._entityUri?.path.endsWith('.md') ? ticketFolderOfFile(this._entityUri) : this._entityUri);
 			if (this._entityUri) {
 				// CI-92: the copy carries the Voice Note recordings inline, so pasting it stores them in the target ticket
 				await inlineVoiceAudioForCopy(this._fileService, this._entityUri, payload);
@@ -9723,7 +9725,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					'__anyagent_ticket__', 'version', 'exportedat', 'ticketid', 'ticketcode', 'tickettype',
 					'workspaceid', 'title', 'description', 'status', 'priority', 'assignedagentname',
 					'typedefinition', 'typeprompt', 'ticketprompt', 'linkto', 'linkedby',
-					'gitremoteurl', 'gitbranch', 'localpath', 'readmenotes', 'instructionnotes', 'worklog'
+					'gitremoteurl', 'gitbranch', 'localpath', 'folderpath', 'readmenotes', 'instructionnotes', 'worklog'
 				]);
 				const flatFields: Record<string, unknown> = {};
 				for (const [k, v] of Object.entries(parsedObj)) {
@@ -10683,7 +10685,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		tempInstance._entityName = entityName;
 		tempInstance._entityType = 'task';
 		const parsed = tempInstance._parseAllEntityData(ticketContent, readmeContent, instructionContent);
-		const payload = EntityDetailEditor._buildTicketJsonObject(parsed);
+		const payload = EntityDetailEditor._buildTicketJsonObject(parsed, entityUri);
 		if (inlineAudio) {
 			await inlineVoiceAudioForCopy(fileService, entityUri, payload);
 		}
