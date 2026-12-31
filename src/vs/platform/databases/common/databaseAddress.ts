@@ -8,7 +8,7 @@
  * what templates, tickets, logs and outputs show; the password is only in the encrypted storage of this computer.
  */
 
-export type DatabaseKind = 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+export type DatabaseKind = 'sqlite' | 'postgres' | 'mysql' | 'mariadb' | 'oracle';
 export type ServerDatabaseKind = Exclude<DatabaseKind, 'sqlite'>;
 
 /** `on`: encrypted, the certificate is not checked; `verify`: encrypted and the certificate must be valid. */
@@ -31,7 +31,10 @@ export interface IDatabaseAddress {
 	readonly kind: ServerDatabaseKind;
 	readonly host: string;
 	readonly port: number;
+	/** Oracle: the service name, or with `sid` the SID. */
 	readonly database: string;
+	/** Oracle: `database` is the SID of a server that has no service name. */
+	readonly sid?: boolean;
 	readonly user: string;
 	readonly ssl: DatabaseSsl;
 	/** `verify`: a certificate file (PEM) to trust besides the known authorities. */
@@ -48,7 +51,8 @@ export interface IServerDatabaseInfo {
 export const SERVER_DATABASES: readonly IServerDatabaseInfo[] = [
 	{ kind: 'postgres', label: 'PostgreSQL', defaultPort: 5432 },
 	{ kind: 'mysql', label: 'MySQL', defaultPort: 3306 },
-	{ kind: 'mariadb', label: 'MariaDB', defaultPort: 3306 }
+	{ kind: 'mariadb', label: 'MariaDB', defaultPort: 3306 },
+	{ kind: 'oracle', label: 'Oracle', defaultPort: 1521 }
 ];
 
 export function serverDatabaseInfo(kind: ServerDatabaseKind): IServerDatabaseInfo {
@@ -66,20 +70,40 @@ const KIND_BY_SCHEME: Readonly<Record<string, ServerDatabaseKind>> = {
 	postgresql: 'postgres',
 	mysql: 'mysql',
 	mysql2: 'mysql',
-	mariadb: 'mariadb'
+	mariadb: 'mariadb',
+	oracle: 'oracle'
 };
 
 const SCHEME = /^(?:jdbc:)?([a-z][a-z0-9+.-]*):\/\//i;
 
+/** `jdbc:oracle:thin:[user/password]@[tcps:][//]host:port/service` (or `:SID`): how Oracle's own tools write an address. */
+const ORACLE_JDBC = /^jdbc:oracle:[a-z0-9]+:(?:([^/@]*)\/([\s\S]*)|([^@]*))@(?:(tcps?):)?(?:\/\/)?([^@]*)$/i;
+
+/** The text with an address as Oracle's tools write it in the usual form. */
+function usualForm(text: string | undefined): string {
+	const raw = String(text ?? '').trim();
+	const m = ORACLE_JDBC.exec(raw);
+	if (!m || m[5].startsWith('(')) {
+		return raw;
+	}
+	const encode = (part: string | undefined) => encodeURIComponent((part ?? '').replace(/^"([\s\S]*)"$/, '$1'));
+	const user = m[1] ?? m[3];
+	const sid = /^(\[[^\]]*\]|[^:/?]*):(\d+):([^/?]+)(.*)$/.exec(m[5]);
+	const query = [sid ? 'sid=true' : '', m[4]?.toLowerCase() === 'tcps' ? 'ssl=verify' : ''].filter(Boolean).join('&');
+	const rest = sid ? `${sid[1]}:${sid[2]}/${sid[3]}${sid[4]}` : m[5];
+	return `oracle://${user ? `${encode(user)}${m[2] ? `:${encode(m[2])}` : ''}@` : ''}${rest}${query ? `${rest.includes('?') ? '&' : '?'}${query}` : ''}`;
+}
+
 /** True for `something://...` other than `file://`: never a file name (a Windows path has one `:` and no `//`). */
 export function isNetworkAddress(text: string | undefined): boolean {
-	const m = SCHEME.exec(String(text ?? '').trim());
-	return !!m && m[1].toLowerCase() !== 'file';
+	const raw = String(text ?? '').trim();
+	const m = SCHEME.exec(raw);
+	return !!m && m[1].toLowerCase() !== 'file' || /^jdbc:oracle:/i.test(raw);
 }
 
 /** The kind of database `target` (the card's `tableDbPath`) names: a known server address, else a SQLite file. */
 export function databaseKindOf(target: string | undefined): DatabaseKind {
-	const m = SCHEME.exec(String(target ?? '').trim());
+	const m = SCHEME.exec(usualForm(target));
 	return m ? KIND_BY_SCHEME[m[1].toLowerCase()] ?? 'sqlite' : 'sqlite';
 }
 
@@ -172,7 +196,7 @@ export function isWeakerSsl(a: DatabaseSsl, b: DatabaseSsl): boolean {
  * known settings are kept; a password is returned apart, wherever it was in the text. Undefined: not a known address.
  */
 export function parseDatabaseAddress(text: string | undefined): IParsedDatabaseAddress | undefined {
-	const raw = String(text ?? '').trim();
+	const raw = usualForm(text);
 	const m = SCHEME.exec(raw);
 	const kind = m ? KIND_BY_SCHEME[m[1].toLowerCase()] : undefined;
 	if (!m || !kind) {
@@ -192,6 +216,7 @@ export function parseDatabaseAddress(text: string | undefined): IParsedDatabaseA
 	const port = Number(hostPort[2]) || serverDatabaseInfo(kind).defaultPort;
 	let ssl: DatabaseSsl | undefined;
 	let caFile: string | undefined;
+	let sid = false;
 	const sshSettings = new Map<string, string>();
 	const ignored: string[] = [];
 	for (const pair of (parts[3] ?? '').split('&')) {
@@ -209,6 +234,8 @@ export function parseDatabaseAddress(text: string | undefined): IParsedDatabaseA
 			caFile = value.trim() || undefined;
 		} else if (/^ssh(auth|key)?$/i.test(name)) {
 			sshSettings.set(name.toLowerCase(), value.trim());
+		} else if (kind === 'oracle' && /^sid$/i.test(name)) {
+			sid = !/^(false|0)$/i.test(value.trim());
 		} else if (PASSWORD_PARAM.test(name)) {
 			password = password || value;
 		} else if (/^(user|username)$/i.test(name)) {
@@ -218,8 +245,12 @@ export function parseDatabaseAddress(text: string | undefined): IParsedDatabaseA
 		}
 	}
 	const ssh = readSshServer(sshSettings);
+	if (kind === 'oracle' && ssl === 'on') {
+		// Oracle's driver has no encryption without checking the certificate
+		ssl = 'verify';
+	}
 	return {
-		address: { kind, host, port, database: decode(parts[2] ?? '').trim(), user: user.trim(), ssl: ssl ?? 'off', ...(caFile ? { caFile } : {}), ...(ssh ? { ssh } : {}) },
+		address: { kind, host, port, database: decode(parts[2] ?? '').trim(), user: user.trim(), ssl: ssl ?? 'off', ...(sid ? { sid } : {}), ...(caFile ? { caFile } : {}), ...(ssh ? { ssh } : {}) },
 		...(password ? { password } : {}),
 		ignored
 	};
@@ -274,6 +305,7 @@ export function describeSshServer(ssh: ISshServer): string {
 export function formatDatabaseAddress(a: IDatabaseAddress): string {
 	const host = a.host.includes(':') ? `[${a.host}]` : encodeURIComponent(a.host);
 	const query = [
+		a.sid ? 'sid=true' : '',
 		a.ssl !== 'off' ? `ssl=${a.ssl}` : '',
 		a.ssl !== 'off' && a.caFile ? `ca=${encodeURIComponent(a.caFile)}` : '',
 		a.ssh ? formatSshServer(a.ssh) : ''
@@ -306,13 +338,17 @@ export function databaseAddressProblem(a: IDatabaseAddress): string | undefined 
 	const missing = [
 		a.host ? '' : 'Host',
 		a.user ? '' : 'User',
-		a.database || a.kind !== 'postgres' ? '' : 'Database'
+		a.database || (a.kind !== 'postgres' && a.kind !== 'oracle') ? '' : a.kind === 'postgres' ? 'Database' : a.sid ? 'SID' : 'Service name'
 	].filter(Boolean);
 	if (missing.length > 0) {
 		return `Fill in ${missing.join(', ')} first.`;
 	}
 	if (!(a.port > 0 && a.port < 65536)) {
 		return 'The port must be a number from 1 to 65535.';
+	}
+	if (a.kind === 'oracle' && /[()=\s'"\\]/.test(`${a.host}${a.database}`)) {
+		// they would be read as another setting of the connection
+		return `Host and ${a.sid ? 'SID' : 'Service name'} can not contain spaces, quotes, brackets, "=" or "\\".`;
 	}
 	if (!a.ssh) {
 		return undefined;
@@ -337,5 +373,5 @@ export function withoutPassword(text: string, password: string | undefined): str
 		}
 	}
 	// any other password in an address: up to the last `@` of the word, for a password can have an `@` itself
-	return out.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*):[^\s]*@/gi, '$1:••••@');
+	return out.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*):[^\s]*@/gi, '$1:••••@').replace(/(jdbc:oracle:[a-z0-9]+:[^\s/@]*)\/[^\s]*@/gi, '$1/••••@');
 }

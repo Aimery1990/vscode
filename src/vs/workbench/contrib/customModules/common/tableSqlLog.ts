@@ -363,7 +363,7 @@ export function describeTableHeaderPlan(table: string, plan: ITableHeaderPlan, s
 	if (plan.kind === 'rebuild') {
 		lines.push('', `SQLite can not change this in place, so table '${table}' is rebuilt: its rows are copied into a new table. Indexes and triggers on the table are not kept.`);
 	}
-	if (server === 'mysql' || server === 'mariadb') {
+	if (server && server !== 'postgres') {
 		lines.push('', `${databaseLabel(server)} can not undo a change of a table's structure: once it has run, it stays.`);
 	}
 	lines.push('', 'Statements to execute:', ...plan.statements.map((s, i) => `${i + 1}. ${s};`));

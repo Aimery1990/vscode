@@ -121,6 +121,12 @@ bufferutil/build/**
 bufferutil/prebuilds/**
 bufferutil/src/**
 
+oracledb/build/**
+oracledb/examples/**
+oracledb/package/**
+oracledb/plugins/**
+oracledb/CHANGELOG.md
+
 ssh2/lib/protocol/crypto/binding.gyp
 ssh2/lib/protocol/crypto/build/**
 ssh2/lib/protocol/crypto/src/**

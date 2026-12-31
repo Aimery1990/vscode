@@ -5,10 +5,12 @@
 import { promises as fs } from 'fs';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { DATABASE_CONNECT_TIMEOUT_MS, DATABASE_STATEMENT_TIMEOUT_MS, DatabaseTask, IDatabaseRequest, IDatabaseResponse, IDatabasesNodeService, IDatabaseStatement, IDatabaseStatementRecord, IDatabaseTaskResult } from '../common/databases.js';
-import { parseDatabaseAddress, withoutPassword } from '../common/databaseAddress.js';
+import { parseDatabaseAddress, ServerDatabaseKind, withoutPassword } from '../common/databaseAddress.js';
+import { classifyServerSql } from '../common/sqlDialect.js';
 import { describeDatabaseError, PlainDatabaseError, rawDatabaseError } from './databaseErrors.js';
 import { DatabaseLimits, IDatabaseSession, IDatabaseSessionOptions } from './databaseSession.js';
 import { openMySqlSession } from './mysqlSession.js';
+import { openOracleSession } from './oracleSession.js';
 import { openPostgresSession } from './postgresSession.js';
 import { ISshTunnel, openSshTunnel, SshTunnelError } from './sshTunnel.js';
 
@@ -75,7 +77,7 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 				address, password: request.password, ca,
 				connectTimeoutMs: this.limits.connectTimeoutMs ?? DATABASE_CONNECT_TIMEOUT_MS,
 				maxRows: this.limits.maxRows, exactCountRows: this.limits.exactCountRows,
-				...(through ? { openStream: () => through.openStream(address.host, address.port) } : {}),
+				...(through ? { openStream: (host = address.host, port = address.port) => through.openStream(host, port) } : {}),
 				onDestroyer: d => {
 					destroy = d;
 					if (stopped) {
@@ -83,7 +85,7 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 					}
 				}
 			};
-			session = await (address.kind === 'postgres' ? openPostgresSession(options) : openMySqlSession(options));
+			session = await (address.kind === 'postgres' ? openPostgresSession(options) : address.kind === 'oracle' ? openOracleSession(options) : openMySqlSession(options));
 			phase = 'work';
 			for (const task of request.tasks) {
 				if (stopped) {
@@ -95,7 +97,7 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 						results.push({ statements: records, result: await this.runStatements(session, task, records) });
 					} catch (err) {
 						results.push({ statements: records.map(r => r.error ? { ...r, error: withoutPassword(withoutPassword(r.error, request.password), request.sshSecret) } : r) });
-						statementsFailure = { rolledBack: await this.undo(session, task, records) };
+						statementsFailure = { rolledBack: await this.undo(session, task, records, address.kind) };
 						throw err;
 					}
 				} else {
@@ -197,8 +199,8 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 		}
 	}
 
-	/** Undoes a failed statements task; false when something of it stays (MySQL can not undo CREATE / ALTER / DROP). */
-	private async undo(session: IDatabaseSession, task: Extract<DatabaseTask, { type: 'statements' }>, records: readonly IDatabaseStatementRecord[]): Promise<boolean> {
+	/** Undoes a failed statements task; false when something of it stays (MySQL and Oracle can not undo CREATE / ALTER / DROP). */
+	private async undo(session: IDatabaseSession, task: Extract<DatabaseTask, { type: 'statements' }>, records: readonly IDatabaseStatementRecord[], kind: ServerDatabaseKind): Promise<boolean> {
 		if (task.mode === 'single') {
 			return false;
 		}
@@ -207,6 +209,8 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 		} catch {
 			// the connection is gone: the server undoes what was not committed
 		}
-		return session.canUndoSchemaChanges || !records.some(r => !r.error && /^\s*(CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(r.sql));
+		// such a statement also keeps everything before it, on Oracle even when it fails itself
+		const kept = records.findLastIndex(r => (!r.error || kind === 'oracle') && classifyServerSql(r.sql, kind) === 'ddl');
+		return session.canUndoSchemaChanges || !records.slice(0, kept + 1).some(r => !r.error);
 	}
 }

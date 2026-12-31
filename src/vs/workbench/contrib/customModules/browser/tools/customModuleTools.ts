@@ -738,7 +738,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 								},
 								tableDbPath: {
 									type: 'string',
-									description: 'Optional SQLite database file path (.db / .sqlite) if type is \'table\'. Never the address of a database server: the user connects the card to PostgreSQL, MySQL or MariaDB in its connection settings. The table\'s tableAutoWriteDb ("Write changes to the database automatically", in config) defaults to false: a new Data Table card is saved unchecked, so every change asks the user before writing; set true only when the user asks for automatic writes.'
+									description: 'Optional SQLite database file path (.db / .sqlite) if type is \'table\'. Never the address of a database server: the user connects the card to PostgreSQL, MySQL, MariaDB or Oracle in its connection settings. The table\'s tableAutoWriteDb ("Write changes to the database automatically", in config) defaults to false: a new Data Table card is saved unchecked, so every change asks the user before writing; set true only when the user asks for automatic writes.'
 								},
 								tableDbTableName: {
 									type: 'string',
@@ -1063,7 +1063,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						if (f.tableDbPath !== undefined && safeDatabaseTarget(String(f.tableDbPath).trim()) !== cleanField.tableDbPath) {
 							// CI-316: only the user connects a card to a database server (or changes that)
 							if (isNetworkAddress(String(f.tableDbPath)) || isServerDatabase(cleanField.tableDbPath)) {
-								return toolError(`${where}: 'tableDbPath' can only be a SQLite file here. A Data Table is connected to a database server (PostgreSQL, MySQL, MariaDB) by the user, in the connection settings of the card. Leave tableDbPath out and tell the user. Nothing was saved.`);
+								return toolError(`${where}: 'tableDbPath' can only be a SQLite file here. A Data Table is connected to a database server (PostgreSQL, MySQL, MariaDB, Oracle) by the user, in the connection settings of the card. Leave tableDbPath out and tell the user. Nothing was saved.`);
 							}
 							cleanField.tableDbPath = String(f.tableDbPath).trim();
 						} else if (!cleanField.tableDbPath) {

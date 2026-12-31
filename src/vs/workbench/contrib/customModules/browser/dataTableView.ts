@@ -607,7 +607,7 @@ export class DataTableView {
 				while (list.some(c => c.name.toLowerCase() === `column_${n}`)) {
 					n++;
 				}
-				list.push({ id: `col_${Date.now()}_${n}`, name: `column_${n}`, label: `column_${n}`, dataType: this.server ? serverColumnTypes(this.server)[this.server === 'postgres' ? 1 : 0] : 'TEXT', primaryKey: false, nullable: true });
+				list.push({ id: `col_${Date.now()}_${n}`, name: `column_${n}`, label: `column_${n}`, dataType: this.server ? serverColumnTypes(this.server)[this.server === 'postgres' || this.server === 'oracle' ? 1 : 0] : 'TEXT', primaryKey: false, nullable: true });
 				this.drawColumns();
 				this.columnList.scrollTop = this.columnList.scrollHeight;
 			};

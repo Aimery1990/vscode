@@ -17,7 +17,7 @@ suite('CI-316 database address', () => {
 		}
 		assert.deepStrictEqual(['postgres://h/d', 'postgresql://h/d', 'jdbc:postgresql://h/d', 'mysql://h/d', 'JDBC:MySQL://h/d', 'mariadb://h/d'].map(databaseKindOf), ['postgres', 'postgres', 'postgres', 'mysql', 'mysql', 'mariadb']);
 		// a server of a kind that is not known: not connected to, but not a file either
-		assert.deepStrictEqual([isServerDatabase('oracle://h/d'), isNetworkAddress('oracle://h/d')], [false, true]);
+		assert.deepStrictEqual([isServerDatabase('mongodb://h/d'), isNetworkAddress('mongodb://h/d')], [false, true]);
 	});
 
 	test('the password is returned apart, wherever it was', () => {
@@ -106,5 +106,22 @@ suite('CI-316 database address', () => {
 		const out = withoutPassword('bad p@ss/1 and p%40ss%2F1 at postgres://ann:p@ss/1@h/d', 'p@ss/1');
 		assert.ok(!out.includes('ss/1') && !out.includes('ss%2F1'), out);
 		assert.strictEqual(withoutPassword('abc: password "ab" refused', 'ab'), 'abc: password "••••" refused');
+	});
+
+	test('Oracle: a service name or a SID, also as Oracle\'s tools write it; never with its password', () => {
+		const form = (text: string) => { const p = parseDatabaseAddress(text); return p && [formatDatabaseAddress(p.address), p.password]; };
+		assert.deepStrictEqual(form('oracle://ann:p%40ss@db.example.com/shop'), ['oracle://ann@db.example.com:1521/shop', 'p@ss']);
+		assert.deepStrictEqual(form('jdbc:oracle:thin:@//db:1522/shop.example.com'), ['oracle://db:1522/shop.example.com', undefined]);
+		assert.deepStrictEqual(form('jdbc:oracle:thin:ann/p/w@db:1521:ORCL'), ['oracle://ann@db:1521/ORCL?sid=true', 'p/w']);
+		assert.deepStrictEqual(form('jdbc:oracle:thin:@tcps://db:2484/shop'), ['oracle://db:2484/shop?ssl=verify', undefined]);
+		assert.deepStrictEqual(form('oracle://ann@db/shop?ssl=on'), ['oracle://ann@db:1521/shop?ssl=verify', undefined]);
+		assert.strictEqual(form('jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST=db)))'), undefined);
+		assert.ok(isNetworkAddress('jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST=db)))'), 'never a file name');
+		assert.strictEqual(safeDatabaseTarget('jdbc:oracle:thin:ann/secret@db:1521:ORCL'), 'oracle://ann@db:1521/ORCL?sid=true');
+		assert.ok(!withoutPassword('bad: jdbc:oracle:thin:ann/secret@db:1521:ORCL', undefined).includes('secret'));
+		const a = parseDatabaseAddress('oracle://ann@db/ORCL')!.address;
+		assert.notStrictEqual(databasePasswordKey(a), databasePasswordKey({ ...a, sid: true }));
+		assert.strictEqual(databaseAddressProblem({ ...a, database: '' }), 'Fill in Service name first.');
+		assert.ok(databaseAddressProblem({ ...a, database: 'x)(SECURITY=(SSL_SERVER_DN_MATCH=no)' }));
 	});
 });

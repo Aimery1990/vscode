@@ -1582,6 +1582,7 @@ export default defineConfig(
 						'os',
 						// 'path', NOT allowed: use src/vs/base/common/path.ts instead
 						'perf_hooks',
+						'oracledb',
 						'pg',
 						'readline',
 						'ssh2',
