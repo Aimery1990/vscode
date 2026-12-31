@@ -64,6 +64,13 @@ suite('Tickets for other problems (CI-313)', () => {
 		assert.strictEqual(text, '问题:\nWhat a\n\n怎样看到:\nHow a\n\n由 P-1 的卡片「卡片」发现，运行时间 T');
 	});
 
+	test('CI-320: the ticket says when the work of the run brought the problem', () => {
+		const text = (language?: 'Chinese') => otherProblemDescription(problem('a', { seen: '', howToSee: '', byThisRun: true }), { card: 'C', ticket: 'P-1', at: 'T', language });
+		assert.strictEqual(text(), 'What is wrong:\nWhat a\n\nIt came with the changes of this run, as far as the check could see.\n\nFound by the card "C" of P-1, run of T');
+		// allow-any-unicode-next-line
+		assert.ok(text('Chinese').includes('\n\n就检查看到的，它是这次运行的改动带来的。\n\n'));
+	});
+
 	test('under another ticket: a link back to the ticket of the card', async () => {
 		const t = new Tickets('P-0/P-1', 'P-5');
 		assert.deepStrictEqual(ids(await host(t, 'P-5').save([problem('a')], undefined)), ['P-5/P-10']);
