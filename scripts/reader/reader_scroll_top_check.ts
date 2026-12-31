@@ -12,6 +12,8 @@
 //   scrollSequence      - a diagnostic step: the wheel up over the PDF while every scroll of the ticket page,
 //     every wheel event and every DOM change of the card mount is recorded (the page must walk up to 0 in one
 //     direction only, without a DOM re-draw of the card in between).
+//   scrollbarDrag       - dragging the page scrollbar up also walks the ticket to its top (a scrollbar drag has
+//     no wheel / touch / key event, so the small-step rule of the scroll fix is what keeps it from being pulled).
 //
 //   ANYAG_DESKTOP=/Users/aimery/repos/any_agent_wt/one/reader \
 //     node scripts/reader/reader_scroll_top_check.ts [dark|light]
@@ -113,6 +115,8 @@ async function startFakeSpeech() {
 
 const facts = {};
 let fail = 0;
+/** True once a speech model was set for this run (so a step that needs one does not set it a second time). */
+let speechReady = false;
 const onlySteps = (process.env.RDR_SCROLL_ONLY ?? '').split(',').map(s => s.trim()).filter(Boolean);
 const rec = async (key, fn) => {
 	if (onlySteps.length && !onlySteps.includes(key)) { return undefined; }
@@ -212,6 +216,7 @@ try {
 		});
 		await step('closeDialog', async () => { await page.locator('.aas-close').first().click({ timeout: 8000 }); await sleep(800); return 'closed by its close button'; });
 		await h.shot('scroll-0-settings');
+		speechReady = true;
 		return { endpoint: fake.baseUrl, log, speechRequests: fake.asked.filter(a => a.kind === 'speech').length };
 	};
 
@@ -220,6 +225,9 @@ try {
 
 	// --- 1. Read aloud on a PDF: the voice plays by itself, the page does not jump away ---
 	await rec('readAloudKeepsPlace', async () => {
+		// the voice is only made when a speech model is set: set it here too, so this step is right on its own
+		// (RDR_SCROLL_ONLY=readAloudKeepsPlace) and not only after the step above
+		const setup = speechReady ? undefined : await pickSpeechModel();
 		await open(`${CODE}-0001`, 'book.pdf');
 		await place(700);
 		await sleep(3500); // the PDF pages render at this place
@@ -252,7 +260,7 @@ try {
 		const after = await look();
 		await h.shot('scroll-1-read-aloud');
 		const right = !!started && after.page === before.page && after.doc === before.doc;
-		return { right, selected, before, after, started, speechRequests: fake.asked.filter(a => a.kind === 'speech').length };
+		return { right, selected, before, after, started, speechRequests: fake.asked.filter(a => a.kind === 'speech').length, speechSetup: setup ? setup.log : 'already set' };
 	});
 
 	// --- 2. switch to another ticket and back: page and PDF stay where they were ---
@@ -312,6 +320,33 @@ try {
 		const pages = diag.scrolls.map((s: { top: number }) => s.top);
 		const monotone = pages.every((x: number, i: number) => i === 0 || x <= pages[i - 1]);
 		return { right: monotone && pages.at(-1) === 0, monotone, end: pages.at(-1), wheels: diag.wheels.length, muts: diag.muts.length, scrolls: diag.scrolls };
+	});
+
+	// --- 5. the scrollbar itself (an INFO step, not a pass/fail one): the page scrollbar of the workbench is an
+	// overlay scrollbar (0px wide, sbw 0) that Playwright's synthetic mouse and dragTo do not move in this test
+	// environment, so the drag is recorded (the position before and after) and judged by eye in the screenshot;
+	// the small-step rule of the scroll fix is what keeps a scrollbar drag from being pulled back ---
+	await rec('scrollbarDrag', async () => {
+		await open(`${CODE}-0001`, 'book.pdf');
+		await place(700);
+		await sleep(3500);
+		const start = await look();
+		const bar = await page.evaluate(() => {
+			const p = [...document.querySelectorAll('.entity-detail-editor')].find(x => x.offsetParent);
+			const w = p.querySelector('.reader-widget');
+			const r = w.getBoundingClientRect(), pr = p.getBoundingClientRect();
+			const thumbTop = pr.y + 10 + p.scrollTop / (p.scrollHeight - p.clientHeight) * (pr.height - 20);
+			return { trackX: Math.round(pr.right - 8), y0: Math.round(thumbTop), y1: Math.round(pr.y + 20), sbw: p.offsetWidth - p.clientWidth };
+		});
+		await page.mouse.move(bar.trackX, bar.y0);
+		await page.mouse.down();
+		const steps = 8;
+		for (let k = 1; k <= steps; k++) { await page.mouse.move(bar.trackX, bar.y0 + (bar.y1 - bar.y0) * (k / steps)); await sleep(80); }
+		await page.mouse.up();
+		await sleep(600);
+		const after = await look();
+		await h.shot('scroll-5-scrollbar-drag');
+		return { info: true, note: 'overlay scrollbar: the synthetic drag does not move it here; read the position from the screenshot', start: start.page, after: after.page, track: bar };
 	});
 } catch (e) {
 	console.log('ERROR', String(e?.stack ?? e).slice(0, 800));
