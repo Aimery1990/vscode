@@ -79,12 +79,18 @@ export function notAllowedCallOf(key: string): INotAllowedCall | undefined {
 	return notAllowedCalls.get(key);
 }
 
+/** What "Always allow" allows when the request is over. (CI-210: one button for all its skills then, not one for each.) */
+export function coveredLater(r: IPermissionRequest): string {
+	const covers = plainRequest(r).covers;
+	return r.skills && r.skills.length > 1 ? covers.replace('each skill you choose it for', `all ${r.skills.length} skills`) : covers;
+}
+
 /** Lets the website show it too, unless it names a protected location (`run`: what the run knows of these). */
 export async function notAllowedForWeb(key: string, run: { masker(): Promise<(text: string) => string>; isNamedIn(r: IPermissionRequest): Promise<boolean> }): Promise<void> {
 	const call = notAllowedCalls.get(key);
 	if (call && !await run.isNamedIn(call.request).catch(() => true)) {
 		const mask = await run.masker();
-		call.web = { text: mask(call.request.action), covers: mask(plainRequest(call.request).covers) };
+		call.web = { text: mask(call.request.action), covers: mask(coveredLater(call.request)) };
 	}
 }
 

@@ -13,6 +13,7 @@ import { classifyCommand } from '../../common/commandKind.js';
 import { componentReadsFilesOnly, componentRunPolicy, RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 import { RESTORE_POINTS_TOOL } from '../../common/restorePoints.js';
 import { TOOL_HELP_TOOL } from '../../common/toolSlim.js';
+import { READ_SKILL_TOOL } from '../../../skills/common/skillText.js';
 
 /*
  * AI-07: what one tool call can change (IJobHost.changes), told from its name and arguments before it runs. A change has
@@ -25,7 +26,7 @@ import { TOOL_HELP_TOOL } from '../../common/toolSlim.js';
 
 /** They end a conversation, ask for a guide, or are the engine's own way to plan and report: nothing is changed by them. */
 const NO_CHANGE: ReadonlySet<string> = new Set([
-	TOOL_HELP_TOOL, GOAL_NOT_REACHED_TOOL,
+	TOOL_HELP_TOOL, GOAL_NOT_REACHED_TOOL, READ_SKILL_TOOL,
 	// (SUBMIT_FINAL_ANSWER_TOOL of aiAgentCardRunner.ts, which loads the engine)
 	'submit_final_answer',
 	'submit_plan', 'submit_step_result', 'split_task', 'report_blocked', 'note_findings'

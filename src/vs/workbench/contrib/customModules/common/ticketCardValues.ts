@@ -197,6 +197,8 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentConcurrentTasks: { kind: 'number', note: 'how many tasks it may work on at the same time: 1 or more, default 2' },
 			agentContextTokens: { kind: 'number', note: 'context size in tokens: 0 = Default (200000), else at least 50000' },
 			agentOtherProblems: { kind: 'text', note: '"this" (this ticket, the default), "none" (do not create) or a ticket ID: where tickets for problems that are not the task are created' },
+			agentFixNewIssues: { kind: 'boolean', note: '"Fix new issues automatically": true (default) runs the tickets of new issues one after another when the run is over; false: they stay for a person' },
+			agentSkills: { kind: 'textList', note: 'skills by name; only when the user asks for one, never on your own' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
 			useWorkspaceMemory: { kind: 'boolean', note: 'old setting, do not use: memory is memory.read in agentTools (true ticks it, false unticks it)' },
@@ -208,7 +210,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentKeepEnv: { kind: 'textList', note: 'environment variable names passed to commands although they look like secrets' }
 		},
 		runKeys: [...AI_AGENT_RUN_KEYS],
-		recordKeys: ['limitsSetBy', 'agentToolsVersion', 'agentToolsGrantedBy', ...AI_AGENT_OTHER_RUN_KEYS],
+		recordKeys: ['limitsSetBy', 'agentToolsVersion', 'agentToolsGrantedBy', 'agentGoalBy', ...AI_AGENT_OTHER_RUN_KEYS],
 		// CI-209: the old "Cards the agent can read" list (now {card title} in agentGoal); read and turned into references
 		olderKeys: ['agentContextCards'],
 		checkAll: value => aiAgentConfigProblems(value)

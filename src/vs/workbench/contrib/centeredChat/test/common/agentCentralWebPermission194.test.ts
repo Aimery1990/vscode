@@ -4,7 +4,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { buildProtectedRequest, buildWaitRequest, IPermissionRequest } from '../../../aiAgent/common/permissionRequest.js';
+import { buildProtectedRequest, buildSkillRequest, buildWaitRequest, IPermissionRequest, skillChoicesOf } from '../../../aiAgent/common/permissionRequest.js';
+import { coveredLater } from '../../../aiAgent/common/leftOutCalls.js';
 import { answeredOnText, parseWebAccessChoice, webPermissionAnswer, webPermissionRequest, webPin } from '../../common/agentCentralWebPermission.js';
 import { planAnyAgentWebRequest } from '../../../anyagentWeb/common/anyagentWebRequests.js';
 
@@ -30,6 +31,20 @@ suite('UI-194: permission requests answered from AnyAgent Web', () => {
 		assert.deepStrictEqual(webPermissionAnswer(ordinary, 'deny'), { answer: 'deny' });
 		assert.strictEqual(webPermissionAnswer(ordinary, 'run_now'), undefined);
 		assert.strictEqual(webPermissionAnswer({ ...ordinary, alwaysLabel: '' }, 'always'), undefined);
+	});
+
+	test('CI-210: skills: the order of the computer, and one answer for all of them, which the page says', () => {
+		const skills = ['pdf', 'report'].map(id => ({ id, name: id, from: `github.com/abc/${id}` }));
+		const many = buildSkillRequest({ id: 's', key: 'k', asker: 'card', who: 'AI Agent "A"', skills });
+		const w = webPermissionRequest(many, undefined, 0, safe);
+		assert.deepStrictEqual(w.buttons.map(b => [b.action, b.label]), [['always', 'Always allow'], ['once', 'Allow for this card'], ['deny', 'Remove']]);
+		assert.ok(/^Your answer here is for all 2 skills\. On your computer you can answer for each one\./.test(w.plain!.covers), w.plain!.covers);
+		assert.ok(/"pdf".*"report"/.test(w.plain!.title) && !/Do not run it/.test(JSON.stringify(w.buttons)));
+		assert.deepStrictEqual(skillChoicesOf(skills, webPermissionAnswer(many, 'once')!), { pdf: 'here', report: 'here' });
+		assert.deepStrictEqual(skillChoicesOf(skills, webPermissionAnswer(many, 'deny')!), { pdf: 'remove', report: 'remove' });
+		assert.ok(/^"Always allow" covers: all 2 skills, in every chat and every card/.test(coveredLater(many)), coveredLater(many));
+		const one = webPermissionRequest(buildSkillRequest({ id: 's', key: 'k', asker: 'central', who: 'Agent Central', skills: skills.slice(0, 1) }), undefined, 0, safe);
+		assert.ok(one.buttons[1].label === 'Allow for this chat' && !/for all/.test(one.plain!.covers), JSON.stringify(one));
 	});
 
 	test('a protected location never sends its path or the call; only "Allow access…" and "Don\'t allow"', () => {

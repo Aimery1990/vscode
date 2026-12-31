@@ -20,7 +20,7 @@ import { accountSecretKey, accountStorageKey } from '../../customModules/common/
 import { CENTRAL_CODING_FOLDERS_SETTING } from '../common/agentCentralSettings.js';
 import { onDidRemoveAnyAgentWorkspace } from '../../workspacesExplorer/common/workspaceRemoved.js';
 import {
-	AccessLevel, allowedOnce, builtInProtectedOf, BUILT_IN_PROTECTED, EMPTY_PROTECTION_STATE, entryApplies, fromHex, grantUntil, hashIndex, IAgentGrant, IPathFlavor, IProtectedEntry,
+	AccessLevel, allowedOnce, isInAllowedSkill, builtInProtectedOf, BUILT_IN_PROTECTED, EMPTY_PROTECTION_STATE, entryApplies, fromHex, grantUntil, hashIndex, IAgentGrant, IPathFlavor, IProtectedEntry,
 	IProtectionLogLine, IProtectionState, isInsideLocation, LocationHasher, matchProtectedHash, normalizeLocation, pathFlavor, projectGrantFor, ProjectGrantWhat,
 	projectOfPath, projectsNamed, protectedGrantFor, ProtectedGrantLength, PROTECTION_LOG_MAX, randomBytes, readProtectionState, toHex, withGrant, withoutExpired,
 	withoutGrant, withoutProject
@@ -445,7 +445,8 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		const projects = this.projectsOf(allowedFolders);
 		const project = projectOfPath(target, allowedFolders, this._flavor);
 		let hit: IProtectedHit | undefined;
-		const builtIn = builtInProtectedOf(target, this._flavor);
+		// CI-210: the skills: only those the user allowed for this run are read without a question
+		const builtIn = builtInProtectedOf(target, this._flavor, access === 'change' || !ignoreGrants && !isInAllowedSkill(target, allowOnce, this._flavor));
 		if (builtIn) {
 			hit = { entry: builtIn.id, path: realPath, project, builtIn: builtIn.label };
 		} else if (this.state.entries.length) {
@@ -530,7 +531,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 				if (!target) {
 					return undefined;
 				}
-				const b = builtInProtectedOf(target, f);
+				const b = builtInProtectedOf(target, f, !ignoreGrants && !isInAllowedSkill(target, allowOnce, f));
 				const at = kept.filter(k => k.locs.some(l => isInsideLocation(target, l, f)));
 				if (!b && !at.length) {
 					return undefined; // (UI-218: the usual case; the project is looked up only for a hit)

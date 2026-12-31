@@ -238,6 +238,8 @@ export interface IBuiltInProtected {
 	readonly files?: RegExp;
 	/** CI-217: a pattern of the whole normalised path ('/'-separated). */
 	readonly pattern?: RegExp;
+	/** CI-210: folders in `paths` whose content is no secret (a run may keep and show it). Reading them still needs the user's OK. */
+	readonly open?: readonly string[];
 	/**
 	 * True: the AI never reads it, even when the user allows it (the keychains only; AnyAgent's own secret storage is
 	 * refused by the file tools themselves). False: the user is asked, with the identity check.
@@ -267,7 +269,7 @@ export const BUILT_IN_PROTECTED: readonly IBuiltInProtected[] = [
 		]
 	},
 	// CI-234: the project map index (`<project>/.anyagent/index`) is no longer protected: it leaves every protected entry out itself
-	{ id: 'builtin:anyagent', label: '~/.anyagent (AnyAgent\'s own data)', paths: ['~/.anyagent'], never: false }
+	{ id: 'builtin:anyagent', label: '~/.anyagent (AnyAgent\'s own data)', paths: ['~/.anyagent'], open: ['~/.anyagent/skills'], never: false }
 ];
 
 /**
@@ -339,9 +341,10 @@ function builtInPathsOf(b: IBuiltInProtected, f: IPathFlavor): readonly string[]
 	return paths;
 }
 
-/** True when a normalised path is in (or is) the built-in location `b`. */
-export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFlavor): boolean {
-	if (builtInPathsOf(b, f).some(loc => isInsideLocation(normalized, loc, f))) {
+/** True when a normalised path is in (or is) the built-in location `b`. `forAccess`: also where the content is no secret (IBuiltInProtected.open). */
+export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFlavor, forAccess = false): boolean {
+	const isOpen = () => !forAccess && !!b.open?.some(raw => { const loc = normalizeLocation(raw, f); return !!loc && isInsideLocation(normalized, loc, f); });
+	if (builtInPathsOf(b, f).some(loc => isInsideLocation(normalized, loc, f)) && !isOpen()) {
 		return true;
 	}
 	if (b.pattern && b.pattern.test(normalized.replace(/\\/g, '/'))) {
@@ -359,9 +362,22 @@ export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFl
 	return false;
 }
 
-/** The built-in location (that asks the user) a normalised path is in, or undefined. */
-export function builtInProtectedOf(normalized: string, f: IPathFlavor): IBuiltInProtected | undefined {
-	return BUILT_IN_PROTECTED.find(b => !b.never && isInBuiltIn(normalized, b, f));
+/** The built-in location a normalised path is in, or undefined: whose content is not kept or shown, or with `forAccess`, that asks the user before the AI goes there. */
+export function builtInProtectedOf(normalized: string, f: IPathFlavor, forAccess = false): IBuiltInProtected | undefined {
+	return BUILT_IN_PROTECTED.find(b => !b.never && isInBuiltIn(normalized, b, f, forAccess));
+}
+
+/** CI-210: the mark (beside those of allowedOnce) of the folder of a skill the user allowed reading for this run. */
+export function skillReadMark(folder: string): string {
+	return `skill:${folder}`;
+}
+
+/** CI-210: whether a normalised path is in the folder of such a skill. */
+export function isInAllowedSkill(normalized: string, marks: readonly string[] | undefined, f: IPathFlavor): boolean {
+	return !!marks?.some(m => {
+		const folder = m.startsWith('skill:') ? normalizeLocation(m.slice(6), f) : undefined;
+		return !!folder && isInsideLocation(normalized, folder, f);
+	});
 }
 
 /** CI-217: true when a normalised path is in a built-in location the AI never reads (the keychains). */

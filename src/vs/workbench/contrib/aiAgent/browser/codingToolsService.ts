@@ -51,7 +51,7 @@ import { changeFeedback } from '../common/changeFeedback.js';
 import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
 import { commandUseFields, programNewsText } from '../common/commandUseText.js';
 import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
-import { allowedOnce, builtInNameGlobs, builtInNameRules, CLOSED_TO_PROGRAMS, closedToPrograms, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
+import { allowedOnce, builtInNameGlobs, builtInNameRules, CLOSED_TO_PROGRAMS, closedToPrograms, isInsideLocation, normalizeLocation, skillReadMark } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
@@ -576,13 +576,18 @@ export class CodingToolsService implements ICodingToolsService {
 		return this.commandRuns.size || central ? Promise.all([...[...this.commandRuns.keys()].map(id => this.endCommandRun(id)), this.endJobs(CENTRAL_RUN)]).then(() => undefined) : undefined;
 	}
 
+	/** What the user allowed for this call, and (CI-210) the skills they allowed reading in this run. */
+	private allowedNow(ctx: ICodingToolContext): readonly string[] | undefined {
+		return ctx.skillMarks ? [...ctx.approvedProtected ?? [], ...ctx.skillMarks] : ctx.approvedProtected;
+	}
+
 	/** CI-216: the context with the protected-location check of this device (kept when the caller set its own). */
 	private protect(ctx: ICodingToolContext): ICodingToolContext {
 		if (ctx.protectedCheck) {
 			return ctx;
 		}
 		const perms = this.permissionsService;
-		return { ...ctx, protectedCheck: (real, access) => perms.protectedHit(real, ctx.allowedFolders, ctx.who, ctx.approvedProtected, access, ctx.workspaceCode, ctx.ignoreProtectedGrants) };
+		return { ...ctx, protectedCheck: (real, access) => perms.protectedHit(real, ctx.allowedFolders, ctx.who, this.allowedNow(ctx), access, ctx.workspaceCode, ctx.ignoreProtectedGrants) };
 	}
 
 	/** CI-216: a refused path (a protected hit asks the user; the model reads the same text as for any outside path). */
@@ -693,6 +698,11 @@ export class CodingToolsService implements ICodingToolsService {
 	private async contextFor(toolId: string, args: Record<string, unknown>, ctxIn: ICodingToolContext): Promise<ICodingToolContext> {
 		// CI-267: also what it wrote itself (a command that changes things may only run there)
 		let ctx = [...READING_TOOLS, RUN_COMMAND_TOOL, RUN_COMPONENT_TOOL].includes(toolId) ? this.withOwnWrites(ctxIn) : ctxIn;
+		if (ctx.skillFolders?.length) {
+			// CI-210: the user allowed reading them for this run
+			const real = await Promise.all(ctx.skillFolders.map(async f => await this.realpath(f) ?? f));
+			ctx = { ...ctx, readFolders: [...ctx.readFolders ?? [], ...ctx.skillFolders], skillMarks: [...new Set([...ctx.skillFolders, ...real].map(skillReadMark))] };
+		}
 		const outputs = await this.runStates.get(ctx.commandRunId ?? CENTRAL_RUN)?.folder?.catch(() => undefined);
 		const namesOutputs = !!outputs && Object.values(args).some(v => typeof v === 'string' && v.includes(this.path.basename(outputs)));
 		if (!ctx.readFolders?.length && !namesOutputs) {
@@ -1372,6 +1382,10 @@ export class CodingToolsService implements ICodingToolsService {
 				if (risky) {
 					return risky;
 				}
+				const closedSkill = toolId === RUN_COMPONENT_TOOL ? await this.closedSkillIn(JSON.stringify(args.config ?? {}).replace(/\\[nrt"]/g, ' '), ctx.allowedFolders[0] ?? '', ctx) : undefined;
+				if (closedSkill) {
+					return closedSkill;
+				}
 				try {
 					const own = toolId === RUN_COMPONENT_TOOL ? this.ownWritesOf(ctx) : undefined;
 					const watch = await own?.begin(this.componentWrites(args, ctx));
@@ -1579,7 +1593,7 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/** CI-217: the protected locations near `folder`, for this one call (dropped with it). */
 	private async lookupFor(folder: string, ctx: ICodingToolContext): Promise<IProtectedLookup> {
-		const look = await this.permissionsService.lookup(folder, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode, ctx.ignoreProtectedGrants);
+		const look = await this.permissionsService.lookup(folder, ctx.allowedFolders, this.allowedNow(ctx), ctx.workspaceCode, ctx.ignoreProtectedGrants);
 		const closed = ctx.closedPaths;
 		if (!closed?.length) {
 			return look;
@@ -1640,7 +1654,7 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/** CI-217: a protected location anywhere inside a folder; CI-253: or a closed path. */
 	private async insideDeep(folder: string, ctx: ICodingToolContext): Promise<IProtectedPathHit | undefined> {
-		const hit = await this.permissionsService.protectedInsideDeep(folder, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode, ctx.ignoreProtectedGrants);
+		const hit = await this.permissionsService.protectedInsideDeep(folder, ctx.allowedFolders, this.allowedNow(ctx), ctx.workspaceCode, ctx.ignoreProtectedGrants);
 		const closed = hit ? undefined : ctx.closedPaths?.find(c => closedPathOf(this.path, [{ path: folder }], c.path));
 		return hit ?? (closed ? { entry: CLOSED_ENTRY, path: closed.folder } : undefined);
 	}
@@ -2770,6 +2784,30 @@ export class CodingToolsService implements ICodingToolsService {
 		return { refusals: out, missing, closed };
 	}
 
+	/** CI-210: the question for the first path in a command or script that is in the skills folder, but not in a skill allowed for this run. */
+	private async closedSkillIn(text: string, dir: string, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined> {
+		const home = this.permissionsService.flavor().home;
+		for (const tok of commandTokens(text).filter(t => /\.anyagent[\\/]+skills/i.test(t)).slice(0, 20)) {
+			const full = this.commandPath(dir, tok.replace(/^\$\{?HOME\}?(?=[\\/])/, m => home || m));
+			const r = await this.isInSkill(ctx, full) ? undefined : await resolveAllowedPath(this.path, ctx, full, x => this.realpath(x));
+			if (r && isError(r) && r.protectedHit) {
+				return this.refusedPath(ctx, r);
+			}
+		}
+		return undefined;
+	}
+
+	/** CI-210: whether a path really is in the folder of a picked skill. */
+	private async isInSkill(ctx: ICodingToolContext, path: string): Promise<boolean> {
+		const real = await this.realpath(path);
+		for (const f of real ? ctx.skillFolders ?? [] : []) {
+			if (isInsideFolder(this.path, real!, (await this.realpath(f)) ?? f)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * CI-216: the paths a command names (cd targets, files it reads or writes, folders it lists), resolved from its
 	 * working folder: a protected location (or a listing of a folder that holds one) asks the user; a read-only command
@@ -2807,6 +2845,11 @@ export class CodingToolsService implements ICodingToolsService {
 				return { run: this.refusedPath(ctx, r), outside: false, cwd: effCwd, repo };
 			}
 		}
+		// CI-210: a skill the user did not allow for this run, named anywhere in the line, also as the script it runs
+		const closedSkill = await this.closedSkillIn(command, effCwd, ctx);
+		if (closedSkill) {
+			return { run: closedSkill, outside: false, cwd: effCwd, repo };
+		}
 		let outside = false;
 		/** CI-253: the reads outside the project: one request names all of their folders */
 		const reads: IAccessRefusal[] = [];
@@ -2818,6 +2861,10 @@ export class CodingToolsService implements ICodingToolsService {
 				dir = abs(dir, b);
 			}
 			const full = item.role === 'repo' ? p.join(repo ?? dir, item.path) : abs(dir, item.path);
+			if (item.role !== 'write' && ctx.skillFolders?.length && await this.isInSkill(ctx, full)) {
+				// CI-210: a script of a picked skill is run (or a file of it read): that changes nothing outside the project
+				continue;
+			}
 			const r = await resolveAllowedPath(p, ctx, full, x => this.realpath(x), item.role === 'read' || item.role === 'write' || item.role === 'repo' ? 'path' : 'folder', access);
 			if (isError(r)) {
 				if (r.protectedHit || !r.refusal) {
@@ -3578,6 +3625,10 @@ export class CodingToolsService implements ICodingToolsService {
 		const env: Record<string, string> = {};
 		if (processEnv['PATH']) {
 			env['PATH'] = processEnv['PATH'];
+		}
+		if (ctx.skillFolders?.length) {
+			// CI-210: Python writes its cache next to the script, and the folder of a skill cannot be changed
+			env['PYTHONDONTWRITEBYTECODE'] = '1';
 		}
 		// CI-276: the places outside its folders that it names: allowed with the command, else asked for now (once, not after it ran)
 		const limit = ctx.limit?.plus(ctx.changeOnce);

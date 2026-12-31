@@ -66,6 +66,8 @@ export interface IOtherProblemTicket {
 	readonly title: string;
 	/** It was there before: this run found the same problem again. */
 	readonly again?: true;
+	/** CI-321: it was repaired before in the same series of repairs. */
+	readonly cameBack?: true;
 	readonly byThisRun?: true;
 }
 
@@ -85,8 +87,8 @@ export function issuesTitle(r: IOtherProblemsRecord): string {
 }
 
 /** What is said after a title: only what `issuesTitle` does not say. */
-export function issueRemark(r: IOtherProblemsRecord, t: { readonly again?: true; readonly byThisRun?: true }): string {
-	return [t.again && r.tickets.some(x => !x.again) || t.again && r.noTicket?.length ? 'found again' : '', t.byThisRun ? 'caused by this run' : ''].filter(Boolean).join(', ');
+export function issueRemark(r: IOtherProblemsRecord, t: { readonly again?: true; readonly cameBack?: true; readonly byThisRun?: true }): string {
+	return [t.cameBack ? 'came back after its repair' : t.again && r.tickets.some(x => !x.again) || t.again && r.noTicket?.length ? 'found again' : '', t.byThisRun ? 'caused by this run' : ''].filter(Boolean).join(', ');
 }
 
 /** The problems as lines of text, for the run log. */
@@ -104,7 +106,7 @@ export function pickOtherProblems(value: unknown): IOtherProblemsRecord | undefi
 		return undefined;
 	}
 	const tickets = (Array.isArray(value.tickets) ? value.tickets : []).filter(isRecord).filter(t => typeof t.id === 'string' && t.id)
-		.map((t): IOtherProblemTicket => ({ id: String(t.id), path: String(t.path ?? t.id), title: String(t.title ?? ''), ...(t.again === true ? { again: true } : {}), ...(t.byThisRun === true ? { byThisRun: true } : {}) }));
+		.map((t): IOtherProblemTicket => ({ id: String(t.id), path: String(t.path ?? t.id), title: String(t.title ?? ''), ...(t.again === true ? { again: true } : {}), ...(t.cameBack === true ? { cameBack: true } : {}), ...(t.byThisRun === true ? { byThisRun: true } : {}) }));
 	const noTicket = (Array.isArray(value.noTicket) ? value.noTicket : []).filter(isRecord).filter(t => typeof t.title === 'string' && t.title)
 		.map((t): IProblemWithoutTicket => ({ title: String(t.title), ...(t.byThisRun === true ? { byThisRun: true } : {}) }));
 	const notes = (Array.isArray(value.notes) ? value.notes : []).filter((n): n is string => typeof n === 'string' && !!n);

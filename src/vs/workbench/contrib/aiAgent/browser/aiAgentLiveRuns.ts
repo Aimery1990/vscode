@@ -76,6 +76,8 @@ export interface IAiAgentStart {
 	readonly at: number;
 	/** Why it could not be started (as it came). Kept until the card starts again. */
 	readonly error?: string;
+	/** CI-321: what it waits for before it starts, e.g. "Waits for the repair of ABC-0012". `cancel`: Stop. */
+	readonly waits?: { readonly text: string; readonly cancel: () => void };
 }
 
 class AiAgentLiveRuns {
@@ -103,6 +105,13 @@ class AiAgentLiveRuns {
 		this.starts.set(key, { at: Date.now() });
 		this._onDidChange.fire(key);
 		return true;
+	}
+
+	/** CI-321: the start of a card waits (undefined: it goes on), also of one nobody pressed Run on (a run of its whole ticket). */
+	startWaits(key: string, waits: IAiAgentStart['waits']): void {
+		const at = this.starts.get(key)?.at ?? Date.now();
+		this.starts.set(key, { at, ...(waits ? { waits } : {}) });
+		this._onDidChange.fire(key);
 	}
 
 	isStarting(key: string): boolean {
@@ -179,7 +188,11 @@ class AiAgentLiveRuns {
 
 	/** Stops a running card. Returns false when it is not running. */
 	stop(key: string): boolean {
-		const run = this.runs.get(key);
+		const run = this.runs.get(key), waits = this.starts.get(key)?.waits;
+		if (waits) {
+			waits.cancel();
+			return true;
+		}
 		if (!run || run.result) {
 			return false;
 		}

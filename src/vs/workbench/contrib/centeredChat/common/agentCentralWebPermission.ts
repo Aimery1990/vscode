@@ -88,9 +88,14 @@ function webPlain(r: IPermissionRequest, words: string | undefined, safe: (t: st
 	return {
 		asks, ...said, title: safe(p.title), does: p.does.map(safe), level: p.level, checked,
 		places: p.places.map(x => ({ ...x, text: safe(x.text) })), ...(p.unclear ? { unclear: p.unclear } : {}),
-		covers: safe(p.covers).replace('PIN or Touch ID', 'PIN'),
+		covers: r.skills && r.skills.length > 1 ? webSkillsNote(r.skills.length) : safe(p.covers).replace('PIN or Touch ID', 'PIN'),
 		details: r.kind === 'private' ? [] : p.details.map(d => ({ ...d, label: safe(d.label), text: safe(d.text) }))
 	};
+}
+
+/** CI-210: the website has one answer for all skills of a request; the computer has one for each. */
+function webSkillsNote(count: number): string {
+	return `Your answer here is for all ${count} skills. On your computer you can answer for each one. "Always allow" covers them in every chat and every card, until you take it back in Skills on your computer.`;
 }
 
 /** CI-246: the countdown of a request for the website (undefined: this kind waits until it is answered). */
@@ -216,7 +221,14 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 	if (r.alwaysLabel) {
 		buttons.push({ action: 'always', label: safe(r.alwaysLabel), title: safe(r.alwaysTitle ?? ''), primary: false });
 	}
-	buttons.push(deny);
+	if (r.skills) {
+		// CI-210: the order and the meaning of the computer's table
+		const [here, always] = buttons, where = r.asker === 'card' ? 'card' : 'chat', them = r.skills.length > 1 ? 'the skills' : 'the skill';
+		buttons.splice(0, 2, always, { ...here, title: `Use ${them} in this ${where}; it is not asked again here` });
+		buttons.push({ ...deny, title: `Take ${them} out of this ${where}; the AI goes on without ${r.skills.length > 1 ? 'them' : 'it'}` });
+	} else {
+		buttons.push(deny);
+	}
 	return { ...base, ...webCountdown(r, countdownEnd, now, safe(r.sentence)), details, ...masked, buttons };
 }
 

@@ -43,13 +43,16 @@ import { withUserWords } from '../common/userSaid.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, otherWorkspaceNamed, withGuardGrant, withOwnWorkspace, withRealWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, buildSkillRequest, skillChoicesOf, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
 import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
+import type { ISkillAllowance } from '../../../../platform/skills/common/skills.js';
+import type { ISkillSet } from '../../skills/common/skillsService.js';
+import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF } from '../../skills/common/skillText.js';
 import type { IOtherProblemsHost } from './otherProblemTickets.js';
 import { IOtherProblemsRecord, issueLines, issuesIn, withoutTicket } from '../common/otherProblems.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../common/mcpTools.js';
@@ -191,6 +194,8 @@ export interface IAiAgentCardDeps {
 	readonly copySources?: { read(source: TicketCopySource): Promise<CopyRead> };
 	/** CI-202: "Always allow": tick the permission / add the folder on the card (saved with the run). */
 	readonly persistGrant?: (request: IPermissionRequest) => Promise<void> | void;
+	/** CI-210: "Always allow" of a skill after its request ended. */
+	readonly allowSkills?: (changes: readonly ISkillAllowance[]) => Promise<void>;
 	/** CI-310: the tools of the user's MCP servers. Undefined: none here. */
 	readonly mcp?: Pick<IMcpToolsService, 'prepare' | 'run' | 'allowAlways'>;
 	/** CI-313: makes tickets for the problems that are not the task. Undefined: the card does not want them. */
@@ -290,6 +295,8 @@ export interface IAiAgentCardRunInput {
 	readonly memoryBlock?: string;
 	/** CI-199: the instruction.md of the workspace and of the ticket (common/instructionFiles.ts); undefined / '' when none. */
 	readonly instructionFiles?: string;
+	/** CI-210: the skills picked on the card. */
+	readonly skills?: ISkillSet;
 	readonly chainTicketIds: readonly string[];
 	/** Keys of the AI Agent cards running this one (outermost first). */
 	readonly agentFramesOnChain: readonly string[];
@@ -558,6 +565,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const mcpTicked = c.agentTools.includes(MCP_USE_PERMISSION);
 	const mcp = mcpTicked || deps.askPermission ? await deps.mcp?.prepare({ asker: 'card', start: mcpTicked }, live.cts.token) : undefined;
 	tools.push(...mcp?.tools.map(t => t.tool) ?? []);
+	if (input.skills) {
+		tools.push({ ...READ_SKILL_TOOL_DEF, group: 'core' });
+	}
 	const toolGroups = { sent: [...cardToolGroups(tools, ticked), ...mcpTicked ? mcp?.groupsAtStart() ?? [] : []] };
 	if (!c.targetModel?.trim() && c.agentAutoModel) {
 		// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
@@ -617,7 +627,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const ownSystemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
 		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
 		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
-	const systemPrompt = mcp?.prompt ? `${ownSystemPrompt}\n\n${mcp.prompt}` : ownSystemPrompt;
+	let systemPrompt = [ownSystemPrompt, mcp?.prompt].filter(Boolean).join('\n\n');
 	// (a round that never got them does not lose them for the next Continue)
 	const pointsId = restore?.id ?? input.resume?.restorePoints;
 	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && pointsId ? { ...p, restorePoints: pointsId } : p;
@@ -742,7 +752,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	/** AI-07: the files the tasks of a job read and change at the same time. */
 	const shared = new SharedFiles(() => firstFolder);
 	/** UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change). */
-	const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
+	const readOnlyTools = new Set([...AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools), READ_SKILL_TOOL]);
 	/** AI-07: what one task of a job saw and changed is known to all: the next task and the answer are built on it. */
 	const seenInJob = new SeenInToolResults();
 	const changedInJob = new ChangeEvidence();
@@ -781,7 +791,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		const key = registerNotAllowed({
 			request,
 			allow: async () => {
-				if (request.mcp && !request.mcp.reads) {
+				if (request.skills) {
+					await deps.allowSkills?.(request.skills.map(s => ({ id: s.id, allow: true })));
+				} else if (request.mcp && !request.mcp.reads) {
 					deps.mcp?.allowAlways(request);
 				} else if (!(await deps.coding?.applySharedAnswer?.(request, { answer: 'always' }))) {
 					await deps.persistGrant?.(request);
@@ -858,6 +870,31 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const protectedFiles = new Map<string, string>();
 	let taskKnown = false;
 	const checkNotices: string[] = [];
+	if (input.skills) {
+		// CI-210: the user was asked when picking them; here only about those nobody was asked about. Without an answer the run goes on without
+		const { toAsk } = input.skills;
+		const a = toAsk.length ? await askOnCard(buildSkillRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who: `AI Agent "${input.cardLabel || 'AI Agent'}"`, skills: toAsk }), live.cts.token) : undefined;
+		if (a) {
+			await input.skills.decide(skillChoicesOf(toAsk, a));
+		}
+		const { used, notUsed, prompt } = input.skills;
+		if (!used) {
+			tools.splice(tools.findIndex(t => t.name === READ_SKILL_TOOL), 1);
+		}
+		if (prompt) {
+			systemPrompt += `\n\n${prompt}`;
+		}
+		if (a?.answer !== 'cancelled') {
+			for (const note of [used ? `Used: ${used.includes('; ') ? 'the skills' : 'the skill'} ${used}.` : undefined, notUsed]) {
+				if (note) {
+					live.notices.push(note);
+					checkNotices.push(note);
+					trace.push({ step: 0, kind: 'notice', text: note });
+				}
+			}
+			changed();
+		}
+	}
 	/** CI-208: the files this run read (CI-247: a command may change them). */
 	const readFiles = new Set<string>();
 	/** What each conversation read: a change by one makes it out of date in all of them. */
@@ -874,6 +911,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const text = maskToolText(r.text);
 			return { text, isError: r.isError, ...(r.images ? { images: r.images } : {}), ...(input.protection ? { protected: await protection.judge({ tool: call.name, args, result: text }) } : {}) };
 		};
+		if (call.name === READ_SKILL_TOOL && input.skills) {
+			return done(await input.skills.read(call.args), call.args);
+		}
 		if (isCodingTool(call.name) || isProjectMapTool(call.name)) {
 			return deps.coding ? done(await deps.coding.run(call.name, call.args, token, { ...deps.coding.context, protectedWaitMs: 0, ...(given ? { given } : {}) }), call.args) : { text: 'Files cannot be read here.', isError: true };
 		}
@@ -1670,6 +1710,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			if (call.name === RESTORE_POINTS_TOOL) {
 				// CI-259: it checks the permission and each path itself, like an edit
 				return runCoding(call, token);
+			}
+			if (call.name === READ_SKILL_TOOL && input.skills) {
+				return input.skills.read(call.args);
 			}
 			if (isMcpToolName(call.name)) {
 				return runMcp(call, token);

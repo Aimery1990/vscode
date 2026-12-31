@@ -7,7 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { allowNotAllowed, notAllowedCallOf, notAllowedForWeb, notAllowedOnWeb, registerNotAllowed, whenAllowed } from '../../common/leftOutCalls.js';
 import {
-	buildOnceRequest, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildRiskRequest, buildShellConfirmRequest, countdownText, decidedAloneLine, decidedAloneSummary,
+	buildOnceRequest, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildRiskRequest, buildShellConfirmRequest, buildSkillRequest, countdownAnswer, countdownText, decidedAloneLine, decidedAloneSummary,
 	endedByItselfText, IPermissionRequest, permissionNoteText, refusedRun, withCountdown
 } from '../../common/permissionRequest.js';
 import { allowedAlone, onlyReadsCall } from '../../common/unanswered.js';
@@ -106,6 +106,8 @@ suite('CI-284 a request nobody answers', () => {
 	});
 
 	test('the words: before, after, for the AI, at the end', () => {
+		const skill = withCountdown(buildSkillRequest({ id: 's', key: 'k', asker: 'card', who: 'AI Agent "A"', skills: [{ id: 'pdf', name: 'pdf', from: '/mine/pdf' }] }), 10_000);
+		assert.deepStrictEqual([countdownAnswer(skill).answer, countdownText(skill, 9000)], ['timeout', 'Not allowed in 9 s'], 'CI-210: a skill is never read without the user');
 		const read = withCountdown(folder(READ, { path: '/other/a.md' }), 10_000);
 		const write = withCountdown(folder('anyagent_write_file', { path: '/other/a.md', content: 'x' }), 10_000);
 		const [yes, no] = [{ answer: 'once' as const, alone: true as const, waitedSec: 10 }, { answer: 'timeout' as const, waitedSec: 10 }];

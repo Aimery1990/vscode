@@ -104,8 +104,10 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView, repairsOf } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
+import { ISkillsService } from '../../skills/common/skillsService.js';
+import { skillPlaceOfCard } from '../../skills/common/skillText.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
@@ -125,6 +127,7 @@ import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.js';
 import { PROTECTED_NOT_RECORDED } from '../../aiAgent/common/protectedRecord.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -3111,6 +3114,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		const label = field.label || field.id;
 		const input = new CustomModuleSchemaEditorInput(`freestyle-component::${ticketUri.toString()}::${field.id}`, label, workspaceUri);
 		input.embeddedFieldId = field.id;
+		input.skillPlace = async card => skillPlaceOfCard(workspaceUri?.fsPath, ticketUri.fsPath, card);
 		input.draftModule = JSON.parse(JSON.stringify(schema));
 		const findDraftField = (module: ICustomModule | undefined) => module?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
 		const draftVoiceField = findDraftField(input.draftModule);
@@ -21506,6 +21510,15 @@ ${rawErr}
 		}
 	}
 
+	/** CI-210: the installed skills (undefined: the row is not shown). */
+	private _skillsService(): ISkillsService | undefined {
+		try {
+			return this._instantiationService.invokeFunction(accessor => accessor.get(ISkillsService));
+		} catch {
+			return undefined;
+		}
+	}
+
 	/** CI-192: the project map of the folders an AI Agent card may use (undefined: the lines are not shown). */
 	private _agentProjectMap(): IProjectMapService | undefined {
 		try {
@@ -21612,7 +21625,7 @@ ${rawErr}
 					ticketConfig = own;
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, ...(ticketFolder && !this._isPreviewMode ? { ticketChoice: oneTicketChoice(this._relationOps, async () => ({ root: await this._relationOps.workspaceRootOf(ticketFolder), self: ticketFolder }), 'Create tickets under', open => this._openSidebarPopover(open)) } : {}), projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, ...(ticketFolder && !this._isPreviewMode ? { ticketChoice: oneTicketChoice(this._relationOps, async () => ({ root: await this._relationOps.workspaceRootOf(ticketFolder), self: ticketFolder }), 'Create tickets under', open => this._openSidebarPopover(open)) } : {}), skills: this._skillsService(), ...(ticketFolder ? { skillPlace: async () => skillPlaceOfCard((await this._findWorkspaceRootForTicket(ticketFolder))?.fsPath, ticketFolder.fsPath, fieldId || fieldLabel) } : {}), projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
 			};
 			renderForm([], undefined);
 			const credService = this._agentCredentialService();
@@ -21684,7 +21697,7 @@ ${rawErr}
 				const start = key ? aiAgentLiveRuns.startOf(key) : undefined;
 				if (start && start.error === undefined) {
 					// UI-218: Run / Continue was pressed: nothing of the last run is shown any more
-					return { running: true, starting: true, maxSteps: 0, trace: [], notices: [], startedAt: start.at, title: fieldLabel };
+					return { running: true, starting: true, startWaits: start.waits?.text, maxSteps: 0, trace: [], notices: [], startedAt: start.at, title: fieldLabel };
 				}
 				const running = !!live && !live.result;
 				if (live) {
@@ -21698,13 +21711,15 @@ ${rawErr}
 				const maxSteps = live?.maxSteps ?? shownAiAgentMaxSteps(templateConfig, ticketConfig);
 				return running && live ? { ...liveRunViewState(live, maxSteps), title: fieldLabel } : { running: false, startError: start?.error, maxSteps, trace: [], notices: [], record: shownRecord(), interrupted, notAllowed: notAllowedOf(live), emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
+			/** CI-321: the repairs of the issues the card found (known once its workspace is). */
+			let repairPlace: IRepairPlace | undefined;
 			/** UI-218: the corner of the card while the run it shows is this card's own (a run of the whole ticket writes its progress there itself). */
-			let corner: 'Starting...' | 'Running...' | undefined;
+			let corner: 'Starting...' | 'Waiting...' | 'Running...' | undefined;
 			/** The result the corner shows since that run ended. */
 			let cornerOk: boolean | undefined;
 			const showCorner = (state: IAiAgentRunViewState) => {
 				if (state.running) {
-					const now = state.starting ? 'Starting...' : 'Running...';
+					const now = state.startWaits ? 'Waiting...' : state.starting ? 'Starting...' : 'Running...';
 					if (corner !== now && (corner || !card.classList.contains('ticket-step-running'))) {
 						corner = now;
 						cornerOk = undefined;
@@ -21736,9 +21751,9 @@ ${rawErr}
 				hasRuns ||= state.running && !state.starting;
 				runBtn.disabled = state.running || this._isPreviewMode;
 				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
-				stopBtn.style.display = state.running && !state.starting ? '' : 'none';
+				stopBtn.style.display = state.running && (!state.starting || state.startWaits) ? '' : 'none';
 				showCorner(state);
-				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
+				renderAiAgentRunView(runMount, { ...state, ...repairsOf(repairPlace), current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
 				sayState();
 			};
 			/** The corner has the words of the answer below it: "Done conditionally", and (UI-249) "Goal not reached" in place of "Failed". */
@@ -21753,6 +21768,22 @@ ${rawErr}
 			};
 			this._aiAgentStateWords.set(card, sayState);
 			showRun();
+			if (ticketFolder && !this._isPreviewMode) {
+				void this._workspacesExplorerService?.findWorkspaceRootUri(ticketFolder).then(workspace => {
+					if (workspace && !cardGone) {
+						repairPlace = { workspace, folder: ticketFolder, ticket: basename(ticketFolder), card: fieldId || fieldLabel };
+						if (repairsOf(repairPlace).repairs) {
+							showRun();
+						}
+					}
+				}, () => undefined);
+				const changes = issueRepairs()?.onDidChange(folder => {
+					if (folder === ticketFolder.fsPath) {
+						showRun();
+					}
+				});
+				this._onCardGone(card, () => changes?.dispose());
+			}
 			if (key && ticketFolder && runList) {
 				const offerRuns = async () => {
 					if (!hasRuns && await runList.any() && !hasRuns && card.isConnected) {

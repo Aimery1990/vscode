@@ -31,7 +31,7 @@ import { AGENT_CODING_COMPACTION, changesWholeFile, codingGuidance, codingToolsF
 import { withBlockClosed } from '../../aiAgent/common/codeBlock.js';
 import { WATCHED_FILES_MAX } from '../../aiAgent/common/fileProgress.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { ASK_PERMISSION_GUIDANCE, countdownText, countsDown, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, countdownText, countsDown, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, buildOnceRequest, buildSkillRequest, skillChoicesOf, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
 import { typedPart, withUserWords } from '../../aiAgent/common/userSaid.js';
@@ -45,6 +45,10 @@ import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componen
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
 import { IMcpToolSet, IMcpToolsService, NO_MCP_TOOLS } from '../../aiAgent/browser/mcpToolsService.js';
+import { SkillCommandMenu } from '../../skills/browser/skillCommands.js';
+import { drawSkillChips, ISkillPickHost, pickSkills, showSkillPicker } from '../../skills/browser/skillPicker.js';
+import { findSkill, parseSkillRef, READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillCommand, skillPlaceOfChat } from '../../skills/common/skillText.js';
+import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { PROTECTED_PLACE_TEXT } from '../../aiAgent/common/aiAgentGuard.js';
@@ -554,6 +558,8 @@ interface ICentralCaller {
 	readonly protection: AnswerProtection;
 	/** CI-310: the tools of the user's MCP servers in this answer. */
 	readonly mcp?: IMcpToolSet;
+	/** CI-210: the skills the user picked for this chat. */
+	readonly skills?: ISkillSet;
 }
 
 interface IAnswerExtras {
@@ -638,6 +644,8 @@ export interface IChatSessionRecord {
 	model?: IChatModelChoice;
 	/** UI-201: the workspace this chat is about: a code, '' for None; unset: it follows the ticket in focus */
 	workspaceChoice?: string;
+	/** CI-210: the skills the user picked for this chat (`skillRef`); a new chat has none */
+	skills?: string[];
 	/** CI-240: when the chat was last changed in any window (the later change wins its settings; messages are merged) */
 	changedAt?: number;
 }
@@ -815,6 +823,9 @@ export class CenteredChatWidget extends Disposable {
 	/** AI-07: the answer being written here; `show` puts its bubble into the chat that is drawn anew. */
 	private runningAnswer: { readonly sessionId: string; readonly answerId: string; show(messages: HTMLElement): void } | undefined;
 	private contextLocatorContainer: HTMLElement | undefined;
+	/** CI-210: one chip per skill picked for the chat on screen */
+	private skillChips: HTMLElement | undefined;
+	private attachButton: HTMLElement | undefined;
 
 	// Active Streaming state
 	private isStreaming = false;
@@ -3130,6 +3141,11 @@ export class CenteredChatWidget extends Disposable {
 			this.renderFocusChips();
 		}
 
+		// CI-210: the skills picked for this chat
+		this.skillChips = append(inputArea, $('.skill-chips.agent-central-skill-chips'));
+		this.viewDisposables.add(this.skillsService.onDidChange(() => this.renderSkillChips()));
+		void this.skillsService.whenLoaded();
+
 		// UI-129: the attachment chips sit inside the input box (with the context chips), so the box grows with them
 		// and they can never be squeezed to a sliver by the message list. Hidden while there are none.
 		this.attachmentsContainer = append(inputArea, $('.centered-chat-popup-attachments'));
@@ -3165,6 +3181,7 @@ export class CenteredChatWidget extends Disposable {
 		const attachBtn = append(toolbarLeft, $('.centered-chat-popup-attach-btn'));
 		append(attachBtn, $('span.codicon.codicon-add'));
 		attachBtn.title = 'Add attachments';
+		this.attachButton = attachBtn;
 		this.viewDisposables.add(addDisposableListener(attachBtn, 'click', () => fileInput.click()));
 
 		// UI-201: the key list is part of the model picker now (one picker: every key with its models); the select stays
@@ -3280,10 +3297,16 @@ export class CenteredChatWidget extends Disposable {
 			choose: choice => this.setChatWorkspace(choice)
 		}, this.memoryChip.element.firstElementChild as HTMLElement));
 
+		// CI-210: "/" lists "/skills" and the installed skills
+		const commands = this.viewDisposables.add(new SkillCommandMenu(this.inputField, inputArea, this.skillPickHost(), () => this.openSkillPicker()));
+
 		// Prevent VS Code keybinding intercepting when typing
 		const stopPropagation = (e: KeyboardEvent) => e.stopPropagation();
 		this.viewDisposables.add(addDisposableListener(this.inputField, 'keydown', (e: KeyboardEvent) => {
 			e.stopPropagation();
+			if (commands.onKey(e)) {
+				return;
+			}
 			if (e.key === 'Enter' && !e.shiftKey) {
 				e.preventDefault();
 				if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) {
@@ -4740,6 +4763,7 @@ export class CenteredChatWidget extends Disposable {
 		// UI-201: the model picker and the Workspace chip show this chat's
 		this.showChatModel();
 		this.workspaceChip?.refresh();
+		this.renderSkillChips();
 		const btn = this.chatNameBtn;
 		if (!btn) {
 			return;
@@ -5873,6 +5897,34 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			await this.runTypedMcpCommand(text);
 			return;
 		}
+		// CI-210: "/skills" and "/<skill> <message>"; a skill that is not installed any more is said before anything is sent
+		if (text.startsWith('/') || this.pickedSkills(this.currentSessionId).length) {
+			const service = this.skillsService;
+			await service.whenLoaded();
+			const command = skillCommand(service.skills, text);
+			if (command || /^\/skills$/.test(text)) {
+				text = command?.rest ?? '';
+				if (this.inputField) {
+					this.inputField.value = text;
+					this.inputField.dispatchEvent(new Event('input', { bubbles: true }));
+				}
+				if (!command) {
+					this.openSkillPicker();
+				} else if (!await pickSkills(this.skillPickHost(), [command.skill])) {
+					// (not allowed: the message stays in the input box)
+					return;
+				}
+				if (!text) {
+					return;
+				}
+			}
+			const missing = this.pickedSkills(this.currentSessionId).filter(ref => !findSkill(service.skills, ref));
+			if (missing.length) {
+				// (one short line; the chip says more)
+				this.showInlineNotice(`Not sent: ${missing.map(ref => parseSkillRef(ref).name).join(', ')} not installed`);
+				return;
+			}
+		}
 		// UI-191: a voice note that was not transcribed is never sent, so it alone is nothing to send
 		if (!text && !hasModifiedLocator && this.activeAttachments.every(a => a.isVoiceNote)) {
 			this.showInlineNotice(VOICE_NOTE_ONLY_TEXT);
@@ -6669,7 +6721,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					const key = registerNotAllowed({
 						request,
 						allow: async () => {
-							if (request.mcp && !request.mcp.reads) {
+							if (request.skills) {
+								await this.skillsService.allow(request.skills.map(s => ({ id: s.id, allow: true })));
+							} else if (request.mcp && !request.mcp.reads) {
 								this.instantiationService.invokeFunction(x => x.get(IMcpToolsService)).allowAlways(request);
 							} else if (!(await service.applySharedAnswer(request, { answer: 'always' }))) {
 								await service.applyCentralAnswer(request, { answer: 'always' });
@@ -6717,7 +6771,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				copyNotes = prepared.notes;
 				args = prepared.args;
 			}
-			const result: IToolResult & Pick<ICodingToolRun, 'images'> = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller)
+			const result: IToolResult & Pick<ICodingToolRun, 'images'> = toolId === READ_SKILL_TOOL ? await this.readSkill(caller.skills, args) : isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller)
 				: this.isMcpTool(toolId) ? await this.runCentralMcpTool(caller.mcp, toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
@@ -7651,7 +7705,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-217: the workspace shown in the "Workspace" chip: its grants on protected locations count here
 		const workspaceCode = this.answerWorkspaceCode(sessionId);
 		const wait = this.noWaitChats.has(sessionId ?? this.currentSessionId) ? 0 : this.protectedWaitMs();
-		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait, chatId: sessionId ?? this.currentSessionId };
+		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait, chatId: sessionId ?? this.currentSessionId, skillFolders: this.chatSkillFolders(sessionId ?? this.currentSessionId) };
 	}
 
 	/**
@@ -7751,9 +7805,57 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		void this.memoryChip?.refresh();
 	}
 
+	private get skillsService(): ISkillsService {
+		return this.instantiationService.invokeFunction(a => a.get(ISkillsService));
+	}
+
+	private pickedSkills(sessionId: string | undefined): readonly string[] {
+		return this.sessions.find(x => x.id === sessionId)?.skills ?? [];
+	}
+
+	/** CI-210: the skills of the chat on screen. */
+	private skillPickHost(): ISkillPickHost {
+		return {
+			service: this.skillsService,
+			picked: () => this.pickedSkills(this.currentSessionId),
+			pick: refs => this.setPickedSkills(this.chatOnScreen(), refs),
+			place: async () => ({ where: 'chat', key: skillPlaceOfChat(this.chatOnScreen().id) })
+		};
+	}
+
 	/** (getOrCreateCurrentSession opens the chat that was used last instead of a new, empty one) */
 	private chatOnScreen(): IChatSessionRecord {
 		return this.sessions.find(x => x.id === this.currentSessionId) ?? this.getOrCreateCurrentSession();
+	}
+
+	private setPickedSkills(session: IChatSessionRecord | undefined, refs: readonly string[]): void {
+		if (session) {
+			session.skills = refs.length ? [...refs] : undefined;
+			if (hasChatMessages(session)) {
+				this.saveSessions(this.sessions, session.id);
+			}
+			this.renderSkillChips();
+		}
+	}
+
+	private renderSkillChips(): void {
+		if (this.skillChips) {
+			drawSkillChips(this.skillChips, this.skillPickHost());
+		}
+	}
+
+	private openSkillPicker(): void {
+		if (this.attachButton && this.chatRendered) {
+			showSkillPicker(this.attachButton, this.skillPickHost(), () => this.inputField?.focus());
+		}
+	}
+
+	/** CI-210: per chat, the skills of the answer that is written now. */
+	private readonly answerSkills = new Map<string, ISkillSet>();
+
+	/** CI-210: the folders its commands and file tools may read: only while an answer runs for which the user allowed it. */
+	private chatSkillFolders(sessionId: string | undefined): readonly string[] {
+		return (sessionId ? this.answerSkills.get(sessionId) : undefined)?.folders ?? [];
 	}
 
 	/** CI-310: the tools of the user's MCP servers for an answer: their servers are started now, for a limited time. */
@@ -7977,8 +8079,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		/** UI-196: the chat's Thinking level (default Standard) */
 		thinking?: AgentCentralThinking;
 	}): Promise<AgentStopReason> {
+		// CI-210
+		const skills = await this.chatSkills(options.chatSessionId, options.extras?.userWords ?? options.prompt);
 		// CI-217: this chat's answer runs (a call the user runs again goes to it as a tool result)
 		const runningId = options.chatSessionId;
+		if (runningId && skills) {
+			this.answerSkills.set(runningId, skills);
+		}
 		if (runningId) {
 			this.runningAnswers.set(runningId, undefined);
 			void this.ownWorkOf(runningId)?.push.start();
@@ -7987,15 +8094,19 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			} catch { /* no files and commands here */ }
 		}
 		try {
-			return await this.executeLlmStreamRequestInner(options);
+			return await this.executeLlmStreamRequestInner(options, skills);
 		} finally {
+			// (a stopped answer may end after the next one began)
+			if (runningId && this.answerSkills.get(runningId) === skills) {
+				this.answerSkills.delete(runningId);
+			}
 			if (runningId) {
 				this.runningAnswers.delete(runningId);
 			}
 		}
 	}
 
-	private async executeLlmStreamRequestInner(options: Parameters<CenteredChatWidget['executeLlmStreamRequest']>[0]): Promise<AgentStopReason> {
+	private async executeLlmStreamRequestInner(options: Parameters<CenteredChatWidget['executeLlmStreamRequest']>[0], skills?: ISkillSet): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource } = options;
 		// UI-185: the text shown so far (whether the answer has words after its last tool call)
 		const shown = new AgentCentralAnswerText(options.onText, options.extras?.fullTexts);
@@ -8022,7 +8133,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const ownTools = (think.tools ? this.chatToolData() : []).map(slimAgentTool);
 		// CI-310: and those of the user's MCP servers (none: everything below is as without them)
 		const mcp = think.tools ? await this.centralMcpTools(cancellationTokenSource.token) : undefined;
-		const allTools = mcp?.tools.length ? [...ownTools, ...mcp.tools.map(t => t.tool)] : ownTools;
+		// CI-210: the skills picked for this chat, and the tool that reads them
+		const asks = new AskQueue();
+		if (skills) {
+			await this.askForSkills(skills, options, asks, shown, think.tools);
+		}
+		const allTools = [...ownTools, ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? []];
 		// CI-218: the tool groups this answer sends (the focus, the settings, the groups this chat asked for or used); not
 		// for Quick (no tools, so no anyagent_tool_help either)
 		const chatSession = options.chatSessionId ? this.sessions.find(s => s.id === options.chatSessionId) : undefined;
@@ -8085,7 +8201,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userNotes: string[] = [];
 		const modelCards: IToolModelCards[] = [];
 		// AI-07: the tasks of an answer ask one after the other, and know what another one changed
-		const asks = new AskQueue();
 		const files = new SharedFiles(() => access?.allowedFolders[0]);
 		const answerKey = generateUuid();
 		// AI-07: what belongs to one conversation with the model is in agentCentralConversation.ts
@@ -8115,7 +8230,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const mcpGroup = mcp?.find(call.name)?.tool.group;
 				rememberGroups(mcpGroup ? [mcpGroup] : groupsOfTools([call.name]));
 				// (the ids of the model's calls are its own: a call of another chat, or of another answer, can have the same one)
-				return this._runChatToolCall({ worker: name, reader: `${answerKey}/${conversation}`, files, asks, judge, protection, ...(mcp ? { mcp } : {}) }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
+				return this._runChatToolCall({ worker: name, reader: `${answerKey}/${conversation}`, files, asks, judge, protection, ...(mcp ? { mcp } : {}), ...(skills ? { skills } : {}) }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 			},
 			// CI-217: calls the user ran again after opening access reach the AI as normal tool results
 			keepToolExchanges: exchanges => {
@@ -8138,6 +8253,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		if (mcp?.prompt) {
 			systemPrompt += `\n\n${mcp.prompt}`;
+		}
+		if (skills?.prompt) {
+			systemPrompt += `\n\n${skills.prompt}`;
 		}
 		const loop: ICentralJobDeps['loop'] = {
 			systemPrompt,
@@ -8358,6 +8476,51 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 	}
 
+	/** CI-210: a file of a picked skill; nothing else can be read with it. */
+	private async readSkill(set: ISkillSet | undefined, args: Record<string, unknown>): Promise<IToolResult> {
+		const r = await set?.read(args) ?? { text: 'No skill is picked in this chat.', isError: true };
+		return { content: [{ kind: 'text', value: r.text }], ...(r.isError ? { toolResultError: r.text } : {}) };
+	}
+
+	/** CI-210: the skills of a chat for one answer (undefined: it has none). */
+	private async chatSkills(chatId: string | undefined, said: string): Promise<ISkillSet | undefined> {
+		const refs = this.pickedSkills(chatId);
+		const set = refs.length ? await this.skillsService.prepare(refs, said, { where: 'chat', key: chatId ? skillPlaceOfChat(chatId) : undefined }, rest => this.setPickedSkills(this.sessions.find(x => x.id === chatId), rest)) : undefined;
+		if (typeof set === 'string') {
+			throw new Error(`The message was not sent: ${set}`);
+		}
+		return set;
+	}
+
+	/** CI-210: before an answer: asks about the picked skills nobody was asked about yet; without an answer it goes on without them. */
+	private async askForSkills(skills: ISkillSet, options: Parameters<CenteredChatWidget['executeLlmStreamRequest']>[0], queue: AskQueue, shown: AgentCentralAnswerText, hasTools: boolean): Promise<void> {
+		const { extras, chatSessionId } = options;
+		const { toAsk } = skills;
+		const lines: string[] = [];
+		if (toAsk.length) {
+			const request = buildSkillRequest({ id: generateUuid(), key: `central:${chatSessionId}`, asker: 'central', who: 'Agent Central', skills: toAsk });
+			const a: IPermissionAnswer = extras?.permissionHost && chatSessionId ? await this.askWithCountdown({
+				queue, host: extras.permissionHost,
+				onWait: waiting => extras.onPermissionWait?.(waiting),
+				onAlone: (r, answer) => { const line = decidedAloneLine(r, answer); if (line) { (extras.decidedAlone ??= []).push(line); } }
+			}, request, options.cancellationTokenSource.token) : { answer: 'timeout', waitedSec: 0 };
+			await skills.decide(skillChoicesOf(toAsk, a));
+			if (a.answer === 'cancelled') {
+				return;
+			}
+			lines.push(`**Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`);
+		}
+		if (skills.notUsed) {
+			lines.push(skills.notUsed);
+		}
+		if (!hasTools && skills.needsTools) {
+			lines.push('With thinking on Quick, the AI cannot open the other files of a skill or run its scripts. Choose Standard for that.');
+		}
+		if (lines.length) {
+			shown.place().write(`> ${lines.join('\n>\n> ')}\n\n`);
+		}
+	}
+
 	/** CI-282: nobody is asked here, so a place outside of all workspaces is not read. */
 	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
 		if (this.isMcpTool(toolId)) {
@@ -8377,7 +8540,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		try {
 			const r: IToolResult & Pick<ICodingToolRun, 'images'> = isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)
 				? await this.runCentralCodingTool(call.name, call.args, token, undefined, undefined, chatId)
-				: await this.readUnasked(callId, call.name, call.args, token);
+				: call.name === READ_SKILL_TOOL ? await this.readSkill(chatId ? this.answerSkills.get(chatId) : undefined, call.args) : await this.readUnasked(callId, call.name, call.args, token);
 			const error = r.toolResultError ? (typeof r.toolResultError === 'string' ? r.toolResultError : 'The tool failed.') : undefined;
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || (error ? `Error: ${error}` : '');
 			// CI-272: an old AI Agent result, or a work log with one, may hold what came from a protected location

@@ -11,6 +11,8 @@ import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser
 import { IAiRunLimit, ILimitedStart, limitedStart, limitsOfTicketRuns, withLimitNote } from '../../aiAgent/common/aiRunLimit.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IMcpToolsService } from '../../aiAgent/browser/mcpToolsService.js';
+import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
+import { skillPlaceOfCard, skillPlaceOfNode } from '../../skills/common/skillText.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
 import { IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
@@ -95,8 +97,10 @@ import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { AiAgentProgressSaver, readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
 import { AiAgentRunLogWriter, runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
 import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
-import { IOtherProblemsHost, localTimeText, OtherProblemTickets, WorkspaceProblemTickets } from '../../aiAgent/browser/otherProblemTickets.js';
-import { OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
+import { IOtherProblemsHost, IProblemRepairs, localTimeText, OtherProblemTickets, WorkspaceProblemTickets } from '../../aiAgent/browser/otherProblemTickets.js';
+import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.js';
+import { foldersCardChanges, IFoundIssue, repairCardSettings, repairGoal } from '../../aiAgent/common/issueRepairs.js';
+import { IOtherProblem, IProblemFinder, OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
 import { savedJobOfRun } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
@@ -348,7 +352,8 @@ export interface ITicketRunOptions {
 	onlyFieldId?: string;
 	/**
 	 * CI-191: with `onlyFieldId` on an AI Agent card: "Continue": the card goes on from the progress its stopped run
-	 * saved (a fresh budget for this round). Set only by the card's Continue button, never by AI tools.
+	 * saved (a fresh budget for this round). Set only by the card's Continue button (CI-321: and for the repair of an issue,
+	 * whose ticket has only this card), never by AI tools.
 	 */
 	aiAgentContinue?: boolean;
 	/**
@@ -2685,8 +2690,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								cardKey: agentKey,
 								storedValues: customMetadata,
 								cardTitles: fieldsToRun.map(f => f.label || '').filter(Boolean),
-								// CI-191: Continue (only this card, from its button)
-								continueRun: !!options.aiAgentContinue && !!options.onlyFieldId,
+								// CI-191: Continue (only this card, from its button; CI-321: or a repair that was interrupted)
+								continueRun: !!options.aiAgentContinue,
 								freestyle: isFreestyleTicketType(ticketResult.ticketType),
 								shown: options.onlyFieldId ? options.aiAgentShown : undefined
 							}, isCancelled, message => {
@@ -7007,13 +7012,49 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		// CI-209: a card value given through {card title} gets the protection of the old "Cards the agent can read":
 		// secrets masked, a long value cut with a note
 		const interpolation = { forAi: aiAgentValueForGoal };
-		const goal = this._interpolateVariables(config.agentGoal, contextVariables, interpolation);
-		const instructions = this._interpolateVariables(config.agentInstructions, contextVariables, interpolation);
-		const missing = [...findUnresolvedTemplateVariables(config.agentGoal, goal), ...findUnresolvedTemplateVariables(config.agentInstructions, instructions),
+		// CI-321: a goal the program wrote from an issue is text (a {name} in it is part of the issue)
+		const isText = config.agentGoalBy === 'program';
+		const goal = isText ? config.agentGoal : this._interpolateVariables(config.agentGoal, contextVariables, interpolation);
+		const instructions = isText ? config.agentInstructions : this._interpolateVariables(config.agentInstructions, contextVariables, interpolation);
+		const missing = isText ? [] : [...findUnresolvedTemplateVariables(config.agentGoal, goal), ...findUnresolvedTemplateVariables(config.agentInstructions, instructions),
 		// CI-209: a {card title} with spaces or other languages that is still there: that card has no value yet
 		...unresolvedCardTitles([config.agentGoal, config.agentInstructions], [goal, instructions], where.cardTitles ?? [])];
 		if (missing.length > 0) {
 			return notStarted(`AI Agent '${fieldLabel}' was not started: no value found for ${[...new Set(missing)].map(v => `{${v}}`).join(', ')}. Run the card that produces ${missing.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
+		}
+
+		// CI-210: a card runs with all of its skills or not at all
+		let skills: ISkillSet | undefined;
+		if (config.agentSkills.length) {
+			let service: ISkillsService | undefined;
+			try {
+				service = this.instantiationService.invokeFunction(accessor => accessor.get(ISkillsService));
+			} catch {
+				service = undefined;
+			}
+			const cardId = String(field.id || fieldLabel);
+			const place = where.ticket ? skillPlaceOfCard(where.workspaceUri?.fsPath, where.ticket.folder.fsPath, cardId) : where.node ? skillPlaceOfNode(where.node.workflowUri, where.node.nodeId, cardId) : undefined;
+			const ready = await service?.prepare(config.agentSkills, goal, { where: 'card', key: place }, async rest => {
+				// (the user took a skill off when asked before the run)
+				const patch = { agentSkills: [...rest] };
+				if (where.node && !where.ticket) {
+					Object.assign(where.node.field, patch);
+					await this._patchNodeComponent(where.node.workflowUri, where.node.nodeId, cardId, patch);
+				} else if (freestyleCard && where.ticket) {
+					delete ticketConfig.agentSkills;
+					Object.assign(field, patch);
+					const folder = where.ticket.currentFolder ? await where.ticket.currentFolder() : where.ticket.folder;
+					if (folder) {
+						await this._patchFreestyleComponent(folder, cardId, patch);
+					}
+				} else {
+					ticketConfig.agentSkills = patch.agentSkills;
+				}
+			}) ?? 'skills can only be used in the desktop app.';
+			if (typeof ready === 'string') {
+				return notStarted(`AI Agent '${fieldLabel}' was not started: ${ready}`, true);
+			}
+			skills = ready;
 		}
 
 		const wsUri = where.workspaceUri;
@@ -7069,6 +7110,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				...(config.agentReadOnlyFolders.length ? { readOnlyFolders: config.agentReadOnlyFolders } : {}),
 				// CI-253: the workspace of the ticket (or the node) can always be read
 				readFolders: aiAgentReadFolders(config, wsFolder),
+				...(skills ? { skillFolders: skills.folders } : {}),
 				protectedFolders: await codingService.protectedFolders(),
 				permissions: config.agentTools,
 				keepEnvNames: config.agentKeepEnv,
@@ -7220,12 +7262,37 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
 			credentialId: config.targetCredentialId, providerId: config.targetProvider, modelId: config.targetModel, auto: config.agentAutoModel
 		}, cts.token);
+		// CI-321: the tickets of new issues get a card that can repair them, and are repaired when this run is over
+		const settingsNow = (): readonly [IAiAgentConfig, IAiAgentConfig] => [pickAiAgentConfig(where.node?.field ?? field), where.ticket ? ticketConfig : { ...ticketConfig, agentScope: config.agentScope }];
+		const repairPlace = async (): Promise<IRepairPlace | undefined> => {
+			const folder = await logPlace?.folder();
+			return wsUri && folder ? { workspace: wsUri, folder, ticket: resourceBasename(folder), card: String(field.id || fieldLabel) } : undefined;
+		};
+		const repairs = {
+			found: [] as IFoundIssue[], cameBack: [] as string[],
+			card: (p: IOtherProblem, f: IProblemFinder) => repairCardSettings(...settingsNow(), instructions, repairGoal(p, f, { goal, isRepair: isText })),
+			series: async () => {
+				const place = await repairPlace();
+				return place && await issueRepairs()?.seriesOf(place, where.callChain) || [];
+			}
+		};
 		// CI-254: every step goes into a log file next to the ticket (or the workflow) while the card runs
 		const logPlace = this._aiAgentRunLogPlace(field.id || fieldLabel, where);
 		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
 		let record: IAiAgentRunRecord;
 		let stopped = false;
+		let leave: (() => void) | undefined;
 		try {
+			// CI-321: never beside a repair that changes files in the same folders (Stop while it waits: the run ends as stopped)
+			leave = aiAgentLiveRuns.isRunning(where.cardKey) ? undefined : await issueRepairs()?.enterCard({
+				chain: where.callChain, by: where.ticket?.id ?? `"${fieldLabel}"`, folders: foldersCardChanges(config, wsFolder), isCancelled: () => cts.token.isCancellationRequested,
+				onWait: text => {
+					aiAgentLiveRuns.startWaits(where.cardKey, text ? { text, cancel: () => cts.cancel() } : undefined);
+					if (text) {
+						onMessage?.(text);
+					}
+				}
+			});
 			record = await runAiAgentCard({
 				credentials: services.credentials,
 				tools: services.tools,
@@ -7234,6 +7301,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-202: loaded on first use, so the runtime still loads without a window (headless ticket runs)
 				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token, undefined, this.instantiationService.invokeFunction(a => a.get(IHostService))),
 				persistGrant,
+				allowSkills: async changes => { await this.instantiationService.invokeFunction(a => a.get(ISkillsService)).allow(changes); },
 				...(mcp ? { mcp } : {}),
 				// CI-313: tickets for the problems that are not the task
 				...(wsUri && config.agentOtherProblems !== OTHER_PROBLEMS_OFF ? {
@@ -7247,7 +7315,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							}
 						}
 						return false;
-					})
+					}, repairs)
 				} : {}),
 				// CI-208: the ticket sources of {"copy": ...} values (loaded on first use: the engine imports this runtime)
 				copySources: { read: async source => (await this._copySourceReader()).read(source) },
@@ -7308,13 +7376,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				goal,
 				instructions,
 				// CI-283: (a card an AI set up can have a goal the AI wrote)
-				userWords: [templateConfig, ticketConfig].some(c => c.agentToolsGrantedBy?.length || c.limitsSetBy) ? [] : [config.agentGoal ?? '', config.agentInstructions ?? ''],
+				userWords: [templateConfig, ticketConfig].some(c => c.agentToolsGrantedBy?.length || c.limitsSetBy) ? [] : [isText ? '' : config.agentGoal ?? '', config.agentInstructions ?? ''],
 				// CI-209: card values come in through {card title} in the goal (effectiveAiAgentConfig turns an old list into those)
 				contextCards: [],
 				// CI-197: "Read memory" ticked: the memory list of the user and the workspace (the Agent Central block)
 				memoryBlock: aiAgentReadsMemory(config.agentTools) ? await this._aiAgentMemoryBlock(config.agentTools, wsCode, wsUri) : undefined,
 				// CI-199: the instruction.md of the workspace and of the ticket
 				instructionFiles: instructionFilesBlock(await readInstructionFiles(async p => (await this.fileService.readFile(URI.file(p))).value.toString(), wsFolder, where.ticket?.folder.fsPath)),
+				...(skills ? { skills } : {}),
 				chainTicketIds: callChainTicketIds(frames),
 				agentFramesOnChain: callChainAiAgentKeys(frames),
 				token: cts.token,
@@ -7335,6 +7404,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			stopped = record.stopReason === 'cancelled';
 		} finally {
 			mainWindow.clearInterval(poll);
+			leave?.();
 			// (Stop on the card ends the run itself: what goes on beside it, like the check above, ends with it)
 			cts.dispose(stopped);
 			// CI-257: also when the run failed before its end (nothing to do after a normal end)
@@ -7345,6 +7415,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		this.logService.info(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': ${summarizeAiAgentRun(record)}`);
 		runEnded = true;
 		const ticketValue = valueAfterRun(record);
+		const place = issueRepairs() && await repairPlace();
+		if (place) {
+			await issueRepairs()?.cardEnded(place, { chain: where.callChain, record, isOn: effectiveAiAgentConfig(...settingsNow()).agentFixNewIssues, made: repairs.found, cameBack: repairs.cameBack })
+				.catch(err => this.logService.warn(`[TicketWorkflowRuntime] The new issues of AI Agent '${fieldLabel}' are not repaired: ${err instanceof Error ? err.message : String(err)}`));
+		}
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
 	}
@@ -7367,7 +7442,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	private readonly _aiAgentGrantsAfterRun = new Map<string, ((ticketConfig: IAiAgentConfig, now: ReturnType<typeof effectiveAiAgentConfig>) => void)[]>();
 
 	/** CI-313: `folder`: the ticket of the card, or of the workflow of its node, where it is now. */
-	private _otherProblemsHost(place: string, card: { readonly id: string; readonly title: string }, workspace: URI, folder: (() => Promise<URI | undefined>) | undefined, isProtected: (folder: string) => Promise<boolean>): IOtherProblemsHost {
+	private _otherProblemsHost(place: string, card: { readonly id: string; readonly title: string }, workspace: URI, folder: (() => Promise<URI | undefined>) | undefined, isProtected: (folder: string) => Promise<boolean>, repairs?: IProblemRepairs & { readonly found: IFoundIssue[]; readonly cameBack: string[] }): IOtherProblemsHost {
 		const at = localTimeText(new Date());
 		let made: Promise<OtherProblemTickets> | undefined;
 		// (the ticket engine imports this runtime: loaded on first use)
@@ -7378,9 +7453,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				const now = await folder?.();
 				const path = now && relativePath(workspace, now);
 				return path ? store.find(path) : undefined;
-			}, at);
+			}, at, repairs);
 		})();
-		return { known: async () => (await tickets()).known(), save: async (problems, language) => (await tickets()).save(problems, language) };
+		return {
+			known: async () => (await tickets()).known(),
+			save: async (problems, language) => {
+				const host = await tickets(), record = await host.save(problems, language);
+				repairs?.found.push(...host.made.splice(0));
+				repairs?.cameBack.push(...host.cameBack.splice(0));
+				return record;
+			}
+		};
 	}
 
 	/** CI-254: where the log of an AI Agent card's run goes: below its ticket, or below the workflow of its node. */

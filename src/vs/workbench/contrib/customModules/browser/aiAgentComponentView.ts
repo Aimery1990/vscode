@@ -21,6 +21,8 @@ import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, CONTEXT_TOKENS_MIN, contextTokensOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.js';
+import { IRepairsView, issuesOutside } from '../../aiAgent/common/issueRepairs.js';
 import { IOtherProblemsRecord, IOtherProblemTicket, IProblemWithoutTicket, issueRemark, issuesTitle, OTHER_PROBLEMS_HERE, OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
 import { cardEffortLabel, ONE_AI_MODE } from '../../aiAgent/common/thinkingLevels.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
@@ -31,6 +33,9 @@ import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { FOLDER_ACCESS_EXPLAINED, folderAccessSelect } from '../../aiAgent/browser/folderAccessSelect.js';
 import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accLink, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accToggle, accToggleRow } from './componentCardStyles.js';
+import { drawSkillChips, ISkillPickHost, showSkillPicker, SKILLS_ICON } from '../../skills/browser/skillPicker.js';
+import type { ISkillsService } from '../../skills/common/skillsService.js';
+import { isSkillsNotUsed } from '../../skills/common/skillText.js';
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, callOfSteps, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -101,6 +106,15 @@ const OTHER_PROBLEMS_EXPLAINED: readonly string[] = [
 	'5. This works only with the thinking strength "One AI (Beta)".'
 ];
 const OTHER_PROBLEMS_FIELD = 'Create tickets for other problems under';
+/** CI-321 */
+const FIX_NEW_ISSUES = 'Fix new issues automatically';
+const FIX_NEW_ISSUES_EXPLAINED: readonly string[] = [
+	'1. Each new ticket gets an AI Agent card with the model, folders and permissions of this card, and with this switch on.',
+	'2. On: when this run is over, the new tickets are run one after another. What a repair finds is repaired after them. An issue is repaired only once.',
+	'3. Off: the new tickets stay. You run them when you want.',
+	'4. Your own runs go first: a repair waits for them, or stops for them and goes on afterwards.',
+	'5. "Stop" beside the list of issues ends the repair that is running and all that wait.'
+];
 
 const CONCURRENT_EXPLAINED: readonly string[] = [
 	'How many tasks of one run the agent works on at the same time, at most. A larger goal is split into tasks; tasks that do not wait for each other can run together.',
@@ -178,6 +192,10 @@ export interface IAiAgentConfigFormOptions {
 	readonly permissionHint?: IAiAgentPermissionHintHost;
 	/** CI-313: chooses the ticket the tickets for other problems go under; undefined: there is no workspace to choose from. */
 	readonly ticketChoice?: ITicketChoiceHost;
+	/** CI-210: the installed skills; undefined: this window has none to pick from. */
+	readonly skills?: ISkillsService;
+	/** CI-210: what "Allow for this card" is stored under; undefined: the card of a template. */
+	readonly skillPlace?: () => Promise<string | undefined>;
 }
 
 /** CI-313 */
@@ -205,6 +223,13 @@ interface IFieldInfo {
 function infoButton(info: IFieldInfo): HTMLButtonElement {
 	return accInfoButton(info.label, info.lines, { 'data-role': info.role });
 }
+
+const SKILLS_EXPLAINED: readonly string[] = [
+	'A skill teaches the agent a way of working: instructions, files and scripts. You add skills in the Skills view (the side bar), from GitHub or from a folder.',
+	'The agent gets only the skills you choose here. A run says which skill and which version it used.',
+	'A skill gives no permission: its scripts run like any other command, only with "Run commands", and only inside the folders the agent may use.',
+	'A skill that is not installed on this computer stops the card before it starts.'
+];
 
 function field(parent: HTMLElement, label: string, hint?: string, info?: IFieldInfo): HTMLElement {
 	const box = append(parent, $('div.ai-agent-field', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
@@ -421,6 +446,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	goal.placeholder = fb.agentGoal ? `${fb.agentGoal}\n(template)` : 'What should the agent do, and when is it done? You can use {variables}.';
 	goal.readOnly = ro;
 	attachVoiceInput(goal); // CI-224: talk instead of typing
+	if (config.agentGoalBy) {
+		append(goalBox, $('div.ai-agent-goal-by', { style: HINT_STYLE }, 'Written by Any Agent from the issue another card found. {names} in it are text: nothing is filled in.'));
+	}
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
 	goal.onchange = () => askPermissionHint();
 	// CI-209: the same "+ {Title}" insert chips as the AI Prompt card, right under the goal (UI-183: shared with the rules)
@@ -681,6 +709,40 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	}
 	scopeSelect.disabled = ro;
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
+
+	// CI-210: "Skills": only the picked ones reach the agent
+	if (options.skills) {
+		const service = options.skills;
+		const skillsBox = field(root, 'Skills', undefined, { label: 'About skills', role: 'ai-agent-skills-info', lines: () => SKILLS_EXPLAINED });
+		const chips = $('div.skill-chips.ai-agent-skill-chips');
+		const choose = accButton('Choose Skills', 'secondary', { small: true, icon: SKILLS_ICON, className: 'ai-agent-skills-choose' });
+		choose.disabled = ro;
+		append(skillsBox, $('div.ai-agent-skills-row', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }, choose, chips));
+		const host: ISkillPickHost = {
+			service,
+			place: async () => ({ where: 'card', key: await options.skillPlace?.() }),
+			picked: () => config.agentSkills ?? fb.agentSkills ?? [],
+			pick: refs => {
+				config.agentSkills = [...refs];
+				drawChips();
+				emit('agentSkills');
+			}
+		};
+		const drawChips = () => drawSkillChips(chips, host, { readOnly: ro });
+		choose.onclick = e => { e.preventDefault(); showSkillPicker(choose, host); };
+		drawChips();
+		let shown = false;
+		const listener = service.onDidChange(() => {
+			// (the form is thrown away without a word when it is drawn again)
+			shown ||= skillsBox.isConnected;
+			if (shown && !skillsBox.isConnected) {
+				listener.dispose();
+			} else {
+				drawChips();
+			}
+		});
+		void service.whenLoaded();
+	}
 
 	// CI-188: "Folders the agent may use" (shown when Files or Commands is ticked)
 	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders. The workspace folder of the ticket can always be read.', { label: 'About the folders', role: 'ai-agent-folders-info', lines: () => ['Files and commands work only inside these folders. Files that likely hold secrets (.env, keys) are never used.', FOLDER_ACCESS_EXPLAINED, 'The agent can always read the workspace folder of its ticket, also when it is not ticked: files with "Read files", and commands that only read. Private memories there stay closed. It asks you before it changes files there.', 'Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.', ENV_EXPLAINED] });
@@ -1016,6 +1078,11 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// 6c. CI-313: where the tickets for problems that are not the task go
 	const problemsBox = field(root, OTHER_PROBLEMS_FIELD, undefined, { label: 'About tickets for other problems', role: 'ai-agent-other-problems-info', lines: () => OTHER_PROBLEMS_EXPLAINED });
 	const problemsSelect = select(problemsBox, 'ai-agent-other-problems-select', OTHER_PROBLEMS_FIELD);
+	const fixToggle = accToggle({
+		checked: config.agentFixNewIssues ?? fb.agentFixNewIssues ?? AI_AGENT_DEFAULTS.agentFixNewIssues, ariaLabel: FIX_NEW_ISSUES, className: 'ai-agent-fix-issues-toggle', disabled: ro,
+		onChange: on => { config.agentFixNewIssues = on; emit('agentFixNewIssues'); }
+	});
+	append(problemsBox, $('div.ai-agent-fix-issues', { style: 'display: flex; align-items: center; gap: 4px; margin-top: 4px;' }, accToggleRow(FIX_NEW_ISSUES, fixToggle), infoButton({ label: 'About fixing new issues', role: 'ai-agent-fix-issues-info', lines: () => FIX_NEW_ISSUES_EXPLAINED })));
 	const CHOOSE = 'choose';
 	let chosenTitle = '';
 	refreshOtherProblems = () => {
@@ -1034,6 +1101,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const usable = (config.agentEffort ?? fb.agentEffort ?? AI_AGENT_DEFAULTS.agentEffort) === ONE_AI_MODE;
 		problemsSelect.disabled = ro || !usable;
 		problemsSelect.title = usable ? '' : `Works only with the thinking strength "${cardEffortLabel(ONE_AI_MODE)}".`;
+		const why = !usable ? problemsSelect.title : place === OTHER_PROBLEMS_OFF ? `"${OTHER_PROBLEMS_FIELD}" is "Do not create": there is no ticket to repair.` : '';
+		fixToggle.element.disabled = ro || !!why;
+		fixToggle.element.title = why || FIX_NEW_ISSUES;
 	};
 	const loadChosenTitle = () => {
 		const place = config.agentOtherProblems ?? fb.agentOtherProblems;
@@ -1100,6 +1170,8 @@ export interface IAiAgentRunViewState {
 	readonly running: boolean;
 	/** UI-218: Run / Continue was pressed, the run has not started yet (`running` is true too). */
 	readonly starting?: boolean;
+	/** CI-321: ... and what it waits for before it starts. */
+	readonly startWaits?: string;
 	/** UI-218: the last start failed before there was a run: the error as it came. */
 	readonly startError?: string;
 	/** CI-202: the permission request the running run waits on (shown with its buttons; status "Waiting for your permission"). */
@@ -1162,6 +1234,14 @@ export interface IAiAgentRunViewState {
 	readonly runList?: IRunListSource;
 	/** UI-211: a running continued run: the steps of the rounds before this one. */
 	readonly earlierSteps?: number;
+	/** CI-321: how the repairs of the issues it found stand. */
+	readonly repairs?: { readonly view: IRepairsView; readonly stop: () => void; readonly goOn: () => void };
+}
+
+/** CI-321: the repairs of the card on `place`, for its run view. */
+export function repairsOf(place: IRepairPlace | undefined): Pick<IAiAgentRunViewState, 'repairs'> {
+	const repairs = place && issueRepairs(), view = repairs?.viewOf(place!);
+	return repairs && view ? { repairs: { view, stop: () => { void repairs.stop(place!); }, goOn: () => { void repairs.goOn(place!); } } } : {};
 }
 
 /** CI-284: what a run going on or the last one was not allowed because nobody answered (kept until the card runs again). */
@@ -1299,12 +1379,7 @@ function issuesPart(view: IRunView, found: IOtherProblemsRecord): HTMLElement {
 	const box = $('div.ai-agent-issues');
 	const issue = (host: HTMLElement, { t, ticket }: { readonly t: IProblemWithoutTicket; readonly ticket?: IOtherProblemTicket }) => {
 		if (ticket) {
-			const open = () => view.onOpen?.({ kind: 'created', id: ticket.id, title: ticket.title, open: 'ticket', target: ticket.path, tool: '' });
-			const link = append(host, view.onOpen ? $('a.ai-agent-issue-open', { role: 'button', tabindex: '0', title: OPEN_TITLES.ticket, 'data-ticket': ticket.id }, ticket.id) : $('span', undefined, ticket.id));
-			if (view.onOpen) {
-				link.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); open(); };
-				link.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); open(); } };
-			}
+			append(host, issueLink(view, ticket));
 		}
 		append(host, $('span', undefined, `${ticket ? ' ' : ''}${t.title}`));
 		const remark = issueRemark(found, t);
@@ -1323,6 +1398,80 @@ function issuesPart(view: IRunView, found: IOtherProblemsRecord): HTMLElement {
 		append(box, $('div.ai-agent-issues-note', undefined, note));
 	}
 	return box;
+}
+
+/**
+ * CI-321: the issues with how their repairs stand. The part keeps its height whatever happens in it, and a list that grows
+ * or changes scrolls inside: nothing below it moves.
+ */
+function repairsPart(view: IRunView, found: IOtherProblemsRecord | undefined): IKeyedPart {
+	return {
+		key: 'repairs', sig: '', create: () => {
+			// (the same buttons as the card's own)
+			const button = (label: string, icon: ThemeIcon, className: string, title: string, press: () => void) => {
+				const b = accButton(label, 'secondary', { icon, className, attrs: { title, 'aria-label': `${label} the repairs` } });
+				b.onclick = e => {
+					e.preventDefault();
+					e.stopPropagation();
+					press();
+				};
+				return b;
+			};
+			return $('div.ai-agent-issues.ai-agent-repairs', undefined,
+				$('div.ai-agent-repairs-head', undefined, $('span.ai-agent-issues-title'), $('span.ai-agent-repairs-now', { role: 'status' }),
+					button('Stop', Codicon.debugStop, 'ai-agent-repairs-stop', 'Stop the repair that is running and all that wait', () => view.state.repairs?.stop()),
+					button('Continue', Codicon.debugContinue, 'ai-agent-repairs-continue', 'Go on with the repairs that are left, one after another', () => view.state.repairs?.goOn())), $('div.ai-agent-repairs-list', undefined, $('div.ai-agent-repairs-pause'), $('div.ai-agent-repairs-rows')));
+		}, update: el => {
+			const repairs = view.state.repairs?.view;
+			const [title, now, stop, goOn] = el.firstElementChild!.children, [why, list] = el.lastElementChild!.children;
+			if (!repairs) {
+				return;
+			}
+			setText(title, `New issue${repairs.rows.length > 1 ? 's' : ''} found:`);
+			setText(now, repairs.now ?? '');
+			(stop as HTMLElement).style.display = repairs.canStop ? '' : 'none';
+			(goOn as HTMLElement).style.display = repairs.canGoOn && !repairs.canStop ? '' : 'none';
+			const row = (id: string, path: string, words: string, state: string, text: string): IKeyedPart => ({
+				key: id || text, sig: JSON.stringify([id, text]), row: true,
+				create: () => $('div.ai-agent-repair', undefined, $('span.ai-agent-repair-state'), ...(id ? [issueLink(view, { id, path, title: text }), ' '] : []), $('span.ai-agent-repair-title', { title: text }, text)),
+				update: r => {
+					r.setAttribute('data-state', state);
+					setText(r.firstElementChild!, words);
+					r.firstElementChild!.setAttribute('title', state === 'came_back' ? 'It was repaired, and a later run saw it again. It is not repaired a second time: look at it yourself.' : words);
+				}
+			});
+			const { pause } = repairs;
+			drawKeyed(why as HTMLElement, pause ? [stillBy('pause', pause, host => renderErrorBox(host, pause.sentence, pause.original, view.copy))] : []);
+			drawKeyed(list as HTMLElement, [
+				...repairs.rows.map(r => {
+					const t = found?.tickets.find(x => x.id === r.ticket);
+					return row(r.ticket, r.path, r.words, r.state, `${r.title}${t?.byThisRun ? ' (caused by this run)' : ''}`);
+				}),
+				...(found ? issuesOutside(found, repairs).map(t => row(t.id, t.path, 'Found again', 'known', `${t.title}${t.byThisRun ? ' (caused by this run)' : ''}`)) : []),
+				...(found?.noTicket ?? []).map(t => row('', '', 'No ticket', 'known', t.title)),
+				...(found?.notes ?? []).map((note, i) => still(`note${i}`, note, () => $('div.ai-agent-issues-note', undefined, note)))
+			]);
+		}
+	};
+}
+
+function issueLink(view: IRunView, ticket: Pick<IOtherProblemTicket, 'id' | 'path' | 'title'>): HTMLElement {
+	if (!view.onOpen) {
+		return $('span', undefined, ticket.id);
+	}
+	const link = $('a.ai-agent-issue-open', { role: 'button', tabindex: '0', title: OPEN_TITLES.ticket, 'data-ticket': ticket.id }, ticket.id);
+	const open = (ev: Event) => {
+		ev.preventDefault();
+		ev.stopPropagation();
+		view.onOpen?.({ kind: 'created', id: ticket.id, title: ticket.title, open: 'ticket', target: ticket.path, tool: '' });
+	};
+	link.onclick = open;
+	link.onkeydown = ev => {
+		if (ev.key === 'Enter' || ev.key === ' ') {
+			open(ev);
+		}
+	};
+	return link;
 }
 
 function showAllPart(view: IRunView, kind: string, count: number, open: boolean): IKeyedPart {
@@ -1857,6 +2006,8 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 	const parts: IKeyedPart[] = [
 		...(!state.running && state.startError !== undefined ? [stillBy('startError', state.startError, host => renderErrorBox(host, 'The AI Agent could not be started. Please try again.', state.startError))] : []),
 		...(interrupted ? [still('interrupted', job === 'shown', () => interruptedNote(interrupted, !!rec, job === 'shown'))] : []),
+		// CI-210: the answer was made without the skills of the card: not only in the closed notes
+		...(rec?.notices ?? []).filter(isSkillsNotUsed).map(n => still('skills not used', n, () => $('div.ai-agent-skills-not-used', { role: 'status', style: 'font-size: 12.5px; line-height: 1.45;' }, n))),
 		// 1. Answer (the AI Prompt card's output section)
 		{ key: 'answer', sig: '', create: () => accSection('acc-output-section ai-agent-answer-box'), update: section => drawAnswerSection(view, section, rec) }
 	];
@@ -1913,7 +2064,7 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 function notesPart(view: IRunView, rec: IAiAgentRunRecord | undefined): IKeyedPart[] {
 	const { state } = view;
 	const usedSettings = state.running ? state.usedSettings : rec?.usedSettings;
-	const notes = state.running ? state.notices : (rec?.notices ?? []);
+	const notes = state.running ? state.notices : (rec?.notices ?? []).filter(n => !isSkillsNotUsed(n));
 	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
 	const toAllow = [...(state.running ? state.leftOut ?? [] : []), ...state.notAllowed ?? []];
 	const count = (usedSettings ? 1 : 0) + notes.length + toAllow.length;
@@ -2028,10 +2179,10 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	const inJob = toLook.length > 0 && looksAreInJob(view, rec);
 	const looks = !inJob && view.kept.opened.has('look');
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob, hasFailed, rec && aiAgentRunStatus(rec).label], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.startWaits, !!state.permissionRequest, !!state.reach, toLook.length, looks, inJob, hasFailed, rec && aiAgentRunStatus(rec).label], () => {
 		let statusPill: HTMLElement;
 		if (state.starting) {
-			statusPill = accPill('Starting', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
+			statusPill = accPill(state.startWaits ? 'Waiting' : 'Starting', state.startWaits ? 'warning' : 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
 		} else if (state.running && state.permissionRequest) {
 			statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
 		} else if (state.running && state.reach) {
@@ -2051,16 +2202,18 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		return accSectionHeader(state.running && !state.starting ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill, ...(toLook.length ? [lookButton(view, toLook.length, inJob)] : [])], aside: [view.format.button] })[0];
 	})];
 	const issues = rec?.otherProblems;
-	if (issues) {
+	if (state.repairs) {
+		parts.push(repairsPart(view, issues));
+	} else if (issues) {
 		parts.push(still('issues', issues, () => issuesPart(view, issues)));
 	}
 	if (looks && toLook.length) {
 		parts.push(still('look', toLook, () => $('ul.ai-agent-look-list', undefined, ...toLook.map(x => $('li', undefined, x)))));
 	}
 	if (state.running || rec) {
-		const statusText = state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
+		const statusText = state.startWaits ?? (state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
 			? `${state.job || state.step || state.toolCalls ? '' : `${GETTING_READY} · `}${formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0, earlierSteps: state.earlierSteps })}`
-			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'}${thisRoundCalls(rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${durationText(Math.round(rec!.durationMs / 1000) * 1000)} · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
+			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'}${thisRoundCalls(rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${durationText(Math.round(rec!.durationMs / 1000) * 1000)} · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`);
 		parts.push({
 			key: 'status', sig: '', create: () => {
 				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px;` });
@@ -2126,7 +2279,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		});
 	}
 	parts.push({
-		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json, !!state.starting, view.job === 'shown' && !state.running]), create: () => {
+		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json, !!state.starting, !!state.startWaits, view.job === 'shown' && !state.running]), create: () => {
 			const answerWrap = $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' });
 			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 			view.format.release();
@@ -2152,7 +2305,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 					copy.style.cssText += 'position: absolute; top: 6px; right: 6px;';
 				}
 			} else if (state.running) {
-				append(box, accOutputPlaceholder(state.starting ? 'The agent is starting. The answer appears here when it is done.' : 'The agent is working. The answer appears here when it is done.'));
+				append(box, accOutputPlaceholder(state.startWaits ? 'The agent has not started yet. The answer appears here when it is done.' : state.starting ? 'The agent is starting. The answer appears here when it is done.' : 'The agent is working. The answer appears here when it is done.'));
 			} else if (rec) {
 				append(box, accOutputPlaceholder(done ? 'The agent gave an empty answer.' : 'No answer: the run did not finish. See the error above.'));
 			} else {

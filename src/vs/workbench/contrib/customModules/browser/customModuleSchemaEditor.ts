@@ -8,6 +8,7 @@ import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
 import { runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
 import { CodeWindow, mainWindow } from '../../../../base/browser/window.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.js';
 import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { componentTypeTag } from '../common/componentRegistry.js';
@@ -110,8 +111,10 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
+import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, renderAiAgentConfigForm, renderAiAgentRunView, repairsOf } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
+import { ISkillsService } from '../../skills/common/skillsService.js';
+import { skillPlaceOfNode } from '../../skills/common/skillText.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
@@ -4810,6 +4813,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)).forWorkspace(() => this._agentMapWorkspace()),
 							// CI-196: the permission hint, judged by meaning
 							permissionHint: permissionHintHost(this._instantiationService),
+							// CI-210
+							skills: this._instantiationService.invokeFunction(accessor => accessor.get(ISkillsService)),
+							skillPlace: async () => {
+								const input = this.input instanceof CustomModuleSchemaEditorInput ? this.input : undefined;
+								const card = field.id || field.label;
+								const workflow = isFlowchartNodeMode ? input?.workflowUriProvider?.() : undefined;
+								return workflow && input?.nodeId ? skillPlaceOfNode(workflow, input.nodeId, card) : input?.skillPlace?.(card);
+							},
 							// CI-313: a template is for many workspaces, so only the card of a node can name a ticket
 							...(isFlowchartNodeMode ? { ticketChoice: this._instantiationService.invokeFunction(accessor => oneTicketChoice(new TicketRelationOps(accessor.get(IFileService), accessor.get(IWorkspacesExplorerService)), async () => { const root = await this._agentMapWorkspace(); return { root: root ? URI.file(root) : undefined }; }, 'Create tickets under')) } : {})
 						});
@@ -4834,6 +4845,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// AI-07: the job of a run is in its log
 					const nodeWorkflowUri = isFlowchartNodeMode ? schemaInput?.workflowUriProvider?.() : undefined;
 					const logFolder = nodeWorkflowUri && runLogFolderOfWorkflow(nodeWorkflowUri);
+					// CI-321: the repairs of the issues it found
+					const nodeRepairs: IRepairPlace | undefined = logFolder && schemaInput?.workspaceUri ? { workspace: URI.parse(schemaInput.workspaceUri.toString()), folder: logFolder, ticket: logFolder.path.split('/').pop()!, card: String(field.id || field.label) } : undefined;
 					const nodeRunState = (): IAiAgentRunViewState => {
 						const maxSteps = shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template);
 						const place = { title: field.label || field.id, current: nodeRunState, logFolder, format: { host: this._outputFormat, card: this._outputFormatCard(field) }, ...(nodeRunList ? { openLog: () => { void nodeRunList?.open(); }, runList: nodeRunList } : {}) };
@@ -4851,12 +4864,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					};
 					const drawNodeRun = (runList = nodeRunList) => {
 						nodeRunList = runList;
-						renderAiAgentRunView(nodeRunMount, nodeRunState(), text => {
+						renderAiAgentRunView(nodeRunMount, { ...nodeRunState(), ...repairsOf(nodeRepairs) }, text => {
 							this._clipboardService.writeText(text);
 							this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 						});
 					};
 					drawNodeRun();
+					if (nodeRepairs) {
+						const repaired: IDisposable | undefined = issueRepairs()?.onDidChange(folder => {
+							if (!nodeRunMount.isConnected) {
+								repaired?.dispose();
+							} else if (folder === logFolder?.fsPath) {
+								drawNodeRun();
+							}
+						});
+					}
 					// CI-202: a run of this node that waits for the user's permission shows its request here too
 					const nodeId = this.input instanceof CustomModuleSchemaEditorInput && isFlowchartNodeMode ? this.input.nodeId : undefined;
 					if (nodeId) {

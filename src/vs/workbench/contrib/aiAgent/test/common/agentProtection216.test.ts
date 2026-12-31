@@ -90,6 +90,9 @@ suite('CI-216 protected locations, grants and the PIN', () => {
 	test('built-in locations (CI-217: .ssh, .env, keys, credentials and cloud keys ask with the PIN; only the keychain never)', () => {
 		const id = (p: string, f = mac) => builtInProtectedOf(normalizeLocation(p, f)!, f)?.id;
 		assert.strictEqual(id('~/.anyagent/memory/x.md'), 'builtin:anyagent');
+		// CI-210: the installed skills are no secret, but the user is asked before they are read; the way there is no way out
+		const skills = (path: string, forAccess: boolean) => builtInProtectedOf(normalizeLocation(path, mac)!, mac, forAccess)?.id;
+		assert.deepStrictEqual([skills('~/.anyagent/skills/pdf/SKILL.md', true), skills('~/.anyagent/skills/pdf/SKILL.md', false), skills('~/.anyagent/skills/../memory/x', false), skills('~/.anyagent/skills2/x', false)], ['builtin:anyagent', undefined, 'builtin:anyagent', 'builtin:anyagent']);
 		assert.strictEqual(id('~/Library/Application Support/Google/Chrome/Default/Cookies'), 'builtin:browser');
 		assert.strictEqual(id('~/.mozilla/firefox/x', linux), 'builtin:browser');
 		assert.strictEqual(id('~/repos/app/src'), undefined);
