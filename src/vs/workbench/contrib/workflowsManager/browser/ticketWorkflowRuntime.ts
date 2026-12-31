@@ -12,6 +12,7 @@ import { IAiRunLimit, ILimitedStart, limitedStart, limitsOfTicketRuns, withLimit
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IMcpToolsService } from '../../aiAgent/browser/mcpToolsService.js';
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
+import { skillPlaceOfCard, skillPlaceOfNode } from '../../skills/common/skillText.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
 import { IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
@@ -7031,7 +7032,25 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			} catch {
 				service = undefined;
 			}
-			const ready = await service?.prepare(config.agentSkills, goal, 'card') ?? 'skills can only be used in the desktop app.';
+			const cardId = String(field.id || fieldLabel);
+			const place = where.ticket ? skillPlaceOfCard(where.workspaceUri?.fsPath, where.ticket.folder.fsPath, cardId) : where.node ? skillPlaceOfNode(where.node.workflowUri, where.node.nodeId, cardId) : undefined;
+			const ready = await service?.prepare(config.agentSkills, goal, { where: 'card', key: place }, async rest => {
+				// (the user took a skill off when asked before the run)
+				const patch = { agentSkills: [...rest] };
+				if (where.node && !where.ticket) {
+					Object.assign(where.node.field, patch);
+					await this._patchNodeComponent(where.node.workflowUri, where.node.nodeId, cardId, patch);
+				} else if (freestyleCard && where.ticket) {
+					delete ticketConfig.agentSkills;
+					Object.assign(field, patch);
+					const folder = where.ticket.currentFolder ? await where.ticket.currentFolder() : where.ticket.folder;
+					if (folder) {
+						await this._patchFreestyleComponent(folder, cardId, patch);
+					}
+				} else {
+					ticketConfig.agentSkills = patch.agentSkills;
+				}
+			}) ?? 'skills can only be used in the desktop app.';
 			if (typeof ready === 'string') {
 				return notStarted(`AI Agent '${fieldLabel}' was not started: ${ready}`, true);
 			}
@@ -7282,6 +7301,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-202: loaded on first use, so the runtime still loads without a window (headless ticket runs)
 				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token, undefined, this.instantiationService.invokeFunction(a => a.get(IHostService))),
 				persistGrant,
+				allowSkills: async changes => { await this.instantiationService.invokeFunction(a => a.get(ISkillsService)).allow(changes); },
 				...(mcp ? { mcp } : {}),
 				// CI-313: tickets for the problems that are not the task
 				...(wsUri && config.agentOtherProblems !== OTHER_PROBLEMS_OFF ? {

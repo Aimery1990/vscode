@@ -4,8 +4,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ISkillRecord } from '../../../../../platform/skills/common/skills.js';
-import { describeSkill, findSkill, ISkillForRun, licenseText, missingSkillsText, READ_SKILL_TOOL, skillBody, skillCommand, skillFilePart, skillRef, skillSet, skillsNotUsedText, skillsPrompt, skillsUsedText } from '../../common/skillText.js';
+import { isSkillAllowed, ISkillRecord } from '../../../../../platform/skills/common/skills.js';
+import { allowancesOf, describeSkill, findSkill, ISkillForRun, licenseText, missingSkillsText, READ_SKILL_TOOL, skillBody, skillCommand, skillFilePart, skillPlaceOfCard, skillRef, skillSet, skillsPrompt, skillsUsedText } from '../../common/skillText.js';
 
 suite('CI-210 skills as text', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -60,14 +60,26 @@ suite('CI-210 skills as text', () => {
 	});
 
 	test('the skills of a run are closed until the user allowed them', async () => {
-		const set = skillSet([run('pdf', 'BODY'), run('docx', 'BODY')], '', 'card', async () => ({ text: 'FILE' }));
+		const open = { allowed: () => false, read: async (list: readonly ISkillForRun[]) => ({ text: list.map(s => s.record.id).join() }), store: async () => { } };
+		const set = skillSet([run('pdf', 'BODY'), run('docx', 'BODY')], '', 'card', open);
 		const folders = set.folders;
-		assert.deepStrictEqual([set.prompt.includes('BODY'), set.prompt.includes('About pdf'), folders.length, (await set.read({ skill: 'pdf' })).isError, set.places], [false, false, 0, true, ['/s/pdf', '/s/docx']]);
-		set.allow();
-		assert.deepStrictEqual([set.prompt.includes('BODY'), folders, (await set.read({ skill: 'pdf' })).text], [true, ['/s/pdf', '/s/docx'], 'FILE']);
-		assert.strictEqual(skillsNotUsedText(set.labels, false), 'Not used: the skills "pdf" (from github.com/abc/skills/pdf), "docx" (from github.com/abc/skills/docx). You did not allow the AI to read them, so the AI worked without them.');
-		const only = (path: string) => skillSet([{ ...run('pdf', 'x'), files: [{ path: 'SKILL.md', size: 1 }, { path, size: 1 }] }], '', 'chat', async () => ({ text: '' })).needsTools;
+		assert.deepStrictEqual([set.prompt.includes('BODY'), set.prompt.includes('About pdf'), folders.length, (await set.read({ skill: 'pdf' })).isError, set.toAsk.map(q => q.id)], [false, false, 0, true, ['pdf', 'docx']]);
+		await set.decide({ pdf: 'here' });
+		assert.deepStrictEqual([set.prompt.includes('BODY'), set.prompt.includes('docx'), folders, (await set.read({ skill: 'pdf' })).text, set.toAsk, set.notUsed], [true, false, ['/s/pdf'], 'pdf', [], undefined]);
+		const nobody = skillSet([run('pdf', 'BODY')], '', 'chat', open);
+		await nobody.decide(undefined);
+		assert.deepStrictEqual([nobody.prompt.includes('do not look for the files another way'), nobody.used, nobody.notUsed], [true, '', 'Not used: the skill "pdf" (from github.com/abc/skills/pdf). Nobody answered whether the AI may read it, so the AI worked without it.']);
+		const only = (path: string) => skillSet([{ ...run('pdf', 'x'), files: [{ path: 'SKILL.md', size: 1 }, { path, size: 1 }] }], '', 'chat', { ...open, allowed: () => true }).needsTools;
 		assert.deepStrictEqual([only('LICENSE.txt'), only('scripts/a.py')], [false, true]);
+	});
+
+	test('what is stored for an answer, and where it counts', () => {
+		assert.deepStrictEqual(allowancesOf({ a: 'always', b: 'here', c: 'remove' }, 'chat:1'), [{ id: 'a', allow: true }, { id: 'b', place: 'chat:1', allow: true }]);
+		assert.deepStrictEqual(allowancesOf({ b: 'here' }, undefined), []);
+		const here = skillPlaceOfCard('/w', '/w/A-0001/A-0002', 'ai');
+		assert.deepStrictEqual([skillPlaceOfCard('/w/', '/w/A-0002/', 'ai') === here, skillPlaceOfCard('/w', '/w/A-0003', 'ai') === here, skillPlaceOfCard('/other', '/other/A-0002', 'ai') === here], [true, false, false]);
+		assert.deepStrictEqual([{}, { always: true }, { places: ['chat:1'] }, { places: ['chat:2'] }].map(allowed => isSkillAllowed({ allowed }, 'chat:1')), [false, true, true, false]);
+		assert.deepStrictEqual([isSkillAllowed({}, undefined), isSkillAllowed({ allowed: { places: [] } }, undefined)], [false, false]);
 	});
 
 	test('a long file comes in parts', () => {

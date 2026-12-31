@@ -114,6 +114,9 @@ export class SkillsView extends ViewPane {
 				button(state.files ? 'Hide' : 'View', () => this.view(s, state)),
 				button('Check for update', () => this.check(s, state)),
 				button('Remove', () => this.remove(s, state))));
+		if (s.allowed?.always) {
+			append(card, $('div.skill-allowed', undefined, $('span.skill-facts', undefined, 'Always allowed: any chat or card may use it without a question.'), button('Ask Again', () => this.skillsService.allow([{ id: s.id, allow: false }]))));
+		}
 		if (state.said) {
 			append(card, $('div.skill-said', { 'data-state': state.said.kind, role: 'status' }, state.said.text));
 		}

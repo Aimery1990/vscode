@@ -31,7 +31,7 @@ import { AGENT_CODING_COMPACTION, changesWholeFile, codingGuidance, codingToolsF
 import { withBlockClosed } from '../../aiAgent/common/codeBlock.js';
 import { WATCHED_FILES_MAX } from '../../aiAgent/common/fileProgress.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { ASK_PERMISSION_GUIDANCE, countdownText, countsDown, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, buildOnceRequest, buildSkillRequest, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, countdownText, countsDown, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, buildOnceRequest, buildSkillRequest, skillChoicesOf, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
 import { typedPart, withUserWords } from '../../aiAgent/common/userSaid.js';
@@ -46,8 +46,8 @@ import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
 import { IMcpToolSet, IMcpToolsService, NO_MCP_TOOLS } from '../../aiAgent/browser/mcpToolsService.js';
 import { SkillCommandMenu } from '../../skills/browser/skillCommands.js';
-import { drawSkillChips, ISkillPickHost, showSkillPicker } from '../../skills/browser/skillPicker.js';
-import { findSkill, parseSkillRef, READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillCommand, skillRef, skillsNotUsedText } from '../../skills/common/skillText.js';
+import { drawSkillChips, ISkillPickHost, pickSkills, showSkillPicker } from '../../skills/browser/skillPicker.js';
+import { findSkill, parseSkillRef, READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillCommand, skillPlaceOfChat } from '../../skills/common/skillText.js';
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
@@ -5904,19 +5904,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const command = skillCommand(service.skills, text);
 			if (command || /^\/skills$/.test(text)) {
 				text = command?.rest ?? '';
-				if (command) {
-					const host = this.skillPickHost();
-					const picked = host.picked();
-					if (!picked.some(ref => findSkill(service.skills, ref)?.id === command.skill.id)) {
-						host.pick([...picked, skillRef(command.skill)]);
-					}
-				}
 				if (this.inputField) {
 					this.inputField.value = text;
 					this.inputField.dispatchEvent(new Event('input', { bubbles: true }));
 				}
 				if (!command) {
 					this.openSkillPicker();
+				} else if (!await pickSkills(this.skillPickHost(), [command.skill])) {
+					// (not allowed: the message stays in the input box)
+					return;
 				}
 				if (!text) {
 					return;
@@ -6725,7 +6721,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					const key = registerNotAllowed({
 						request,
 						allow: async () => {
-							if (request.mcp && !request.mcp.reads) {
+							if (request.skills) {
+								await this.skillsService.allow(request.skills.map(s => ({ id: s.id, allow: true })));
+							} else if (request.mcp && !request.mcp.reads) {
 								this.instantiationService.invokeFunction(x => x.get(IMcpToolsService)).allowAlways(request);
 							} else if (!(await service.applySharedAnswer(request, { answer: 'always' }))) {
 								await service.applyCentralAnswer(request, { answer: 'always' });
@@ -7820,15 +7818,24 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return {
 			service: this.skillsService,
 			picked: () => this.pickedSkills(this.currentSessionId),
-			pick: refs => {
-				const session = this.getOrCreateCurrentSession();
-				session.skills = refs.length ? [...refs] : undefined;
-				if (hasChatMessages(session)) {
-					this.saveSessions(this.sessions, session.id);
-				}
-				this.renderSkillChips();
-			}
+			pick: refs => this.setPickedSkills(this.chatOnScreen(), refs),
+			place: async () => ({ where: 'chat', key: skillPlaceOfChat(this.chatOnScreen().id) })
 		};
+	}
+
+	/** (getOrCreateCurrentSession opens the chat that was used last instead of a new, empty one) */
+	private chatOnScreen(): IChatSessionRecord {
+		return this.sessions.find(x => x.id === this.currentSessionId) ?? this.getOrCreateCurrentSession();
+	}
+
+	private setPickedSkills(session: IChatSessionRecord | undefined, refs: readonly string[]): void {
+		if (session) {
+			session.skills = refs.length ? [...refs] : undefined;
+			if (hasChatMessages(session)) {
+				this.saveSessions(this.sessions, session.id);
+			}
+			this.renderSkillChips();
+		}
 	}
 
 	private renderSkillChips(): void {
@@ -8478,37 +8485,40 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	/** CI-210: the skills of a chat for one answer (undefined: it has none). */
 	private async chatSkills(chatId: string | undefined, said: string): Promise<ISkillSet | undefined> {
 		const refs = this.pickedSkills(chatId);
-		const set = refs.length ? await this.skillsService.prepare(refs, said, 'chat') : undefined;
+		const set = refs.length ? await this.skillsService.prepare(refs, said, { where: 'chat', key: chatId ? skillPlaceOfChat(chatId) : undefined }, rest => this.setPickedSkills(this.sessions.find(x => x.id === chatId), rest)) : undefined;
 		if (typeof set === 'string') {
 			throw new Error(`The message was not sent: ${set}`);
 		}
 		return set;
 	}
 
-	/** CI-210: before an answer: nothing of a skill goes to the AI before the user allowed it, each time anew; without an OK it answers without them. */
+	/** CI-210: before an answer: asks about the picked skills nobody was asked about yet; without an answer it goes on without them. */
 	private async askForSkills(skills: ISkillSet, options: Parameters<CenteredChatWidget['executeLlmStreamRequest']>[0], queue: AskQueue, shown: AgentCentralAnswerText, hasTools: boolean): Promise<void> {
 		const { extras, chatSessionId } = options;
-		const token = options.cancellationTokenSource.token;
-		const { labels, places } = skills;
-		const request = buildSkillRequest({ id: generateUuid(), key: `central:${chatSessionId}`, asker: 'central', who: 'Agent Central', skills: labels, folders: places });
-		const a: IPermissionAnswer = extras?.permissionHost && chatSessionId ? await this.askWithCountdown({
-			queue, host: extras.permissionHost,
-			onWait: waiting => extras.onPermissionWait?.(waiting),
-			onAlone: (r, answer) => { const line = decidedAloneLine(r, answer); if (line) { (extras.decidedAlone ??= []).push(line); } }
-		}, request, token) : { answer: 'timeout', waitedSec: 0 };
-		if (a.answer === 'cancelled') {
-			return;
-		}
-		const lines = [`**Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`];
-		if (!isAllowAnswer(a)) {
-			lines.push(skillsNotUsedText(labels, a.answer === 'timeout'));
-		} else {
-			skills.allow();
-			if (!hasTools && skills.needsTools) {
-				lines.push('With thinking on Quick, the AI cannot open the other files of a skill or run its scripts. Choose Standard for that.');
+		const { toAsk } = skills;
+		const lines: string[] = [];
+		if (toAsk.length) {
+			const request = buildSkillRequest({ id: generateUuid(), key: `central:${chatSessionId}`, asker: 'central', who: 'Agent Central', skills: toAsk });
+			const a: IPermissionAnswer = extras?.permissionHost && chatSessionId ? await this.askWithCountdown({
+				queue, host: extras.permissionHost,
+				onWait: waiting => extras.onPermissionWait?.(waiting),
+				onAlone: (r, answer) => { const line = decidedAloneLine(r, answer); if (line) { (extras.decidedAlone ??= []).push(line); } }
+			}, request, options.cancellationTokenSource.token) : { answer: 'timeout', waitedSec: 0 };
+			await skills.decide(skillChoicesOf(toAsk, a));
+			if (a.answer === 'cancelled') {
+				return;
 			}
+			lines.push(`**Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`);
 		}
-		shown.place().write(`> ${lines.join('\n>\n> ')}\n\n`);
+		if (skills.notUsed) {
+			lines.push(skills.notUsed);
+		}
+		if (!hasTools && skills.needsTools) {
+			lines.push('With thinking on Quick, the AI cannot open the other files of a skill or run its scripts. Choose Standard for that.');
+		}
+		if (lines.length) {
+			shown.place().write(`> ${lines.join('\n>\n> ')}\n\n`);
+		}
 	}
 
 	/** CI-282: nobody is asked here, so a place outside of all workspaces is not read. */

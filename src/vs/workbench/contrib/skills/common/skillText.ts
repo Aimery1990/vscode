@@ -4,8 +4,8 @@
 
 import { parse, YamlNode } from '../../../../base/common/yaml.js';
 import { URI } from '../../../../base/common/uri.js';
-import { IFoundSkill, ISkillFile, ISkillPick, ISkillRecord, skillFolderName, skillSourceText, skillVersionText } from '../../../../platform/skills/common/skills.js';
-import type { ISkillSet } from './skillsService.js';
+import { IFoundSkill, ISkillAllowance, ISkillFile, ISkillPick, ISkillRecord, skillFolderName, skillSourceText, skillVersionText } from '../../../../platform/skills/common/skills.js';
+import type { ISkillQuestion, ISkillSet, SkillChoice, SkillChoices } from './skillsService.js';
 import { IHeaderAttribute, PromptFileParser } from '../../chat/common/promptSyntax/promptFileParser.js';
 
 /*
@@ -228,10 +228,6 @@ export function skillLabel(s: Pick<ISkillForRun, 'record'>): string {
 	return `"${s.record.id}" (from ${skillSourceText(s.record.source)})`;
 }
 
-export function skillWords(count: number): string {
-	return count === 1 ? 'the skill' : 'the skills';
-}
-
 const NOT_USED = 'Not used: the skill';
 
 /** Whether a note of a run is skillsNotUsedText. */
@@ -239,25 +235,77 @@ export function isSkillsNotUsed(note: string): boolean {
 	return note.startsWith(NOT_USED);
 }
 
-/** What a run or an answer says that went on without its skills. */
-export function skillsNotUsedText(labels: readonly string[], unanswered: boolean): string {
+/** What a run or an answer says that went on without skills nobody answered for. */
+export function skillsNotUsedText(labels: readonly string[]): string {
 	const them = labels.length === 1 ? 'it' : 'them';
-	return `${NOT_USED}${labels.length === 1 ? '' : 's'} ${labels.join(', ')}. ${unanswered ? `Nobody answered whether the AI may read ${them}` : `You did not allow the AI to read ${them}`}, so the AI worked without ${them}.`;
+	return `${NOT_USED}${labels.length === 1 ? '' : 's'} ${labels.join(', ')}. Nobody answered whether the AI may read ${them}, so the AI worked without ${them}.`;
 }
 
-/** The skills of one run: closed until the user allowed reading them (ISkillSet). */
-export function skillSet(skills: readonly ISkillForRun[], said: string, where: 'chat' | 'card', read: ISkillSet['read']): ISkillSet {
-	const folders: string[] = [];
-	const labels = skills.map(skillLabel);
-	const notAllowed = `The user picked ${skillWords(skills.length)} ${labels.join(', ')} for this ${where}, but reading ${skills.length === 1 ? 'it' : 'them'} was not allowed. Do the work without, do not look for the files another way, and say in your answer that you did not use ${skills.length === 1 ? 'it' : 'them'}.`;
+export function skillQuestion(record: Pick<ISkillRecord, 'id' | 'name' | 'title' | 'source'>): ISkillQuestion {
+	return { id: record.id, name: skillTitle(record), from: skillSourceText(record.source) };
+}
+
+/** What is stored for the answers of the user. */
+export function allowancesOf(choices: SkillChoices, place: string | undefined): ISkillAllowance[] {
+	return Object.entries(choices).flatMap(([id, choice]): ISkillAllowance[] => choice === 'always' ? [{ id, allow: true }] : choice === 'here' && place ? [{ id, place, allow: true }] : []);
+}
+
+export const SKILL_CHOICE_ORDER: readonly SkillChoice[] = ['always', 'here', 'remove'];
+
+export function skillChoiceLabel(choice: SkillChoice, where: 'chat' | 'card'): string {
+	return choice === 'always' ? 'Always allow' : choice === 'here' ? `Allow for this ${where}` : 'Remove';
+}
+
+/** The key of a card of a ticket. By the ticket's ID: it stays when the ticket is moved in its workspace, a copy has its own. */
+export function skillPlaceOfCard(workspaceFolder: string | undefined, ticketFolder: string, card: string): string {
+	const ticket = ticketFolder.replace(/[\\/]+$/, '');
+	return `card:${workspaceFolder ? `${workspaceFolder.replace(/[\\/]+$/, '')}#${ticket.split(/[\\/]/).pop()}` : ticket}#${card}`;
+}
+
+export function skillPlaceOfNode(workflow: URI, nodeId: string, card: string): string {
+	return `node:${workflow.toString()}#${nodeId}#${card}`;
+}
+
+export function skillPlaceOfChat(chatId: string): string {
+	return `chat:${chatId}`;
+}
+
+/** The skills of one run; those that are not `allowed` stay closed until the user answers (ISkillSet). */
+export function skillSet(skills: readonly ISkillForRun[], said: string, where: 'chat' | 'card', o: {
+	readonly allowed: (record: ISkillRecord) => boolean;
+	readonly read: (open: readonly ISkillForRun[], args: Readonly<Record<string, unknown>>) => ReturnType<ISkillSet['read']>;
+	readonly store: (choices: SkillChoices) => Promise<void>;
+}): ISkillSet {
+	let open = skills.filter(s => o.allowed(s.record));
+	let asked = skills.filter(s => !open.includes(s));
+	let unanswered: readonly ISkillForRun[] = [];
+	const folders = open.map(s => s.folder);
+	const names = (list: readonly ISkillForRun[]) => list.map(skillLabel).join(', ');
 	return {
-		labels, folders,
-		places: skills.map(s => s.folder),
-		used: skillsUsedText(skills),
-		allow: () => { folders.splice(0, folders.length, ...skills.map(s => s.folder)); },
-		needsTools: skills.some(s => s.files.some(f => f.path !== 'SKILL.md' && !/^licen[cs]e/i.test(f.path))) || !fitsAtStart(skills.map(s => fillSkillText(s.body, s.folder, said))),
-		get prompt() { return folders.length ? skillsPrompt(skills, said, where) : notAllowed; },
-		read: async args => folders.length ? read(args) : { text: JSON.stringify({ success: false, error: notAllowed }), isError: true }
+		folders,
+		get toAsk() { return asked.map(s => skillQuestion(s.record)); },
+		get used() { return skillsUsedText(open); },
+		get notUsed() { return unanswered.length ? skillsNotUsedText(unanswered.map(skillLabel)) : undefined; },
+		get needsTools() { return open.some(s => s.files.some(f => f.path !== 'SKILL.md' && !/^licen[cs]e/i.test(f.path))) || !fitsAtStart(open.map(s => fillSkillText(s.body, s.folder, said))); },
+		get prompt() {
+			const closed = [...asked, ...unanswered];
+			const them = closed.length === 1 ? 'it' : 'them';
+			return [skillsPrompt(open, said, where), ...(closed.length ? [`For this ${where} the skill${closed.length === 1 ? '' : 's'} ${names(closed)} ${closed.length === 1 ? 'was' : 'were'} picked too, but nobody allowed reading ${them}. Do the work without, do not look for the files another way, and say in your answer that you did not use ${them}.`] : [])].filter(Boolean).join('\n\n');
+		},
+		decide: async choices => {
+			if (choices) {
+				const allowed = asked.filter(s => choices[s.record.id] === 'always' || choices[s.record.id] === 'here');
+				const all = Object.fromEntries(asked.map(s => [s.record.id, choices[s.record.id] ?? 'remove' as const]));
+				open = skills.filter(s => open.includes(s) || allowed.includes(s));
+				unanswered = [];
+				await o.store(all);
+			} else {
+				unanswered = asked;
+			}
+			asked = [];
+			folders.splice(0, folders.length, ...open.map(s => s.folder));
+		},
+		read: async args => open.length ? o.read(open, args) : { text: JSON.stringify({ success: false, error: 'No skill may be read here.' }), isError: true }
 	};
 }
 

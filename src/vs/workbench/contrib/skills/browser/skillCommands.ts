@@ -6,7 +6,7 @@ import './media/skills.css';
 import { $, addDisposableListener, append, clearNode } from '../../../../base/browser/dom.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { ISkillPickHost, SKILLS_ICON, togglePickedSkill } from './skillPicker.js';
+import { ISkillPickHost, pickSkills, SKILLS_ICON } from './skillPicker.js';
 
 const MAX_SHOWN = 8;
 
@@ -81,7 +81,7 @@ export class SkillCommandMenu extends Disposable {
 		const wanted = m[1].toLowerCase();
 		const all: ICommandRow[] = [
 			{ id: 'skills', about: 'Choose the skills for this chat', run: () => this.openPicker() },
-			...this.host.service.skills.map(s => ({ id: s.id, about: s.description, run: () => togglePickedSkill(this.host, s, true) }))
+			...this.host.service.skills.map(s => ({ id: s.id, about: s.description, run: () => { void pickSkills(this.host, [s]).finally(() => this.input.focus()); } }))
 		];
 		const starts = all.filter(r => r.id.startsWith(wanted));
 		const before = this.rows[this.chosen]?.id;

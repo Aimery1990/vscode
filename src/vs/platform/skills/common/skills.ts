@@ -90,12 +90,27 @@ export interface ISkillRecord {
 	readonly notes?: readonly string[];
 	readonly compatibility?: string;
 	readonly metadata?: Readonly<Record<string, string>>;
+	/** Where the user allowed the AI to read it. Only on this computer, never in a ticket or a template; gone with the skill. */
+	readonly allowed?: { readonly always?: boolean; /** Chats and cards (`ISkillPlace.key`). */ readonly places?: readonly string[] };
+}
+
+/** One change of `ISkillRecord.allowed`. */
+export interface ISkillAllowance {
+	readonly id: string;
+	/** The chat or the card; undefined: everywhere. */
+	readonly place?: string;
+	/** False without a place: nothing is allowed any more. */
+	readonly allow: boolean;
+}
+
+export function isSkillAllowed(record: Pick<ISkillRecord, 'allowed'>, place: string | undefined): boolean {
+	return !!record.allowed?.always || (!!place && !!record.allowed?.places?.includes(place));
 }
 
 export interface ISkillPick {
 	/** `path` of the found skill. */
 	readonly path: string;
-	readonly record: Omit<ISkillRecord, 'id' | 'source' | 'addedAt' | 'files' | 'scripts'>;
+	readonly record: Omit<ISkillRecord, 'id' | 'source' | 'addedAt' | 'files' | 'scripts' | 'allowed'>;
 	/** The installed skill it takes the place of. */
 	readonly replaces?: string;
 }
@@ -124,6 +139,8 @@ export interface ISkillsNodeService {
 	/** Deletes a download that is no longer needed. */
 	drop(root: string, stage: string): Promise<void>;
 	remove(root: string, id: string): Promise<void>;
+	/** Stores what the user allowed, or took back. */
+	allow(root: string, changes: readonly ISkillAllowance[]): Promise<void>;
 }
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;

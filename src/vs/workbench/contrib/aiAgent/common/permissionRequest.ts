@@ -11,7 +11,8 @@ import { ICommandPath, RISK_KIND_WORDS, RiskKind } from './commandKind.js';
 import { protectedPlaceWords } from './agentProtection.js';
 import { toolActionText } from './requestActions.js';
 import { INotRun, noAnswerWords } from './notRun.js';
-import { READ_SKILL_TOOL } from '../../skills/common/skillText.js';
+import { READ_SKILL_TOOL, skillChoiceLabel } from '../../skills/common/skillText.js';
+import type { ISkillQuestion, SkillChoice, SkillChoices } from '../../skills/common/skillsService.js';
 import type { ILimitRequest } from './aiRunLimit.js';
 import { allowedAlone } from './unanswered.js';
 
@@ -84,6 +85,8 @@ export interface IPermissionRequest {
 	/** CI-217 risk: the high-risk kinds of the command (Always allow grants each of them in the project). */
 	readonly risks?: readonly RiskKind[];
 	/** CI-310 once: a tool of an MCP server; `choice`: what "Always allow" is stored under (mcpTools.ts), `place`: its web address or command; `reads`: it only reads, asked only because the card lacks the permission. */
+	/** CI-210 once: the skills it asks about, one answer each. */
+	readonly skills?: readonly ISkillQuestion[];
 	readonly mcp?: { readonly server: string; readonly tool: string; readonly place: string; readonly choice: string; readonly destructive?: boolean; readonly reads?: boolean };
 	/** CI-216 protected: what was hit (the window keeps it; never sent to the model). */
 	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean; readonly access?: 'read' | 'change'; readonly readOnly?: boolean };
@@ -142,6 +145,8 @@ export type PermissionAnswerKind = 'once' | 'always' | 'all' | 'deny' | 'cancell
 
 export interface IPermissionAnswer {
 	readonly answer: PermissionAnswerKind;
+	/** CI-210: the answer of each skill (without it `answer` is for all of them: skillChoicesOf). */
+	readonly skills?: SkillChoices;
 	/** CI-217: a protected location: "Read" or "Read and change". */
 	readonly level?: 'read' | 'change';
 	/** CI-217 wait: the entries allowed for this call from "Allow access…" (ids, `<id>:change` for changes). */
@@ -193,6 +198,10 @@ export function permissionNoteText(r: IPermissionRequest, a: IPermissionAnswer):
 	if (r.kind === 'protected' && r.neutral) {
 		const words = isAllowAnswer(a) ? permissionAnswerWords({ answer: 'once' }) : permissionAnswerWords(a);
 		return `${r.neutral.action} (needs ${r.neutral.needs}): ${words}.`;
+	}
+	const chosen = r.skills && skillChoicesOf(r.skills, a);
+	if (chosen) {
+		return `Skills: ${r.skills!.map(s => `${s.name}: ${skillChoiceLabel(chosen[s.id], r.asker === 'card' ? 'card' : 'chat')}`).join('; ')}.`;
 	}
 	return `${r.action} (needs ${needsWords(r)}): ${permissionAnswerWords(a)}.`;
 }
@@ -682,17 +691,32 @@ export function buildOnceRequest(o: {
 }
 
 /**
- * CI-210: reading the installed skills that were picked, asked before anything of them goes to the AI. For this run only, and
- * nobody but the user allows it (allowedAlone never does). `where`: one run of a card, or one answer of a chat.
+ * CI-210: picked skills the user was not asked about yet (an AI, a template or somebody else picked them, or the user took
+ * the OK back), before anything of them goes to the AI. Nobody but the user allows it (allowedAlone never does).
  */
-export function buildSkillRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly skills: readonly string[]; readonly folders: readonly string[] }): IPermissionRequest {
+export function buildSkillRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly skills: readonly ISkillQuestion[] }): IPermissionRequest {
 	const many = o.skills.length > 1;
-	return buildOnceRequest({
-		id: o.id, key: o.key, asker: o.asker, who: o.who, tool: READ_SKILL_TOOL, args: { skills: o.skills, folders: o.folders },
-		action: `Read the skill${many ? 's' : ''} ${o.skills.join(', ')}`,
-		why: `Your answer is for this ${o.asker === 'card' ? 'run' : 'message'} only. If you do not allow it, the AI works without the skill${many ? 's' : ''}.`,
-		needs: 'your OK to read an installed skill'
-	});
+	const where = o.asker === 'card' ? 'card' : 'chat';
+	return {
+		...buildOnceRequest({
+			id: o.id, key: o.key, asker: o.asker, who: o.who, tool: READ_SKILL_TOOL, args: { skills: o.skills.map(s => `${s.name} (${s.from})`) },
+			action: `Read the skill${many ? 's' : ''} ${o.skills.map(s => `"${s.name}" (from ${s.from})`).join(', ')}`,
+			why: `The AI reads ${many ? 'their' : 'its'} instructions and files. Running a script still needs "Run commands".`,
+			needs: 'your OK to read an installed skill',
+			always: { label: skillChoiceLabel('always', where), title: `Any chat or card may use ${many ? 'these skills' : 'this skill'} without a question` },
+			onceLabel: skillChoiceLabel('here', where)
+		}),
+		denyLabel: skillChoiceLabel('remove', where), skills: o.skills
+	};
+}
+
+/** What the user chose for each skill of a request; undefined: nobody answered. */
+export function skillChoicesOf(skills: readonly ISkillQuestion[], a: IPermissionAnswer): SkillChoices | undefined {
+	if (a.answer === 'timeout' || a.answer === 'cancelled') {
+		return undefined;
+	}
+	const forAll: SkillChoice = a.answer === 'deny' ? 'remove' : a.answer === 'always' ? 'always' : 'here';
+	return Object.fromEntries(skills.map(s => [s.id, a.skills ? a.skills[s.id] ?? 'remove' : forAll]));
 }
 
 /** CI-203: what an AI-written Shell script of a ticket the AI runs is, for the Confirm request. */

@@ -309,8 +309,8 @@ function toolFacts(r: IPermissionRequest): IFacts {
 	switch (r.tool) {
 		case READ_SKILL_TOOL: {
 			// (the folders are in Details: in a narrow chat they would push the buttons out of sight)
-			const f = own(`Wants to r${r.action.slice(1)}`, 'Reads the text and the files of a skill you picked. Nothing is changed.', 'safe', []);
-			return { ...f, does: [...f.does ?? [], 'Running a script of it needs "Run commands", like any other command.'] };
+			const f = own(`Wants to r${r.action.slice(1)}`, `Reads the text and the files of the skill${(r.skills?.length ?? 1) > 1 ? 's' : ''}. Nothing is changed.`, 'safe', []);
+			return { ...f, does: [...f.does ?? [], 'Running a script still needs "Run commands", like any other command.'] };
 		}
 		case 'anyagent_run_command': return commandFacts(r.command ?? str(args.command), r);
 		case 'anyagent_run_component': return componentFacts(args, r);
@@ -383,6 +383,9 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 			const where = r.missing.startsWith('files.') ? ' in the folders it may use' : '';
 			return `"Always allow" covers: ${what[r.missing] ?? `"${r.label ?? r.missing}"`}${where}, not only this time. For ${whom}, until you turn it off in its settings.`;
 		}
+	}
+	if (r.skills) {
+		return `"Always allow" covers: ${r.skills.length === 1 ? 'this skill' : 'each skill you choose it for'}, in every chat and every card, until you take it back in Skills.`;
 	}
 	if (r.mcp && !r.mcp.reads) {
 		return `"Always allow this tool" covers: every call of "${r.mcp.tool}" of the MCP server "${r.mcp.server}", with any values. For ${both}. It asks again when the address or the command of the server changes.`;

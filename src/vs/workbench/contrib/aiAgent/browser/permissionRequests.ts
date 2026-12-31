@@ -177,6 +177,7 @@ class PermissionRequests {
 }
 
 export const permissionRequests = new PermissionRequests();
+import { drawSkillQuestions } from '../../skills/browser/skillQuestions.js';
 
 const BTN = 'font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--vscode-button-border, transparent); max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left;';
 const PRIMARY = `${BTN} background: var(--vscode-button-background); color: var(--vscode-button-foreground);`;
@@ -184,6 +185,10 @@ const SECONDARY = `${BTN} background: var(--vscode-button-secondaryBackground); 
 /** CI-310: "Always allow" of an MCP tool is for that one tool. */
 function alwaysButtonText(r: IPermissionRequest): string {
 	return r.mcp && !r.mcp.reads ? 'Always allow this tool' : 'Always allow';
+}
+/** CI-210: for skills "Always allow" is first, as in their table. */
+function inOrder<T>(r: IPermissionRequest, ...buttons: T[]): T[] {
+	return r.skills ? buttons.reverse() : buttons;
 }
 /** How many lines a notification shows; the values a tool of an MCP server gets are what the user says yes to. */
 function placesInNote(r: IPermissionRequest): number {
@@ -258,6 +263,20 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	}
 	if (r.kind === 'private') {
 		renderPrivateButtons(box, row, controls, setEnabled, a => { answered = true; onAnswer(a); }, () => answered);
+		if (countdown) {
+			renderCountdown(box, countdown, row, r);
+		}
+		return box;
+	}
+	if (r.skills) {
+		// CI-210: one answer per skill; the first one keeps this view (a card that runs is drawn again every second)
+		row.before(drawSkillQuestions($('div'), r.skills, r.asker === 'card' ? 'card' : 'chat', skills => {
+			answered = true;
+			onAnswer({ answer: Object.values(skills).some(c => c !== 'remove') ? 'once' : 'deny', skills });
+		}, () => {
+			permissionRequests.holdCountdown(r.id);
+			openAccessViews.set(r.id, box);
+		}));
 		if (countdown) {
 			renderCountdown(box, countdown, row, r);
 		}
@@ -614,8 +633,8 @@ export function askCardPermission(notifications: INotificationService | undefine
 				{ label: 'Run now', run: answer({ answer: 'once' }) },
 				{ label: 'Allow access…', run: review }
 			] : [
-				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
-				...(request.alwaysLabel ? [{ label: alwaysButtonText(request), run: answer({ answer: 'always' }) }] : []),
+				...inOrder(request, { label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
+					...(request.alwaysLabel ? [{ label: alwaysButtonText(request), run: answer({ answer: 'always' }) }] : [])),
 				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },
 				{ label: 'Details', keepOpen: true, run: () => { permissionRequests.holdCountdown(request.id); showPaused(); openPermissionRequestDialog(request, 'details'); } }
 			];

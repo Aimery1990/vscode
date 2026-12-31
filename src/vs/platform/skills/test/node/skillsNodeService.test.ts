@@ -177,6 +177,25 @@ suite('CI-210 downloading and storing skills', () => {
 		await assert.rejects(s.changes(root, 'a', '/etc'), /no longer there/);
 	});
 
+	test('what the user allowed: stays with an update, ends with the skill', async () => {
+		commits.set(c1, await zipOf({ 'a/SKILL.md': skill('a'), 'b/SKILL.md': skill('b') }));
+		const s = service();
+		const add = async (more = {}) => { const f = await s.look(root, repo); await s.install(root, f.stage, pick(f).map(p => ({ ...p, ...more }))); };
+		const allowed = async () => Object.fromEntries((await s.list(root)).map(r => [r.id, r.allowed]));
+		await add();
+		await s.allow(root, [{ id: 'a', place: 'chat:1', allow: true }, { id: 'a', place: 'chat:1', allow: true }, { id: 'a', allow: true }, { id: 'b', place: 'card:x', allow: true }, { id: 'none', allow: true }]);
+		assert.deepStrictEqual(await allowed(), { a: { places: ['chat:1'], always: true }, b: { places: ['card:x'] } });
+		await add();
+		await s.allow(root, [{ id: 'b', place: 'card:x', allow: false }]);
+		assert.deepStrictEqual(await allowed(), { a: { places: ['chat:1'], always: true }, b: { places: [] } });
+		await s.allow(root, [{ id: 'a', allow: false }]);
+		assert.strictEqual((await allowed()).a, undefined);
+		await s.allow(root, [{ id: 'a', allow: true }]);
+		await s.remove(root, 'a');
+		await add();
+		assert.strictEqual((await allowed()).a, undefined);
+	});
+
 	test('a folder of this computer: copied, links not followed; a damaged list is an error and is kept', async () => {
 		const from = join(root, 'from');
 		await fs.mkdir(join(from, 'one'), { recursive: true });

@@ -14,7 +14,7 @@ import { generateUuid, isUUID } from '../../../base/common/uuid.js';
 import { IRequestContext } from '../../../base/parts/request/common/request.js';
 import { ILogService } from '../../log/common/log.js';
 import { IRequestService, NO_FETCH_TELEMETRY } from '../../request/common/request.js';
-import { IFoundSkill, isSameSkillSource, isSkillScript, ISkillFile, ISkillFileChange, ISkillPick, ISkillRecord, ISkillsFound, ISkillsNodeService, newSkillId, SKILL_LIMITS, SkillAddress, SKILLS_LIST_FILE, SkillSource } from '../common/skills.js';
+import { IFoundSkill, ISkillAllowance, ISkillFile, ISkillFileChange, ISkillPick, ISkillRecord, ISkillsFound, ISkillsNodeService, isSameSkillSource, isSkillScript, newSkillId, SKILL_LIMITS, SkillAddress, SKILLS_LIST_FILE, SkillSource } from '../common/skills.js';
 import { copySkills, unpackSkills } from './skillArchive.js';
 
 /** Downloads that were never added are deleted after this time. */
@@ -251,7 +251,7 @@ export class SkillsNodeService extends Disposable implements ISkillsNodeService 
 				const old = join(root, STAGES, generateUuid());
 				// (the old version comes back when something goes wrong)
 				const moved = await fs.rename(target, old).then(() => true, err => { if (err.code === 'ENOENT') { return false; } throw err; });
-				const record: ISkillRecord = { ...pick.record, id, source: skill.source, addedAt: new Date().toISOString(), files: skill.files.length, scripts: skill.files.filter(f => f.script).length };
+				const record: ISkillRecord = { ...pick.record, id, source: skill.source, addedAt: new Date().toISOString(), files: skill.files.length, scripts: skill.files.filter(f => f.script).length, ...(before?.allowed ? { allowed: before.allowed } : {}) };
 				try {
 					await fs.rename(skill.folder, target);
 					records = [...records.filter(r => r.id !== id), record];
@@ -317,6 +317,10 @@ export class SkillsNodeService extends Disposable implements ISkillsNodeService 
 		});
 	}
 
+	allow(root: string, changes: readonly ISkillAllowance[]): Promise<void> {
+		return this.changeList(async () => this.write(root, (await this.records(root)).map(r => changes.filter(c => c.id === r.id).reduce(withAllowance, r))));
+	}
+
 	async drop(root: string, stage: string): Promise<void> {
 		this.stages.delete(stage);
 		if (isUUID(stage)) {
@@ -343,6 +347,15 @@ export class SkillsNodeService extends Disposable implements ISkillsNodeService 
 function isRecord(value: unknown): value is ISkillRecord {
 	const r = value as Partial<ISkillRecord> | undefined;
 	return !!r && typeof r === 'object' && typeof r.id === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(r.id) && typeof r.name === 'string' && typeof r.description === 'string' && !!r.source && typeof r.addedAt === 'string';
+}
+
+function withAllowance(record: ISkillRecord, change: ISkillAllowance): ISkillRecord {
+	const { allowed, ...rest } = record;
+	if (change.place === undefined) {
+		return change.allow ? { ...rest, allowed: { ...allowed, always: true } } : rest;
+	}
+	const others = (allowed?.places ?? []).filter(p => p !== change.place);
+	return { ...rest, allowed: { ...allowed, places: change.allow ? [...others, change.place] : others } };
 }
 
 function isFile(path: string): Promise<boolean> {

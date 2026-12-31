@@ -5,7 +5,7 @@
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IFoundSkill, ISkillFile, ISkillFileChange, ISkillRecord, ISkillsFound, SkillAddress } from '../../../../platform/skills/common/skills.js';
+import { IFoundSkill, ISkillAllowance, ISkillFile, ISkillFileChange, ISkillRecord, ISkillsFound, SkillAddress } from '../../../../platform/skills/common/skills.js';
 
 export const ISkillsService = createDecorator<ISkillsService>('anyagentSkillsService');
 
@@ -14,22 +14,41 @@ export const SKILLS_VIEW_ID = 'workbench.view.anyagentSkills.main';
 
 /** The skills of one run of a card or one answer of a chat. */
 export interface ISkillSet {
-	/** Each with where it is from, for the question to the user. */
-	readonly labels: readonly string[];
-	/** The full paths of their folders, for the same question. */
-	readonly places: readonly string[];
-	/** The user allowed reading them, for this run or answer. Before that `folders` is empty, and neither `prompt` nor `read` gives anything of them. */
-	allow(): void;
+	/** Those the user was not asked about for this chat or card. Until `decide`, neither `prompt` nor `read` nor `folders` gives anything of them. */
+	readonly toAsk: readonly ISkillQuestion[];
+	/** The answer of the user, stored too; undefined: nobody answered. */
+	decide(choices: SkillChoices | undefined): Promise<void>;
 	/** Whether the AI can open more than the text it starts with (other files, scripts, a text that is too long). */
 	readonly needsTools: boolean;
-	/** For the system prompt: their text, or that they were not allowed. */
+	/** For the system prompt: their text, and which ones nobody allowed ('': nothing to say). */
 	readonly prompt: string;
 	/** The folders it may read now, not write; the same list all the time. */
 	readonly folders: readonly string[];
-	/** For the record of the run. */
+	/** For the record of the run; '' is none. */
 	readonly used: string;
+	/** What the run says about those nobody answered for. */
+	readonly notUsed: string | undefined;
 	/** What the tool READ_SKILL_TOOL gives. Never throws. */
 	read(args: Readonly<Record<string, unknown>>): Promise<{ readonly text: string; readonly isError?: boolean }>;
+}
+
+/** A skill the user is asked about. */
+export interface ISkillQuestion {
+	readonly id: string;
+	readonly name: string;
+	readonly from: string;
+}
+
+/** 'here': for this chat or card. */
+export type SkillChoice = 'always' | 'here' | 'remove';
+/** By the id of the skill; one that is not in it is removed. */
+export type SkillChoices = Readonly<Record<string, SkillChoice>>;
+
+/** The chat or the card that picks skills. */
+export interface ISkillPlace {
+	readonly where: 'chat' | 'card';
+	/** What "Allow for this ..." is stored under. Undefined: the card of a template, there is no ticket yet. */
+	readonly key: string | undefined;
 }
 
 /** What `checkForUpdate` found. */
@@ -65,8 +84,11 @@ export interface ISkillsService {
 	checkForUpdate(id: string): Promise<ISkillUpdate | undefined>;
 	update(id: string, update: ISkillUpdate): Promise<void>;
 
-	/** The skills a card or a chat picked (`skillRef`), ready for a run. A string: they cannot be used, and why. */
-	prepare(refs: readonly string[], said: string, where: 'chat' | 'card'): Promise<ISkillSet | string>;
+	/** Never throws: what cannot be stored is asked again. */
+	allow(changes: readonly ISkillAllowance[]): Promise<void>;
+
+	/** The skills a card or a chat picked (`skillRef`), ready for a run. A string: they cannot be used, and why. `onRemove`: the user took some off when asked. */
+	prepare(refs: readonly string[], said: string, place: ISkillPlace, onRemove: (rest: readonly string[]) => void | Promise<void>): Promise<ISkillSet | string>;
 	/** Shows the Skills view. */
 	open(): Promise<void>;
 }

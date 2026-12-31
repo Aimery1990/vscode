@@ -6,10 +6,11 @@ import './media/skills.css';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { ISkillRecord } from '../../../../platform/skills/common/skills.js';
+import { isSkillAllowed, ISkillRecord } from '../../../../platform/skills/common/skills.js';
 import { accButton, accIconButton, showAnchoredPopup } from '../../customModules/browser/componentCardStyles.js';
-import { findSkill, licenseText, missingSkillsText, parseSkillRef, skillRef, skillTitle } from '../common/skillText.js';
-import type { ISkillsService } from '../common/skillsService.js';
+import { allowancesOf, findSkill, licenseText, missingSkillsText, parseSkillRef, skillQuestion, skillRef, skillTitle } from '../common/skillText.js';
+import type { ISkillPlace, ISkillsService } from '../common/skillsService.js';
+import { askAboutSkills } from './skillQuestions.js';
 
 /*
  * CI-210: picking skills, the same for Agent Central and for the AI Agent card: a small window with a tick per installed
@@ -19,7 +20,8 @@ import type { ISkillsService } from '../common/skillsService.js';
 export const SKILLS_ICON = Codicon.mortarBoard;
 
 export interface ISkillPickHost {
-	readonly service: Pick<ISkillsService, 'skills' | 'problem' | 'whenLoaded' | 'onDidChange' | 'open'>;
+	readonly service: Pick<ISkillsService, 'skills' | 'problem' | 'whenLoaded' | 'onDidChange' | 'open' | 'allow'>;
+	place(): Promise<ISkillPlace>;
 	/** The picked skills as they are stored (`skillRef`). */
 	picked(): readonly string[];
 	pick(refs: readonly string[]): void;
@@ -30,9 +32,27 @@ function isPicked(host: ISkillPickHost, skill: ISkillRecord): boolean {
 	return host.picked().some(ref => findSkill(host.service.skills, ref)?.id === skill.id);
 }
 
-export function togglePickedSkill(host: ISkillPickHost, skill: ISkillRecord, on: boolean): void {
-	const others = host.picked().filter(ref => findSkill(host.service.skills, ref)?.id !== skill.id);
-	host.pick(on ? [...others, skillRef(skill)] : others);
+/** Picks skills; the user is asked once, now, about those that are not allowed yet. Returns whether all of them are picked. */
+export async function pickSkills(host: ISkillPickHost, skills: readonly ISkillRecord[]): Promise<boolean> {
+	const place = await host.place();
+	const toAsk = skills.filter(s => !isSkillAllowed(s, place.key) && !isPicked(host, s));
+	const choices = toAsk.length ? await askAboutSkills(toAsk.map(skillQuestion), place) : {};
+	await host.service.allow(allowancesOf(choices, place.key));
+	const wanted = skills.filter(s => !toAsk.includes(s) || (choices[s.id] ?? 'remove') !== 'remove');
+	const add = wanted.filter(s => !isPicked(host, s));
+	if (add.length) {
+		host.pick([...host.picked(), ...add.map(skillRef)]);
+	}
+	return wanted.length === skills.length;
+}
+
+/** Takes a stored skill off. Picked again, it is asked about again. */
+async function unpickSkill(host: ISkillPickHost, isIt: (ref: string) => boolean): Promise<void> {
+	const off = host.picked().filter(isIt);
+	host.pick(host.picked().filter(ref => !isIt(ref)));
+	const { key } = await host.place();
+	const known = off.map(ref => findSkill(host.service.skills, ref));
+	await host.service.allow(known.flatMap(s => s && key && s.allowed?.places?.includes(key) ? [{ id: s.id, place: key, allow: false }] : []));
 }
 
 let openPicker: { readonly anchor: HTMLElement; readonly close: () => void } | undefined;
@@ -47,10 +67,14 @@ export function showSkillPicker(anchor: HTMLElement, host: ISkillPickHost, onClo
 	const list = $('div.skill-picker-list', { role: 'group', 'aria-label': 'Installed skills' });
 	const filter = $<HTMLInputElement>('input.acc-input', { type: 'text', placeholder: 'Find a skill', 'aria-label': 'Find a skill', spellcheck: 'false' });
 	const add = accButton('Add Skills', 'secondary', { small: true, icon: Codicon.add, className: 'skill-picker-add' });
-	const popup = $('div.acc-menu.skill-picker', { role: 'dialog', 'aria-label': 'Skills' }, filter, list, $('div.skill-picker-foot', undefined, $('span.skill-picker-note', undefined, 'The AI gets only the skills you tick.'), add));
+	const ready = accButton('Done', 'primary', { small: true, className: 'skill-picker-done' });
+	/** Ticked, but the user is asked first: when the list closes, about all of them at once. */
+	const wanted = new Set<string>();
+	let key: string | undefined;
+	const popup = $('div.acc-menu.skill-picker', { role: 'dialog', 'aria-label': 'Skills' }, filter, list, $('div.skill-picker-foot', undefined, $('span.skill-picker-note', undefined, 'The AI gets only the skills you tick.'), add, ready));
 	const draw = () => {
-		const wanted = filter.value.trim().toLowerCase();
-		const skills = host.service.skills.filter(s => !wanted || [s.name, s.title, s.description].some(t => t?.toLowerCase().includes(wanted)));
+		const words = filter.value.trim().toLowerCase();
+		const skills = host.service.skills.filter(s => !words || [s.name, s.title, s.description].some(t => t?.toLowerCase().includes(words)));
 		const top = list.scrollTop;
 		clearNode(list);
 		if (!skills.length) {
@@ -58,8 +82,18 @@ export function showSkillPicker(anchor: HTMLElement, host: ISkillPickHost, onClo
 		}
 		for (const s of skills) {
 			const box = $<HTMLInputElement>('input', { type: 'checkbox', 'data-skill': s.id });
-			box.checked = isPicked(host, s);
-			box.onchange = () => togglePickedSkill(host, s, box.checked);
+			box.checked = isPicked(host, s) || wanted.has(s.id);
+			box.onchange = () => {
+				if (!box.checked) {
+					if (!wanted.delete(s.id)) {
+						void unpickSkill(host, ref => findSkill(host.service.skills, ref)?.id === s.id);
+					}
+				} else if (isSkillAllowed(s, key)) {
+					void pickSkills(host, [s]);
+				} else {
+					wanted.add(s.id);
+				}
+			};
 			append(list, $('label.skill-picker-row', { title: s.description }, box,
 				$('span.skill-picker-words', undefined,
 					$('span.skill-picker-name', undefined, skillTitle(s), ...(s.id === skillTitle(s) ? [] : [$('span.skill-picker-id', undefined, `/${s.id}`)])),
@@ -72,9 +106,12 @@ export function showSkillPicker(anchor: HTMLElement, host: ISkillPickHost, onClo
 	const { close } = showAnchoredPopup(anchor, popup, () => {
 		openPicker = undefined;
 		listener.dispose();
-		onClose?.();
+		const skills = host.service.skills.filter(s => wanted.has(s.id));
+		void (skills.length ? pickSkills(host, skills) : Promise.resolve()).finally(() => onClose?.());
 	}, true);
 	openPicker = { anchor, close };
+	void host.place().then(p => { key = p.key; });
+	ready.onclick = () => close();
 	add.onclick = () => { close(); void host.service.open(); };
 	draw();
 	void host.service.whenLoaded().then(draw);
@@ -93,7 +130,7 @@ export function drawSkillChips(parent: HTMLElement, host: ISkillPickHost, o: { r
 		chip.classList.toggle('missing', !skill);
 		if (!o.readOnly) {
 			const remove = append(chip, accIconButton(Codicon.close, `Do not use ${skill ? skillTitle(skill) : parseSkillRef(ref).name}`, undefined, 'skill-chip-remove'));
-			remove.onclick = e => { e.stopPropagation(); host.pick(host.picked().filter(r => r !== ref)); };
+			remove.onclick = e => { e.stopPropagation(); void unpickSkill(host, r => r === ref); };
 		}
 	}
 }

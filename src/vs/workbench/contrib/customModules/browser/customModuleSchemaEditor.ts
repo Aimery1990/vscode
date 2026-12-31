@@ -111,6 +111,7 @@ import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.j
 import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, renderAiAgentConfigForm, renderAiAgentRunView, repairsOf } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { ISkillsService } from '../../skills/common/skillsService.js';
+import { skillPlaceOfNode } from '../../skills/common/skillText.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
@@ -4812,6 +4813,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							permissionHint: permissionHintHost(this._instantiationService),
 							// CI-210
 							skills: this._instantiationService.invokeFunction(accessor => accessor.get(ISkillsService)),
+							skillPlace: async () => {
+								const input = this.input instanceof CustomModuleSchemaEditorInput ? this.input : undefined;
+								const card = field.id || field.label;
+								const workflow = isFlowchartNodeMode ? input?.workflowUriProvider?.() : undefined;
+								return workflow && input?.nodeId ? skillPlaceOfNode(workflow, input.nodeId, card) : input?.skillPlace?.(card);
+							},
 							// CI-313: a template is for many workspaces, so only the card of a node can name a ticket
 							...(isFlowchartNodeMode ? { ticketChoice: this._instantiationService.invokeFunction(accessor => oneTicketChoice(new TicketRelationOps(accessor.get(IFileService), accessor.get(IWorkspacesExplorerService)), async () => { const root = await this._agentMapWorkspace(); return { root: root ? URI.file(root) : undefined }; }, 'Create tickets under')) } : {})
 						});

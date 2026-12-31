@@ -107,6 +107,7 @@ import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.j
 import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView, repairsOf } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { ISkillsService } from '../../skills/common/skillsService.js';
+import { skillPlaceOfCard } from '../../skills/common/skillText.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
@@ -3101,6 +3102,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		const label = field.label || field.id;
 		const input = new CustomModuleSchemaEditorInput(`freestyle-component::${ticketUri.toString()}::${field.id}`, label, workspaceUri);
 		input.embeddedFieldId = field.id;
+		input.skillPlace = async card => skillPlaceOfCard(workspaceUri?.fsPath, ticketUri.fsPath, card);
 		input.draftModule = JSON.parse(JSON.stringify(schema));
 		const findDraftField = (module: ICustomModule | undefined) => module?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
 		const draftVoiceField = findDraftField(input.draftModule);
@@ -21576,7 +21578,7 @@ ${rawErr}
 					ticketConfig = own;
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, ...(ticketFolder && !this._isPreviewMode ? { ticketChoice: oneTicketChoice(this._relationOps, async () => ({ root: await this._relationOps.workspaceRootOf(ticketFolder), self: ticketFolder }), 'Create tickets under', open => this._openSidebarPopover(open)) } : {}), skills: this._skillsService(), projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, ...(ticketFolder && !this._isPreviewMode ? { ticketChoice: oneTicketChoice(this._relationOps, async () => ({ root: await this._relationOps.workspaceRootOf(ticketFolder), self: ticketFolder }), 'Create tickets under', open => this._openSidebarPopover(open)) } : {}), skills: this._skillsService(), ...(ticketFolder ? { skillPlace: async () => skillPlaceOfCard((await this._findWorkspaceRootForTicket(ticketFolder))?.fsPath, ticketFolder.fsPath, fieldId || fieldLabel) } : {}), projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
 			};
 			renderForm([], undefined);
 			const credService = this._agentCredentialService();

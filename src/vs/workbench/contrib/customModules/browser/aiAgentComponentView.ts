@@ -194,6 +194,8 @@ export interface IAiAgentConfigFormOptions {
 	readonly ticketChoice?: ITicketChoiceHost;
 	/** CI-210: the installed skills; undefined: this window has none to pick from. */
 	readonly skills?: ISkillsService;
+	/** CI-210: what "Allow for this card" is stored under; undefined: the card of a template. */
+	readonly skillPlace?: () => Promise<string | undefined>;
 }
 
 /** CI-313 */
@@ -718,6 +720,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		append(skillsBox, $('div.ai-agent-skills-row', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }, choose, chips));
 		const host: ISkillPickHost = {
 			service,
+			place: async () => ({ where: 'card', key: await options.skillPlace?.() }),
 			picked: () => config.agentSkills ?? fb.agentSkills ?? [],
 			pick: refs => {
 				config.agentSkills = [...refs];

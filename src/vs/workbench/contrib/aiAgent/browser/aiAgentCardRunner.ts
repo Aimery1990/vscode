@@ -43,15 +43,16 @@ import { withUserWords } from '../common/userSaid.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, otherWorkspaceNamed, withGuardGrant, withOwnWorkspace, withRealWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, buildSkillRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, buildSkillRequest, skillChoicesOf, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
 import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
+import type { ISkillAllowance } from '../../../../platform/skills/common/skills.js';
 import type { ISkillSet } from '../../skills/common/skillsService.js';
-import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillsNotUsedText, skillWords } from '../../skills/common/skillText.js';
+import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF } from '../../skills/common/skillText.js';
 import type { IOtherProblemsHost } from './otherProblemTickets.js';
 import { IOtherProblemsRecord, issueLines, issuesIn, withoutTicket } from '../common/otherProblems.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../common/mcpTools.js';
@@ -193,6 +194,8 @@ export interface IAiAgentCardDeps {
 	readonly copySources?: { read(source: TicketCopySource): Promise<CopyRead> };
 	/** CI-202: "Always allow": tick the permission / add the folder on the card (saved with the run). */
 	readonly persistGrant?: (request: IPermissionRequest) => Promise<void> | void;
+	/** CI-210: "Always allow" of a skill after its request ended. */
+	readonly allowSkills?: (changes: readonly ISkillAllowance[]) => Promise<void>;
 	/** CI-310: the tools of the user's MCP servers. Undefined: none here. */
 	readonly mcp?: Pick<IMcpToolsService, 'prepare' | 'run' | 'allowAlways'>;
 	/** CI-313: makes tickets for the problems that are not the task. Undefined: the card does not want them. */
@@ -788,7 +791,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		const key = registerNotAllowed({
 			request,
 			allow: async () => {
-				if (request.mcp && !request.mcp.reads) {
+				if (request.skills) {
+					await deps.allowSkills?.(request.skills.map(s => ({ id: s.id, allow: true })));
+				} else if (request.mcp && !request.mcp.reads) {
 					deps.mcp?.allowAlways(request);
 				} else if (!(await deps.coding?.applySharedAnswer?.(request, { answer: 'always' }))) {
 					await deps.persistGrant?.(request);
@@ -866,20 +871,27 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	let taskKnown = false;
 	const checkNotices: string[] = [];
 	if (input.skills) {
-		// CI-210: nothing of a skill goes to the AI before the user allowed it, each run anew; without an OK the run goes on without them
-		const { labels, places } = input.skills;
-		const a = await askOnCard(buildSkillRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who: `AI Agent "${input.cardLabel || 'AI Agent'}"`, skills: labels, folders: places }), live.cts.token);
-		if (isAllowAnswer(a)) {
-			input.skills.allow();
-		} else {
+		// CI-210: the user was asked when picking them; here only about those nobody was asked about. Without an answer the run goes on without
+		const { toAsk } = input.skills;
+		const a = toAsk.length ? await askOnCard(buildSkillRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who: `AI Agent "${input.cardLabel || 'AI Agent'}"`, skills: toAsk }), live.cts.token) : undefined;
+		if (a) {
+			await input.skills.decide(skillChoicesOf(toAsk, a));
+		}
+		const { used, notUsed, prompt } = input.skills;
+		if (!used) {
 			tools.splice(tools.findIndex(t => t.name === READ_SKILL_TOOL), 1);
 		}
-		systemPrompt += `\n\n${input.skills.prompt}`;
-		if (a.answer !== 'cancelled') {
-			const note = isAllowAnswer(a) ? `Used: ${skillWords(labels.length)} ${input.skills.used}.` : skillsNotUsedText(labels, a.answer === 'timeout');
-			live.notices.push(note);
-			checkNotices.push(note);
-			trace.push({ step: 0, kind: 'notice', text: note });
+		if (prompt) {
+			systemPrompt += `\n\n${prompt}`;
+		}
+		if (a?.answer !== 'cancelled') {
+			for (const note of [used ? `Used: ${used.includes('; ') ? 'the skills' : 'the skill'} ${used}.` : undefined, notUsed]) {
+				if (note) {
+					live.notices.push(note);
+					checkNotices.push(note);
+					trace.push({ step: 0, kind: 'notice', text: note });
+				}
+			}
 			changed();
 		}
 	}

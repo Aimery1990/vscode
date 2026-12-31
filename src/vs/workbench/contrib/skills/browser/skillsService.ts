@@ -9,13 +9,13 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { isSafeSkillPath, ISkillFile, ISkillRecord, ISkillsFound, ISkillsNodeService, parseSkillAddress, SkillAddress, SKILLS_FOLDER } from '../../../../platform/skills/common/skills.js';
+import { isSafeSkillPath, isSkillAllowed, ISkillAllowance, ISkillFile, ISkillRecord, ISkillsFound, ISkillsNodeService, parseSkillAddress, SkillAddress, SKILLS_FOLDER } from '../../../../platform/skills/common/skills.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { getAnyAgentBaseFolder } from '../../customModules/common/anyagentGlobalPaths.js';
-import { describeSkill, fillSkillText, findSkill, ISkillForRun, missingSkillsText, skillBody, skillFilePart, skillSet } from '../common/skillText.js';
-import { ISkillSet, ISkillsService, ISkillUpdate, SKILLS_VIEW_ID } from '../common/skillsService.js';
+import { allowancesOf, describeSkill, fillSkillText, findSkill, ISkillForRun, missingSkillsText, skillBody, skillFilePart, skillSet } from '../common/skillText.js';
+import { ISkillPlace, ISkillSet, ISkillsService, ISkillUpdate, SKILLS_VIEW_ID } from '../common/skillsService.js';
 
 const words = (err: unknown) => err instanceof Error ? err.message : String(err);
 
@@ -115,6 +115,17 @@ export class SkillsService extends Disposable implements ISkillsService {
 		await (this.loading = this.load());
 	}
 
+	async allow(changes: readonly ISkillAllowance[]): Promise<void> {
+		if (changes.length) {
+			try {
+				await this.node.allow(this.root, changes);
+				await (this.loading = this.load());
+			} catch (err) {
+				this.logService.error('[skills] what the user allowed could not be stored, so it is asked again', err);
+			}
+		}
+	}
+
 	async checkForUpdate(id: string): Promise<ISkillUpdate | undefined> {
 		const record = this.skills.find(s => s.id === id);
 		if (!record) {
@@ -150,7 +161,7 @@ export class SkillsService extends Disposable implements ISkillsService {
 		await (this.loading = this.load());
 	}
 
-	async prepare(refs: readonly string[], said: string, where: 'chat' | 'card'): Promise<ISkillSet | string> {
+	async prepare(refs: readonly string[], said: string, place: ISkillPlace, onRemove: (rest: readonly string[]) => void | Promise<void>): Promise<ISkillSet | string> {
 		// (read again: another window may have changed the list a moment ago)
 		await (this.loading = this.load());
 		if (this._problem) {
@@ -170,7 +181,17 @@ export class SkillsService extends Disposable implements ISkillsService {
 				return `the skill "${record.id}" could not be read. Original error: ${words(err)}`;
 			}
 		}
-		return skillSet(skills, said, where, args => this.read(skills, said, args));
+		return skillSet(skills, said, place.where, {
+			allowed: record => isSkillAllowed(record, place.key),
+			read: (open, args) => this.read(open, said, args),
+			store: async choices => {
+				await this.allow(allowancesOf(choices, place.key));
+				const rest = found.filter(f => choices[f.record!.id] !== 'remove').map(f => f.ref);
+				if (rest.length < found.length) {
+					await onRemove(rest);
+				}
+			}
+		});
 	}
 
 	private async read(skills: readonly ISkillForRun[], said: string, args: Readonly<Record<string, unknown>>): Promise<{ text: string; isError?: boolean }> {
