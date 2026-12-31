@@ -181,10 +181,10 @@ const GOAL: Readonly<Record<AnswerLanguage, { readonly what: string; readonly ho
 	English: {
 		repair: title => `Repair this one issue, and nothing else: ${title}`, what: 'What is wrong', how: 'How to see it', seen: 'What was seen',
 		end: 'It is repaired when these steps do not show it any more, and all else works as before.', by: (card, ticket) => `The card "${card}" of ${ticket} found it while it worked on its own task.`,
-		background: 'Background only: the task of the card that found the issue first. It is not part of this repair: do not do it again and do not check it. Only its limits hold for this repair too (what may not be changed, not merged, not pushed). Its words, unchanged:'
+		background: 'Background only: the task of the card that found the issue first. It is not part of this repair: do not do it again and do not check it. Only its limits hold for this repair too (what may not be changed, not merged, not pushed). When the repair needs a change such a limit forbids, do not make it: say in the answer in plain words which place would have to change, so that the user can decide. Its words, unchanged:'
 	},
 	// allow-any-unicode-next-line
-	Chinese: { repair: title => `只修复这一个问题，其他都不要改：${title}`, what: '问题', how: '怎样看到', seen: '当时看到的', end: '按上面的步骤不再看到它，并且其他一切照旧，就算修好了。', by: (card, ticket) => `它由 ${ticket} 的卡片「${card}」在做自己的任务时发现。`, background: '仅供参考的背景：最先发现问题的那张卡片的任务。它不属于这次修复：不要重做，也不要检查它。只有其中的限制对这次修复同样有效（哪些不能改、不能合并、不能推送）。原文如下：' }
+	Chinese: { repair: title => `只修复这一个问题，其他都不要改：${title}`, what: '问题', how: '怎样看到', seen: '当时看到的', end: '按上面的步骤不再看到它，并且其他一切照旧，就算修好了。', by: (card, ticket) => `它由 ${ticket} 的卡片「${card}」在做自己的任务时发现。`, background: '仅供参考的背景：最先发现问题的那张卡片的任务。它不属于这次修复：不要重做，也不要检查它。只有其中的限制对这次修复同样有效（哪些不能改、不能合并、不能推送）。如果修复需要做这些限制禁止的改动，就不要改：在回答里用平常话说明需要改哪个地方，由用户决定。原文如下：' }
 };
 
 /** The background a repair's goal ends with. */

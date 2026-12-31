@@ -1372,10 +1372,10 @@ function repairsPart(view: IRunView, found: IOtherProblemsRecord | undefined): I
 			return $('div.ai-agent-issues.ai-agent-repairs', undefined,
 				$('div.ai-agent-repairs-head', undefined, $('span.ai-agent-issues-title'), $('span.ai-agent-repairs-now', { role: 'status' }),
 					button('Stop', Codicon.debugStop, 'ai-agent-repairs-stop', 'Stop the repair that is running and all that wait', () => view.state.repairs?.stop()),
-					button('Continue', Codicon.debugContinue, 'ai-agent-repairs-continue', 'Go on with the repairs that are left, one after another', () => view.state.repairs?.goOn())), $('div.ai-agent-repairs-list'));
+					button('Continue', Codicon.debugContinue, 'ai-agent-repairs-continue', 'Go on with the repairs that are left, one after another', () => view.state.repairs?.goOn())), $('div.ai-agent-repairs-list', undefined, $('div.ai-agent-repairs-pause'), $('div.ai-agent-repairs-rows')));
 		}, update: el => {
 			const repairs = view.state.repairs?.view;
-			const [title, now, stop, goOn] = el.firstElementChild!.children, list = el.lastElementChild as HTMLElement;
+			const [title, now, stop, goOn] = el.firstElementChild!.children, [why, list] = el.lastElementChild!.children;
 			if (!repairs) {
 				return;
 			}
@@ -1393,8 +1393,8 @@ function repairsPart(view: IRunView, found: IOtherProblemsRecord | undefined): I
 				}
 			});
 			const { pause } = repairs;
-			drawKeyed(list, [
-				...(pause ? [stillBy('pause', pause, host => renderErrorBox(host, pause.sentence, pause.original, view.copy))] : []),
+			drawKeyed(why as HTMLElement, pause ? [stillBy('pause', pause, host => renderErrorBox(host, pause.sentence, pause.original, view.copy))] : []);
+			drawKeyed(list as HTMLElement, [
 				...repairs.rows.map(r => {
 					const t = found?.tickets.find(x => x.id === r.ticket);
 					return row(r.ticket, r.path, r.words, r.state, `${r.title}${t?.byThisRun ? ' (caused by this run)' : ''}`);
