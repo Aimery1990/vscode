@@ -12,7 +12,7 @@ import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IDialogService, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -133,6 +133,8 @@ export class ReaderWidget extends Disposable {
 	private readonly chatHost: HTMLElement;
 	private readonly audioHost: HTMLElement;
 	private readonly fileSelect: HTMLSelectElement;
+	/** DEMOW-0159 (item 1): the cross button right of the File dropdown that removes the selected file. */
+	private readonly removeFileBtn: HTMLButtonElement;
 	private readonly documentView: ReaderDocumentView;
 	private readonly notesView: ReaderNotesView;
 	private readonly chatHostWidget: ReaderChatHost;
@@ -192,6 +194,14 @@ export class ReaderWidget extends Disposable {
 				void this.openFile(found.name);
 			}
 		}));
+
+		// DEMOW-0159 (item 1): the cross right of the File dropdown removes the file that is shown now. It is
+		// hidden while the card has no file (nothing to remove); its look lives in media/reader.css.
+		this.removeFileBtn = append(toolbar, $('button.reader-file-remove', { type: 'button', title: 'Remove this file', 'aria-label': 'Remove this file' }) as HTMLButtonElement);
+		const removeIcon = append(this.removeFileBtn, $('span'));
+		removeIcon.className = ThemeIcon.asClassName(Codicon.close);
+		hide(this.removeFileBtn);
+		this._register(addDisposableListener(this.removeFileBtn, EventType.CLICK, () => { void this.removeSelectedFile(); }));
 
 		const importBtn = append(toolbar, $('button.reader-import-btn', { type: 'button', title: 'Import a PDF, Markdown (.md) or text (.txt) file' }));
 		const importIcon = append(importBtn, $('span'));
@@ -263,6 +273,8 @@ export class ReaderWidget extends Disposable {
 		this.chatHostWidget = new ReaderChatHost(this.chatHost, {
 			ticketFolder: options.ticketFolder,
 			instantiationService: options.instantiationService,
+			// DEMOW-0159 (items 3 and 4): this card keeps ONE chat conversation under its own key
+			key: this.cardId,
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y)
 		});
 		this.tts = new ReaderTts({
@@ -432,8 +444,10 @@ export class ReaderWidget extends Disposable {
 		return clips.length ? { ...value, audioClips: clips } : value;
 	}
 
-	/** Lists the readable files in the ticket's attachments/ and shows the saved one (or the first). */
-	private async refreshFiles(): Promise<void> {
+	/** Lists the readable files in the ticket's attachments/ and shows the saved one (or the first). `preferred` is the
+	 * file the card should show when it is called after a change (DEMOW-0159 item 1: after a remove the file that is
+	 * shown next is the one the card had before, and when that one is gone the first file that is left). */
+	private async refreshFiles(preferred?: string): Promise<void> {
 		const dir = URI.joinPath(this.options.ticketFolder, 'attachments');
 		this.knownFiles = [];
 		try {
@@ -449,18 +463,22 @@ export class ReaderWidget extends Disposable {
 			this.options.logService.warn(`[Reader] Could not list attachments: ${String(err)}`);
 		}
 		clearNode(this.fileSelect);
+		// DEMOW-0159 (item 1): the cross is only shown when the card HAS a file to remove.
 		if (this.knownFiles.length === 0) {
+			hide(this.removeFileBtn);
 			const option = append(this.fileSelect, $('option', undefined, 'No file yet - use Import')) as HTMLOptionElement;
 			option.value = '';
 			this.documentView.showEmpty('No document yet. Use Import to add a PDF, Markdown (.md) or text (.txt) file.');
 		} else {
+			show(this.removeFileBtn);
 			for (const f of this.knownFiles) {
 				const option = append(this.fileSelect, $('option', undefined, f.name)) as HTMLOptionElement;
 				option.value = f.name;
 			}
 			const saved = this.value.fileName && this.knownFiles.some(f => f.name === this.value.fileName) ? this.value.fileName : this.knownFiles[0].name;
-			this.fileSelect.value = saved;
-			await this.openFile(saved);
+			const shown = preferred && this.knownFiles.some(f => f.name === preferred) ? preferred : saved;
+			this.fileSelect.value = shown;
+			await this.openFile(shown);
 		}
 		void this.notesView.refresh();
 	}
@@ -510,6 +528,62 @@ export class ReaderWidget extends Disposable {
 			await this.openFile(name);
 		} catch (err) {
 			this.options.notificationService.error(`Could not import the file. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+		}
+	}
+
+	/**
+	 * DEMOW-0159 (item 1): the cross next to the File dropdown takes the file that is shown now out of THIS ticket.
+	 * The workbench asks first (Remove "b.md" from this ticket?); on Yes the copy in the ticket's attachments/ is moved
+	 * to the system trash, the dropdown lists the files that are left and shows the first of them; with no file left
+	 * the card goes back to its empty look. The notes and the recordings of the card stay and the file the user
+	 * imported from their own computer is not touched. Cancel changes nothing at all; when the file cannot be removed
+	 * a plain sentence is shown first and the original error after it.
+	 */
+	private async removeSelectedFile(): Promise<void> {
+		const name = this.fileSelect.value;
+		if (!name) {
+			return; // the card has no file: nothing to remove
+		}
+		let confirmed = false;
+		try {
+			confirmed = await this.options.instantiationService.invokeFunction(async accessor => {
+				const dialogs = accessor.get(IDialogService);
+				const result = await dialogs.confirm({ message: `Remove "${name}" from this ticket?` });
+				return result.confirmed;
+			});
+		} catch (err) {
+			this.options.notificationService.error(`Could not ask about removing the file. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+			return;
+		}
+		if (!confirmed) {
+			return; // Cancel: nothing changes
+		}
+		try {
+			const uri = URI.joinPath(this.options.ticketFolder, 'attachments', name);
+			const remove = async (useTrash: boolean) => withTicketAttachmentChange(this.options.fileService, this.options.ticketFolder, 'User', async () => {
+				if (await this.options.fileService.exists(uri)) {
+					// useTrash: the file goes to the system trash, it is not thrown away for good
+					await this.options.fileService.del(uri, { useTrash });
+				}
+			});
+			try {
+				await remove(true);
+			} catch (err) {
+				// A file system whose provider cannot move a file to the trash cannot take it with useTrash; the file is
+				// then only deleted, so the card still works there (the trash is the normal path above).
+				this.options.logService.warn(`[Reader] Could not remove "${name}" to the trash, it is deleted instead: ${String(err)}`);
+				await remove(false);
+			}
+		} catch (err) {
+			this.options.notificationService.error(`Could not remove the file. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+			return; // the file stays where it was and the card does not change
+		}
+		this.knownFiles = this.knownFiles.filter(f => f.name !== name);
+		const kept = this.knownFiles.length ? (this.value.fileName ?? this.knownFiles[0].name) : undefined;
+		await this.refreshFiles(kept);
+		if (this.knownFiles.length === 0) {
+			// the last file went: the card is back to its empty look (the notes and the recordings stay)
+			this.updateValue({ fileName: undefined, kind: undefined, filePath: undefined });
 		}
 	}
 

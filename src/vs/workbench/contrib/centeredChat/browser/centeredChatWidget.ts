@@ -408,6 +408,14 @@ interface IVoiceRecording {
  */
 let sharedSessions: AgentCentralSessionStore<IChatSessionRecord> | undefined;
 /**
+ * DEMOW-0159 (items 3 and 4): the conversation of the Agent Central inside a Reader card, by the card's key. A Reader
+ * card opens a NEW, empty conversation of its own (the earlier conversations stay in History and can be opened there
+ * again); when the card is drawn anew (a Read aloud, a note made, another file, another tab and back) the SAME
+ * conversation is opened again, so a chat under way never disappears. The floating panel and the side bar view are not
+ * in this table and keep their own behaviour.
+ */
+const readerChatSessions = new Map<string, string>();
+/**
  * CI-240 (ANYAG-1000): the one list of this window's chats, kept in step with the saved list every window of the account
  * writes (see agentCentralSessionSync.ts: a save merges, another window's save is merged in, deletes are remembered).
  */
@@ -740,6 +748,11 @@ export class CenteredChatWidget extends Disposable {
 	private readonly webReplies = sharedWebReplies;
 	/** CI-223: the side bar and the popup both show the running reply (and its permission requests) of a chat on screen */
 	readonly webReplyWatch = this._register(onWebReplyChanged.event(id => this.refreshIfShowing(id)));
+	/**
+	 * DEMOW-0159 (items 3 and 4): set when this Agent Central lives inside a Reader card (attachDockedForReader): the
+	 * key of that card. Then the card starts its own NEW conversation and a card that opens does NOT take the focus.
+	 */
+	private readerKey: string | undefined;
 	private historyDropdown: HTMLElement | undefined;
 	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
 	private historyBtn: HTMLElement | undefined;
@@ -2799,6 +2812,29 @@ export class CenteredChatWidget extends Disposable {
 		return !!this.dockedHost;
 	}
 
+	/**
+	 * DEMOW-0159 (items 3 and 4): the entry point of the Agent Central inside a Reader card (readerChatHost.ts). It is
+	 * docked in the card's chat box like the side bar view, but it
+	 *   - opens a NEW, empty conversation of its own (see {@link getOrCreateCurrentSession}): a ticket that opens shows
+	 *     an empty chat instead of the last conversation, and the earlier conversations stay in History;
+	 *   - does NOT take the focus when the ticket opens, so a key binding such as Cmd+Shift+P still opens the Command
+	 *     Palette (a click into the input box, or "Ask AI", still puts the cursor there and typing works as usual).
+	 * The floating panel and the side bar view keep `attachDocked` + `show` and look and behave exactly as before.
+	 */
+	public attachDockedForReader(host: HTMLElement, options?: { readonly key?: string }): void {
+		this.readerKey = (options?.key ?? '').trim() || undefined;
+		this.attachDocked(host);
+		this.show();
+	}
+
+	/**
+	 * DEMOW-0159 (items 3 and 4): whether showing this Agent Central takes the focus for its input box. A card that
+	 * only opens keeps the focus out of the chat; an "Ask AI" (a context that carries the prompt to write) does take it.
+	 */
+	private readerTakesFocus(context?: ICenteredChatOpenContext): boolean {
+		return !this.readerKey || !!context;
+	}
+
 	/** CI-147: a Build with AI / ticket AI button opened this chat: its ticket is the tab chip again (if removed). */
 	public restoreFocusTab(): void {
 		this.focusTracker?.restoreTab();
@@ -2903,7 +2939,10 @@ export class CenteredChatWidget extends Disposable {
 					}, 80);
 				}
 			}
-			this.inputField?.focus();
+			// DEMOW-0159 (item 4): a card that only opens does not take the focus; "Ask AI" (a context with a prompt) does.
+			if (this.readerTakesFocus(initialContext)) {
+				this.inputField?.focus();
+			}
 			if (this.inputField?.value) {
 				const len = this.inputField.value.length;
 				this.inputField.setSelectionRange(len, len);
@@ -2911,7 +2950,6 @@ export class CenteredChatWidget extends Disposable {
 			this.scrollToBottom();
 			return;
 		}
-
 		// Clear any previous view session disposables
 		this.viewDisposables.clear();
 
@@ -3294,7 +3332,11 @@ export class CenteredChatWidget extends Disposable {
 				}, 80);
 			}
 		}
-		this.inputField.focus();
+		// DEMOW-0159 (item 4): a Reader card that opens keeps the focus out of the chat (Cmd+Shift+P then still opens the
+		// Command Palette); a show with a context ("Ask AI") puts the cursor into the input box as before.
+		if (this.readerTakesFocus(initialContext)) {
+			this.inputField.focus();
+		}
 		if (this.inputField.value) {
 			const len = this.inputField.value.length;
 			this.inputField.setSelectionRange(len, len);
@@ -3427,6 +3469,35 @@ export class CenteredChatWidget extends Disposable {
 
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
 		this.ensureSessionsLoaded();
+		// DEMOW-0159 (items 3 and 4): an Agent Central inside a Reader card keeps ONE conversation of its own. The first
+		// time the card opens it starts a NEW, empty one (the earlier conversations are left in History); a card that is
+		// drawn anew (a Read aloud, a note made, another file, another tab and back) opens the SAME one again, so a chat
+		// under way is never lost. The floating panel and the side bar view go on below, as before.
+		if (this.readerKey) {
+			const keptId = readerChatSessions.get(this.readerKey);
+			const kept = keptId ? this.sessions.find(s => s.id === keptId) : undefined;
+			if (kept) {
+				if (this.currentSessionId !== kept.id) {
+					this.forgetIfEmpty(this.currentSessionId);
+				}
+				this.currentSessionId = kept.id;
+				return kept;
+			}
+			const fresh: IChatSessionRecord = {
+				id: `session_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+				title: 'New Conversation',
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+				messages: []
+			};
+			this.sessions.unshift(fresh);
+			readerChatSessions.set(this.readerKey, fresh.id);
+			if (this.currentSessionId !== fresh.id) {
+				this.forgetIfEmpty(this.currentSessionId);
+			}
+			this.currentSessionId = fresh.id;
+			return fresh;
+		}
 		const savedActiveId = this.storageService.get(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), StorageScope.PROFILE, '');
 		// UI-131: the chat on screen last (the active id), else (UI-132) this Agent Central's new chat the user already
 		// named, else the chat used last
@@ -4541,6 +4612,10 @@ export class CenteredChatWidget extends Disposable {
 		};
 		this.sessions.unshift(newSession);
 		this.currentSessionId = newSession.id;
+		// DEMOW-0159 (item 3): in a Reader card the new conversation IS the card's conversation: a card drawn anew opens it again
+		if (this.readerKey) {
+			readerChatSessions.set(this.readerKey, newSession.id);
+		}
 		this._clearTicketFocus();
 		this.storageService.remove(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), StorageScope.PROFILE);
 		this.closeHistoryDropdown();
@@ -4572,6 +4647,10 @@ export class CenteredChatWidget extends Disposable {
 				this.forgetIfEmpty(this.currentSessionId);
 			}
 			this.currentSessionId = session.id;
+			// DEMOW-0159 (item 3): a conversation picked from History in a Reader card becomes the card's conversation
+			if (this.readerKey) {
+				readerChatSessions.set(this.readerKey, session.id);
+			}
 			this._clearTicketFocus();
 			this.storageService.store(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), session.id, StorageScope.PROFILE, StorageTarget.USER);
 			this.closeHistoryDropdown();
