@@ -93,16 +93,23 @@ const READER_THEME = {
  *  the 10px gap plus the 260px the notes list and the chat keep: 470px. */
 const READER_STACK_BELOW_WIDTH = 470;
 
-/* DEMOW-0142 (fix 2 + DEMOW-0146): a Read aloud saves the card value and a save re-draws the ticket page, whose
- * scroll can jump to the bottom (the chat input) while the new audio is made and starts. The card therefore keeps
- * the place the page stood at for a short moment after a save and puts the page back ONLY when it jumped far
- * away on its own. A scroll the user made themselves is never fought with: a wheel step moves the page where the
- * user wants it and the kept place follows the card, so scrolling works right away after opening the ticket and
- * after pressing Read aloud, and stays where the user left it. */
+/* DEMOW-0142 (fix 2 + DEMOW-0146 + DEMOW-0159): a Read aloud saves the card value and a save can re-draw the
+ * ticket page, whose scroll can jump away on its own. The card therefore keeps the place the page stood at for a
+ * short moment after a save and puts the page back ONLY when the jump was not made by the user: a scroll right
+ * after a wheel / touch / key step is the user's own and stands where the user put it (the kept place follows the
+ * card), a jump with no such step right before it is a re-draw and goes back to the kept place. So scrolling works
+ * right away after opening the ticket, while the PDF changes its page and after pressing Read aloud, and the page
+ * never shakes between two places on the way to the top. */
 const READER_PAGE_KEEP_MS = 2_000;
-/** A jump of a re-draw moves the page by more than this many pixels (a wheel step is far less); only such a jump
- *  of the page is put back to the kept place. */
-const READER_PAGE_JUMP_PX = 200;
+/** DEMOW-0159 (the scroll-to-top fix): a scroll of the page within this many ms of a wheel / touch / key event is
+ *  the user's own scroll: the ticket stands where the user put it and is never pulled back. A wheel over the PDF
+ *  changes its page and saves the card between two wheel steps; without this mark every such step was taken for a
+ *  re-draw jump and pulled back, so the page shook between two places and never reached the top. */
+const READER_USER_SCROLL_MS = 400;
+/** DEMOW-0159 (the scroll-to-top fix): the page moving LESS than this many pixels in one scroll event is a scroll
+ * of the user (a wheel step, a scrollbar drag, a middle-button auto-scroll); a re-draw after a card save jumps by
+ * hundreds of pixels, and only such a jump goes back to the kept place. */
+const READER_USER_SCROLL_PX = 200;
 
 /** DEMOW-0147: the Reader cards on the pages of this window, by card id. A voice can be ready after the page drew
  * itself again; its clip then goes to the card that is on the page now, not to the one that was thrown away. */
@@ -142,11 +149,15 @@ export class ReaderWidget extends Disposable {
 	private readonly cardId: string;
 	/** The editor this card was built in when that is not the ticket's own page (a ticket shown inside a workflow). */
 	private readonly hostEditor: EditorInput | undefined;
-	/** DEMOW-0142 (fix 2): the place of the card before the last card-value save re-drew the page (the card at the
-	 * top edge of the page and how far it is scrolled in) and the time the place was saved (it is kept for
-	 * READER_PAGE_KEEP_MS after it, until the user scrolls themselves). */
+	/** DEMOW-0142 (fix 2) + DEMOW-0159: the place of the card before the last card-value save re-drew the page
+	 * (the page scroll and how far the card top is above the top edge, negative below it) and the time the place
+	 * was saved (it is kept for READER_PAGE_KEEP_MS after it; a scroll right after a wheel / touch / key step is
+	 * the user's own and moves this place with the card). */
 	private keepScrollPlace: { top: number; card?: string; into?: number } | undefined;
 	private keepScrollSavedAt = 0;
+	/** DEMOW-0159 (the scroll-to-top fix): the time of the last wheel / touch / key step of the user, so a scroll
+	 *  event right after one is known to be the user's own and is never pulled back. */
+	private lastUserScrollAt = 0;
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
@@ -299,6 +310,12 @@ export class ReaderWidget extends Disposable {
 		// chat) puts the card back to the place it stood at, so the reading document and the new playback row
 		// stay on screen. The place follows the user's own scrolling, so it is never fought with.
 		this._register(addDisposableListener(mainWindow, 'scroll', () => { this.onCardPageScroll(); }, true));
+		// DEMOW-0159 (the scroll-to-top fix): a wheel / touch / key step is the user's own scroll: it is marked
+		// here (capture, passive: nothing of the user changes) so the scroll event it causes is never pulled
+		// back, also while the PDF changes its page and the card saves between two wheel steps.
+		for (const evt of ['wheel', 'touchmove', 'keydown']) {
+			this._register(addDisposableListener(mainWindow, evt, () => { this.lastUserScrollAt = Date.now(); }, true));
+		}
 
 		// DEMOW-0147: the rows are there at once, before the files are read: a reading that plays while the page draws
 		// itself again gets its row and its pause button back without a wait
@@ -306,47 +323,47 @@ export class ReaderWidget extends Disposable {
 		void this.refreshFiles();
 	}
 
-	/** DEMOW-0142 (fix 2) + DEMOW-0146: a scroll of the page happened. A jump of a re-draw (the page moved far in
-	 * one step while a save is fresh) puts the page back to the place it stood at, so the reading document and the
-	 * new playback row stay on screen. A scroll the user made themselves is NOT fought with: a wheel step is small
-	 * or the place is older than READER_PAGE_KEEP_MS, and then the kept place simply follows the card
-	 * (`rememberCardPlace`), so the user can scroll right away after opening the ticket or pressing Read aloud and
-	 * the page stays where the user left it. */
+	/** DEMOW-0142 (fix 2) + DEMOW-0159 (the scroll-to-top fix): a scroll of the page happened. The scroll is the
+	 * user's own when a wheel / touch / key step came right before it OR when the page moved only a little in this
+	 * event (a wheel step, a scrollbar drag, a middle-button auto-scroll): the ticket stands where the user put it
+	 * and the kept place follows the card, so the user can scroll right away after opening the ticket, while the
+	 * PDF changes its page, after pressing Read aloud and while typing. A jump that was neither of these (a re-draw
+	 * after a card save, a focus of the docked chat, the page moving far in one step) is not the user's: the page
+	 * goes back to the kept place, the place the card stood at when the value was saved. */
 	private onCardPageScroll(): void {
 		const place = this.keepScrollPlace;
 		if (!place || Date.now() - this.keepScrollSavedAt > READER_PAGE_KEEP_MS) {
-			return; // no place kept (the card just opened) or the place is older than the keep window: the user's own scroll stands
+			return; // no place kept (the card just opened) or the keep window is over: the scroll stands as it is
 		}
 		const page = this.element.closest('.entity-detail-editor');
 		if (!(page instanceof mainWindow.HTMLElement)) {
 			return; // the card is not on a ticket page (a test or another host): nothing to hold
 		}
-		const delta = this.element.getBoundingClientRect().top - page.getBoundingClientRect().top - (place.into ?? 0);
-		if (Math.abs(delta) <= 2) {
-			return; // the card is where it was: nothing to do
+		const r = this.element.getBoundingClientRect();
+		const edge = page.getBoundingClientRect().top;
+		const to = page.scrollTop + (r.top - edge) + (place.into ?? 0);
+		const moved = Math.abs(page.scrollTop - to);
+		if (moved <= 1) {
+			return; // the card is at the kept place: nothing to do
 		}
-		if (Math.abs(delta) < READER_PAGE_JUMP_PX) {
-			// a small move: the user's own wheel / touch step (a re-draw jumps by hundreds of pixels). The kept place
-			// follows the card, so the next jump of a re-draw lands where the user left the page.
+		if (Date.now() - this.lastUserScrollAt < READER_USER_SCROLL_MS || moved < READER_USER_SCROLL_PX) {
+			// the user's own scroll (a wheel / touch / key step right before this event, or the page moved only a
+			// little in it: a scrollbar drag, a middle-button auto-scroll): the ticket stays where the user put it,
+			// never pulled back; the kept place follows so a re-draw later lands where they left it
 			this.rememberCardPlace();
 			return;
 		}
-		const before = page.scrollTop;
-		page.scrollTop += delta;
-		if (before === page.scrollTop) {
-			// the page is too short to scroll that far: bring the card to the top edge instead
-			const r = this.element.getBoundingClientRect();
-			const host = page.getBoundingClientRect();
-			if (r.top !== host.top) {
-				this.element.scrollIntoView({ block: 'start' });
-			}
-		}
-		// the user scrolled themselves: the kept place follows the card, so a wheel step is not pulled back
+		// a jump that was not made by the user: put the card back to the kept place - the same distance from the
+		// top edge of the page (above it when the card is scrolled in) as when the place was kept
+		page.scrollTop = to;
+		// the card stands at the kept place again: hold it for the next re-draw (the browser clamps `to` when
+		// the page is too short to scroll that far; the card then stands as high up as the page allows)
 		this.rememberCardPlace();
 	}
 
-	/** DEMOW-0142 (fix 2): remembers where the card stands now (the card at the top edge of the page and how far it
-	 * is scrolled in) and the time, so a jump of a re-draw within READER_PAGE_KEEP_MS lands the card back here. */
+	/** DEMOW-0142 (fix 2): remembers where the card stands now (the page scroll and how far the card top is above
+	 * the top edge of the page, negative when the card stands below it) and the time, so a jump of a re-draw
+	 * within READER_PAGE_KEEP_MS lands the card back here. */
 	private rememberCardPlace(): void {
 		this.keepScrollPlace = this.placeOfCard();
 		this.keepScrollSavedAt = Date.now();
@@ -718,7 +735,8 @@ export class ReaderWidget extends Disposable {
 		this.options.onSave(this.value);
 	}
 
-	/** DEMOW-0142 (fix 2): the card at the top edge of the page and how far it is scrolled in, the same shape the
+	/** DEMOW-0142 (fix 2) + DEMOW-0159: the card at the top edge of the page and how far it is scrolled in (the
+	 * card top ABOVE the top edge; negative when the card stands BELOW the top edge), the same shape the
 	 * ticket page keeps for itself (pagePlace.ts); undefined when the card is not on a page it can be placed on. */
 	private placeOfCard(): { top: number; card?: string; into?: number } | undefined {
 		const page = this.element.closest('.entity-detail-editor');
@@ -727,6 +745,6 @@ export class ReaderWidget extends Disposable {
 		}
 		const edge = page.getBoundingClientRect().top;
 		const r = this.element.getBoundingClientRect();
-		return { top: page.scrollTop, card: 'reader-card', into: Math.max(0, edge - r.top) };
+		return { top: page.scrollTop, card: 'reader-card', into: edge - r.top };
 	}
 }
