@@ -264,6 +264,13 @@ interface ICreateDialogFieldParts {
 /** Extra keys that older template YAML may carry on a Python component. */
 type ILegacyPythonField = ICustomField & { code?: string; pythonLocked?: boolean; pythonExternalScripts?: string[] };
 
+/**
+ * Whether the dialogs that create a workspace or a ticket show the "Ticket Type Prompt" and "Ticket Prompt" boxes. Hidden for
+ * now (UI-269); only the boxes are hidden: the prompt of the type is still stored in instruction.md. Set to `true` to
+ * bring them back. (The card on the ticket's page: SHOW_TICKET_INSTRUCTIONS in entityDetailEditor.ts.)
+ */
+const SHOW_PROMPTS_IN_CREATE_DIALOGS: boolean = false;
+
 export class MainWorkspaceViewPane extends ViewPane {
 	private static readonly INITIAL_CHILDREN_BATCH_SIZE = 50;
 	private static readonly LOAD_MORE_BATCH_SIZE = 50;
@@ -4596,7 +4603,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		};
 
 		// Ticket Type Prompt (Pre-populated)
-		const typePromptBox = append(modalBody, $('.form-group'));
+		const typePromptBox = SHOW_PROMPTS_IN_CREATE_DIALOGS ? append(modalBody, $('.form-group')) : $('.form-group');
 		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Ticket Type Prompt (Workspace Rules):'));
 		const typePromptInput = append(typePromptBox, $('textarea.monaco-inputbox', {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
@@ -4604,7 +4611,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		typePromptInput.value = 'A workspace is the root environment container. Manage sub-entities, repository structure, and lifecycle.';
 
 		// Ticket Prompt (Instance specific prompt)
-		const ticketPromptBox = append(modalBody, $('.form-group'));
+		const ticketPromptBox = SHOW_PROMPTS_IN_CREATE_DIALOGS ? append(modalBody, $('.form-group')) : $('.form-group');
 		append(ticketPromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Ticket Prompt (Specific Instruction / Rule):'));
 		const ticketPromptInput = append(ticketPromptBox, $('textarea.monaco-inputbox', {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
@@ -5552,7 +5559,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		};
 
 		// Ticket Type Prompt Input
-		const typePromptBox = append(modalBody, $('.form-group'));
+		const typePromptBox = SHOW_PROMPTS_IN_CREATE_DIALOGS ? append(modalBody, $('.form-group')) : $('.form-group');
 		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Ticket Type Prompt (Type Rules):'));
 		const typePromptInput = append(typePromptBox, $('textarea.monaco-inputbox', {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: var(--vscode-editor-font-family, monospace);'
@@ -5560,7 +5567,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		typePromptInput.placeholder = 'Guidelines and prompt for this entity type...';
 
 		// Agent Rule / Ticket Prompt Input
-		const ruleBox = append(modalBody, $('.form-group'));
+		const ruleBox = SHOW_PROMPTS_IN_CREATE_DIALOGS ? append(modalBody, $('.form-group')) : $('.form-group');
 		append(ruleBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Ticket Prompt (Specific Instruction / Rule):'));
 		const ruleInput = append(ruleBox, $('textarea.monaco-inputbox', {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
