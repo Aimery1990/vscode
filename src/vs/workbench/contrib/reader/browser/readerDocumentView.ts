@@ -1331,14 +1331,10 @@ function appendButton(parent: HTMLElement, className: string, title: string, ico
 	button.style.alignItems = 'center';
 	button.style.justifyContent = 'center';
 	button.style.cursor = 'pointer';
-	// theme colours so the button is visible in dark AND light (a white default button made the icon
-	// hard to see in dark; ticket DEMOW-0121 item 3). --vscode-button-background is the workbench's own
-	// button colour and is always defined, so the button never falls back to a transparent background.
-	button.style.background = 'var(--vscode-button-background, #4d4d4d)';
-	button.style.color = 'var(--vscode-button-foreground, #ffffff)';
-	button.style.border = '1px solid var(--vscode-button-border, transparent)';
-	button.style.borderRadius = '4px';
-	button.style.padding = '2px 6px';
+	// DEMOW-0159 (item 2): no colour is set here any more, so the theme rules of `.reader-doc-toolbar button` in
+	// media/reader.css decide: the button carries the background of its own toolbar row and its codicon is in the
+	// normal text colour (readable in dark AND light), with the slightly lighter toolbar colour on hover. Setting a
+	// colour inline would win over those rules and put the old blue block back.
 	return button;
 }
 
