@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { equals } from '../../../../../base/common/arrays.js';
-import { DeferredPromise, disposableTimeout, Limiter } from '../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout } from '../../../../../base/common/async.js';
 import { stringHash } from '../../../../../base/common/hash.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
@@ -32,7 +32,7 @@ import { AttemptStart, CaseResult, countedCases, currentAttempt, ICaseOutcome, I
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { triedIn } from '../../common/orchestration/jobStages.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
-import { atOnce, commandsOf } from '../../common/orchestration/atOnce.js';
+import { atOnce, commandsOf, inPlaces, placesOf, secondsFor } from '../../common/orchestration/atOnce.js';
 import { DISAGREE, faultIn, MAYBE_WRONG, NOT_SHOWN, SAYS_NOTHING, WAS_WRONG } from '../../common/orchestration/caseWords.js';
 import { COULD_NOT, isCaseOf, NO_COMMANDS, ONLY_READ, runOutcome } from '../../common/orchestration/failureText.js';
 import { Circles, ICircle } from '../../common/orchestration/circles.js';
@@ -68,8 +68,6 @@ const STEP = stepId(TASK, 1);
 const LOOK = `${TASK}-check`;
 const LIST = `${TASK}-list`;
 const COMPARE = `${TASK}-compare`;
-/** So many commands run at the same time after the corrections: some start a real program, and the computer is the user's. */
-const AT_THE_SAME_TIME = 4;
 const READ = `${TASK}-read`;
 const OLDER = `${TASK}-older`;
 const LEFT = `${TASK}-left`;
@@ -1026,7 +1024,8 @@ class OneAi {
 						if (!open && !list.isWritten) {
 							return { text: LIST_FIRST, isError: true };
 						}
-						const command = atOnce(commandsOf(call.args), !isWindows);
+						const several = commandsOf(call.args);
+						const command = atOnce(several, !isWindows);
 						if (!command) {
 							return { text: 'There is no "command".', isError: true };
 						}
@@ -1037,7 +1036,7 @@ class OneAi {
 						if (goesOn !== undefined) {
 							return { text: NOTHING_RUNS, isError: true };
 						}
-						const seconds = Math.min(TRY_SECONDS.most, Math.max(1, Number(call.args.seconds) || TRY_SECONDS.usual));
+						const seconds = Math.min(TRY_SECONDS.most, secondsFor(Math.max(1, Number(call.args.seconds) || TRY_SECONDS.usual), several));
 						const before = call.args.before === true || call.args.before === 'true';
 						const earlier = before ? undefined : calls.find(c => c.isCommand && c.what === command);
 						const had = earlier && this.slow.again(command);
@@ -2262,9 +2261,10 @@ class OneAi {
 		if (all.length < 2) {
 			return;
 		}
-		const limiter = new Limiter<void>(AT_THE_SAME_TIME);
-		try {
-			await Promise.all(all.map(({ what, seconds, ids, isSure }) => limiter.queue(async () => {
+		// (one that is made of several takes the places of all that run in it)
+		await inPlaces(all.map(({ what, seconds, ids, isSure }) => ({
+			places: placesOf(what),
+			run: async () => {
 				if (token.isCancellationRequested) {
 					return;
 				}
@@ -2273,10 +2273,8 @@ class OneAi {
 				if (now && now.result.notRun === undefined && !now.result.timedOut && !now.result.changed.length && isSure(now)) {
 					ran.set(what, now);
 				}
-			})));
-		} finally {
-			limiter.dispose();
-		}
+			}
+		})));
 	}
 
 	/** Each command once: `ran` has what ran after the corrections. */
