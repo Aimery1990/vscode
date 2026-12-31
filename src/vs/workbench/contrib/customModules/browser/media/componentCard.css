@@ -549,6 +549,55 @@
 	color: var(--acc-muted);
 }
 
+/* CI-321: the issues and their repairs: a part of one height, whatever happens in it */
+.ai-agent-repairs-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 30px;
+	white-space: nowrap;
+}
+.ai-agent-repairs-now {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--acc-muted);
+}
+.ai-agent-repairs-list {
+	height: 96px;
+	overflow-y: auto;
+	color: var(--vscode-foreground);
+}
+.ai-agent-repair {
+	display: flex;
+	gap: 6px;
+	height: 20px;
+	white-space: nowrap;
+}
+.ai-agent-repair-state {
+	flex: none;
+	width: 124px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--acc-muted);
+}
+.ai-agent-repair[data-state="repairing"] .ai-agent-repair-state {
+	color: var(--vscode-textLink-foreground);
+}
+.ai-agent-repair[data-state="done"] .ai-agent-repair-state {
+	color: var(--vscode-testing-iconPassed, #73c991);
+}
+.ai-agent-repair[data-state="not_done"] .ai-agent-repair-state,
+.ai-agent-repair[data-state="came_back"] .ai-agent-repair-state {
+	color: var(--vscode-errorForeground, #f48771);
+}
+.ai-agent-repair-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 /* ---------------- toggle switch ---------------- */
 .acc-toggle {
 	position: relative;

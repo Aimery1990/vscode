@@ -27,13 +27,14 @@ const ALIASES: Readonly<Record<string, string>> = {
 	concurrent_tasks: 'agentConcurrentTasks', concurrency: 'agentConcurrentTasks', parallel: 'agentConcurrentTasks', tasks_at_the_same_time: 'agentConcurrentTasks',
 	context_size: 'agentContextTokens', context_tokens: 'agentContextTokens',
 	other_problems: 'agentOtherProblems', create_tickets_for_other_problems_under: 'agentOtherProblems',
+	fix_new_issues: 'agentFixNewIssues', fix_new_issues_automatically: 'agentFixNewIssues',
 	answer_format: 'agentAnswerFormat', answer_schema: 'agentAnswerSchema',
 	// CI-209: context_cards is no longer offered; one still sent is turned into {card title} references in the goal by
 	// anyagent_edit_components (componentEditTool.ts mapAgentOps), which says so in its result
 	scope: 'agentScope', context_cards: 'agentContextCards'
 };
 
-const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'agentConcurrentTasks', 'agentContextTokens', 'agentOtherProblems', 'outputVariableName', 'disabled', 'ignoreError']);
+const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'agentConcurrentTasks', 'agentContextTokens', 'agentFixNewIssues', 'agentOtherProblems', 'outputVariableName', 'disabled', 'ignoreError']);
 /** The settings that are one of a few words. */
 const CHOICES: Readonly<Record<string, readonly string[]>> = { agentAnswerFormat: AI_AGENT_ANSWER_FORMATS, agentScope: AI_AGENT_SCOPES };
 const LIMITS = new Set(['agentMaxSteps', 'agentMaxTokens', 'agentTimeLimitSec']);
@@ -160,7 +161,7 @@ export function aiAgentSettingsFromAi(raw: Readonly<Record<string, unknown>>): {
 			out[k] = (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,\n]/) : []).map(x => String(x).trim()).filter(Boolean);
 			continue;
 		}
-		if (k === 'agentAutoModel' || k === 'agentUseWorkspaceFolder' || k === 'disabled' || k === 'ignoreError') {
+		if (k === 'agentAutoModel' || k === 'agentFixNewIssues' || k === 'agentUseWorkspaceFolder' || k === 'disabled' || k === 'ignoreError') {
 			out[k] = v === true || (typeof v === 'string' && /^(true|on|yes)$/i.test(v.trim()));
 			continue;
 		}

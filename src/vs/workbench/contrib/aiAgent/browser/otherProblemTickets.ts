@@ -9,7 +9,10 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import type { TicketDataEngine } from '../../workspacesExplorer/browser/tools/ticketDataEngine.js';
 import { readTicketStatus } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { FREESTYLE_TICKET_TYPE } from '../../customModules/common/freestyleTicket.js';
+import type { IAiAgentConfig } from '../common/aiAgentConfig.js';
 import type { AnswerLanguage } from '../common/answerLanguage.js';
+import type { IFoundIssue } from '../common/issueRepairs.js';
 import { foundAgainLine, IKnownProblem, IMadeProblem, IOtherProblem, IOtherProblemsRecord, IOtherProblemTicket, IProblemFinder, IProblemWithoutTicket, OTHER_PROBLEMS_HERE, otherProblemDescription, readOtherProblemsList, withoutTicket } from '../common/otherProblems.js';
 
 /*
@@ -30,11 +33,25 @@ export interface IProblemTicket {
 export interface IProblemTicketStore {
 	/** Undefined: there is none (any more), or it is Removed. */
 	find(ref: string): Promise<IProblemTicket | undefined>;
-	create(o: { readonly parent: IProblemTicket; readonly title: string; readonly description: string; readonly linkTo?: string }): Promise<{ readonly id: string; readonly path: string; readonly warning?: string }>;
+	/** `repairCard`: the settings of the AI Agent card the ticket gets (CI-321). */
+	create(o: { readonly parent: IProblemTicket; readonly title: string; readonly description: string; readonly linkTo?: string; readonly repairCard?: IAiAgentConfig }): Promise<{ readonly id: string; readonly path: string; readonly warning?: string }>;
 	addLine(ticket: IProblemTicket, line: string): Promise<void>;
 	isProtected(folder: string): Promise<boolean>;
 	readList(ticket: IProblemTicket): Promise<string | undefined>;
 	writeList(ticket: IProblemTicket, text: string): Promise<void>;
+}
+
+/** CI-321: what a run needs to know of the repairs, and what it hands over to them. */
+export interface IProblemRepairs {
+	/** The settings of the card that repairs this problem. */
+	card(p: IOtherProblem, f: IProblemFinder): IAiAgentConfig;
+	/** The issues of the same series that have a ticket already. `isRepaired`: its repair was done. `isOwn`: the one this run repairs. */
+	series(): Promise<readonly ISeriesProblem[]>;
+}
+
+export interface ISeriesProblem extends IMadeProblem {
+	readonly isRepaired?: boolean;
+	readonly isOwn?: boolean;
 }
 
 export interface IOtherProblemsHost {
@@ -59,17 +76,23 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 	 * `place`: the card's setting, not "Do not create".
 	 * `own`: the ticket of the card now (it can be moved while the card runs).
 	 */
-	constructor(private readonly store: IProblemTicketStore, private readonly place: string, private readonly card: { readonly id: string; readonly title: string }, private readonly own: () => Promise<IProblemTicket | undefined>, private readonly at: string) { }
+	constructor(private readonly store: IProblemTicketStore, private readonly place: string, private readonly card: { readonly id: string; readonly title: string }, private readonly own: () => Promise<IProblemTicket | undefined>, private readonly at: string, private readonly repairs?: IProblemRepairs) { }
+
+	/** CI-321: the tickets the last `save` made, and the repaired issues it saw again. */
+	readonly made: IFoundIssue[] = [];
+	readonly cameBack: string[] = [];
 
 	async known(): Promise<readonly IKnownProblem[]> {
 		const own = await this.own();
-		return own ? (await this.openOnes(own)).map(({ made: { ticket, key, title, what } }) => ({ ticket, key, title, what })) : [];
+		return own ? (await this.openOnes(own)).filter(o => !o.made.isRepaired && !o.made.isOwn).map(({ made: { ticket, key, title, what } }) => ({ ticket, key, title, what })) : [];
 	}
 
-	private async openOnes(own: IProblemTicket): Promise<{ readonly made: IMadeProblem; readonly now: IProblemTicket }[]> {
-		const mine = readOtherProblemsList(await this.store.readList(own), own.id).made.filter(m => m.card === this.card.id);
+	/** (CI-321: the repaired ones of the series too, whatever their status) */
+	private async openOnes(own: IProblemTicket): Promise<{ readonly made: ISeriesProblem; readonly now: IProblemTicket }[]> {
+		const series = await this.repairs?.series() ?? [];
+		const mine: ISeriesProblem[] = [...series, ...readOtherProblemsList(await this.store.readList(own), own.id).made.filter(m => m.card === this.card.id && !series.some(s => s.ticket === m.ticket))];
 		const now = await Promise.all(mine.map(m => this.store.find(m.ticket)));
-		return mine.flatMap((made, i) => now[i]?.open ? [{ made, now: now[i] }] : []);
+		return mine.flatMap((made, i) => now[i] && (now[i].open || made.isRepaired || made.isOwn) ? [{ made, now: now[i] }] : []);
 	}
 
 	save(problems: readonly IOtherProblem[], language: AnswerLanguage | undefined): Promise<IOtherProblemsRecord | undefined> {
@@ -101,7 +124,10 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 						}
 						done.add(again.now.id);
 						await this.store.addLine(again.now, foundAgainLine(finder));
-						tickets.push({ id: again.now.id, path: again.now.path, title: again.now.title, again: true, ...mark });
+						tickets.push({ id: again.now.id, path: again.now.path, title: again.now.title, again: true, ...(again.made.isRepaired ? { cameBack: true } : {}), ...mark });
+						if (again.made.isRepaired) {
+							this.cameBack.push(again.now.id);
+						}
 					}
 					continue;
 				}
@@ -109,8 +135,9 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 					continue;
 				}
 				const title = p.title.replace(/\s+/g, ' ').trim();
-				const made = await this.store.create({ parent, title, description: otherProblemDescription(p, finder), ...(parent.id !== own.id ? { linkTo: own.path } : {}) });
+				const made = await this.store.create({ parent, title, description: otherProblemDescription(p, finder), ...(parent.id !== own.id ? { linkTo: own.path } : {}), ...(this.repairs ? { repairCard: this.repairs.card(p, finder) } : {}) });
 				tickets.push({ id: made.id, path: made.path, title, ...mark });
+				this.made.push({ ticket: made.id, path: made.path, title, key: p.key, what: p.what });
 				done.add(made.id);
 				if (made.warning) {
 					notes.push(made.warning);
@@ -188,11 +215,11 @@ export class WorkspaceProblemTickets implements IProblemTicketStore {
 		}
 	}
 
-	async create(o: { readonly parent: IProblemTicket; readonly title: string; readonly description: string; readonly linkTo?: string }) {
+	async create(o: Parameters<IProblemTicketStore['create']>[0]) {
 		const said = { user_request: 'The setting "Create tickets for other problems under" of the AI Agent card', update_summary: 'Created for a problem an AI Agent card found beside its task', update_details: o.title, update_conclusion: 'Todo' };
 		const made = await this.engine.createTicket({
-			workspace_id: this.workspace.fsPath, parent_ticket: o.parent.path || '/', ticket_type: 'task', status: 'Todo', title: o.title, description: o.description, ...(o.linkTo ? { link_to: o.linkTo } : {}), worklog_record: said
-		}, { normalizeAiText: true });
+			workspace_id: this.workspace.fsPath, parent_ticket: o.parent.path || '/', ticket_type: o.repairCard ? FREESTYLE_TICKET_TYPE : 'task', status: 'Todo', title: o.title, description: o.description, ...(o.linkTo ? { link_to: o.linkTo } : {}), worklog_record: said
+		}, { normalizeAiText: true, ...(o.repairCard ? { programCards: [{ ...o.repairCard, id: 'ai_agent', label: 'AI Agent', type: 'ai_agent' }] } : {}) });
 		const path = this.pathOf(URI.file(made.folder_path)).replace(/\/\.agents(?:\/.*)?$/, '');
 		const linkWarning = (made as { readonly link_warning?: string }).link_warning;
 		const warnings = linkWarning ? [`${made.ticket_id}: ${linkWarning}`] : [];

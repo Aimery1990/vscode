@@ -51,6 +51,7 @@ import './subWorkflowLiveView.js';
 import './restoreTabsPrompt.js';
 import './runTicketCommands.js';
 import './ticketAutoRunner.js';
+import './issueRepairRunner.js'; // CI-321
 import './runRecords.contribution.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 import './media/workflowIcon.css';

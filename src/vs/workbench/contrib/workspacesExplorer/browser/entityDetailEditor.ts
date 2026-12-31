@@ -104,7 +104,7 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, notAllowedOf, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView, repairsOf } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
@@ -125,6 +125,7 @@ import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.js';
 import { PROTECTED_NOT_RECORDED } from '../../aiAgent/common/protectedRecord.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -21651,6 +21652,8 @@ ${rawErr}
 				const maxSteps = live?.maxSteps ?? shownAiAgentMaxSteps(templateConfig, ticketConfig);
 				return running && live ? { ...liveRunViewState(live, maxSteps), title: fieldLabel } : { running: false, startError: start?.error, maxSteps, trace: [], notices: [], record: shownRecord(), interrupted, notAllowed: notAllowedOf(live), emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
+			/** CI-321: the repairs of the issues the card found (known once its workspace is). */
+			let repairPlace: IRepairPlace | undefined;
 			/** UI-218: the corner of the card while the run it shows is this card's own (a run of the whole ticket writes its progress there itself). */
 			let corner: 'Starting...' | 'Running...' | undefined;
 			/** The result the corner shows since that run ended. */
@@ -21691,7 +21694,7 @@ ${rawErr}
 				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
 				stopBtn.style.display = state.running && !state.starting ? '' : 'none';
 				showCorner(state);
-				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
+				renderAiAgentRunView(runMount, { ...state, ...repairsOf(repairPlace), current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
 				sayState();
 			};
 			/** The corner has the words of the answer below it: "Done conditionally", and (UI-249) "Goal not reached" in place of "Failed". */
@@ -21706,6 +21709,22 @@ ${rawErr}
 			};
 			this._aiAgentStateWords.set(card, sayState);
 			showRun();
+			if (ticketFolder && !this._isPreviewMode) {
+				void this._workspacesExplorerService?.findWorkspaceRootUri(ticketFolder).then(workspace => {
+					if (workspace && !cardGone) {
+						repairPlace = { workspace, folder: ticketFolder, ticket: basename(ticketFolder), card: fieldId || fieldLabel };
+						if (repairsOf(repairPlace).repairs) {
+							showRun();
+						}
+					}
+				}, () => undefined);
+				const changes = issueRepairs()?.onDidChange(folder => {
+					if (folder === ticketFolder.fsPath) {
+						showRun();
+					}
+				});
+				this._onCardGone(card, () => changes?.dispose());
+			}
 			if (key && ticketFolder && runList) {
 				const offerRuns = async () => {
 					if (!hasRuns && await runList.any() && !hasRuns && card.isConnected) {

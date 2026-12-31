@@ -265,6 +265,8 @@ export interface ITicketWriteMode {
 	 * item per line ({@link normalizeItemLinesValue}); the result lists the normalized inputs in `text_normalized`.
 	 */
 	readonly normalizeAiText?: boolean;
+	/** CI-321: ticket_type 'freestyle' only: cards the program itself made (not checked like the `cards` of an AI). */
+	readonly programCards?: readonly ICustomField[];
 	/** UI-177: who made the change, for the work log's "Update By" and a new ticket's "Created By" (CI-314) (default `AI Agent`); `User` for a user's own action. */
 	readonly updateBy?: 'User' | 'AI Agent';
 }
@@ -1650,7 +1652,7 @@ export class TicketDataEngine {
 			throw new Error('\'parent_ticket\' is required: the ID or Ticket Path of the ticket to create under (e.g. \'DEMO-0001\' or \'DEMO-0001/DEMO-0003\'), or \'/\' for the workspace root.');
 		}
 		// CI-189: an AI may create a Freestyle ticket with its own cards (`cards`); other programmatic paths still may not
-		const freestyleCards = isFreestyleTicketType(options.ticket_type) ? buildFreestyleCards(options.cards) : undefined;
+		const freestyleCards = isFreestyleTicketType(options.ticket_type) ? (mode.programCards ? { fields: [...mode.programCards] } : buildFreestyleCards(options.cards)) : undefined;
 		if (isFreestyleCardsError(freestyleCards)) {
 			throw new Error(`Nothing was created: ${freestyleCards.error}`);
 		}

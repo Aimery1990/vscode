@@ -44,7 +44,9 @@ export const AI_AGENT_DEFAULTS = {
 	/** AI-98: 0: Default (DEFAULT_FOLD_AT_TOKENS), the same for every model. */
 	agentContextTokens: 0 as number,
 	// CI-313: under the ticket of the card
-	agentOtherProblems: OTHER_PROBLEMS_HERE as string
+	agentOtherProblems: OTHER_PROBLEMS_HERE as string,
+	// CI-321
+	agentFixNewIssues: true as boolean
 } as const;
 
 /** AI-07: "Concurrent tasks": how many tasks of a run may be worked on at the same time. A whole number from 1, as large as the user likes; undefined: it is none. */
@@ -131,7 +133,11 @@ export const AI_AGENT_CONFIG_KEYS = [
 	// AI-98: "Context size"
 	'agentContextTokens',
 	// CI-313: "Create tickets for other problems under"
-	'agentOtherProblems'
+	'agentOtherProblems',
+	// CI-321: "Fix new issues automatically"
+	'agentFixNewIssues',
+	// CI-321: 'program': the goal was written by the program from an issue a card found: it is not the user's words
+	'agentGoalBy'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -191,6 +197,10 @@ export interface IAiAgentConfig {
 	agentContextTokens?: number;
 	/** CI-313: "Create tickets for other problems under": 'this', 'none', or the ID or Ticket Path of a ticket. */
 	agentOtherProblems?: string;
+	/** CI-321: "Fix new issues automatically" (missing: on). */
+	agentFixNewIssues?: boolean;
+	/** CI-321: the goal was written by the program from an issue: nothing is filled into it, and it allows nothing. */
+	agentGoalBy?: 'program';
 }
 
 /**
@@ -459,6 +469,8 @@ export interface IResolvedAiAgentConfig {
 	readonly agentConcurrentTasks: number;
 	readonly agentContextTokens: number;
 	readonly agentOtherProblems: string;
+	readonly agentFixNewIssues: boolean;
+	readonly agentGoalBy?: 'program';
 }
 
 /** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
@@ -632,6 +644,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (context !== undefined) { out.agentContextTokens = context; }
 	const otherProblems = otherProblemsPlaceOf(source.agentOtherProblems);
 	if (otherProblems) { out.agentOtherProblems = otherProblems; }
+	if (typeof source.agentFixNewIssues === 'boolean' || source.agentFixNewIssues === 'true' || source.agentFixNewIssues === 'false') { out.agentFixNewIssues = source.agentFixNewIssues === true || source.agentFixNewIssues === 'true'; }
+	if (source.agentGoalBy === 'program') { out.agentGoalBy = 'program'; }
 	return out;
 }
 
@@ -1095,7 +1109,9 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		agentAutoModel: pick('agentAutoModel') ?? true,
 		agentConcurrentTasks: pick('agentConcurrentTasks') ?? AI_AGENT_DEFAULTS.agentConcurrentTasks,
 		agentContextTokens: pick('agentContextTokens') ?? AI_AGENT_DEFAULTS.agentContextTokens,
-		agentOtherProblems: pick('agentOtherProblems') ?? AI_AGENT_DEFAULTS.agentOtherProblems
+		agentOtherProblems: pick('agentOtherProblems') ?? AI_AGENT_DEFAULTS.agentOtherProblems,
+		agentFixNewIssues: pick('agentFixNewIssues') ?? AI_AGENT_DEFAULTS.agentFixNewIssues,
+		...(pick('agentGoalBy') ? { agentGoalBy: 'program' as const } : {})
 	};
 }
 
@@ -1411,6 +1427,29 @@ const STOP_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done' | 'error'>
 	no_progress: 'The agent tried every change of approach and could not get further.'
 };
 
+const httpStatusOf = (raw: string): number => Number(raw.match(/\bHTTP\s+(\d{3})\b/i)?.[1] ?? raw.match(/\bstatus(?:\s+code)?\s*[:=]?\s*(\d{3})\b/i)?.[1] ?? NaN);
+
+/** What is wrong between the program and the model, whatever it was asked: the key, the limits of the account, the model, the server, the network. Undefined: something else. */
+export function modelProblemSentence(raw: string): string | undefined {
+	const status = httpStatusOf(raw);
+	if (status === 401 || status === 403 || /\b(unauthori[sz]ed|invalid[\s_-]*(api[\s_-]*)?key|incorrect api key|api key not valid|authentication)\b/i.test(raw)) {
+		return 'The model provider did not accept the API key. Check the credential of this model in Manage credentials.';
+	}
+	if (status === 429 || /\b(rate[\s_-]*limit|quota|too many requests|insufficient[\s_-]*balance)\b/i.test(raw)) {
+		return 'The model provider refused the request because of a rate limit or a used-up quota. Wait a moment and run again, or check the account.';
+	}
+	if (status === 404 || /\bmodel\b[^\n]*\b(not found|does not exist|not exist)\b/i.test(raw)) {
+		return 'The model provider could not find the model or the address. Check the model ID and the credential\'s endpoint.';
+	}
+	if (status >= 500 && status < 600) {
+		return 'The model provider had a problem on its side. Run again later.';
+	}
+	if (/\b(ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|getaddrinfo|socket hang up|network|fetch failed)\b/i.test(raw)) {
+		return 'Could not reach the model provider. Check the network connection and the credential\'s endpoint.';
+	}
+	return undefined;
+}
+
 /**
  * A failed (or stopped) run's error for people: one plain sentence, then the original error as it came (never left
  * out; the caller masks secrets before showing it). `original` is undefined when the error already is that sentence.
@@ -1430,21 +1469,7 @@ export function explainAiAgentError(stopReason: AgentStopReason, error: string |
 	if (!raw) {
 		return { sentence: 'The run failed, and no error message was given.' };
 	}
-	const status = Number(raw.match(/\bHTTP\s+(\d{3})\b/i)?.[1] ?? raw.match(/\bstatus(?:\s+code)?\s*[:=]?\s*(\d{3})\b/i)?.[1] ?? NaN);
-	let sentence: string | undefined;
-	if (status === 401 || status === 403 || /\b(unauthori[sz]ed|invalid[\s_-]*(api[\s_-]*)?key|incorrect api key|api key not valid|authentication)\b/i.test(raw)) {
-		sentence = 'The model provider did not accept the API key. Check the credential of this model in Manage credentials.';
-	} else if (status === 429 || /\b(rate[\s_-]*limit|quota|too many requests|insufficient[\s_-]*balance)\b/i.test(raw)) {
-		sentence = 'The model provider refused the request because of a rate limit or a used-up quota. Wait a moment and run again, or check the account.';
-	} else if (status === 404 || /\bmodel\b[^\n]*\b(not found|does not exist|not exist)\b/i.test(raw)) {
-		sentence = 'The model provider could not find the model or the address. Check the model ID and the credential\'s endpoint.';
-	} else if (status >= 500 && status < 600) {
-		sentence = 'The model provider had a problem on its side. Run again later.';
-	} else if (/\b(ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|getaddrinfo|socket hang up|network|fetch failed)\b/i.test(raw)) {
-		sentence = 'Could not reach the model provider. Check the network connection and the credential\'s endpoint.';
-	} else if (status >= 400 && status < 500) {
-		sentence = 'The model provider refused the request. The original error below says why.';
-	}
+	const sentence = modelProblemSentence(raw) ?? (/^4\d\d$/.test(String(httpStatusOf(raw))) ? 'The model provider refused the request. The original error below says why.' : undefined);
 	if (sentence) {
 		return { sentence, original: raw };
 	}

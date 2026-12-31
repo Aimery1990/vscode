@@ -134,6 +134,9 @@ export function noteCallersOfRun(recordId: string, chain: Pick<ISubWorkflowCallC
 	}
 }
 
+/** CI-321: whether the AI of a ticket started this run. */
+export const isCalledBy = (recordId: string, ticketId: string): boolean => !!callersOfRuns.get(recordId)?.includes(ticketId.toUpperCase());
+
 /** The tickets behind a run that ended; nothing is kept of it. */
 export function takeCallersOfRun(recordId: string): readonly string[] {
 	const callers = callersOfRuns.get(recordId) ?? [];
