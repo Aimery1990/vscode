@@ -15,6 +15,7 @@ import { runsSomething } from './longChecks.js';
 import { IEvidence, IShown, NOT_SAME, ON_OLD_FILES, PRINTED_NOTHING, SAME_IN_BOTH, SAME_OUTPUT } from './evidence.js';
 import { isOwnWords, ownWords } from './ownWords.js';
 import { listsIn, roleJsonIn } from './roleJson.js';
+import { ILeftFault, leftIn, leftText } from './leftFaults.js';
 import { IMaybeOlder, olderIn, olderText } from './olderFaults.js';
 import { NEW_PART } from './saidPoints.js';
 import { bullets, cutMiddle, numberedPoints, oneLine, said, saidList, saidObjects, section } from './textParts.js';
@@ -864,6 +865,7 @@ function printedIn(ids: readonly string[], printed: ReadonlyMap<string, readonly
 
 /** AI-114 */
 export const olderRequest = (things: readonly IMaybeOlder[], known: readonly IKnownProblem[], o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly language?: string; readonly ran?: readonly string[] }) => [...asked(o), olderText(things, known, o.language, o.ran)].filter(x => x).join('\n\n');
+export const leftRequest = (things: readonly ILeftFault[], known: readonly IKnownProblem[], o: { readonly message: string; readonly rules?: string; readonly known: readonly IJobSource[]; readonly language?: string }) => [...asked(o), leftText(things, known, o.language)].filter(x => x).join('\n\n');
 
 /** What the look is asked for once more: verdicts that are missing, proofs that prove nothing, and what it calls right although that was not seen, or something else was. */
 export function verdictAgain({ missing, noProof, doubts, suspects, bare = [], check, broken = [], printed, older }: { /** AI-114: faults of which he has to show what came out before the work. */ readonly older?: string; readonly missing: readonly string[]; /** AI-112: what came out under the numbers of the cases. */ readonly printed?: ReadonlyMap<string, readonly IPrinted[]>; /** AI-94: entries of his reply that are no JSON. */ readonly broken?: readonly string[]; readonly noProof: readonly IFinding[]; readonly doubts: readonly IDoubt[]; readonly suspects?: string; /** AI-85: verdicts that nothing shows. `fault`: one that has no case in his list. */ readonly bare?: readonly { readonly id: string; readonly why: string; readonly fault?: string }[]; /** The whole check of the work that did not run here. */ readonly check?: IRan }): string {
@@ -1043,7 +1045,7 @@ export function oneAiAnswer(text: string, job: IJob, step: IJobStep): string {
 		const said = c && caseInWords(c.what, r.got, r.why);
 		return said ? [oneLine(said.why ? `${said.text}: ${said.why}` : said.text)] : [];
 	});
-	const older = olderIn(job).filter(isNew);
+	const [older, left] = [olderIn(job), leftIn(job)].map(all => all.filter(isNew));
 	const nobody = step.state === 'unproven' && step.stateWhy ? [step.stateWhy] : [];
 	const more = unchecked.length > NAMED + 2 ? [`and ${unchecked.length - NAMED} more: the list of the task names them all`] : [];
 	// (the AI may begin with "all is checked": how much of what the user asked for nobody could check stands before that)
@@ -1053,6 +1055,7 @@ export function oneAiAnswer(text: string, job: IJob, step: IJobStep): string {
 		text.trim(),
 		open.length ? `Not finished:\n${bullets(open)}` : '',
 		unchecked.length || nobody.length ? `Not checked:\n${bullets([...nobody, ...more.length ? unchecked.slice(0, NAMED) : unchecked, ...more])}\n\n${TRY_IT}` : '',
+		left.length ? `New problem found (it came with this work, and what you asked for is right without it):\n${bullets(left)}` : '',
 		older.length ? `Also found, not repaired (it was wrong before this work too, and the request does not name it):\n${bullets(older)}` : ''
 	].filter(x => x).join('\n\n');
 }
