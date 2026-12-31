@@ -31,6 +31,8 @@ export interface ILimitedRun {
 	readonly own?: readonly string[];
 	/** Files and folders the user already allowed for it in another request. */
 	readonly approved?: readonly string[];
+	/** CI-268: folders and places it may read because the user opened them. */
+	readonly mayRead?: readonly string[];
 	/** Before it runs again. */
 	readonly again?: () => Promise<void> | void;
 	/** The step was stopped (while a request waits). */
@@ -132,6 +134,10 @@ export function outsideNeeds(result: ILimitedResult, limit: IWriteLimit | undefi
 	// a program that went well did not need what it keeps for itself in the home folder
 	const quiet = (p: string) => BY_THE_WAY.test(p) || (!!home && (isInOrAt(p, `${home}/Library`) || (result.exitCode === 0 && p.startsWith(`${home}/.`))));
 	for (const b of result.blocked ?? []) {
+		if (b.kind === 'read') {
+			// (CI-268: nobody is asked; limitHint tells the AI)
+			continue;
+		}
 		if (b.kind !== 'write' || !b.path) {
 			const program = b.kind === 'program' ? b.path?.replace(/^.*\//, '') ?? '' : b.program;
 			if (OUTSIDE_PROGRAMS.test(program)) {
@@ -283,6 +289,20 @@ export function ownSandboxHint(text: string, exitCode: number): string | undefin
 		: undefined;
 }
 
+/** CI-268: what the system did not let a program read, when the program failed or said so (many look around by the way). */
+function readsStopped(result: ILimitedResult): string | undefined {
+	const paths = [...new Set((result.blocked ?? []).flatMap(b => b.kind === 'read' && b.path ? [b.path] : []))];
+	if (!paths.length || (result.exitCode === 0 && !/operation not permitted|\bEPERM\b|PermissionError/i.test(`${result.stderr}\n${result.stdout}`))) {
+		return undefined;
+	}
+	const secret = paths.filter(p => /\/\.ssh(\/|$)|\/Library\//.test(p));
+	const whole = paths.filter(p => !secret.includes(p));
+	return [
+		whole.length ? `AnyAgent stopped it from listing or copying the whole folder ${listed(whole)}: the home folder and what lies above it stay closed as a whole. Name the folder or file you need in it, by its full path.` : '',
+		secret.length ? `AnyAgent stopped it from reading ${listed(secret)}: this place is protected. Go on without it.` : ''
+	].filter(Boolean).join(' ');
+}
+
 /** A hint when a program failed because of the limit without a place to ask for. */
 export function limitHint(result: ILimitedResult, needs: IOutsideNeeds): string | undefined {
 	const out: string[] = [];
@@ -290,10 +310,14 @@ export function limitHint(result: ILimitedResult, needs: IOutsideNeeds): string 
 	if (needs.never.length) {
 		out.push(`AnyAgent stopped it from changing ${listed(needs.never)}: this is AnyAgent's own data, which programs of an AI never change.`);
 	}
+	const reads = readsStopped(result);
+	if (reads) {
+		out.push(reads);
+	}
 	const sandbox = ownSandboxHint(text, result.exitCode);
 	if (sandbox) {
 		out.push(sandbox);
-	} else if (result.exitCode !== 0 && !needs.files.length && !needs.git.length && !needs.never.length && !needs.outside.length && /operation not permitted|\bEPERM\b/i.test(text)) {
+	} else if (!reads && result.exitCode !== 0 && !needs.files.length && !needs.git.length && !needs.never.length && !needs.outside.length && /operation not permitted|\bEPERM\b/i.test(text)) {
 		out.push('"Operation not permitted" can come from AnyAgent: programs of this run can only change files in the folders it may change and in the temporary folder. AnyAgent could not see which file it was.');
 	}
 	return out.length ? out.join(' ') : undefined;

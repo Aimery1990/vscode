@@ -4,7 +4,7 @@
 
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { posix } from '../../../../base/common/path.js';
-import { blockedPathsInOutput, IBlockedAction, isInOrAt, IWriteLimit, mayWrite, mergeWriteLimits, runsLater, withAllowedFolders } from '../../../../platform/git/common/writeLimit.js';
+import { blockedPathsInOutput, closedListsOf, IBlockedAction, isInOrAt, IWriteLimit, mayWrite, mergeWriteLimits, runsLater, withAllowedFolders } from '../../../../platform/git/common/writeLimit.js';
 import { outermostFolders } from '../common/aiAgentAccessRefusal.js';
 import { gitFilesWords, gitRecordsOf, gitWords, IGitRecords, lockWords } from '../common/gitRecords.js';
 import { buildLimitRequest, changeWords, gitPlaces, IAiRunLimit, ILimitedEnd, LimitDenied, ILimitedResult, ILimitedRun, ILimitGrants, limitDeniedNote, limitHint, NO_GRANTS, outsideNeeds, repositoryPlaceWords, tooWide, writeRulesOf } from '../common/aiRunLimit.js';
@@ -53,6 +53,10 @@ export interface IAiRunLimitDeps {
 	readonly enforced: boolean;
 	/** AnyAgent's own data. */
 	readonly never: readonly string[];
+	/** CI-268: protected places that programs cannot read now. */
+	closedReads?(): readonly string[];
+	/** CI-268: folders it may read besides its own. */
+	readable?(): readonly string[];
 	realpath(path: string): Promise<string | undefined>;
 	/** The project a folder lies in, else the folder. */
 	suggestFolder(folder: string): Promise<string>;
@@ -87,7 +91,7 @@ export class AiRunLimit implements IAiRunLimit {
 
 	writeLimit(): IWriteLimit {
 		const f = this.host.folders();
-		const own: IWriteLimit = { rules: writeRulesOf(f.allowed, f.readOnly), never: this.deps.never };
+		const own: IWriteLimit = { rules: writeRulesOf(f.allowed, f.readOnly), never: this.deps.never, ...(this.deps.closedReads ? { closedReads: this.deps.closedReads() } : {}) };
 		const outer = this.host.outer?.writeLimit();
 		return withAllowedFolders(outer ? mergeWriteLimits(outer, own) : own, [...(outer ? this.host.memory.always : []), ...this.extra]);
 	}
@@ -110,7 +114,9 @@ export class AiRunLimit implements IAiRunLimit {
 		const approved = run.approved ?? [];
 		const limit = withAllowedFolders(this.writeLimit(), [...grants.folders, ...approved.filter(p => !runsLater(p))]);
 		const places = [...grants.places, ...approved.filter(runsLater)];
-		return { ...limit, ...(places.length ? { places } : {}), ...(run.own?.length ? { own: run.own } : {}) };
+		const mayRead = [...run.mayRead ?? [], ...this.deps.readable?.() ?? []];
+		const closedReads = limit.closedReads?.filter(c => !mayRead.some(m => isInOrAt(m, c)));
+		return { ...limit, ...(closedReads ? { closedReads } : {}), ...(mayRead.length ? { readable: mayRead } : {}), ...(places.length ? { places } : {}), ...(run.own?.length ? { own: run.own } : {}) };
 	}
 
 	async run<T extends ILimitedResult>(run: ILimitedRun, start: (limit: IWriteLimit | undefined) => Promise<T>): Promise<ILimitedEnd<T>> {
@@ -200,9 +206,14 @@ export class AiRunLimit implements IAiRunLimit {
 		const out: IBlockedAction[] = [];
 		if (this.deps.enforced && limit) {
 			const { rules } = await this.withRealPaths(limit);
+			const notRead = this.deps.home ? closedListsOf(this.deps.home, [...rules.map(r => r.path), ...limit.readable ?? []]) : [];
 			for (const b of blockedPathsInOutput(result.stderr, p => posix.resolve(run.cwd ?? '/', p), p => isInOrAt(p, '/tmp') || isInOrAt(p, '/private/tmp'))) {
 				const folder = await this.deps.realpath(posix.dirname(b.path!));
 				const path = await this.deps.realpath(b.path!) ?? (folder ? posix.join(folder, posix.basename(b.path!)) : b.path!);
+				if (notRead.includes(path) || limit.closedReads?.some(c => isInOrAt(path, c))) {
+					out.push({ ...b, kind: 'read', path });
+					continue;
+				}
 				if ((!mayWrite(rules, path) || runsLater(path)) && ![...limit.places ?? [], ...limit.own ?? []].some(p => isInOrAt(path, p))) {
 					out.push({ ...b, path });
 				}

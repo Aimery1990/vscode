@@ -8,7 +8,7 @@ import * as os from 'os';
 import { basename, dirname, join, resolve } from '../../../base/common/path.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IGitExecResult, IGitLockLeft } from '../common/localGitService.js';
-import { blockedPathsInOutput, IBlockedAction, IGitLockStep, INSIDE_LIMIT_ENV, runsLater, IResolvedWriteLimit, isInOrAt, IWriteLimit, mayWrite, readLockReport, readReport, tagOfReport, TOOL_CACHE_FOLDERS, USER_CACHE_FOLDERS, writeLimitProfile } from '../common/writeLimit.js';
+import { blockedPathsInOutput, closedListsOf, IBlockedAction, IGitLockStep, INSIDE_LIMIT_ENV, runsLater, IResolvedWriteLimit, isInOrAt, IWriteLimit, mayWrite, readLockReport, readReport, tagOfReport, TOOL_CACHE_FOLDERS, USER_CACHE_FOLDERS, writeLimitProfile } from '../common/writeLimit.js';
 
 /*
  * CI-276 (ANYAG-1093): puts the write limit of an AI run (common/writeLimit.ts) on a program, macOS only: the program is
@@ -167,6 +167,10 @@ function userCacheFolder(): Promise<string | undefined> {
 	return new Promise(done => cp.execFile('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR'], { timeout: 5000 }, (err, out) => done(err || !out.trim().startsWith('/') ? undefined : out.trim())));
 }
 
+/** Where the programs of ssh are: they may read `.ssh`, so a push still works. */
+const SSH_FOLDERS = ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin'];
+const SSH_PROGRAMS = ['ssh', 'ssh-add', 'ssh-keygen', 'scp', 'sftp'];
+
 /** The limit with real paths, for a program that starts in `cwd`. */
 export async function resolveWriteLimit(limit: IWriteLimit, cwd: string | undefined, places: ILimitPlaces): Promise<IResolvedWriteLimit> {
 	const all = (paths: readonly string[]) => Promise.all(paths.map(realOf));
@@ -191,7 +195,11 @@ export async function resolveWriteLimit(limit: IWriteLimit, cwd: string | undefi
 		}
 	}
 	const git = (await Promise.all([...folders].map(gitPlacesOf))).filter(g => !!g);
+	const closedReads = [...new Set(await all(limit.closedReads ?? []))];
+	const ssh = closedReads.length ? [...new Set((await Promise.all(SSH_FOLDERS.flatMap(d => SSH_PROGRAMS.map(n => fs.realpath(join(d, n)).catch(() => undefined))))).filter(p => p !== undefined))] : [];
 	return {
+		closedLists: closedListsOf(await realOf(places.home), [...rules.map(r => r.path), ...await all([...limit.readable ?? [], ...limit.places ?? []])]),
+		closedReads, ssh,
 		temp, rules,
 		caches: await all([...TOOL_CACHE_FOLDERS.map(c => join(places.home, c)), ...(places.userCache ? USER_CACHE_FOLDERS.map(c => join(places.userCache!, c)) : [])]),
 		gitAllow: [...new Set(git.flatMap(g => g!.allow))],
@@ -426,6 +434,13 @@ export class LimitedPrograms {
 				const said: IBlockedAction[] = [];
 				for (const b of blockedPathsInOutput(`${result.stderr}\n${result.stdout}`, p => resolve(cwd ?? '/', p), () => false)) {
 					const real = await realOf(b.path!);
+					if (r.closedLists?.includes(real) || r.closedReads?.some(c => isInOrAt(real, c))) {
+						// (its words do not say whether it read or wrote; without a report it was reading: that is what is closed here)
+						if (!reported.some(x => x.path === real)) {
+							said.push({ ...b, kind: 'read', path: real });
+						}
+						continue;
+					}
 					if (!mayBe(real) && !reported.some(x => x.path && (isInOrAt(x.path, real) || isInOrAt(real, x.path) || x.path === `${real}.lock`))) {
 						said.push({ ...b, path: real });
 					}

@@ -27,11 +27,15 @@ export interface IWriteLimit {
 	readonly own?: readonly string[];
 	/** Never, whatever else says: AnyAgent's own data and settings. */
 	readonly never?: readonly string[];
+	/** CI-268: folders the user opened for reading (those of `rules` are open too): they can be listed, whatever they are. */
+	readonly readable?: readonly string[];
+	/** CI-268: places that cannot be read, except by the programs of ssh in `.ssh`. */
+	readonly closedReads?: readonly string[];
 }
 
-/** Something the system stopped. `write`: `path` is the file or folder; the others name what was tried. */
+/** Something the system stopped. `write`, `read`: `path` is the file or folder; the others name what was tried. */
 export interface IBlockedAction {
-	readonly kind: 'write' | 'app' | 'job' | 'preferences' | 'program' | 'other';
+	readonly kind: 'write' | 'read' | 'app' | 'job' | 'preferences' | 'program' | 'other';
 	readonly path?: string;
 	/** The program that tried it. */
 	readonly program: string;
@@ -74,6 +78,21 @@ export function runsLater(path: string): boolean {
 /** The lock a git command holds while it changes the index of a repository, submodule or worktree. */
 const GIT_INDEX_LOCK = '/\\.[gG][iI][tT]/(.+/)?index\\.lock$';
 
+/** The disk of the user's files under its other name: all that is in /Users is there too. */
+const DATA_DISK = '/System/Volumes/Data';
+
+/**
+ * CI-268: the folders whose list of contents stays closed: the home folder, the one above it, and both under their other
+ * name. A program that cannot list a folder cannot copy it whole; what is in it can still be read by its own path.
+ * "/" is not one of them: no program starts then. `open`: a folder the user opened, with everything in it.
+ */
+export function closedListsOf(home: string, open: readonly string[]): string[] {
+	const usual = (p: string) => isInOrAt(p, DATA_DISK) ? p.slice(DATA_DISK.length) || '/' : p;
+	const above = home.slice(0, home.lastIndexOf('/'));
+	return [home, ...(above ? [above] : []), DATA_DISK, `${DATA_DISK}${home}`, ...(above ? [`${DATA_DISK}${above}`] : [])]
+		.filter(p => !open.some(o => isInOrAt(p, o) || isInOrAt(usual(p), usual(o))));
+}
+
 /** Whether `path` is `folder` or in it. */
 export function isInOrAt(path: string, folder: string): boolean {
 	return path === folder || path.startsWith(folder.endsWith('/') ? folder : `${folder}/`);
@@ -100,7 +119,8 @@ export function mergeWriteLimits(outer: IWriteLimit, inner: IWriteLimit): IWrite
 	return {
 		...inner,
 		rules: paths.map(path => ({ path, write: mayWrite(outer.rules, path) && mayWrite(inner.rules, path) })),
-		never: [...new Set([...(outer.never ?? []), ...(inner.never ?? [])])]
+		never: [...new Set([...(outer.never ?? []), ...(inner.never ?? [])])],
+		...(outer.closedReads || inner.closedReads ? { closedReads: [...new Set([...(outer.closedReads ?? []), ...(inner.closedReads ?? [])])] } : {})
 	};
 }
 
@@ -121,6 +141,10 @@ export interface IResolvedWriteLimit {
 	readonly places: readonly string[];
 	readonly own: readonly string[];
 	readonly never: readonly string[];
+	/** CI-268: folders that cannot be listed, places that cannot be read, and the programs of ssh. */
+	readonly closedLists?: readonly string[];
+	readonly closedReads?: readonly string[];
+	readonly ssh?: readonly string[];
 }
 
 function depth(path: string): number {
@@ -133,7 +157,7 @@ function escapeRegex(text: string): string {
 
 /** The profile for `sandbox-exec -p`. `tag` is in every report of the system about these programs. */
 export function writeLimitProfile(limit: IResolvedWriteLimit, tag: string): string {
-	for (const p of [...limit.temp, ...limit.caches, ...limit.rules.map(r => r.path), ...limit.gitAllow, ...limit.gitDeny, ...limit.places, ...limit.own, ...limit.never]) {
+	for (const p of [...limit.temp, ...limit.caches, ...limit.rules.map(r => r.path), ...limit.gitAllow, ...limit.gitDeny, ...limit.places, ...limit.own, ...limit.never, ...limit.closedLists ?? [], ...limit.closedReads ?? [], ...limit.ssh ?? []]) {
 		if (!p.startsWith('/') || /[\u0000-\u001f]/.test(p)) {
 			throw new Error(`This path cannot be used in a limit: ${JSON.stringify(p)}`);
 		}
@@ -192,6 +216,14 @@ export function writeLimitProfile(limit: IResolvedWriteLimit, tag: string): stri
 	deny(limit.never.map(sub));
 	deny(above(limit.never).map(lit), 'file-write-unlink');
 
+	deny((limit.closedLists ?? []).map(lit), 'file-read-data');
+	for (const place of limit.closedReads ?? []) {
+		deny([sub(place)], 'file-read-data');
+		if (place.endsWith('/.ssh') && limit.ssh?.length) {
+			out.push(`(allow file-read-data (require-all ${sub(place)} (require-any ${limit.ssh.map(p => `(process-path ${q(p)})`).join(' ')})))`);
+		}
+	}
+
 	// asking a program outside the limit to do it
 	out.push(`(deny lsopen ${msg})`, `(deny appleevent-send ${msg})`, `(deny job-creation ${msg})`, `(deny user-preference-write ${msg})`, `(deny file-mount ${msg})`);
 	// (a tmux that already runs, and the sockets AnyAgent listens on)
@@ -243,6 +275,9 @@ export function readReport(message: string): IBlockedAction | undefined {
 	}
 	if (op.startsWith('file-write') || op === 'file-link' || op === 'file-mount') {
 		return what.startsWith('/dev/') ? undefined : { kind: 'write', path: what, program };
+	}
+	if (op.startsWith('file-read')) {
+		return { kind: 'read', path: what, program };
 	}
 	if (op.startsWith('process-exec')) {
 		return { kind: 'program', path: what, program };

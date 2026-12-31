@@ -270,6 +270,16 @@ export const BUILT_IN_PROTECTED: readonly IBuiltInProtected[] = [
 	{ id: 'builtin:anyagent', label: '~/.anyagent (AnyAgent\'s own data)', paths: ['~/.anyagent'], never: false }
 ];
 
+/**
+ * CI-268: the built-in locations the system itself keeps closed to the programs of an AI run (macOS), by the paths below
+ * the home folder only. The others are watched by the check of the command alone: ordinary programs need them (npm reads
+ * .npmrc, a program under test its own .env, the window checks a copy of ~/.anyagent).
+ */
+export const CLOSED_TO_PROGRAMS: readonly string[] = ['builtin:ssh', 'builtin:browser'];
+export function closedToPrograms(ids: readonly string[], home: string | undefined): string[] {
+	return home ? BUILT_IN_PROTECTED.filter(b => CLOSED_TO_PROGRAMS.includes(b.id) && ids.includes(b.id)).flatMap(b => b.paths.map(p => p.replace(/^~/, home))) : [];
+}
+
 /** CI-234: what a credential file is, in plain words, by its name. */
 const CREDENTIAL_FILE_WORDS: Readonly<Record<string, string>> = {
 	'.npmrc': 'an npm settings file', '.netrc': 'a login file', '_netrc': 'a login file', '.git-credentials': 'a Git password file',

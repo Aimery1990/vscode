@@ -51,7 +51,7 @@ import { changeFeedback } from '../common/changeFeedback.js';
 import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
 import { commandUseFields, programNewsText } from '../common/commandUseText.js';
 import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
-import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
+import { allowedOnce, builtInNameGlobs, builtInNameRules, CLOSED_TO_PROGRAMS, closedToPrograms, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
@@ -180,7 +180,7 @@ export interface ICodingToolsService {
 	/** CI-201: the reference check of an AI's paths and names in the folders of `ctx` (undefined: no map, e.g. no Read files). */
 	checkReferences(ctx: ICodingToolContext, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 	/** CI-276: what an AI run may change (aiRunLimit.ts); it goes into the context of the run and the call chain of what it runs. */
-	createRunLimit(host: Omit<IAiRunLimitHost, 'memory'>, ctx: () => Pick<ICodingToolContext, 'allowedFolders' | 'who' | 'workspaceCode' | 'protectedWaitMs'>): Promise<IAiRunLimit>;
+	createRunLimit(host: Omit<IAiRunLimitHost, 'memory'>, ctx: () => Pick<ICodingToolContext, 'allowedFolders' | 'readFolders' | 'who' | 'workspaceCode' | 'protectedWaitMs'>): Promise<IAiRunLimit>;
 	/** CI-284: judges a git push nobody answers; `folders`: what the run may change now. One for a run (or a chat). */
 	ownPushCheck(folders: () => readonly string[] | Promise<readonly string[]>): OwnPushCheck;
 	/** CI-284: judges a web request nobody answers; `folder`: the run's own workspace. Made when the run (or the chat) starts. */
@@ -834,7 +834,7 @@ export class CodingToolsService implements ICodingToolsService {
 	/** CI-276: what the runs and chats remember about their limit (what the user did not allow), by key; the newest. */
 	private readonly limitMemory = new Map<string, ILimitMemory>();
 
-	async createRunLimit(host: Omit<IAiRunLimitHost, 'memory'>, ctx: () => Pick<ICodingToolContext, 'allowedFolders' | 'who' | 'workspaceCode' | 'protectedWaitMs'>): Promise<IAiRunLimit> {
+	async createRunLimit(host: Omit<IAiRunLimitHost, 'memory'>, ctx: () => Pick<ICodingToolContext, 'allowedFolders' | 'readFolders' | 'who' | 'workspaceCode' | 'protectedWaitMs'>): Promise<IAiRunLimit> {
 		let memory: ILimitMemory = { always: [], denied: [] };
 		if (host.asker === 'central') {
 			// (a card has one object for its run; Agent Central one for each call of an answer)
@@ -845,8 +845,15 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 		}
 		const waitMs = ctx().protectedWaitMs;
+		const home = await this.userHome();
 		return new AiRunLimit({ ...host, memory }, {
-			home: await this.userHome(), ignoreCase: isMacintosh || isWindows, enforced: isMacintosh, never: await this.protectedFolders(),
+			readable: () => ctx().readFolders ?? [],
+			closedReads: () => {
+				const c = ctx();
+				const project = this.permissionsService.projectOf(normalizeLocation(c.allowedFolders[0] ?? '', this.permissionsService.flavor()), c.allowedFolders);
+				return closedToPrograms(this.permissionsService.ungrantedBuiltIns(project, undefined, c.workspaceCode), home);
+			},
+			home, ignoreCase: isMacintosh || isWindows, enforced: isMacintosh, never: await this.protectedFolders(),
 			...(waitMs !== undefined ? { protectedWaitMs: waitMs } : {}),
 			realpath: p => this.realpath(p),
 			suggestFolder: f => this.suggestFolder(f),
@@ -3577,7 +3584,8 @@ export class CodingToolsService implements ICodingToolsService {
 		let limited: ILimitedRun | undefined;
 		const begun: { job?: ICommandJob } = {};
 		if (limit) {
-			limited = { action: permissionActionText(RUN_COMMAND_TOOL, { command }), text: command, cwd: g.real, tool: RUN_COMMAND_TOOL, args, stopped: () => token.isCancellationRequested || !!begun.job?.stopping };
+			const home = await this.userHome();
+			limited = { action: permissionActionText(RUN_COMMAND_TOOL, { command }), text: command, cwd: g.real, tool: RUN_COMMAND_TOOL, args, mayRead: [...ctx.allowedFolders, ...ctx.readFolders ?? [], ...closedToPrograms(CLOSED_TO_PROGRAMS.filter(id => allowedOnce(ctx.approvedProtected, id)), home)], stopped: () => token.isCancellationRequested || !!begun.job?.stopping };
 			const named = kind === 'read' ? [] : await this.namedOutside(cls, g.real, ctx, limit);
 			if (named.length) {
 				// (a protected location the user allowed for this call, after the identity check, is not asked for again)
