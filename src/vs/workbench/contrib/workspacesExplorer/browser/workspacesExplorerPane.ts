@@ -3,12 +3,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType, getActiveDocument, getActiveElement, getWindow, isHTMLInputElement } from '../../../../base/browser/dom.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { readRepository } from '../common/gitFolder.js';
-import { checkGitRemote, GitSetupError, IGitReport } from '../common/gitRemote.js';
+import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
 import { GitRemoteSection } from './gitRemoteSection.js';
+import { IGitDialogQuestion, openGitDialog } from './workspaceGitDialog.js';
+import { IWorkspaceGitService } from '../common/workspaceGit.js';
 import { IWorkspaceGitChoice, WorkspaceGitStep } from './workspaceGitStep.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
@@ -2874,9 +2876,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 
 				// Native VS Code Context Menu on Right Click
-				cardHeader.oncontextmenu = (e) => {
+				cardHeader.oncontextmenu = async (e) => {
 					e.preventDefault();
 					e.stopPropagation();
+					const wsFolder = ws.uri.path.endsWith('.code-workspace') ? dirname(ws.uri) : ws.uri;
+					const gitActions = await this.gitMenuActions(wsFolder, wsFolder, ws.name, true);
 
 					const actions = [
 						new Action('toggle_pin_workspace', isPinned ? 'Unpin' : 'Pin to Top', ThemeIcon.asClassName(isPinned ? Codicon.pinned : Codicon.pin), true, async () => {
@@ -2927,7 +2931,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						getActions: () => {
 							// UI-170: the problem list of the red count, also from the keyboard (context menu key)
 							const problems = this._problemMenuActions(ws.uri, ws.name, () => this._findProblemCountAnchor(ws.uri, cardHeader));
-							return [...actions, ...(problems.length ? [new Separator(), ...problems] : []), new Separator(), this._createChildCountMenu()];
+							return [...actions, ...(gitActions.length ? [new Separator(), ...gitActions] : []), ...(problems.length ? [new Separator(), ...problems] : []), new Separator(), this._createChildCountMenu()];
 						}
 					});
 				};
@@ -3668,6 +3672,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (statusPriorityMenus.length > 0) {
 					childActions.push(new Separator(), ...statusPriorityMenus);
 				}
+				if (selectedChildren.length <= 1) {
+					const plain = child.type === 'file' || child.type === 'folder';
+					const itemName = plain ? child.name : child.title && child.title !== realTicketId ? `${realTicketId} ${child.title}` : realTicketId;
+					const gitActions = await this.gitMenuActions(child.uri, await this.workspacesExplorerService.findWorkspaceRootUri(child.uri), itemName);
+					if (gitActions.length) {
+						childActions.push(new Separator(), ...gitActions);
+					}
+				}
 				const problemActions = this._problemMenuActions(child.uri, child.title && child.title !== realTicketId ? `${realTicketId} ${child.title}` : realTicketId,
 					() => this._findProblemCountAnchor(child.uri, childRow));
 				if (problemActions.length) {
@@ -3993,6 +4005,73 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			void infoSpan;
 		}
+	}
+
+	/**
+	 * CI-324: Commit, Push and (on the workspace) Pull; nothing when the workspace has no Git repository. A ticket whose
+	 * own folder is a repository belongs to that one.
+	 */
+	private async gitMenuActions(item: URI, workspace: URI, name: string, whole = false): Promise<IAction[]> {
+		const service = this.instantiationService.invokeFunction(accessor => accessor.get(IWorkspaceGitService));
+		const repository = await service.findRepository(item, workspace).catch(() => undefined);
+		if (!repository) {
+			return [];
+		}
+		const open = (title: string, icon: ThemeIcon, working: string, prepare: (token: CancellationToken) => Promise<IGitDialogQuestion | string>) => openGitDialog(this.containerEl!, {
+			title, icon, working, prepare,
+			done: text => this.notificationService.info(text),
+			copy: text => this.clipboardService.writeText(text)
+		});
+		const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
+		const commits = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`;
+		const commit = new Action('git_commit', 'Commit...', ThemeIcon.asClassName(Codicon.gitCommit), true, async () => open(`Commit ${name}`, Codicon.gitCommit, 'Reading the changes...', async () => {
+			const changes = await service.getChanges(repository, item);
+			const others = changes.otherRepositories.length ? `\nNot included, because they are Git repositories of their own: ${changes.otherRepositories.join(', ')}.` : '';
+			if (changes.files.length === 0) {
+				return { text: (changes.ignored ? 'Git leaves this out (.gitignore), so it cannot be committed.' : 'No changes: everything here is committed already.') + others };
+			}
+			return {
+				text: `Only ${whole ? 'the files of this workspace' : `the files of ${name}`} are committed: ${files(changes.files.length)}, on ${changes.branch ? `the branch '${changes.branch}'` : 'no branch'}. Commit saves them in the repository on this computer; Push sends them to the server.${others}`,
+				message: `Update ${name}`,
+				list: { title: 'Files:', lines: changes.files.map(f => ({ kind: f.kind === 'new' ? 'New' : f.kind === 'deleted' ? 'Deleted' : 'Changed', label: f.path })) },
+				button: 'Commit',
+				run: async (message, token) => {
+					const made = await service.commit(repository, item, message, token);
+					return `Committed ${files(made.files)} (${made.id}). Not on the server yet: use Push.`;
+				}
+			};
+		}));
+		commit.tooltip = whole ? 'Commit all changes of this workspace' : 'Commit the changes of this item only';
+		const push = new Action('git_push', 'Push...', ThemeIcon.asClassName(Codicon.repoPush), true, async () => open('Push', Codicon.repoPush, 'Reading the commits...', async () => {
+			const unpushed = await service.getUnpushed(repository);
+			const left = unpushed.uncommitted ? `\nThere are changes that are not committed; they are not pushed.` : '';
+			if (unpushed.count === 0 && !unpushed.newBranch) {
+				return { text: `Nothing to push: the server has all commits of the branch '${unpushed.branch}'.${left}` };
+			}
+			return {
+				text: `Push the branch '${unpushed.branch}' to ${unpushed.address ?? unpushed.remote}. All its commits that are not on the server yet are pushed, not only those of one ticket: Git cannot push a single folder.${unpushed.newBranch ? '\nThe server does not have this branch yet; it will be made there.' : ''}${left}`,
+				list: { title: `${commits(unpushed.count)}:`, lines: unpushed.subjects.map(label => ({ label })) },
+				button: 'Push',
+				run: async (_message, token) => {
+					await service.push(repository, token);
+					return `Pushed ${commits(unpushed.count)} of the branch '${unpushed.branch}' to ${unpushed.address ?? unpushed.remote}.`;
+				}
+			};
+		}));
+		push.tooltip = 'Push all commits of the current branch (Git cannot push a single folder)';
+		if (!whole) {
+			return [commit, push];
+		}
+		const pull = new Action('git_pull', 'Pull', ThemeIcon.asClassName(Codicon.repoPull), true, async () => open('Pull', Codicon.repoPull, 'Pulling from the server...', async token => {
+			const count = await service.pull(repository, workspace, token);
+			if (count > 0) {
+				this.workspacesExplorerService.refreshCaches(workspace);
+				this.renderContent();
+			}
+			return count > 0 ? `Pulled ${commits(count)}.` : 'Nothing to pull: this workspace has everything the server has.';
+		}));
+		pull.tooltip = 'Take the new commits of the server';
+		return [commit, push, pull];
 	}
 
 	private localGit(): ILocalGitService {
@@ -6782,7 +6861,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				btn.disabled = false;
 				btn.style.opacity = '1';
 				btn.textContent = originalBtnText; // (innerHTML is refused by the window: the button stayed as it was)
-				if (err instanceof GitSetupError) {
+				if (err instanceof GitReportError) {
 					gitSection.showReport(err.report);
 					return;
 				}

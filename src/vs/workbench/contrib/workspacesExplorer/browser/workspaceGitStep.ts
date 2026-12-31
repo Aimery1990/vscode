@@ -10,7 +10,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { cloneRepository, cloneTarget, filesInTheWay, isFreeFolder, readRepository, repositoryFolderName } from '../common/gitFolder.js';
-import { checkGitRemote, GitSetupError, IGitReport } from '../common/gitRemote.js';
+import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
 import { GitRemoteSection, showGitReport } from './gitRemoteSection.js';
 
 type Mode = 'clone' | 'folder' | 'none';
@@ -138,7 +138,7 @@ export class WorkspaceGitStep {
 		try {
 			await cloneRepository(this.options.fileService, this.options.git, target.folder, url, branch || undefined, working.token);
 		} catch (err) {
-			if (err instanceof GitSetupError) {
+			if (err instanceof GitReportError) {
 				this.remote.showReport(err.report);
 			} else if (!isCancellationError(err)) {
 				this.remote.showReport({ kind: 'failed', text: 'The repository could not be downloaded. The original message is below.', raw: String((err as Error | undefined)?.message ?? err) });
