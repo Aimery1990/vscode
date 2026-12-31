@@ -900,13 +900,13 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			files: { 'a.txt': 'green' }, config: ONE, roles: { ...listRed, look: () => isWrong('has a.txt red') },
 			work: { T1: [act(write('a.txt', 'blue')), say('It is red now.'), act(write('a.txt', 'red')), say('It is red.')] }
 		});
-		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look', 'red']);
+		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'list look recount', 'red']);
 		assert.match(readBy(b, 'T1', 2), /Somebody else tried your work[^]*It is blue[^]*has a\.txt red/);
 		assert.deepStrictEqual(b.commands.slice(1).filter(c => !c.startsWith('git rev-parse ')), ['has a.txt red', 'has a.txt red', 'has a.txt red'], 'the proof, before the repair, on the files from before the work, and after the repair');
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
 		assert.deepStrictEqual(r.intent!.items.map(x => [x.state, x.made?.changes]), [['done', ['a.txt']]]);
 		// (each of the three roles reports 110 tokens, as every turn of the AI)
-		assert.strictEqual(r.usage.total, 660);
+		assert.strictEqual(r.usage.total, 770);
 		const events = await b.eventsOf(r);
 		assert.deepStrictEqual(events.saved, events.live);
 		const tools = b.transport.roleRequests.flatMap(x => ((x.req.body.tools ?? []) as { function: { name: string } }[]).map(t => t.function.name));
