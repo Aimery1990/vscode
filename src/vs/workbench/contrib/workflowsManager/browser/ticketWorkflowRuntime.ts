@@ -140,6 +140,7 @@ import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountM
 import { ITicketRunActivityService, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { runStepDetailsFromResults } from '../common/ticketRunHistory.js';
 import { summarizeRunChecks } from '../common/ticketRunWithChildren.js';
+import { SQLITE_SCRIPT_PYTHON } from '../common/sqliteScript.js';
 import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { isWorkflowTicketType } from '../common/workflowTicketRun.js';
 import { runWorkflowTicket } from './workflowTicketRunner.js';
@@ -10933,6 +10934,7 @@ atexit.register(_anyagent_capture_exit_output)
 			'        return s',
 			'    return s',
 			'',
+			...SQLITE_SCRIPT_PYTHON,
 			'def main():',
 			'    with open(IN_PATH, "r", encoding="utf-8") as f:',
 			'        req = json.load(f)',
@@ -11437,16 +11439,24 @@ atexit.register(_anyagent_capture_exit_output)
 			'                    stmts.append(buf.strip())',
 			'                if not stmts:',
 			'                    stmts = [cleaned_sql]',
+			'                # CI-319: several statements run in order and are saved together or not at all',
+			'                script = SqliteScript(conn, cleaned_sql, res)',
+			'                if script.several:',
+			'                    stmts = script.statements',
+			'',
+			'                def run_and_fetch(st):',
+			'                    entry = run_sql(cur, st)',
+			'                    return entry, ([dict(r) for r in cur.fetchall()] if cur.description else None)',
 			'',
 			'                last_desc = None',
 			'                last_fetched = []',
 			'                last_stmt_was_pragma = False',
 			'                total_affected = 0',
-			'                for st in stmts:',
-			'                    st_entry = run_sql(cur, st)',
-			'                    if cur.description:',
+			'                for i, st in enumerate(stmts):',
+			'                    st_entry, fetched = script.run(i, lambda: run_and_fetch(st))',
+			'                    if fetched is not None:',
 			'                        last_desc = cur.description',
-			'                        last_fetched = [dict(r) for r in cur.fetchall()]',
+			'                        last_fetched = fetched',
 			'                        st_entry["resultRows"] = len(last_fetched)',
 			'                        st_entry.pop("rowCount", None)',
 			'                        st_clean = re.sub(r"^(?:--[^\\n]*\\n|/\\*[\\s\\S]*?\\*/|\\s)+", "", st, flags=re.MULTILINE).strip()',
