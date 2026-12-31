@@ -17,7 +17,8 @@ export interface IGitRemoteSectionOptions {
 	/** Always open and without a title (default: folded, opened by a click on the title). */
 	readonly fixed?: boolean;
 	readonly remoteLabel: string;
-	readonly branchPlaceholder: string;
+	/** undefined: there is no choice of the branch. */
+	readonly branchPlaceholder?: string;
 	/** Asks the server (or, without an address, looks at the local folder). */
 	check(url: string, branch: string, token: CancellationToken): Promise<IGitReport>;
 	/** What Create will do with the target folder; shown before Create is pressed. `attention`: not what one may expect. */
@@ -57,7 +58,7 @@ export class GitRemoteSection {
 	private readonly hint: HTMLElement;
 	private readonly content: HTMLElement;
 	private readonly remoteInput: HTMLInputElement;
-	private readonly branchInput: HTMLInputElement;
+	private readonly branchInput: HTMLInputElement | undefined;
 	private readonly testButton: HTMLButtonElement;
 	private readonly testLabel: HTMLElement;
 	private readonly result: HTMLElement;
@@ -86,7 +87,7 @@ export class GitRemoteSection {
 			return el;
 		};
 		this.remoteInput = input(options.remoteLabel, 'e.g. git@github.com:org/repo.git or https://github.com/org/repo.git');
-		this.branchInput = input('Target Branch:', options.branchPlaceholder);
+		this.branchInput = options.branchPlaceholder === undefined ? undefined : input('Target Branch:', options.branchPlaceholder);
 		options.moreInputs?.(this.content);
 		this.target = append(this.content, $('.git-remote-target'));
 
@@ -101,22 +102,27 @@ export class GitRemoteSection {
 	}
 
 	get url(): string { return this.remoteInput.value.trim(); }
-	get branch(): string { return this.branchInput.value.trim(); }
+	get branch(): string { return this.branchInput?.value.trim() ?? ''; }
 
 	/** Fills in what is given and still empty (the defaults of a template). */
 	setDefaults(url: string | undefined, branch: string | undefined): void {
-		if ((url && !this.remoteInput.value) || (branch && !this.branchInput.value)) {
-			this.remoteInput.value ||= url ?? '';
-			this.branchInput.value ||= branch ?? '';
-			this.changed();
+		if ((url && !this.url) || (branch && !this.branch)) {
+			this.fill(this.remoteInput.value || (url ?? ''), this.branchInput?.value || (branch ?? ''));
 		}
 	}
 
 	clear(): void {
-		if (this.remoteInput.value || this.branchInput.value) {
-			this.remoteInput.value = this.branchInput.value = '';
-			this.changed();
+		if (this.remoteInput.value || this.branchInput?.value) {
+			this.fill('', '');
 		}
+	}
+
+	private fill(url: string, branch: string): void {
+		this.remoteInput.value = url;
+		if (this.branchInput) {
+			this.branchInput.value = branch;
+		}
+		this.changed();
 	}
 
 	/** Shows why the repository could not be set up; everything that was typed stays. */

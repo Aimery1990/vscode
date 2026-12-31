@@ -95,8 +95,9 @@ interface IItemChanges {
 	readonly otherRepositories: string[];
 	readonly withoutCommit: string[];
 	readonly ignored?: boolean;
-	/** Every sub-repository in the item. */
+	/** Every sub-repository in the item, and those whose commit or address is not in the list yet. */
 	readonly subs: readonly IFoundSubRepository[];
+	readonly toRecord: readonly IFoundSubRepository[];
 	/** `.gitmodules` goes with it. */
 	readonly withModules: boolean;
 }
@@ -147,18 +148,22 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		const subs = await Promise.all([...known, ...unknown.filter(p => p !== undefined)].map(path => this.lookAtSubRepository(repository, path)));
 		const files = [...changes.files, ...subs.flatMap(s => s.change ? [s.change] : [])];
 
-		const taken = committed(files).filter(f => f.repository);
-		const modules = taken.length ? await this.readModules(repository) : [];
-		const isNew = taken.some(f => f.repository?.address && !modules.some(m => m.path === f.path));
-		const modulesFile = taken.length ? (await this.readChanges(repository, [MODULES_PATHS])).files[0] : undefined;
-		const withModules = isNew || !!modulesFile?.added;
-		if (withModules && !files.some(f => f.path === MODULES_FILE)) {
+		// `.gitmodules` goes with the item, wherever the item is: an address in it is missing, or was added
+		const modules = subs.length ? await this.readModules(repository) : [];
+		const withoutAddress = subs.filter(s => s.head && s.address && (s.change || s.name) && !modules.some(m => m.path === s.path));
+		const modulesFile = subs.length ? (await this.readChanges(repository, [MODULES_PATHS])).files[0] : undefined;
+		const withModules = withoutAddress.length > 0 || !!modulesFile?.added;
+		if (withModules) {
 			const kind = modulesFile?.kind ?? (await this.fileService.exists(URI.joinPath(repository, MODULES_FILE)) ? 'changed' : 'new');
-			files.push({ path: MODULES_FILE, kind, ...(files.some(f => f.added) ? { added: kind } : {}) });
+			const at = files.findIndex(f => f.path === MODULES_FILE);
+			files.splice(at < 0 ? files.length : at, at < 0 ? 0 : 1, {
+				path: MODULES_FILE, kind,
+				...(modulesFile?.added ? { added: modulesFile.added, ...(modulesFile.changedAfterAdd || withoutAddress.length ? { changedAfterAdd: true } : {}) } : {})
+			});
 		}
 		const ignored = files.length === 0 && !isEqual(repository, item) && (await this.exec(repository, ['check-ignore', '-q', '--', relativePath(repository, item) ?? ''])).exitCode === 0;
 		return {
-			files, subs, withModules, otherRepositories: changes.otherRepositories.filter((_, i) => !unknown[i]),
+			files, withModules, toRecord: subs.filter(s => s.change && notAddedYet([s.change]).length || withoutAddress.includes(s)), subs, otherRepositories: changes.otherRepositories.filter((_, i) => !unknown[i]),
 			withoutCommit: subs.filter(s => !s.head).map(s => s.path), ...(ignored ? { ignored } : {})
 		};
 	}
@@ -284,7 +289,6 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		const open = runLogs === 'leaveOut' ? files.filter(f => !f.added || f.changedAfterAdd || f.path === IGNORE_FILE).length : notAddedYet(files).length;
 		if (open > 0) {
 			const paths = this.pathsWithout(repository, item, [...otherRepositories, ...own.subs.map(s => s.path)]);
-			const subs = own.subs.filter(s => s.change && notAddedYet([s.change]).length);
 			// adding a file with a conflict would tell git that the conflict is solved
 			if ((await this.run(repository, ['ls-files', '--unmerged', '-z', '--', ...paths], 'The files could not be read.')).stdout) {
 				throw failed('A merge is not finished here: files have conflicts. Solve them first. Nothing was added.');
@@ -295,8 +299,8 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 					await this.leaveOutRunLogs(repository, { token });
 				}
 				await this.addPaths(repository, paths, { token });
-				if (subs.length) {
-					await this.recordSubRepositories(repository, subs, { token });
+				if (own.toRecord.length) {
+					await this.recordSubRepositories(repository, own.toRecord, { token });
 				}
 			} catch (err) {
 				if (undo) {
@@ -320,7 +324,7 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 			throw failed('Write a message for the commit.');
 		}
 		await this.checkAnswer(repository, item, 'commit', runLogs);
-		const { subs, withModules } = await this.changesOf(repository, item);
+		const { subs, toRecord, withModules } = await this.changesOf(repository, item);
 		const { files, otherRepositories, logsTakenOff } = await this.getChanges(repository, item, runLogs);
 		if (files.length === 0) {
 			throw failed('There is nothing to commit here.');
@@ -339,7 +343,7 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		}
 		const all = !files.some(f => f.added), withIgnoreFile = logsTakenOff !== undefined;
 		const paths = this.pathsWithout(repository, item, [...otherRepositories, ...subs.map(s => s.path)]);
-		const recorded = all ? subs.filter(s => s.change) : [];
+		const recorded = all ? toRecord : [];
 		const copy = URI.joinPath(dirname(index), `anyagent-index-${generateUuid()}`);
 		const options = { token, env: { GIT_INDEX_FILE: copy.fsPath } }, failure = 'The commit was not made.';
 		const undo = runLogs === 'leaveOut' ? await this.writeRunLogsLine(repository) : undefined;
@@ -429,13 +433,7 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 			throw failed(problem);
 		}
 		if (url) {
-			const check = await checkGitRemote(this.git, url, undefined, token);
-			if (check.kind === 'failed') {
-				throw new GitReportError(check);
-			}
-			if (!check.empty) {
-				throw failed('The repository at this address has files already. They are not mixed with the files here, and nothing is replaced. Use the address of an empty repository, or leave it out.');
-			}
+			await this.checkIsEmpty(url, token);
 		}
 		const ignore = URI.joinPath(folder, IGNORE_FILE), before = ignoreFile === undefined ? (await this.fileService.readFile(ignore)).value : undefined;
 		const leaveOut = options.firstCommit && options.runLogs === 'leaveOut' && !!runLogs;
@@ -573,16 +571,17 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 	}
 
 	async getUnpushed(repository: URI): Promise<IGitUnpushed> {
-		const { branch, remote, upstream } = await this.connection(repository);
-		const range = upstream ? ['@{upstream}..HEAD'] : ['HEAD', '--not', `--remotes=${remote}`];
+		const connected = (await this.run(repository, ['remote'], 'The remote addresses could not be read.')).stdout.trim() ? await this.connection(repository) : undefined;
+		const branch = connected?.branch ?? await this.currentBranch(repository), { remote, upstream = false } = connected ?? {};
+		const range = upstream ? ['@{upstream}..HEAD'] : remote ? ['HEAD', '--not', `--remotes=${remote}`] : ['HEAD'];
 		if ((await this.exec(repository, ['rev-parse', '--verify', '-q', 'HEAD'])).exitCode !== 0) {
 			throw failed('There is no commit yet. Commit first, then push.');
 		}
 		const count = Number((await this.run(repository, ['rev-list', '--count', ...range], 'The commits could not be read.')).stdout.trim());
 		const subjects = (await this.run(repository, ['log', '--format=%s', '-n', '50', ...range], 'The commits could not be read.')).stdout.split('\n').filter(Boolean);
-		const address = await this.config(repository, `remote.${remote}.url`);
+		const address = remote && await this.config(repository, `remote.${remote}.url`);
 		const status = await this.exec(repository, ['--no-optional-locks', 'status', '--porcelain', '-z', '--ignore-submodules=dirty']);
-		return { branch, remote, address: address && publicGitUrl(address), newBranch: !upstream, count, subjects, uncommitted: status.exitCode === 0 ? countGitStatus(status.stdout) : undefined };
+		return { branch, remote, address: address ? publicGitUrl(address) : undefined, newBranch: !upstream, count, subjects, uncommitted: status.exitCode === 0 ? countGitStatus(status.stdout) : undefined };
 	}
 
 	async push(repository: URI, token?: CancellationToken): Promise<void> {
@@ -590,6 +589,37 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		// simple: only the current branch, only to the branch of the same name
 		const args = upstream ? ['-c', 'push.default=simple', 'push'] : ['push', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`];
 		await this.run(repository, args, 'The push did not work.', { token, reasons: PUSH_REASONS, server: true, timeoutMs: WRITE_TIMEOUT_MS, address: await this.config(repository, `remote.${remote}.url`) });
+	}
+
+	async connectAndPush(repository: URI, url: string, token?: CancellationToken): Promise<void> {
+		if (!url) {
+			throw failed('Fill in the address of the repository.');
+		}
+		if ((await this.run(repository, ['remote'], 'The remote addresses could not be read.')).stdout.trim()) {
+			throw failed('This repository has a remote address already. It was not changed. Close this window and use Push again.');
+		}
+		await this.checkIsEmpty(url, token);
+		try {
+			await this.run(repository, ['remote', 'add', 'origin', url], 'The address could not be saved.', { token });
+			await this.push(repository, token);
+		} catch (err) {
+			// The address is kept only when the commits have arrived in spite of it (Cancel at the last moment, a lost connection)
+			const now = await checkGitRemote(this.git, url).catch(() => undefined);
+			if (!now || now.kind === 'failed' || now.empty) {
+				await this.exec(repository, ['remote', 'remove', 'origin']);
+			}
+			throw err;
+		}
+	}
+
+	private async checkIsEmpty(url: string, token?: CancellationToken): Promise<void> {
+		const check = await checkGitRemote(this.git, url, undefined, token);
+		if (check.kind === 'failed') {
+			throw new GitReportError(check);
+		}
+		if (!check.empty) {
+			throw failed('The repository at this address has files already. They are not mixed with the files here, and nothing is replaced. Use the address of an empty repository.');
+		}
 	}
 
 	async pull(repository: URI, workspace: URI, token?: CancellationToken): Promise<number> {
@@ -622,18 +652,22 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 
 	/** The branch that is used, and where it is pushed to and pulled from. */
 	private async connection(repository: URI): Promise<{ readonly branch: string; readonly remote: string; readonly upstream: boolean }> {
-		const branch = await this.branchOf(repository);
-		if (!branch) {
-			throw failed('The repository is on no branch (a single commit was checked out). Switch to a branch first.');
-		}
+		const branch = await this.currentBranch(repository);
 		const connected = await this.config(repository, `branch.${branch}.remote`);
 		const remotes = (await this.run(repository, ['remote'], 'The remote addresses could not be read.')).stdout.split('\n').filter(Boolean);
 		const remote = connected && remotes.includes(connected) ? connected : remotes.includes('origin') ? 'origin' : remotes[0];
 		if (!remote) {
-			const name = await this.getName(repository);
-			throw failed(`This repository has no remote address, so there is no server to push to or pull from. ${name ? `Make an empty repository on the server, for example with the name ${name}, and` : 'To'} connect it in a terminal: git remote add origin <address>`);
+			throw failed('This repository has no remote address, so there is no server to push to or pull from. Use Push to fill one in.');
 		}
 		return { branch, remote, upstream: (await this.exec(repository, ['rev-parse', '--verify', '-q', '@{upstream}'])).exitCode === 0 };
+	}
+
+	private async currentBranch(repository: URI): Promise<string> {
+		const branch = await this.branchOf(repository);
+		if (!branch) {
+			throw failed('The repository is on no branch (a single commit was checked out). Switch to a branch first.');
+		}
+		return branch;
 	}
 
 	private async branchOf(repository: URI): Promise<string | undefined> {

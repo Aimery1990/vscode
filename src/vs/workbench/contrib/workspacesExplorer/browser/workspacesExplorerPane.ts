@@ -7,9 +7,9 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { readRepository } from '../common/gitFolder.js';
-import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
+import { checkGitRemote, GitReportError, IGitReport, publicGitUrl } from '../common/gitRemote.js';
 import { GitRemoteSection } from './gitRemoteSection.js';
-import { GitSetUpForm } from './gitSetUpForm.js';
+import { appendEmptyRepositorySection, GitSetUpForm } from './gitSetUpForm.js';
 import { repositoryName } from '../common/gitIgnoreFile.js';
 import { IGitDialogQuestion, openGitDialog } from './workspaceGitDialog.js';
 import { GitRunLogsAnswer, IGitChange, IGitRunLogsQuestion, IGitSetUpOptions, IWorkspaceGitService } from '../common/workspaceGit.js';
@@ -4076,6 +4076,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			const own = await service.getName(repository);
 			const others = notIncluded(changes)
 				+ subRepositories(changes.files)
+				+ (changes.files.some(f => f.path === '.gitmodules') ? '\n.gitmodules has the addresses of the Git repositories in this one: with them others can get their files too.' : '')
 				+ (changes.logsTakenOff !== undefined ? `\nThe run logs of AI Agent cards are left out from now on: .gitignore is committed too.` : '')
 				+ (changes.logsTakenOff ? ` ${files(changes.logsTakenOff)} with run logs ${changes.logsTakenOff === 1 ? 'is' : 'are'} taken off the list of the repository; ${changes.logsTakenOff === 1 ? 'it stays' : 'they stay'} on this computer, and the earlier commits still contain ${changes.logsTakenOff === 1 ? 'it' : 'them'}.` : '');
 			if (changes.files.length === 0) {
@@ -4111,12 +4112,27 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const push = new Action('git_push', 'Push...', ThemeIcon.asClassName(Codicon.repoPush), true, async () => open('Push', Codicon.repoPush, 'Reading the commits...', async () => {
 			const [unpushed, own] = await Promise.all([service.getUnpushed(repository), service.getName(repository)]);
 			const left = unpushed.uncommitted ? `\nThere are changes that are not committed; they are not pushed.` : '';
+			const list = { title: `${commits(unpushed.count)}:`, lines: unpushed.subjects.map(label => ({ label })) };
+			if (!unpushed.remote) {
+				let section: GitRemoteSection | undefined;
+				return {
+					text: `${own ?? 'This repository'} has no remote address yet. Make an empty repository on the server${own ? `, for example with the name ${own}` : ''}, and fill in its address. Push tests the address, saves it, and then pushes the branch '${unpushed.branch}' with all its commits. The address is not saved when the test or the push does not work.${left}`,
+					form: parent => section = appendEmptyRepositorySection(parent, this.localGit(), text => this.clipboardService.writeText(text), { fixed: true, remoteLabel: 'Git Remote URL of an empty repository:' }),
+					list,
+					button: 'Push',
+					run: async (_message, token) => {
+						const url = section?.url ?? '';
+						await service.connectAndPush(repository, url, token);
+						return `Pushed ${commits(unpushed.count)} of the branch '${unpushed.branch}' to ${publicGitUrl(url)}. The address is saved.`;
+					}
+				};
+			}
 			if (unpushed.count === 0 && !unpushed.newBranch) {
 				return { text: `Nothing to push: the server has all commits of the branch '${unpushed.branch}'.${left}` };
 			}
 			return {
 				text: `${own ? `${own}: push` : 'Push'} the branch '${unpushed.branch}' to ${unpushed.address ?? unpushed.remote}. All its commits that are not on the server yet are pushed, not only those of one ticket: Git cannot push a single folder.${unpushed.newBranch ? '\nThe server does not have this branch yet; it will be made there.' : ''}${left}`,
-				list: { title: `${commits(unpushed.count)}:`, lines: unpushed.subjects.map(label => ({ label })) },
+				list,
 				button: 'Push',
 				run: async (_message, token) => {
 					await service.push(repository, token);
