@@ -22,6 +22,12 @@ export interface IReaderChatHostOptions {
 	readonly ticketFolder: URI;
 	readonly instantiationService: IInstantiationService;
 	readonly onContextMenu?: (context: IReaderSelectionContext, x: number, y: number) => void;
+	/**
+	 * DEMOW-0159 (items 3 and 4): the key of this card (the ticket folder and its card field). The chat inside the card
+	 * keeps ONE conversation of its own under this key: a new one when the card opens, the same one when the card is
+	 * drawn anew. Undefined: the chat then behaves like any other docked Agent Central.
+	 */
+	readonly key?: string;
 }
 
 /** The minimal shape of the chat widget's session records "Add to note" reads (the widget keeps them private). */
@@ -56,8 +62,10 @@ export class ReaderChatHost extends Disposable {
 		this.host.style.overflow = 'visible';
 		this.host.style.boxSizing = 'border-box';
 		this.widget = this._register(options.instantiationService.createInstance(CenteredChatWidget));
-		this.widget.attachDocked(this.host);
-		this.widget.show();
+		// DEMOW-0159 (items 3 and 4): the entry point of a Reader card: the chat is docked in the card's box, starts a NEW
+		// empty conversation of its own (the earlier ones stay in History) and does not take the focus when the ticket
+		// opens, so Cmd+Shift+P still opens the Command Palette. The right-hand panel keeps attachDocked + show.
+		this.widget.attachDockedForReader(this.host, { key: options.key });
 		this._register(this.store);
 		// a right-click on a chat selection opens the Reader menu (Ask AI / Make note / Read aloud / Make ticket...
 		// plus Add to note). The chat widget attaches its own UI-177 menu (Copy, Make ticket...) to its messages
