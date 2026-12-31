@@ -78,6 +78,7 @@
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow-y: auto;
+	overflow-anchor: none; /* UI-265: the panel itself keeps in place what the user looks at */
 	display: flex;
 	flex-direction: column;
 	gap: 12px;

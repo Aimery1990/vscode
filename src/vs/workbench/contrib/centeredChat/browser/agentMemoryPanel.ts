@@ -7,7 +7,7 @@ import './media/agentMemory.css';
 import { $, addDisposableListener, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -41,6 +41,22 @@ export interface IAgentMemoryPanelHost {
 	askModel(systemPrompt: string, userMessage: string, token: CancellationToken): Promise<string>;
 }
 
+/** A part of the panel that is on screen: it stays as long as it looks the same. */
+interface IShownPart {
+	readonly element: HTMLElement;
+	readonly look: string;
+	readonly listeners: DisposableStore;
+	readonly editing?: boolean;
+	focus?: () => void;
+}
+
+interface IShownGroup extends IShownPart {
+	readonly title: HTMLElement;
+	/** The last element before the memories. */
+	readonly end: Element;
+	items: Map<string, IShownPart>;
+}
+
 /**
  * CI-161 (ANYAG-0702): the Memory panel of Agent Central (the "Memory" text button in its header). Two groups, User and
  * Workspace; each memory shows its name, description, type and last update; open one to see its full text, Edit it in
@@ -53,7 +69,8 @@ export class AgentMemoryPanel extends Disposable {
 	private readonly body: HTMLElement;
 	private readonly enabledBox: HTMLInputElement;
 	private readonly offNote: HTMLElement;
-	private readonly renderDisposables = this._register(new DisposableStore());
+	/** The groups and memories on screen, by group and by name (UI-265). */
+	private readonly shownGroups = new Map<string, IShownGroup>();
 	private readonly _onDidChangeOpen = this._register(new Emitter<boolean>());
 	readonly onDidChangeOpen = this._onDidChangeOpen.event;
 
@@ -125,6 +142,7 @@ export class AgentMemoryPanel extends Disposable {
 		}));
 		// clicks inside the panel never reach Agent Central (it closes its dropdowns on outside clicks)
 		this._register(addDisposableListener(this.element, 'click', e => e.stopPropagation()));
+		this._register(toDisposable(() => this.shownGroups.forEach(g => { g.items.forEach(item => item.listeners.dispose()); g.listeners.dispose(); })));
 	}
 
 	get isOpen(): boolean {
@@ -181,7 +199,7 @@ export class AgentMemoryPanel extends Disposable {
 		}
 	}
 
-	/** Reads both scopes again and shows them. */
+	/** Reads both scopes again and shows them: what did not change, and the memory that is being edited, stay as they are (UI-265). */
 	async refresh(): Promise<void> {
 		const token = ++this.renderToken;
 		const enabled = this.memory.isEnabled();
@@ -192,57 +210,83 @@ export class AgentMemoryPanel extends Disposable {
 		if (token !== this.renderToken) {
 			return;
 		}
-		this.renderDisposables.clear();
 		this.itemElements.clear();
-		clearNode(this.body);
+		const before = new Map(this.shownGroups);
+		this.shownGroups.clear();
+		const typing = this.element.ownerDocument.activeElement as HTMLElement | null;
+		// what the user looks at stays where it is: the memory that is edited, else the first ones in view
+		const view = this.body.getBoundingClientRect();
+		const tops = this.body.scrollTop || this.editing ? [...before.values()].flatMap(g => [...g.items.values()]).map(({ element, editing }) => ({ element, editing, rect: element.getBoundingClientRect() }))
+			.filter(({ rect }) => rect.height && rect.bottom > view.top && rect.top < view.bottom).sort((a, b) => Number(!!b.editing) - Number(!!a.editing) || a.rect.top - b.rect.top) : [];
+		let last: Element | undefined;
+		const place = (parent: HTMLElement, element: HTMLElement, after: Element | undefined) => {
+			if (after ? after.nextElementSibling !== element : parent.firstElementChild !== element) {
+				if (after) {
+					after.after(element);
+				} else {
+					parent.prepend(element);
+				}
+			}
+		};
 		for (const g of groups) {
-			const group = append(this.body, $('.agent-memory-group', { 'data-scope': g.scope, 'data-group': g.key }));
-			const gh = append(group, $('.agent-memory-group-header'));
-			append(gh, $('span.agent-memory-group-title', {}, `${g.label} (${g.memories.length})`));
-			if (g.here) {
-				append(gh, $('span.agent-memory-group-here', { title: 'New memories of this chat that are about no workspace go here (the "Memory" chip under the input)' }, 'Base of this chat'));
+			const old = before.get(g.key);
+			const look = JSON.stringify([g.scope, g.label, g.here, g.linked, g.disconnected, g.error, g.store?.folder.fsPath, !g.memories.length, g.memories.some(m => m.mine)]);
+			let group = old?.look === look ? old : undefined;
+			if (group) {
+				before.delete(g.key);
+				group.title.textContent = `${g.label} (${g.memories.length})`;
+			} else {
+				group = this.renderGroup(g, look);
 			}
-			if (g.linked) {
-				append(gh, $('span.agent-memory-group-here', { title: 'The workspace this chat is linked to now (the "Workspace" chip)' }, 'Linked now'));
+			this.shownGroups.set(g.key, group);
+			place(this.body, group.element, last);
+			last = group.element;
+			const items = old?.items ?? new Map<string, IShownPart>();
+			group.items = new Map();
+			let lastItem: Element = group.end;
+			for (const m of g.error ? [] : g.memories) {
+				const key = `${m.scope}/${m.name}`, was = items.get(m.name), editing = this.editing === key;
+				const itemLook = JSON.stringify([m, this.expanded.has(key), editing, g.store?.folder.fsPath]);
+				const item = was && (was.look === itemLook || editing && was.editing) ? was : this.renderItem(g.store!, m, itemLook, editing);
+				if (item === was) {
+					items.delete(m.name);
+				}
+				group.items.set(m.name, item);
+				this.itemElements.set(key, item.element);
+				place(group.element, item.element, lastItem);
+				lastItem = item.element;
+				item.focus?.();
+				item.focus = undefined;
 			}
-			if (g.disconnected) {
-				append(gh, $('span.agent-memory-group-off', { title: 'This chat does not read or save memories here. The files are kept.' }, 'Disconnected'));
+			for (const [name, item] of items) {
+				if (item.editing && this.editing === `${g.scope}/${name}`) {
+					// deleted elsewhere while it is edited: what is typed stays until Save (which says so) or Cancel
+					group.items.set(name, item);
+					lastItem.after(item.element);
+					lastItem = item.element;
+				} else {
+					item.listeners.dispose();
+					item.element.remove();
+				}
 			}
-			if (g.store) {
-				// CI-222: the whole path on its own muted line (wrapped, never cut) with an icon-only Copy of it
-				const fsPath = g.store.folder.fsPath;
-				const pathRow = append(group, $('.agent-memory-group-path'));
-				const folder = append(pathRow, $('span.agent-memory-group-folder', { title: fsPath }));
-				folder.textContent = fsPath;
-				const copyPath = append(pathRow, copyIconButton('centered-chat-header-btn agent-memory-copy-path', `Copy the path ${fsPath}`));
-				this.renderDisposables.add(addDisposableListener(copyPath, 'click', async e => {
-					e.stopPropagation();
-					try {
-						await this.clipboardService.writeText(fsPath);
-						showCopied(copyPath);
-					} catch {
-						showCopied(copyPath, false);
-					}
-				}));
-			}
-			group.classList.toggle('disconnected', !!g.disconnected);
-			this.renderPlaceActions(group, g);
-			if (g.error) {
-				append(group, $('.agent-memory-error', {}, g.error));
-				continue;
-			}
-			if (g.memories.length === 0) {
-				append(group, $('.agent-memory-empty', {}, g.here ? 'No memories here yet.' : g.scope === 'user' ? 'No shared memories yet.' : 'No workspace memories yet.'));
-				continue;
-			}
-			for (const m of g.memories) {
-				this.renderItem(group, g.store!, m, g.key);
-			}
+		}
+		for (const old of before.values()) {
+			old.items.forEach(item => { if (!item.element.isConnected || old.element.contains(item.element)) { item.listeners.dispose(); } });
+			old.listeners.dispose();
+			old.element.remove();
+		}
+		if (typing && this.body.contains(typing) && this.element.ownerDocument.activeElement !== typing) {
+			typing.focus({ preventScroll: true }); // its group was drawn again
+		}
+		const held = tops.find(({ element }) => this.body.contains(element));
+		if (held) {
+			this.body.scrollTop += held.element.getBoundingClientRect().top - held.rect.top;
 		}
 		const reveal = this.revealKey;
 		this.revealKey = undefined;
-		this.notice.style.display = 'none';
 		if (reveal) {
+			this.notice.style.display = 'none';
+			this.itemElements.forEach(item => item.classList.remove('revealed'));
 			const [scope, name] = [reveal.slice(0, reveal.indexOf('/')), reveal.slice(reveal.indexOf('/') + 1)];
 			const el = this.itemElements.get(`${scope}/${name}`);
 			if (el) {
@@ -254,6 +298,47 @@ export class AgentMemoryPanel extends Disposable {
 				this.notice.style.display = 'block';
 			}
 		}
+	}
+
+	private renderGroup(g: IChatMemoryGroup, look: string): IShownGroup {
+		const listeners = new DisposableStore();
+		const group = $('.agent-memory-group', { 'data-scope': g.scope, 'data-group': g.key });
+		const gh = append(group, $('.agent-memory-group-header'));
+		const title = append(gh, $('span.agent-memory-group-title', {}, `${g.label} (${g.memories.length})`));
+		if (g.here) {
+			append(gh, $('span.agent-memory-group-here', { title: 'New memories of this chat that are about no workspace go here (the "Memory" chip under the input)' }, 'Base of this chat'));
+		}
+		if (g.linked) {
+			append(gh, $('span.agent-memory-group-here', { title: 'The workspace this chat is linked to now (the "Workspace" chip)' }, 'Linked now'));
+		}
+		if (g.disconnected) {
+			append(gh, $('span.agent-memory-group-off', { title: 'This chat does not read or save memories here. The files are kept.' }, 'Disconnected'));
+		}
+		if (g.store) {
+			// CI-222: the whole path on its own muted line (wrapped, never cut) with an icon-only Copy of it
+			const fsPath = g.store.folder.fsPath;
+			const pathRow = append(group, $('.agent-memory-group-path'));
+			const folder = append(pathRow, $('span.agent-memory-group-folder', { title: fsPath }));
+			folder.textContent = fsPath;
+			const copyPath = append(pathRow, copyIconButton('centered-chat-header-btn agent-memory-copy-path', `Copy the path ${fsPath}`));
+			listeners.add(addDisposableListener(copyPath, 'click', async e => {
+				e.stopPropagation();
+				try {
+					await this.clipboardService.writeText(fsPath);
+					showCopied(copyPath);
+				} catch {
+					showCopied(copyPath, false);
+				}
+			}));
+		}
+		group.classList.toggle('disconnected', !!g.disconnected);
+		this.renderPlaceActions(group, g, listeners);
+		if (g.error) {
+			append(group, $('.agent-memory-error', {}, g.error));
+		} else if (g.memories.length === 0) {
+			append(group, $('.agent-memory-empty', {}, g.here ? 'No memories here yet.' : g.scope === 'user' ? 'No shared memories yet.' : 'No workspace memories yet.'));
+		}
+		return { element: group, look, listeners, title, end: group.lastElementChild!, items: new Map() };
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
@@ -431,11 +516,12 @@ export class AgentMemoryPanel extends Disposable {
 		}));
 	}
 
-	private renderItem(parent: HTMLElement, store: MemoryFolderStore, m: IChatMemoryItem, groupKey: string): void {
+	private renderItem(store: MemoryFolderStore, m: IChatMemoryItem, look: string, editing: boolean): IShownPart {
 		const key = `${m.scope}/${m.name}`;
 		const open = this.expanded.has(key);
-		const item = append(parent, $('.agent-memory-item', { 'data-name': m.name }));
-		this.itemElements.set(key, item);
+		const item = $('.agent-memory-item', { 'data-name': m.name });
+		const listeners = new DisposableStore();
+		const shown: IShownPart = { element: item, look, listeners, editing };
 		item.classList.toggle('open', open);
 		const head = append(item, $<HTMLButtonElement>('button.agent-memory-item-head', { type: 'button', 'aria-expanded': String(open), title: open ? 'Hide the full text' : 'Show the full text' }));
 		append(head, $('span.agent-memory-item-chevron' + ThemeIcon.asCSSSelector(open ? Codicon.chevronDown : Codicon.chevronRight)));
@@ -456,7 +542,7 @@ export class AgentMemoryPanel extends Disposable {
 		}
 		append(info, $('.agent-memory-item-desc', { title: m.description }, m.description));
 		append(info, $('.agent-memory-item-meta', {}, `Updated ${m.updated || 'unknown'}`));
-		this.renderDisposables.add(addDisposableListener(head, 'click', () => {
+		listeners.add(addDisposableListener(head, 'click', () => {
 			if (open) {
 				this.expanded.delete(key);
 				if (this.editing === key) {
@@ -468,7 +554,7 @@ export class AgentMemoryPanel extends Disposable {
 			this.refresh();
 		}));
 		if (!open) {
-			return;
+			return shown;
 		}
 		const detail = append(item, $('.agent-memory-item-detail'));
 		const chat = parseChatSource(m.source);
@@ -478,7 +564,7 @@ export class AgentMemoryPanel extends Disposable {
 			const link = append(source, $<HTMLButtonElement>('button.agent-memory-source-link', { type: 'button', title: 'Open this chat' }));
 			append(link, $('span' + ThemeIcon.asCSSSelector(Codicon.commentDiscussion)));
 			append(link, $('span', {}, `Chat "${chat.title}" ${chat.date}`));
-			this.renderDisposables.add(addDisposableListener(link, 'click', () => {
+			listeners.add(addDisposableListener(link, 'click', () => {
 				if (this.host.openChat(chat.sessionId)) {
 					this.close();
 				} else {
@@ -491,8 +577,8 @@ export class AgentMemoryPanel extends Disposable {
 		append(detail, $('.agent-memory-item-file', { title: m.file }, m.file));
 
 		if (this.editing === key) {
-			this.renderEditor(detail, store, m);
-			return;
+			shown.focus = this.renderEditor(detail, store, m, listeners);
+			return shown;
 		}
 		append(detail, $('pre.agent-memory-item-body', {}, m.body));
 		const actions = append(detail, $('.agent-memory-item-actions'));
@@ -500,7 +586,7 @@ export class AgentMemoryPanel extends Disposable {
 			const b = append(actions, $<HTMLButtonElement>(`button.centered-chat-header-btn.${cls}`, { type: 'button', 'aria-label': `${label} memory ${m.name}` }));
 			append(b, $('span' + ThemeIcon.asCSSSelector(icon)));
 			const text = append(b, $('span.centered-chat-header-btn-label', {}, label));
-			this.renderDisposables.add(addDisposableListener(b, 'click', e => { e.stopPropagation(); run(); }));
+			listeners.add(addDisposableListener(b, 'click', e => { e.stopPropagation(); run(); }));
 			return text;
 		};
 		button(Codicon.edit, 'Edit', 'agent-memory-edit', () => { this.editing = key; this.refresh(); });
@@ -517,10 +603,9 @@ export class AgentMemoryPanel extends Disposable {
 		button(m.off ? Codicon.plug : Codicon.debugDisconnect, m.off ? 'Reconnect' : 'Disconnect from this chat', m.off ? 'agent-memory-reconnect' : 'agent-memory-disconnect', () => {
 			this.host.setMemoryOff(store, m.name, !m.off);
 		}).parentElement!.title = m.off ? 'This chat may read this memory again' : 'This chat stops reading this memory. The file is kept; Reconnect brings it back.';
-		void groupKey;
 		// UI-177: the copy icon only (the whole memory file)
 		const copyBtn = append(actions, copyIconButton('centered-chat-header-btn agent-memory-copy', `Copy memory ${m.name}`));
-		this.renderDisposables.add(addDisposableListener(copyBtn, 'click', async e => {
+		listeners.add(addDisposableListener(copyBtn, 'click', async e => {
 			e.stopPropagation();
 			const raw = await store.readRaw(m.name).catch(() => undefined);
 			try {
@@ -542,8 +627,8 @@ export class AgentMemoryPanel extends Disposable {
 			const no = append(row, $<HTMLButtonElement>('button.centered-chat-header-btn.agent-memory-confirm-cancel', { type: 'button', 'aria-label': `Keep memory ${m.name}` }));
 			append(no, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
 			append(no, $('span.centered-chat-header-btn-label', {}, 'Cancel'));
-			this.renderDisposables.add(addDisposableListener(no, 'click', e => { e.stopPropagation(); confirm.remove(); actions.style.display = ''; }));
-			this.renderDisposables.add(addDisposableListener(yes, 'click', async e => {
+			listeners.add(addDisposableListener(no, 'click', e => { e.stopPropagation(); confirm.remove(); actions.style.display = ''; }));
+			listeners.add(addDisposableListener(yes, 'click', async e => {
 				e.stopPropagation();
 				const r = await this.memory.writeIn(store, { action: 'delete', name: m.name });
 				if (!r.ok) {
@@ -555,9 +640,11 @@ export class AgentMemoryPanel extends Disposable {
 			}));
 			yes.focus();
 		});
+		return shown;
 	}
 
-	private renderEditor(parent: HTMLElement, store: MemoryFolderStore, m: IMemoryRecord): void {
+	/** Returns what puts the cursor into it, for when it is on screen. */
+	private renderEditor(parent: HTMLElement, store: MemoryFolderStore, m: IMemoryRecord, listeners: DisposableStore): () => void {
 		const form = append(parent, $('.agent-memory-editor'));
 		const row = (label: string) => {
 			const r = append(form, $('label.agent-memory-editor-row'));
@@ -580,8 +667,8 @@ export class AgentMemoryPanel extends Disposable {
 		const cancel = append(actions, $<HTMLButtonElement>('button.centered-chat-header-btn.agent-memory-cancel', { type: 'button', 'aria-label': `Cancel editing memory ${m.name}` }));
 		append(cancel, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
 		append(cancel, $('span.centered-chat-header-btn-label', {}, 'Cancel'));
-		this.renderDisposables.add(addDisposableListener(cancel, 'click', e => { e.stopPropagation(); this.editing = undefined; this.refresh(); }));
-		this.renderDisposables.add(addDisposableListener(save, 'click', async e => {
+		listeners.add(addDisposableListener(cancel, 'click', e => { e.stopPropagation(); this.editing = undefined; this.refresh(); }));
+		listeners.add(addDisposableListener(save, 'click', async e => {
 			e.stopPropagation();
 			const r = await this.memory.writeIn(store, { action: 'update', name: m.name, description: desc.value, type: type.value, body: body.value });
 			if (!r.ok) {
@@ -591,14 +678,14 @@ export class AgentMemoryPanel extends Disposable {
 			this.editing = undefined;
 			this.refresh();
 		}));
-		body.focus();
+		return () => body.focus();
 	}
 
 	/**
 	 * CI-222: the actions of a place: Disconnect / Reconnect (not the base: new memories must go somewhere) and "Delete all
 	 * of this chat here" (asks first and names exactly the files).
 	 */
-	private renderPlaceActions(group: HTMLElement, g: IChatMemoryGroup): void {
+	private renderPlaceActions(group: HTMLElement, g: IChatMemoryGroup, listeners: DisposableStore): void {
 		const row = append(group, $('.agent-memory-item-actions.agent-memory-place-actions'));
 		const btn = (icon: ThemeIcon, label: string, cls: string, title: string) => {
 			const b = append(row, $<HTMLButtonElement>(`button.centered-chat-header-btn.${cls}`, { type: 'button', title, 'aria-label': `${label}: ${g.label}` }));
@@ -610,7 +697,7 @@ export class AgentMemoryPanel extends Disposable {
 			const b = g.disconnected
 				? btn(Codicon.plug, 'Reconnect', 'agent-memory-place-reconnect', 'This chat may read and save memories here again')
 				: btn(Codicon.debugDisconnect, 'Disconnect', 'agent-memory-place-disconnect', 'This chat stops reading and saving memories here. The files are kept; Reconnect brings it back.');
-			this.renderDisposables.add(addDisposableListener(b, 'click', e => {
+			listeners.add(addDisposableListener(b, 'click', e => {
 				e.stopPropagation();
 				try {
 					this.host.setPlaceDisconnected(g.key, !g.disconnected);
@@ -624,7 +711,7 @@ export class AgentMemoryPanel extends Disposable {
 			return;
 		}
 		const del = btn(Codicon.trash, 'Delete this chat\'s memories here', 'agent-memory-delete-all', 'Delete the memory files this chat saved in this place (asks first and lists them)');
-		this.renderDisposables.add(addDisposableListener(del, 'click', async e => {
+		listeners.add(addDisposableListener(del, 'click', async e => {
 			e.stopPropagation();
 			const files = await this.host.chatMemoryFiles(g.key).catch(() => [] as string[]);
 			if (!files.length) {
@@ -645,8 +732,8 @@ export class AgentMemoryPanel extends Disposable {
 			const no = append(actions, $<HTMLButtonElement>('button.centered-chat-header-btn.agent-memory-confirm-cancel', { type: 'button' }));
 			append(no, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
 			append(no, $('span.centered-chat-header-btn-label', {}, 'Cancel'));
-			this.renderDisposables.add(addDisposableListener(no, 'click', ev => { ev.stopPropagation(); confirm.remove(); row.style.display = ''; }));
-			this.renderDisposables.add(addDisposableListener(yes, 'click', async ev => {
+			listeners.add(addDisposableListener(no, 'click', ev => { ev.stopPropagation(); confirm.remove(); row.style.display = ''; }));
+			listeners.add(addDisposableListener(yes, 'click', async ev => {
 				ev.stopPropagation();
 				yes.disabled = true;
 				try {

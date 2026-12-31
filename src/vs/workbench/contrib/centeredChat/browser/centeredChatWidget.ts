@@ -923,10 +923,10 @@ export class CenteredChatWidget extends Disposable {
 			if (e.from !== this && this.element && !this.isStreaming) {
 				const session = this.sessions.find(x => x.id === (e.sessionId ?? this.currentSessionId));
 				if (session && session.id === this.currentSessionId) {
-					this.renderSessionMessages(session);
+					this.renderSessionMessages(session, true);
 				}
 				if (this.isHistoryOpen) {
-					this.renderHistoryList();
+					this.renderHistoryList(true);
 				}
 			}
 		}));
@@ -4211,12 +4211,13 @@ export class CenteredChatWidget extends Disposable {
 		const update = () => view.update();
 		reply.onProgress = update;
 		const timer = mainWindow.setInterval(update, 1000);
-		this.messageDisposables.add(toDisposable(() => {
+		const done = this.messageDisposables.add(toDisposable(() => {
 			mainWindow.clearInterval(timer);
 			if (reply.onProgress === update) {
 				reply.onProgress = undefined;
 			}
 		}));
+		this.shownWebReply = { reply, element: aiMsg, done };
 	}
 
 	/** Shows the new web messages when Agent Central is open on that conversation. */
@@ -4224,18 +4225,44 @@ export class CenteredChatWidget extends Disposable {
 		if (this.element && this.messagesContainer && this.currentSessionId === sessionId) {
 			const session = this.sessions.find(s => s.id === sessionId);
 			if (session) {
-				this.renderSessionMessages(session);
+				this.renderSessionMessages(session, true);
 			}
 		}
 	}
 
-	private renderSessionMessages(session: IChatSessionRecord): void {
+	/** UI-265: the messages on screen as drawn, by place; what listens for each bubble; the running web answer on screen. */
+	private shownMessages: { readonly sessionId: string; readonly keys: readonly string[]; readonly marks: string } | undefined;
+	private readonly bubbleStores = new WeakMap<Element, DisposableStore>();
+	private shownWebReply: { readonly reply: object; readonly element: HTMLElement; readonly done: IDisposable } | undefined;
+
+	/** UI-265: a message looks the same as long as this is the same. */
+	private messageKey(session: IChatSessionRecord, msg: IChatMessageRecord): string {
+		const again = !!msg.id && !webAnsweringSessions.has(session.id) && tryAgainQuestion(session.messages, msg.id, tryAgainOf.has(msg.id)) !== undefined;
+		return `${again} ${JSON.stringify(msg)}`;
+	}
+
+	private marksKey(session: IChatSessionRecord): string {
+		return JSON.stringify([session.summary, session.summaryFailure, coveredCount(session.summary, session.messages.length)]);
+	}
+
+	private messageBubbles(): HTMLElement[] {
+		return Array.from(this.messagesContainer?.children ?? []).filter(el => el.classList.contains('centered-chat-msg-record') && !el.classList.contains('centered-chat-web-reply')) as HTMLElement[];
+	}
+
+	/** `keep` (UI-265, for changes made elsewhere): only the messages that changed are drawn, and whoever reads further up stays there. */
+	private renderSessionMessages(session: IChatSessionRecord, keep = false): void {
 		if (!this.messagesContainer) { return; }
-		// UI-131: another chat (or the same one drawn again) opens at its latest message
-		this.messagesScroll = undefined;
+		const list = this.messagesContainer;
+		const before = keep && session.messages.length && !this.runningAnswer && this.shownMessages?.sessionId === session.id ? this.shownMessages : undefined;
+		const follow = !before || list.scrollHeight - list.scrollTop - list.clientHeight < 24;
 		this.updateChatName();
-		this.messageDisposables.clear();
-		this.messagesContainer.textContent = '';
+		if (!before) {
+			// UI-131: another chat opens at its latest message
+			this.messagesScroll = undefined;
+			this.messageDisposables.clear();
+			list.textContent = '';
+			this.shownMessages = this.shownWebReply = undefined;
+		}
 
 		if (session.messages.length === 0) {
 			this.addWelcomeMessage();
@@ -4244,12 +4271,9 @@ export class CenteredChatWidget extends Disposable {
 
 		const running = this.webReplies.get(session.id);
 		const own = this.runningAnswer?.sessionId === session.id ? this.runningAnswer : undefined;
-		for (const msg of session.messages) {
-			if ((running && !running.done && msg.id === running.messageId) || (own && msg.id === own.answerId)) {
-				continue; // UI-212: the failed answer the running one takes the place of
-			}
+		const draw = (msg: IChatMessageRecord, parent: HTMLElement, store: DisposableStore) => {
 			if (msg.role === 'user') {
-				const userMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-user.centered-chat-msg-record'));
+				const userMsg = append(parent, $('.centered-chat-msg.centered-chat-msg-user.centered-chat-msg-record'));
 				if (msg.locatorTag) {
 					const locBar = append(userMsg, $('.centered-chat-context-locator-tag-bubble'));
 					locBar.textContent = msg.locatorTag;
@@ -4275,7 +4299,7 @@ export class CenteredChatWidget extends Disposable {
 					this.copyToClipboard(withoutFocusContext(msg.content), copyBtn);
 				};
 			} else {
-				const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record'));
+				const aiMsg = append(parent, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record'));
 				if (msg.modelBadge) {
 					const aiHeader = append(aiMsg, $('.centered-chat-msg-ai-header'));
 					const modelBadge = append(aiHeader, $('.centered-chat-msg-model-badge'));
@@ -4302,7 +4326,7 @@ export class CenteredChatWidget extends Disposable {
 				}
 				if (jobFile) {
 					// AI-07: the whole job, from its file (a chat of a computer that has the messages only: the plan of the message)
-					this.messageDisposables.add(new SavedJobView({
+					store.add(new SavedJobView({
 						parent: savedIntentHost!, host: this.jobViewHost(session.id, () => undefined),
 						load: () => savedJobOfFile(this.fileService, jobFile, savedJob!.id),
 						gone: drawSavedIntent, grow: draw => this.keepAtBottom(draw)
@@ -4319,7 +4343,7 @@ export class CenteredChatWidget extends Disposable {
 					this.expandedBlocks.set(msg, expanded);
 				}
 				// UI-185: the answer first, its tool steps folded under "Steps (N tool calls)"
-				this.messageDisposables.add(this.renderAnswerText(aiContent, msg.content || '...', expanded));
+				store.add(this.renderAnswerText(aiContent, msg.content || '...', expanded));
 				this.injectCopyButtons(aiContent, msg.fullTexts);
 				this.foldLongBlocks(aiContent, expanded);
 				if (savedIntent && !jobFile) {
@@ -4345,14 +4369,62 @@ export class CenteredChatWidget extends Disposable {
 				};
 				this.renderAnswerExtras(aiMsg, session.id, msg);
 			}
-		}
+		};
+		// UI-212: without the failed answer the running one takes the place of
+		const messages = session.messages.filter(msg => !(running && !running.done && msg.id === running.messageId) && !(own && msg.id === own.answerId));
+		const keys = messages.map(msg => this.messageKey(session, msg)), marks = this.marksKey(session);
+		const bubbles = before ? this.messageBubbles() : [];
+		const drop = (bubble: Element) => {
+			const store = this.bubbleStores.get(bubble);
+			if (store) {
+				this.messageDisposables.delete(store);
+			}
+			bubble.remove();
+		};
+		bubbles.slice(messages.length).forEach(drop);
+		let changed = bubbles.length > messages.length, last: Element | undefined;
+		messages.forEach((msg, i) => {
+			const shown = bubbles[i];
+			if (shown && before?.keys[i] === keys[i]) {
+				last = shown;
+				return;
+			}
+			changed = true;
+			const store = this.messageDisposables.add(new DisposableStore()), place = $('div');
+			draw(msg, place, store);
+			const bubble = place.firstElementChild!;
+			this.bubbleStores.set(bubble, store);
+			if (shown) {
+				shown.before(bubble);
+				drop(shown);
+			} else if (last) {
+				last.after(bubble);
+			} else {
+				list.prepend(bubble);
+			}
+			last = bubble;
+		});
+		this.shownMessages = { sessionId: session.id, keys, marks };
 		// CI-223: the answer the computer is writing for a message from AnyAgent Web (its steps, its permission requests)
-		this.renderRunningWebReply(session.id);
+		const reply = running && !running.done ? running : undefined, web = this.shownWebReply;
+		if (!web || web.reply !== reply || !web.element.isConnected) {
+			if (web) {
+				this.messageDisposables.delete(web.done);
+				web.element.remove();
+				this.shownWebReply = undefined;
+			}
+			this.renderRunningWebReply(session.id);
+			changed ||= !!web || !!reply;
+		}
 		// AI-07: the user comes back to a chat that is still being answered: also what the answer asks him is there again
-		own?.show(this.messagesContainer);
+		own?.show(list);
 
-		this.renderSummaryMarks(session);
-		this.scrollToBottom();
+		if (!before || changed || before.marks !== marks) {
+			this.renderSummaryMarks(session);
+		}
+		if (!before || changed && follow) {
+			this.scrollToBottom();
+		}
 		void this.memoryChip?.refresh();
 	}
 
@@ -4668,17 +4740,29 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
-	private renderHistoryList(): void {
-		if (!this.historyDropdown) { return; }
-		this.historyDisposables.clear();
-		this.historyDropdown.textContent = '';
+	/** The rows of History on screen, by chat (UI-265). */
+	private readonly historyRows = new Map<string, { readonly row: HTMLElement; readonly look: string }>();
 
-		const header = append(this.historyDropdown, $('.centered-chat-history-header'));
+	/** `keep` (UI-265, for changes made elsewhere): only the rows that changed are drawn; a name being typed and a question stay. */
+	private renderHistoryList(keep = false): void {
+		if (!this.historyDropdown) { return; }
 		// UI-127: conversations without messages are not listed (the count is the number of rows)
 		// UI-131: the chat used last first
 		const listed = sessionsByRecentUse(this.sessions);
+		const count = `Chat History (${listed.length})`;
+		const first = this.historyRows.values().next().value?.row, shownList = first?.parentElement;
+		if (keep && listed.length && shownList && this.historyDropdown.contains(shownList)) {
+			this.historyDropdown.firstElementChild!.firstElementChild!.textContent = count;
+			this.updateHistoryRows(shownList, listed);
+			return;
+		}
+		this.historyDisposables.clear();
+		this.historyRows.clear();
+		this.historyDropdown.textContent = '';
+
+		const header = append(this.historyDropdown, $('.centered-chat-history-header'));
 		const title = append(header, $('span'));
-		title.textContent = `Chat History (${listed.length})`;
+		title.textContent = count;
 
 		const clearBtn = append(header, $('button.centered-chat-header-btn'));
 		clearBtn.textContent = '+ New Chat';
@@ -4693,51 +4777,91 @@ export class CenteredChatWidget extends Disposable {
 			empty.textContent = 'No past conversations';
 			return;
 		}
+		this.updateHistoryRows(list, listed);
+	}
 
-		for (const session of listed) {
-			const item = append(list, $('.centered-chat-history-item'));
-			if (session.id === this.currentSessionId) {
-				item.classList.add('active');
+	private updateHistoryRows(list: HTMLElement, listed: readonly IChatSessionRecord[]): void {
+		const before = new Map(this.historyRows);
+		this.historyRows.clear();
+		const rows = listed.map(session => {
+			const was = before.get(session.id);
+			before.delete(session.id);
+			const look = JSON.stringify([chatDisplayName(session), this.historyMeta(session), session.id === this.currentSessionId]);
+			// a name is being typed there, or a question waits for an answer
+			const busy = !!was && Array.from(was.row.children).some(e => e.classList.contains('centered-chat-history-delete-ask') || e.contains(list.ownerDocument.activeElement) && e.classList.contains('centered-chat-history-item-info'));
+			const row = was && (busy || was.look === look) ? was.row : this.renderHistoryRow(session);
+			if (was && was.row !== row) {
+				was.row.replaceWith(row);
 			}
-
-			const info = append(item, $('.centered-chat-history-item-info'));
-			const titleSpan = append(info, $('.centered-chat-history-item-title'));
-			// UI-132: the name the user gave it, else the title from the first message
-			const name = chatDisplayName(session);
-			titleSpan.textContent = name;
-			titleSpan.title = name;
-
-			const meta = append(info, $('.centered-chat-history-item-meta'));
-			const dateStr = new Date(session.updatedAt).toLocaleDateString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-			meta.textContent = `${dateStr} · ${session.messages.length} msgs`;
-
-			// UI-132: rename the chat in place (same look as the delete button next to it)
-			const renameBtn = append(item, $('.centered-chat-history-item-rename', { role: 'button', tabindex: '0', 'aria-label': 'Rename chat' }));
-			append(renameBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.edit)));
-			renameBtn.title = 'Rename chat';
-			renameBtn.onclick = (e) => {
-				e.stopPropagation();
-				this.beginRename(session, titleSpan, () => this.renderHistoryList());
-			};
-
-			const delBtn = append(item, $('.centered-chat-history-item-delete'));
-			append(delBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
-			delBtn.title = 'Delete conversation';
-			delBtn.onclick = async (e) => {
-				e.stopPropagation();
-				// CI-222: a chat with memories asks whether they go too (the default keeps them)
-				const n = await this.chatMemory.countChatMemories(session.id).catch(() => 0);
-				if (n === 0) {
-					this.deleteSession(session.id);
-					return;
-				}
-				this.askDeleteChatMemories(item, session.id, n);
-			};
-
-			item.onclick = () => {
-				this.switchSession(session.id);
-			};
+			this.historyRows.set(session.id, { row, look: busy ? was.look : look });
+			return row;
+		});
+		// the row with the cursor is never moved (that would end the typing): the others go around it
+		const fixed = Math.max(0, rows.findIndex(row => row.contains(list.ownerDocument.activeElement)));
+		if (!rows[fixed].isConnected || rows[fixed].parentElement !== list) {
+			list.append(rows[fixed]);
 		}
+		for (let i = fixed - 1; i >= 0; i--) {
+			if (rows[i].nextElementSibling !== rows[i + 1]) {
+				rows[i + 1].before(rows[i]);
+			}
+		}
+		for (let i = fixed + 1; i < rows.length; i++) {
+			if (rows[i].previousElementSibling !== rows[i - 1]) {
+				rows[i - 1].after(rows[i]);
+			}
+		}
+		before.forEach(({ row }) => row.remove());
+	}
+
+	private historyMeta(session: IChatSessionRecord): string {
+		const dateStr = new Date(session.updatedAt).toLocaleDateString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+		return `${dateStr} · ${session.messages.length} msgs`;
+	}
+
+	private renderHistoryRow(session: IChatSessionRecord): HTMLElement {
+		const item = $('.centered-chat-history-item');
+		if (session.id === this.currentSessionId) {
+			item.classList.add('active');
+		}
+
+		const info = append(item, $('.centered-chat-history-item-info'));
+		const titleSpan = append(info, $('.centered-chat-history-item-title'));
+		// UI-132: the name the user gave it, else the title from the first message
+		const name = chatDisplayName(session);
+		titleSpan.textContent = name;
+		titleSpan.title = name;
+
+		const meta = append(info, $('.centered-chat-history-item-meta'));
+		meta.textContent = this.historyMeta(session);
+
+		// UI-132: rename the chat in place (same look as the delete button next to it)
+		const renameBtn = append(item, $('.centered-chat-history-item-rename', { role: 'button', tabindex: '0', 'aria-label': 'Rename chat' }));
+		append(renameBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.edit)));
+		renameBtn.title = 'Rename chat';
+		renameBtn.onclick = (e) => {
+			e.stopPropagation();
+			this.beginRename(session, titleSpan, () => this.renderHistoryList());
+		};
+
+		const delBtn = append(item, $('.centered-chat-history-item-delete'));
+		append(delBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
+		delBtn.title = 'Delete conversation';
+		delBtn.onclick = async (e) => {
+			e.stopPropagation();
+			// CI-222: a chat with memories asks whether they go too (the default keeps them)
+			const n = await this.chatMemory.countChatMemories(session.id).catch(() => 0);
+			if (n === 0) {
+				this.deleteSession(session.id);
+				return;
+			}
+			this.askDeleteChatMemories(item, session.id, n);
+		};
+
+		item.onclick = () => {
+			this.switchSession(session.id);
+		};
+		return item;
 	}
 
 	/** UI-169 (ANYAG-0807): the Copy of the step rows of an answer (`content` / `fullTexts`: the answer as it is now). */
@@ -8339,6 +8463,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private setStreamingButtonState(isStreaming: boolean): void {
 		this.isStreaming = isStreaming;
 		this.updateSendButtonState();
+		const session = isStreaming ? undefined : this.sessions.find(x => x.id === this.currentSessionId);
+		if (session && this.messageBubbles().length === session.messages.length) {
+			// UI-265: the answer that was just written is on screen: a change elsewhere does not draw it again
+			this.shownMessages = { sessionId: session.id, keys: session.messages.map(msg => this.messageKey(session, msg)), marks: this.marksKey(session) };
+		}
 	}
 
 	/**
