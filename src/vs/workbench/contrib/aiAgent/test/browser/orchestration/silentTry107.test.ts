@@ -20,10 +20,10 @@ suite('AI-107 a command of the check that may hang', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	/** The command is silent so many times in each of its runs. What it was told is in `said`. */
-	async function run(look: IScript['look'], o: { readonly silent?: number; readonly changes?: boolean; readonly over?: Partial<IJobHost> } = {}) {
+	async function run(look: IScript['look'], o: { readonly silent?: number; readonly changes?: boolean; /** Something has to be as before: then the old files are tried too. */ readonly asOld?: boolean; readonly over?: Partial<IJobHost> } = {}) {
 		const said: string[] = [];
 		const b: EngineBench = disposables.add(new EngineBench({ 'a.txt': 'blue' }, {
-			bare: true, look, list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'It is red', cases: ['The color is red'] }] } }),
+			bare: true, look, list: () => act({ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'It is red', ...(o.asOld ? { as_before: ['The color is red'] } : { cases: ['The color is red'] }) }] } }),
 			work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] }
 		}, {
 			runCheck: async (command: string, _sec: number, _token: unknown, whenSilent?: WhenSilent): Promise<ICheckCommandResult> => {
@@ -87,7 +87,7 @@ suite('AI-107 a command of the check that may hang', () => {
 	});
 
 	test('on the files from before the work: stopped there, it does not run on the finished work, and the work is back', async () => {
-		const { b, said } = await run(turns(act(attempt(CHECK, true)), act(attempt('stop')), act(attempt(CHECK)), act(attempt('wait')), RIGHT));
+		const { b, said } = await run(turns(act(attempt(CHECK, true)), act(attempt('stop')), act(attempt(CHECK)), act(attempt('wait')), RIGHT), { asOld: true });
 		assert.match(b.readBy('look', 1), /Your command still runs, on the files from before the work: 130 of/);
 		assert.ok(b.readBy('look', 2).includes(`${STOPPED_ON_OLD}\nStopped after 131 seconds.\n${SO.output}`));
 		assert.deepStrictEqual([said, b.files.get('a.txt')], [[`${CHECK} on blue`, 'stop', `${CHECK} on red`, 'wait'], 'red']);
@@ -95,7 +95,7 @@ suite('AI-107 a command of the check that may hang', () => {
 
 	test('one that took long before is not asked about again in the same try', async () => {
 		// (on the old files 300 seconds: 130 seconds of silence on the finished work are as usual)
-		const { b, said } = await run(turns(act(attempt(CHECK, true)), act(attempt('wait')), { right: [{ ...RIGHT.right[0] }] }));
+		const { b, said } = await run(turns(act(attempt(CHECK, true)), act(attempt('wait')), { right: [{ ...RIGHT.right[0] }] }), { asOld: true });
 		assert.deepStrictEqual(said, [`${CHECK} on blue`, 'wait', `${CHECK} on red`, 'wait']);
 		assert.match(b.readBy('look', 2), /ON THE FINISHED WORK|The same output/i);
 	});

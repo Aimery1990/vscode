@@ -8,7 +8,7 @@ import { IJobHost, IJobResult } from '../../../browser/orchestration/jobHost.js'
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
 import { evidenceFor } from '../../../common/orchestration/evidence.js';
 import { cameOutBefore } from '../../../common/orchestration/olderFaults.js';
-import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
+import { LIST_POINTS_TOOL, REST_WAS_READ, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { act, EngineBench, IScript, say, write } from './engineBench.js';
 
 /**
@@ -19,7 +19,7 @@ const OLD = { 'list.js': 'list', 'sum.js': 'sum' };
 const NEW = act(write('list.js', 'list, red'), write('sum.js', 'sum, broken'));
 const attempt = (command: string, seconds?: number) => ({ name: TRY_COMMAND_TOOL, args: { command, ...(seconds ? { seconds } : {}) } });
 const SHOP = 'node shop.js';
-const LIST = { points: [{ from: 'request', point: 'The list is red', cases: ['The list is red'] }] };
+const LIST = { points: [{ from: 'request', point: 'The list is red', cases: ['The list is red'] }, { from: 'request', point: 'The rest stays', cases: ['The list shows its names', 'The sum shows its number'] }] };
 const RIGHT = ['1.1', '2.1', '2.2'].map(c => ({ case: c, call: 1, quote: 'red: true' }));
 const EMPTY = { case: 'none', what: 'An empty name stops the list', call: 1, quote: 'empty name: TypeError' };
 const SUM = { case: 'none', what: 'The sum of 2 and 2 is 5', call: 1, quote: 'sum: 5' };
@@ -57,7 +57,7 @@ suite('AI-114 only what was asked for, and what the work broke, is put right', (
 		assert.match(asked[0], /1\. What is wrong: An empty name stops the list\n[^]*from before the work:\nexit_code: 0\nred: false\nempty name: TypeError\nsum: 4\n[^]*2\. What is wrong: The sum of 2 and 2 is 5\n[^]*KNOWN PROBLEMS[^\n]*\n- SHOP-7: An empty name\. It stops\./);
 		const back = b.readBy('T1', 2);
 		assert.deepStrictEqual([/The sum of 2 and 2 is 5/.test(back), /empty name/i.test(back)], [true, false]);
-		assert.strictEqual(r.finalText, 'The list is red, and the sum is right.\n\nAlso found, not repaired (it was wrong before this work too, and the request does not name it):\n- An empty name stops the list');
+		assert.strictEqual(r.finalText, 'The list is red, and the sum is right.\n\nAlso found, not repaired (it was wrong before this work too, and the request does not name it):\n- An empty name stops the list\n\n' + REST_WAS_READ);
 		assert.deepStrictEqual(r.otherProblems?.map(({ key, ...p }) => [!!key, p]), [[true, { title: 'An empty name stops the list', what: 'An empty name stops the list', howToSee: 'Run node shop.js with an empty name', seen: 'empty name: TypeError' }]]);
 		assert.deepStrictEqual(b.story('end'), ['end done']);
 	});
@@ -116,7 +116,7 @@ suite('AI-114 only what was asked for, and what the work broke, is put right', (
 		const { b, r, asked } = await run({ list, work: onlyList, look, older: () => ({ things: [OLDER] }) });
 		assert.match(asked[0], /1\. What is wrong: The test of the empty name fails\n {3}It was tried for this case: Every test that passed before the work still passes\n/);
 		assert.deepStrictEqual([b.count('T1'), b.story('end'), r.otherProblems?.map(p => p.title)], [2, ['end done'], ['An empty name stops the list']]);
-		assert.match(r.finalText, /^The list is red\.\n\nAlso found, not repaired [^\n]*\n- An empty name stops the list$/);
+		assert.match(r.finalText, /^The list is red\.\n\nAlso found, not repaired [^\n]*\n- An empty name stops the list\n\nWhat your request does not name was not run again\./);
 		// (the request asks for it: it is put right. The old files print something else: nobody is asked)
 		const isAsked = await run({ list, look, older: () => ({ things: [{ ...OLDER, is: 'asked', words: 'Make the list red' }] }) });
 		const isNew = await run({ list, look: (_user, n) => n ? { right: RIGHT, wrong: [{ ...FAILS, what: 'The test of the sum fails', quote: 'sum: 5' }] } : act(attempt(SHOP)), older: () => ({ things: [OLDER] }) });

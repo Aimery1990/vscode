@@ -221,7 +221,7 @@ export interface IFakeLlmOptions {
 	/** UI-210: the replies of the calls for a request's words (recorded in `wordsRequests`, never part of the script). Default: no words. */
 	readonly words?: (req: IRecordedRequest, n: number) => ScriptedReply;
 	/** AI-07: what the roles of the agent engine say (recorded in `roleRequests`, never part of the script). `n`: the how many-th call of this role. Default, and for undefined: usualRoleReply. */
-	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined>>;
+	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined | Promise<ScriptedReply>>>;
 	/** CI-247: the entries of the server's model list (GET <base>/models). Default: the server has no such list (404). */
 	readonly models?: readonly Record<string, unknown>[];
 }
@@ -266,7 +266,7 @@ export class FakeLlmTransport implements ILlmTransport {
 		if (asked) {
 			const n = this.roleRequests.filter(r => r.role === asked.role).length;
 			this.roleRequests.push({ ...asked, req });
-			reply = this.options.roles?.[asked.role]?.(asked.read, n) ?? usualRoleReply(asked.role, asked.read);
+			reply = await this.options.roles?.[asked.role]?.(asked.read, n) ?? usualRoleReply(asked.role, asked.read);
 		} else if (isStepCheckRequest(req)) {
 			this.checkRequests.push(req);
 			reply = this.options.check?.(req, this.checkRequests.length - 1) ?? { text: `{"steps":[],"nearer":true,"nearer_step":${[...JSON.stringify(req.body).matchAll(/Step (\d+): (?!(?:(?!\\n).)*-> (?:blocked|failed))/g)].at(-1)?.[1] ?? 0}}` };

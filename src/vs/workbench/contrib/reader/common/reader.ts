@@ -61,6 +61,83 @@ export interface IReaderCardValue {
 	readonly autoplayClip?: IReaderAudioClip;
 }
 
+/**
+ * DEMOW-0159: the settings of ONE Reader card (its "Component settings..."): which speech model and voice
+ * Read aloud uses and which ticket type Make ticket creates. Stored in the card's structure (the ticket's
+ * Freestyle schema / template field), so every card has its own settings and they survive a re-start. A card
+ * without settings (an older card) uses the defaults: the Speech Model from Settings, the default voice of
+ * that model and the {@link READER_DEFAULT_MAKE_TICKET_TYPE} type.
+ */
+export interface IReaderCardSettings {
+	/** The speech model Read aloud speaks with; unset: the Speech Model the user set in Settings is used. */
+	readonly speechModel?: string;
+	/** The provider of `speechModel` (saved with it, so the request goes to the right provider). */
+	readonly speechProvider?: string;
+	/** The account (credential id) `speechModel` belongs to; unset: the service picks one that fits. */
+	readonly speechCredentialId?: string;
+	/** The voice Read aloud speaks with; unset: the default voice of the speech model. */
+	readonly voice?: string;
+	/** The ticket type Make ticket creates; unset: {@link READER_DEFAULT_MAKE_TICKET_TYPE}. */
+	readonly makeTicketType?: string;
+}
+
+/** DEMOW-0159: the ticket type "Make ticket" creates when the card did not pick one. */
+export const READER_DEFAULT_MAKE_TICKET_TYPE = 'task';
+
+/** The Reader keys of a card's structure field (`entityPersistence` `ICustomField`), as {@link readerCardSettings} reads them. */
+export interface IReaderCardSettingsField {
+	readonly readerSpeechModel?: string;
+	readonly readerSpeechProvider?: string;
+	readonly readerSpeechCredentialId?: string;
+	readonly readerVoice?: string;
+	readonly readerMakeTicketType?: string;
+}
+
+/**
+ * DEMOW-0159: the settings of a card structure field. Blank values stay out of the result (an empty setting is
+ * the same as no setting: the default applies); a field without any of them (a card made before the settings
+ * existed) gives the empty settings back.
+ */
+export function readerCardSettings(field: IReaderCardSettingsField | undefined | null): IReaderCardSettings {
+	if (!field) {
+		return {};
+	}
+	const text = (value: string | undefined): string | undefined =>
+		typeof value === 'string' && value.trim() ? value.trim() : undefined;
+	const settings: { -readonly [K in keyof IReaderCardSettings]: IReaderCardSettings[K] } = {};
+	const model = text(field.readerSpeechModel);
+	const provider = text(field.readerSpeechProvider);
+	const credentialId = text(field.readerSpeechCredentialId);
+	const voice = text(field.readerVoice);
+	const makeTicketType = text(field.readerMakeTicketType);
+	if (model) { settings.speechModel = model; }
+	if (provider) { settings.speechProvider = provider; }
+	if (credentialId) { settings.speechCredentialId = credentialId; }
+	if (voice) { settings.voice = voice; }
+	if (makeTicketType) { settings.makeTicketType = makeTicketType; }
+	return settings;
+}
+
+/**
+ * DEMOW-0159 (fix 3): the voice a card's Voice "Default" option names, which is the voice a reading actually uses
+ * when the card did not pick one: the voice the Settings Speech Model carries itself (for example qwen3-tts-flash
+ * with Cherry), else the first voice of the provider - the one a speech request sends for a model without a voice of
+ * its own. Never undefined when `providerVoices` has one, so the label is never empty.
+ */
+export function readerDefaultVoice(cardModel: string | undefined, speechVoice: string | undefined, providerVoices: readonly string[]): string | undefined {
+	return ((cardModel ?? '').trim() ? undefined : speechVoice) || providerVoices[0];
+}
+
+/**
+ * DEMOW-0159 (fix 4): the voice a card keeps when its Speech Model changes: a voice the new model has (matched
+ * without case) stays, in its spelling; a voice the new model does not have goes back to Default (undefined), so a
+ * reading never asks for a voice the model does not speak and no "voice (not available)" is left.
+ */
+export function readerVoiceForModel(voice: string | undefined, providerVoices: readonly string[]): string | undefined {
+	const v = (voice ?? '').trim();
+	return v ? providerVoices.find(x => x.toLowerCase() === v.toLowerCase()) : undefined;
+}
+
 /** Folder (inside the ticket's `attachments/`) where the Reader puts reading aloud audio. */
 export const READER_AUDIO_FOLDER = 'reader-audio';
 

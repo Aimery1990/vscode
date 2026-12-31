@@ -226,16 +226,25 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 	const there = one.changed.filter(p => first.get(p)?.after !== undefined);
 	/** What a restart brings back or tells of, as long as this is not over. */
 	const over: (() => Promise<void>)[] = [];
-	const tryOut = async (point: string, paths: readonly string[]) => { over.push(await points.tryOut(before, point, paths)); };
+	const tryOut = async (point: string, paths: readonly string[], isWritten?: boolean) => {
+		// (what a try wrote may not come back: a restart takes it away)
+		over.push(allBack && isWritten ? await points.tryOut(point, before, paths, undefined, true) : await points.tryOut(before, point, paths));
+	};
 	try {
-		await tryOut(after, there);
+		await tryOut(after, allBack ? one.changed : there, true);
 		if (stayed.length) {
 			// (the second run begins from the same files as the first one)
 			await points.putBack(before, stayed, true);
 		}
 		return await onceMore(points, { keep, tryOut, run }, { id, command, note, results, allBack, before, after, one, first }, token);
 	} catch (err) {
-		await points.putBack(after, there, true);
+		if (allBack) {
+			const problem = await points.putBack(before, one.changed, true);
+			const copies = await named(points, id, [[after, 'after the first run', one.changed.filter(p => !filesOfCommand(command)(p))]]);
+			note(`${someNames(one.changed)} changed while the test ${id} ran, and then AnyAgent could not go on with it. ${problem ?? BACK}${copies}`);
+		} else {
+			await points.putBack(after, there, true);
+		}
 		throw err;
 	} finally {
 		for (const end of over) {
@@ -363,7 +372,7 @@ interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note' | 'results
 interface IOnceMoreSteps {
 	readonly keep: (title: string) => Promise<string | undefined>;
 	/** A restart brings these files to what they are at `point`, or names it. */
-	readonly tryOut: (point: string, paths: readonly string[]) => Promise<void>;
+	readonly tryOut: (point: string, paths: readonly string[], /** By the test, as far as anybody can tell. */ isWritten?: boolean) => Promise<void>;
 	readonly run: () => Promise<ICheckCommandResult>;
 }
 
@@ -378,6 +387,8 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 		await tryOut(between, [...stayed.keys()]);
 	}
 	const two = await run();
+	/** It did not come to its end, or not even to its start: that it did not write a file again says nothing. */
+	const isCut = !!allBack && (token.isCancellationRequested || !!two.isStopped || !!two.timedOut || two.notRun !== undefined);
 	const last = await keep(`after the second run of the test ${id}`);
 	const again = byPath(await points.since(before, [...one.changed, ...two.changed]));
 	const other = byPath(await points.since(after, one.changed));
@@ -410,7 +421,7 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 				ofTest.push(p, twin);
 				twins.add(p).add(twin);
 			} else {
-				others.push(p);
+				(isCut ? ofTest : others).push(p);
 			}
 		}
 	}
@@ -431,7 +442,7 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 		const another = maybe.filter(p => other.has(p));
 		// (AnyAgent ends before the user was told of it: the text of the second run is named too)
 		if (last !== undefined) {
-			await tryOut(last, another.filter(p => isText(again.get(p)?.after)));
+			await tryOut(last, another.filter(p => isText(again.get(p)?.after)), true);
 		}
 		const problem = await points.putBack(before, ofTest, true);
 		note(`The test ${id} itself changed ${someNames(ofTest)}. ${problem ?? BACK}${await copies(
@@ -457,7 +468,10 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 		note(`${someNames(unclear)} changed each time the test ${id} ran, with another text. Nobody can tell whether the test wrote that, so it stays as it is now. What it was after the first run is in restore point ${n}.`);
 	}
 	const late = onlyThen.filter(p => !ofTest.includes(p));
-	if (late.length) {
+	if (isCut && late.length) {
+		const problem = await points.putBack(before, late, true);
+		note(`${someNames(late)} changed while the test ${id} ran once more, and then it was stopped. ${problem ?? BACK}${await copies([last, 'after the second run', late.filter(p => !isNamed(p))])}`);
+	} else if (late.length) {
 		note(`${someNames(late)} changed only when the test ${id} ran once more. Nobody can tell who wrote that, so it stays as it is now.`);
 	}
 	if (results) {

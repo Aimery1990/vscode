@@ -35,6 +35,8 @@ suite('AI-66 a card with One AI on the computer', () => {
 	const attempt = (line: string, more: Args = {}): [string, Args] => ['try_command', { command: line, ...more }];
 	const right = jsonReply({ right: [{ case: '1.1', call: 1, quote: 'a.txt says: red' }] });
 	const list: NonNullable<ICardWorld['roles']> = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', cases: ['a.txt says red'] }] }]) };
+	/** The old files are tried only for what has to be as before. */
+	const asOld: NonNullable<ICardWorld['roles']> = { list: () => act(['list_points', { points: [{ from: 'request', point: 'Make it red', as_before: ['a.txt says red'] }] }]) };
 	/** The look says these things one after the other, then that all is right. */
 	const looks = (...turns: ScriptedReply[]): NonNullable<ICardWorld['roles']> => ({ ...list, look: (_read, n) => turns[n] ?? right });
 	const work: ICardWorld['work'] = { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] };
@@ -46,9 +48,9 @@ suite('AI-66 a card with One AI on the computer', () => {
 		const { on, card } = await begin({ 'a.txt': 'green', 'data.json': 'mine', 'old.txt': 'old', [SHOT]: pictureOf('old') });
 		const r = await card.run({
 			config: ONE, goal: 'Make it red.', work,
-			roles: looks(act(attempt('put data.json example && has a.txt red')), act(attempt('shoot new && has a.txt red')), act(attempt('put new.txt x && erase old.txt')), act(attempt('has a.txt red', { before: true })))
+			roles: { ...looks(act(attempt('put data.json example && has a.txt red')), act(attempt('shoot new && has a.txt red')), act(attempt('put new.txt x && erase old.txt')), act(attempt('has a.txt red', { before: true }))), ...asOld }
 		});
-		assert.deepStrictEqual([r.stopReason, String(r.output), await on.text('a.txt'), await on.text('data.json'), await on.text('new.txt'), await on.text('old.txt')], ['done', 'It is red.', 'red', 'mine', undefined, 'old'], r.notices.join('\n'));
+		assert.deepStrictEqual([r.stopReason, String(r.output).includes('It is red.'), await on.text('a.txt'), await on.text('data.json'), await on.text('new.txt'), await on.text('old.txt')], ['done', true, 'red', 'mine', undefined, 'old'], r.notices.join('\n'));
 		assert.ok((await on.files.readFile(URI.file(`/p/${SHOT}`))).value.equals(pictureOf('old')), 'the picture is the old one, byte by byte');
 		const seen = lookRead(card).join('\n');
 		assert.match(seen, /It changed [^\n]*data\.json[^\n]*That is not kept/);
@@ -70,7 +72,7 @@ suite('AI-66 a card with One AI on the computer', () => {
 		const { on, card } = await begin();
 		const held = on.hold('trying');
 		void held.there.p.then(() => card.stop.cancel());
-		const r = await card.run({ config: ONE, goal: 'Make it red.', work, roles: looks(act(attempt('has a.txt green && hold trying', { before: true }))) });
+		const r = await card.run({ config: ONE, goal: 'Make it red.', work, roles: { ...looks(act(attempt('has a.txt green && hold trying', { before: true }))), ...asOld } });
 		assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), !!r.progress?.job], ['cancelled', 'red', true]);
 	});
 
@@ -222,6 +224,54 @@ suite('AI-66 a card with One AI on the computer', () => {
 		assert.ok(calls >= 7 && programs >= 4, `${calls} calls, ${programs} programs`);
 		assert.deepStrictEqual(await atEveryMoment(calls, ['cancelled'], (_on, card, at) => ({ onCall: n => { if (n === at) { card.stop.cancel(); } } })), []);
 		assert.deepStrictEqual(await atEveryMoment(programs, ['cancelled'], (on, card, at) => { on.onProgram = n => { if (n === at) { card.stop.cancel(); } }; return {}; }), []);
+	}).timeout(60_000);
+
+	/** Its command changes a file of the user. `before`: it runs on the files from before the work as well. */
+	const spoils = (before: boolean): ICardWorld => ({
+		config: ONE, goal: 'Make it red.', work: { T1: [act(...rewrite('a.js', 'red')), say('It is red.')] },
+		roles: { ...(before ? asOld : list), look: (_read, n) => n ? right : act(attempt('put data.json x && has a.js red && hold trying', before ? { before: true } : {})), faults: () => jsonReply({ faults: [] }) }
+	});
+	const now = async (on: Computer) => [await on.text('a.js'), await on.text('data.json')];
+
+	test('AI-120: Stop while somebody reads the changes and a command that has changed a file of the user still runs, on the finished work and on the old files', async () => {
+		for (const before of [false, true]) {
+			const { on, card } = await begin({ 'a.js': 'green', 'data.json': 'mine' });
+			const held = on.hold('trying');
+			let reads = false;
+			const world = spoils(before);
+			const r = await card.run({ ...world, roles: { ...world.roles, faults: async () => { reads = true; await held.there.p; assert.strictEqual(await on.text('data.json'), 'x'); card.stop.cancel(); return jsonReply({ faults: [] }); } } });
+			assert.deepStrictEqual([reads, r.stopReason, await now(on)], [true, 'cancelled', ['red', 'mine']], `before: ${before}`);
+			const next = await card.run({ ...spoils(before), resume: r.progress });
+			assert.deepStrictEqual([next.stopReason, await now(on)], ['done', ['red', 'mine']], `before: ${before}`);
+		}
+	});
+
+	test('AI-120: Stop at every file that is written from the moment a command changes a file of the user: nothing of it stays, and Continue finishes the job', async () => {
+		const wrong: unknown[] = [];
+		for (const before of [false, true]) {
+			let stopped = 0;
+			for (let at = 1, isOver = false; !isOver; at++) {
+				forgetPrograms();
+				const { on, card } = await begin({ 'a.js': 'green', 'data.json': 'mine' });
+				let writes = 0;
+				const heard = [on.files, on.disk].map(f => f.onDidRunOperation(() => {
+					if (on.ran.some(r => /put data\.json/.test(r.script)) && ++writes === at) {
+						card.stop.cancel();
+					}
+				}));
+				const r = await card.run(spoils(before));
+				heard.forEach(d => d.dispose());
+				isOver = writes < at;
+				stopped += r.stopReason === 'cancelled' ? 1 : 0;
+				const then = await now(on);
+				const next = r.stopReason === 'done' ? r : await card.run({ ...spoils(before), resume: r.progress });
+				if (String(then) !== 'red,mine' || next.stopReason !== 'done' || String(await now(on)) !== 'red,mine') {
+					wrong.push({ before, at, stop: r.stopReason, then, next: next.stopReason, end: await now(on) });
+				}
+			}
+			assert.ok(stopped > 10, `${stopped} stopped`);
+		}
+		assert.deepStrictEqual(wrong, []);
 	}).timeout(60_000);
 
 	test('an error or a senseless reply of the model at every moment: the job is done all the same, or it ends and Continue finishes it', async () => {

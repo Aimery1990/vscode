@@ -97,7 +97,7 @@ interface IWorld {
 	readonly mayRunCommands?: () => boolean;
 	/** What the Executor of each task says, turn by turn. */
 	readonly work: Readonly<Record<string, readonly Turn[]>>;
-	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined>>;
+	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined | Promise<ScriptedReply>>>;
 	/** The user's answer to a question; undefined: nobody can be asked. */
 	readonly answer?: (r: IPermissionRequest) => IPermissionAnswer | Promise<IPermissionAnswer>;
 	readonly protection?: RunLogProtection;

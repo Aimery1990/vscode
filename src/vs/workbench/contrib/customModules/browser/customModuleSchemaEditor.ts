@@ -66,9 +66,12 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../common/browserCredentials.js';
 import { renderVariableTable } from './variableTableView.js';
-import { IAgentCredentialService, IAgentCredential, isOpenAICompatibleProvider, getGlobalDefaultModel, getGlobalSpeechModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { IAgentCredentialService, IAgentCredential, ALIYUN_PROVIDER_ID, isOpenAICompatibleProvider, getGlobalDefaultModel, getGlobalSpeechModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsVoiceFor, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAccountOf, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsModelsOfAccounts, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
+import { readerDefaultVoice, readerVoiceForModel } from '../../reader/common/reader.js';
+import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
+import { BUILT_IN_DEFAULT_TICKET_TYPE } from '../../quickNotes/common/quickNotesConversion.js';
 import { MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsMissingAccountLabel, ttsModelLabel, ttsTargetOf } from '../common/ttsCardSettings.js';
 import { openComponentDetail } from './componentDetailEditorInput.js';
 import { ISqliteSqlLogOptions, ISqliteTableOperationResult, ITicketWorkflowRuntimeService, findUnresolvedTemplateVariables } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -162,7 +165,6 @@ const NODE_SHARED_OUTPUT_TYPES: ReadonlySet<string> = new Set(['check', 'ssh', '
  * (the same three kinds as `readerKindForFileName` in contrib/reader/common/reader.ts).
  */
 const READER_IMPORT_EXTENSIONS = ['pdf', 'md', 'txt'] as const;
-const READER_IMPORT_ACCEPT = READER_IMPORT_EXTENSIONS.map(e => `.${e}`).join(',');
 
 interface ICustomFieldRuntimeState {
 	lastSentPrompt?: string;
@@ -9554,10 +9556,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				}
 
 				if (field.type === 'reader') {
-					// T8 (design section 4, item 4): the thin Reader settings of the designer, styled like the
-					// media_player branch above. The only setting is the default file filter: the extensions the
-					// Import file dialog and the file dropdown of this Reader card offer. The document itself is
-					// picked on the ticket (Import), so nothing else is edited here.
+					// DEMOW-0159: the Reader card's settings, shown the same in the template designer and in the card's
+					// "Component settings..." dialog: which speech model and which voice Read aloud uses, and which ticket
+					// type Make ticket creates. The document itself is picked on the ticket (Import), so nothing about it
+					// is edited here. The accepted file kinds are fixed by the Reader (PDF, Markdown, plain text), so they
+					// are shown as chips, not as an editable input.
 					const readerBox = append(fieldCard, $('.reader-schema-config', {
 						style: 'display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: rgba(45, 212, 191, 0.05); border: 1px solid rgba(45, 212, 191, 0.25); border-radius: 6px; margin-top: 4px;'
 					}));
@@ -9566,15 +9569,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'font-size: 11px; color: #2dd4bf; display: flex; align-items: center; gap: 6px; font-weight: 500;'
 					}));
 					append(readerNotice, $('span' + ThemeIcon.asCSSSelector(Codicon.book)));
-					append(readerNotice, $('span', {}, 'Reader: shows one document (PDF, Markdown or plain text) with the notes of this ticket and the chat. Import the file on the ticket; the filter below says which files the picker accepts.'));
+					append(readerNotice, $('span', {}, 'Reader: shows one document (PDF, Markdown or plain text) with the notes of this ticket and the chat. Import the file on the ticket; the settings below say which speech model and voice Read aloud uses and which ticket type Make ticket creates.'));
 
-					// The default file filter row: one chip per extension the Reader reads
+					// the accepted file kinds (chips, not an input: the kinds are fixed by the Reader)
 					const filterRow = append(readerBox, $('div.reader-filter-row', {
 						style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;'
 					}));
 					append(filterRow, $('span.acc-legacy-title', {
 						style: 'font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #2dd4bf; letter-spacing: 0.05em;'
-					}, 'Default file filter:'));
+					}, 'File filter:'));
 					for (const ext of READER_IMPORT_EXTENSIONS) {
 						append(filterRow, $('span.reader-filter-chip', {
 							style: 'font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: rgba(45, 212, 191, 0.14); color: #2dd4bf; border: 1px solid rgba(45, 212, 191, 0.35); font-family: var(--vscode-editor-font-family, monospace);',
@@ -9582,7 +9585,23 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}, `.${ext}`));
 					}
 
-					// The stored value of this card (what the ticket keeps): the selected file and its kind.
+					// the three settings of the card (DEMOW-0159): Speech Model, Voice, Make ticket creates
+					const readerSelectStyle = 'min-width: 220px; padding: 5px 8px; font-size: 11.5px; border-radius: 5px; border: 1px solid rgba(45, 212, 191, 0.35); background: rgba(0, 0, 0, 0.3); color: inherit; cursor: pointer;';
+					const readerLabelStyle = 'font-size: 11px; font-weight: 600; color: #2dd4bf; min-width: 120px;';
+
+					const speechRow = append(readerBox, $('div.reader-speech-model-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
+					append(speechRow, $('label', { style: readerLabelStyle }, 'Speech Model:'));
+					const speechSelect = append(speechRow, $('select.reader-speech-model-select', { style: readerSelectStyle, title: 'The speech model Read aloud uses. The default is the Speech Model you set in Settings > AI LLM Providers > Speech Model.' })) as HTMLSelectElement;
+
+					const voiceRow = append(readerBox, $('div.reader-voice-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
+					append(voiceRow, $('label', { style: readerLabelStyle }, 'Voice:'));
+					const voiceSelect = append(voiceRow, $('select.reader-voice-select', { style: readerSelectStyle, title: 'The voice Read aloud uses. The default is the default voice of the speech model.' })) as HTMLSelectElement;
+
+					const typeRow = append(readerBox, $('div.reader-make-ticket-row', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }));
+					append(typeRow, $('label', { style: readerLabelStyle }, 'Make ticket creates:'));
+					const typeSelect = append(typeRow, $('select.reader-make-ticket-type-select', { style: readerSelectStyle, title: 'The ticket type Make ticket creates from a selection. Default: Task.' })) as HTMLSelectElement;
+
+					// the stored value of this card (what the ticket keeps): the selected file and its kind.
 					// Shown so the designer user sees what the card stores; picking the file happens on the
 					// ticket itself (Import), not here.
 					const valueRow = append(readerBox, $('div.reader-value-row', {
@@ -9594,27 +9613,143 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const readerKindLabel = append(valueRow, $('span', {
 						style: 'font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 4px; background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); text-transform: uppercase; letter-spacing: 0.04em;'
 					}, String(field.readerKind || 'text')));
-
-					// A text input holds the filter as a comma separated list; changing it saves the module
-					// (the same auto-save path as every other card)
-					const filterInput = append(readerBox, $('input.reader-filter-input', {
-						type: 'text',
-						value: READER_IMPORT_ACCEPT,
-						style: 'width: 100%; box-sizing: border-box; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid rgba(45, 212, 191, 0.35); background: rgba(0, 0, 0, 0.26); color: #f8fafc; font-family: var(--vscode-editor-font-family, monospace);',
-						title: 'Comma separated file extensions the Import dialog of this Reader accepts'
-					})) as HTMLInputElement;
-					append(readerBox, $('div', {
-						style: 'font-size: 10.5px; color: rgba(255, 255, 255, 0.55); line-height: 1.4;'
-					}, `Accepted by the file picker: ${READER_IMPORT_ACCEPT}. The Reader shows PDF page by page with selectable text, Markdown rendered, and plain text as it is.`));
-
-					filterInput.onchange = () => {
-						this._syncDraft();
-						this._persistCurrentModule().catch(() => { });
-					};
-
 					// the labels explain what they show (a tooltip, no extra title rows)
 					readerFileLabel.title = 'The document this Reader card shows (set by Import on the ticket)';
 					readerKindLabel.title = 'The kind of the document: pdf, markdown or text';
+
+					append(readerBox, $('div', {
+						style: 'font-size: 10.5px; color: rgba(255, 255, 255, 0.55); line-height: 1.4;'
+					}, 'Accepted by the file picker: .pdf, .md, .txt. The Reader shows PDF page by page with selectable text, Markdown rendered, and plain text as it is.'));
+
+					// --- filling the three selects (DEMOW-0159) ---
+					// the speech models are the same list as the TTS card's: the models of the enabled accounts when there
+					// are any, else the documented TTS models of the four providers
+					let readerCredentials: IAgentCredential[] = [];
+					const readerModelChoices = (): Array<{ id: string; badge: string; providerId?: string; credentialId?: string }> => {
+						if (readerCredentials.length) {
+							return ttsModelsOfAccounts(readerCredentials).map(m => ({ id: m.id, badge: m.badge, providerId: m.account.providerId, credentialId: m.account.id }));
+						}
+						const out: Array<{ id: string; badge: string; providerId?: string; credentialId?: string }> = [];
+						const seen = new Set<string>();
+						for (const p of ['gemini', 'openai', ALIYUN_PROVIDER_ID, 'custom-openai']) {
+							for (const m of ttsModelsFor(p)) {
+								if (!seen.has(m.id)) {
+									seen.add(m.id);
+									out.push({ id: m.id, badge: m.badge, providerId: p });
+								}
+							}
+						}
+						return out;
+					};
+					const readerProviderFor = (modelId: string): string => {
+						const choice = readerModelChoices().find(m => m.id === modelId);
+						if (choice?.providerId) {
+							return choice.providerId;
+						}
+						return getGlobalSpeechModel()?.providerId || 'openai';
+					};
+					const populateReaderSpeechModels = () => {
+						clearNode(speechSelect);
+						const speech = getGlobalSpeechModel();
+						const def = append(speechSelect, $('option', { value: '' }, speech ? `Default: ${speech.modelId}` : 'Default: (no Speech Model set in Settings)')) as HTMLOptionElement;
+						if (!(field.readerSpeechModel || '').trim()) {
+							def.selected = true;
+						}
+						const stored = (field.readerSpeechModel || '').trim();
+						const choices = readerModelChoices();
+						// a stored model no account offers anymore stays selectable ("not available")
+						const unknown = stored && !choices.some(m => m.id === stored) ? stored : undefined;
+						(unknown ? [...choices, { id: unknown, badge: 'not available', providerId: getGlobalSpeechModel()?.providerId }] : choices).forEach(m => {
+							const opt = append(speechSelect, $('option', { value: m.id }, m.badge ? `${m.id} (${m.badge})` : m.id)) as HTMLOptionElement;
+							if (m.id === stored) {
+								opt.selected = true;
+							}
+						});
+					};
+					const populateReaderVoices = () => {
+						clearNode(voiceSelect);
+						const model = (field.readerSpeechModel || '').trim();
+						const speech = getGlobalSpeechModel();
+						const provider = readerProviderFor(model || speech?.modelId || '');
+						// DEMOW-0159 (fix 3): the Default option names the voice a reading ACTUALLY uses when no voice is
+						// picked: the voice the Settings Speech Model carries itself (for example qwen3-tts-flash with
+						// Cherry), else the first voice of the provider - the one synthesizeSpeech sends for a model
+						// without a voice of its own (readerDefaultVoice).
+						const defaultVoice = readerDefaultVoice(model, speech?.voice, ttsVoicesFor(provider));
+						const def = append(voiceSelect, $('option', { value: '' }, `Default (${defaultVoice})`)) as HTMLOptionElement;
+						if (!(field.readerVoice || '').trim()) {
+							def.selected = true;
+						}
+						const voices = ttsVoicesFor(provider);
+						const stored = (field.readerVoice || '').trim();
+						const unknown = stored && !voices.includes(stored) ? stored : undefined;
+						(unknown ? [unknown, ...voices] : voices).forEach(v => {
+							const opt = append(voiceSelect, $('option', { value: v }, v === unknown ? `${v} (not available)` : v)) as HTMLOptionElement;
+							if (v === stored) {
+								opt.selected = true;
+							}
+						});
+					};
+					const populateReaderTicketTypes = (types: ReadonlyArray<{ id: string; name: string }>) => {
+						clearNode(typeSelect);
+						const wanted = (field.readerMakeTicketType || '').trim() || BUILT_IN_DEFAULT_TICKET_TYPE;
+						const list = types.length ? types : [{ id: BUILT_IN_DEFAULT_TICKET_TYPE, name: 'Task' }];
+						// a stored type the workspace does not list anymore stays selectable ("not available")
+						const all = list.some(t => t.id.toLowerCase() === wanted.toLowerCase())
+							? list
+							: [...list, { id: wanted, name: `${wanted} (not available)` }];
+						for (const t of all) {
+							const opt = append(typeSelect, $('option', { value: t.id }, t.id.toLowerCase() === BUILT_IN_DEFAULT_TICKET_TYPE && !t.name.includes('(not available)') ? `${t.name} (default)` : t.name)) as HTMLOptionElement;
+							if (t.id.toLowerCase() === wanted.toLowerCase()) {
+								opt.selected = true;
+							}
+						}
+					};
+					speechSelect.onchange = () => {
+						const choice = readerModelChoices().find(m => m.id === speechSelect.value);
+						field.readerSpeechModel = speechSelect.value || undefined;
+						field.readerSpeechProvider = choice?.providerId;
+						field.readerSpeechCredentialId = choice?.credentialId;
+						// DEMOW-0159 (fix 4): a voice the newly picked model does not have does not stay on the card:
+						// Voice goes back to Default (the new model's own voice), so a reading never asks for a voice the
+						// model does not speak. A voice the new model has (matched without case) is kept, in its spelling
+						// (readerVoiceForModel).
+						const voices = ttsVoicesFor(readerProviderFor((field.readerSpeechModel || '').trim() || getGlobalSpeechModel()?.modelId || ''));
+						field.readerVoice = readerVoiceForModel(field.readerVoice, voices);
+						populateReaderVoices(); // the voices follow the picked model
+						this._syncDraft();
+						this._persistCurrentModule().catch(() => { });
+					};
+					voiceSelect.onchange = () => {
+						field.readerVoice = voiceSelect.value || undefined;
+						this._syncDraft();
+						this._persistCurrentModule().catch(() => { });
+					};
+					typeSelect.onchange = () => {
+						field.readerMakeTicketType = typeSelect.value || undefined;
+						this._syncDraft();
+						this._persistCurrentModule().catch(() => { });
+					};
+					// the lists come from the accounts and the workspace ticket types (filled when they arrive)
+					const readerCredService = this._instantiationService.invokeFunction(accessor => {
+						try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
+					});
+					const readerConvService = this._instantiationService.invokeFunction(accessor => {
+						try { return accessor.get(IQuickNotesConversionService); } catch { return undefined; }
+					});
+					void (async () => {
+						try {
+							const all = (await readerCredService?.getCredentials()) ?? [];
+							readerCredentials = all.filter(c => c.isEnabled !== false);
+						} catch { /* no accounts: the documented models are offered */ }
+						populateReaderSpeechModels();
+						populateReaderVoices();
+						let types: ReadonlyArray<{ id: string; name: string }> = [];
+						try {
+							types = (await readerConvService?.getTicketTypes(this._workspaceUri)) ?? [];
+						} catch { /* no types: the default Task is offered */ }
+						populateReaderTicketTypes(types);
+					})();
 				}
 
 				if (field.type === 'output') {

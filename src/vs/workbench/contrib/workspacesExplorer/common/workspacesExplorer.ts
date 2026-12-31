@@ -6,6 +6,7 @@ import { TicketChangeActorInput, TicketChangeActorKind } from './ticketChangeLog
 import { ITicketRestoreResult } from './ticketRestore.js';
 import { ITicketStatusInfo, ITemplateStatusUnion } from './templateStatuses.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ITicketLabelDefinition } from './ticketLabels.js';
@@ -65,6 +66,8 @@ export interface IWorkspaceChildItem {
 export interface ICreateResourceOptions {
 	workspaceUri?: URI;
 	targetParentUri?: URI;
+	/** Workspace creation (CI-324): this folder itself becomes the workspace (the folder of a Git repository); no folder is made in it. */
+	workspaceFolderUri?: URI;
 	type: ResourceType;
 	name: string;
 	title?: string;
@@ -88,8 +91,13 @@ export interface ICreateResourceOptions {
 	labelDefinitions?: ITicketLabelDefinition[];
 	/** Ticket creation: the ticket's labels (`Labels`). */
 	labels?: string[];
+	/** This repository is downloaded into the folder of the new item. */
 	gitRepoUrl?: string;
+	/** Workspace creation: the address its repository is connected to already; only written into ticket.md. */
+	gitRemoteUrl?: string;
 	gitBranch?: string;
+	/** UI-267: stops the download of `gitRepoUrl`; nothing is created then. */
+	gitCancellationToken?: CancellationToken;
 	/**
 	 * Set only by the manual create dialog: Freestyle tickets (type `freestyle`) may only be created there.
 	 * Without it, creating a Freestyle ticket is refused.
@@ -303,6 +311,8 @@ export interface IWorkspacesExplorerService {
 	createWorkspaceWithNameAndPath(name: string, parentLocationUri: URI, description?: string): Promise<ICreateWorkspaceResult>;
 	generateNextSequentialName(targetParentUri: URI, type: ResourceType, customCode?: string): Promise<{ name: string; code: string }>;
 	resolveEntityCode(targetParentUri: URI, customCode?: string): Promise<string>;
+	/** Whether the folder already is a workspace (its own ticket.md / README.md say so). */
+	isWorkspaceFolder(folder: URI): Promise<boolean>;
 	/** UI-86: the code of a workspace folder as written in its ticket.md / README.md (Ticket Code, else the Workspace ID prefix); undefined when none. */
 	readWorkspaceCodeFromFiles(folder: URI): Promise<string | undefined>;
 	/** UI-86: {@link readWorkspaceCodeFromFiles}, else {@link resolveEntityCode} (snapshot, other files, folder name). */

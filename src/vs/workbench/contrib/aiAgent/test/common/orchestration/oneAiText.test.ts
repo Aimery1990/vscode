@@ -110,7 +110,7 @@ suite('AI-66 the list and the verdict of the look', () => {
 		const v = readVerdict(JSON.stringify({ right: list.ids().map(id => ({ case: id, seen: 'red' })) }), list);
 		assert.ok(typeof v !== 'string');
 		const groups = compareRequests(v.right, list, new Map(), { message: 'Make it red', known: [], changed: [], hasOld: false });
-		assert.deepStrictEqual([groups.length, groups.flatMap(g => [...g.text.matchAll(/^(1\.\d+)$/gm)].map(m => m[1])), groups.flatMap(g => g.ids)], [3, list.ids(), list.ids()]);
+		assert.deepStrictEqual([groups.length, groups.flatMap(g => [...g.text.matchAll(/^(1\.\d+)$/gm)].map(m => m[1])), groups.flatMap(g => g.ids)], [6, list.ids(), list.ids()]);
 		assert.deepStrictEqual(compareRequests(new Map(), list, new Map(), { message: 'Make it red', known: [], changed: [], hasOld: false }), []);
 	});
 
@@ -278,12 +278,15 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.deepStrictEqual([readCompared('{"nothing_seen":[]}', right)?.doubts, readCompared('All are right.', right)], [[], undefined]);
 	});
 
-	test('AI-72: everything else as before is asked of the code that was there, not of what lies there to try something', () => {
-		const had = (...paths: string[]) => pointsOfChanges(paths.map(path => ({ path, before: 'a', after: 'b' })))?.points as { point: string; cases?: string[]; in_files?: string[] }[] | undefined;
-		assert.deepStrictEqual(had('src/a.ts', '/private/tmp/check.log', '/tmp/try.mjs', '/private/var/folders/x/y/T/a.py', 'results/run.log', 'tmp/kept.ts', 'data/a.json')?.map(p => [p.point, (p.cases ?? p.in_files)!.map(c => c.split(':')[0])]), [['Everything else is as before', ['src/a.ts', 'tmp/kept.ts']], ['The data of the user is still his', ['data/a.json']]]);
-		assert.strictEqual(had('/tmp/check.log', '/tmp/facts.json'), undefined);
-		// (what only stands there is seen by looking; a page with a script runs)
-		assert.deepStrictEqual(had('site/style.css', '.gitignore', 'LICENSE', 'logo.png', 'index.html', 'a.js')?.map(p => [p.cases, p.in_files].map(all => all!.map(c => c.split(':')[0]))), [[['a.js'], ['site/style.css', '.gitignore', 'LICENSE', 'index.html']]]);
+	test('AI-121: changed code is no entry of the list, whoever reads the changes looks at it; what nobody reads is looked at, and the data of the user always', () => {
+		const had = (isRead: boolean, ...paths: string[]) => (pointsOfChanges(paths.map(path => ({ path, before: 'a', after: 'b' })), isRead)?.points as { point: string; in_files: string[] }[] | undefined)?.map(p => [p.point, p.in_files.map(c => c.split(':')[0])]);
+		const ALL = ['src/a.ts', '/private/tmp/check.log', '/tmp/try.mjs', '/private/var/folders/x/y/T/a.py', 'results/run.log', 'site/style.css', 'data/a.json'];
+		assert.deepStrictEqual(had(true, ...ALL), [['The data of the user is still his', ['data/a.json']]]);
+		assert.deepStrictEqual(had(true, 'src/a.ts', '/tmp/facts.json'), undefined);
+		assert.deepStrictEqual(had(false, 'site/style.css', '.gitignore', 'LICENSE', 'logo.png', 'index.html'), [['Everything else is as before', ['site/style.css', '.gitignore', 'LICENSE', 'index.html']]]);
+	});
+
+	test('what is a program: it runs, or a page with a script in it', () => {
 		assert.deepStrictEqual(['a.css', 'a.png', '.eslintrc', 'README.md', 'a.py', 'Makefile'].map(path => isCode({ path, after: '' })), [false, false, false, false, true, true]);
 		assert.deepStrictEqual(['<p>Hello</p>', '<script src="a.js"></script>', '<button onclick="go()">'].map(after => isCode({ path: 'index.html', after })), [false, true, true]);
 	});
@@ -294,6 +297,25 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.match(runs, /They are all whole\. The last one is cut off\n {3}Seen: send \(cut off\)[^]*AnyAgent itself runs the commands once more[^\n]*does not come back to you[^\n]*run only what has to do with this list/);
 		assert.doesNotMatch(runs, /run the tests again at the end/);
 		assert.match(reads, /run the tests again at the end\. Nobody looks again after this/);
+	});
+
+	test('AI-121: the words that everything else stays as it is get one case, whatever was thought up for them', () => {
+		const list = new LookList();
+		const only = 'Only what the request asks for was changed: the list of the changed files shows it';
+		const points = [
+			{ from: 'request', point: 'The label is red', cases: ['a label is red'] },
+			{ from: 'request', point: 'Everything else stays as it is.', as_before: ['the plan shows what it showed', 'the report too'] },
+			{ from: 'request', point: 'The sum of the month stays in the report, and everything else stays as it is', as_before: ['the sum of March is 3'] }
+		];
+		list.add({ points, rest_stays: 'everything else stays as it is' }, []);
+		assert.deepStrictEqual(list.points.map(p => [p.point, p.cases.map(c => [c.text, !!c.asBefore, !!c.inFiles])]), [
+			['The label is red', [['a label is red', false, false]]],
+			['The sum of the month stays in the report, and everything else stays as it is', [['the sum of March is 3', true, false]]],
+			['everything else stays as it is', [[only, false, true]]]
+		]);
+		// said once more, and by itself
+		list.add({ points: [], rest_stays: 'everything else stays as it is' }, []);
+		assert.deepStrictEqual([list.size, new LookList().add({ points: [], rest_stays: ' ' }, []).isError, new LookList().add({ rest_stays: 'Change nothing else.' }, []).isError], [3, true, undefined]);
 	});
 
 	test('what is still wrong is read by its number', () => {
