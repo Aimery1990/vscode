@@ -103,6 +103,13 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 		assert.deepStrictEqual(['a text', '{ "cut": "in the mid', '[red]'].map(lookedAt), ['a text', '{ "cut": "in the mid', '[red]']);
 	});
 
+	test('CI-320: the number of a command that counts, when it is a line of its own and stands there once', () => {
+		const count = (what: string, text: string, quote = '122') => { const e = evidenceFor({ call: 3, quote }, [{ no: 3, what, isCommand: true, runs: true, text, code: 0, at: 0, ms: 1 }], { isFact: false }); return typeof e === 'string' ? 'bare' : e.quote; };
+		const tsc = 'node tsc.js --noEmit > out.txt; grep -c "error TS" out.txt; tail -2 out.txt';
+		assert.deepStrictEqual([count(tsc, '122\na.ts: error\nb.ts: error'), count('node a.js | wc -l; ls', '122\nb.ts'), count('node tsc.js; ls', '122\nb.ts'), count(tsc, '122\n122\nb.ts'), count(tsc, 'a.ts(122): error\nb.ts')],
+			['122', '122', 'bare', 'bare', 'bare']);
+	});
+
 	test('one word, or how it ended, is enough when nothing else came out, or when its end is all a build or a check of the types has to say', () => {
 		const [one, none, tests] = [callOf(1, 'cat a.txt', 'exit_code: 0\ngreen\n', { code: 0 }), callOf(2, 'diff a b', 'exit_code: 0\n(it printed nothing)', { code: 0 }), callOf(3, 'npm test', 'exit_code: 0\n12 passing', { code: 0 })];
 		assert.deepStrictEqual([evidenceFor({ call: 1, quote: 'green' }, [one, tests], { isFact: true }), evidenceFor({ call: 2, quote: 'exit_code: 0' }, [none, tests], { isFact: true }), evidenceFor({ call: 3, quote: '12 passing' }, [tests], { isFact: false })].map(nameOf), [[1, 'green'], [2, 'exit_code: 0'], [3, '12 passing']]);
