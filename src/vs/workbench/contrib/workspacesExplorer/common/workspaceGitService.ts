@@ -350,6 +350,9 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		let undoModules: (() => Promise<void>) | undefined;
 		try {
 			if (await this.fileService.exists(index)) { // (a new repository has none)
+				// The copy is newer than the list, and git trusts a list that is newer than the files. So git first writes the list
+				// again: a file that was changed in the same moment as its entry is marked in it, and the mark is copied too.
+				await this.run(repository, ['update-index', '--force-write-index'], failure, { token, reasons: ADD_REASONS });
 				await this.fileService.copy(index, copy);
 			}
 			if (!isEqual(repository, item)) {

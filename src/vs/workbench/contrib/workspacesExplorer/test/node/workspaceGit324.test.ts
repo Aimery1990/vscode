@@ -75,6 +75,18 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 		assert.deepStrictEqual([sh(ws, 'status', '--porcelain'), (await service.getChanges(uri(), uri())).files, (await refused(service.commit(uri(), uri(), 'x'))).text], ['', [], 'There is nothing to commit here.']);
 	});
 
+	test('a file that was changed to the same size right after the list of files was written is in the commit', async () => {
+		// Git only reads such a file again when the list is not newer than the file: the copy that is committed from must not hide it
+		const then = new Date(2001, 1, 1), index = join(ws, '.git', 'index'); sh(ws, 'config', 'core.trustctime', 'false');
+		for (const name of ['a.txt', 'b.txt']) {
+			fs.utimesSync(join(ws, name), then, then); sh(ws, 'update-index', '--refresh'); fs.utimesSync(index, then, then);
+			put(join(ws, name), 'X'); fs.utimesSync(join(ws, name), then, then);
+			const others = name === 'b.txt'; if (others) { put(join(ws, 'n.txt'), 'new'); }
+			assert.strictEqual((await service.commit(uri(), others ? uri() : uri(name), name)).files, others ? 2 : 1);
+			assert.deepStrictEqual([sh(ws, 'show', `HEAD:${name}`), sh(ws, 'status', '--porcelain'), sh(ws, 'show', '--name-only', '--format=', 'HEAD')], ['X', '', others ? 'b.txt\nn.txt' : 'a.txt']);
+		}
+	});
+
 	test('Add takes the item only; a commit then takes the added files of the item, as they were added, and nothing else', async () => {
 		put(join(ws, 'T-1', 'n.txt'), 'new'); put(join(ws, 'T-1', 'gone.txt'), 'g'); put(join(ws, 'T-1', 'c.txt'), 'c'); await service.commit(uri(), uri('T-1'), 'base');
 		fs.rmSync(join(ws, 'T-1', 'gone.txt')); put(join(ws, 'T-1', 'c.txt'), 'c2'); put(join(ws, 'T-1', 'ü [x]*.txt'), 'x'); put(join(ws, 'a.txt'), 'outside'); put(join(ws, 'T-10', 'x.txt'), 'other');
