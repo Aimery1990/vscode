@@ -10,6 +10,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { cloneRepository, cloneTarget, filesInTheWay, isFreeFolder, readRepository, repositoryFolderName } from '../common/gitFolder.js';
+import { NEW_IGNORE_FILE } from '../common/gitIgnoreFile.js';
 import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
 import { GitRemoteSection, showGitReport } from './gitRemoteSection.js';
 
@@ -43,6 +44,8 @@ export interface IWorkspaceGitChoice {
 	readonly branch?: string;
 	/** The folder already is a workspace: it is only added to the list. */
 	readonly isWorkspace?: boolean;
+	/** The repository has no `.gitignore`; with the answer of the user, whether one is to be made. */
+	readonly addIgnoreFile?: boolean;
 }
 
 /**
@@ -59,6 +62,9 @@ export class WorkspaceGitStep {
 	private readonly folderInput: HTMLInputElement;
 	private readonly folderResult: HTMLElement;
 	private readonly folderActions: HTMLElement;
+	private readonly ignoreFile: HTMLElement;
+	private readonly ignoreFileDetail: HTMLElement;
+	private readonly ignoreFileInput: HTMLInputElement;
 	private choice: IWorkspaceGitChoice | undefined;
 	private folderRequest = 0;
 	private folderRead: Promise<void> = Promise.resolve();
@@ -101,6 +107,14 @@ export class WorkspaceGitStep {
 		this.folderInput = this.pathRow(this.parts.folder, 'Folder with the Git repository:', 'Select or enter the folder that has the .git folder...', () => this.readFolder());
 		this.folderResult = append(this.parts.folder, $('.git-remote-result', { role: 'status' }));
 		this.folderActions = append(this.parts.folder, $('.workspace-git-actions'));
+		this.ignoreFile = append(this.parts.folder, $('.workspace-git-ignore'));
+		const ignoreLabel = append(this.ignoreFile, $('label.workspace-git-ignore-label'));
+		this.ignoreFileInput = append(ignoreLabel, $<HTMLInputElement>('input', { type: 'checkbox' }));
+		this.ignoreFileInput.checked = true;
+		const ignoreText = append(ignoreLabel, $('span'));
+		append(ignoreText, $('span.workspace-git-choice-title', {}, 'Add a .gitignore file'));
+		this.ignoreFileDetail = append(ignoreText, $('span.workspace-git-choice-detail'));
+		append(this.ignoreFile, $('pre.workspace-git-list.workspace-git-ignore-content', { 'aria-label': 'Content of the .gitignore file' }, NEW_IGNORE_FILE));
 		append(this.parts.none, $('.workspace-git-choice-detail', {}, 'The next step asks for the place of the workspace. A new folder with the name of the workspace is made there.'));
 		this.setMode('clone');
 		this.showFolder(undefined);
@@ -125,7 +139,7 @@ export class WorkspaceGitStep {
 			if (!this.choice && !this.folderInput.value.trim()) {
 				this.showFolder({ kind: 'failed', text: 'Select the folder that has the Git repository.' });
 			}
-			return this.choice;
+			return this.choice && { ...this.choice, addIgnoreFile: this.choice.addIgnoreFile && this.ignoreFileInput.checked };
 		}
 		const { url, branch } = this.remote;
 		const target = await this.target(url);
@@ -152,7 +166,7 @@ export class WorkspaceGitStep {
 		this.folderInput.value = target.folder.fsPath;
 		this.setMode('folder');
 		await this.readFolder();
-		return this.choice?.isWorkspace ? undefined : this.choice;
+		return this.choice?.isWorkspace || this.choice?.addIgnoreFile ? undefined : this.choice;
 	}
 
 	private get nextText(): string {
@@ -251,13 +265,16 @@ export class WorkspaceGitStep {
 		if (own.length > 0) {
 			return { report: { kind: 'failed', text: `This repository has its own ${own.join(', ')}. A workspace needs these file names, so it cannot be made here without replacing your files.` } };
 		}
+		const addIgnoreFile = !await fileService.exists(URI.joinPath(folder, '.gitignore'));
 		const cloned = this.cloned && isEqual(this.cloned, folder) ? 'The repository was downloaded. ' : '';
-		return { report: { kind: 'ok', text: `${cloned}Your workspace will be: ${folder.fsPath}. ${about}` }, choice: { folder, name: facts.remote ? repositoryFolderName(facts.remote) : basename(folder), remote: facts.remote, branch: facts.branch } };
+		return { report: { kind: 'ok', text: `${cloned}Your workspace will be: ${folder.fsPath}. ${about}${addIgnoreFile ? ' This repository has no .gitignore yet: choose below, then press Next.' : ''}` }, choice: { folder, name: facts.remote ? repositoryFolderName(facts.remote) : basename(folder), remote: facts.remote, branch: facts.branch, addIgnoreFile } };
 	}
 
 	private showFolder(report: IGitReport | undefined, root?: URI): void {
 		showGitReport(this.folderResult, report ?? 'Select the folder. What Git says about it will be shown here.', this.options.copy);
 		clearNode(this.folderActions);
+		this.ignoreFile.style.display = this.choice?.addIgnoreFile ? '' : 'none';
+		this.ignoreFileDetail.textContent = `Git leaves out what is listed in it. Only this file is committed${this.choice?.remote ? ' and pushed to the server' : ''}, right after the workspace is made.`;
 		if (root) {
 			const use = append(this.folderActions, $<HTMLButtonElement>('button.workspace-git-button', { type: 'button' }, 'Use the Repository Folder'));
 			use.onclick = () => {

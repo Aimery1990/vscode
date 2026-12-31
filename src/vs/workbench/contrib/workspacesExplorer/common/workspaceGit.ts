@@ -5,6 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { IGitReport } from './gitRemote.js';
 
 export const IWorkspaceGitService = createDecorator<IWorkspaceGitService>('workspaceGitService');
 
@@ -35,6 +36,28 @@ export interface IGitChanges {
 	readonly otherRepositories: readonly string[];
 	/** Git leaves this file or folder out (`.gitignore`). */
 	readonly ignored?: boolean;
+	/** Run logs that are taken off the list of the repository (Leave Out); they stay on the disk. Not in `files`. */
+	readonly logsTakenOff?: number;
+}
+
+/**
+ * CI-326: whether the run logs of AI Agent cards belong in the repository. Leave Out writes a line into `.gitignore`,
+ * which goes with the same Add or commit.
+ */
+export type GitRunLogsAnswer = 'include' | 'leaveOut';
+
+/** The question about the run logs, asked once in every repository. */
+export interface IGitRunLogsQuestion {
+	readonly files: readonly { readonly path: string; readonly size: number }[];
+	/** Run logs anywhere in the repository that were committed earlier. */
+	readonly committed: number;
+}
+
+export interface IGitIgnoreFileResult {
+	/** Where it was pushed to; undefined: only committed. */
+	readonly pushedTo?: string;
+	/** Why it was not pushed, when there is a server. */
+	readonly notPushed?: IGitReport;
 }
 
 export interface IGitUnpushed {
@@ -61,14 +84,21 @@ export interface IWorkspaceGitService {
 	/** The repository `item` (a ticket, a folder, a file) belongs to, not outside `workspace`; undefined: none. */
 	findRepository(item: URI, workspace: URI): Promise<URI | undefined>;
 	/** What is not committed yet; {@link commit} takes the added files, or all of them when none is added. Changes nothing. */
-	getChanges(repository: URI, item: URI): Promise<IGitChanges>;
+	getChanges(repository: URI, item: URI, runLogs?: GitRunLogsAnswer): Promise<IGitChanges>;
+	/**
+	 * What has to be asked before {@link add} or {@link commit}: run logs would go into it, and nobody has decided that for
+	 * this repository. undefined: nothing. Without an answer both refuse to work then.
+	 */
+	getRunLogsQuestion(repository: URI, item: URI, purpose: 'add' | 'commit'): Promise<IGitRunLogsQuestion | undefined>;
 	/** Adds (stages) every change below `item` (or this file), new and deleted files too, and nothing else. */
-	add(repository: URI, item: URI, token?: CancellationToken): Promise<IGitAdded>;
+	add(repository: URI, item: URI, runLogs?: GitRunLogsAnswer, token?: CancellationToken): Promise<IGitAdded>;
 	/**
 	 * Commits below `item` (or this file) only; other staged files stay staged. When files in it were added: those, as they
 	 * were when they were added. When none was: every change, new files too.
 	 */
-	commit(repository: URI, item: URI, message: string, token?: CancellationToken): Promise<{ readonly id: string; readonly files: number }>;
+	commit(repository: URI, item: URI, message: string, runLogs?: GitRunLogsAnswer, token?: CancellationToken): Promise<{ readonly id: string; readonly files: number }>;
+	/** Makes a `.gitignore` in a repository that has none, commits this file alone and pushes it, when nothing else would be pushed with it. */
+	addIgnoreFile(repository: URI, token?: CancellationToken): Promise<IGitIgnoreFileResult>;
 	/** What {@link push} would push. Does not ask the server. */
 	getUnpushed(repository: URI): Promise<IGitUnpushed>;
 	/** Pushes all commits of the current branch (git cannot push one folder only). Never forces. */

@@ -10,7 +10,7 @@ import { readRepository } from '../common/gitFolder.js';
 import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
 import { GitRemoteSection } from './gitRemoteSection.js';
 import { IGitDialogQuestion, openGitDialog } from './workspaceGitDialog.js';
-import { IWorkspaceGitService } from '../common/workspaceGit.js';
+import { GitRunLogsAnswer, IGitRunLogsQuestion, IWorkspaceGitService } from '../common/workspaceGit.js';
 import { IWorkspaceGitChoice, WorkspaceGitStep } from './workspaceGitStep.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
@@ -35,7 +35,7 @@ import { INotificationService, Severity } from '../../../../platform/notificatio
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { countNoun, formatBulkProgress, formatBulkResult, IBulkFailure, IBulkResultMessage } from '../common/bulkActionReport.js';
 import { isServerDatabase } from '../../../../platform/databases/common/databaseAddress.js';
-import { FileOperation, IFileService } from '../../../../platform/files/common/files.js';
+import { ByteSize, FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -4032,14 +4032,31 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
 		const commits = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`;
 		const notIncluded = (repositories: readonly string[]) => repositories.length ? `\nNot included, because they are Git repositories of their own: ${repositories.join(', ')}.` : '';
+		// CI-326: asked once in every repository
+		const askRunLogs = (question: IGitRunLogsQuestion, working: string, next: (answer: GitRunLogsAnswer, token: CancellationToken) => Promise<IGitDialogQuestion | string>): IGitDialogQuestion => ({
+			text: `Do the run logs of AI Agent cards belong in this Git repository? There ${question.files.length === 1 ? 'is' : 'are'} ${files(question.files.length)} here, ${ByteSize.formatSize(question.files.reduce((sum, f) => sum + f.size, 0))}. They can contain text of files the AI has read and the output of commands.`
+				+ `\n\nInclude: they are committed like all other files, and Push sends them to the server.\nLeave Out: they stay on this computer only. A line is added to .gitignore, which goes with the same commit.`
+				+ (question.committed ? `\n\n${files(question.committed)} with run logs ${question.committed === 1 ? 'was' : 'were'} committed earlier in this repository. Leave Out takes ${question.committed === 1 ? 'it' : 'them'} off the list of the repository. The files stay on this computer; other copies of the repository lose them with their next pull. The earlier commits still contain them.` : '')
+				+ `\n\nYou are asked only once for this repository.`,
+			list: { title: 'Run logs:', lines: question.files.map(f => ({ label: `${f.path} (${ByteSize.formatSize(f.size)})` })) },
+			answers: [{ button: 'Include', working, next: token => next('include', token) }, { button: 'Leave Out', working, next: token => next('leaveOut', token) }]
+		});
 		// CI-325: done at once; only a failure opens the dialog, with git's own text
+		const addNow = async (runLogs?: GitRunLogsAnswer, token?: CancellationToken) => {
+			const made = await service.add(repository, item, runLogs, token);
+			return (made.files > 0 ? `Added ${files(made.files)}. Use Commit to save ${made.files === 1 ? 'it' : 'them'}.`
+				: made.before > 0 ? `Nothing new to add: ${files(made.before)} ${made.before === 1 ? 'is' : 'are'} added already. Use Commit to save ${made.before === 1 ? 'it' : 'them'}.`
+					: made.ignored ? 'Git leaves this out (.gitignore), so it cannot be added.' : 'No changes to add: everything here is committed already.') + notIncluded(made.otherRepositories);
+		};
 		const add = new Action('git_add', 'Add', ThemeIcon.asClassName(Codicon.add), true, async () => {
 			const working = this.notificationService.status(`Adding ${name}...`);
 			try {
-				const made = await service.add(repository, item);
-				this.notificationService.info((made.files > 0 ? `Added ${files(made.files)}. Use Commit to save ${made.files === 1 ? 'it' : 'them'}.`
-					: made.before > 0 ? `Nothing new to add: ${files(made.before)} ${made.before === 1 ? 'is' : 'are'} added already. Use Commit to save ${made.before === 1 ? 'it' : 'them'}.`
-						: made.ignored ? 'Git leaves this out (.gitignore), so it cannot be added.' : 'No changes to add: everything here is committed already.') + notIncluded(made.otherRepositories));
+				const question = await service.getRunLogsQuestion(repository, item, 'add');
+				if (question) {
+					open(`Add ${name}`, Codicon.add, 'Reading the changes...', async () => askRunLogs(question, 'Adding...', addNow));
+					return;
+				}
+				this.notificationService.info(await addNow());
 			} catch (err) {
 				open(`Add ${name}`, Codicon.add, 'Adding...', async () => { throw err; });
 			} finally {
@@ -4048,8 +4065,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 		});
 		add.tooltip = whole ? 'Choose all changes of this workspace for the next commit' : 'Choose the changes of this item for the next commit';
 		const commit = new Action('git_commit', 'Commit...', ThemeIcon.asClassName(Codicon.gitCommit), true, async () => open(`Commit ${name}`, Codicon.gitCommit, 'Reading the changes...', async () => {
-			const changes = await service.getChanges(repository, item);
-			const others = notIncluded(changes.otherRepositories);
+			const question = await service.getRunLogsQuestion(repository, item, 'commit');
+			return question ? askRunLogs(question, 'Reading the changes...', askCommit) : askCommit();
+		}));
+		const askCommit = async (runLogs?: GitRunLogsAnswer): Promise<IGitDialogQuestion> => {
+			const changes = await service.getChanges(repository, item, runLogs);
+			const others = notIncluded(changes.otherRepositories)
+				+ (changes.logsTakenOff !== undefined ? `\nThe run logs of AI Agent cards are left out from now on: .gitignore is committed too.` : '')
+				+ (changes.logsTakenOff ? ` ${files(changes.logsTakenOff)} with run logs ${changes.logsTakenOff === 1 ? 'is' : 'are'} taken off the list of the repository; ${changes.logsTakenOff === 1 ? 'it stays' : 'they stay'} on this computer, and the earlier commits still contain ${changes.logsTakenOff === 1 ? 'it' : 'them'}.` : '');
 			if (changes.files.length === 0) {
 				return { text: (changes.ignored ? 'Git leaves this out (.gitignore), so it cannot be committed.' : 'No changes: everything here is committed already.') + others };
 			}
@@ -4060,7 +4083,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				message: `Update ${name}`,
 				button: 'Commit',
 				run: async (message: string, token: CancellationToken) => {
-					const made = await service.commit(repository, item, message, token);
+					const made = await service.commit(repository, item, message, runLogs, token);
 					return `Committed ${files(made.files)} (${made.id}). Not on the server yet: use Push.`;
 				}
 			};
@@ -4078,7 +4101,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				text: `Only ${whole ? 'the files of this workspace' : `the files of ${name}`} are committed: ${files(changes.files.length)}, ${place}. ${explain}${others}`,
 				list: { title: 'Files:', lines: changes.files.map(f => ({ kind: kinds[f.kind], label: f.path })) }
 			};
-		}));
+		};
 		commit.tooltip = whole ? 'Commit all changes of this workspace' : 'Commit the changes of this item only';
 		const push = new Action('git_push', 'Push...', ThemeIcon.asClassName(Codicon.repoPush), true, async () => open('Push', Codicon.repoPush, 'Reading the commits...', async () => {
 			const unpushed = await service.getUnpushed(repository);
@@ -4110,6 +4133,29 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}));
 		pull.tooltip = 'Take the new commits of the server';
 		return [add, commit, push, pull];
+	}
+
+	/** CI-326: the `.gitignore` of a new workspace. The workspace is there already, whatever happens here. */
+	private async addIgnoreFile(repository: URI): Promise<void> {
+		const service = this.instantiationService.invokeFunction(accessor => accessor.get(IWorkspaceGitService));
+		const problem = (text: string, report?: IGitReport) => openGitDialog(this.containerEl!, {
+			title: '.gitignore', icon: Codicon.gitCommit, working: '',
+			prepare: async () => { throw new GitReportError({ kind: report?.kind ?? 'failed', text: report ? `${text} ${report.text}` : text, raw: report?.raw }); },
+			done: () => { }, copy: text => this.clipboardService.writeText(text)
+		});
+		const working = this.notificationService.status('Adding .gitignore to the repository...');
+		try {
+			const { pushedTo, notPushed } = await service.addIgnoreFile(repository);
+			if (notPushed) {
+				problem('The workspace was created, and .gitignore was committed.', notPushed);
+			} else {
+				this.notificationService.info(pushedTo ? `.gitignore was committed and pushed to ${pushedTo}.` : '.gitignore was committed.');
+			}
+		} catch (err) {
+			problem('The workspace was created, but .gitignore was not committed.', err instanceof GitReportError ? err.report : { kind: 'failed', text: '', raw: String((err as Error | undefined)?.message ?? err) });
+		} finally {
+			working.close();
+		}
 	}
 
 	private localGit(): ILocalGitService {
@@ -4784,6 +4830,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 				// preview any more (that tab said "workspace.md cannot be found"), so only reveal the new workspace in the list
 				this.expandedWorkspaces.add(res.uri.toString());
 				await this.revealWorkspace(res.uri);
+				if (gitChoice.folder && gitChoice.addIgnoreFile) {
+					await this.addIgnoreFile(gitChoice.folder);
+				}
 			} catch (err) {
 				btn.disabled = false;
 				btn.style.opacity = '1';
