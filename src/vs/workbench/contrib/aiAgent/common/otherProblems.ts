@@ -27,7 +27,7 @@ export function otherProblemsPlaceOf(value: unknown): string | undefined {
 	return /^(?:[^/\\\s]+\/)*[A-Za-z][A-Za-z0-9]*-\d+$/.test(text) ? text : undefined;
 }
 
-/** One problem, as the agent engine hands it over: not asked for, and not caused by the work of the run. */
+/** One problem, as the agent engine hands it over: not asked for. */
 export interface IOtherProblem {
 	/** The engine's own name for it, the same in the next run. */
 	readonly key: string;
@@ -38,6 +38,8 @@ export interface IOtherProblem {
 	readonly seen: string;
 	/** The ticket of a known problem (IKnownProblem.ticket) that the AI says is the same one. */
 	readonly sameAs?: string;
+	/** CI-320: the work of this run brought it, and it is still there. Not set: it was there before the work. */
+	readonly byThisRun?: true;
 }
 
 /** A problem that has an open ticket already, made by the same card. */
@@ -75,9 +77,9 @@ export function pickOtherProblems(value: unknown): IOtherProblemsRecord | undefi
 }
 
 const WORDS = {
-	English: { what: 'What is wrong', how: 'How to see it', seen: 'What was seen', by: (card: string, ticket: string, at: string) => `Found by the card "${card}" of ${ticket}, run of ${at}`, again: (card: string, at: string) => `Found again by the card "${card}", run of ${at}` },
+	English: { what: 'What is wrong', how: 'How to see it', seen: 'What was seen', mine: 'It came with the changes of this run, as far as the check could see.', by: (card: string, ticket: string, at: string) => `Found by the card "${card}" of ${ticket}, run of ${at}`, again: (card: string, at: string) => `Found again by the card "${card}", run of ${at}` },
 	// allow-any-unicode-next-line
-	Chinese: { what: '问题', how: '怎样看到', seen: '当时看到的', by: (card: string, ticket: string, at: string) => `由 ${ticket} 的卡片「${card}」发现，运行时间 ${at}`, again: (card: string, at: string) => `卡片「${card}」再次发现，运行时间 ${at}` }
+	Chinese: { what: '问题', how: '怎样看到', seen: '当时看到的', mine: '就检查看到的，它是这次运行的改动带来的。', by: (card: string, ticket: string, at: string) => `由 ${ticket} 的卡片「${card}」发现，运行时间 ${at}`, again: (card: string, at: string) => `卡片「${card}」再次发现，运行时间 ${at}` }
 };
 
 /** Who found the problems. */
@@ -90,10 +92,10 @@ export interface IProblemFinder {
 	readonly language?: AnswerLanguage;
 }
 
-export function otherProblemDescription(p: Pick<IOtherProblem, 'what' | 'howToSee' | 'seen'>, f: IProblemFinder): string {
+export function otherProblemDescription(p: Pick<IOtherProblem, 'what' | 'howToSee' | 'seen' | 'byThisRun'>, f: IProblemFinder): string {
 	const words = WORDS[f.language ?? 'English'];
 	const parts = ([[words.what, p.what], [words.how, p.howToSee], [words.seen, p.seen]] as const).filter(([, text]) => text?.trim());
-	return [...parts.map(([name, text]) => `${name}:\n${text.trim()}`), words.by(f.card, f.ticket, f.at)].join('\n\n');
+	return [...parts.map(([name, text]) => `${name}:\n${text.trim()}`), ...(p.byThisRun ? [words.mine] : []), words.by(f.card, f.ticket, f.at)].join('\n\n');
 }
 
 export const foundAgainLine = (f: IProblemFinder): string => WORDS[f.language ?? 'English'].again(f.card, f.at);
