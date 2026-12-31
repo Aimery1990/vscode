@@ -110,7 +110,19 @@ export interface IDatabaseRequest {
 	/** An address without a password (see databaseAddress.ts). */
 	readonly address: string;
 	readonly password?: string;
+	/** The password of the SSH server, or the passphrase of the key file. */
+	readonly sshSecret?: string;
+	/** The identity of the SSH server a person confirmed; without it the connection stops before anything is sent. */
+	readonly sshHostKey?: ISshHostKey;
 	readonly tasks: readonly DatabaseTask[];
+}
+
+/** What an SSH server identifies itself with. */
+export interface ISshHostKey {
+	/** e.g. `ssh-ed25519` */
+	readonly type: string;
+	/** `SHA256:...`, as `ssh` shows it. */
+	readonly fingerprint: string;
 }
 
 export interface IDatabaseResponse {
@@ -126,6 +138,12 @@ export interface IDatabaseResponse {
 	readonly rolledBack?: boolean;
 	/** The server refused the user or the password. */
 	readonly signInFailed?: boolean;
+	/** With an SSH server: which of the two did not connect. */
+	readonly failedPart?: 'ssh' | 'database';
+	/** The SSH server refused the user, password or key, or the key file needs its passphrase. */
+	readonly sshSignInFailed?: boolean;
+	/** The SSH server is not known yet, or identifies itself with another key than the confirmed one. Nothing was sent to it. */
+	readonly sshHostKey?: ISshHostKey & { readonly state: 'new' | 'changed' };
 }
 
 export interface IDatabasesNodeService {

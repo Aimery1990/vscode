@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { databaseAddressProblem, databaseKindOf, databasePasswordKey, formatDatabaseAddress, IDatabaseAddress, isNetworkAddress, isServerDatabase, isWeakerSsl, parseDatabaseAddress, safeDatabaseTarget, withoutPassword } from '../../common/databaseAddress.js';
+import { databaseAddressProblem, databaseKindOf, databasePasswordKey, describeDatabaseAddress, formatDatabaseAddress, formatSshServer, IDatabaseAddress, isNetworkAddress, isServerDatabase, isWeakerSsl, ISshServer, parseDatabaseAddress, parseSshServer, safeDatabaseTarget, sshHostKeyKey, sshSecretKey, withoutPassword } from '../../common/databaseAddress.js';
 
 suite('CI-316 database address', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -63,6 +63,38 @@ suite('CI-316 database address', () => {
 		for (const other of ['postgres://bob@h:5432/shop', 'postgres://ann@h2:5432/shop', 'postgres://ann@h:5433/shop', 'postgres://ann@h:5432/shop2', 'mysql://ann@h:5432/shop']) {
 			assert.notStrictEqual(key(other), own, other);
 		}
+	});
+
+	const ops: ISshServer = { host: 'bastion.example.com', port: 22, user: 'ops', signIn: 'key', keyFile: '~/.ssh/a b&c' };
+	const shop: IDatabaseAddress = { kind: 'postgres', host: 'localhost', port: 5432, database: 'shop', user: 'ann', ssl: 'off' };
+
+	test('an SSH server in the address reads back as it was written, never with a password', () => {
+		for (const ssh of [ops, { ...ops, keyFile: undefined, signIn: 'agent' }, { host: '::1', port: 2222, user: 'a@b', signIn: 'password' }] as ISshServer[]) {
+			const { keyFile, ...rest } = ssh;
+			const clean = keyFile ? ssh : rest;
+			assert.deepStrictEqual(parse(formatDatabaseAddress({ ...shop, ssl: 'on', ssh })).address, { ...shop, ssl: 'on', ssh: clean });
+			assert.deepStrictEqual(parseSshServer(formatSshServer(ssh)), clean);
+		}
+		assert.strictEqual(safeDatabaseTarget('postgres://ann@h/shop?ssh=ops:s3cret@bastion'), 'postgres://ann@h:5432/shop?ssh=ops%40bastion%3A22&sshauth=key');
+		assert.strictEqual(describeDatabaseAddress({ ...shop, ssh: ops }), 'ann@localhost:5432/shop via ops@bastion.example.com:22');
+		assert.strictEqual(parseSshServer(undefined), undefined);
+	});
+
+	test('behind another SSH server it is another database server; without one the saved password stays valid', () => {
+		assert.strictEqual(databasePasswordKey(shop), 'anyagent.database.password:postgres://ann@localhost:5432/shop');
+		const key = (ssh?: ISshServer) => databasePasswordKey({ ...shop, ssh });
+		assert.strictEqual(key({ ...ops, user: 'bob', signIn: 'agent' }), key(ops));
+		assert.ok(new Set([key(), key(ops), key({ ...ops, host: 'other' }), key({ ...ops, port: 2222 })]).size === 4);
+		assert.ok(new Set([ops, { ...ops, host: 'other' }, { ...ops, user: 'bob' }, { ...ops, keyFile: '/k' }, { ...ops, signIn: 'password' as const }].map(sshSecretKey)).size === 5);
+		assert.strictEqual(sshHostKeyKey({ ...ops, host: 'Bastion.example.com', user: 'bob' }), sshHostKeyKey(ops));
+	});
+
+	test('what is missing of the SSH server is said', () => {
+		const problem = (ssh: Partial<ISshServer>) => databaseAddressProblem({ ...shop, ssh: { ...ops, ...ssh } });
+		assert.deepStrictEqual([problem({}), problem({ host: '', user: '' }), problem({ keyFile: undefined }), problem({ keyFile: undefined, signIn: 'agent' }), problem({ port: 0 })],
+			[undefined, 'Fill in Host, User of the SSH server first.', 'Fill in Key file of the SSH server first.', undefined, 'The port of the SSH server must be a number from 1 to 65535.']);
+		// switched on with nothing filled in: still a tunnel, never a direct connection
+		assert.ok(parse(formatDatabaseAddress({ ...shop, ssh: { host: '', port: 22, user: '', signIn: 'key' } })).address.ssh);
 	});
 
 	test('what is missing is said', () => {

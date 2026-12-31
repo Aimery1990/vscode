@@ -10,6 +10,7 @@ import { describeDatabaseError, PlainDatabaseError, rawDatabaseError } from './d
 import { DatabaseLimits, IDatabaseSession, IDatabaseSessionOptions } from './databaseSession.js';
 import { openMySqlSession } from './mysqlSession.js';
 import { openPostgresSession } from './postgresSession.js';
+import { ISshTunnel, openSshTunnel, SshTunnelError } from './sshTunnel.js';
 
 /** CI-316: opens a connection per request, runs its tasks in order and closes it, whatever happens. */
 export class DatabasesNodeService extends Disposable implements IDatabasesNodeService {
@@ -17,6 +18,7 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 	declare readonly _serviceBrand: undefined;
 
 	private readonly running = new Map<string, () => void>();
+	private readonly stopping = new WeakMap<IDatabaseSession, Promise<void>>();
 
 	constructor(private readonly limits: DatabaseLimits = {}) {
 		super();
@@ -35,6 +37,7 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 		const started = Date.now();
 		const results: IDatabaseTaskResult[] = [];
 		let session: IDatabaseSession | undefined;
+		let tunnel: ISshTunnel | undefined;
 		let stopped = false;
 		let statementsFailure: { readonly rolledBack: boolean } | undefined;
 		const parsed = parseDatabaseAddress(request.address);
@@ -43,19 +46,36 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 		}
 		const address = parsed.address;
 		let destroy: () => void = () => { };
+		let destroyTunnel: () => void = () => { };
+		/** Stopping a statement needs a connection of its own through the tunnel, so the tunnel stays until that is done. */
+		const closeTunnel = () => { void ((session && this.stopping.get(session)) ?? Promise.resolve()).then(() => destroyTunnel()); };
 		const stop = () => {
 			stopped = true;
 			this.stopStatement(session);
 			destroy();
+			closeTunnel();
 		};
 		this.running.set(request.id, stop);
 		let phase: 'connect' | 'work' = 'connect';
 		try {
+			if (address.ssh) {
+				tunnel = await openSshTunnel({
+					ssh: address.ssh, secret: request.sshSecret, hostKey: request.sshHostKey, timeoutMs: this.limits.connectTimeoutMs ?? DATABASE_CONNECT_TIMEOUT_MS,
+					onDestroyer: d => {
+						destroyTunnel = d;
+						if (stopped) {
+							d();
+						}
+					}
+				});
+			}
 			const ca = address.ssl === 'verify' && address.caFile ? await this.readCaFile(address.caFile) : undefined;
+			const through = tunnel;
 			const options: IDatabaseSessionOptions = {
 				address, password: request.password, ca,
 				connectTimeoutMs: this.limits.connectTimeoutMs ?? DATABASE_CONNECT_TIMEOUT_MS,
 				maxRows: this.limits.maxRows, exactCountRows: this.limits.exactCountRows,
+				...(through ? { openStream: () => through.openStream(address.host, address.port) } : {}),
 				onDestroyer: d => {
 					destroy = d;
 					if (stopped) {
@@ -74,7 +94,7 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 					try {
 						results.push({ statements: records, result: await this.runStatements(session, task, records) });
 					} catch (err) {
-						results.push({ statements: records.map(r => r.error ? { ...r, error: withoutPassword(r.error, request.password) } : r) });
+						results.push({ statements: records.map(r => r.error ? { ...r, error: withoutPassword(withoutPassword(r.error, request.password), request.sshSecret) } : r) });
 						statementsFailure = { rolledBack: await this.undo(session, task, records) };
 						throw err;
 					}
@@ -90,10 +110,15 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 			}
 			return { ok: true, results, version: session.version, ms: Date.now() - started };
 		} catch (err) {
-			const problem = stopped ? { text: 'Stopped: the connection to the database was closed.' } : describeDatabaseError(err, address, phase, Boolean(request.password));
+			const ssh = err instanceof SshTunnelError ? err : tunnel?.lost;
+			const problem = stopped ? { text: 'Stopped: the connection to the database was closed.' } : ssh ? { text: rawDatabaseError(ssh) } : describeDatabaseError(err, address, phase, Boolean(request.password));
+			const clean = (text: string) => withoutPassword(withoutPassword(text, request.password), request.sshSecret);
 			return {
 				ok: false, results, version: session?.version, ms: Date.now() - started,
-				error: withoutPassword(problem.text, request.password),
+				error: clean(problem.text),
+				...(address.ssh && !stopped && (ssh || phase === 'connect') ? { failedPart: ssh ? ssh.part : tunnel ? 'database' as const : 'ssh' as const } : {}),
+				...(ssh?.signInFailed ? { sshSignInFailed: true } : {}),
+				...(ssh?.hostKey ? { sshHostKey: ssh.hostKey } : {}),
 				...(problem.signInFailed ? { signInFailed: true } : {}),
 				...(statementsFailure?.rolledBack ? { rolledBack: true } : {})
 			};
@@ -101,6 +126,7 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 			this.running.delete(request.id);
 			await session?.close().catch(() => { });
 			destroy();
+			closeTunnel();
 		}
 	}
 
@@ -114,7 +140,9 @@ export class DatabasesNodeService extends Disposable implements IDatabasesNodeSe
 
 	/** Best effort: the user may have no right to do it, or the server is gone. */
 	private stopStatement(session: IDatabaseSession | undefined): void {
-		session?.stopStatement().catch(() => { });
+		if (session) {
+			this.stopping.set(session, session.stopStatement().catch(() => { }));
+		}
 	}
 
 	/** Runs `work` with the time limit of one statement; when it is over, the connection is closed. */
