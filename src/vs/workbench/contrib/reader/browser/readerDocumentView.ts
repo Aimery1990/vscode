@@ -11,6 +11,7 @@ import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { readerKindForFileName, ReaderKind } from '../common/reader.js';
 import { openPdfDocument, IPdfDocument, IPdfJsLib, IPdfPage } from './media/pdfjsLoader.js';
+import { IMaterialPosition } from './readerMaterial.js';
 
 // The view builds its DOM and measures it (the page hosts, the scrolling box, the line bands); the look of
 // it - colours, the flex layout of the card - lives in `media/reader.css`, which the card entry
@@ -262,6 +263,25 @@ export class ReaderDocumentView extends Disposable {
 	 */
 	showMissingFile(fileName: string): void {
 		this.showEmpty(`The file "${fileName}" is not in this ticket any more. Import it again, or pick another file above.`);
+	}
+
+	/**
+	 * DEMOW-0159 (the chat understands the material): where the document shows NOW, for the material the Agent Central
+	 * of this card sends with a question - the file being read and its page for a PDF, or how far down a Markdown / text
+	 * file the reader is (0 = the top, 1 = the end). It only reads what the view already knows, so it is cheap and can
+	 * be asked before every question. No file is open: an empty position (the chat then sends no material).
+	 */
+	materialPosition(): IMaterialPosition {
+		const fileName = this.currentFileName();
+		if (!fileName || this.kind === 'unknown') {
+			return {};
+		}
+		if (this.kind === 'pdf') {
+			return { fileName, page: this.pdfPage };
+		}
+		const box = this.content;
+		const span = (box?.scrollHeight ?? 0) - (box?.clientHeight ?? 0);
+		return { fileName, fraction: span > 0 ? Math.min(1, Math.max(0, (box?.scrollTop ?? 0) / span)) : 0 };
 	}
 
 	private openText(text: string): void {

@@ -48,6 +48,8 @@ import { IMcpToolSet, IMcpToolsService, NO_MCP_TOOLS } from '../../aiAgent/brows
 import { SkillCommandMenu } from '../../skills/browser/skillCommands.js';
 import { drawSkillChips, ISkillPickHost, pickSkills, showSkillPicker } from '../../skills/browser/skillPicker.js';
 import { findSkill, parseSkillRef, READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillCommand, skillPlaceOfChat } from '../../skills/common/skillText.js';
+// DEMOW-0159 (the chat understands the material): the entry a Reader card hands this chat (see readerMaterialEntry.ts)
+import { IReaderMaterialProvider, IReaderMaterialSend, READER_MATERIAL_TOOL, READER_MATERIAL_TOOL_DEF, readerMaterialSystemPrompt } from './readerMaterialEntry.js';
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
@@ -761,6 +763,18 @@ export class CenteredChatWidget extends Disposable {
 	 * key of that card. Then the card starts its own NEW conversation and a card that opens does NOT take the focus.
 	 */
 	private readerKey: string | undefined;
+	/**
+	 * DEMOW-0159 (the chat understands the material): what a Reader card gives this chat about the file it shows (the
+	 * label of the chip and the material of the next question). Undefined in every other Agent Central: the side bar, the
+	 * floating panel and a chat from AnyAgent Web send no material and look as before.
+	 */
+	private readerMaterial: IReaderMaterialProvider | undefined;
+	/** DEMOW-0159: false after the user pressed the cross of the material chip (it comes back when the card opens again). */
+	private readerMaterialOn = true;
+	/** DEMOW-0159: the material of the answer running now, by chat (its reader_material tool reads the file with it). */
+	private readonly answerMaterial = new Map<string, IReaderMaterialSend>();
+	/** DEMOW-0159: the last material of this chat (a call that has no chat id still finds the file to search or read). */
+	private lastMaterial: IReaderMaterialSend | undefined;
 	private historyDropdown: HTMLElement | undefined;
 	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
 	private historyBtn: HTMLElement | undefined;
@@ -2846,6 +2860,50 @@ export class CenteredChatWidget extends Disposable {
 		return !this.readerKey || !!context;
 	}
 
+	/**
+	 * DEMOW-0159 (the chat understands the material): a Reader card hands its chat what it shows (readerChatHost.ts calls
+	 * this when the card opens and when the reader moves to another page or file). Every question of this chat then carries
+	 * that material; the chip above the input names it. Pressing the chip's cross turns it off (`readerMaterialOn`), and a
+	 * card that opens again turns it back on. A chat that gets no provider keeps its old look and content.
+	 */
+	public setReaderMaterial(provider: IReaderMaterialProvider | undefined): void {
+		this.readerMaterial = provider;
+		if (provider) {
+			this.readerMaterialOn = true; // opening the ticket again brings the material back
+		}
+		this.renderFocusChips();
+	}
+
+	/**
+	 * DEMOW-0159: the material of one question (undefined: this chat has none, the user turned it off, or no file is
+	 * open). It is kept with the chat so its `reader_material` call can search and read the file while the answer runs.
+	 */
+	private async readerMaterialFor(chatSessionId: string | undefined): Promise<IReaderMaterialSend | undefined> {
+		if (!this.readerMaterial || !this.readerMaterialOn) {
+			return undefined;
+		}
+		try {
+			const send = await this.readerMaterial.send();
+			if (!send) {
+				return undefined; // no file open right now
+			}
+			this.lastMaterial = send;
+			if (chatSessionId) {
+				this.answerMaterial.set(chatSessionId, send);
+			}
+			return send;
+		} catch {
+			return undefined; // a file that cannot be read: the answer goes on without the material
+		}
+	}
+
+	/** DEMOW-0159: one `reader_material` call of a material (search a term, or read given pages). */
+	private async runReaderMaterial(chatSessionId: string | undefined, args: Record<string, unknown>): Promise<IToolResult> {
+		const send = (chatSessionId ? this.answerMaterial.get(chatSessionId) : undefined) ?? this.lastMaterial;
+		const text = send ? await send.run(args) : 'This chat has no material of a Reader card to search or read.';
+		return { content: [{ kind: 'text', value: text }] };
+	}
+
 	/** CI-147: a Build with AI / ticket AI button opened this chat: its ticket is the tab chip again (if removed). */
 	public restoreFocusTab(): void {
 		this.focusTracker?.restoreTab();
@@ -2882,6 +2940,25 @@ export class CenteredChatWidget extends Disposable {
 			append(el, $('span.agent-central-focus-chip-text', undefined, text));
 			return el;
 		};
+		// DEMOW-0159: the material of a Reader card (the file it reads and the page it is on) is named here, above the
+		// input; its cross takes the material out of the next questions (it comes back when the card opens again)
+		const materialChipShown = !!this.readerMaterial && this.readerMaterialOn;
+		if (materialChipShown && this.readerMaterial) {
+			const label = this.readerMaterial.label();
+			if (label) {
+				const materialChip = append(box, $('.agent-central-focus-chip.agent-central-material-chip', { title: `The material of this question: ${label}` }));
+				materialChip.setAttribute('data-reader-material', label);
+				append(materialChip, $('span' + ThemeIcon.asCSSSelector(Codicon.book)));
+				append(materialChip, $('span.agent-central-focus-chip-text', undefined, label));
+				const cross = append(materialChip, $<HTMLButtonElement>('button.agent-central-focus-chip-btn.agent-central-remove-material-btn', { type: 'button', title: 'Remove: do not send this material with your questions (it comes back when you open the ticket again)', 'aria-label': 'Remove the material' }));
+				append(cross, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
+				cross.onclick = e => {
+					e.stopPropagation();
+					this.readerMaterialOn = false;
+					this.renderFocusChips();
+				};
+			}
+		}
 		// CI-217: the workspace Agent Central works for now (its grants on protected locations count): always visible
 		const ws = this.centralWorkspaceCode();
 		// CI-222: the chat's memory follows it (when no place was chosen): the chip says where it goes now
@@ -2890,7 +2967,8 @@ export class CenteredChatWidget extends Disposable {
 		this.workspaceChip?.refresh();
 		void ws;
 		if (!tracker || !tab) {
-			box.style.display = 'none';
+			// the material chip alone still shows (a Reader chat with no tab of its own)
+			box.style.display = materialChipShown ? '' : 'none';
 			return;
 		}
 		box.style.display = '';
@@ -6771,7 +6849,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				copyNotes = prepared.notes;
 				args = prepared.args;
 			}
-			const result: IToolResult & Pick<ICodingToolRun, 'images'> = toolId === READ_SKILL_TOOL ? await this.readSkill(caller.skills, args) : isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller)
+			// DEMOW-0159: the material of the Reader card this call belongs to (search a term, or read given pages)
+			const result: IToolResult & Pick<ICodingToolRun, 'images'> = toolId === READER_MATERIAL_TOOL ? await this.runReaderMaterial(chatSessionId, args) : toolId === READ_SKILL_TOOL ? await this.readSkill(caller.skills, args) : isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller)
 				: this.isMcpTool(toolId) ? await this.runCentralMcpTool(caller.mcp, toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
@@ -8100,6 +8179,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (runningId && this.answerSkills.get(runningId) === skills) {
 				this.answerSkills.delete(runningId);
 			}
+			// DEMOW-0159: the material of a finished answer goes with it (the next question reads the card again)
+			if (runningId) {
+				this.answerMaterial.delete(runningId);
+			}
 			if (runningId) {
 				this.runningAnswers.delete(runningId);
 			}
@@ -8110,6 +8193,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource } = options;
 		// UI-185: the text shown so far (whether the answer has words after its last tool call)
 		const shown = new AgentCentralAnswerText(options.onText, options.extras?.fullTexts);
+		// DEMOW-0159: a PDF of a Reader card whose pages hold only pictures has no text to read: the user is told in one
+		// plain sentence instead of the answer pretending to have read it (the AI is told the same thing in its prompt)
+		const material = await this.readerMaterialFor(options.chatSessionId);
+		if (material?.notice) {
+			shown.place().write(`${material.notice}\n\n`);
+		}
 		const web = !!options.web;
 		if (options.extras && options.progress) {
 			// CI-216 / CI-223: "Waiting for your permission…" while a request of this answer waits
@@ -8138,7 +8227,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (skills) {
 			await this.askForSkills(skills, options, asks, shown, think.tools);
 		}
-		const allTools = [...ownTools, ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? []];
+		// DEMOW-0159: a material adds its one tool (search the whole file, read the pages it names); no material, no tool
+		const allTools = [...ownTools, ...(material ? [{ ...READER_MATERIAL_TOOL_DEF, group: 'core' }] : []), ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? []];
 		// CI-218: the tool groups this answer sends (the focus, the settings, the groups this chat asked for or used); not
 		// for Quick (no tools, so no anyagent_tool_help either)
 		const chatSession = options.chatSessionId ? this.sessions.find(s => s.id === options.chatSessionId) : undefined;
@@ -8256,6 +8346,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		if (skills?.prompt) {
 			systemPrompt += `\n\n${skills.prompt}`;
+		}
+		// DEMOW-0159: what the Reader card shows now (the file, the page being read and the pages around it) and the rules
+		// that go with it (name the page used, search the rest of the file, say when the file holds nothing about it)
+		if (material) {
+			systemPrompt += `\n\n${readerMaterialSystemPrompt(material.label, material.promptText)}`;
 		}
 		const loop: ICentralJobDeps['loop'] = {
 			systemPrompt,
@@ -8523,6 +8618,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** CI-282: nobody is asked here, so a place outside of all workspaces is not read. */
 	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
+		// DEMOW-0159: a material call reads the file of the Reader card of this chat (no place, nobody is asked)
+		if (toolId === READER_MATERIAL_TOOL) {
+			return this.runReaderMaterial(undefined, args);
+		}
 		if (this.isMcpTool(toolId)) {
 			return this.runCentralMcpTool(undefined, toolId, args, token, undefined);
 		}

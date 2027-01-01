@@ -8,6 +8,7 @@ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.j
 import { URI } from '../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CenteredChatWidget, ICenteredChatOpenContext } from '../../centeredChat/browser/centeredChatWidget.js';
+import { IReaderMaterialProvider } from '../../centeredChat/browser/readerMaterialEntry.js';
 import { IReaderSelectionContext } from './readerDocumentView.js';
 
 /**
@@ -28,6 +29,12 @@ export interface IReaderChatHostOptions {
 	 * drawn anew. Undefined: the chat then behaves like any other docked Agent Central.
 	 */
 	readonly key?: string;
+	/**
+	 * DEMOW-0159 (the chat understands the material): builds the material of this card (what the document shows now, the
+	 * pages around it, and a tool that searches or reads the whole file) for the chat inside the card. Without it the
+	 * chat sends no material and looks and behaves exactly as before.
+	 */
+	readonly material?: () => IReaderMaterialProvider;
 }
 
 /** The minimal shape of the chat widget's session records "Add to note" reads (the widget keeps them private). */
@@ -41,6 +48,8 @@ export class ReaderChatHost extends Disposable {
 	private readonly widget: CenteredChatWidget;
 	private readonly host: HTMLElement;
 	private readonly store = new DisposableStore();
+	/** DEMOW-0159 (the chat understands the material): builds the material of this card (undefined: none). */
+	private readonly materialProvider?: () => IReaderMaterialProvider;
 
 	constructor(parent: HTMLElement, options: IReaderChatHostOptions) {
 		super();
@@ -66,6 +75,10 @@ export class ReaderChatHost extends Disposable {
 		// empty conversation of its own (the earlier ones stay in History) and does not take the focus when the ticket
 		// opens, so Cmd+Shift+P still opens the Command Palette. The right-hand panel keeps attachDocked + show.
 		this.widget.attachDockedForReader(this.host, { key: options.key });
+		// DEMOW-0159 (the chat understands the material): this card's chat knows the file the card shows now, so a
+		// question about it is answered from its text (the chip above the input names it).
+		this.materialProvider = options.material;
+		this.refreshMaterial();
 		this._register(this.store);
 		// a right-click on a chat selection opens the Reader menu (Ask AI / Make note / Read aloud / Make ticket...
 		// plus Add to note). The chat widget attaches its own UI-177 menu (Copy, Make ticket...) to its messages
@@ -89,6 +102,16 @@ export class ReaderChatHost extends Disposable {
 
 	get domNode(): HTMLElement {
 		return this.host;
+	}
+
+	/**
+	 * DEMOW-0159 (the chat understands the material): the document of this card changed (another page, another file). The
+	 * material chip of the chat follows it, so the chip always names what the user is looking at now.
+	 */
+	refreshMaterial(): void {
+		if (this.materialProvider) {
+			this.widget.setReaderMaterial(this.materialProvider());
+		}
 	}
 
 	/** "Ask AI": puts the quote (with its source) into the chat input; the user writes the question. */

@@ -24,8 +24,10 @@ import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNote
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { ReaderDocumentView, IReaderSelectionContext } from './readerDocumentView.js';
+import { openPdfDocument } from './media/pdfjsLoader.js';
 import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
+import { makeReaderMaterialProvider } from './readerMaterial.js';
 import { ReaderTts } from './readerTts.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
 import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName } from '../common/reader.js';
@@ -272,6 +274,15 @@ export class ReaderWidget extends Disposable {
 			instantiationService: options.instantiationService,
 			// DEMOW-0159 (items 3 and 4): this card keeps ONE chat conversation under its own key
 			key: this.cardId,
+			// DEMOW-0159 (the chat understands the material): the chat of this card knows the file the document shows
+			// now and the pages around it, and can search or read the whole file with its reader_material tool. Only
+			// this ticket's own attachments/ folder is read: nothing outside the card goes into a question.
+			material: () => makeReaderMaterialProvider({
+				position: () => this.documentView.materialPosition(),
+				read: async name => (await options.fileService.readFile(URI.joinPath(options.ticketFolder, 'attachments', name))).value.buffer,
+				kindOf: readerKindForFileName,
+				pdf: openPdfDocument
+			}),
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y)
 		});
 		this.tts = new ReaderTts({
@@ -603,6 +614,9 @@ export class ReaderWidget extends Disposable {
 		const uri = URI.joinPath(this.options.ticketFolder, 'attachments', name);
 		this.updateValue({ fileName: name, kind, filePath: uri.toString() });
 		await this.documentView.open(uri, name, { page: this.value.page, zoom: this.value.zoom });
+		// DEMOW-0159 (the chat understands the material): the document shows the new file now, so the material chip of
+		// the card's chat names it (updateValue above ran before the file was open and still named the old one)
+		this.chatHostWidget.refreshMaterial();
 	}
 
 	/** The right-click menu of a selection (Ask AI / Make note / Read aloud / Make ticket...). */
@@ -741,6 +755,9 @@ export class ReaderWidget extends Disposable {
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {
 		this.value = { ...this.value, ...patch };
+		// DEMOW-0159 (the chat understands the material): the document moved (another PDF page, a saved zoom), so the
+		// material chip of the card's chat names the place the user is looking at now
+		this.chatHostWidget.refreshMaterial();
 		// DEMOW-0147 (fix 2): remember where the card stands before this save re-draws the page, so the scroll fix
 		// can put the card back; the place is held for READER_PAGE_KEEP_MS after the save.
 		this.rememberCardPlace();
