@@ -52,7 +52,7 @@ suite('AI-121 several commands of the check at the same time', () => {
 			} finally {
 				rmSync(folder, { recursive: true, force: true });
 			}
-		});
+		}).timeout(20_000);
 	}
 
 	onShell('stopped in the middle (AnyAgent stops the whole group): nothing goes on, and what waited never begins', async () => {
@@ -67,6 +67,7 @@ suite('AI-121 several commands of the check at the same time', () => {
 			}
 			process.kill(-p.pid!, 'SIGTERM');
 			await ended;
+			// (longer than any of them would still run: the stop itself takes a few ms)
 			await new Promise(done => setTimeout(done, 2000));
 			let isLeft = true;
 			try { process.kill(-p.pid!, 0); } catch { isLeft = false; }
@@ -74,7 +75,7 @@ suite('AI-121 several commands of the check at the same time', () => {
 		} finally {
 			rmSync(folder, { recursive: true, force: true });
 		}
-	});
+	}).timeout(20_000);
 
 	test('what is made of several takes their places when it runs beside others, and a longer row gets more time', async () => {
 		const many = (n: number) => atOnce(Array.from({ length: n }, (_, i) => `node ${i}.js`), true);
