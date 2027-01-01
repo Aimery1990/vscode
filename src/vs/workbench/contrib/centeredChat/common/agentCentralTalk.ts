@@ -36,6 +36,27 @@ export function withAddedWords(request: string, added: readonly string[]): strin
 	return added.length ? `${request}\n\nThe user added this while the work was going on. Where it differs from the words above, it counts:\n${added.map(a => `- ${a}`).join('\n')}` : request;
 }
 
+/** The answers that were complete when the user said something more: they stay, and a check has to read them with the last one. */
+export class EarlierAnswers {
+	private texts: string[] = [];
+
+	add(text: string | undefined): void {
+		if (text?.trim()) {
+			this.texts.push(text.trim());
+		}
+	}
+
+	/** All of them and the last one. */
+	with(last: string): string {
+		return last.trim() ? [...this.texts, last].join('\n\n') : last;
+	}
+
+	/** The AI was told to write this once more without what was wrong: it is not held against the next answer again. */
+	drop(isWrong: (text: string) => boolean): void {
+		this.texts = this.texts.filter(t => !isWrong(t));
+	}
+}
+
 /** Under an answer that changed more than a web page. */
 export const NOT_CHECKED_TEXT = 'This was not checked a second time, because you were talking with the AI. Type the request to have the result checked.';
 

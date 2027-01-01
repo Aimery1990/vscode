@@ -457,10 +457,12 @@ export interface IAgentLoopCallbacks {
 	takeToolExchanges?(): readonly IAgentToolExchange[];
 	/**
 	 * CI-339: what the user said while the run works: each text goes to the model before the next step as a message of the
-	 * user, and a reply without a tool call is not the end while there are some. Taken once, and only when the run can still
-	 * act on them (tools on, a step left): else they stay with the caller.
+	 * user, and a reply without a tool call is not the end while there are some: `answer` is then that reply. It stays, and
+	 * `onAnswer` gets only the last one: who checks it has to put the earlier ones before it. Taken once, and only when the
+	 * run can still act on them (tools on, a step left): else they stay with the caller. A caller whose long run folds
+	 * (`foldAtChars`) has to put the words into `baseUserMessage` itself: a fold keeps only that.
 	 */
-	takeUserMessages?(): readonly string[];
+	takeUserMessages?(answer?: string): readonly string[];
 	/** CI-259: an item was finished: the caller keeps a restore point of the changed files (undefined: nothing changed since the last one). */
 	onItemFinished?(item: string): Promise<IRestoreKept | undefined>;
 	/** CI-259: the files the run changed that are not committed; asked only when the task asks for commits. */

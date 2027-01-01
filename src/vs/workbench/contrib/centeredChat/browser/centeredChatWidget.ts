@@ -110,7 +110,7 @@ import { AGENT_CENTRAL_WEB_PROMPT, PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE, quo
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { CHAT_REACH, ModelUnreachableError, unreachableFrom } from '../../aiAgent/common/modelReach.js';
-import { ISaidWhileWorking, isStopWord, NOT_CHECKED_TEXT, saidBlock, saidWhileWorking, splitAtSaid, withAddedWords, workNotChecked } from '../common/agentCentralTalk.js';
+import { EarlierAnswers, ISaidWhileWorking, isStopWord, NOT_CHECKED_TEXT, saidBlock, saidWhileWorking, splitAtSaid, withAddedWords, workNotChecked } from '../common/agentCentralTalk.js';
 import { chatErrorText, DoneActions, ITryAgain, tryAgainQuestion, TryAgainMark } from '../common/agentCentralTryAgain.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { intentStepLinks, renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
@@ -119,7 +119,7 @@ import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
 import { answeredByConclusion, IIntentTimeline, readIntentTimeline, stepCallTexts, stripFinalEval, unfixedChangesText } from '../../aiAgent/common/intentPlan.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
-import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, unsureClaimMessage } from '../../aiAgent/common/completionCheck.js';
+import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, quoteInAnswer, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, unsureClaimMessage } from '../../aiAgent/common/completionCheck.js';
 import { ICommitMade } from '../../aiAgent/common/runEvidence.js';
 import { webStepsOfJob } from '../../aiAgent/common/orchestration/jobWebSteps.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
@@ -626,6 +626,13 @@ interface IAnswerAgain extends ITryAgain {
 	readonly question: number;
 	/** The failed answer the new one takes the place of; undefined: that one stays (its tools ran). */
 	readonly replaces?: IChatMessageRecord;
+	/** CI-339: what the user said while the failed answer was made. */
+	readonly said: readonly ISaidWhileWorking[];
+}
+
+/** CI-339: the question of an answer, with what the user said while the one it tries again was made. */
+function questionWithSaid(prompt: string, again: IAnswerAgain | undefined): string {
+	return withAddedWords(prompt, again?.said.map(s => s.text) ?? []);
 }
 
 export interface IChatSessionRecord {
@@ -3970,7 +3977,7 @@ export class CenteredChatWidget extends Disposable {
 				endReason = await this.executeLlmStreamRequest({
 					providerId: model.cred.providerId,
 					modelId: model.modelId,
-					prompt: content,
+					prompt: questionWithSaid(content, again),
 					apiKey: model.apiKey || '',
 					customUrl: model.cred.customUrl,
 					// CI-193 / CI-212: the key (automatic model choice; own server: no limit)
@@ -4009,11 +4016,12 @@ export class CenteredChatWidget extends Disposable {
 				reply.onProgress = undefined;
 				reply.permissionHost.remove();
 				this.saveAnswer(webSessionId, {
-					id: reply.messageId, ...this.tryAgainMark(reply.messageId, failed, webExtras, { prompt: content, images }), role: 'assistant', content: reply.text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelBadge: badge,
+					id: reply.messageId, ...this.tryAgainMark(reply.messageId, failed, webExtras, { prompt: content, images }, again), role: 'assistant', content: reply.text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelBadge: badge,
 					...(webExtras.memoryChanges.length ? { memoryChanges: webExtras.memoryChanges } : {}),
 					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {}),
 					...(webExtras.fullTexts.length ? { fullTexts: webExtras.fullTexts } : {}),
 					...(reply.progress.steps > 0 ? { progress: reply.progress.toRecord() } : {}),
+					...(webExtras.said?.length ? { said: webExtras.said } : {}),
 					...planOf(webExtras)
 				}, again?.replaces);
 				reply.done = true;
@@ -4026,21 +4034,25 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	/** UI-212: what the answer's extras need when it tries another one again. */
-	private againExtras(sessionId: string, again: IAnswerAgain | undefined): Pick<IAnswerExtras, 'done' | 'doneBefore'> {
+	private againExtras(sessionId: string, again: IAnswerAgain | undefined): Pick<IAnswerExtras, 'done' | 'doneBefore' | 'said'> {
+		// CI-339: they stand in the failed answer: where this one takes its place they stand here
+		const said = again?.replaces ? [...again.said] : [];
 		if (!again?.done.length) {
-			return { done: [] };
+			return { done: [], said };
 		}
 		// the calls go to the model as they were made, with their results, before its first step
 		this.toolExchanges.set(sessionId, [...again.done, ...(this.toolExchanges.get(sessionId) ?? [])]);
-		return { done: [...again.done], doneBefore: new DoneActions(again.done) };
+		return { done: [...again.done], doneBefore: new DoneActions(again.done), said };
 	}
 
 	/** UI-212: the mark of an answer that ended because its model could not be reached (and what Try again needs of it). */
-	private tryAgainMark(id: string, err: unknown, extras: IAnswerExtras, question: Pick<ITryAgain, 'prompt' | 'images'>): { tryAgain?: TryAgainMark } {
+	private tryAgainMark(id: string, err: unknown, extras: IAnswerExtras, question: Pick<ITryAgain, 'prompt' | 'images'>, again: IAnswerAgain | undefined): { tryAgain?: TryAgainMark } {
 		if (!(err instanceof ModelUnreachableError)) {
 			return {};
 		}
-		tryAgainOf.set(id, { ...question, userWords: extras.userWords, done: extras.done });
+		// (the sentences that stand in this answer are added to the question when it is tried again)
+		const prompt = again?.replaces ? question.prompt : questionWithSaid(question.prompt, again);
+		tryAgainOf.set(id, { ...question, prompt, userWords: extras.userWords, done: extras.done });
 		return { tryAgain: extras.done.length ? 2 : 1 };
 	}
 
@@ -4086,7 +4098,7 @@ export class CenteredChatWidget extends Disposable {
 			delete failed.tryAgain;
 			this.saveSessions(this.sessions, session.id);
 		}
-		return { prompt: kept?.prompt ?? asked.content, userWords: kept?.userWords ?? asked.content, images, done: kept?.done ?? [], question, ...(ownCalls ? {} : { replaces: failed }) };
+		return { prompt: kept?.prompt ?? asked.content, userWords: kept?.userWords ?? asked.content, images, done: kept?.done ?? [], question, said: failed.said ?? [], ...(ownCalls ? {} : { replaces: failed }) };
 	}
 
 	/** UI-212: Try again from the website, for the last answer of a chat that ended because the model could not be reached. */
@@ -6699,7 +6711,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
 		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
 		const answerId = again?.replaces?.id ?? generateUuid();
-		const extras: IAnswerExtras = { answerId, memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent, said: [], ...this.againExtras(sessionId, again) };
+		const extras: IAnswerExtras = { answerId, memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent, ...this.againExtras(sessionId, again) };
 		const running = this.runningAnswer = {
 			sessionId, answerId, takesWords,
 			asksUser: () => progress.waitingForPermission,
@@ -6735,7 +6747,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			request = this.executeLlmStreamRequest({
 				providerId: cred.providerId,
 				modelId,
-				prompt,
+				prompt: questionWithSaid(prompt, again),
 				apiKey: apiKey || '',
 				customUrl: cred.customUrl,
 				credential: cred,
@@ -6849,7 +6861,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// Append AI message to the conversation it answers (UI-123: also when another one is shown now)
 			const answerRecord: IChatMessageRecord = {
 				id: answerId,
-				...this.tryAgainMark(answerId, failed, extras, { prompt, images }),
+				...this.tryAgainMark(answerId, failed, extras, { prompt, images }, again),
 				role: 'assistant',
 				content: fullResponseText,
 				timestamp: aiTimeFormatted,
@@ -8432,6 +8444,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}, options.extras?.fullTexts);
 		// the place of the sentence: taken before any tool block or model words, so the sentence stands at the start
 		const noticePlace = notice ? shown.place() : undefined;
+		// CI-339: Try again in the place of an answer the user had said something to: his sentences stay in the chat
+		const saidBefore = (options.extras?.said ?? []).map(s => `${saidBlock(s)}\n\n`).join('');
+		if (saidBefore) {
+			writingSkillLines = true;
+			shown.place().write(saidBefore);
+			writingSkillLines = false;
+		}
 		const web = !!options.web;
 		if (options.extras && options.progress) {
 			// CI-216 / CI-223: "Waiting for your permission…" while a request of this answer waits
@@ -8622,6 +8641,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const oneLoop = think.plan === 'none' || !!options.takeSpoken || (!!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old');
 		// AI-07: what the model gets before its first step (Run again, Try again)
 		const waiting = () => options.chatSessionId ? this.toolExchanges.get(options.chatSessionId) ?? [] : [];
+		// CI-339: what the user said while this answer is made
+		const added: string[] = [];
 		const inOneLoop = async () => {
 			const worker = answer.makeWorker('', 'executor');
 			if (think.tools || waiting().length) {
@@ -8635,14 +8656,20 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// UI-187: at most one correction round per answer, and only for a claim quoted from the answer itself
 			let correctionsSent = 0;
 			// CI-339
-			const added: string[] = [];
-			const takeUserMessages = options.takeSpoken && (() => options.takeSpoken!().map(text => {
-				const said: ISaidWhileWorking = { text, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
-				added.push(text);
-				options.extras?.said?.push(said);
-				shown.place().write(`\n\n${saidBlock(said)}\n\n`);
-				return saidWhileWorking(text);
-			}));
+			const earlier = new EarlierAnswers();
+			const takeUserMessages = options.takeSpoken && ((answer?: string) => {
+				const texts = options.takeSpoken!();
+				if (texts.length) {
+					earlier.add(answer);
+				}
+				return texts.map(text => {
+					const said: ISaidWhileWorking = { text, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+					added.push(text);
+					options.extras?.said?.push(said);
+					shown.place().write(`\n\n${saidBlock(said)}\n\n`);
+					return saidWhileWorking(text);
+				});
+			});
 			const checkAnswer = async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
 				if (!text.trim() || token.isCancellationRequested) {
 					return {};
@@ -8664,6 +8691,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					}
 					if (asks) {
 						correctionsSent++;
+						earlier.drop(t => quoteInAnswer(verdict.falseClaim!, t));
 						onToken(`\n\n${centralCheckGoesOnLine(verdict, unsure)}\n\n`);
 						return unsure ? { retry: unsureClaimMessage(verdict.falseClaim, languageRule), ...subUsage } : { retry: completionContinueMessage(verdict, true, languageRule), ...subUsage, falseClaim: verdict.falseClaim };
 					}
@@ -8696,9 +8724,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				invokeTool: worker.invokeTool,
 				// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 				// UI-196: Quick has no answer checks
-				onAnswer: !parts.answerChecks ? undefined : async (text, budget, token) => {
+				onAnswer: !parts.answerChecks ? undefined : async (last, budget, token) => {
+					const text = earlier.with(last);
 					const nudge = claimGuard.onAnswer(text);
 					if (nudge) {
+						earlier.drop(t => !!claimGuard.check(t));
 						onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
 						return nudge;
 					}
@@ -8766,7 +8796,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// UI-185: stopped at the step limit with no words after the last tool call: one call without tools writes the
 		// conclusion from what was read (a failed call leaves the step limit line alone, as before)
 		const conclusion = unwritten && !cancellationTokenSource.token.isCancellationRequested
-			? await this.writeCentralConclusion(mainProvider, prompt, result.progress, options.progress, options.onProgress, cancellationTokenSource.token, languageRule)
+			? await this.writeCentralConclusion(mainProvider, withAddedWords(prompt, added), result.progress, options.progress, options.onProgress, cancellationTokenSource.token, languageRule)
 			: undefined;
 		if (conclusion) {
 			onToken(`\n\n${conclusion}`);

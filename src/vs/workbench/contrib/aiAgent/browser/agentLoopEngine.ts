@@ -260,8 +260,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	};
 
 	/** CI-339: what the user said meanwhile, when this run can still act on it (`stepsLeft`, with the one it goes into). */
-	const takeUserMessages = (stepsLeft: number): boolean => {
-		const said = toolsOff || stallEnd || wrappedUp || stepsLeft < 1 || tokensLeft() === 0 ? [] : callbacks.takeUserMessages?.() ?? [];
+	const takeUserMessages = (stepsLeft: number, answer?: string): boolean => {
+		const isLate = toolsOff || stallEnd || wrappedUp || stepsLeft < 1 || tokensLeft() === 0 || toolsOffDue(long?.wrapUp, Number.isFinite(stepsLeft) ? stepsLeft : undefined, wrappedUp);
+		const said = isLate ? [] : callbacks.takeUserMessages?.(answer) ?? [];
 		said.forEach(text => addUserMessage(text));
 		if (said.length) {
 			// (a new direction: what was done before it is no sign that the run goes round)
@@ -849,7 +850,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				break;
 			}
 			if (turn.toolCalls.length === 0) {
-				if (takeUserMessages(maxSteps - steps - subSteps)) {
+				if (takeUserMessages(maxSteps - steps - subSteps, turn.text)) {
 					// CI-339: the user said something while this answer was written. He has read it, so it stays, and his words come after it
 					continue;
 				}

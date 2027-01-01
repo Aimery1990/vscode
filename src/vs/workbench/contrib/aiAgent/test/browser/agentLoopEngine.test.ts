@@ -151,7 +151,7 @@ suite('CI-140 agent loop engine', () => {
 		const talk = async (replies: ScriptedReply[], saidAt: Record<number, string>, over: Partial<IAgentLoopRequest> = {}) => {
 			const waiting: string[] = [];
 			const transport = new FakeLlmTransport((_r, n) => { if (saidAt[n]) { waiting.push(saidAt[n]); } return replies[n]; });
-			const checked: string[] = [];
+			const checked: string[] = [], answers: (string | undefined)[] = [];
 			let sentBack = 0;
 			let restarts = 0;
 			const result = await runAgentLoop(transport, req(over), {
@@ -159,20 +159,25 @@ suite('CI-140 agent loop engine', () => {
 				onAnswer: text => { checked.push(text); return undefined; },
 				onAnswerSentBack: () => { sentBack++; },
 				noProgress: { once: true, repeated: () => undefined, restart: () => { restarts++; } },
-				takeUserMessages: () => waiting.splice(0)
+				takeUserMessages: answer => { const said = waiting.splice(0); if (said.length) { answers.push(answer); } return said; }
 			}, CancellationToken.None);
 			const users = transport.requests.map(r => (r.body.messages as { role: string; content: string }[]).filter(m => m.role === 'user').map(m => m.content));
-			return { result, users, waiting, checked, sentBack, restarts };
+			return { result, users, waiting, checked, answers, sentBack, restarts };
 		};
 
 		test('between two steps: the next step has it, as words of the user', async () => {
 			const r = await talk([look, look, { text: 'Two mice.' }], { 0: 'Make it two' });
-			assert.deepStrictEqual([r.users, r.result.finalText, r.result.stopReason, r.sentBack, r.restarts], [[['GOAL'], ['GOAL', 'Make it two'], ['GOAL', 'Make it two']], 'Two mice.', 'done', 0, 1]);
+			assert.deepStrictEqual([r.users, r.result.finalText, r.result.stopReason, r.sentBack, r.restarts, r.answers], [[['GOAL'], ['GOAL', 'Make it two'], ['GOAL', 'Make it two']], 'Two mice.', 'done', 0, 1, [undefined]]);
 		});
 
-		test('while the answer is written: the run goes on, and only the next answer is checked', async () => {
+		test('while the answer is written: the caller gets that answer, the run goes on, and the next answer is checked', async () => {
 			const r = await talk([look, { text: 'One mouse.' }, { text: 'Two mice.' }], { 1: 'Make it two' });
-			assert.deepStrictEqual([r.users[2], r.checked, r.result.finalText, r.result.steps, r.sentBack], [['GOAL', 'Make it two'], ['Two mice.'], 'Two mice.', 3, 0]);
+			assert.deepStrictEqual([r.users[2], r.checked, r.result.finalText, r.result.steps, r.sentBack, r.answers], [['GOAL', 'Make it two'], ['Two mice.'], 'Two mice.', 3, 0, ['One mouse.']]);
+		});
+
+		test('the tools go off with the next step: the words stay with the caller', async () => {
+			const r = await talk([look, { text: 'One mouse.' }], { 1: 'Make it two' }, { maxSteps: 5, longRun: { wrapUp: { fraction: 1, reserveSteps: 0, toolsOffAtStepsLeft: 3 } } });
+			assert.deepStrictEqual([r.waiting, r.result.finalText], [['Make it two'], 'One mouse.']);
 		});
 
 		test('no step is left: the words stay with the caller', async () => {

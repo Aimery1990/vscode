@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { hasWords, isStopWord, saidBlock, splitAtSaid, withAddedWords, workNotChecked } from '../../common/agentCentralTalk.js';
+import { EarlierAnswers, hasWords, isStopWord, saidBlock, splitAtSaid, withAddedWords, workNotChecked } from '../../common/agentCentralTalk.js';
 
 suite('CI-339 talking with Agent Central', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -30,6 +30,16 @@ suite('CI-339 talking with Agent Central', () => {
 	test('a check reads the request with what was added', () => {
 		assert.strictEqual(withAddedWords('One mouse', []), 'One mouse');
 		assert.match(withAddedWords('One mouse', ['Two', 'Blue']), /^One mouse\n\nThe user added this[^]*\n- Two\n- Blue$/);
+	});
+
+	test('an answer the user spoke after is checked with the last one, until it was sent back for what is wrong in it', () => {
+		const earlier = new EarlierAnswers();
+		assert.strictEqual(earlier.with('12'), '12');
+		[undefined, ' ', '12 are open.', 'I changed the file.'].forEach(t => earlier.add(t));
+		assert.strictEqual(earlier.with('21 are done.'), '12 are open.\n\nI changed the file.\n\n21 are done.');
+		assert.strictEqual(earlier.with(''), '');
+		earlier.drop(t => t.includes('changed'));
+		assert.strictEqual(earlier.with('21 are done.'), '12 are open.\n\n21 are done.');
 	});
 
 	test('work nobody looks at again is named, a click on a web page is not', () => {
