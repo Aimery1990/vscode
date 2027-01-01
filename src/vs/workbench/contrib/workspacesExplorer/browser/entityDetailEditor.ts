@@ -9266,12 +9266,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			this._notificationService.status(`Running Ticket '${ticketId}'...`, { hideAfter: 3000 });
 			const result = await runtimeService.runTicket({
 				workspaceUri: wsUri,
-				ticketIdOrPath: {
-					ticketId: ticketId,
-					ticketName: this._entityName || ticketId,
-					entityUri: this._entityUri?.toString(),
-					path: (this._ticketFileUri || this._entityUri)?.toString()
-				},
+				// TS2322: ticketIdOrPath is a string; the ticket's own folder URI names it exactly, the ID is the fallback
+				ticketIdOrPath: this._entityUri?.toString() || ticketId,
 				// CI-74: recorded in last_run.json (information only)
 				runBy: 'User',
 				onStepStart: (info) => {
