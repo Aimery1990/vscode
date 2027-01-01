@@ -802,7 +802,8 @@ Provider Select & Searchable Model Picker Styles
 	bottom: calc(100% + 8px);
 	left: 0;
 	width: 280px;
-	max-height: 280px;
+	/* a fixed height: unfolding a provider never moves the headings (UI-273) */
+	height: min(400px, 60vh);
 	background: #1e1e24;
 	border: 1px solid rgba(255, 255, 255, 0.15);
 	border-radius: 8px;
@@ -2935,17 +2936,55 @@ Streaming & Markdown Output Styles
 	bottom: calc(100% + 6px);
 }
 
-/* the merged key + model list: a heading per key */
+/* the merged key + model list: a heading per key, which folds and unfolds its models (UI-273) */
 .centered-chat-model-group {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
+	flex: none;
 	gap: 6px;
-	padding: 6px 10px 2px;
-	font-size: 10.5px;
+	padding: 6px 8px;
+	border-radius: 5px;
+	font-size: 11.5px;
 	font-weight: 600;
-	opacity: 0.8;
-	text-transform: none;
+	cursor: pointer;
+}
+
+.centered-chat-model-group:hover {
+	background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.08));
+}
+
+.centered-chat-model-group:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.centered-chat-model-group > .codicon {
+	flex: none;
+	font-size: 14px;
+}
+
+.centered-chat-model-group > .centered-chat-model-provider-badge {
+	flex: none;
+}
+
+/* the model in use, while its provider is folded */
+.centered-chat-model-group-current {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-align: right;
+	font-weight: 400;
+	color: var(--vscode-textLink-foreground);
+}
+
+.centered-chat-model-group-models {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: 2px;
+	padding-left: 14px;
 }
 
 .centered-chat-model-group-name {

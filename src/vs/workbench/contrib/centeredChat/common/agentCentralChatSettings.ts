@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isNonChatModelId } from '../../agentsManager/common/agentsManager.js';
+
 /*
  * UI-201 (ANYAG-0959): two settings of each Agent Central chat that the computer and AnyAgent Web share:
  * - its model: the provider (a key in AI LLM Providers) and the model, the same list as the computer's model picker;
@@ -22,10 +24,13 @@ export interface IChatModelCredential {
 	readonly isEnabled?: boolean;
 }
 
-/** The models of a key, as the computer's model picker lists them (its fetched list, else the provider's usual ones). */
+/**
+ * The models of a key, as the computer's model picker lists them (its fetched list, else the provider's usual ones).
+ * UI-273: without those that cannot chat (speech, images, embeddings): a chat with whisper-1 can only fail.
+ */
 export function modelsOfCredential(cred: IChatModelCredential): string[] {
 	if (cred.cachedModels && cred.cachedModels.length > 0) {
-		return [...cred.cachedModels];
+		return cred.cachedModels.filter(m => !isNonChatModelId(m));
 	}
 	switch (cred.providerId) {
 		case 'gemini': return ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'];
@@ -51,7 +56,7 @@ export interface IWebChatModels {
 export function webChatModels(creds: readonly IChatModelCredential[], current: IChatModelChoice | undefined): IWebChatModels {
 	const enabled = creds.filter(c => c.isEnabled !== false);
 	return {
-		providers: enabled.map(c => ({ credential_id: c.id, name: c.name, provider: c.providerId, models: modelsOfCredential(c) })),
+		providers: enabled.map(c => ({ credential_id: c.id, name: c.name, provider: c.providerId, models: modelsOfCredential(c) })).filter(p => p.models.length > 0),
 		...(current ? { current: { credential_id: current.credentialId, model_id: current.modelId } } : {})
 	};
 }
@@ -98,7 +103,8 @@ export interface IChatDefaultModel {
  * website's chip and the website's sending (so the model a chat shows is the model it sends with):
  * 1. the chat's own model (kept with the chat), when its key and model still exist;
  * 2. else the model chosen last in the picker (the one a new chat starts with), when it still exists;
- * 3. else that key's Default Model or its first model, when the key still exists;
+ * 3. else that key's Default Model or its first model, when the key still exists (UI-273: not when the chosen one was no
+ *    chat model, e.g. whisper-1: nobody chose this key for a chat);
  * 4. else the Default Model (its key; the model, else the key's first model);
  * 5. else the first enabled key's first model; undefined when no key is set up.
  */
@@ -114,8 +120,8 @@ export function resolveChatModel(own: IChatModelChoice | undefined, creds: reado
 		const model = matchesDefault(c) && models.includes(defaultModel!.modelId) ? defaultModel!.modelId : models[0];
 		return model ? { credentialId: c.id, modelId: model } : undefined;
 	};
-	const picked = lastPicked ? enabled.find(c => c.id === lastPicked.credentialId) : undefined;
-	const cred = picked ?? enabled.find(matchesDefault) ?? enabled[0];
+	const picked = lastPicked && !isNonChatModelId(lastPicked.modelId) ? enabled.find(c => c.id === lastPicked.credentialId) : undefined;
+	const cred = [picked, enabled.find(matchesDefault), ...enabled].find(c => c && modelsOfCredential(c).length > 0);
 	return cred ? firstOf(cred) : undefined;
 }
 

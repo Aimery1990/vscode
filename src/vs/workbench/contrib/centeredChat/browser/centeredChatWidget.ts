@@ -10,7 +10,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
-import { IAgentCredentialService, IAgentCredential, getDefaultBaseUrl, isOpenAICompatibleProvider, resolveDefaultModelId } from '../../../contrib/agentsManager/common/agentsManager.js';
+import { IAgentCredentialService, IAgentCredential, getDefaultBaseUrl, isNonChatModelId, isOpenAICompatibleProvider, resolveDefaultModelId } from '../../../contrib/agentsManager/common/agentsManager.js';
 import { INotificationHandle, INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -5223,6 +5223,12 @@ export class CenteredChatWidget extends Disposable {
 			optConfig.textContent = 'Configure API Keys...';
 			this.providerSelect.appendChild(optConfig);
 
+			// UI-273: older versions let a speech model be picked here (whisper-1): start again on the Default Model
+			if (this.activeModelId && isNonChatModelId(this.activeModelId)) {
+				this.activeCredentialId = '';
+				this.activeModelId = '';
+			}
+
 			// Match previously selected credential
 			const matchedCred = this.availableCredentials.find(c => c.id === this.activeCredentialId);
 			if (matchedCred) {
@@ -5369,6 +5375,8 @@ export class CenteredChatWidget extends Disposable {
 	/**
 	 * The model picker's list. UI-201: one picker for the key and the model: every key of AI LLM Providers with its
 	 * models (a heading per key), filtered by the search; picking a model of another key switches to that key too.
+	 * UI-273: the models of a key are folded away until its heading is clicked; the heading of the key in use names the
+	 * model in use. A search shows what it found unfolded.
 	 */
 	private renderModelList(filterText: string): void {
 		if (!this.modelListContainer) { return; }
@@ -5381,13 +5389,39 @@ export class CenteredChatWidget extends Disposable {
 			if (!models.length) {
 				continue;
 			}
-			const head = append(this.modelListContainer, $('.centered-chat-model-group', { 'data-credential': cred.id }));
-			append(head, $('span.centered-chat-model-group-name', undefined, cred.name));
+			const inUse = cred.id === this.activeCredentialId && models.includes(this.activeModelId);
+			const head = append(this.modelListContainer, $('.centered-chat-model-group', { 'data-credential': cred.id, role: 'button', tabindex: '0' }));
+			const chevron = append(head, $('span.codicon', { 'aria-hidden': 'true' }));
+			append(head, $('span.centered-chat-model-group-name', { title: cred.name }, cred.name));
+			const current = append(head, $('span.centered-chat-model-group-current', inUse ? { title: `Model of this chat: ${this.activeModelId}` } : undefined, inUse ? this.activeModelId : ''));
 			append(head, $('span.centered-chat-model-provider-badge', undefined, cred.providerId.toUpperCase()));
+			const body = append(this.modelListContainer, $('.centered-chat-model-group-models'));
+			const unfold = (open: boolean) => {
+				body.style.display = open ? '' : 'none';
+				chevron.classList.toggle('codicon-chevron-down', open);
+				chevron.classList.toggle('codicon-chevron-right', !open);
+				head.setAttribute('aria-expanded', String(open));
+				current.style.visibility = open ? 'hidden' : '';
+			};
+			unfold(!!query);
+			const toggle = (e: Event) => {
+				e.stopPropagation();
+				e.preventDefault();
+				unfold(body.style.display === 'none');
+			};
+			this.modelListDisposables.add(addDisposableListener(head, 'click', toggle));
+			this.modelListDisposables.add(addDisposableListener(head, 'keydown', (e: KeyboardEvent) => {
+				if (e.key === 'Enter' || e.key === ' ') {
+					toggle(e);
+				} else if (e.key === 'Escape') {
+					e.stopPropagation();
+					this.closeModelDropdown();
+				}
+			}));
 			for (const model of models) {
 				shown++;
 				const active = cred.id === this.activeCredentialId && model === this.activeModelId;
-				const item = append(this.modelListContainer, $('.centered-chat-model-item', { 'data-credential': cred.id, 'data-model': model, title: `${model} (${cred.name})` }));
+				const item = append(body, $('.centered-chat-model-item', { 'data-credential': cred.id, 'data-model': model, title: `${model} (${cred.name})` }));
 				item.classList.toggle('is-active', active);
 				const left = append(item, $('.centered-chat-model-item-left'));
 				append(left, $('.centered-chat-model-name', undefined, model));

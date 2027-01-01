@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IChatModelCredential, resolveChatModel, sameChatModel, webChatModels } from '../../common/agentCentralChatSettings.js';
+import { IChatModelCredential, modelsOfCredential, resolveChatModel, sameChatModel, webChatModels } from '../../common/agentCentralChatSettings.js';
 
 const cheap: IChatModelCredential = { id: 'k1', name: 'Cheap key', providerId: 'openai', cachedModels: ['cheap-a', 'cheap-b'] };
 const paid: IChatModelCredential = { id: 'k2', name: 'Paid key', providerId: 'anthropic', cachedModels: ['paid-x', 'paid-y'] };
@@ -32,6 +32,21 @@ suite('Agent Central: one rule for the model of a chat (CI-240)', () => {
 		assert.deepStrictEqual(resolveChatModel(undefined, creds, { credentialId: 'k2', modelId: 'gone' }, { credentialId: 'k2', modelId: 'paid-y' }), { credentialId: 'k2', modelId: 'paid-y' });
 		assert.deepStrictEqual(resolveChatModel(undefined, creds, { credentialId: 'k2', modelId: 'gone' }, undefined), { credentialId: 'k2', modelId: 'paid-x' });
 		assert.strictEqual(resolveChatModel(undefined, [off], undefined, undefined), undefined);
+	});
+
+	test('UI-273: a speech model is not offered, and a chat that has one goes on with the Default Model', () => {
+		const openai: IChatModelCredential = { id: 'k4', name: 'OpenAI', providerId: 'openai', cachedModels: ['tts-1', 'gpt-5.4', 'whisper-1', 'text-embedding-3-small'] };
+		const speech: IChatModelCredential = { id: 'k5', name: 'Speech only', providerId: 'custom', cachedModels: ['whisper-large-v3-turbo'] };
+		const whisper = { credentialId: 'k4', modelId: 'whisper-1' };
+		assert.deepStrictEqual([
+			modelsOfCredential(openai), modelsOfCredential(speech),
+			webChatModels([openai, speech], undefined).providers.map(p => p.name),
+			resolveChatModel(whisper, [speech, openai, cheap], whisper, { credentialId: 'k1', modelId: 'cheap-b' }),
+			resolveChatModel(whisper, [speech, openai, cheap], whisper, undefined),
+			resolveChatModel(undefined, [speech], undefined, undefined)
+		], [
+			['gpt-5.4'], [], ['OpenAI'], { credentialId: 'k1', modelId: 'cheap-b' }, { credentialId: 'k4', modelId: 'gpt-5.4' }, undefined
+		]);
 	});
 
 	test('the website gets the same model as "current" that the computer sends with', () => {

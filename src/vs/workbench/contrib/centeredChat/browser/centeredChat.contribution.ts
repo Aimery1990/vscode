@@ -17,7 +17,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { CenteredChatWidget, ICenteredChatOpenContext } from './centeredChatWidget.js';
 import './agentCentralToolsDev.contribution.js';
 import './agentFocusService.js';
-import './agentCentralSideView.js';
+import { openAgentCentralSideView } from './agentCentralSideView.js';
 import './builtInChatSwitch.js';
 import './agentMemoryService.js';
 import './agentMemoryTools.js';
@@ -31,7 +31,7 @@ import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hover
 import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
-import { Emitter } from '../../../../base/common/event.js';
+import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AGENT_CENTRAL_WEB_CHAT_TRY_AGAIN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
 import { IWebChatAttachment } from '../common/agentCentralWebAttachments.js';
 import { IWebSteps, IWebStepsRequest } from '../../aiAgent/common/webSteps.js';
@@ -64,9 +64,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	}
 });
 
-// Decoupled communication event for title bar click triggers
-const onToggleCenteredChat = new Emitter<ICenteredChatOpenContext | undefined>();
-
 class ToggleCenteredChatAction extends Action2 {
 	constructor() {
 		super({
@@ -81,8 +78,9 @@ class ToggleCenteredChatAction extends Action2 {
 		});
 	}
 
-	run(accessor: ServicesAccessor, context?: ICenteredChatOpenContext): void {
-		onToggleCenteredChat.fire(context);
+	/** UI-274: always the panel in the right side bar; the window that floats in the middle is not offered for now. */
+	async run(accessor: ServicesAccessor, context?: ICenteredChatOpenContext): Promise<void> {
+		await openAgentCentralSideView(accessor.get(IViewsService), context);
 	}
 }
 
@@ -225,11 +223,6 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 				}
 			}));
 		}
-
-		// Subscribe to the menu click event triggers
-		this._register(onToggleCenteredChat.event((context) => {
-			this.widget.toggle(context);
-		}));
 
 		// ANYAG-0573: AnyAgent Web chats through Agent Central (internal commands, not in the Command Palette)
 		// UI-193: `attachments` were checked by the web connector (parseWebChatAttachments)
