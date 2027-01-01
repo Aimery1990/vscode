@@ -38,6 +38,7 @@ function audioFileNameFor(blob: Blob): string {
 /** Subset of an OpenAI-compatible `verbose_json` / `diarized_json` transcription response. */
 interface IOpenAITimedTranscriptionResponse {
 	text?: string;
+	language?: string;
 	segments?: Array<{ start?: number; end?: number; text?: string }>;
 }
 
@@ -923,7 +924,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 				return { segments: text ? [{ start: 0, end: clipSeconds, text }] : [], text, error: res.error, modelUsed: model.name };
 			}
 			if (plan.strategy === 'native') {
-				return await this._transcribeTimedOpenAICompatible(audio, clipSeconds, model, apiKey, token);
+				return await this._transcribeTimedOpenAICompatible(audio, clipSeconds, model, apiKey, token, options.prompt);
 			}
 			if (model.provider === 'gemini') {
 				return await this._transcribeTimedGemini(audio, clipSeconds, model, apiKey || '', token);
@@ -938,7 +939,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 	}
 
 	/** OpenAI `whisper-1` (verbose_json + segment granularity), `*-diarize` (diarized_json) or any OpenAI-compatible endpoint. */
-	private async _transcribeTimedOpenAICompatible(audio: Blob, clipSeconds: number, model: IVoiceModel, apiKey: string | undefined, token: CancellationToken): Promise<ITimedTranscribeResult> {
+	private async _transcribeTimedOpenAICompatible(audio: Blob, clipSeconds: number, model: IVoiceModel, apiKey: string | undefined, token: CancellationToken, prompt?: string): Promise<ITimedTranscribeResult> {
 		const endpoint = model.provider === 'custom'
 			? (model.customUrl || 'http://localhost:8000/v1/audio/transcriptions')
 			: (model.customUrl || 'https://api.openai.com/v1').replace(/\/$/, '') + '/audio/transcriptions';
@@ -956,6 +957,9 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 			formData.append('response_format', 'verbose_json');
 			formData.append('timestamp_granularities[]', 'segment');
 			formData.append('temperature', '0');
+			if (prompt) {
+				formData.append('prompt', prompt);
+			}
 		}
 		const headers: Record<string, string> = {};
 		if (apiKey) {
@@ -979,7 +983,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 			if (segments.length === 0 && text) {
 				segments = [{ start: 0, end: clipSeconds, text }];
 			}
-			return { segments, text, modelUsed: model.name };
+			return { segments, text, language: typeof json.language === 'string' ? json.language : undefined, modelUsed: model.name };
 		} finally {
 			listener.dispose();
 		}

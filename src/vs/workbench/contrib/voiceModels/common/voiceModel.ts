@@ -137,6 +137,8 @@ export interface ITimedTranscribeOptions {
 	readonly modelId?: string;
 	/** Language hint such as 'en', 'fr' or 'auto'. */
 	readonly language?: string;
+	/** Text for the style of the transcript; only for OpenAI-compatible endpoints (CI-337). */
+	readonly prompt?: string;
 }
 
 /** The voice model a timed transcription will use. */
@@ -153,6 +155,8 @@ export interface ITimedTranscribeResult {
 	 */
 	readonly segments: ISubtitleSegment[];
 	readonly text: string;
+	/** The language the model heard, when it says so. */
+	readonly language?: string;
 	readonly error?: string;
 	readonly modelUsed?: string;
 }

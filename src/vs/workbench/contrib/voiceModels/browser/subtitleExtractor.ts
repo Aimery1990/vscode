@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { IResolvedTimedModel, ITimedTranscribeOptions, IVoiceModelService } from '../common/voiceModel.js';
-import { distributeSentences, getTimedTranscriptionPlan, ISubtitleSegment, ITimeRange, ITranscribedPiece, joinUnfinishedPieces, normalizeSegments, offsetSegments, snapSegmentsToSpeech } from '../common/subtitles.js';
+import { distributeSentences, getTimedTranscriptionPlan, ISubtitleSegment, ITimeRange, ITranscribedPiece, isBetterPunctuated, joinUnfinishedPieces, lacksPunctuation, normalizeSegments, offsetSegments, punctuatedExample, sentencesOfSegments, snapSegmentsToSpeech } from '../common/subtitles.js';
 import { ASR_SAMPLE_RATE, detectSpeechRegions, encodeWav16, measureLevels, mixToMono, planChunks, planUtterances, resampleLinear, sliceSamples } from '../common/wavAudio.js';
 import { mediaDurationLimitMessage } from '../common/subtitleConfig.js';
 
@@ -102,7 +102,8 @@ export async function extractSubtitles(
 		throw new Error('No speech was detected in the audio.');
 	}
 	const levels = measureLevels(pcm, ASR_SAMPLE_RATE);
-	const pieces = plan.strategy === 'utterances'
+	const isCutAtPauses = plan.strategy === 'utterances' || !!plan.sentences;
+	const pieces = isCutAtPauses
 		? planUtterances(speech, duration, { maxSeconds: plan.maxChunkSeconds }, levels)
 		: planChunks(duration, speech, plan.maxChunkSeconds);
 
@@ -111,7 +112,7 @@ export async function extractSubtitles(
 	for (let i = 0; i < pieces.length; i++) {
 		throwIfCancelled(token);
 		const piece = pieces[i];
-		const label = plan.strategy === 'utterances' ? 'part' : 'chunk';
+		const label = isCutAtPauses ? 'part' : 'chunk';
 		onProgress({ phase: 'transcribing', current: i + 1, total: pieces.length, message: `Transcribing ${label} ${i + 1} of ${pieces.length} with ${model.name}...` });
 		const wav = encodeWav16(sliceSamples(pcm, ASR_SAMPLE_RATE, piece), ASR_SAMPLE_RATE);
 		const blob = new Blob([wav.buffer as ArrayBuffer], { type: 'audio/wav' });
@@ -129,6 +130,19 @@ export async function extractSubtitles(
 			transcribed.push({ range: piece, text: res.text });
 			continue;
 		}
+		if (plan.sentences) {
+			// CI-337: written without punctuation? Once more with an example of it, in the language that was heard.
+			const example = lacksPunctuation(res.text) ? punctuatedExample(options.language && options.language !== 'auto' ? options.language : res.language) : undefined;
+			if (example) {
+				throwIfCancelled(token);
+				const again = await voiceModelService.transcribeTimed(blob, clipSeconds, { ...options, prompt: example }, token);
+				if (!again.error && isBetterPunctuated(res.text, again.text, example)) {
+					res = again;
+				}
+			}
+			all.push(...offsetSegments(res.segments, piece.start));
+			continue;
+		}
 		const localSpeech = shiftRanges(speech, piece);
 		let segs = res.segments;
 		if (plan.strategy === 'llm-json') {
@@ -143,7 +157,7 @@ export async function extractSubtitles(
 	for (const p of joinUnfinishedPieces(transcribed)) {
 		all.push(...distributeSentences(p.text, p.range, speech, undefined, levels));
 	}
-	const segments = normalizeSegments(all, duration);
+	const segments = normalizeSegments(plan.sentences ? sentencesOfSegments(all, speech, levels) : all, duration);
 	onProgress({ phase: 'done', message: `${segments.length} subtitle lines extracted.` });
 	return { segments, duration, model };
 }

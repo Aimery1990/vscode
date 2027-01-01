@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { distributeSentences, endsSentence, findLastStartedSegment, findPauseNear, joinUnfinishedPieces, splitSentences, findSegmentAt, getTimedTranscriptionPlan, mergeChunkSegments, normalizeSegments, parseSubtitleDocument, parseSubtitleJson, parseTimestamp, snapSegmentsToSpeech, toSrt, toTimedText, toVtt } from '../../common/subtitles.js';
+import { distributeSentences, endsSentence, findLastStartedSegment, findPauseNear, joinUnfinishedPieces, splitSentences, findSegmentAt, getTimedTranscriptionPlan, isBetterPunctuated, lacksPunctuation, mergeChunkSegments, punctuatedExample, sentencesOfSegments, normalizeSegments, parseSubtitleDocument, parseSubtitleJson, parseTimestamp, snapSegmentsToSpeech, toSrt, toTimedText, toVtt } from '../../common/subtitles.js';
 import { buildDictationUnits, diffWords, findUnitAt, normalizeWord } from '../../common/dictation.js';
 import { decodeWav16, detectSpeechRegions, encodeWav16, measureLevels, mixToMono, planChunks, planUtterances, resampleLinear } from '../../common/wavAudio.js';
 
@@ -95,6 +95,25 @@ suite('Media subtitles - parsing and timing', () => {
 		// a piece without text ends the join; the last unfinished piece is kept; the join stops at maxSeconds
 		assert.deepStrictEqual(joinUnfinishedPieces([p(0, 5, 'one'), p(5, 6, ' '), p(6, 9, 'two')]), [p(0, 5, 'one'), p(6, 9, 'two')]);
 		assert.deepStrictEqual(joinUnfinishedPieces([p(0, 40, 'no'), p(40, 70, 'punctuation'), p(70, 80, 'here')], 60), [p(0, 70, 'no punctuation'), p(70, 80, 'here')]);
+	});
+
+	test('an own Whisper server: one sentence per line, asked again when the punctuation is missing (CI-337)', () => {
+		const seg = (start: number, end: number, text: string) => ({ start, end, text });
+		// joined in the middle of a sentence, cut between two, a heading and a pause stay borders; the model's times stay
+		assert.deepStrictEqual(sentencesOfSegments([
+			seg(0, 2, 'Listening Test Instructions'), seg(2, 5, 'They get together in a room'), seg(5, 7, 'to talk.'), seg(8, 9, 'This is Brenda.'),
+			seg(10, 11, 'And then'), seg(13, 14, 'nothing'), seg(20, 24, 'Is it you? Yes, me.')
+		], [{ start: 0, end: 11 }, { start: 13, end: 14 }, { start: 20, end: 22 }, { start: 22.5, end: 24 }]), [
+			seg(0, 2, 'Listening Test Instructions'), seg(2, 7, 'They get together in a room to talk.'), seg(8, 9, 'This is Brenda.'),
+			seg(10, 11, 'And then'), seg(13, 14, 'nothing'), seg(20, 22, 'Is it you?'), seg(22.5, 24, 'Yes, me.')
+		]);
+		const bare = 'for one of them this is brenda this is larry this is tom';
+		assert.deepStrictEqual([bare, 'This is Brenda. This is Larry.', 'Thank you', `${'word '.repeat(40)}end.`].map(lacksPunctuation), [true, false, false, true]);
+		const example = punctuatedExample('en')!;
+		assert.strictEqual(isBetterPunctuated(bare, 'For one of them. This is Brenda. This is Larry. This is Tom.', example), true);
+		assert.strictEqual(isBetterPunctuated(bare, `${example} This is Brenda.`, example), false);
+		assert.strictEqual(isBetterPunctuated(bare, 'This is.', example), false);
+		assert.deepStrictEqual([punctuatedExample('french'), punctuatedExample('fr-CA') === punctuatedExample('fr'), punctuatedExample('xx')], [punctuatedExample('fr'), true, undefined]);
 	});
 
 	test('find helpers', () => {

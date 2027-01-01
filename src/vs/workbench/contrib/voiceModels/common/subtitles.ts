@@ -55,6 +55,8 @@ export interface ITimedTranscriptionPlan {
 	readonly strategy: TimedTranscriptionStrategy;
 	/** Longest audio sent in one request, in seconds. */
 	readonly maxChunkSeconds: number;
+	/** `native` only: the audio is cut at pauses, and the model's segments are cut and joined into sentences (CI-337). */
+	readonly sentences?: boolean;
 }
 
 /** Chooses the timestamp strategy for a provider / model id. */
@@ -69,7 +71,9 @@ export function getTimedTranscriptionPlan(provider: string, modelId: string): IT
 			// gpt-4o(-mini)-transcribe and newer text-only models do not return timestamps (25 MB per request).
 			return { strategy: 'utterances', maxChunkSeconds: 30 };
 		case 'custom':
-			return { strategy: 'native', maxChunkSeconds: 600 };
+			// An own server, mostly Whisper. It writes on in the style of its own text before, so once it leaves out
+			// punctuation it does so to the end of the request, and its segments then begin and end anywhere (CI-337).
+			return { strategy: 'native', maxChunkSeconds: 30, sentences: true };
 		case 'aliyun':
 			if (model.includes('asr')) {
 				// qwen3-asr-flash(-us) returns text only (no timestamps in the US region). One request takes up to
@@ -379,6 +383,67 @@ export function joinUnfinishedPieces(pieces: readonly ITranscribedPiece[], maxSe
 		out.push(pending);
 	}
 	return out;
+}
+
+/** An example in each language: Whisper writes in the style of the text it is given before the audio (CI-337). */
+const PUNCTUATED_EXAMPLES: readonly (readonly [codes: readonly string[], text: string])[] = [
+	[['en', 'english'], 'Hello, everyone. Welcome back! How are you today? I am fine, thank you.'],
+	[['fr', 'french'], 'Bonjour à tous. Bienvenue ! Comment allez-vous ? Je vais bien, merci.'],
+	[['es', 'spanish'], 'Hola a todos. ¡Bienvenidos! ¿Cómo están? Estoy bien, gracias.'],
+	[['de', 'german'], 'Hallo zusammen. Willkommen! Wie geht es Ihnen? Mir geht es gut, danke.'],
+	[['it', 'italian'], 'Ciao a tutti. Benvenuti! Come state? Sto bene, grazie.'],
+	[['pt', 'portuguese'], 'Olá a todos. Bem-vindos! Como estão? Estou bem, obrigado.'],
+	[['zh', 'chinese'], '大家好。欢迎回来！你们今天好吗？我很好，谢谢。'],
+	[['ja', 'japanese'], '皆さん、こんにちは。お元気ですか？はい、元気です。'],
+];
+
+export function punctuatedExample(language: string | undefined): string | undefined {
+	const code = (language || '').toLowerCase().split(/[-_]/)[0];
+	return PUNCTUATED_EXAMPLES.find(([codes]) => codes.includes(code))?.[1];
+}
+
+/** About how many words of `text` stand in a stretch without the end of a sentence (the longest one). */
+function longestRunOfWords(text: string): number {
+	return Math.max(0, ...splitSentences(text).map(s => CJK_EDGE.test(s) ? s.length / 2 : s.split(' ').length));
+}
+
+/** True when a model left out the punctuation, at least in a long part of the text (CI-337). */
+export function lacksPunctuation(text: string): boolean {
+	const t = cleanSubtitleText(text);
+	return longestRunOfWords(t) > 35 || (longestRunOfWords(t) >= 8 && !splitSentences(t).some(endsSentence));
+}
+
+/** Of two texts of the same audio: whether `again`, asked for with an example, is the better one. */
+export function isBetterPunctuated(first: string, again: string, example: string): boolean {
+	const words = (t: string) => cleanSubtitleText(t).length;
+	return !cleanSubtitleText(again).includes(splitSentences(example)[0]) // the example came back as if it had been said
+		&& words(again) >= words(first) * 0.8 && words(again) <= words(first) * 1.3 && longestRunOfWords(again) < longestRunOfWords(first);
+}
+
+/** A segment that goes on in the next one: no end of a sentence, no pause between them, and no heading before a new sentence. */
+function goesOn(a: ITranscribedPiece, b: ITranscribedPiece): boolean {
+	const isCapital = (word: string | undefined) => !!word && /^\p{Lu}/u.test(word);
+	const last = a.text.split(' ').pop();
+	return !endsSentence(a.text) && b.range.start - a.range.end < 1 && !(isCapital(b.text) && isCapital(last));
+}
+
+/**
+ * One line per sentence from a model's own timed segments (CI-337): segments that stop in the middle of a sentence are
+ * joined, those with several sentences are cut at the pauses. The model's times stay wherever a segment begins a sentence.
+ */
+export function sentencesOfSegments(segments: readonly ISubtitleSegment[], speech: readonly ITimeRange[], levels?: IAudioLevels, maxSeconds = 20): ISubtitleSegment[] {
+	const joined: ITranscribedPiece[] = [];
+	for (const s of segments) {
+		const cur: ITranscribedPiece = { range: { start: s.start, end: s.end }, text: cleanSubtitleText(s.text) };
+		const prev = joined[joined.length - 1];
+		if (prev && goesOn(prev, cur) && cur.range.end - prev.range.start <= maxSeconds) {
+			const glue = CJK_EDGE.test(prev.text.slice(-1)) || CJK_EDGE.test(cur.text[0]) ? '' : ' ';
+			joined[joined.length - 1] = { range: { start: prev.range.start, end: cur.range.end }, text: prev.text + glue + cur.text };
+		} else if (cur.text) {
+			joined.push(cur);
+		}
+	}
+	return joined.flatMap(p => distributeSentences(p.text, p.range, speech, undefined, levels));
 }
 
 /**
