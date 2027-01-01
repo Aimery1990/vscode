@@ -207,6 +207,10 @@
 	pointer-events: none;
 }
 
+.workspace-git-step.with-tree > :not(.workspace-git-tree) {
+	display: none;
+}
+
 .workspace-git-intro {
 	font-size: 12px;
 	line-height: 1.5;

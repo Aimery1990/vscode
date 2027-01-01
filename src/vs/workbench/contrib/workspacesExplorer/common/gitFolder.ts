@@ -8,13 +8,13 @@ import { dirname, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { checkGitRemote, explainGitFailure, gitInputProblem, gitOwnText, GitReportError, publicGitUrl, runGit } from './gitRemote.js';
+import { checkGitRemote, explainGitFailure, gitInputProblem, gitOwnText, GitReportError, GIT_REMOTE_ENV, IGitLog, publicGitUrl, runGit } from './gitRemote.js';
 
 /** A clone may take long; it is stopped by the dialog's Cancel. */
-const CLONE_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+export const CLONE_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const LOCAL_TIMEOUT_MS = 20_000;
 /** The Finder writes this file into a folder it shows; a folder with nothing else counts as empty. */
-const FINDER_FILE = '.DS_Store';
+export const FINDER_FILE = '.DS_Store';
 
 /** The folder name of a new workspace. */
 export function workspaceFolderName(name: string): string {
@@ -103,12 +103,19 @@ export async function filesInTheWay(fileService: IFileService, folder: URI): Pro
 	return WORKSPACE_FILES.filter((_, i) => found[i]).map(name => `.agents/${name}`);
 }
 
+export interface ICloneOptions {
+	readonly log?: IGitLog;
+	readonly env?: Readonly<Record<string, string>>;
+	/** Puts the files there itself (no branch is checked out before). When it fails, the download is undone too. */
+	checkOut?(): Promise<void>;
+}
+
 /**
  * Downloads the repository at `url` into `folder` (on `branch`), which must not exist or be empty. When it fails it
  * throws a {@link GitReportError} (or a CancellationError), and whatever this call has made is gone again; nothing that
  * was there before is touched.
  */
-export async function cloneRepository(fileService: IFileService, git: ILocalGitService, folder: URI, url: string, branch?: string, token?: CancellationToken): Promise<void> {
+export async function cloneRepository(fileService: IFileService, git: ILocalGitService, folder: URI, url: string, branch?: string, token?: CancellationToken, options: ICloneOptions = {}): Promise<void> {
 	const problem = gitInputProblem(url, branch);
 	if (problem) {
 		throw new GitReportError({ kind: 'failed', text: problem });
@@ -118,14 +125,14 @@ export async function cloneRepository(fileService: IFileService, git: ILocalGitS
 	}
 	const path = folder.fsPath;
 	const run = async (args: readonly string[], failure: string, cwd?: string, timeoutMs = LOCAL_TIMEOUT_MS) => {
-		const result = await runGit(git, args, timeoutMs, token, cwd);
+		const result = await runGit(git, args, timeoutMs, token, cwd, undefined, options.env ?? GIT_REMOTE_ENV, options.log);
 		if (result.exitCode !== 0 || result.timedOut) {
 			throw new GitReportError({ kind: 'failed', text: explainGitFailure(result, failure), raw: gitOwnText(result, url) });
 		}
 	};
 
 	// Asked first: a wrong address or branch is known before anything is made
-	const check = await checkGitRemote(git, url, branch, token);
+	const check = await checkGitRemote(git, url, branch, token, options.log, options.env);
 	if (check.kind === 'failed') {
 		throw new GitReportError(check);
 	}
@@ -159,11 +166,12 @@ export async function cloneRepository(fileService: IFileService, git: ILocalGitS
 		}
 	};
 	try {
-		await run(['clone', ...(branch && !check.empty ? ['--branch', branch] : []), '--', url, path], 'The repository could not be downloaded.', undefined, CLONE_TIMEOUT_MS);
+		await run(['clone', ...(options.log ? ['--progress'] : []), ...(options.checkOut ? ['--no-checkout'] : []), ...(branch && !check.empty ? ['--branch', branch] : []), '--', url, path], 'The repository could not be downloaded.', undefined, CLONE_TIMEOUT_MS);
 		if (branch && check.empty) {
 			// an empty repository has no branch to check out: the first commit goes to the wanted one
 			await run(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], 'The branch could not be set.', path);
 		}
+		await options.checkOut?.();
 	} catch (err) {
 		await undo();
 		throw err;

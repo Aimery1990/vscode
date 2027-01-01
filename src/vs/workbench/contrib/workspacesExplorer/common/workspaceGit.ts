@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IGitReport } from './gitRemote.js';
+import { IGitLog, IGitReport } from './gitRemote.js';
 
 export const IWorkspaceGitService = createDecorator<IWorkspaceGitService>('workspaceGitService');
 
@@ -115,7 +115,8 @@ export interface IGitSetUpResult extends IGitIgnoreFileResult {
 
 export interface IGitUnpushed {
 	readonly branch: string;
-	readonly remote: string;
+	/** undefined: the repository has no remote address yet, see {@link IWorkspaceGitService.connectAndPush}. */
+	readonly remote?: string;
 	/** The address of `remote`, without passwords. */
 	readonly address?: string;
 	/** The server does not know this branch yet; the push connects both. */
@@ -165,6 +166,13 @@ export interface IWorkspaceGitService {
 	getUnpushed(repository: URI): Promise<IGitUnpushed>;
 	/** Pushes all commits of the current branch (git cannot push one folder only). Never forces. */
 	push(repository: URI, token?: CancellationToken): Promise<void>;
+	/**
+	 * For a repository without a remote address: `url` has to be an empty repository; it is saved, and the current branch is
+	 * pushed there. When that does not work the address is not kept. An address that is there already is never changed.
+	 */
+	connectAndPush(repository: URI, url: string, token?: CancellationToken): Promise<void>;
 	/** Takes the new commits of the server; only when nothing has to be merged and no ticket of the workspace runs. The number of commits. */
-	pull(repository: URI, workspace: URI, token?: CancellationToken): Promise<number>;
+	pull(repository: URI, workspace: URI, token?: CancellationToken, log?: IGitLog): Promise<number>;
+	/** Throws when a ticket of the workspace runs: its files must not be changed now. */
+	checkNothingRuns(workspace: URI): void;
 }

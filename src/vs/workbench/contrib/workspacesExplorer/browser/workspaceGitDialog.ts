@@ -5,6 +5,7 @@
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
+import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { GitReportError, IGitReport } from '../common/gitRemote.js';
 import { showGitReport } from './gitRemoteSection.js';
@@ -17,6 +18,8 @@ export interface IGitDialogQuestion {
 	readonly list?: { readonly title: string; readonly lines: readonly { readonly label: string; readonly kind?: string }[] };
 	/** More to fill in, below the text; what is filled in is read by `run`. */
 	form?(parent: HTMLElement): void;
+	/** Something that goes on in the dialog until it is closed; it takes the place of a button. Disposed when the dialog closes. */
+	view?(parent: HTMLElement): IDisposable;
 	/** The button that does it. undefined: there is nothing to do, only Close. */
 	readonly button?: string;
 	/** A text: it is done. A question: there is something to ask first. */
@@ -63,7 +66,9 @@ export function openGitDialog(parent: HTMLElement, options: IGitDialogOptions): 
 	};
 
 	let running: CancellationTokenSource | undefined;
+	let view: IDisposable | undefined;
 	const close = () => {
+		view?.dispose();
 		running?.dispose(true);
 		overlay.remove();
 	};
@@ -112,6 +117,7 @@ export function openGitDialog(parent: HTMLElement, options: IGitDialogOptions): 
 		result.style.display = 'none';
 		append(body, $('.workspace-git-dialog-text', {}, question.text));
 		question.form?.(body);
+		view = question.view?.(body);
 		let message: HTMLTextAreaElement | undefined;
 		if (question.message !== undefined) {
 			append(body, $('label.workspace-git-choice-detail', {}, 'Message:'));

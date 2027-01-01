@@ -23,7 +23,8 @@ import { IGitSetUpOptions } from '../../common/workspaceGit.js';
 import { WorkspaceGitService } from '../../common/workspaceGitService.js';
 
 /** With the real git, on repositories in a temporary folder. */
-suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
+suite('CI-324, CI-325 Add, Commit, Push and Pull', function () {
+	this.timeout(30_000); // (many small git commands)
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let root: string, bare: string, ws: string, other: string, service: WorkspaceGitService, live: Partial<ILiveTicketRun>[];
 
@@ -73,6 +74,18 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 		assert.strictEqual(sh(ws, 'show', '--name-status', '--format=', 'HEAD'), 'M\tb.txt');
 		assert.deepStrictEqual([(await service.commit(uri(), uri(), 'staged')).files, (await service.commit(uri(), uri(), 'rest')).files], [1, 2]);
 		assert.deepStrictEqual([sh(ws, 'status', '--porcelain'), (await service.getChanges(uri(), uri())).files, (await refused(service.commit(uri(), uri(), 'x'))).text], ['', [], 'There is nothing to commit here.']);
+	});
+
+	test('a file that was changed to the same size right after the list of files was written is in the commit', async () => {
+		// Git only reads such a file again when the list is not newer than the file: the copy that is committed from must not hide it
+		const then = new Date(2001, 1, 1), index = join(ws, '.git', 'index'); sh(ws, 'config', 'core.trustctime', 'false');
+		for (const name of ['a.txt', 'b.txt']) {
+			fs.utimesSync(join(ws, name), then, then); sh(ws, 'update-index', '--refresh'); fs.utimesSync(index, then, then);
+			put(join(ws, name), 'X'); fs.utimesSync(join(ws, name), then, then);
+			const others = name === 'b.txt'; if (others) { put(join(ws, 'n.txt'), 'new'); }
+			assert.strictEqual((await service.commit(uri(), others ? uri() : uri(name), name)).files, others ? 2 : 1);
+			assert.deepStrictEqual([sh(ws, 'show', `HEAD:${name}`), sh(ws, 'status', '--porcelain'), sh(ws, 'show', '--name-only', '--format=', 'HEAD')], ['X', '', others ? 'b.txt\nn.txt' : 'a.txt']);
+		}
 	});
 
 	test('Add takes the item only; a commit then takes the added files of the item, as they were added, and nothing else', async () => {
@@ -267,9 +280,54 @@ suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
 			assert.deepStrictEqual(await service.getChanges(uri(), uri()), { branch: 'main', files: [{ path: 'b.txt', kind: 'changed' }], otherRepositories: [], withoutCommit: ['T-1'] });
 			await service.commit(uri(), uri(), 'b');
 			assert.deepStrictEqual([inHead(ws), inIndex()], [list, list]);
-			assert.match((await refused(service.push(uri('T-1')))).text, /for example with the name T-1-Shop/);
+			assert.match((await refused(service.push(uri('T-1')))).text, /no remote address/);
 			await service.commit(uri('T-1'), uri('T-1'), 'first'); await service.commit(uri(), uri(), 'record');
 			assert.deepStrictEqual([inHead(ws), fs.existsSync(join(ws, '.gitmodules'))], [['T-1', 'T-2/n.txt', 'a.txt', 'b.txt'], false]);
+		});
+
+		test('CI-328 an address later: saved with the first push only; the next upper commit has it, even when nothing else has changed', async () => {
+			ticket(); await setUp('T-1'); await service.commit(uri(), uri(), 'record');
+			const shop = blankServer('later.git'), address = () => spawnSync('git', ['remote', '-v'], { cwd: join(ws, 'T-1'), encoding: 'utf8' }).stdout;
+			assert.deepStrictEqual(await service.getUnpushed(uri('T-1')), { branch: 'main', remote: undefined, address: undefined, newBranch: true, count: 1, subjects: ['First commit'], uncommitted: 0 });
+			const connect = (url: string, token?: CancellationToken) => service.connectAndPush(uri('T-1'), url, token);
+			// refused, not there, no address, refused by the server, cancelled: no address is kept
+			const main = sh(bare, 'rev-parse', 'main');
+			assert.match((await refused(connect(bare))).text, /has files already/);
+			assert.ok((await refused(connect(join(root, 'missing.git')))).raw);
+			assert.match((await refused(connect(''))).text, /Fill in/);
+			const hook = join(shop, 'hooks', 'pre-receive'); put(hook, '#!/bin/sh\nexit 1\n'); fs.chmodSync(hook, 0o755);
+			assert.match((await refused(connect(shop))).text, /refused the push/);
+			put(hook, '#!/bin/sh\nsleep 3\nexit 1\n');
+			const source = new CancellationTokenSource(), running = connect(shop, source.token);
+			for (let i = 0; i < 200 && !address(); i++) { await new Promise(r => setTimeout(r, 20)); }
+			source.cancel(); await assert.rejects(running, isCancellationError); source.dispose();
+			assert.deepStrictEqual([address(), sh(bare, 'rev-parse', 'main'), (await service.getChanges(uri(), uri())).files], ['', main, []]);
+			fs.rmSync(hook);
+			await connect(shop);
+			assert.deepStrictEqual([inHead(shop, 'main').length, (await service.getUnpushed(uri('T-1'))).count, sh(join(ws, 'T-1'), 'rev-parse', '--abbrev-ref', '@{u}')], [4, 0, 'origin/main']);
+			// an address that is there is never changed
+			assert.match((await refused(connect(blankServer('other.git')))).text, /address already/);
+			assert.ok(address().includes(shop));
+			// the upper one
+			assert.deepStrictEqual((await service.getChanges(uri(), uri())).files, [{ path: '.gitmodules', kind: 'new' }]);
+			assert.strictEqual((await service.add(uri(), uri())).files, 1);
+			assert.strictEqual((await service.add(uri(), uri())).before, 1);
+			sh(ws, 'reset', '-q'); fs.rmSync(join(ws, '.gitmodules'));
+			await service.commit(uri(), uri(), 'address'); await service.push(uri());
+			assert.deepStrictEqual([sh(ws, 'show', '--name-only', '--format=', 'HEAD'), sh(ws, 'status', '--porcelain'), (await service.getChanges(uri(), uri())).files], ['.gitmodules', '', []]);
+			sh(root, '-c', 'protocol.file.allow=always', 'clone', '-q', '--recurse-submodules', bare, join(root, 'theirs2'));
+			assert.deepStrictEqual(disk(join(root, 'theirs2', 'T-1')), disk(join(ws, 'T-1')));
+		});
+
+		test('CI-328 the push arrives although it is cancelled: the address is kept, so that it can go on', async () => {
+			ticket(); await setUp('T-1'); const shop = blankServer('arrived.git');
+			const hook = join(shop, 'hooks', 'post-receive'); put(hook, '#!/bin/sh\nsleep 4\n'); fs.chmodSync(hook, 0o755);
+			const source = new CancellationTokenSource(), running = service.connectAndPush(uri('T-1'), shop, source.token);
+			for (let i = 0; i < 300 && spawnSync('git', ['rev-parse', '--verify', '-q', 'main'], { cwd: shop }).status !== 0; i++) { await new Promise(r => setTimeout(r, 20)); }
+			source.cancel(); await assert.rejects(running, isCancellationError); source.dispose();
+			assert.strictEqual(sh(join(ws, 'T-1'), 'remote', 'get-url', 'origin'), shop);
+			await service.push(uri('T-1'));
+			assert.strictEqual((await service.getUnpushed(uri('T-1'))).count, 0);
 		});
 
 		test('what the upper one leaves out never gets into the first commit; run logs are asked for here again', async () => {
