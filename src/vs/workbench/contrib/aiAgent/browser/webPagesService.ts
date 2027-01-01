@@ -16,7 +16,7 @@ import { IBrowserViewWorkbenchService } from '../../browserView/common/browserVi
 import type { INotRun } from '../common/notRun.js';
 import { IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
 import {
-	dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
+	boxText, dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
 	webAddressRequest, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
 import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
@@ -65,6 +65,8 @@ export interface IWebPagesService {
 	run(call: IWebCall): Promise<IWebRun>;
 	/** The answer or the run is over: the AI's arrow goes, and what the user does on the page is no longer the AI's business. */
 	end(key: string): Promise<void>;
+	/** The message boxes that are still open get Cancel; gives what to tell the user about them ('' without any). */
+	closeBoxes(key: string): Promise<string>;
 	/** Whether a chat has a page it works on (then its tools are sent from the start). */
 	hasPage(key: string): boolean;
 	/** Whether a web page is on the screen. */
@@ -101,6 +103,10 @@ interface IWork {
 	holds?: string;
 	/** A step is under way. */
 	inStep?: boolean;
+	/** The tabs whose message boxes wait for the AI. */
+	readonly boxes: Set<string>;
+	/** AnyAgent answered Cancel: what the page sends then is not the user's. */
+	isCancelled?: boolean;
 	/** The part of the window that listens to the pages. */
 	readonly listeners: Map<string, DisposableStore>;
 }
@@ -163,12 +169,28 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		});
 	}
 
+	async closeBoxes(key: string): Promise<string> {
+		const work = this.works.get(key);
+		return work ? (await Promise.all([...work.boxes].map(id => this.closeBox(work, id)))).filter(t => t).join('\n') : '';
+	}
+
+	private async closeBox(work: IWork, id: string): Promise<string> {
+		if (!work.boxes.delete(id)) {
+			return '';
+		}
+		const page = this.about(id);
+		work.isCancelled = true;
+		const message = await this.views.getKnownBrowserViews().get(id)?.model?.holdPageBoxes(false).catch(() => undefined);
+		return message === undefined ? '' : boxText(page, message, 'closed');
+	}
+
 	async end(key: string): Promise<void> {
 		const work = this.works.get(key);
 		if (!work?.active) {
 			return;
 		}
 		work.active = false;
+		await this.closeBoxes(key);
 		// ("Allow once" on a card is for its run, in Agent Central for the chat)
 		work.allowed &&= !work.ofCard;
 		work.touched = false;
@@ -200,7 +222,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	private workOf(key: string): IWork {
 		let work = this.works.get(key);
 		if (!work) {
-			work = { tabs: [], ofUser: new Set(), allowed: false, ofCard: false, active: false, touched: false, mute: false, secrets: new Set(), kinds: new Set(), seen: '', listeners: new Map() };
+			work = { tabs: [], ofUser: new Set(), allowed: false, ofCard: false, active: false, touched: false, mute: false, secrets: new Set(), kinds: new Set(), seen: '', boxes: new Set(), listeners: new Map() };
 			this.works.set(key, work);
 		}
 		return work;
@@ -311,6 +333,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				if (work.tabs.length < 2) {
 					return failed('There is no tab before this one.');
 				}
+				await this.closeBox(work, id);
 				work.tabs.pop();
 				const before = this.pageOf(work);
 				if (!before) {
@@ -334,13 +357,15 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 					return no;
 				}
 			}
-			work.dialog = undefined;
 			work.lastRisk = undefined;
 			if (risk) {
 				work.kinds.add(risk);
 			}
+			const said = boxText(this.about(id), work.dialog!, accept ? 'ok' : 'cancel');
+			work.dialog = undefined;
 			const { result, notSent } = await this.holding(call, work, id, () => this.playwright.replyToDialog(sessionOf(call.key), id, accept, text('text') || undefined));
-			return withNotSent(await this.answer(call, work, id, result.summary), notSent);
+			const after = await this.answer(call, work, id, result.summary);
+			return withNotSent({ ...after, text: `${said}\n${after.text}` }, notSent);
 		}
 
 		// a step on an element of the page
@@ -454,7 +479,8 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		try {
 			const no = await refused(webTookOverRequest(base(), this.about(id)));
 			if (no) {
-				return no;
+				const closed = await this.closeBox(work, id);
+				return closed ? { ...no, text: `${no.text}\n${closed}` } : no;
 			}
 		} finally {
 			work.mute = false;
@@ -532,6 +558,8 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return failed(STOPPED);
 		}
 		await this.noteSecrets(call.key, work, id);
+		work.boxes.add(id);
+		await this.views.getKnownBrowserViews().get(id)?.model?.holdPageBoxes(true).catch(() => undefined);
 		const run = () => this.playwright.invokeFunction(sessionOf(call.key), id, script, args);
 		const { result: r, notSent } = script === STEPS.open ? { result: await this.stoppable(call.token, run()), notSent: undefined } : await this.holding(call, work, id, run);
 		const now = this.pageOf(work);
@@ -562,6 +590,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			work.holds = isHeld ? id : undefined;
 		}
 		work.inStep = true;
+		work.isCancelled = false;
 		let notSent: IWebRun | undefined, asked = false;
 		try {
 			const done = step();
@@ -625,7 +654,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				if (work.inStep) {
 					return;
 				}
-				if (!await end(true)) {
+				if (!await end(!work.isCancelled)) {
 					work.holds = undefined;
 				}
 			}
@@ -653,7 +682,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		const values = work.dialog === undefined ? await this.noteSecrets(call.key, work, id) : [];
 		text = hideSecrets(text, values && [...work.secrets]);
 		work.seen = `${work.seen}\n${text}`.slice(-SEEN_MAX);
-		return { text: fitPage(text) };
+		return { text: work.dialog === undefined ? fitPage(text) : `${boxText(this.about(id), work.dialog, 'open')}\n${fitPage(text)}` };
 	}
 }
 

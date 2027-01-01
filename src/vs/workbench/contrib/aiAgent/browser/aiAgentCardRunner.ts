@@ -2305,6 +2305,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (alone) {
 			notices.push(alone);
 		}
+		// CI-322: a message box of a web page that nobody answered
+		const closedBox = await deps.web?.closeBoxes(input.cardKey);
+		if (closedBox) {
+			notices.push(closedBox);
+		}
 		const notRun = [...new Set(notAllowed)];
 		// CI-257: what the commands of this run left running is closed now, and the run says so
 		const closed = await deps.coding?.endCommands?.();

@@ -512,6 +512,12 @@ export interface IBrowserViewService {
 	captureScreenshot(id: string, options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer>;
 
 	/**
+	 * CI-322: an AI works in the tab now (its message boxes are not shown, the AI answers them) or no longer.
+	 * @returns the text of a message box that was still open and got Cancel
+	 */
+	holdPageBoxes(id: string, on: boolean): Promise<string | undefined>;
+
+	/**
 	 * Focus the browser view
 	 * @param id The browser view identifier
 	 * @param force Whether to force focus even if the view's window is not focused.

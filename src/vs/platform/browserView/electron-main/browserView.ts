@@ -10,6 +10,7 @@ import { VSBuffer } from '../../../base/common/buffer.js';
 import { IBrowserViewBounds, IBrowserViewDevToolsStateEvent, IBrowserViewFocusEvent, IBrowserViewKeyDownEvent, IBrowserViewState, IBrowserViewNavigationEvent, IBrowserViewLoadingEvent, IBrowserViewLoadError, IBrowserViewTitleChangeEvent, IBrowserViewFaviconChangeEvent, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, IBrowserViewFindInPageResult, IBrowserViewVisibilityEvent, browserViewIsolatedWorldId, browserZoomFactors, browserZoomDefaultIndex, IBrowserViewOwner, IBrowserViewOpenOptions, IBrowserViewPermissionRequestEvent } from '../common/browserView.js';
 import { BrowserViewEmulator } from './browserViewEmulator.js';
 import { BrowserViewInspector } from './browserViewInspector.js';
+import { BrowserViewPageBoxes } from './browserViewPageBoxes.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { ICodeWindow, LoadReason } from '../../window/electron-main/window.js';
 import { IAuxiliaryWindowsMainService } from '../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
@@ -91,6 +92,9 @@ export class BrowserView extends Disposable {
 	private readonly _onDidKeyCommand = this._register(new Emitter<IBrowserViewKeyDownEvent>());
 	readonly onDidKeyCommand: Event<IBrowserViewKeyDownEvent> = this._onDidKeyCommand.event;
 
+	/** CI-322: the message boxes of the page while an AI works in it. */
+	readonly pageBoxes: BrowserViewPageBoxes;
+
 	/** CI-322 (AnyAgent): the user pressed a mouse button or a key in the page (not a program). */
 	private readonly _onDidUserInput = this._register(new Emitter<void>());
 	readonly onDidUserInput: Event<void> = this._onDidUserInput.event;
@@ -163,12 +167,19 @@ export class BrowserView extends Disposable {
 		if (!this._ownerWindow) {
 			throw new Error(`Window with ID ${owner.mainWindowId} not found`);
 		}
+		// CI-322: (before the window can go: what an AI left open there is answered)
+		this.pageBoxes = this._register(new BrowserViewPageBoxes(this._view.webContents, this.logService));
+		const windowContents = this._ownerWindow.win?.webContents;
+		if (windowContents) {
+			this._register(Event.fromNodeEventEmitter(windowContents, 'render-process-gone')(() => this.pageBoxes.hold(false)));
+		}
 		this._register(this._ownerWindow.onDidClose(() => this.dispose()));
 		this._register(this._ownerWindow.onWillLoad((e) => {
 			if (e.reason === LoadReason.LOAD) {
 				this.dispose(); // Dispose when switching workspaces.
 			} else if (e.reason === LoadReason.RELOAD) {
 				this.setVisible(false); // Hide when reloading.
+				this.pageBoxes.hold(false);
 			}
 		}));
 
@@ -494,6 +505,7 @@ export class BrowserView extends Disposable {
 		// Roughly based on https://html.spec.whatwg.org/multipage/interaction.html#tracking-user-activation.
 		webContents.on('input-event', (_event, input) => {
 			if ((input.type === 'mouseDown' || input.type === 'rawKeyDown' || input.type === 'keyDown' || input.type === 'touchStart') && !this.debugger.isSendingInput) {
+				this.pageBoxes.userWorks();
 				this._onDidUserInput.fire();
 			}
 			switch (input.type) {

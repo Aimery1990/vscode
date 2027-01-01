@@ -137,13 +137,12 @@ export const HOLD_REQUESTS = `async (page, allowed) => {
 			const r = { route, risk, method, host: at.host, path: at.path };
 			// (sent just before the message box opened; what comes later comes after its answer and waits)
 			if (w.drop || Date.now() - w.boxAt < 300) { w.dropped.push(r); return w.no(route); }
-			// (after a message box that AnyAgent did not answer: the user did)
-			if (w.isBox) { w.isBox = false; w.isOfUser = true; w.at = Date.now(); }
 			w.waiting.push(r);
 		} catch { return w.no(route); }
 	};
 	// while a message box is open nothing can be asked about the page: what waits then is not sent
-	w.box = () => {
+	w.box = d => {
+		if (d.type() === 'beforeunload') { return; }
 		w.boxAt = Date.now(); w.isBox = true;
 		const out = w.waiting.splice(0);
 		w.dropped.push(...out);
@@ -162,7 +161,11 @@ export const HOLD_REQUESTS = `async (page, allowed) => {
 	(async () => {
 		while (page.__anyagentHold === w) {
 			await page.waitForTimeout(1000);
-			if (page.__anyagentHold === w && !w.isBox && Date.now() - w.at > 6000) { await w.end(!!w.isOfUser); }
+			if (w.isBox) {
+				const at = w.boxAt;
+				await page.evaluate(() => 1).catch(() => { }); // (answers when the message box is closed)
+				if (w.isBox && w.boxAt === at) { w.isBox = false; w.at = Date.now() - 4500; }
+			} else if (page.__anyagentHold === w && Date.now() - w.at > 6000) { await w.end(false); }
 		}
 	})().catch(() => { });
 }`;
@@ -173,7 +176,7 @@ export const KEEP_HOLDING = `async (page) => { const w = page.__anyagentHold; if
 /** (page, allowed): those the user allowed go on; gives the others that wait, and those that were not sent without a question. */
 export const WAITING_REQUESTS = `async (page, allowed) => {
 	const w = page.__anyagentHold; if (!w) { return { waiting: [], dropped: [], went: false }; }
-	w.allowed = allowed; w.at = Date.now(); w.isBox = false; w.isOfUser = false;
+	w.allowed = allowed; w.at = Date.now(); w.isBox = false;
 	const about = r => ({ risk: r.risk, method: r.method, host: r.host, path: r.path });
 	const go = w.waiting.filter(r => allowed.includes(r.risk));
 	w.waiting = w.waiting.filter(r => !go.includes(r));

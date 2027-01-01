@@ -171,6 +171,10 @@ export class BrowserViewDebugger extends Disposable {
 	private _ownInput = 0;
 	private _ownInputEnd = 0;
 
+	get isAttached(): boolean {
+		return !this.view.webContents.isDestroyed() && this._electronDebugger.isAttached();
+	}
+
 	private ensureAttached(): void {
 		if (this._electronDebugger.isAttached()) {
 			return;
@@ -294,7 +298,17 @@ export class BrowserViewDebugger extends Disposable {
 class DebugSession extends Disposable implements ICDPConnection {
 	private readonly _onEvent = this._register(new Emitter<CDPEvent>());
 	readonly onEvent = this._onEvent.event;
-	readonly emitEvent = (event: CDPEvent) => this._onEvent.fire(event);
+	readonly emitEvent = (event: CDPEvent) => {
+		if (event.method === 'Fetch.requestPaused') {
+			const p = event.params as { requestId: string; request: { method: string } };
+			this._paused.set(p.requestId, p.request.method);
+		}
+		this._onEvent.fire(event);
+	};
+
+	/** CI-322: this session stops the requests of the page, and those it has stopped now (id and method). */
+	private _stopsRequests = false;
+	private readonly _paused = new Map<string, string>();
 
 	private readonly _onClose = this._register(new Emitter<void>());
 	readonly onClose = this._onClose.event;
@@ -311,7 +325,31 @@ class DebugSession extends Disposable implements ICDPConnection {
 	}
 
 	async sendCommand(method: string, params?: unknown): Promise<unknown> {
+		if (method === 'Fetch.enable' || method === 'Fetch.disable') {
+			this._stopsRequests = method === 'Fetch.enable';
+		} else if (method === 'Fetch.continueRequest' || method === 'Fetch.failRequest' || method === 'Fetch.fulfillRequest') {
+			this._paused.delete((params as { requestId: string }).requestId);
+		}
 		return this._debugger.sendCommand(method, params, this.sessionId);
+	}
+
+	/**
+	 * CI-322: whoever stopped the requests is gone (the AnyAgent window was loaded again). Without this every request of the
+	 * page waits for ever. One that would change something was not allowed by anyone: it is not sent. The others go on.
+	 */
+	private letRequestsGo(): void {
+		const send = (method: string, params?: unknown) => {
+			try {
+				this._debugger.sendCommandRaw(method, params, this.sessionId).catch(() => { /* the page is gone */ });
+			} catch { /* the page is gone */ }
+		};
+		for (const [requestId, method] of this._paused) {
+			if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+				send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+			}
+		}
+		this._paused.clear();
+		send('Fetch.disable');
 	}
 
 	override dispose(): void {
@@ -319,6 +357,14 @@ class DebugSession extends Disposable implements ICDPConnection {
 			return;
 		}
 		this._isDisposed = true;
+		if (this._stopsRequests) {
+			// (not at once: a command to a page that is just being closed ends the whole program)
+			setTimeout(() => {
+				if (this._debugger.isAttached) {
+					this.letRequestsGo();
+				}
+			}, 0);
+		}
 
 		this._onClose.fire();
 		super.dispose();

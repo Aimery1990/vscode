@@ -3851,6 +3851,7 @@ export class CenteredChatWidget extends Disposable {
 		this.webReplies.set(session.id, reply);
 		webAnsweringSessions.add(session.id);
 		answerStoppers.set(session.id, () => cts.cancel());
+		const closedBoxes = this.closeBoxesOnStop(session.id, cts.token);
 		onWebReplyChanged.fire(session.id);
 
 		const webSessionId = session.id;
@@ -3882,20 +3883,21 @@ export class CenteredChatWidget extends Disposable {
 				});
 				if (cts.token.isCancellationRequested) {
 					endReason = 'cancelled';
-					reply.text = withStoppedNote(reply.text);
+					reply.text = withStoppedNote(await closedBoxes.in(reply.text));
 				} else if (webExtras.claimGuard) {
 					reply.text = webExtras.claimGuard.finishAnswer(reply.text);
 				}
 			} catch (err) {
 				if (cts.token.isCancellationRequested) {
 					endReason = 'cancelled';
-					reply.text = withStoppedNote(reply.text);
+					reply.text = withStoppedNote(await closedBoxes.in(reply.text));
 				} else {
 					endReason = 'error';
 					failed = err;
 					reply.text = withBlockClosed(reply.text) + chatErrorText(err);
 				}
 			} finally {
+				closedBoxes.dispose();
 				cts.dispose();
 				reply.progress.finish(endReason);
 				reply.onProgress = undefined;
@@ -6334,6 +6336,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		desktopAnsweringSessions.add(sessionId);
 		// CI-223: the website's Stop stops this answer like the Stop button here
 		answerStoppers.set(sessionId, () => cts.cancel());
+		const closedBoxes = this.closeBoxesOnStop(sessionId, cts.token);
 		const askedFrom = this.hereNow();
 		this.askedFromOf.set(sessionId, askedFrom);
 
@@ -6528,7 +6531,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const stopReason = await Promise.race([request, stopped]);
 			endReason = cts.token.isCancellationRequested ? 'cancelled' : stopReason;
 			if (stopReason === 'cancelled' || cts.token.isCancellationRequested) {
-				fullResponseText = withStoppedNote(fullResponseText);
+				fullResponseText = withStoppedNote(await closedBoxes.in(fullResponseText));
 			} else if (extras.claimGuard) {
 				// CI-172: fake tool records removed; a warning when the AI claimed changes but called no tool
 				fullResponseText = extras.claimGuard.finishAnswer(fullResponseText);
@@ -6536,7 +6539,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		} catch (err) {
 			if (cts.token.isCancellationRequested) {
 				endReason = 'cancelled';
-				fullResponseText = withStoppedNote(fullResponseText);
+				fullResponseText = withStoppedNote(await closedBoxes.in(fullResponseText));
 			} else {
 				endReason = 'error';
 				console.error('Streaming request error:', err);
@@ -6566,6 +6569,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			progress.finish(endReason);
 			progressView.update();
 			// UI-123: null-safe: only this answer's own token source is disposed and cleared
+			closedBoxes.dispose();
 			cts.dispose();
 			if (this.activeCts === cts) {
 				this.activeCts = null;
@@ -7882,6 +7886,19 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
+	/** CI-322: Stop answers the message box that a web page has open with Cancel, at once; `in` gives the answer's text with the line about it. */
+	private closeBoxesOnStop(sessionId: string, token: CancellationToken): IDisposable & { in(text: string): Promise<string> } {
+		let closing: Promise<string> | undefined;
+		const onStop = token.onCancellationRequested(() => { closing = this.webPages()?.closeBoxes(`central:${sessionId}`); });
+		return {
+			dispose: () => onStop.dispose(),
+			in: async text => {
+				const line = await closing;
+				return line ? `${withBlockClosed(text)}\n\n${line}` : text;
+			}
+		};
+	}
+
 	/** CI-322: a step on a web page. The first one in a chat asks; paying, sending, deleting ... ask every time. */
 	private async runCentralWebTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined, userWords: string, inFront = false): Promise<IToolResult> {
 		const pages = this.webPages();
@@ -8491,6 +8508,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const decidedAlone = decidedAloneSummary(options.extras?.decidedAlone ?? []);
 		if (decidedAlone) {
 			onToken(`\n\n${decidedAlone}`);
+		}
+		// CI-322: a message box of a web page that nobody answered
+		const closedBox = options.chatSessionId ? await this.webPages()?.closeBoxes(`central:${options.chatSessionId}`) : undefined;
+		if (closedBox) {
+			onToken(`\n\n${closedBox}`);
 		}
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)

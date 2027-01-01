@@ -247,6 +247,12 @@ export function hideSecrets(text: string, values: readonly string[] | undefined)
 	return list.filter(v => v.length >= 6).reduce((t, v) => t.split(v).join(HIDDEN), lines);
 }
 
+/** A message box of a page is not on the screen while an AI works there: these lines say what it was and what it got. */
+export function boxText(page: { readonly title: string; readonly url: string }, message: string, what: 'open' | 'ok' | 'cancel' | 'closed'): string {
+	const box = `message box "${short(message, 300)}" of the page ${webPageName(page)}`;
+	return what === 'open' ? `Open now: the ${box}. Answer it with ${WEB_DIALOG_TOOL}.` : what === 'closed' ? `The ${box} was still open. AnyAgent answered Cancel.` : `Answered ${what === 'ok' ? 'OK' : 'Cancel'} to the ${box}.`;
+}
+
 /** The message box of a page text ("Active confirm dialog: "Delete it?""). */
 export function dialogOf(text: string): string | undefined {
 	return /^Active \w+ dialog: "([\s\S]*?)"$(?=\n(?:Active|Recent|Snapshot))/m.exec(text)?.[1];

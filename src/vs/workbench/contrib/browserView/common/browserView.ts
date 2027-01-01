@@ -406,6 +406,8 @@ export interface IBrowserViewModel extends IDisposable {
 	reload(hard?: boolean): Promise<void>;
 	toggleDevTools(): Promise<void>;
 	captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer>;
+	/** CI-322: see IBrowserViewService. */
+	holdPageBoxes(on: boolean): Promise<string | undefined>;
 	focus(force?: boolean): Promise<void>;
 	findInPage(text: string, options?: IBrowserViewFindInPageOptions): Promise<void>;
 	stopFindInPage(keepSelection?: boolean): Promise<void>;
@@ -755,6 +757,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 			this._screenshot = result;
 		}
 		return result;
+	}
+
+	async holdPageBoxes(on: boolean): Promise<string | undefined> {
+		return this.browserViewService.holdPageBoxes(this.id, on);
 	}
 
 	async focus(force?: boolean): Promise<void> {
