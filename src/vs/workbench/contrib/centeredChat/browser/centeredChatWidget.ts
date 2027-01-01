@@ -771,9 +771,14 @@ export class CenteredChatWidget extends Disposable {
 	private readerMaterial: IReaderMaterialProvider | undefined;
 	/** DEMOW-0159: false after the user pressed the cross of the material chip (it comes back when the card opens again). */
 	private readerMaterialOn = true;
-	/** DEMOW-0159: the material of the answer running now, by chat (its reader_material tool reads the file with it). */
-	private readonly answerMaterial = new Map<string, IReaderMaterialSend>();
-	/** DEMOW-0159: the last material of this chat (a call that has no chat id still finds the file to search or read). */
+	/**
+	 * DEMOW-0159: the material of the answer running now, by chat (its reader_material tool reads the file with it).
+	 * DEMOW-0163: every answer with a chat session binds its material here when it begins - the material itself when the
+	 * file could be read, `undefined` when it could not (no file open, the material turned off, a read that failed) - so
+	 * a tool call of that answer always reads the material bound to THIS answer, also with two Reader cards open at once.
+	 */
+	private readonly answerMaterial = new Map<string, IReaderMaterialSend | undefined>();
+	/** DEMOW-0159: the last material of this chat; DEMOW-0163: only the fallback of a call that has no answer at all. */
 	private lastMaterial: IReaderMaterialSend | undefined;
 	/** DEMOW-0162: the material notices already written per chat session: the one sentence is written in the first answer of the session that shows it, not again in every answer. deleteSession clears it with the chat. */
 	private readonly materialNoticeShown = new Map<string, Set<string>>();
@@ -2881,6 +2886,13 @@ export class CenteredChatWidget extends Disposable {
 	 * open). It is kept with the chat so its `reader_material` call can search and read the file while the answer runs.
 	 */
 	private async readerMaterialFor(chatSessionId: string | undefined): Promise<IReaderMaterialSend | undefined> {
+		// DEMOW-0163: the material of one answer is bound to that answer (its chat session) BEFORE the file is read, so
+		// the answer has a binding whatever happens below: an answer always uses the material bound to it (also when the
+		// material is off or cannot be read), never the material of another answer. Two Reader cards open at once each
+		// bind their own answers in their own chat; `lastMaterial` is only the fallback of a call without an answer.
+		if (chatSessionId !== undefined) {
+			this.answerMaterial.set(chatSessionId, undefined);
+		}
 		if (!this.readerMaterial || !this.readerMaterialOn) {
 			return undefined;
 		}
@@ -2890,7 +2902,7 @@ export class CenteredChatWidget extends Disposable {
 				return undefined; // no file open right now
 			}
 			this.lastMaterial = send;
-			if (chatSessionId) {
+			if (chatSessionId !== undefined) {
 				this.answerMaterial.set(chatSessionId, send);
 			}
 			return send;
@@ -2901,7 +2913,9 @@ export class CenteredChatWidget extends Disposable {
 
 	/** DEMOW-0159: one `reader_material` call of a material (search a term, or read given pages). */
 	private async runReaderMaterial(chatSessionId: string | undefined, args: Record<string, unknown>): Promise<IToolResult> {
-		const send = (chatSessionId ? this.answerMaterial.get(chatSessionId) : undefined) ?? this.lastMaterial;
+		// DEMOW-0163: the material bound to this answer first (set when the answer began, see readerMaterialFor); a call
+		// that has no answer at all falls back to the last material this chat saw
+		const send = chatSessionId === undefined ? this.lastMaterial : this.answerMaterial.get(chatSessionId);
 		const text = send ? await send.run(args) : 'This chat has no material of a Reader card to search or read.';
 		return { content: [{ kind: 'text', value: text }] };
 	}
@@ -8299,7 +8313,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			routing,
 			tools: allTools,
 			allowedFolders: exploreFolders,
-			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.readUnasked(generateUuid(), toolId, args, t),
+			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.readUnasked(generateUuid(), toolId, args, t, options.chatSessionId),
 			judge,
 			repeats: text => protection.repeats(text),
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
@@ -8649,10 +8663,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-282: nobody is asked here, so a place outside of all workspaces is not read. */
-	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
-		// DEMOW-0159: a material call reads the file of the Reader card of this chat (no place, nobody is asked)
+	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, chatSessionId?: string): Promise<IToolResult> {
+		// DEMOW-0159: a material call reads the file of the Reader card of this chat (no place, nobody is asked);
+		// DEMOW-0163: with the chat session of the answer, the call reads the material bound to THAT answer
 		if (toolId === READER_MATERIAL_TOOL) {
-			return this.runReaderMaterial(undefined, args);
+			return this.runReaderMaterial(chatSessionId, args);
 		}
 		if (this.isMcpTool(toolId)) {
 			return this.runCentralMcpTool(undefined, toolId, args, token, undefined);
@@ -8671,7 +8686,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		try {
 			const r: IToolResult & Pick<ICodingToolRun, 'images'> = isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)
 				? await this.runCentralCodingTool(call.name, call.args, token, undefined, undefined, chatId)
-				: call.name === READ_SKILL_TOOL ? await this.readSkill(chatId ? this.answerSkills.get(chatId) : undefined, call.args) : await this.readUnasked(callId, call.name, call.args, token);
+				: call.name === READ_SKILL_TOOL ? await this.readSkill(chatId ? this.answerSkills.get(chatId) : undefined, call.args) : await this.readUnasked(callId, call.name, call.args, token, chatId);
 			const error = r.toolResultError ? (typeof r.toolResultError === 'string' ? r.toolResultError : 'The tool failed.') : undefined;
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || (error ? `Error: ${error}` : '');
 			// CI-272: an old AI Agent result, or a work log with one, may hold what came from a protected location
