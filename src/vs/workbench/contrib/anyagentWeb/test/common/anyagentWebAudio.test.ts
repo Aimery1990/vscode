@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NOT_ALLOWED_FROM_WEB, planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
 import {
-	checkWebAudioOffset, checkWebAudioPath, IWebAudioFileFacts, looksLikeAudio, WEB_AUDIO_CHUNK_BYTES, WEB_AUDIO_MAX_BYTES, webAudioFileRefusal, webAudioPiece
+	checkWebAudioOffset, checkWebAudioPath, IWebAudioFileFacts, looksLikeAudio, markTemplateSounds, parseTemplateSound, WEB_AUDIO_CHUNK_BYTES, WEB_AUDIO_MAX_BYTES, webAudioFileRefusal, webAudioPiece
 } from '../../common/anyagentWebAudio.js';
 
 const bytes = (...xs: (number | string)[]) => new Uint8Array(xs.flatMap(x => typeof x === 'string' ? [...x].map(c => c.charCodeAt(0)) : [x]));
@@ -96,5 +96,14 @@ suite('AnyAgent Web: TTS card sound (UI-171)', () => {
 		assert.deepStrictEqual(webAudioPiece(size, WEB_AUDIO_CHUNK_BYTES * 2), { ok: true, value: { offset: WEB_AUDIO_CHUNK_BYTES * 2, length: 5, done: true } });
 		assert.strictEqual(webAudioPiece(1000, 1000).ok, false);
 		assert.ok(WEB_AUDIO_CHUNK_BYTES * 4 / 3 < 5 * 1024 * 1024 - 4096, 'one piece in base64 fits in a relay message');
+	});
+
+	test('CI-336: the sound saved in the template', () => {
+		assert.deepStrictEqual(parseTemplateSound('data:audio/wav;base64,UklG'), { name: 'sound.wav', mime: 'audio/wav', base64: 'UklG' });
+		assert.deepStrictEqual(parseTemplateSound('data:audio/mpeg;base64,SUQz'), { name: 'sound.mp3', mime: 'audio/mpeg', base64: 'SUQz' });
+		assert.deepStrictEqual([undefined, '', 'attachments/a.mp3', 'data:text/html;base64,PGI+', 'data:audio/constructor;base64,AAAA', 'data:audio/wav,x'].map(parseTemplateSound), [undefined, undefined, undefined, undefined, undefined, undefined]);
+		const ticket = { schema_definition: { fields: [{ id: 'a', type: 'tts' }, { id: 'b', type: 'tts' }, { id: 'c', type: 'text' }] } };
+		markTemplateSounds(ticket, { schema_definition: { fields: [{ id: 'a', type: 'tts', ttsAudioDataUrl: 'data:audio/wav;base64,UklG' }, { id: 'b', type: 'tts' }, { id: 'c', type: 'text', ttsAudioDataUrl: 'data:audio/wav;base64,UklG' }] } });
+		assert.deepStrictEqual(ticket.schema_definition.fields, [{ id: 'a', type: 'tts', ttsTemplateSound: true }, { id: 'b', type: 'tts' }, { id: 'c', type: 'text' }]);
 	});
 });

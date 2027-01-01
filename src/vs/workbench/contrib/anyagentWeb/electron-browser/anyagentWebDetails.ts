@@ -36,6 +36,7 @@ import { pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentRunStatus } from '../../aiAgent/common/aiAgentOutput.js';
 import { RUN_LOG_FOLDER } from '../../aiAgent/common/aiAgentRunLog.js';
 import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, copyFieldsWithoutRunDetails, markedNotCheckedForWeb, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
+import { markTemplateSounds, ttsFieldsOf } from '../common/anyagentWebAudio.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
@@ -303,6 +304,13 @@ export class AnyAgentWebDetails {
 	async addTicketDetails(result: Record<string, unknown>): Promise<void> {
 		// CI-244: each AI Agent card's settings as the card's panel and its run resolve them (the website only shows them)
 		addAiAgentSettingsForWeb(result);
+		// CI-336: the sound saved in the template is not in the answer; the page is told that there is one
+		if (ttsFieldsOf(result).length) {
+			this.ticketEngine ??= this.instantiationService.createInstance(TicketDataEngine);
+			try {
+				markTemplateSounds(result, await this.ticketEngine.getTicketDataForTool(String(result.workspace_id ?? ''), String(result.ticket_path ?? result.ticket_id ?? '')) as unknown as Record<string, unknown>);
+			} catch { /* the page then says that there is no sound */ }
+		}
 		const wsUri = await this.workspaceUri(result.workspace_id);
 		if (!wsUri) {
 			return;

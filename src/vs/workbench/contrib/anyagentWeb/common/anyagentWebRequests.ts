@@ -137,6 +137,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'scheduleSet'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly config: IScheduleComponentConfig }
 	/** UI-171: one piece of a TTS card's sound file (the path is checked already: attachments/<sound file>) */
 	| { readonly kind: 'ttsAudio'; readonly workspaceId: string; readonly ticketId: string; readonly audio: IWebAudioPath; readonly offset: number }
+	/** CI-336: the sound the template's card was saved with */
+	| { readonly kind: 'ttsTemplateAudio'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly offset: number }
 	/** CI-332: the file of an MP3 / MP4 Player card (read only) */
 	| { readonly kind: 'media'; readonly request: WebMediaRequest }
 	/** UI-195: run one card (Continue: an AI Agent card goes on from its stopped run), stop a run, resume a workflow run */
@@ -532,6 +534,11 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			}
 			if (!ticketId) {
 				return { kind: 'error', error: 'ticket_id is missing.' };
+			}
+			const cardId = p.path === undefined ? str(p.card_id) : undefined;
+			if (cardId) {
+				const at = checkWebAudioOffset(p.offset);
+				return at.ok ? { kind: 'ttsTemplateAudio', workspaceId, ticketId, cardId, offset: at.value } : { kind: 'error', error: at.error };
 			}
 			const audio = checkWebAudioPath(p.path);
 			if (!audio.ok) {
