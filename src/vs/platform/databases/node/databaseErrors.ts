@@ -51,7 +51,7 @@ export function describeDatabaseError(err: unknown, a: IDatabaseAddress, phase: 
 		plain = 'The server only accepts encrypted connections: set SSL to "On".';
 	} else if (code === 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED') {
 		plain = 'This server takes the password only over an encrypted connection: set SSL to "On".';
-	} else if (a.kind === 'oracle' && a.ssl !== 'off' && /wrong.version.number|packet length too long/i.test(raw)) {
+	} else if (a.kind === 'oracle' && a.ssl !== 'off' && /wrong.version.number|packet length too long|disconnected before secure TLS/i.test(raw)) {
 		plain = `${server} does not offer encrypted connections. Oracle has another port for them, often 2484: fill it in, or set SSL to "Off".`;
 	} else if (/does not support SSL|does not support secure/i.test(raw) || code === 'HANDSHAKE_NO_SSL_SUPPORT') {
 		plain = 'The server does not offer encrypted connections: set SSL to "Off", or switch SSL on at the server.';

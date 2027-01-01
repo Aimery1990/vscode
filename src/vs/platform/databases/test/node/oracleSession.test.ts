@@ -85,6 +85,8 @@ suite('CI-316 Oracle connection (without a server)', () => {
 		const cell = (value: unknown, dbTypeName: string, more: object = {}) => oracleCell(value, { name: 'C', dbTypeName, ...more });
 		assert.strictEqual(cell('12345678901234567890.123456789', 'NUMBER'), '12345678901234567890.123456789');
 		assert.strictEqual(cell('9007199254740993', 'NUMBER', { precision: 19, scale: 0 }), '9007199254740993');
+		assert.deepStrictEqual(['.1', '-.25', '0', '10.5'].map(v => cell(v, 'NUMBER')), ['0.1', '-0.25', '0', '10.5']);
+		assert.strictEqual(cell('.txt', 'VARCHAR2'), '.txt');
 		assert.strictEqual(cell('42', 'NUMBER', { precision: 19, scale: 0 }), 42);
 		assert.strictEqual(cell(Math.fround(0.1), 'BINARY_FLOAT'), 0.1);
 		assert.strictEqual(cell({ a: [1], at: new OracleMoment('2026-01-02 00:00:00') }, 'JSON'), '{"a":[1],"at":"2026-01-02 00:00:00"}');
@@ -109,6 +111,28 @@ suite('CI-316 Oracle connection (without a server)', () => {
 		await s.execute({ sql: 'DELETE FROM t' });
 		await s.commit();
 		assert.deepStrictEqual(seen, ['DELETE FROM t WHERE a = :1 ["1"] +commit', 'rollback', 'DELETE FROM t', 'commit']);
+	});
+
+	test('a table that was made a moment ago: a read-only statement is tried again, a change never', async () => {
+		let left = 2;
+		const { connection, seen } = fake(sql => {
+			if (/NEW_TABLE/.test(sql) && left-- > 0) {
+				throw Object.assign(new Error('ORA-01466: unable to read data - table definition has changed'), { code: 'ORA-01466' });
+			}
+			return { columns: [{ name: 'A', dbTypeName: 'VARCHAR2' }], rows: [['x']] };
+		});
+		const session = await open(connection);
+		await session.begin(true);
+		seen.length = 0;
+		assert.deepStrictEqual((await session.execute({ sql: 'SELECT A FROM NEW_TABLE' })).rows?.rows, [{ A: 'x' }]);
+		const again = ['SELECT A FROM NEW_TABLE', 'rollback', 'SET TRANSACTION READ ONLY'];
+		assert.deepStrictEqual(seen, [...again, ...again, again[0]]);
+		await session.rollback();
+		await session.begin(false);
+		left = 1;
+		seen.length = 0;
+		await assert.rejects(session.execute({ sql: 'DELETE FROM NEW_TABLE' }), /ORA-01466/);
+		assert.deepStrictEqual(seen, ['DELETE FROM NEW_TABLE']);
 	});
 
 	test('a result that is too large is an error, never cut', async () => {

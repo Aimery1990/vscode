@@ -105,7 +105,8 @@ export function oracleCell(value: unknown, column: OracleMetaData): unknown {
 		return JSON.stringify(value);
 	}
 	if (typeof value === 'string') {
-		return type === 'NUMBER' && column.scale === 0 && column.precision ? exactInteger(value) : value;
+		// Oracle writes 0.1 as .1
+		return type !== 'NUMBER' ? value : column.scale === 0 && column.precision ? exactInteger(value) : value.replace(/^(-?)\./, (_, sign) => `${sign}0.`);
 	}
 	if (typeof value === 'number') {
 		return type === 'BINARY_FLOAT' ? shortFloat(value) : Number.isFinite(value) ? value : String(value);

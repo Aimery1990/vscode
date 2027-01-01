@@ -14,6 +14,8 @@ import { keepOracleMoments, oracleCell, oracleTrust } from './oracleValues.js';
 const BATCH_ROWS = 1000;
 /** How long a running statement gets to end after it was told to. */
 const STOP_MS = 1000;
+/** For about a second after a table was made Oracle does not read it in a read-only transaction. */
+const NEW_TABLE_MS = 5000;
 
 /** Dates, times and numbers in the user's own SQL are read and written as the card shows them, not as the country of the server does. */
 const SESSION_SETTINGS = `ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS' NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF' NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM' NLS_NUMERIC_CHARACTERS = '.,' NLS_LENGTH_SEMANTICS = 'BYTE'`;
@@ -102,6 +104,7 @@ function typeText(type: string, bytes: number, chars: number, unit: unknown, pre
 export async function oracleSession(connection: OracleConnection, options: Pick<IDatabaseSessionOptions, 'maxRows' | 'exactCountRows'>, parts: IOracleSessionParts): Promise<IDatabaseSession> {
 	const { ended } = parts;
 	let inTransaction = false;
+	let isReadOnly = false;
 	let running: Promise<unknown> = Promise.resolve();
 	const settings: OracleExecuteOptions = {
 		resultSet: true, outFormat: parts.arrays, fetchArraySize: BATCH_ROWS,
@@ -228,6 +231,7 @@ export async function oracleSession(connection: OracleConnection, options: Pick<
 		async begin(readOnly) {
 			await guarded(connection.rollback());
 			inTransaction = true;
+			isReadOnly = readOnly;
 			if (readOnly) {
 				await ask('SET TRANSACTION READ ONLY');
 			}
@@ -241,7 +245,22 @@ export async function oracleSession(connection: OracleConnection, options: Pick<
 			inTransaction = false;
 		},
 		async execute(st) {
-			const { columns, rows, changed } = await read(st.sql, st.params, options.maxRows ?? DATABASE_MAX_RESULT_ROWS);
+			const run = () => read(st.sql, st.params, options.maxRows ?? DATABASE_MAX_RESULT_ROWS);
+			const until = Date.now() + NEW_TABLE_MS;
+			let outcome: Awaited<ReturnType<typeof run>> | undefined;
+			while (!outcome) {
+				try {
+					outcome = await run();
+				} catch (err) {
+					if (!isReadOnly || (err as { readonly code?: string }).code !== 'ORA-01466' || Date.now() > until) {
+						throw err;
+					}
+					await guarded(wait(200));
+					await guarded(connection.rollback());
+					await ask('SET TRANSACTION READ ONLY');
+				}
+			}
+			const { columns, rows, changed } = outcome;
 			return columns ? { rows: toRows(columns, rows) } : { changed };
 		},
 		async close() {
