@@ -116,7 +116,7 @@ export const READ_ELEMENT = `async (page, sel, key) => {
 		return { ...common, isField, atOnce: ticks && !button, names, submits, isButton: !link && (t.tagName === 'BUTTON' || ['button', 'submit', 'image'].includes(type) || t.getAttribute('role') === 'button'), goes: submits ? sentTo(t) : link ? address(link.getAttribute('href')) : undefined, posts: submits && posts(t) };
 	};
 	// (a ref that is not there any more is said at once)
-	if (sel) { if (!await page.locator(sel).count()) { throw new Error('It is not on the page.'); } return page.locator(sel).evaluate(inPage, key, { timeout: 5000 }); }
+	if (sel) { if (!await Promise.race([page.locator(sel).count(), page.waitForTimeout(5000)])) { throw new Error('It is not on the page.'); } return page.locator(sel).evaluate(inPage, key, { timeout: 5000 }); }
 	${FRAMES}
 	let frame = page.mainFrame();
 	for (const f of (await liveFrames(page)).live) {
