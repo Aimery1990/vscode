@@ -116,8 +116,20 @@ suite('Fix new issues automatically (CI-321)', () => {
 		const host = new OtherProblemTickets(store, 'this', { id: 'agent', title: 'Agent' }, () => find('P-2'), 'now', { card: p => ({ agentGoal: p.title }), series: async () => [known(2, { isOwn: true }), known(3), known(4, { isRepaired: true })] });
 		assert.deepStrictEqual((await host.known()).map(k => k.ticket), ['P-3']);
 		const p = (key: string, sameAs?: string): IOtherProblem => ({ key, title: `New ${key}`, what: 'w', howToSee: 'h', seen: 's', ...(sameAs ? { sameAs } : {}) });
-		const saved = await host.save([p('x', 'P-3'), p('k4'), p('k2'), p('new')], undefined);
+		const saved = await host.save([p('x', 'P-3'), p('k4'), p('k2'), { ...p('new'), byThisRun: true }], undefined);
 		assert.deepStrictEqual(saved!.tickets.map(t => `${t.id}${t.cameBack ? ' came back' : t.again ? ' again' : ''}`), ['P-3 again', 'P-4 came back', 'P-2 again', 'P-9']);
 		assert.deepStrictEqual([lines, host.cameBack, host.made.map(m => m.ticket), cards], [['P-3', 'P-4', 'P-2'], ['P-4'], ['P-9'], [{ agentGoal: 'New new' }]]);
+	});
+
+	test('AI-139: an issue that was there before the work gets a ticket with a card, and is not repaired by itself', async () => {
+		const own: IProblemTicket = { id: 'P-1', path: 'P-1', title: 'T', folder: '/ws/P-1', open: true }, cards: (IAiAgentConfig | undefined)[] = [];
+		let n = 1;
+		const store: IProblemTicketStore = {
+			find: async () => undefined, create: async o => { cards.push(o.repairCard); n++; return { id: `P-${n}`, path: `P-1/P-${n}` }; }, addLine: async () => { }, isProtected: async () => false, readList: async () => undefined, writeList: async () => { }
+		};
+		const host = new OtherProblemTickets(store, 'this', { id: 'agent', title: 'Agent' }, async () => own, 'now', { card: p => ({ agentGoal: p.title }), series: async () => [] });
+		const p = (key: string, more: Partial<IOtherProblem> = {}): IOtherProblem => ({ key, title: key, what: 'w', howToSee: 'h', seen: 's', ...more });
+		const saved = await host.save([p('before'), p('caused', { byThisRun: true })], undefined);
+		assert.deepStrictEqual([saved!.tickets.map(t => t.id), cards, host.made.map(m => m.ticket)], [['P-2', 'P-3'], [{ agentGoal: 'before' }, { agentGoal: 'caused' }], ['P-3']]);
 	});
 });

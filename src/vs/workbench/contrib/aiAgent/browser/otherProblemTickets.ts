@@ -78,7 +78,7 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 	 */
 	constructor(private readonly store: IProblemTicketStore, private readonly place: string, private readonly card: { readonly id: string; readonly title: string }, private readonly own: () => Promise<IProblemTicket | undefined>, private readonly at: string, private readonly repairs?: IProblemRepairs) { }
 
-	/** CI-321: the tickets the last `save` made, and the repaired issues it saw again. */
+	/** CI-321: what the last `save` made a ticket for and is repaired by itself, and the repaired issues it saw again. */
 	readonly made: IFoundIssue[] = [];
 	readonly cameBack: string[] = [];
 
@@ -137,7 +137,10 @@ export class OtherProblemTickets implements IOtherProblemsHost {
 				const title = p.title.replace(/\s+/g, ' ').trim();
 				const made = await this.store.create({ parent, title, description: otherProblemDescription(p, finder), ...(parent.id !== own.id ? { linkTo: own.path } : {}), ...(this.repairs ? { repairCard: this.repairs.card(p, finder) } : {}) });
 				tickets.push({ id: made.id, path: made.path, title, ...mark });
-				this.made.push({ ticket: made.id, path: made.path, title, key: p.key, what: p.what });
+				// AI-139: what was there before the work waits for a person (the engine marks as its own also what it is not sure of)
+				if (p.byThisRun) {
+					this.made.push({ ticket: made.id, path: made.path, title, key: p.key, what: p.what });
+				}
 				done.add(made.id);
 				if (made.warning) {
 					notes.push(made.warning);

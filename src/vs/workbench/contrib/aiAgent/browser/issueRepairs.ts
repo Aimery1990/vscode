@@ -47,7 +47,7 @@ export interface IIssueRepairs {
 	enterCard(card: ICardThatStarts): Promise<() => void>;
 	/** What the card on `place` should know of its series. */
 	seriesOf(place: IRepairPlace, chain: ISubWorkflowCallChain | undefined): Promise<readonly ISeriesProblem[]>;
-	/** The run of a card is over, and its tickets are made. `isOn`: "Fix new issues automatically". */
+	/** The run of a card is over, and its tickets are made. `isOn`: "Fix new issues automatically"; `made`: those its work brought. */
 	cardEnded(place: IRepairPlace, end: { readonly chain?: ISubWorkflowCallChain; readonly record: IAiAgentRunRecord; readonly isOn: boolean; readonly made: readonly IFoundIssue[]; readonly cameBack: readonly string[] }): Promise<void>;
 }
 
