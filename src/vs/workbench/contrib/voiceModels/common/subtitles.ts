@@ -496,6 +496,102 @@ export function distributeSentences(text: string, range: ITimeRange, speech: rea
 	return out;
 }
 
+/** Shorter pauses than this between the sentences found do not tell sentences from commas. */
+const SENTENCE_PAUSE_SECONDS = 0.19;
+
+/** The sentences of a text that is read aloud; a line without a full stop (a heading) is one of its own. */
+export function readingSentences(text: string): string[] {
+	return text.split(/\r?\n/).flatMap(splitSentences).filter(s => /[\p{L}\p{N}]/u.test(s));
+}
+
+/**
+ * When each sentence is heard in a recording of exactly these sentences, without a model (CI-332). All sentence ends are
+ * chosen among the pauses at once: every sentence should take about its share of the speech, and a longer pause is more
+ * likely an end. A voice with hardly any pause between sentences is timed by {@link distributeSentences}.
+ * `speech`: regions split at every pause from about 0.08 s.
+ */
+export function timeSentences(sentences: readonly string[], speech: readonly ITimeRange[], levels: IAudioLevels): ISubtitleSegment[] {
+	if (!sentences.length || !speech.length) {
+		return [];
+	}
+	const whole: ITimeRange = { start: speech[0].start, end: speech[speech.length - 1].end };
+	const cuts = sentenceCuts(sentences, speech);
+	const pauses = cuts?.map(c => speech[c + 1].start - speech[c].end).sort((a, b) => a - b);
+	if (cuts && pauses && (!pauses.length || pauses[pauses.length >> 1] >= SENTENCE_PAUSE_SECONDS)) {
+		return sentences.map((text, i) => ({ start: round3(i ? speech[cuts[i - 1] + 1].start : whole.start), end: round3(i < cuts.length ? speech[cuts[i]].end : whole.end), text }));
+	}
+	const joined: { start: number; end: number }[] = [];
+	for (const r of speech) {
+		const last = joined[joined.length - 1];
+		if (last && r.start - last.end < 0.2) {
+			last.end = r.end;
+		} else {
+			joined.push({ ...r });
+		}
+	}
+	return distributeSentences(sentences.map(s => endsSentence(s) ? s : `${s}.`).join(' '), whole, joined, undefined, levels);
+}
+
+/** After which speech region each sentence but the last ends, or undefined when there are too few pauses. */
+function sentenceCuts(sentences: readonly string[], speech: readonly ITimeRange[]): number[] | undefined {
+	const n = sentences.length;
+	const gaps = speech.length - 1;
+	if (gaps < n - 1) {
+		return undefined;
+	}
+	const spoken = [0]; // speech time before each region
+	for (const r of speech) {
+		spoken.push(spoken[spoken.length - 1] + r.end - r.start);
+	}
+	const total = spoken[speech.length];
+	const weights = sentences.map(s => s.length + 4);
+	const weightTotal = weights.reduce((a, b) => a + b, 0);
+	const expected = weights.map(w => w / weightTotal * total);
+	const misfit = (i: number, seconds: number) => ((seconds - expected[i]) / (0.2 * expected[i] + 0.25)) ** 2;
+	const pauseCost = speech.slice(1).map((r, i) => -1.2 * Math.log(Math.max(0.05, r.start - speech[i].end) / 0.1));
+	// cost[j]: the sentences so far end after region j - 1
+	let cost = new Array<number>(gaps + 1).fill(Infinity);
+	cost[0] = 0;
+	const from: Int32Array[] = [];
+	for (let i = 0; i < n - 1; i++) {
+		const next = new Array<number>(gaps + 1).fill(Infinity);
+		const before = new Int32Array(gaps + 1).fill(-1);
+		for (let j = i + 1; j <= gaps - (n - 2 - i); j++) {
+			for (let k = j - 1; k >= i; k--) {
+				const seconds = spoken[j] - spoken[k];
+				if (seconds > expected[i] * 2.5 + 2) {
+					break;
+				}
+				const c = cost[k] + misfit(i, seconds) + pauseCost[j - 1];
+				if (c < next[j]) {
+					next[j] = c;
+					before[j] = k;
+				}
+			}
+		}
+		cost = next;
+		from.push(before);
+	}
+	let best = -1;
+	let bestCost = Infinity;
+	cost.forEach((c, j) => {
+		const whole = c + misfit(n - 1, total - spoken[j]);
+		if (whole < bestCost) {
+			best = j;
+			bestCost = whole;
+		}
+	});
+	if (best < 0) {
+		return undefined;
+	}
+	const cuts: number[] = [];
+	for (let i = n - 2; i >= 0; i--) {
+		cuts.unshift(best - 1);
+		best = from[i][best];
+	}
+	return cuts;
+}
+
 /** Index of the segment that contains `t`, or -1. Segments must be sorted. */
 export function findSegmentAt(segments: readonly ISubtitleSegment[], t: number): number {
 	let lo = 0;

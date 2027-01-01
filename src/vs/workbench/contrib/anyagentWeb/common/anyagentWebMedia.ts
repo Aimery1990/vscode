@@ -7,16 +7,18 @@
  * downloaded for the road. The website only names the card; which file is handed out is read from the card here, each
  * time, so a path never comes from the web. Only sound and video files (by name and by their first bytes) are sent,
  * never a link to somewhere else, in pieces of 2 MB. Its subtitles go along, and `media.dictation` brings the dictation
- * answers given on the phone back into the card. Pure module: no I/O.
+ * answers given on the phone back into the card. An Audio / TTS card works the same: its sound file, or the sound saved
+ * in its template; its sentences come from the text that was read. Pure module: no I/O.
  */
 
 import { StringSHA1 } from '../../../../base/common/hash.js';
 import { detectMediaFileInfo } from '../../entityPersistence/common/entityPersistence.js';
 import { DictationUnitKind, IDictationAnswer } from '../../voiceModels/common/dictation.js';
-import { IMediaSubtitleFieldProps, parseMediaSubtitlesState, resolveMediaSubtitlesConfig, SubtitleDisplayMode } from '../../voiceModels/common/subtitleConfig.js';
+import { IMediaSubtitleFieldProps, mediaSubtitlesFileName, parseMediaSubtitlesState, resolveMediaSubtitlesConfig, SubtitleDisplayMode } from '../../voiceModels/common/subtitleConfig.js';
 import { ISubtitleDocument, ISubtitleMediaIdentity, ISubtitleSegment, matchSubtitleDocument } from '../../voiceModels/common/subtitles.js';
 
 export const MEDIA_PLAYER_TYPE = 'media_player';
+const TTS_TYPE = 'tts';
 
 /** One piece per request: base64 of 2 MB is about 2.7 MB, under the relay's 5 MB per message. */
 export const WEB_MEDIA_PIECE_BYTES = 2 * 1024 * 1024;
@@ -93,9 +95,9 @@ export function readDictationAnswers(raw: unknown, now: number): Record<string, 
 	return out;
 }
 
-/** The player card with this id (or label). */
+/** The player card or Audio / TTS card with this id (or label). */
 export function findMediaField(fields: readonly unknown[] | undefined, cardId: string): Json | undefined {
-	const list = (fields ?? []).filter((f): f is Json => isRecord(f) && String(f.type || '').toLowerCase() === MEDIA_PLAYER_TYPE);
+	const list = (fields ?? []).filter((f): f is Json => isRecord(f) && [MEDIA_PLAYER_TYPE, TTS_TYPE].includes(String(f.type || '').toLowerCase()));
 	const want = cardId.trim().toLowerCase();
 	return list.find(f => String(f.id || '').toLowerCase() === want) ?? list.find(f => String(f.label || '').toLowerCase() === want);
 }
@@ -119,8 +121,57 @@ export function mediaValueOf(stored: string | undefined): Json {
 	return isRecord(parsed) ? parsed : { mediaFilePath: raw };
 }
 
-/** The subtitles of a card for the phone: `off` are switched off in the card's settings, `none` are not made yet. */
-export type WebMediaSubtitles = { readonly state: 'off' | 'none' } | {
+/** What an Audio / TTS card plays and the text it reads, like the card on the computer has them. */
+export interface IWebTtsCard {
+	/** the sound the ticket made, `attachments/<name>` */
+	readonly path: string;
+	/** the sound saved in the template, when the ticket made none */
+	readonly template: unknown;
+	readonly rate: number;
+	readonly label: string;
+	/** exactly what is heard; empty when that is not known */
+	readonly text: string;
+}
+
+export const isTtsCard = (field: Json): boolean => String(field.type || '').toLowerCase() === TTS_TYPE;
+
+export function ttsOfCard(field: Json, stored: string | undefined): IWebTtsCard {
+	const raw = (stored ?? '').trim();
+	const value = raw.startsWith('{') ? mediaValueOf(raw) : {};
+	const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+	const path = text(value.audioRelativePath);
+	const rate = Number(value.ttsPlaybackRate ?? field.ttsPlaybackRate);
+	// what was read for sure, else the card's text, unless it has a {variable}: then it is not what is heard
+	const written = (path && text(value.text)) || text(field.defaultContent);
+	return {
+		path, template: path ? undefined : field.ttsAudioDataUrl, rate: rate >= 0.25 && rate <= 2.5 ? rate : 1, label: text(field.label) || text(field.id) || 'Audio',
+		text: (path && text(value.lastSynthesizedText)) || (/\{[^{}\n]+\}/.test(written) ? '' : written)
+	};
+}
+
+/** Where the dictation answers of an Audio / TTS card are kept: the card on the computer writes its own value anew. */
+export function ttsDictationFile(fieldKey: string): string {
+	return mediaSubtitlesFileName(fieldKey).replace('subtitles_', 'dictation_');
+}
+
+/** The answers in that file, as long as they belong to this sound and ticket (the copy of a ticket begins without any). */
+export function readTtsDictation(json: string, ticketId: string, sound: string): Readonly<Record<string, IDictationAnswer>> {
+	let doc: unknown;
+	try { doc = JSON.parse(json); } catch { /* not readable: no answers */ }
+	return isRecord(doc) && doc.ticket === ticketId && doc.sound === sound ? parseMediaSubtitlesState(doc).dictation ?? {} : {};
+}
+
+/** The sentences of an Audio / TTS card for the phone; `segments` are timed by the computer. */
+export function ttsSubtitlesForWeb(segments: readonly ISubtitleSegment[], answers: Readonly<Record<string, IDictationAnswer>>): WebMediaSubtitles {
+	const config = resolveMediaSubtitlesConfig({});
+	return { state: 'ready', segments, mode: config.displayMode, unit: config.dictationUnit, seconds: config.dictationSeconds, autoPause: config.autoPause, answers };
+}
+
+/**
+ * The subtitles of a card for the phone: `off` are switched off in the card's settings, `none` are not made yet, or
+ * cannot be made (`note` says why).
+ */
+export type WebMediaSubtitles = { readonly state: 'off' | 'none'; readonly note?: string } | {
 	readonly state: 'ready';
 	/** why the subtitles may not fit the file, like the card says it */
 	readonly note?: string;

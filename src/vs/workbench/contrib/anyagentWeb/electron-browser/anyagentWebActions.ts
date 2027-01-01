@@ -889,16 +889,8 @@ export class AnyAgentWebActions {
 		await touchTicketLastUpdated(this.fileService, s.ticketMd, actor);
 	}
 
-	/**
-	 * tts.audio (UI-171): one piece of the sound file `audio` (already checked: attachments/<sound file>) of a ticket.
-	 * The attachments folder and the file must not be links; the file must be a sound file (first bytes) of at most
-	 * 25 MB. Returns the piece as base64 with the file's size, so the web asks for the next piece until `done`.
-	 */
-	async ttsAudio(workspaceId: string, ticketId: string, audio: IWebAudioPath, offset: number): Promise<unknown> {
-		const t = await this.find(workspaceId, ticketId);
-		if (t.isWorkspace) {
-			throw new Error('Sound can only be played from a ticket, not from the workspace itself.');
-		}
+	/** The sound file of a ticket's Audio / TTS card, checked. */
+	async ttsSoundFile(t: { readonly folder: URI; readonly ticketId: string }, audio: IWebAudioPath): Promise<{ readonly file: URI; readonly size: number; readonly mtime: number }> {
 		const folder = joinPath(t.folder, WEB_AUDIO_FOLDER);
 		const file = joinPath(folder, audio.name);
 		const notFound = `The sound file "${audio.path}" of ticket ${t.ticketId} was not found on the computer. Make the sound again on the computer.`;
@@ -916,13 +908,27 @@ export class AnyAgentWebActions {
 		if (refused) {
 			throw new Error(refused);
 		}
-		const piece = webAudioPiece(fileStat.size, offset);
-		if (!piece.ok) {
-			throw new Error(piece.error);
-		}
 		const head = await this.fileService.readFile(file, { position: 0, length: 16 });
 		if (!looksLikeAudio(head.value.buffer)) {
 			throw new Error(`"${audio.name}" is not a sound file (its content is not MP3, WAV, Ogg / Opus, FLAC, AAC, M4A or WebM), so it is not sent to the web.`);
+		}
+		return { file, size: fileStat.size, mtime: fileStat.mtime };
+	}
+
+	/**
+	 * tts.audio (UI-171): one piece of the sound file `audio` (already checked: attachments/<sound file>) of a ticket.
+	 * The attachments folder and the file must not be links; the file must be a sound file (first bytes) of at most
+	 * 25 MB. Returns the piece as base64 with the file's size, so the web asks for the next piece until `done`.
+	 */
+	async ttsAudio(workspaceId: string, ticketId: string, audio: IWebAudioPath, offset: number): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		if (t.isWorkspace) {
+			throw new Error('Sound can only be played from a ticket, not from the workspace itself.');
+		}
+		const { file, size } = await this.ttsSoundFile(t, audio);
+		const piece = webAudioPiece(size, offset);
+		if (!piece.ok) {
+			throw new Error(piece.error);
 		}
 		const content = await this.fileService.readFile(file, { position: piece.value.offset, length: piece.value.length });
 		const bytes: VSBuffer = content.value;
@@ -932,10 +938,10 @@ export class AnyAgentWebActions {
 			path: audio.path,
 			name: audio.name,
 			mime: audio.mime,
-			size: fileStat.size,
+			size,
 			offset: piece.value.offset,
 			length: bytes.byteLength,
-			done: piece.value.offset + bytes.byteLength >= fileStat.size,
+			done: piece.value.offset + bytes.byteLength >= size,
 			data: encodeBase64(bytes)
 		};
 	}
