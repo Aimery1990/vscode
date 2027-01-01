@@ -82,20 +82,42 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 
 	test('AI-133 a command that was stopped: the whole lines it had printed for a case are true, and nothing else', () => {
 		const out = 'case 1.1: 2000g -> 2\ncase 1.2: 500g -> 0.5\nP2 is taken in.\ncase 1.3: 2500g -> 2';
-		const more = { failed: 'it was stopped after 120 seconds', isPart: true };
+		const more = { failed: 'it was stopped after 120 seconds', isPart: 'any' as const };
 		const of = (id: string, quote: string, what = 'node /tmp/p.mjs; node src/cli.js', o: Partial<ILookCall> = more, isRight = true) => nameOf(evidenceFor({ call: 4, quote }, [callOf(4, what, `Stopped after 120 seconds.\n${out}`, o)], { isFact: false, isRight, of: id }));
 		assert.deepStrictEqual([of('1.1', 'case 1.1: 2000g -> 2'), of('1.2', '500g -> 0.5')], [[4, 'case 1.1: 2000g -> 2'], [4, 'case 1.2: 500g -> 0.5']]);
 		const not = [
 			of('1.3', 'case 1.3: 2500g -> 2'), // the last one may be cut
 			of('1.2', 'P2 is taken in.'), of('1.2', 'case 1.1: 2000g -> 2'), // of no case, of another one
 			of('1.1', 'case 1.1: 2000g -> 2', `printf 'case 1.1: 2000g -> 2\\n'; node src/cli.js`), // the command says it itself
-			of('1.1', 'case 1.1: 2000g -> 2', 'npm test', { failed: more.failed }) // a test has to come to its end
+			of('1.1', 'case 1.1: 2000g -> 2', 'npm test', { ...more, isPart: 'numbered' }) // a test has to come to its end
 		];
 		assert.deepStrictEqual(not.map(n => typeof n), not.map(() => 'string'));
 		assert.match(String(not[0]), /^this line of call 4 does not show it: it was stopped after 120 seconds\. Of a command that was stopped only a whole line with the number of this case [^]*do not run it a third time/);
-		assert.match(String(not.at(-1)), /^call 4 shows nothing: it was stopped after 120 seconds$/);
+		assert.match(String(not.at(-1)), /^this line of call 4 does not show it: [^]*never one of a test or a check that has to pass/);
 		// (what is wrong is shown as before)
 		assert.deepStrictEqual(of('1.3', 'case 1.3: 2500g -> 2', undefined, undefined, false), [4, 'case 1.3: 2500g -> 2']);
+	});
+
+	test('AI-133 a command that was stopped: its own numbers count beside a test, lines below a heading, and a part that had ended', () => {
+		const of = (id: string, quote: string, what: string, out: string, isPart: ILookCall['isPart']) => typeof evidenceFor({ call: 4, quote }, [callOf(4, what, `Stopped after 120 seconds.\n${out}`, { failed: 'it was stopped after 120 seconds', isPart })], { isFact: false, isRight: true, of: id }) !== 'string';
+		const own = `node -e 'console.log("case 1.1: 2000g ->", k(2000))' && npm test`;
+		const two = `(\nnode a.js\n) > "$OUT/o-1" & P1=$!\n(\nnpm test\n) > "$OUT/o-2" & P2=$!\nwait $P1; echo "=== command 1: exit code $X"\nwait $P2; echo "=== command 2: exit code $X"`;
+		const heads = `echo "case 1.1 the board:"; node src/main.js board; echo "case 1.2 the sheet:"; node src/main.js sheet`;
+		const board = 'case 1.1 the board:\nHarbour, from 00:40\ncase 1.2 the sheet:\nOmar 06:00\nTue 07';
+		const yes = [
+			of('1.1', 'case 1.1: 2000g -> 2', own, 'case 1.1: 2000g -> 2\nok 1 adds\nok 2', 'numbered'),
+			of('1.3', 'parcel 1250g: 2 kg', two, '=== command 1: exit code 0\nparcel 1250g: 2 kg', 'numbered'),
+			of('1.1', 'Harbour, from 00:40', heads, board, 'any'), of('1.1', 'case 1.1 the board:\nHarbour, from 00:40', heads, board, 'any')
+		];
+		const no = [
+			of('1.1', 'ok 1 adds two', own, 'case 1.1: 2000g -> 2\nok 1 adds two\nok 2', 'numbered'), // of the test
+			of('1.2', 'case 1.2: 500g -> 0.5', own, 'case 1.1: 2000g -> 2\ncase 1.2: 500g -> 0.5\nok 2', 'numbered'), // a number that the test printed
+			of('1.3', 'parcel 1250g: 2 kg', two, '=== command 1: exit code 1\nparcel 1250g: 2 kg\n', 'numbered'), // it had ended badly
+			of('1.3', 'parcel 1250g: 2 kg', 'node a.js', '=== command 1: exit code 0\nparcel 1250g: 2 kg', 'any'), // words of the work
+			of('1.1', 'Harbour, from 00:40', `${heads}; npm test`, board, 'numbered'), // it may come out of the test
+			of('1.1', 'Omar 06:00', heads, board, 'any'), of('1.2', 'Tue 07', heads, board, 'any') // of another case, and the last line
+		];
+		assert.deepStrictEqual([yes, no], [yes.map(() => true), no.map(() => false)]);
 	});
 
 	test('AI-133 which commands have to come to their end', () => {

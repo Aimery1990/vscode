@@ -30,8 +30,8 @@ export interface ILookCall {
 	readonly old?: string;
 	/** Why nothing of it counts: it was stopped, it did not run. */
 	readonly failed?: string;
-	/** AI-133: it was stopped in the middle, and no test or check that has to pass ran in it: the whole lines it had printed for a case are true. */
-	readonly isPart?: boolean;
+	/** AI-133: it was stopped in the middle. `numbered`: a test or a check that has to pass ran in it, so only the lines that it numbers itself are true. */
+	readonly isPart?: 'any' | 'numbered';
 	/** It changed files of the project, or built some. */
 	readonly changes?: boolean;
 	readonly code?: number;
@@ -441,15 +441,41 @@ function saysNoAfter(quote: string, lines: string, out: string): boolean {
 	});
 }
 
+/** Where several commands ran at the same time, each has its own end. */
+const PART_HEAD = /^=== command \d+: exit code (\d+)$/;
 /**
  * AI-133: whether a command that was stopped had printed these lines for the case, whole, before that. The last line may be cut,
- * and a line without the number of the case may be about what never came. (Seen in a real run: 16 results stood there, a later
- * step of the same command did not end, and all 16 cases were not checked.)
+ * and a line without the number of the case may be about what never came: it counts below a heading of that case. Where a test
+ * or a check that has to pass ran too, only a line counts whose number stands in the command: that one is not from them. What a
+ * command had printed that came to its own end beside the one that was stopped is whole. (Seen in a real run: 16 results stood
+ * there, a later step of the same command did not end, and all 16 cases were not checked.)
  */
 function printedBeforeStop(lines: string, call: ILookCall, out: string, of: string | undefined): boolean {
-	const all = out.trimEnd().split('\n').slice(0, -1).map(squash);
 	const said = lines.split('\n').map(squash).filter(l => l);
-	return !!call.isPart && of !== undefined && said.length > 0 && CASE_HEAD.exec(said[0])?.[1] === of && said.every(l => all.includes(l) && !squash(call.what).includes(l));
+	if (!call.isPart || of === undefined) {
+		return false;
+	}
+	const [what, all] = [squash(call.what), out.trimEnd().split('\n')];
+	const isNumbered = call.isPart === 'any' || new RegExp(`\\bcase\\W{1,4}${of.replace('.', '\\.')}(?!\\d)`, 'i').test(what);
+	const counts = new Set<string>();
+	let [isBelow, isEnded] = [false, false];
+	all.forEach((raw, i) => {
+		const [line, part, id] = [squash(raw), PART_HEAD.exec(raw), CASE_HEAD.exec(raw)?.[1]];
+		if (part && what.includes('echo "=== command ')) {
+			[isBelow, isEnded] = [false, part[1] === '0'];
+			return;
+		}
+		const isOwn = what.includes(line);
+		if (id !== undefined) {
+			isBelow = id === of && isOwn && call.isPart === 'any';
+		}
+		if (!isOwn && (isEnded || i < all.length - 1 && (isBelow || id === of && isNumbered))) {
+			counts.add(line);
+		}
+	});
+	// (the heading may be quoted with what stands below it)
+	const shows = said.filter(l => !(CASE_HEAD.exec(l)?.[1] === of && what.includes(l)));
+	return shows.length > 0 && shows.every(l => counts.has(l));
 }
 const ONLY_WHOLE = 'Of a command that was stopped only a whole line with the number of this case shows that it is right, and never one of a test or a check that has to pass. Run the step that did not end once more, alone. When it does not end then either, say so and do not run it a third time: it is "wrong" when the work does not end, and "not_tried" when your own script does not';
 

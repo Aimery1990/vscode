@@ -61,7 +61,7 @@ suite('AI-107 a command of the check that may hang', () => {
 		const { b, said, answer } = await run(turns(act(attempt(`${CHECK} | tail -5`)), act(attempt('stop')), RIGHT));
 		assert.deepStrictEqual(said, [`${CHECK} | tail -5 on red`, 'stop']);
 		assert.match(b.readBy('look', 2), /call 1:\nStopped after 131 seconds\.\ncase 1\.1: the color is red\n\(A program can have done everything and still not end/);
-		assert.match(b.readBy('look', 3), /1\.1: call 1 shows nothing: it was stopped after 131 seconds/);
+		assert.match(b.readBy('look', 3), /1\.1: this line of call 1 does not show it: it was stopped after 131 seconds/);
 		assert.match(answer, /Not checked:\n- The color is red/);
 		// (wrong is wrong)
 		const wrong = await run(turns(act(attempt(CHECK)), act(attempt('stop')), { wrong: [{ case: '1.1', what: 'It is red', call: 1, quote: SO.output }] }));

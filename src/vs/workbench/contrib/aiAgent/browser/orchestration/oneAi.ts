@@ -1096,7 +1096,7 @@ class OneAi {
 							const there = isRun ? await this.wasThere(command, at, text, t) : undefined;
 							const of = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : {};
 							const no = calls.length + 1;
-							calls.push({ no, what: command, isCommand: true, runs: isRun || !!of.from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(ran.failed && !hasToPass(command, host.userMessage) ? { isPart: true } : {}), ...(ran.changes ? { changes: true } : {}), ...(there ? { had: there } : {}), ...of });
+							calls.push({ no, what: command, isCommand: true, runs: isRun || !!of.from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(ran.failed ? { isPart: hasToPass(command, host.userMessage) ? 'numbered' as const : 'any' as const } : {}), ...(ran.changes ? { changes: true } : {}), ...(there ? { had: there } : {}), ...of });
 							outputs.push({ text: ran.plain, command, no, ...(ran.failed ? { stopped: ran.failed } : {}), ...(old ? { old: old.plain, but: old.but } : {}) });
 							return { text: `call ${no}:\n${old ? bothOutputs(old, ran, list, command) : `${before ? isNew ? NO_NEED_OF_OLD : ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
 						}));
@@ -1880,7 +1880,7 @@ class OneAi {
 		const at = Date.now();
 		const { result, plain, code, failed } = await this.tryOut(proof, answer, seconds, token);
 		over([], result.notRun);
-		return { result, call: { no: 0, what: proof, isCommand: true, runs: runsSomething(proof), text: plain, at, ms: result.ms, until: Date.now(), seconds, ...(code !== undefined ? { code } : {}), ...(failed ? { failed, ...(hasToPass(proof, this.host.userMessage) ? {} : { isPart: true }) } : {}) } };
+		return { result, call: { no: 0, what: proof, isCommand: true, runs: runsSomething(proof), text: plain, at, ms: result.ms, until: Date.now(), seconds, ...(code !== undefined ? { code } : {}), ...(failed ? { failed, isPart: hasToPass(proof, this.host.userMessage) ? 'numbered' as const : 'any' as const } : {}) } };
 	}
 
 	/** What the look saw goes into the job. */
