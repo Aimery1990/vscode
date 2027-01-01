@@ -157,7 +157,7 @@ export const lookReply = (commands: boolean) => commands ? LOOK_REPLY : LOOK_REP
 /** Its first line. */
 export const LOOK_HEAD = 'HOW YOU LOOK AT FINISHED WORK';
 /** AI-74: the second look has only what nothing shows to be right after the corrections. */
-export const SECOND_LOOK = `The work was looked at once, corrected after that, and the commands of that look ran once more. In the list are only the cases that they do not show to be right now. Find out by tries of your own how each of them is, and only that: nothing else is looked at any more. Use the work as the request says that it is used. A command that calls one part inside the code shows what this part does, and the corrections may have put the work into another part: then it shows nothing. That something was changed does not show that a case is right. What has to be as before the work is right only when a run with "before": true prints the very same on both.`;
+export const SECOND_LOOK = `The work was looked at once, corrected after that, and the commands of that look ran once more. In the list are only the cases that they do not show to be right now. Find out by tries of your own how each of them is, and only that: nothing else is looked at any more. Use the work as the request says that it is used. A command that calls one part inside the code shows what this part does, and the corrections may have put the work into another part: then it shows nothing. That something was changed does not show that a case is right. What has to be as before the work is right only when a run with "before": true prints the very same on both. Where it says "It was not checked", the first look showed nothing of the case, right or wrong: make one try for it, in the way that was missing then. Put the tries together: many cases in one command, and what needs a start of the program of its own as "commands" of one call, so that they run at the same time. What that one try does not show goes into "not_tried".`;
 
 /** `commands`: the run may run commands. */
 export const lookPrompt = (commands: boolean, isAgain = false) => `${LOOK_HEAD}
@@ -1090,15 +1090,18 @@ export function stillWrongRequest(open: readonly IStillOpen[], list: LookList, c
 	].join('\n\n');
 }
 
-/** AI-74: a case that nothing shows to be right after the corrections. `was`: what was wrong with it; `command`: what looked at it, and `prints`: what came out of that now; `says`: what that seems to show. */
-export interface IOpenAgain { readonly id: string; readonly was?: string; readonly command?: string; readonly prints?: string; readonly says?: string }
+/** AI-74: a case that nothing shows to be right after the corrections. `was`: what was wrong with it; `command`: what looked at it, and `prints`: what came out of that now; `says`: what that seems to show. `isUnchecked` (AI-132): the first look could not check it, and `says` is why. */
+export interface IOpenAgain { readonly id: string; readonly was?: string; readonly command?: string; readonly prints?: string; readonly says?: string; readonly isUnchecked?: boolean }
 
 /** What the second look reads beside the finished work. */
 export function againText(open: readonly IOpenAgain[], corrected: string): string {
 	const first = new Map<string, string>();
 	return [
 		section('WHAT WAS CHANGED AFTER THE FIRST LOOK', cutMiddle(corrected, LIMITS.changes) || 'No file.'),
-		section('THESE CASES IN THE FIRST LOOK, AND NOW', open.map(({ id, was, command, prints, says }) => {
+		section('THESE CASES IN THE FIRST LOOK, AND NOW', open.map(({ id, was, command, prints, says, isUnchecked }) => {
+			if (isUnchecked) {
+				return `${id} It was not checked.${says ? ` Why: ${oneLine(says, 400)}` : ''}`;
+			}
 			const had = command && first.get(command);
 			if (command && !had) {
 				first.set(command, id);

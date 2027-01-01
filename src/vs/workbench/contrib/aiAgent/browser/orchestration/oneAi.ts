@@ -2056,9 +2056,12 @@ class OneAi {
 			}
 		}
 		this.checks([]);
+		// AI-132: what the first look could not check is tried once more with them, each once, and what that does not show either stays as it was
+		const unchecked = new Map(verdict.notTried.filter(x => !this.isOut.has(x.id) && !verdict.right.has(x.id) && !findings.some(f => f.id === x.id)).map(x => [x.id, x.why]));
 		const second = isChanged ? await this.lookOnceMore([
 			...tried.filter(t => t.is !== 'right').map(({ finding: { id, what, seen, proof, evidence }, output, shown, why }) => ({ id, was: what || seen, command: proof ?? evidence?.call.what, prints: output ?? shown, says: why })),
-			...[...again].filter(([, now]) => now.is !== 'right').map(([id, now]) => ({ id, command: evidence.get(id)!.call.what, prints: now.evidence?.call.text, says: now.why }))
+			...[...again].filter(([, now]) => now.is !== 'right').map(([id, now]) => ({ id, command: evidence.get(id)!.call.what, prints: now.evidence?.call.text, says: now.why })),
+			...[...unchecked].map(([id, why]) => ({ id, says: why, isUnchecked: true }))
 		], text, token) : undefined;
 		for (const t of tried.filter(t => t.is !== 'right')) {
 			const now = second?.get(t.finding.id);
@@ -2069,8 +2072,14 @@ class OneAi {
 		for (const id of again.keys()) {
 			again.set(id, second?.get(id) ?? again.get(id)!);
 		}
+		for (const id of unchecked.keys()) {
+			const now = second?.get(id);
+			if (now && now.is !== 'open') {
+				again.set(id, now);
+			}
+		}
 		if (isChanged && !token.isCancellationRequested) {
-			tried.push(...thought.map(finding => ({ finding, is: 'open' as const, isThought: true })));
+			tried.push(...thought.filter(f => !again.has(f.id)).map(finding => ({ finding, is: 'open' as const, isThought: true })));
 		}
 		const unsure = tried.filter(t => t.is !== 'right' && !t.isSure);
 		const said = unsure.length && (isChanged || text !== before) ? await this.stillWrong(unsure, list, token) : undefined;
@@ -2104,6 +2113,8 @@ class OneAi {
 		const isUnclear = (id: string) => tried.some(t => t.finding.id === id && (t.is === 'open' || t.is === 'wrong' && !t.now));
 		const left = await this.whatIsLeft(stillThere.filter(f => !older.has(f.id) && !isUnclear(f.id)), list, token);
 		let broken = 0;
+		/** What is wrong of what the first look could not check. */
+		let found = 0;
 		for (const id of list.ids().filter(id => !this.isOut.has(id))) {
 			const [other, small] = [older.get(id), left.get(id)];
 			if (other || small) {
@@ -2135,8 +2146,10 @@ class OneAi {
 			const seen = verdict.right.get(id);
 			const [now, by] = [again.get(id), evidence.get(id)];
 			if (now) {
-				broken += now.is === 'wrong' ? 1 : 0;
-				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `The first check passed this. After the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
+				const isNew = unchecked.has(id);
+				found += now.is === 'wrong' && isNew ? 1 : 0;
+				broken += now.is === 'wrong' && !isNew ? 1 : 0;
+				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `${isNew ? 'The first check could not try this' : 'The first check passed this'}. After the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
 			} else if (wrong.length) {
 				this.got(id, 'fail', what(wrong), shown(wrong));
 			} else if (open.length) {
@@ -2156,7 +2169,8 @@ class OneAi {
 		const [wrong, open] = ['wrong', 'open'].map(is => tried.filter(t => t.is === is && !older.has(t.finding.id) && !left.has(t.finding.id)).length);
 		const all = `The ${findings.length === 1 ? 'thing that was wrong' : `${findings.length} things that were wrong`}`;
 		const lost = broken ? `. ${broken} ${broken === 1 ? 'case that was right before the corrections is' : 'cases that were right before the corrections are'} wrong now` : '';
-		this.judge('continue', wrong || broken ? 'partial' : 'progress', (wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`) + lost);
+		const more = found ? `. ${found} ${found === 1 ? 'case' : 'cases'} that could not be checked before ${found === 1 ? 'is' : 'are'} wrong` : '';
+		this.judge('continue', wrong || broken || found ? 'partial' : 'progress', (wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`) + lost + more);
 	}
 
 	/**
