@@ -34,7 +34,7 @@ suite('AnyAgent Web media (CI-332)', () => {
 
 	test('dictation answers from the phone: only whole, sensible ones; a clock ahead counts as now', () => {
 		const a = { text: 'the cat', correct: 2, total: 3, score: 0.667, at: 50 };
-		assert.deepStrictEqual(readDictationAnswers({ 'seg@1.20': { ...a, more: 1 }, 's5@10.00': { ...a, at: 900 } }, 100), { 'seg@1.20': a, 's5@10.00': { ...a, at: 100 } });
+		assert.deepStrictEqual(readDictationAnswers({ 'seg@1.20': { ...a, more: 1 }, 's5@10.00': { ...a, at: 900 }, 'read:seg@1.20': a }, 100), { 'seg@1.20': a, 's5@10.00': { ...a, at: 100 }, 'read:seg@1.20': a });
 		assert.deepStrictEqual([undefined, {}, { __proto__x: a }, { 'seg@1.2': a }, { 'seg@1.20': { ...a, correct: 4 } }, { 'seg@1.20': { ...a, score: 2 } }, { 'seg@1.20': { ...a, text: ' ' } }, { 'seg@1.20': { ...a, text: 'x'.repeat(6000) } }, { 'seg@1.20': 5 }].map(x => readDictationAnswers(x, 100)), new Array(9).fill(undefined));
 		assert.strictEqual(parseWebMediaRequest('media.dictation', { ...of, answers: { 'seg@1.20': a } }).ok, true);
 	});

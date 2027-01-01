@@ -12,12 +12,15 @@ import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IVoiceModelService } from '../../../voiceModels/common/voiceModel.js';
 import { confirmLargeMediaDecode, confirmSubtitleReextract, extractMediaSubtitleDocument, readMediaSubtitleDocument, resolveMediaUri, writeMediaSubtitleDocument } from '../../../voiceModels/browser/mediaSubtitleJob.js';
 import { dictationSavedElsewhere, onDictationSavedElsewhere } from '../../../voiceModels/common/dictationElsewhere.js';
 import { currentLineIndex, findLastStartedSegment, formatClock, ISubtitleDocument, ISubtitleSegment, matchSubtitleDocument, toSrt, toVtt } from '../../../voiceModels/common/subtitles.js';
 import { buildDictationUnits, dictationAnswer, DictationUnitKind, diffWords, findUnitAt, IDictationAnswer, IDictationUnit, isAtUnitEnd, IWordDiffOp, mergeDictation, MIN_DICTATION_SECONDS, unitOnPlay } from '../../../voiceModels/common/dictation.js';
+import { readingKey } from '../../../voiceModels/common/readAlong.js';
 import { dictationModeToggleTitle, IMediaSubtitlesConfig, IMediaSubtitlesState, SubtitleDisplayMode } from '../../../voiceModels/common/subtitleConfig.js';
+import { ReadAlongView } from './readAlongView.js';
 
 /** What the media player card provides to the subtitle panel. */
 export interface IMediaSubtitlesHost {
@@ -58,7 +61,7 @@ function show(el: HTMLElement, visible: boolean, display = 'flex'): void {
 
 /**
  * Subtitles + dictation UI under the MP3 / MP4 player card (CI-45): extraction with progress / cancel,
- * single-line, scrolling and dictation display modes, SRT / VTT export, and dictation answers saved per unit.
+ * single-line, scrolling, dictation and read-along (CI-333) display modes, SRT / VTT export, and dictation answers saved per unit.
  */
 export class MediaSubtitlesPanel extends Disposable {
 
@@ -88,6 +91,7 @@ export class MediaSubtitlesPanel extends Disposable {
 	private readonly contextLine: HTMLElement;
 	private readonly answerInput: HTMLTextAreaElement;
 	private readonly resultBox: HTMLElement;
+	private readonly readAlong: ReadAlongView;
 
 	private doc: ISubtitleDocument | undefined;
 	private segments: ISubtitleSegment[] = [];
@@ -125,7 +129,8 @@ export class MediaSubtitlesPanel extends Disposable {
 		@IVoiceModelService private readonly voiceModelService: IVoiceModelService,
 		@IFileService private readonly fileService: IFileService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
-		@IDialogService private readonly dialogService: IDialogService
+		@IDialogService private readonly dialogService: IDialogService,
+		@IInstantiationService instantiationService: IInstantiationService
 	) {
 		super();
 		this.mode = initialState.subtitleDisplayMode ?? config.displayMode;
@@ -159,7 +164,8 @@ export class MediaSubtitlesPanel extends Disposable {
 		this.modeBtns = {
 			single: append(toolbar, iconButton('symbol-string', 'Single line: show the current subtitle')),
 			scroll: append(toolbar, iconButton('list-flat', 'Scrolling: all subtitles, current line centred (click a line to jump)')),
-			dictation: append(toolbar, iconButton('keyboard', 'Dictation practice: type what you hear and compare'))
+			dictation: append(toolbar, iconButton('keyboard', 'Dictation practice: type what you hear and compare')),
+			readalong: append(toolbar, iconButton('mic', 'Read along: listen to a sentence, read it yourself and compare'))
 		};
 		this.exportBtn = append(toolbar, iconButton('desktop-download', 'Export subtitles as SRT or VTT'));
 
@@ -196,6 +202,16 @@ export class MediaSubtitlesPanel extends Disposable {
 		this.answerInput = append(this.dictationView, $<HTMLTextAreaElement>('textarea.monaco-inputbox', { rows: '2', spellcheck: 'false', placeholder: 'Type what you hear. Enter: check / continue. Ctrl+R: replay. Ctrl+B / Ctrl+N: previous / next. Ctrl+E: reveal.', style: 'width: 100%; box-sizing: border-box; resize: vertical; padding: 6px 8px; font-size: 13px; line-height: 1.45; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(0, 0, 0, 0.3); color: #f8fafc; font-family: inherit;' }));
 		this.resultBox = append(this.dictationView, $('div', { style: 'display: none; flex-direction: column; gap: 4px; padding: 6px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.3); font-size: 13px; line-height: 1.6;' }));
 
+		this.readAlong = this._register(instantiationService.createInstance(ReadAlongView, this.root, {
+			getActiveMedia: () => this.host.getActiveMedia(),
+			result: key => this.answers[readingKey(key)],
+			save: (key, result) => {
+				this.answers = { ...this.answers, [readingKey(key)]: result };
+				this.scheduleSave();
+			},
+			renderWords: (reference, text) => this.renderWords(reference, text)
+		}));
+
 		this.wireEvents();
 		this.syncControls();
 		this.render();
@@ -206,7 +222,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		this._register(addDisposableListener(this.extractBtn, 'click', e => { e.stopPropagation(); this.onExtract(); }));
 		this._register(addDisposableListener(this.cancelBtn, 'click', e => { e.stopPropagation(); this.running?.cancel(); }));
 		this._register(addDisposableListener(this.exportBtn, 'click', e => { e.stopPropagation(); this.onExport(); }));
-		for (const mode of ['single', 'scroll', 'dictation'] as const) {
+		for (const mode of ['single', 'scroll', 'dictation', 'readalong'] as const) {
 			this._register(addDisposableListener(this.modeBtns[mode], 'click', e => {
 				e.stopPropagation();
 				this.setMode(mode);
@@ -240,7 +256,13 @@ export class MediaSubtitlesPanel extends Disposable {
 		for (const media of this.host.mediaElements) {
 			this._register(addDisposableListener(media, 'play', () => this.onPlay(media)));
 			this._register(addDisposableListener(media, 'pause', () => { this.frame.clear(); this.render(); }));
-			this._register(addDisposableListener(media, 'ended', () => { this.frame.clear(); this.render(); }));
+			this._register(addDisposableListener(media, 'ended', () => {
+				this.frame.clear();
+				if (this.mode === 'readalong' && media === this.host.getActiveMedia()) {
+					this.readAlong.onSentenceOver();
+				}
+				this.render();
+			}));
 			this._register(addDisposableListener(media, 'seeked', () => this.onSeeked(media)));
 			this._register(addDisposableListener(media, 'loadedmetadata', () => { this.rebuildUnits(); this.render(); }));
 		}
@@ -327,6 +349,7 @@ export class MediaSubtitlesPanel extends Disposable {
 
 	/** Called by the card when a file was loaded or cleared. */
 	onMediaChanged(): void {
+		this.readAlong.onMediaChanged();
 		this.updateStatusSummary();
 		this.checkDocumentIsCurrent().catch(() => { /* the summary stays */ });
 		this.rebuildUnits();
@@ -546,6 +569,8 @@ export class MediaSubtitlesPanel extends Disposable {
 			if (next?.seek !== undefined) {
 				media.currentTime = next.seek;
 			}
+		} else if (this.mode === 'readalong') {
+			this.readAlong.onPlay(media);
 		}
 		this.startLoop();
 	}
@@ -560,6 +585,8 @@ export class MediaSubtitlesPanel extends Disposable {
 			if (idx !== this.unitIndex && !(unit && Math.abs(media.currentTime - unit.end) < 0.05)) {
 				this.selectUnit(idx);
 			}
+		} else if (this.mode === 'readalong') {
+			this.readAlong.onSeeked(media);
 		}
 		this.render();
 	}
@@ -596,6 +623,9 @@ export class MediaSubtitlesPanel extends Disposable {
 			}
 			return;
 		}
+		if (this.mode === 'readalong') {
+			this.readAlong.onTick(media);
+		}
 		this.render();
 	}
 
@@ -609,7 +639,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		show(this.cancelBtn, busy, 'inline-flex');
 		this.exportBtn.disabled = !hasSubs;
 		this.exportBtn.style.opacity = hasSubs ? '1' : '0.4';
-		for (const mode of ['single', 'scroll', 'dictation'] as const) {
+		for (const mode of ['single', 'scroll', 'dictation', 'readalong'] as const) {
 			setActive(this.modeBtns[mode], this.mode === mode);
 		}
 		setActive(this.autoPauseBtn, this.autoPause);
@@ -622,6 +652,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		show(this.singleView, hasSubs && this.mode === 'single' && !this.fsCaption);
 		show(this.scrollView, hasSubs && this.mode === 'scroll');
 		show(this.dictationView, hasSubs && this.mode === 'dictation');
+		this.readAlong.setActive(hasSubs && this.mode === 'readalong');
 		if (this.fsCaption) {
 			show(this.fsCaption, hasSubs && this.captionsOn && this.mode !== 'dictation');
 		}
@@ -669,7 +700,7 @@ export class MediaSubtitlesPanel extends Disposable {
 					this.scrollView.scrollTop = Math.max(0, row.offsetTop - this.scrollView.clientHeight / 2 + row.offsetHeight / 2);
 				}
 			}
-		} else {
+		} else if (this.mode === 'dictation') {
 			this.renderDictation();
 		}
 	}
@@ -714,6 +745,7 @@ export class MediaSubtitlesPanel extends Disposable {
 	private rebuildUnits(): void {
 		this.units = buildDictationUnits(this.segments, this.unitKind, this.unitSeconds, this.mediaDuration());
 		this.unitIndex = Math.max(0, Math.min(this.unitIndex, this.units.length - 1));
+		this.readAlong.setUnits(buildDictationUnits(this.segments, 'segment', 0, 0));
 		this.loadAnswerIntoInput();
 	}
 
@@ -780,6 +812,7 @@ export class MediaSubtitlesPanel extends Disposable {
 			this.loadAnswerIntoInput();
 		}
 		this.renderDictation();
+		this.readAlong.refresh();
 		if (Object.entries(this.answers).some(([key, a]) => !saved[key] || a.at > saved[key].at)) {
 			this.scheduleSave(); // an answer of this page is not in the ticket yet
 		}
@@ -845,15 +878,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		if (isChecked || this.revealed) {
 			show(this.resultBox, true);
 			if (isChecked && saved) {
-				const diff = diffWords(unit.reference, saved.text);
-				const line = append(this.resultBox, $('div', { style: 'display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline;' }));
-				append(line, $('span', { style: `font-size: 10.5px; font-weight: 700; color: ${diff.score >= 0.999 ? DIFF_COLORS.correct : diff.score >= 0.6 ? DIFF_COLORS.missing : DIFF_COLORS.wrong}; margin-right: 4px;` }, `${Math.round(diff.score * 100)}%`));
-				for (const op of diff.ops) {
-					append(line, this.renderDiffOp(op));
-				}
-				if (diff.total === 0) {
-					append(line, $('span', { style: 'font-size: 11px; color: rgba(255, 255, 255, 0.5);' }, '(no speech in this unit)'));
-				}
+				append(this.resultBox, this.renderWords(unit.reference, saved.text));
 				append(this.resultBox, $('div', { style: 'font-size: 10px; color: rgba(255, 255, 255, 0.45);' }, 'Green: correct \u00B7 red: wrong (expected in brackets) \u00B7 amber: missing \u00B7 grey: extra. Enter: next unit.'));
 			}
 			if (this.revealed) {
@@ -862,6 +887,20 @@ export class MediaSubtitlesPanel extends Disposable {
 		} else {
 			show(this.resultBox, false);
 		}
+	}
+
+	/** The score and the words of an answer, each word coloured by what became of it. */
+	private renderWords(reference: string, text: string): HTMLElement {
+		const diff = diffWords(reference, text);
+		const line = $('div', { style: 'display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline;' });
+		append(line, $('span', { style: `font-size: 10.5px; font-weight: 700; color: ${diff.score >= 0.999 ? DIFF_COLORS.correct : diff.score >= 0.6 ? DIFF_COLORS.missing : DIFF_COLORS.wrong}; margin-right: 4px;` }, `${Math.round(diff.score * 100)}%`));
+		for (const op of diff.ops) {
+			append(line, this.renderDiffOp(op));
+		}
+		if (diff.total === 0) {
+			append(line, $('span', { style: 'font-size: 11px; color: rgba(255, 255, 255, 0.5);' }, '(no speech in this unit)'));
+		}
+		return line;
 	}
 
 	private renderDiffOp(op: IWordDiffOp): HTMLElement {
