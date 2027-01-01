@@ -110,7 +110,7 @@ const OTHER_PROBLEMS_FIELD = 'Create tickets for other problems under';
 const FIX_NEW_ISSUES = 'Fix new issues automatically';
 const FIX_NEW_ISSUES_EXPLAINED: readonly string[] = [
 	'1. Each new ticket gets an AI Agent card with the model, folders and permissions of this card, and with this switch on.',
-	'2. On: when this run is over, the new tickets are run one after another. What a repair finds is repaired after them. An issue is repaired only once.',
+	'2. On: when this run is over, the tickets of issues this run caused are run one after another, each only once. An issue that was there before only gets its ticket.',
 	'3. Off: the new tickets stay. You run them when you want.',
 	'4. Your own runs go first: a repair waits for them, or stops for them and goes on afterwards.',
 	'5. "Stop" beside the list of issues ends the repair that is running and all that wait.'
@@ -1447,7 +1447,7 @@ function repairsPart(view: IRunView, found: IOtherProblemsRecord | undefined): I
 					const t = found?.tickets.find(x => x.id === r.ticket);
 					return row(r.ticket, r.path, r.words, r.state, `${r.title}${t?.byThisRun ? ' (caused by this run)' : ''}`);
 				}),
-				...(found ? issuesOutside(found, repairs).map(t => row(t.id, t.path, 'Found again', 'known', `${t.title}${t.byThisRun ? ' (caused by this run)' : ''}`)) : []),
+				...(found ? issuesOutside(found, repairs).map(t => row(t.id, t.path, t.again ? 'Found again' : 'Ticket only', 'known', `${t.title}${t.byThisRun ? ' (caused by this run)' : ''}`)) : []),
 				...(found?.noTicket ?? []).map(t => row('', '', 'No ticket', 'known', t.title)),
 				...(found?.notes ?? []).map((note, i) => still(`note${i}`, note, () => $('div.ai-agent-issues-note', undefined, note)))
 			]);
