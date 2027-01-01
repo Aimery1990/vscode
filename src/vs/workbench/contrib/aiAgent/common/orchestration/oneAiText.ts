@@ -658,6 +658,9 @@ export function notSeen(v: IVerdict, doubt: ReadonlyMap<string, string>): IVerdi
 	return of.length ? { ...v, right: new Map([...v.right].filter(([id]) => !doubt.has(id))), notTried: [...v.notTried, ...of.map(([id, why]) => ({ id, why }))] } : v;
 }
 
+/** AI-132: one line of the run log: what he called it, by which line, and why that does not count. */
+export const notCounted = (v: { readonly id: string; readonly is: string; readonly shown?: IShown; readonly why: string }) => `${v.id} ${v.is}${v.shown?.call !== undefined ? `, call ${v.shown.call}` : ''}${v.shown?.quote ? `, "${oneLine(v.shown.quote, 300)}"` : ''}: ${oneLine(v.why, 300)}`;
+
 /** The cases a verdict says nothing of. */
 export function withoutVerdict(v: IVerdict, list: LookList): string[] {
 	const has = new Set([...v.right.keys(), ...v.wrong.map(w => w.id), ...v.notTried.map(w => w.id)]);

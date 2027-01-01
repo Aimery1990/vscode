@@ -45,7 +45,7 @@ import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ow
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, hasToPass, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { askPoints, casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
-import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notCounted, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -954,6 +954,7 @@ class OneAi {
 			}
 		});
 		const evidence = new Map<string, IEvidence>();
+		const logged = new Set<string>();
 		/** AI-107: the command it tries now, for one that may hang. */
 		const silent = new SilentTry<IAgentToolOutcome>();
 		const orSilent = (r: SilentOr<IAgentToolOutcome>): IAgentToolOutcome => r.silent ? { text: mayHangText(r.silent) } : r.result;
@@ -1215,6 +1216,16 @@ class OneAi {
 					// (without commands nothing can come out: that is said once, of the whole work)
 					const all = [...read.right.keys()].flatMap(id => compared.get(id)?.doubt ?? []);
 					doubts = all.filter(d => commands || d.other !== undefined);
+					// AI-132: a verdict that does not count, and why, for whoever has to find out later (the run log only)
+					const refused = !commands ? [] : [
+						...findings.filter(f => !f.evidence).map(f => ({ id: f.id, is: 'wrong', shown: f.shown, why: f.noProof ?? shownFor(f.id, f.shown, false) })),
+						...[...shownBy].map(([id, why]) => ({ id, is: 'right', shown: read.shown?.get(id), why })),
+						...doubts.map(d => ({ id: d.id, is: 'right', shown: read.shown?.get(d.id), why: d.other === undefined ? 'whoever compared did not see the case in this line' : `whoever compared reads something else in it: ${d.other}` }))
+					].flatMap(({ why, ...v }) => typeof why === 'string' ? [notCounted({ ...v, why })] : []).filter(l => !logged.has(l));
+					if (refused.length) {
+						refused.forEach(l => logged.add(l));
+						screen.onEvent({ kind: 'notice', text: host.mask(`These verdicts of the check do not count:\n${refused.join('\n')}`) }, place);
+					}
 					this.onlyRead = open ? this.onlyRead : !commands && (doubts.length < all.length || read.notTried.length > 0);
 					if (part !== undefined && !t.isCancellationRequested) {
 						return part;

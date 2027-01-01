@@ -120,6 +120,14 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 		}
 	});
 
+	test('a verdict that does not count stands in the run log with its line and the reason, each once', async () => {
+		const notes = async (more: Partial<IScript>) => (await unchecked(more)).b.events.flatMap(({ event }) => event.kind === 'notice' && /do not count/.test(event.text) ? [event.text] : []);
+		const look = (line: string): Partial<IScript> => ({ look: (_user, n) => n ? { right: [right('1.1', 1, line)], wrong: [{ case: '2.1', what: 'It is 01:00', call: 2, quote: 'case 2.1: 01:00' }], not_tried: [{ case: '3.1', why: 'no way' }] } : act(attempt(INSIDE), attempt(HOURS)), lookAgain: () => ({}) });
+		assert.deepStrictEqual(await notes({ ...look('clock: 00:41'), compare: () => ({ other: [] }) }), ['These verdicts of the check do not count:\n1.1 right, call 1, "clock: 00:41": the line stands in nothing that came out of your calls']);
+		assert.deepStrictEqual(await notes({ ...look('case 1.1: 00:40'), compare: () => ({ other: [{ case: '1.1', why: 'it is a day too late' }] }) }), ['These verdicts of the check do not count:\n1.1 right, call 1, "case 1.1: 00:40": whoever compared reads something else in it: it is a day too late']);
+		assert.deepStrictEqual(await notes({ ...look('case 1.1: 00:40'), compare: () => ({ other: [] }) }), []);
+	});
+
 	test('nobody tries again when all is right after the corrections, when nothing was changed, and without commands', async () => {
 		const all = { seenAgain: () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }, { n: 2, quote: 'case 1.1: 24:40' }] }) };
 		assert.deepStrictEqual([(await run('moved', all)).b.count('lookAgain'), (await run('first')).b.count('lookAgain'), (await run('moved', { look: () => ({ wrong: [{ case: '2.1', what: 'It is 01:00' }] }) }, { runCheck: undefined })).b.count('lookAgain')], [0, 0, 0]);
