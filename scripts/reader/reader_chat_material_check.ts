@@ -104,6 +104,8 @@ fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [C
 /** A local OpenAI-compatible endpoint of THIS run only: it keeps what it was given, so a step can read it back. */
 async function startFakeModel() {
 	const asked = [];
+	// DEMOW-0162: when the check sets this, the chat calls answer "503 service down" (a model that cannot be reached)
+	let failing = false;
 	const chunk = (delta, finish) => `data: ${JSON.stringify({ id: 'chatcmpl-fake', object: 'chat.completion.chunk', created: 1767225600, model: 'gpt-4o-mini', choices: [{ index: 0, delta, ...(finish ? { finish_reason: finish } : {}) }] })}\n\n`;
 	const server = http.createServer((req, res) => {
 		let raw = ''; req.setEncoding('utf8');
@@ -123,6 +125,12 @@ async function startFakeModel() {
 			}
 			if (req.method === 'POST' && /\/chat\/completions$/.test(req.url)) {
 				let body = {}; try { body = JSON.parse(raw || '{}'); } catch { /* empty */ }
+				if (failing) {
+					// DEMOW-0162: the model cannot be reached: no answer text at all (the chat tries again for a short while)
+					asked.push({ kind: 'chat', model: body.model, stream: !!body.stream, tools: [], said: '(the model could not answer)', system: '', tail: [], fakeToolCalls: [], failing: true });
+					res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'fake service is down for this check' } }));
+					return;
+				}
 				const messages = Array.isArray(body.messages) ? body.messages : [];
 				const lastUser = [...messages].reverse().find(m => m.role === 'user');
 				const said = typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content ?? '');
@@ -168,6 +176,8 @@ async function startFakeModel() {
 	return {
 		baseUrl: `http://127.0.0.1:${server.address().port}/v1`, asked,
 		chats: () => asked.filter(a => a.kind === 'chat'),
+		// DEMOW-0162: the check turns the "model cannot be reached" mode on and off for one step
+		setFailing: (on: boolean) => { failing = on; },
 		close: () => new Promise(r => { server.closeAllConnections?.(); server.close(() => r()); })
 	};
 }
@@ -556,6 +566,47 @@ try {
 		const answer = await waitAnswer(/This PDF has no text the AI can read\./) ?? '';
 		const right = mat.length > 0 && sys.includes('This PDF has no text the AI can read.') && answer.includes('This PDF has no text the AI can read.');
 		return { right, chipAfterReopen: reopened.chip, chip: before.chip, shown: before.shown, pages: before.pages, calls: sent.all.length, materialCalls: mat.length, material: materialOf(sys), inPrompt: sys.includes('This PDF has no text the AI can read.'), inAnswer: answer.slice(0, 400) };
+	});
+
+	// --- DEMOW-0162: the one sentence of a material notice: once per chat session, never for a model that cannot answer
+	await rec('noticeOncePerSession', async () => {
+		await openCardAndWait();
+		await showFile('scan.pdf');
+		// a NEW conversation of this card, so the three asks of this step are the whole session of the check
+		await page.locator('.reader-chat-host button[aria-label="New Chat"]:visible').first().click({ timeout: 8000 });
+		await sleep(1500);
+		const NOTICE = 'This PDF has no text the AI can read.';
+		/** The answer text of every AI bubble of the card's chat, in order (the markdown of the bubble, not its step rows). */
+		const bubbles = async () => await page.evaluate(() => {
+			const card = [...document.querySelectorAll('.reader-widget')].find(w => w.offsetParent);
+			return [...(card?.querySelectorAll('.reader-chat-host .centered-chat-msg-ai') ?? [])].map(b => {
+				const c = b.querySelector('.centered-chat-ai-markdown-content');
+				return (c?.textContent ?? b.textContent ?? '').trim();
+			});
+		});
+		// 1. the model cannot be reached: the answer block holds the plain error, never the sentence written first
+		fake.setFailing(true);
+		await askInCard('What is in this scanned PDF?');
+		await sleep(36000); // the chat tries the model again for a short while (CHAT_REACH), then gives up
+		const whenFailing = await bubbles();
+		await h.shot('cm-9-notice-unreachable');
+		const noNoticeWhenFailing = whenFailing.length > 0 && !whenFailing.some(t => t.includes(NOTICE));
+		// 2. the model answers: the sentence goes at the start of the first answer of this session
+		fake.setFailing(false);
+		await askInCard('And what else can you say about it?');
+		await sleep(4000);
+		const afterFirst = await bubbles();
+		await h.shot('cm-9-notice-first-answer');
+		const firstHasNotice = afterFirst.length > whenFailing.length && (afterFirst.at(-1) ?? '').startsWith(NOTICE);
+		// 3. the second question of the SAME session: its answer starts without the sentence again (once per session)
+		await askInCard('One more word about this PDF.');
+		await sleep(4000);
+		const afterSecond = await bubbles();
+		await h.shot('cm-9-notice-second-answer');
+		const secondWithout = afterSecond.length > afterFirst.length && !(afterSecond.at(-1) ?? '').startsWith(NOTICE);
+		const oncePerSession = afterSecond.filter(t => t.startsWith(NOTICE)).length === 1;
+		const right = noNoticeWhenFailing && firstHasNotice && secondWithout && oncePerSession;
+		return { right, noNoticeWhenFailing, firstHasNotice, secondWithout, oncePerSession, bubbles: afterSecond.map(t => t.slice(0, 140)) };
 	});
 
 	// --- 7: the Agent Central panel at the far right --------------------------------------------------------

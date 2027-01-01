@@ -775,6 +775,8 @@ export class CenteredChatWidget extends Disposable {
 	private readonly answerMaterial = new Map<string, IReaderMaterialSend>();
 	/** DEMOW-0159: the last material of this chat (a call that has no chat id still finds the file to search or read). */
 	private lastMaterial: IReaderMaterialSend | undefined;
+	/** DEMOW-0162: the material notices already written in this widget: the one sentence of a chat session is written in the first answer that shows it, not again in every answer of the session. */
+	private readonly materialNoticeShown = new Set<string>();
 	private historyDropdown: HTMLElement | undefined;
 	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
 	private historyBtn: HTMLElement | undefined;
@@ -8191,14 +8193,30 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	private async executeLlmStreamRequestInner(options: Parameters<CenteredChatWidget['executeLlmStreamRequest']>[0], skills?: ISkillSet): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource } = options;
-		// UI-185: the text shown so far (whether the answer has words after its last tool call)
-		const shown = new AgentCentralAnswerText(options.onText, options.extras?.fullTexts);
 		// DEMOW-0159: a PDF of a Reader card whose pages hold only pictures has no text to read: the user is told in one
 		// plain sentence instead of the answer pretending to have read it (the AI is told the same thing in its prompt)
 		const material = await this.readerMaterialFor(options.chatSessionId);
-		if (material?.notice) {
-			shown.place().write(`${material.notice}\n\n`);
-		}
+		// DEMOW-0162: the sentence goes at the start of the answer, once per chat session (the second question of a
+		// session does not get it again) and only when the model really answers: a model that cannot be reached leaves
+		// no sentence in the answer block. It is written with the first text of the answer, on whatever path writes it.
+		const notice = material?.notice;
+		const noticeKey = options.chatSessionId ? `${options.chatSessionId}\u0000${notice}` : undefined;
+		let noticePending = !!notice && !(noticeKey !== undefined && this.materialNoticeShown.has(noticeKey));
+		// UI-185: the text shown so far (whether the answer has words after its last tool call)
+		const shown = new AgentCentralAnswerText(text => {
+			if (noticePending) {
+				// the first text of this answer: the model answered, so the sentence goes in front of it
+				noticePending = false;
+				if (noticeKey !== undefined) {
+					this.materialNoticeShown.add(noticeKey);
+				}
+				noticePlace?.write(`${notice}\n\n`); // this writes again through the callback: the newer text reaches the chat
+				return; // the text handed here is the one without the sentence: the newer one already went out
+			}
+			options.onText(text);
+		}, options.extras?.fullTexts);
+		// the place of the sentence: taken before any tool block or model words, so the sentence stands at the start
+		const noticePlace = notice ? shown.place() : undefined;
 		const web = !!options.web;
 		if (options.extras && options.progress) {
 			// CI-216 / CI-223: "Waiting for your permission…" while a request of this answer waits
