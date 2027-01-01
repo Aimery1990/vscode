@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IJobHost, IJobResult } from '../../../browser/orchestration/jobHost.js';
 import { runOneAi } from '../../../browser/orchestration/oneAi.js';
 import { evidenceFor } from '../../../common/orchestration/evidence.js';
-import { cameOutBefore } from '../../../common/orchestration/olderFaults.js';
+import { cameOutBefore, printsItself, usesNewFile } from '../../../common/orchestration/olderFaults.js';
 import { LIST_POINTS_TOOL, REST_WAS_READ, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { act, EngineBench, IScript, say, write } from './engineBench.js';
 
@@ -181,6 +181,39 @@ suite('AI-114 only what was asked for, and what the work broke, is put right', (
 			assert.match(b.readBy('seenAgain', 1), /^Nothing shows these verdicts:\n- 1: before the corrections this very line showed what goes wrong\./);
 			assert.strictEqual(b.story('got').filter(g => / T1\/S1\/C4 /.test(g)).at(-1), `got T1/S1/C4 ${end}`);
 		}
+	});
+
+	// ----- AI-134: what the old files cannot tell -----
+
+	test('a line that the command prints itself does not show that a fault was there before: it is put right', async () => {
+		const own = `for p in "! grep -q 'namesOnce' list.js && printf 'case 3.1: every name comes twice\\n'"; do eval "$p"; done; ${SHOP}`;
+		const line = 'case 3.1: every name comes twice';
+		const twice = { case: 'none', what: 'Every name comes twice', call: 1, quote: line };
+		const { b, r, asked } = await run({
+			look: (_user, n) => n ? { right: RIGHT, wrong: [twice] } : act(attempt(own)), older: () => ({ things: [{ ...OLDER, line }] })
+		}, { runCheck: async () => ({ exitCode: 0, output: `${line}\nred: true`, ms: 10, changed: [] }) });
+		assert.deepStrictEqual([asked.length > 0, /Every name comes twice/.test(b.readBy('T1', 2)), r.otherProblems], [true, true, undefined]);
+	});
+
+	test('a fault shown with a file that the work has made is a fault of the work: nobody is asked', async () => {
+		const shop = 'node out/red.js';
+		const of = (file: string) => run({
+			work: [act(write('list.js', 'list, red'), write(file, 'red')), say('The list is red.'), act(write(file, 'red, again')), say('The list is red.')],
+			look: (_user, n) => n ? { right: RIGHT, wrong: [EMPTY] } : act(attempt(shop)), older: () => ({ things: [OLDER] }), seenAgain: () => ({ right: [{ n: 1, quote: 'red: true' }] })
+		});
+		const [made, other] = [await of('out/red.ts'), await of('out/blue.ts')];
+		assert.deepStrictEqual([made, other].map(x => [x.asked.length, /An empty name stops the list/.test(x.b.readBy('T1', 2)), x.r.otherProblems?.length]), [[0, true, undefined], [1, false, 1]]);
+	});
+
+	test('which lines a command prints itself, and which new files it uses', () => {
+		const line = 'case 1.1: the sum is 5';
+		const own = [`! grep -q sum a.js && printf '${line}\\n'`, `echo "${line}"`, `for p in "! grep -q sum a.js && printf '${line}\\n'"; do eval "$p"; done`, `python3 -c "print('${line}')"`, `node -e "console.log('${line}')"`];
+		const seen = [SHOP, `node shop.js | grep '${line}'`, `node shop.js | grep -o "${line}"`, `node -e "console.log('case 1.1: the sum is ' + sum(2, 2))"`];
+		assert.deepStrictEqual([own, seen].map(all => all.map(c => printsItself(c, line))), [own.map(() => true), seen.map(() => false)]);
+		const made = ['/w/src/reader/browser/material.ts', 'check/facts.json'];
+		const uses = ['node out/reader/browser/material.js', 'grep -c x src/reader/browser/material.ts', 'cd browser && node ./material.js', 'cat check/facts.json'];
+		const not = ['node out/chat/common/material.js', 'node browser/material_old.js', 'node browser/rawmaterial.js', 'cat results/facts.json', SHOP];
+		assert.deepStrictEqual([uses, not].map(all => all.map(c => usesNewFile(c, made))), [uses.map(() => true), not.map(() => false)]);
 	});
 
 	test('the very line that shows it came out before the work too', () => {
