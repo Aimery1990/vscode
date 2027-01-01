@@ -49,7 +49,7 @@ suite('AnyAgent Web - Quiz (UI-214)', () => {
 		const q = quizForWeb('quiz', config, { quizLastResult: result }, false, same);
 		const a = q.result!.answers!;
 		assert.deepStrictEqual(a.q1, { answer: [name(0, 'SECRETID')], right: [name(0, 'SECRETID')], explanation: text('SECRETexplain'), source: 'SECRETbook - "SECRETquote"' });
-		assert.deepStrictEqual(a.q3, { answer: ['SECRETone', 'x'], accepted: [['SECRETone'], ['SECRETtwo']] });
+		assert.deepStrictEqual(a.q3, { answer: ['SECRETone', 'x'], accepted: [['SECRETone'], ['SECRETtwo']], blanks_right: [true, false] });
 		assert.deepStrictEqual(a.q4.transcripts, { s0: 'SECRETtranscript' });
 		assert.deepStrictEqual(a.q5.order, ['i1', 'i2', 'i3'].map(i => name(4, i)));
 		assert.strictEqual(q.result!.line, 'Score 4.5 / 6 (attempt 1, 1:00) - 1 written answer not scored yet');
@@ -90,7 +90,7 @@ suite('AnyAgent Web - Quiz (UI-214)', () => {
 			assert.deepStrictEqual(Object.keys(q.result!), ['attempt', 'line', 'submitted', 'scores']);
 			assert.deepStrictEqual([q.result!.scores, q.answers_hidden, q.to_score], [[], true, answering ? undefined : ['q4']]);
 			const json = JSON.stringify(q);
-			assert.ok(!json.includes('SECRET') && !/"(correct|right|order|accepted|answers|feedback|transcripts|explanation|key_points|score)":/.test(json), json);
+			assert.ok(!json.includes('SECRET') && !/"(correct|right|order|accepted|blanks_right|answers|feedback|transcripts|explanation|key_points|score)":/.test(json), json);
 		}
 		assert.strictEqual(findWebQuizMedia(hidden, result, 'q4', 'r0'), undefined);
 		assert.strictEqual(findWebQuizMedia(hidden, result, 'q4', 's0')?.part.file, 'quiz/a.mp3');

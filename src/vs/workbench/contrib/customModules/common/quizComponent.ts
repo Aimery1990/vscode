@@ -771,6 +771,15 @@ export function questionPoints(q: IQuizQuestion): number {
 	return q.points && q.points > 0 ? q.points : 1;
 }
 
+/** Fill in the blanks: whether each blank has one of its accepted answers. */
+export function rightBlanks(q: IQuizQuestion, answer: QuizAnswer | undefined): boolean[] {
+	const given = asList(answer);
+	return (q.blanks ?? []).map((b, i) => {
+		const a = normalizeAnswerText(given[i] ?? '');
+		return !!a && b.accepted.some(acc => normalizeAnswerText(acc) === a);
+	});
+}
+
 /** Length of the longest common subsequence of two id lists. */
 export function lcsLength(a: readonly string[], b: readonly string[]): number {
 	const dp: number[] = new Array(b.length + 1).fill(0);
@@ -812,16 +821,8 @@ export function scoreQuestion(q: IQuizQuestion, answer: QuizAnswer | undefined, 
 			return done(bad === 0 && good === correct.length ? 1 : (good - bad) / correct.length);
 		}
 		case 'fill': {
-			const blanks = q.blanks ?? [];
-			if (!blanks.length) {
-				return done(0);
-			}
-			const given = asList(answer);
-			const right = blanks.filter((b, i) => {
-				const a = normalizeAnswerText(given[i] ?? '');
-				return !!a && b.accepted.some(acc => normalizeAnswerText(acc) === a);
-			}).length;
-			return done(right / blanks.length);
+			const blanks = rightBlanks(q, answer);
+			return done(blanks.length ? blanks.filter(b => b).length / blanks.length : 0);
 		}
 		case 'order': {
 			const correct = (q.items ?? []).filter(i => !i.exclude).map(i => i.id);
