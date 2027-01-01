@@ -645,8 +645,13 @@ try {
 			if (items.some(t => /^Ask AI$/.test(t))) {
 				await page.locator('.monaco-menu .action-item .action-label', { hasText: /^Ask AI$/ }).last().click({ timeout: 5000 });
 				await sleep(1500);
+				// Ask AI filled the input with the quote and its source; the question is written AFTER it, so the caret
+				// goes to the end first (a click in the middle of the box would put the words inside the source line)
 				const input = page.locator('.reader-chat-host .centered-chat-popup-input:visible').first();
-				await input.click({ timeout: 8000 }); await sleep(300);
+				const box2 = await input.boundingBox();
+				await input.click({ timeout: 8000, position: box2 ? { x: Math.max(12, Math.round(box2.width) - 40), y: Math.max(12, Math.round(box2.height) - 14) } : undefined });
+				await sleep(300);
+				await page.keyboard.press('Meta+ArrowDown'); await sleep(200); // the end of the text (macOS)
 				await page.keyboard.type('Summarise this passage.'); await sleep(300);
 				await page.locator('.reader-chat-host .centered-chat-popup-send-btn:visible').first().click({ timeout: 8000 });
 				const t0 = Date.now();
@@ -658,9 +663,26 @@ try {
 		const mine = fake.chats().slice(before).filter(c => (c.said ?? '').includes('Summarise this passage.'));
 		await h.shot('cm-8-ask-ai');
 		const mat = materialCalls({ all: mine });
-		// the quote and its source are still in what the model gets, next to the material of the page
-		const right = mine.length > 0 && mine.some(c => /book\.pdf, page \d/.test(c.said ?? '') && /Summarise this passage\./.test(c.said ?? ''));
-		return { right, asked, calls: mine.length, materialCalls: mat.length, said: mine[0]?.said?.slice(0, 400) ?? null, materialStillOn: mat.length > 0, chip: (await look())?.chip ?? null };
+		// What one Ask AI question was given, read apart: the selected words with their source line (the old behaviour,
+		// unchanged) AND the material of the page being read (every question carries it). A question that came from a
+		// selection is not a different kind of question: it is the user's own text in the input, so it goes like any
+		// other question, with the material of what the card shows on top of it.
+		const withQuote = mine.filter(c => /Source: book\.pdf, page \d+/.test(c.said ?? '') && (c.said ?? '').includes('Summarise this passage.'));
+		const sysOfAsk = mat.map(c => c.system ?? '').join('\n');
+		const right = mine.length > 0 && withQuote.length > 0 && mat.length > 0 && mat.some(c => /MARK-BOOK-PAGE-/.test(c.system ?? ''));
+		return {
+			right, asked, calls: mine.length, materialCalls: mat.length,
+			// every call of this question, so what each of them was given can be read after the run
+			allCalls: callsOf({ all: mine }),
+			materialCallSaid: mat.map(c => (c.said ?? '').replace(/\s+/g, ' ').slice(0, 300)),
+			// the question as the model got it: the quote, its source line and the user's words in one message
+			quoteAndSource: withQuote[0]?.said?.slice(0, 500) ?? null,
+			// the material of that same question: which file and which pages the AI was told about
+			materialOfTheAsk: materialOf(sysOfAsk), pagesOfTheAsk: [4, 5, 6].filter(n => sysOfAsk.includes(`MARK-BOOK-PAGE-${n}`)),
+			// the history of the chat holds the user's own words only (the quote the input was filled with)
+			askedInChat: (await look())?.asked ?? [],
+			said: mine[0]?.said?.slice(0, 400) ?? null, materialStillOn: mat.length > 0, chip: (await look())?.chip ?? null
+		};
 	});
 
 	await h.stop();
