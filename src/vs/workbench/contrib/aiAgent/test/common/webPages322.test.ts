@@ -9,8 +9,8 @@ import { personTickByAi } from '../../common/aiAgentNeeds.js';
 import { withCountdown } from '../../common/permissionRequest.js';
 import { plainRequest } from '../../common/plainRequest.js';
 import { allowedAlone } from '../../common/unanswered.js';
-import { dialogOf, fitPage, hideSecrets, isAddressFromPage, isWebTool, WEB_CLICK_TOOL, WEB_OPEN_TOOL, WEB_TOOL_DEFS, WEB_TYPE_TOOL, webPromptBlock, webRiskRequest, webSecretRequest, webTookOverRequest, webUseRequest } from '../../common/webPages.js';
-import { dialogRiskOf, IWebElementFacts, riskOfAddress, riskOfWords, SECRET_FIELD_WORDS, webRiskOf } from '../../common/webRisk.js';
+import { dialogOf, fitPage, hideSecrets, isAddressFromPage, isWebTool, WEB_CLICK_TOOL, WEB_OPEN_TOOL, WEB_TOOL_DEFS, WEB_TYPE_TOOL, webPromptBlock, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseRequest } from '../../common/webPages.js';
+import { dialogRiskOf, IWebElementFacts, riskOfAddress, riskOfRequest, riskOfWords, SECRET_FIELD_WORDS, webRiskOf } from '../../common/webRisk.js';
 
 suite('CI-322 web pages', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -75,6 +75,23 @@ suite('CI-322 web pages', () => {
 		}
 		// the known limit: an ordinary page, an innocent name, a script
 		assert.strictEqual(button('Claim my gift', { isButton: true }), undefined);
+	});
+
+	test('what a page sends because of a step', () => {
+		const at = (method: string, path: string) => riskOfRequest(method, `https://shop.test${path}`);
+		const table: [string, string, string | undefined][] = [
+			['POST', '/api/orders', 'pay_or_order'], ['POST', '/api/v2/orders/8f3a-11/confirm?x=1', 'pay_or_order'], ['POST', '/checkout/complete', 'pay_or_order'], ['PUT', '/payments/12', 'pay_or_order'], ['POST', '/placeOrder', 'pay_or_order'],
+			['DELETE', '/api/items/7', 'delete'], ['POST', '/subscriptions/9/cancel', 'delete'], ['POST', '/posts/7/delete', 'delete'], ['POST', '/messages', 'send'], ['POST', '/posts/7/comments', 'publish'],
+			['GET', '/api/orders', undefined], ['POST', '/api/cart', undefined], ['POST', '/graphql', undefined], ['POST', '/api/search', undefined], ['POST', '/collect', undefined], ['DELETE', '/cart', undefined], ['PATCH', '/posts/7', undefined], ['POST', '/orders/search', undefined]
+		];
+		for (const [method, path, risk] of table) {
+			assert.strictEqual(at(method, path), risk, `${method} ${path}`);
+		}
+		assert.strictEqual(button('Claim', { submits: true, posts: true, goes: 'http://shop.test/orders', form: { card: false, message: false, search: false } }), 'pay_or_order');
+		assert.strictEqual(button('Claim', { submits: true, goes: 'http://shop.test/orders', form: { card: false, message: false, search: false } }), undefined);
+		const r = webSendRequest({ id: 'r', key: 'k', asker: 'card', who: 'AI Agent "A"', tool: WEB_TYPE_TOOL, args: { ref: 'e1', text: 'my words' } }, { risk: 'pay_or_order', method: 'POST', host: 'shop.test', path: '/api/orders' }, { title: 'Gifts', url: 'http://shop.test/gifts' });
+		const plain = plainRequest(r);
+		assert.deepStrictEqual({ title: plain.title, covers: plain.covers, level: plain.level, always: r.alwaysLabel, alone: allowedAlone(r), kept: JSON.stringify([r, plain]).includes('my words') }, { title: 'The page wants to send an order or a payment to shop.test', covers: 'AnyAgent asks every time for this.', level: 'danger', always: '', alone: false, kept: false });
 	});
 
 	test('what the AI says can only add a question', () => {

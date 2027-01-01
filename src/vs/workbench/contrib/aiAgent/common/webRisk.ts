@@ -14,8 +14,9 @@
  * 3. how the page is built: a form with a card number, a message field, a settings page, a payment page, and the address
  *    a form or a link goes to ("/cart/place-order", "?action=delete").
  *
- * The words only make AnyAgent ask more often. A step without any sign runs: a button with a misleading name on an ordinary
- * page, whose script orders or deletes, gets past this. That is a known limit, not a promise.
+ * The words only make AnyAgent ask more often. For a button with a misleading name there is a second net: what the page then
+ * sends because of the step is looked at too (REQUEST_RISKS) and waits for the user. Still not seen: a request that is sent
+ * later, one whose address says nothing, an order by a plain GET address. That is a known limit, not a promise.
  */
 
 export type WebRisk = 'pay_or_order' | 'delete' | 'publish' | 'send' | 'change_account';
@@ -101,6 +102,29 @@ export function riskOfAddress(address: string): WebRisk | undefined {
 	return ADDRESS.find(([, re]) => parts.some(p => re.test(p)))?.[0];
 }
 
+/**
+ * What a request does that the page sends because of a step of the AI: [kind, method, address]. The address is its last part
+ * that is no number ("/orders/7" is "orders"), or its whole path without the numbers.
+ */
+export const REQUEST_RISKS: readonly (readonly [WebRisk, string, string])[] = [
+	// (a shop empties the cart itself after an order)
+	['delete', '^DELETE$', '^(?!(?:cart|basket|sessions?)$)'],
+	...ADDRESS.map(([id, re]): [WebRisk, string, string] => [id, '^(?:POST|PUT|PATCH)$', re.source]),
+	['pay_or_order', '^(?:POST|PUT)$', '^(?:orders?|payments?|charges?|purchases?|subscriptions?|bookings?|donations?|transfers?)$'],
+	['pay_or_order', '^(?:POST|PUT|PATCH)$', '(?:^|/)(?:orders?|checkouts?|payments?|purchases?|bookings?|carts?)/(?:confirm|complete|submit|finali[sz]e|place|pay)$'],
+	['delete', '^(?:POST|PUT|PATCH)$', '(?:^|/)(?:orders?|subscriptions?|memberships?|bookings?|accounts?)/(?:cancel|close|deactivate)$'],
+	['publish', '^POST$', '^(?:comments?|posts?|reviews?)$'],
+	['send', '^POST$', '^(?:messages?|e?mails?|invitations?)$']
+];
+
+/** The parts of an address that are no numbers or ids. */
+export const ID_PART = '^[0-9a-f-]*[0-9][0-9a-f-]*$';
+
+export function riskOfRequest(method: string, address: string): WebRisk | undefined {
+	const parts = (URL.parse(address)?.pathname ?? '').split('/').filter(p => p && !new RegExp(ID_PART, 'i').test(p));
+	return REQUEST_RISKS.find(([, m, a]) => new RegExp(m).test(method) && [parts.at(-1) ?? '', parts.join('/')].some(p => new RegExp(a, 'i').test(p)))?.[0];
+}
+
 /** What the page says about the element a step is for (webPageScripts.ts reads it). */
 export interface IWebElementFacts {
 	/** A field that is written into, chosen from or ticked: clicking it changes nothing on the web site. */
@@ -116,6 +140,8 @@ export interface IWebElementFacts {
 	readonly isButton?: boolean;
 	/** The address of the form it sends, or of the link it is. */
 	readonly goes?: string;
+	/** ... the form is sent there with POST. */
+	readonly posts?: boolean;
 	/** Enter in a message field that is in no form. */
 	readonly entersMessage?: boolean;
 	/** The text of the dialog it is in. */
@@ -140,7 +166,7 @@ export function webRiskOf(f: IWebElementFacts, ai: { readonly does?: string; rea
 	if (named && !(named === 'send' && f.form?.search)) {
 		return named;
 	}
-	const goes = f.goes && !f.form?.search ? riskOfAddress(f.goes) : undefined;
+	const goes = f.goes && !f.form?.search ? riskOfAddress(f.goes) ?? (f.posts ? riskOfRequest('POST', f.goes) : undefined) : undefined;
 	if (goes) {
 		return goes;
 	}

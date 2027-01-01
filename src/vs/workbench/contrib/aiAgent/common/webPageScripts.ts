@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { CARD_FIELD_WORDS, EXPIRY_FIELD_WORDS, SEARCH_FIELD_WORDS, SECRET_FIELD_WORDS } from './webRisk.js';
+import { CARD_FIELD_WORDS, EXPIRY_FIELD_WORDS, ID_PART, REQUEST_RISKS, SEARCH_FIELD_WORDS, SECRET_FIELD_WORDS } from './webRisk.js';
 
 /*
  * CI-322: what AnyAgent itself runs in the page the AI works on (never code of the AI). They are texts, not functions: a
@@ -75,11 +75,12 @@ export const READ_ELEMENT = `async (page, sel, key) => {
 		const namesOf = e => { const own = cut(e.innerText || e.textContent, 400); return [...labelOf(e), ...(e.tagName === 'INPUT' ? [cut(e.value, 120)] : []), ...Array.from(e.querySelectorAll('img[alt],svg[aria-label],svg title')).slice(0, 3).map(i => cut(i.getAttribute('alt') || i.getAttribute('aria-label') || i.textContent, 80)), ...(own.length <= 120 || e.matches('button,a,[role=button]') ? [own.slice(0, 160)] : [])].filter(Boolean); };
 		const address = a => { try { return a ? new URL(a, document.baseURI).href : undefined; } catch { return undefined; } };
 		const sentTo = b => form && form.getAttribute('method') !== 'dialog' ? address((b && b.getAttribute('formaction')) || form.getAttribute('action')) : undefined;
+		const posts = b => !!form && ((b && b.getAttribute('formmethod')) || form.getAttribute('method') || '').toLowerCase() === 'post';
 		const common = { secret: isSecret, field, form: facts, dialog: dialogEl ? cut(dialogEl.innerText, 500) : undefined, heading, url };
 		if (typed && key === 'Enter') {
 			// Enter in a field sends its form: the same as its button
 			if (el.tagName === 'TEXTAREA' || el.isContentEditable) { return { ...common, isField: false, names: [], submits: false, entersMessage: !el.closest('form') || !button }; }
-			return form ? { ...common, isField: false, names: button ? namesOf(button) : [], submits: true, goes: sentTo(button) } : { ...common, isField: false, names: labelOf(el), submits: false, form: undefined };
+			return form ? { ...common, isField: false, names: button ? namesOf(button) : [], submits: true, goes: sentTo(button), posts: posts(button) } : { ...common, isField: false, names: labelOf(el), submits: false, form: undefined };
 		}
 		const type = t.tagName === 'INPUT' ? t.type : '';
 		const ticks = type === 'checkbox' || type === 'radio' || ['switch', 'checkbox', 'radio'].includes(t.getAttribute('role'));
@@ -88,7 +89,7 @@ export const READ_ELEMENT = `async (page, sel, key) => {
 		if (key && key !== 'Enter' && key !== 'Space') { return { ...common, isField: true, names, submits: false }; }
 		const submits = isSubmit(t) && !!form;
 		const link = t.closest('a[href]');
-		return { ...common, isField, atOnce: ticks && !button, names, submits, isButton: !link && (t.tagName === 'BUTTON' || ['button', 'submit', 'image'].includes(type) || t.getAttribute('role') === 'button'), goes: submits ? sentTo(t) : link ? address(link.getAttribute('href')) : undefined };
+		return { ...common, isField, atOnce: ticks && !button, names, submits, isButton: !link && (t.tagName === 'BUTTON' || ['button', 'submit', 'image'].includes(type) || t.getAttribute('role') === 'button'), goes: submits ? sentTo(t) : link ? address(link.getAttribute('href')) : undefined, posts: submits && posts(t) };
 	};
 	if (sel) { return page.locator(sel).evaluate(inPage, key, { timeout: 5000 }); }
 	let frame = page.mainFrame();
@@ -98,6 +99,97 @@ export const READ_ELEMENT = `async (page, sel, key) => {
 	const h = await frame.evaluateHandle(() => document.activeElement || document.body);
 	return h.evaluate(inPage, key);
 }`;
+
+/*
+ * The requests a page sends because of a step of the AI. Playwright stops every request of the page for a moment; one that
+ * orders, pays, sends, publishes or deletes waits until the user has answered. Only its kind, its method, its site and its
+ * path leave this script, never what is in it. What is known is kept on the page object, which is not in the web page.
+ */
+
+/** (page, allowed: the kinds the user allowed with this step): from now on they wait. */
+export const HOLD_REQUESTS = `async (page, allowed) => {
+	const rules = ${JSON.stringify(REQUEST_RISKS)}.map(([id, m, a]) => [id, new RegExp(m), new RegExp(a, 'i')]);
+	const isId = new RegExp(${JSON.stringify(ID_PART)}, 'i');
+	const split = url => { const m = /^https?:[/][/]([^/?#]*)([^?#]*)/i.exec(url); return m ? { host: m[1], path: m[2] || '/' } : undefined; };
+	const riskOf = (method, parts) => { const r = rules.find(([, m, a]) => m.test(method) && [parts[parts.length - 1] || '', parts.join('/')].some(p => a.test(p))); return r && r[0]; };
+	// "mutation placeOrder { ... }": the address says only /graphql
+	const inGraphql = body => {
+		for (const q of [].concat(JSON.parse(body))) {
+			const text = String((q && q.query) || ''), m = /^\\s*mutation\\b\\s*(\\w*)[^{]*[{]\\s*(?:\\w+\\s*:\\s*)?(\\w*)/.exec(text.replace(/#.*/g, ''));
+			for (const name of m ? [m[1], m[2], q.operationName] : text ? [] : [q && q.operationName]) { const r = name && riskOf('POST', [String(name)]); if (r) { return r; } }
+		}
+	};
+	const w = page.__anyagentHold = { waiting: [], dropped: [], allowed, off: false, drop: false, boxAt: 0, isBox: false, at: Date.now() };
+	w.route = async route => {
+		const go = () => route.continue().catch(() => { });
+		try {
+			const q = route.request(), method = q.method(), at = split(q.url());
+			if (w.off || !at || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') { return go(); }
+			const own = split(page.url());
+			// (statistics for other sites)
+			if (q.resourceType() === 'ping' && !(own && own.host === at.host)) { return go(); }
+			const parts = at.path.split('/').filter(p => p && !isId.test(p));
+			let risk = riskOf(method, parts);
+			if (!risk && method === 'POST' && /^(?:graphql|gql)$/i.test(parts[parts.length - 1] || '')) { try { risk = inGraphql(q.postData() || ''); } catch { } }
+			if (!risk || w.allowed.includes(risk)) { return go(); }
+			const r = { route, risk, method, host: at.host, path: at.path };
+			// (sent just before the message box opened; what comes later comes after its answer and waits)
+			if (w.drop || Date.now() - w.boxAt < 300) { w.dropped.push(r); return route.abort('blockedbyclient').catch(() => { }); }
+			// (after a message box that AnyAgent did not answer: the user did)
+			if (w.isBox) { w.isBox = false; w.isOfUser = true; w.at = Date.now(); }
+			w.waiting.push(r);
+		} catch { return route.abort('blockedbyclient').catch(() => { }); }
+	};
+	// while a message box is open nothing can be asked about the page: what waits then is not sent
+	w.box = () => {
+		w.boxAt = Date.now(); w.isBox = true;
+		const out = w.waiting.splice(0);
+		w.dropped.push(...out);
+		out.forEach(r => r.route.abort('blockedbyclient').catch(() => { }));
+	};
+	w.end = async send => {
+		if (page.__anyagentHold === w) { page.__anyagentHold = undefined; }
+		w.off = true;
+		page.off('dialog', w.box);
+		await Promise.all(w.waiting.splice(0).map(r => (send ? r.route.continue() : r.route.abort('blockedbyclient')).catch(() => { })));
+		await page.unroute('**/*', w.route).catch(() => { });
+	};
+	page.on('dialog', w.box);
+	await page.route('**/*', w.route);
+	// AnyAgent's window is gone (loaded again, crashed): the page must not wait for ever
+	(async () => {
+		while (page.__anyagentHold === w) {
+			await page.waitForTimeout(1000);
+			if (page.__anyagentHold === w && !w.isBox && Date.now() - w.at > 6000) { await w.end(!!w.isOfUser); }
+		}
+	})().catch(() => { });
+}`;
+
+/** (page): AnyAgent is still there (the question is open). */
+export const KEEP_HOLDING = `async (page) => { const w = page.__anyagentHold; if (w) { w.at = Date.now(); } }`;
+
+/** (page, allowed): those the user allowed go on; gives the others that wait, and those that were not sent without a question. */
+export const WAITING_REQUESTS = `async (page, allowed) => {
+	const w = page.__anyagentHold; if (!w) { return { waiting: [], dropped: [], went: false }; }
+	w.allowed = allowed; w.at = Date.now(); w.isBox = false; w.isOfUser = false;
+	const about = r => ({ risk: r.risk, method: r.method, host: r.host, path: r.path });
+	const go = w.waiting.filter(r => allowed.includes(r.risk));
+	w.waiting = w.waiting.filter(r => !go.includes(r));
+	go.forEach(r => r.route.continue().catch(() => { }));
+	return { waiting: w.waiting.map(about), dropped: w.dropped.splice(0).map(about), went: go.length > 0 };
+}`;
+
+/** (page): what waits is not sent, nor what comes until the step is over. */
+export const DROP_REQUESTS = `async (page) => { const w = page.__anyagentHold; if (w) { w.drop = true; w.waiting.splice(0).forEach(r => r.route.abort('blockedbyclient').catch(() => { })); } }`;
+
+/** (page): the user works on the page now: what comes from now on is the user's. */
+export const FREE_REQUESTS = `async (page) => { const w = page.__anyagentHold; if (w) { w.off = true; } }`;
+
+/** (page, send): the step is over. What still waits is not sent; `send`: the user did it, so it is. */
+export const END_HOLD = `async (page, send) => { const w = page.__anyagentHold; if (w) { await w.end(send); } }`;
+
+/** (page): waits a moment for what was allowed late. */
+export const SETTLE = `async (page) => { await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => { }); }`;
 
 const ARROW_ID = 'anyagent-ai-arrow';
 

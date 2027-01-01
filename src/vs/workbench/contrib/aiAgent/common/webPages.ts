@@ -79,7 +79,7 @@ export function webPromptBlock(sent: boolean): string {
 
 /** What a request about a web page says. */
 export interface IWebFacts {
-	readonly what: 'use' | 'risk' | 'secret' | 'took_over' | 'address';
+	readonly what: 'use' | 'risk' | 'request' | 'secret' | 'took_over' | 'address';
 	readonly risk?: WebRisk;
 	/** The title and the host of the page. */
 	readonly title: string;
@@ -140,6 +140,29 @@ export function webRiskRequest(b: IAskBase, risk: WebRisk, page: { readonly titl
 		...buildOnceRequest({ ...b, action: `${what} on ${webPageName(page)}`, why: `${WEB_RISKS[risk].says} AnyAgent asks every time.`, needs: 'your OK for this step' }),
 		web: factsOf('risk', page, { risk, element: short(element, 80) })
 	};
+}
+
+/** What a page wants to send because of a step of the AI (only the kind, the site and the path, never the content). */
+export interface IWaitingRequest { readonly risk: WebRisk; readonly method: string; readonly host: string; readonly path: string }
+
+const SENDS: Readonly<Record<WebRisk, string>> = { pay_or_order: 'an order or a payment', delete: 'a request to delete or cancel something', publish: 'something that others can see', send: 'a message', change_account: 'a change of an account' };
+
+/** ... every time, and it waits until the user has answered. */
+export function webSendRequest(b: IAskBase, q: IWaitingRequest, page: { readonly title: string; readonly url: string }): IPermissionRequest {
+	const args = { ...b.args };
+	delete args.text;
+	return {
+		...buildOnceRequest({
+			...b, args, action: `Let the page send ${SENDS[q.risk]} to ${q.host}`, why: `The page wants to do this because of the AI's last step. It has not been sent yet, and without your OK it is not sent. Address: ${short(q.host + q.path, 160)}`,
+			needs: 'your OK before the page sends this', onceLabel: 'Send it'
+		}),
+		web: factsOf('request', page, { risk: q.risk, element: short(q.host + q.path, 160) }), denyLabel: 'Do not send'
+	};
+}
+
+/** What the AI hears of a request that was not sent. */
+export function notSentText(q: IWaitingRequest, why: string): string {
+	return `Your step was done, but the page then wanted to send ${SENDS[q.risk]} (${q.host}${q.path}). ${why} It was NOT sent, so what the page says about it can be wrong. Do not try it another way.`;
 }
 
 /** A password, a code, a card number: the user writes it on the page. */

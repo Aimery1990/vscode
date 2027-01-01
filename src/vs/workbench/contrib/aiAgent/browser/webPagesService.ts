@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { disposableWindowInterval } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -14,10 +16,10 @@ import { IBrowserViewWorkbenchService } from '../../browserView/common/browserVi
 import type { INotRun } from '../common/notRun.js';
 import { IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
 import {
-	dialogOf, fitPage, hideSecrets, isAddressFromPage, IWebTab, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
-	webAddressRequest, webRiskRequest, webSecretRequest, webTookOverRequest, webUseFacts, webUseRequest
+	dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
+	webAddressRequest, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
-import { HIDE_ARROW, READ_ELEMENT, READ_SECRETS, SHOW_ARROW, STEPS } from '../common/webPageScripts.js';
+import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
 import { dialogRiskOf, IWebElementFacts, riskOfAddress, WebRisk, webRiskOf } from '../common/webRisk.js';
 import { permissionRequests } from './permissionRequests.js';
 
@@ -93,6 +95,12 @@ interface IWork {
 	dialog?: string;
 	/** The kind the user allowed with the last step. */
 	lastRisk?: WebRisk;
+	/** The kinds the user allowed with this step: what the page sends of them needs no second question. */
+	kinds: Set<WebRisk>;
+	/** The tab whose requests wait for the user when they order, pay, send, publish or delete (only while the AI does a step). */
+	holds?: string;
+	/** A step is under way. */
+	inStep?: boolean;
 	/** The part of the window that listens to the pages. */
 	readonly listeners: Map<string, DisposableStore>;
 }
@@ -169,6 +177,14 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		work.secrets.clear();
 		work.listeners.forEach(l => l.dispose());
 		work.listeners.clear();
+		if (work.holds) {
+			// (a message box is open: the page is left when it is answered, else what it sends then would wait for ever)
+			return;
+		}
+		await this.leave(key, work);
+	}
+
+	private async leave(key: string, work: IWork): Promise<void> {
 		const id = this.pageOf(work);
 		if (id) {
 			// (it does not wait for a page that does not answer)
@@ -184,7 +200,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	private workOf(key: string): IWork {
 		let work = this.works.get(key);
 		if (!work) {
-			work = { tabs: [], ofUser: new Set(), allowed: false, ofCard: false, active: false, touched: false, mute: false, secrets: new Set(), seen: '', listeners: new Map() };
+			work = { tabs: [], ofUser: new Set(), allowed: false, ofCard: false, active: false, touched: false, mute: false, secrets: new Set(), kinds: new Set(), seen: '', listeners: new Map() };
 			this.works.set(key, work);
 		}
 		return work;
@@ -319,7 +335,11 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 			work.dialog = undefined;
 			work.lastRisk = undefined;
-			return this.answer(call, work, id, await this.stoppable(token, this.playwright.replyToDialog(sessionOf(call.key), id, accept, text('text') || undefined).then(r => r.summary)));
+			if (risk) {
+				work.kinds.add(risk);
+			}
+			const { result, notSent } = await this.holding(call, work, id, () => this.playwright.replyToDialog(sessionOf(call.key), id, accept, text('text') || undefined));
+			return withNotSent(await this.answer(call, work, id, result.summary), notSent);
 		}
 
 		// a step on an element of the page
@@ -380,6 +400,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 		}
 		work.lastRisk = risk;
+		work.kinds = new Set(risk ? [risk] : []);
 		if (at) {
 			await this.playwright.invokeFunctionRaw(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
 		}
@@ -475,6 +496,9 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 					if (work.active && !work.mute && work.tabs.at(-1) === id) {
 						work.touched = true;
 					}
+					if (work.holds === id) {
+						void this.playwright.invokeFunctionRaw(sessionOf(key), id, FREE_REQUESTS).catch(() => undefined);
+					}
 				}));
 			}
 		}
@@ -507,20 +531,106 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return failed(STOPPED);
 		}
 		await this.noteSecrets(call.key, work, id);
-		const r = await this.stoppable(call.token, this.playwright.invokeFunction(sessionOf(call.key), id, script, args));
+		const run = () => this.playwright.invokeFunction(sessionOf(call.key), id, script, args);
+		const { result: r, notSent } = script === STEPS.open || script === STEPS.go ? { result: await this.stoppable(call.token, run()), notSent: undefined } : await this.holding(call, work, id, run);
 		const now = this.pageOf(work);
 		if (now && now !== id) {
 			await this.follow(call.key, work, now);
 			const next = await this.answer(call, work, now, await this.stoppable(call.token, this.playwright.getSummary(sessionOf(call.key), now)));
-			return { ...next, text: `A new tab opened and you work on it now (back to the one before: ${WEB_GO_TOOL} with tab_before):\n${next.text}` };
+			return withNotSent({ ...next, text: `A new tab opened and you work on it now (back to the one before: ${WEB_GO_TOOL} with tab_before):\n${next.text}` }, notSent);
 		}
 		if (!now) {
-			return { text: 'Done. The page closed its tab.' };
+			return withNotSent({ text: 'Done. The page closed its tab.' }, notSent);
 		}
 		// (a message box ends the step, but the step is done)
 		const done = !r.error || dialogOf(r.summary) !== undefined;
 		const page = await this.answer(call, work, id, r.summary);
-		return done ? page : { text: `${hideSecrets(shortError(r.error!), [...work.secrets])}\n\n${page.text}`, isError: true };
+		return withNotSent(done ? page : { text: `${hideSecrets(shortError(r.error!), [...work.secrets])}\n\n${page.text}`, isError: true }, notSent);
+	}
+
+	/**
+	 * Does a step while the page's requests that order, pay, send, publish or delete wait. However it ends (Stop, a closed
+	 * tab, no answer, an error), nothing keeps waiting: what was not allowed is not sent.
+	 */
+	private async holding<T extends { summary: string }>(call: IWebCall, work: IWork, id: string, step: () => Promise<T>): Promise<{ result: T; notSent?: IWebRun }> {
+		const session = sessionOf(call.key);
+		if (work.holds !== id) {
+			await this.endHold(call.key, work);
+			// (a message box that came by itself is answered without it)
+			const isHeld = await this.stoppable(call.token, this.playwright.invokeFunctionRaw(session, id, HOLD_REQUESTS, [...work.kinds]).then(() => true, err => { if (isBoxError(err)) { return false; } throw err; }));
+			work.holds = isHeld ? id : undefined;
+		}
+		work.inStep = true;
+		let notSent: IWebRun | undefined, asked = false;
+		try {
+			const done = step();
+			const over = done.then(() => true, () => true);
+			for (let isOver = false; ;) {
+				isOver ||= await this.stoppable(call.token, Promise.race([over, timeout(150).then(() => false)]));
+				// (it cannot be read while a message box is open or when the tab was closed)
+				const now = await this.stoppable(call.token, this.playwright.invokeFunctionRaw<{ waiting: IWaitingRequest[]; dropped: IWaitingRequest[]; went: boolean }>(session, id, WAITING_REQUESTS, [...work.kinds]).catch(() => undefined));
+				if (now?.dropped.length) {
+					notSent ??= { text: notSentText(now.dropped[0], 'A message box was open, so the user could not be asked.'), isError: true };
+				}
+				const first = now?.waiting[0];
+				if (first) {
+					asked = true;
+					const request = webSendRequest({ id: generateUuid(), key: call.key, asker: call.asker, who: call.who, tool: call.name, args: call.args }, { ...first, path: hideSecrets(first.path, [...work.secrets]) }, this.about(id));
+					work.waiting = request.id;
+					const alive = disposableWindowInterval(mainWindow, () => { void this.playwright.invokeFunctionRaw(session, id, KEEP_HOLDING).catch(() => undefined); }, 1500);
+					const a = await call.ask?.(request).finally(() => { work.waiting = undefined; alive.dispose(); });
+					if (a && isAllowAnswer(a) && !call.token.isCancellationRequested) {
+						work.kinds.add(first.risk);
+					} else {
+						const no = a ? refusedRun(request, isAllowAnswer(a) ? { answer: 'cancelled' } : a) : undefined;
+						notSent = { text: notSentText(first, a?.answer === 'timeout' ? 'The user did not answer.' : 'The user did not allow it.'), isError: true, notRun: no?.notRun ?? { by: 'setting' } };
+						await this.playwright.invokeFunctionRaw(session, id, DROP_REQUESTS).catch(() => undefined);
+					}
+				} else if (isOver && !now?.went) {
+					break;
+				}
+			}
+			const result = await this.stoppable(call.token, done);
+			if (asked && this.pageOf(work) === id) {
+				// (the page as it is after the answer)
+				await this.stoppable(call.token, this.playwright.invokeFunctionRaw(session, id, SETTLE).catch(() => undefined));
+				return { result: { ...result, summary: await this.stoppable(call.token, this.playwright.getSummary(session, id)) }, notSent };
+			}
+			return { result, notSent };
+		} finally {
+			work.inStep = false;
+			await this.endHold(call.key, work);
+		}
+	}
+
+	/**
+	 * Nothing waits any more. With a message box open it stays until that is answered: what the page sends then waits again
+	 * when the AI answered it, and goes out when the user did.
+	 */
+	private async endHold(key: string, work: IWork): Promise<void> {
+		const id = work.holds;
+		if (!id) {
+			return;
+		}
+		const end = (send: boolean) => this.playwright.invokeFunctionRaw(sessionOf(key), id, END_HOLD, send).then(() => false, isBoxError);
+		if (!await end(false)) {
+			work.holds = undefined;
+			return;
+		}
+		void (async () => {
+			while (work.holds === id) {
+				await timeout(work.active ? 300 : 1000);
+				if (work.inStep) {
+					return;
+				}
+				if (!await end(true)) {
+					work.holds = undefined;
+				}
+			}
+			if (!work.active) {
+				await this.leave(key, work);
+			}
+		})();
 	}
 
 	/** What is in the fields for passwords, codes and card numbers; undefined: it cannot be read now. */
@@ -543,6 +653,12 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		work.seen = `${work.seen}\n${text}`.slice(-SEEN_MAX);
 		return { text: fitPage(text) };
 	}
+}
+
+const isBoxError = (err: unknown) => /dialog is open/.test(String(err));
+
+function withNotSent(run: IWebRun, notSent: IWebRun | undefined): IWebRun {
+	return notSent ? { ...run, ...notSent, text: `${notSent.text}\n\nThe page now:\n${run.text}` } : run;
 }
 
 const sessionOf = (key: string) => `anyagent-web:${key}`;

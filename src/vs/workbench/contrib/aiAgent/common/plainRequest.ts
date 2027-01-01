@@ -281,6 +281,7 @@ function webFacts(r: IPermissionRequest, w: IWebFacts): IFacts {
 	switch (w.what) {
 		case 'use': return facts(r.choices ? 'Wants to work on a web page you have open' : `Wants to work on a web page${w.host ? ` of ${w.host}` : ''}`, [`Reads this page, clicks and types there, until this ${where} is over.`, 'It asks before it pays, sends, publishes, deletes or changes an account. You type passwords and card numbers yourself.'], 'care');
 		case 'risk': return facts(`Wants to ${r.action.charAt(0).toLowerCase()}${r.action.slice(1).replace(/ on (?:"|[^"]*$).*$/, '')}`, [WEB_RISKS[w.risk ?? 'send'].says], 'danger');
+		case 'request': return facts(`The page wants to send ${r.action.replace(/^Let the page send /, '')}`, ['It wants this because of the AI\'s last step. It has not been sent yet, and without your OK it is not sent.', `Address: ${w.element}`], 'danger');
 		case 'secret': return facts(`Needs you to fill in "${w.element}"`, ['Please type it on the page yourself, then press the button here. The AI cannot see what you type there, and it is not kept.'], 'care');
 		case 'took_over': return facts('Stopped, because you used the page', ['The AI does nothing on the page until you choose.'], 'safe');
 		case 'address': return facts(`Wants to open an address it read on a web page`, ['You did not name this site. An address can carry data to its owner, so check it.', String(argsOf(r).url ?? '')], 'care');
@@ -375,7 +376,7 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 		if (r.limit) {
 			return 'It is only for this one time. AnyAgent asks again next time.';
 		}
-		if (r.web && r.web.what !== 'risk') {
+		if (r.web && r.web.what !== 'risk' && r.web.what !== 'request') {
 			return r.web.what === 'use' ? `For this ${r.asker === 'card' ? 'run' : 'chat'} only.` : 'It is only for this one time.';
 		}
 		return r.kind === 'confirm' ? 'It is asked again only when the script changes.' : 'AnyAgent asks every time for this.';
