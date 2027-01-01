@@ -24,7 +24,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/common/toolSlim.js';
+import { centralToolGroups, groupsOfTools, slimAgentTool, TOOL_HELP_TOOL } from '../../aiAgent/common/toolSlim.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
 import { AGENT_CODING_COMPACTION, changesWholeFile, codingGuidance, codingToolsFor, filesChangedBy, ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../aiAgent/common/codingTools.js';
@@ -53,7 +53,7 @@ import { IReaderMaterialProvider, IReaderMaterialSend, READER_MATERIAL_TOOL, REA
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
 import { IWebPagesService } from '../../aiAgent/browser/webPagesService.js';
-import { isWebTool, WEB_GROUP, WEB_TOOL_DEFS, webPromptBlock } from '../../aiAgent/common/webPages.js';
+import { isWebTool, WEB_GROUP, WEB_READ_TOOL, WEB_TOOL_DEFS, webPageNowLine, webPromptBlock } from '../../aiAgent/common/webPages.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { PROTECTED_PLACE_TEXT } from '../../aiAgent/common/aiAgentGuard.js';
 import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
@@ -110,7 +110,7 @@ import { AGENT_CENTRAL_WEB_PROMPT, PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE, quo
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { CHAT_REACH, ModelUnreachableError, unreachableFrom } from '../../aiAgent/common/modelReach.js';
-import { EarlierAnswers, ISaidWhileWorking, isStopWord, NOT_CHECKED_TEXT, saidBlock, saidWhileWorking, splitAtSaid, withAddedWords, workNotChecked } from '../common/agentCentralTalk.js';
+import { EarlierAnswers, ISaidWhileWorking, isStopWord, NOT_CHECKED_TEXT, NOTHING_DONE_TEXT, NOTHING_DONE_YET, saidBlock, saidWhileWorking, splitAtSaid, spokenLanguageText, withAddedWords, workNotChecked } from '../common/agentCentralTalk.js';
 import { chatErrorText, DoneActions, ITryAgain, tryAgainQuestion, TryAgainMark } from '../common/agentCentralTryAgain.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { intentStepLinks, renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
@@ -8408,7 +8408,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 			if (runningId) {
 				this.runningAnswers.delete(runningId);
-				void this.webPages()?.end(`central:${runningId}`);
+				void this.webPages()?.end(`central:${runningId}`, options.takeSpoken ? 60_000 : 0);
 			}
 		}
 	}
@@ -8475,6 +8475,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const mcp = think.tools ? await this.centralMcpTools(cancellationTokenSource.token) : undefined;
 		// CI-322: a web page in AnyAgent; its tools are sent from the start when this chat has one or one is on the screen
 		const webPages = think.tools ? this.webPages() : undefined;
+		// CI-344: the page the user looks at goes with his message, and the AI works in that tab
+		const pageNow = !web && webPages && options.chatSessionId ? webPages.lookAtFront(`central:${options.chatSessionId}`) : undefined;
 		const webAtStart = !!webPages && (webPages.hasPage(`central:${options.chatSessionId}`) || (!web && webPages.isPageOnScreen()));
 		// CI-341: he talks and a web page is open: the shortest way (little thinking, a short prompt, no second look at the answer)
 		const talksOnPage = !!options.takeSpoken && webAtStart && !skills && !material;
@@ -8537,19 +8539,21 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			repeats: text => protection.repeats(text),
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
 		} : undefined;
-		const canExplore = !!explore && centralExploreAvailable(explore);
-		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || canExplore);
+		const canExplore = !!explore && !talksOnPage && centralExploreAvailable(explore);
+		// CI-343: a sentence that was not understood must not end in a command or a file
+		const tools = allTools.filter(t => (t.name !== EXPLORE_TOOL || canExplore) && !(talksOnPage && isCodingTool(t.name)));
 		// CI-215 (ANYAG-0926): the model knows which model and key answer (with automatic choice: the main model)
 		const identity = modelIdentityLine({ model: modelId, keyName: options.credential?.name, providerId, ownServer: options.ownServer ?? isOwnServerKey(options.credential), auto: !!routing?.active });
 		// UI-187 (ANYAG-0915): the language of the user's newest message: every message AnyAgent adds names it
 		const userText = options.extras?.userWords ?? prompt;
-		const languageRule = answerLanguageRule(userText);
-		const language = answerLanguageOf(userText);
+		const languageText = options.takeSpoken ? spokenLanguageText(userText, (options.history ?? []).filter(m => m.role === 'user').map(m => m.text)) : userText;
+		const languageRule = answerLanguageRule(languageText);
+		const language = answerLanguageOf(languageText);
 		// UI-196: what the level decides: Quick has only the short prompt (who answers, AnyAgent's assistant, the language,
 		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
 		const levelParts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history) });
 		// CI-341: while he talks the model thinks as little as it can, whatever the chat's Thinking says
-		const parts = options.takeSpoken && think.tools ? { ...levelParts, effort: thinkingSettings('quick').effort, ...(talksOnPage ? { systemPrompt: talkOnPagePrompt(identity, languageRule, webPromptBlock(true)), answerChecks: false } : {}) } : levelParts;
+		const parts = options.takeSpoken && think.tools ? { ...levelParts, effort: thinkingSettings('quick').effort, ...(talksOnPage ? { systemPrompt: talkOnPagePrompt(identity, languageRule, webPromptBlock(true), pageNow ?? webPages!.pageName(`central:${options.chatSessionId}`)), answerChecks: false } : {}) } : levelParts;
 		systemPrompt = parts.systemPrompt;
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
 		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
@@ -8605,14 +8609,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			},
 			onImagesRefused: options.onImagesRefused
 		});
-		if (canExplore && !talksOnPage) {
+		if (canExplore) {
 			systemPrompt += `\n\n${EXPLORE_GUIDANCE}`;
 		}
 		if (mcp?.prompt && !talksOnPage) {
 			systemPrompt += `\n\n${mcp.prompt}`;
 		}
 		if (webPages && !talksOnPage) {
-			systemPrompt += `\n\n${webPromptBlock(webToolsAtStart)}`;
+			systemPrompt += `\n\n${webPromptBlock(webToolsAtStart)}${pageNow ? `\n${webPageNowLine(pageNow)}` : ''}`;
 		}
 		if (skills?.prompt) {
 			systemPrompt += `\n\n${skills.prompt}`;
@@ -8662,17 +8666,25 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			let correctionsSent = 0;
 			// CI-339
 			const earlier = new EarlierAnswers();
+			// CI-345: the steps on the page since he spoke last, and whether the AI was told that it did none
+			let pageSteps = 0, toldNothingDone = false;
 			const takeUserMessages = options.takeSpoken && ((answer?: string) => {
 				const texts = options.takeSpoken!();
+				let went = '';
 				if (texts.length) {
+					pageSteps = 0;
+					toldNothingDone = false;
 					earlier.add(answer);
+					// CI-344: he can have gone to another page while the AI worked
+					const before = webPages?.pageName(`central:${options.chatSessionId}`), now = webPages?.lookAtFront(`central:${options.chatSessionId}`);
+					went = now && now !== before ? `\n${webPageNowLine(now)}` : '';
 				}
 				return texts.map(text => {
 					const said: ISaidWhileWorking = { text, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
 					added.push(text);
 					options.extras?.said?.push(said);
 					shown.place().write(`\n\n${saidBlock(said)}\n\n`);
-					return saidWhileWorking(text);
+					return saidWhileWorking(text) + went;
 				});
 			});
 			const checkAnswer = async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
@@ -8726,10 +8738,25 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// UI-196: Quick has no plan; Standard asks only Reason + Expected (a one-item plan has no gate); Deep the 7 parts
 				...(parts.intent && !options.takeSpoken ? { intent: parts.intent } : {})
 			}, {
-				invokeTool: worker.invokeTool,
+				invokeTool: !talksOnPage ? worker.invokeTool : (call, ...rest) => {
+					if (call.name !== WEB_READ_TOOL && call.name !== TOOL_HELP_TOOL) {
+						pageSteps++;
+					}
+					return worker.invokeTool(call, ...rest);
+				},
 				// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 				// UI-196: Quick has no answer checks
-				onAnswer: !parts.answerChecks ? undefined : async (last, budget, token) => {
+				onAnswer: talksOnPage ? async () => {
+					if (pageSteps || toldNothingDone) {
+						if (!pageSteps) {
+							onToken(`\n\n*${NOTHING_DONE_TEXT}*`);
+						}
+						return {};
+					}
+					toldNothingDone = true;
+					worker.onAnswerSentBack();
+					return { retry: NOTHING_DONE_YET };
+				} : !parts.answerChecks ? undefined : async (last, budget, token) => {
 					const text = earlier.with(last);
 					const nudge = claimGuard.onAnswer(text);
 					if (nudge) {
@@ -8817,7 +8844,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// UI-187: an answer mostly in another language than the user's gets one rewrite (no tools) into the user's language
 		// (a job sends an answer in another language back itself)
 		const finalAnswer = conclusion ?? (oneLoop && result.stopReason === 'done' ? result.finalText : undefined);
-		const wrongLanguage = think.languageRewrite && finalAnswer && !cancellationTokenSource.token.isCancellationRequested ? answerLanguageMismatch(userText, finalAnswer) : undefined;
+		const wrongLanguage = think.languageRewrite && finalAnswer && !cancellationTokenSource.token.isCancellationRequested ? answerLanguageMismatch(languageText, finalAnswer) : undefined;
 		if (finalAnswer && wrongLanguage) {
 			const rewritten = await this.rewriteCentralAnswer(mainProvider, wrongLanguage, userText, finalAnswer, options.progress, options.onProgress, cancellationTokenSource.token);
 			if (rewritten) {

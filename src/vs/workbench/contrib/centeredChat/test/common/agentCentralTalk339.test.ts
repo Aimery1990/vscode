@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { EarlierAnswers, hasWords, isStopWord, saidBlock, splitAtSaid, withAddedWords, workNotChecked } from '../../common/agentCentralTalk.js';
+import { EarlierAnswers, hasWords, isStopWord, saidBlock, splitAtSaid, spokenLanguageText, withAddedWords, workNotChecked } from '../../common/agentCentralTalk.js';
 
 suite('CI-339 talking with Agent Central', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -17,6 +17,13 @@ suite('CI-339 talking with Agent Central', () => {
 	test('what the speech recognition writes for a noise is no sentence', () => {
 		// allow-any-unicode-next-line
 		assert.deepStrictEqual(['', ' ... ', '。', '♪♪', '好', 'a'].map(hasWords), [false, false, false, false, true, true]);
+	});
+
+	test('CI-343: "um" alone is no sentence; a name alone does not change the language of the answer', () => {
+		// allow-any-unicode-next-line
+		assert.deepStrictEqual(['Um...', '嗯，', 'Uh, um.', 'Um, open it', '嗯 好'].map(hasWords), [false, false, false, true, true]);
+		// allow-any-unicode-next-line
+		assert.deepStrictEqual([spokenLanguageText('Traygon', ['你帮我找一个']), spokenLanguageText('Open the second one', ['你好']), spokenLanguageText('Traygon', [])], ['你帮我找一个', 'Open the second one', 'Traygon']);
 	});
 
 	test('a sentence stands where the AI got it, and only what was really said counts', () => {

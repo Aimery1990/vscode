@@ -286,6 +286,11 @@ export class PlaywrightService extends Disposable implements IPlaywrightService 
 		return session.invokeFunctionRaw(pageId, fnDef, ...args);
 	}
 
+	async invokeFunctionAtOnce<T>(sessionId: string, pageId: string, fnDef: string, ...args: unknown[]): Promise<T> {
+		const session = await this._getOrCreateSession(sessionId);
+		return session.invokeFunctionAtOnce(pageId, fnDef, ...args);
+	}
+
 	async invokeFunction(sessionId: string, pageId: string, fnDef: string, args: unknown[] = [], timeoutMs?: number): Promise<IInvokeFunctionResult> {
 		const session = await this._getOrCreateSession(sessionId);
 		return session.invokeFunction(pageId, fnDef, args, timeoutMs);
@@ -459,6 +464,11 @@ export class PlaywrightSession extends Disposable {
 		return this._runAgainstPage(pageId, (page) => fn(page, args) as T);
 	}
 
+	async invokeFunctionAtOnce<T>(pageId: string, fnDef: string, ...args: unknown[]): Promise<T> {
+		const fn = await this._compileFunction(fnDef);
+		return this._runAgainstPage(pageId, (page) => fn(page, args) as T, false);
+	}
+
 	async invokeFunction(pageId: string, fnDef: string, args: unknown[] = [], timeoutMs?: number): Promise<IInvokeFunctionResult> {
 		this.logService.info(`[PlaywrightSession] Invoking function on view ${pageId}`);
 
@@ -546,13 +556,13 @@ export class PlaywrightSession extends Disposable {
 		return tab.getSummary(full);
 	}
 
-	private async _runAgainstPage<T>(pageId: string, callback: (page: Page) => T | Promise<T>): Promise<T> {
+	private async _runAgainstPage<T>(pageId: string, callback: (page: Page) => T | Promise<T>, waits = true): Promise<T> {
 		const page = await this._getPage(pageId);
 		const tab = this._tabs.get(page);
 		if (!tab) {
 			throw new Error('Failed to execute function against page');
 		}
-		return tab.safeRunAgainstPage(async () => callback(page));
+		return tab.safeRunAgainstPage(async () => callback(page), waits);
 	}
 
 	private async _runWithDeferral(pageId: string, callback: (page: Page) => Promise<unknown>, timeoutMs: number, existingDeferredId?: string, logCtx?: IExecutionLogContext): Promise<IInvokeFunctionResult> {

@@ -87,6 +87,12 @@ export interface IPlaywrightService {
 	invokeFunctionRaw<T>(sessionId: string, pageId: string, fnDef: string, ...args: unknown[]): Promise<T>;
 
 	/**
+	 * CI-346: as `invokeFunctionRaw`, for a function that changes nothing on the page: what the page loads meanwhile (a
+	 * video loads all the time) is not waited for.
+	 */
+	invokeFunctionAtOnce<T>(sessionId: string, pageId: string, fnDef: string, ...args: unknown[]): Promise<T>;
+
+	/**
 	 * Run a function with access to a Playwright page and return a result for tool output, including error handling.
 	 * The first function argument is always the Playwright `page` object, and additional arguments can be passed after.
 	 *

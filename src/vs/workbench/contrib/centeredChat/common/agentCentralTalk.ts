@@ -16,9 +16,22 @@ function bare(text: string): string {
 	return text.toLowerCase().replace(/[\p{P}\p{S}]+/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
-/** Whether the speech recognition really gave words: it writes "..." or nothing for a noise. */
+/** Sounds people make while they think. */
+// allow-any-unicode-next-line
+const THINKING_SOUNDS = /^(?:u+m+|u+h+|h+m+|e+r+|m+|嗯+|呃+|额+|唔+|啊+|哦+)$/;
+
+/** Whether the speech recognition really gave words: it writes "..." or nothing for a noise. "Um" alone is none either (CI-343). */
 export function hasWords(text: string): boolean {
-	return bare(text).length > 0;
+	return bare(text).split(' ').some(w => w && !THINKING_SOUNDS.test(w));
+}
+
+/**
+ * CI-343: the text that tells the language of an answer while he talks: a name alone ("Traygon") says nothing about it, then
+ * the newest sentence before it that does.
+ */
+export function spokenLanguageText(said: string, before: readonly string[]): string {
+	const tells = (t: string) => /[\u3400-\u9fff]/.test(t) || bare(t).split(' ').length >= 3;
+	return tells(said) ? said : before.findLast(tells) ?? said;
 }
 
 /** Whether a sentence says nothing but to stop. */
@@ -56,6 +69,12 @@ export class EarlierAnswers {
 		this.texts = this.texts.filter(t => !isWrong(t));
 	}
 }
+
+/** CI-345: what the AI hears when it wants to end although it did nothing on the page since the user spoke: it had said "it is playing now". */
+export const NOTHING_DONE_YET = 'You did no step on the page since he said this: nothing was clicked, typed or opened. If he asked for something to be done, do it now with the tools, and say that it is done only after it was. If he only asked a question, or his sentence is not complete yet, give your answer again and do not say that anything was done.';
+
+/** Under an answer without any step on the page, whatever the AI says. */
+export const NOTHING_DONE_TEXT = 'Nothing was clicked, typed or opened on the page for this answer.';
 
 /** Under an answer that changed more than a web page. */
 export const NOT_CHECKED_TEXT = 'This was not checked a second time, because you were talking with the AI. Type the request to have the result checked.';

@@ -259,8 +259,8 @@ export const SHOW_ARROW = `async (page, sel) => {
 	}, [b.x + b.width / 2, b.y + b.height / 2]);
 }`;
 
-/** (page): takes the arrow away. */
-export const HIDE_ARROW = `async (page) => { await page.evaluate(() => { const e = document.getElementById(${JSON.stringify(ARROW_ID)}); if (e) { e.remove(); } }); }`;
+/** (page, ms): takes the arrow away, at once or (CI-346: he talks and wants to see where it clicked) after a while without a new step. */
+export const HIDE_ARROW = `async (page, ms) => { await page.evaluate(ms => { const e = document.getElementById(${JSON.stringify(ARROW_ID)}); if (!e) { return; } if (!ms) { e.remove(); return; } const at = e.style.transform; setTimeout(() => { if (e.style.transform === at) { e.remove(); } }, ms); }, ms || 0); }`;
 
 /** (page): true as soon as the page answers. */
 export const IS_ALIVE = `async (page) => { await page.evaluate(() => 1); return true; }`;

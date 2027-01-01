@@ -17,7 +17,7 @@ import type { INotRun } from '../common/notRun.js';
 import { IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
 import {
 	boxText, dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
-	webAddressRequest, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
+	webAddressRequest, webPageName, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
 import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, IS_ALIVE, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
 import { dialogRiskOf, IWebElementFacts, riskOfAddress, WebRisk, webRiskOf } from '../common/webRisk.js';
@@ -64,13 +64,17 @@ export interface IWebPagesService {
 	/** One step. Never throws; the steps of one chat or card run one after the other. */
 	run(call: IWebCall): Promise<IWebRun>;
 	/** The answer or the run is over: the AI's arrow goes, and what the user does on the page is no longer the AI's business. */
-	end(key: string): Promise<void>;
+	end(key: string, arrowStaysMs?: number): Promise<void>;
 	/** The message boxes that are still open get Cancel; gives what to tell the user about them ('' without any). */
 	closeBoxes(key: string): Promise<string>;
 	/** Whether a chat has a page it works on (then its tools are sent from the start). */
 	hasPage(key: string): boolean;
 	/** Whether a web page is on the screen. */
 	isPageOnScreen(): boolean;
+	/** CI-344: the page the user looks at becomes the one the chat works on; gives its name, or undefined when no web page is in front. */
+	lookAtFront(key: string): string | undefined;
+	/** The page this chat works on now, as its title and site; undefined: none. */
+	pageName(key: string): string | undefined;
 }
 
 /** What an AI does on web pages. */
@@ -79,6 +83,8 @@ interface IWork {
 	readonly tabs: string[];
 	/** The tabs the user opened. */
 	readonly ofUser: Set<string>;
+	/** A tab or window that a page opened, and that page. */
+	readonly openedBy: Map<string, string>;
 	/** This chat (or this run of a card) may use web pages. */
 	allowed: boolean;
 	ofCard: boolean;
@@ -93,6 +99,8 @@ interface IWork {
 	readonly secrets: Set<string>;
 	/** The texts of the pages of this chat or run (the newest). */
 	seen: string;
+	/** The tab whose text the AI got last: the refs it has are of that one. */
+	told?: string;
 	/** The message box that is open. */
 	dialog?: string;
 	/** The kind the user allowed with the last step. */
@@ -133,9 +141,17 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			shouldOpenEditor: (input, _owner, options) => {
 				const work = options.parentViewId ? [...this.works.values()].find(w => w.active && w.tabs.at(-1) === options.parentViewId) : undefined;
 				if (!work || !options.parentViewId) {
+					// CI-342: the page of a chat opened a window while the AI did nothing (the user clicked, or it came late): the chat's next step is in it
+					for (const w of this.works.values()) {
+						if (options.parentViewId && !w.active && !w.ofCard && w.allowed && this.pageOf(w) === options.parentViewId) {
+							w.tabs.push(input.id);
+							w.openedBy.set(input.id, options.parentViewId);
+						}
+					}
 					return true;
 				}
 				work.tabs.push(input.id);
+				work.openedBy.set(input.id, options.parentViewId);
 				if (this.views.getKnownBrowserViews().get(options.parentViewId)?.model?.visible) {
 					return true;
 				}
@@ -154,6 +170,37 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 
 	isPageOnScreen(): boolean {
 		return [...this.views.getKnownBrowserViews().values()].some(v => v.model?.visible && /^https?:/.test(v.model.url));
+	}
+
+	lookAtFront(key: string): string | undefined {
+		const resource = this.editorService.activeEditor?.resource, id = resource && BrowserViewUri.getId(resource);
+		if (!id || !/^https?:/.test(this.about(id).url)) {
+			return undefined;
+		}
+		const work = this.workOf(key), now = this.pageOf(work);
+		if (now && now !== id && work.openedBy.get(now) === id && this.views.getKnownBrowserViews().get(now)?.model?.visible) {
+			// (a small window this page opened still stands before it; he talks or types in the main window)
+			work.touched = false;
+			return webPageName(this.about(now));
+		}
+		if (now !== id) {
+			const own = work.tabs.indexOf(id);
+			if (own >= 0) {
+				work.tabs.splice(own, 1);
+			} else {
+				work.ofUser.add(id);
+			}
+			work.tabs.push(id);
+			work.dialog = undefined;
+		}
+		// (he says what to do next: nobody has to ask him whether to go on)
+		work.touched = false;
+		return webPageName(this.about(id));
+	}
+
+	pageName(key: string): string | undefined {
+		const work = this.works.get(key), id = work && this.pageOf(work);
+		return id ? webPageName(this.about(id)) : undefined;
 	}
 
 	run(call: IWebCall): Promise<IWebRun> {
@@ -184,7 +231,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		return message === undefined ? '' : boxText(page, message, 'closed');
 	}
 
-	async end(key: string): Promise<void> {
+	async end(key: string, arrowStaysMs = 0): Promise<void> {
 		const work = this.works.get(key);
 		if (!work?.active) {
 			return;
@@ -203,14 +250,14 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			// (a message box is open: the page is left when it is answered, else what it sends then would wait for ever)
 			return;
 		}
-		await this.leave(key, work);
+		await this.leave(key, work, arrowStaysMs);
 	}
 
-	private async leave(key: string, work: IWork): Promise<void> {
+	private async leave(key: string, work: IWork, arrowStaysMs = 0): Promise<void> {
 		const id = this.pageOf(work);
 		if (id) {
 			// (it does not wait for a page that does not answer)
-			await Promise.race([this.playwright.invokeFunctionRaw(sessionOf(key), id, HIDE_ARROW).catch(() => undefined), timeout(2000)]);
+			await Promise.race([this.playwright.invokeFunctionAtOnce(sessionOf(key), id, HIDE_ARROW, arrowStaysMs).catch(() => undefined), timeout(2000)]);
 		}
 		if (work.active) {
 			return;
@@ -222,7 +269,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	private workOf(key: string): IWork {
 		let work = this.works.get(key);
 		if (!work) {
-			work = { tabs: [], ofUser: new Set(), allowed: false, ofCard: false, active: false, touched: false, mute: false, secrets: new Set(), kinds: new Set(), seen: '', boxes: new Set(), listeners: new Map() };
+			work = { tabs: [], ofUser: new Set(), openedBy: new Map(), allowed: false, ofCard: false, active: false, touched: false, mute: false, secrets: new Set(), kinds: new Set(), seen: '', boxes: new Set(), listeners: new Map() };
 			this.works.set(key, work);
 		}
 		return work;
@@ -328,6 +375,13 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 		}
 
+		if (work.told !== undefined && work.told !== id && name !== WEB_READ_TOOL && name !== WEB_GO_TOOL && name !== WEB_DIALOG_TOOL) {
+			// CI-342: the refs the AI has are of another page (a window opened, or the one it worked on was closed)
+			const isNew = work.tabs.includes(work.told), byUser = work.ofUser.has(id);
+			const r = await this.answer(call, work, id, await this.playwright.getSummary(sessionOf(call.key), id));
+			return { ...r, text: `Your step was not done yet: ${isNew ? `${byUser ? 'the user went to another page' : 'the page opened a new window'}, and you work in it now (back to the one before: ${WEB_GO_TOOL} with tab_before)` : 'the window you worked in was closed, and you are back on the page before'}. Do the step with the refs of this page:\n${r.text}` };
+		}
+
 		if (name === WEB_READ_TOOL) {
 			return this.answer(call, work, id, await this.playwright.getSummary(sessionOf(call.key), id));
 		}
@@ -387,7 +441,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 		let facts: WebElement;
 		try {
-			facts = await this.stoppable(token, this.playwright.invokeFunctionRaw<WebElement>(sessionOf(call.key), id, READ_ELEMENT, at, key));
+			facts = await this.stoppable(token, this.playwright.invokeFunctionAtOnce<WebElement>(sessionOf(call.key), id, READ_ELEMENT, at, key));
 		} catch (err) {
 			if (token.isCancellationRequested) {
 				throw err;
@@ -395,7 +449,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return failed(`There is no element "${ref}" on the page now. Read it again with ${WEB_READ_TOOL} and use the refs it gives.\nOriginal error: ${hideSecrets(err instanceof Error ? err.message : String(err), [...work.secrets])}`);
 		}
 		if (facts.secret && (name === WEB_TYPE_TOOL || name === WEB_SELECT_TOOL)) {
-			await this.playwright.invokeFunctionRaw(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
+			await this.playwright.invokeFunctionAtOnce(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
 			work.mute = true;
 			try {
 				const no = await refused(webSecretRequest(base(), this.about(id), facts.field ?? 'this field'));
@@ -424,7 +478,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				}
 			}
 			// (the page can have changed while the question was open)
-			const after = await this.playwright.invokeFunctionRaw<WebElement>(sessionOf(call.key), id, READ_ELEMENT, at, key).catch(() => undefined);
+			const after = await this.playwright.invokeFunctionAtOnce<WebElement>(sessionOf(call.key), id, READ_ELEMENT, at, key).catch(() => undefined);
 			if (!after || after.url !== facts.url || after.goes !== facts.goes || after.names.join('\n') !== facts.names.join('\n')) {
 				return failed(`Not done: the page changed while the question was open. Read it again with ${WEB_READ_TOOL}.`);
 			}
@@ -432,7 +486,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		work.lastRisk = risk;
 		work.kinds = new Set(risk ? [risk] : []);
 		if (at) {
-			await this.playwright.invokeFunctionRaw(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
+			await this.playwright.invokeFunctionAtOnce(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
 		}
 		switch (name) {
 			case WEB_CLICK_TOOL: return this.act(call, work, id, STEPS.click, at, args.double === true);
@@ -513,7 +567,8 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			work.listeners.set(id, store);
 			if (model) {
 				// (a tab that a click opened: it cannot be worked on before something is loaded in it)
-				for (let i = 0; i < 100 && (!model.url || model.loading); i++) {
+				// (CI-346: a page with a video is never done with loading: 0.3 s are enough when it has a title, else 1.5 s)
+				for (let i = 0; i < 100 && (!model.url || (model.loading && i < (model.title ? 3 : 15))); i++) {
 					await timeout(100);
 				}
 				if (!model.visible) {
@@ -528,7 +583,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 						work.touched = true;
 					}
 					if (work.holds === id) {
-						void this.playwright.invokeFunctionRaw(sessionOf(key), id, FREE_REQUESTS).catch(() => undefined);
+						void this.playwright.invokeFunctionAtOnce(sessionOf(key), id, FREE_REQUESTS).catch(() => undefined);
 					}
 				}));
 			}
@@ -538,7 +593,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 		// (it is known there a moment later)
 		for (let i = 0; i < 100; i++) {
-			const error = await this.playwright.invokeFunctionRaw(sessionOf(key), id, 'async () => true').then(() => '', err => err instanceof Error ? err.message : String(err));
+			const error = await this.playwright.invokeFunctionAtOnce(sessionOf(key), id, 'async () => true').then(() => '', err => err instanceof Error ? err.message : String(err));
 			if (!/^Page ".*" not found$/.test(error)) {
 				return;
 			}
@@ -548,7 +603,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 
 	/** False: the page of this tab hangs (a program error in it), nothing can be opened there any more. */
 	private async isAlive(key: string, id: string): Promise<boolean> {
-		return await raceTimeout(this.playwright.invokeFunctionRaw<boolean>(sessionOf(key), id, IS_ALIVE).catch(isBoxError), 5000) === true;
+		return await raceTimeout(this.playwright.invokeFunctionAtOnce<boolean>(sessionOf(key), id, IS_ALIVE).catch(isBoxError), 5000) === true;
 	}
 
 	private stoppable<T>(token: CancellationToken, work: Promise<T>): Promise<T> {
@@ -595,7 +650,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		if (work.holds !== id) {
 			await this.endHold(call.key, work);
 			// (a message box that came by itself is answered without it)
-			const isHeld = await this.stoppable(call.token, this.playwright.invokeFunctionRaw(session, id, HOLD_REQUESTS, [...work.kinds]).then(() => true, err => { if (isBoxError(err)) { return false; } throw err; }));
+			const isHeld = await this.stoppable(call.token, this.playwright.invokeFunctionAtOnce(session, id, HOLD_REQUESTS, [...work.kinds]).then(() => true, err => { if (isBoxError(err)) { return false; } throw err; }));
 			work.holds = isHeld ? id : undefined;
 		}
 		work.inStep = true;
@@ -607,7 +662,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			for (let isOver = false; ;) {
 				isOver ||= await this.stoppable(call.token, Promise.race([over, timeout(150).then(() => false)]));
 				// (it cannot be read while a message box is open or when the tab was closed)
-				const now = await this.stoppable(call.token, this.playwright.invokeFunctionRaw<{ waiting: IWaitingRequest[]; dropped: IWaitingRequest[]; went: boolean }>(session, id, WAITING_REQUESTS, [...work.kinds]).catch(() => undefined));
+				const now = await this.stoppable(call.token, this.playwright.invokeFunctionAtOnce<{ waiting: IWaitingRequest[]; dropped: IWaitingRequest[]; went: boolean }>(session, id, WAITING_REQUESTS, [...work.kinds]).catch(() => undefined));
 				if (now?.dropped.length) {
 					notSent ??= { text: notSentText(now.dropped[0], 'A message box was open, so the user could not be asked.'), isError: true };
 				}
@@ -616,14 +671,14 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 					asked = true;
 					const request = webSendRequest({ id: generateUuid(), key: call.key, asker: call.asker, who: call.who, tool: call.name, args: call.args }, { ...first, path: hideSecrets(first.path, [...work.secrets]) }, this.about(id));
 					work.waiting = request.id;
-					const alive = disposableWindowInterval(mainWindow, () => { void this.playwright.invokeFunctionRaw(session, id, KEEP_HOLDING).catch(() => undefined); }, 1500);
+					const alive = disposableWindowInterval(mainWindow, () => { void this.playwright.invokeFunctionAtOnce(session, id, KEEP_HOLDING).catch(() => undefined); }, 1500);
 					const a = await call.ask?.(request).finally(() => { work.waiting = undefined; alive.dispose(); });
 					if (a && isAllowAnswer(a) && !call.token.isCancellationRequested) {
 						work.kinds.add(first.risk);
 					} else {
 						const no = a ? refusedRun(request, isAllowAnswer(a) ? { answer: 'cancelled' } : a) : undefined;
 						notSent = { text: notSentText(first, a?.answer === 'timeout' ? 'The user did not answer.' : 'The user did not allow it.'), isError: true, notRun: no?.notRun ?? { by: 'setting' } };
-						await this.playwright.invokeFunctionRaw(session, id, DROP_REQUESTS).catch(() => undefined);
+						await this.playwright.invokeFunctionAtOnce(session, id, DROP_REQUESTS).catch(() => undefined);
 					}
 				} else if (isOver && !now?.went) {
 					break;
@@ -632,7 +687,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			const result = await this.stoppable(call.token, done);
 			if (asked && this.pageOf(work) === id) {
 				// (the page as it is after the answer)
-				await this.stoppable(call.token, this.playwright.invokeFunctionRaw(session, id, SETTLE).catch(() => undefined));
+				await this.stoppable(call.token, this.playwright.invokeFunctionAtOnce(session, id, SETTLE).catch(() => undefined));
 				// (what was allowed is done, also when the answer took longer than the step waits)
 				return { result: { ...result, error: notSent ? result.error : undefined, summary: await this.stoppable(call.token, this.playwright.getSummary(session, id)) }, notSent };
 			}
@@ -652,7 +707,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		if (!id) {
 			return;
 		}
-		const end = (send: boolean) => this.playwright.invokeFunctionRaw(sessionOf(key), id, END_HOLD, send).then(() => false, isBoxError);
+		const end = (send: boolean) => this.playwright.invokeFunctionAtOnce(sessionOf(key), id, END_HOLD, send).then(() => false, isBoxError);
 		if (!await end(false)) {
 			work.holds = undefined;
 			return;
@@ -676,7 +731,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	/** What is in the fields for passwords, codes and card numbers; undefined: it cannot be read now. */
 	private async noteSecrets(key: string, work: IWork, id: string): Promise<readonly string[] | undefined> {
 		// (a page that hangs never answers)
-		const values = await raceTimeout(this.playwright.invokeFunctionRaw<string[] | undefined>(sessionOf(key), id, READ_SECRETS).catch(() => undefined), 10000);
+		const values = await raceTimeout(this.playwright.invokeFunctionAtOnce<string[] | undefined>(sessionOf(key), id, READ_SECRETS).catch(() => undefined), 10000);
 		values?.forEach(v => work.secrets.add(v));
 		return values;
 	}
@@ -684,6 +739,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	/** The page text as the AI gets it. */
 	private async answer(call: IWebCall, work: IWork, id: string, summary: string): Promise<IWebRun> {
 		work.dialog = dialogOf(summary);
+		work.told = id;
 		let text = summary;
 		if (/^Active file chooser dialog$/m.test(summary)) {
 			await this.playwright.replyToFileChooser(sessionOf(call.key), id, []).catch(() => undefined);

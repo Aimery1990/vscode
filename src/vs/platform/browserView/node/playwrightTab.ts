@@ -164,8 +164,10 @@ export class PlaywrightTab {
 	 *
 	 * Also allows for interactions to be handled differently when triggered by agents.
 	 * E.g. file dialogs should appear when the user triggers one, but not when the agent does.
+	 *
+	 * `waits`: also until what the page loaded because of it is there (CI-346: not for something that only looks).
 	 */
-	async safeRunAgainstPage<T>(action: (page: playwright.Page, token: CancellationToken) => Promise<T>): Promise<T> {
+	async safeRunAgainstPage<T>(action: (page: playwright.Page, token: CancellationToken) => Promise<T>, waits = true): Promise<T> {
 		if (this._dialog) {
 			throw new Error(`Cannot perform action while a dialog is open`);
 		}
@@ -190,7 +192,7 @@ export class PlaywrightTab {
 
 			try {
 				this.actionScope.activeCalls++;
-				result = await this.runAndWaitForCompletion((token) => action(this.page, token), token);
+				result = waits ? await this.runAndWaitForCompletion((token) => action(this.page, token), token) : await action(this.page, token);
 				actionDidComplete = true;
 			} finally {
 				this.page.off('filechooser', handleFileChooser);
@@ -222,12 +224,12 @@ export class PlaywrightTab {
 			this._needsFullSnapshot = false;
 		}
 
-		const snapshotFromPage = await this.safeRunAgainstPage((page) => this.getAiSnapshot(page, full)).catch(() => {
+		const snapshotFromPage = await this.safeRunAgainstPage((page) => this.getAiSnapshot(page, full), false).catch(() => {
 			this._needsFullSnapshot = true;
 			return undefined;
 		});
 		// (CI-322: a page that hangs never gives its title)
-		const title = await raceTimeout(this.safeRunAgainstPage((page) => page.title()).catch(() => ''), 5000);
+		const title = await raceTimeout(this.safeRunAgainstPage((page) => page.title(), false).catch(() => ''), 5000);
 
 		const logs = this._logs;
 		this._logs = [];
@@ -302,7 +304,7 @@ export class PlaywrightTab {
 		}
 		await raceCancellablePromises<unknown>([
 			Promise.all(promises),
-			timeout(2000) // Don't wait indefinitely for requests to finish
+			timeout(1200) // Don't wait indefinitely for requests to finish
 		]);
 
 		return result;

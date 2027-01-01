@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { webPageNowLine } from '../../aiAgent/common/webPages.js';
 import type { AgentRequestEffort, IAgentIntentOptions } from '../../aiAgent/common/agentLoop.js';
 import { withLineAfterFirst } from '../../aiAgent/common/answerAccuracy.js';
 
@@ -106,19 +107,23 @@ export function quickSystemPrompt(identity: string, languageRule: string): strin
 
 /**
  * CI-341: the whole system prompt while the user talks and a web page is open: he sees the page and says the next click
- * himself, so nothing is analysed, explained or planned. `web` has the rules for web pages.
+ * himself, so nothing is analysed, explained or planned. `web` has the rules for web pages, `page` is the page of this
+ * chat now (CI-342: it can be a small window that opened since the last answer).
  */
-export function talkOnPagePrompt(identity: string, languageRule: string, web: string): string {
+export function talkOnPagePrompt(identity: string, languageRule: string, web: string, page?: string): string {
 	return [
 		'You are AnyAgent\'s assistant in Agent Central, the chat of the AnyAgent desktop app. The user talks to you and watches the web page you work on.',
 		identity,
 		'Do at once what he says, with as few steps as possible: when the element is in the newest page text, make the step right away. Do not write anything before or between the steps, no plan and no reasons.',
 		'Do only what he said, not what could come next. When it is done, say so in one short sentence. When it did not work, say in one sentence what is in the way.',
 		'What he says comes from speech recognition: a word that sounds like something on the page means that. Ask one short question only when two elements fit equally well.',
-		'For anything that is not about a web page, ask anyagent_tool_help for the tools.',
+		'A sentence can come in several pieces, because he pauses while he thinks: read his newest messages together as one request. When it is only a beginning and you cannot tell what to do, do nothing and say only that you are listening.',
+		'To find, look up or watch something (a video, a product, news), do it like a person: type a few words into the search field of the page that is open and press Enter. Only when another site is meant, open that site first. Never make such a thing yourself.',
+		'For tickets, notes and workflows ask anyagent_tool_help for the tools. Files and commands are not available while he talks about a web page: for these he types the request.',
 		'Never write out API keys, passwords or tokens.',
 		web,
-		languageRule
+		languageRule,
+		page ? webPageNowLine(page) : ''
 	].filter(l => !!l.trim()).join('\n');
 }
 
