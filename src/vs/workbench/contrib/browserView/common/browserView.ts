@@ -175,6 +175,9 @@ export interface IBrowserEditorViewState {
 	 * serialized.
 	 */
 	readonly isDefaultLinkOpen?: boolean;
+
+	/** CI-349: the tab was open before and comes back (restart). Transient, not serialized. */
+	readonly reopened?: boolean;
 }
 
 export const IBrowserViewWorkbenchService = createDecorator<IBrowserViewWorkbenchService>('browserViewWorkbenchService');

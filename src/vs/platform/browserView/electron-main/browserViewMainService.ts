@@ -89,7 +89,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			ownerWindow.openedWorkspace?.id
 		);
 
-		const view = this.createBrowserView(id, options.owner, browserSession);
+		// CI-349: a video page that comes back after a restart waits for a click instead of playing by itself
+		const view = this.createBrowserView(id, options.owner, browserSession, options.reopened ? { webPreferences: { autoplayPolicy: 'document-user-activation-required' } } : undefined);
 
 		if (options.initialState?.url) {
 			void view.loadURL(options.initialState.url);

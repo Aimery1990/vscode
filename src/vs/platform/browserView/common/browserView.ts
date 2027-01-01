@@ -220,6 +220,8 @@ export interface IBrowserViewCreateOptions {
 	readonly owner: IBrowserViewOwner;
 	readonly sessionOptions: IBrowserSessionOptions;
 	readonly initialState?: Partial<IBrowserViewState>;
+	/** CI-349: a tab of last time that comes back (restart): it plays no sound until somebody acts on the page. */
+	readonly reopened?: boolean;
 }
 
 /** `applicationSharedStorage` keys this session writes to. Empty for ephemeral sessions. */

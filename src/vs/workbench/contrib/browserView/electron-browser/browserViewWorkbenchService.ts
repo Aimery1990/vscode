@@ -334,7 +334,8 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 							url: initialState?.url,
 							title: initialState?.title,
 							lastFavicon: initialState?.favicon
-						}
+						},
+						reopened: initialState?.reopened
 					}
 				);
 				return this._createModel(id, this._getDefaultOwner(), state);
