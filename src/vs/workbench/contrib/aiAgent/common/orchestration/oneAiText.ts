@@ -946,7 +946,7 @@ const ONLY_SAME = /^\W*(?:the )?same (?:fault )?as\b(?:[\W\d]|\b(?:and|cases?)\b
  * in a test run: three places were seen to be wrong, two of them "same as 12.1". Only the one was told to the one who did the
  * work, only that one was put right, and nobody tried the other two again: the card said that it is done.)
  */
-export const placeOf = (c: ILookCase, what: string) => c.suspect && ONLY_SAME.test(what) ? c.fault ?? `${c.suspect} This must be so: ${c.text}` : what;
+export const placeOf = (c: ILookCase, what: string) => c.suspect && ONLY_SAME.test(what) ? c.fault ?? `${c.suspect} The situation: ${c.text}` : what;
 /** AI-121 */
 export const NO_NEED_OF_OLD = '(It ran on the finished work only: no case of your list has to be as before.)\n';
 /** For the records: what became of a suspicion that is no fault. */

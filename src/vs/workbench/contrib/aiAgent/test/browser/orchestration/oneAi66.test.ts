@@ -1026,11 +1026,11 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		};
 		const c = { seen: 'tried c', proof: 'has c.txt here' };
 		const one = await run(c, act(write('b.txt', 'here')));
-		assert.match(one.told, /Wrong: The shared code empties it\n[^]*has b\.txt here[^]*Wrong: a\.js:1 empties c\.txt\. This must be so: c\.txt says here\n   Seen: tried c\n[^]*has c\.txt here/);
+		assert.match(one.told, /Wrong: The shared code empties it\n[^]*has b\.txt here[^]*Wrong: a\.js:1 empties c\.txt\. The situation: c\.txt says here\n   Seen: tried c\n[^]*has c\.txt here/);
 		assert.doesNotMatch(one.told, /same as/);
 		assert.deepStrictEqual([one.r.stopReason, one.got, one.commands], ['no_progress', ['got T1/S1/C1 pass', 'got T1/S1/C2 pass', 'got T1/S1/C3 fail'], 3]);
 		// (what fails then ran once more by itself)
-		assert.match(one.r.finalText, /Also wrong now:\n- a\.js empties c\.txt\. This must be so: c\.txt says here\n/);
+		assert.match(one.r.finalText, /Also wrong now:\n- a\.js empties c\.txt\. The situation: c\.txt says here\n/);
 
 		const both = await run(c, act(write('b.txt', 'here')), act(write('c.txt', 'here')));
 		assert.deepStrictEqual([both.r.stopReason, both.got], ['done', ['got T1/S1/C1 pass', 'got T1/S1/C2 pass', 'got T1/S1/C3 pass']]);

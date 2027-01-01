@@ -313,7 +313,7 @@ suite('AI-66 the list and the verdict of the look', () => {
 
 	test('AI-130: another place of the same fault is told in the words of whoever suspected it', () => {
 		const c = { id: '12.2', text: 'The sheet says 37:50', suspect: 'The sheet says 13:50.' };
-		const words = 'The sheet says 13:50. This must be so: The sheet says 37:50';
+		const words = 'The sheet says 13:50. The situation: The sheet says 37:50';
 		assert.deepStrictEqual(['same as 12.1', 'Same as case 12.1.', 'same as, 7.3 and 7.4', 'the same fault as 12.1', 'Same as 12.1: the sheet wraps', 'It wraps'].map(w => placeOf(c, w)), [words, words, words, words, 'Same as 12.1: the sheet wraps', 'It wraps']);
 		// said once more, and a case of the request
 		assert.deepStrictEqual([placeOf({ ...c, text: 'x', fault: words }, 'same as 12.1'), placeOf({ id: '1.3', text: 'x' }, 'same as 1.2')], [words, 'same as 1.2']);
