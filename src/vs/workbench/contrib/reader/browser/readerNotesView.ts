@@ -4,15 +4,16 @@
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { MarkdownString } from '../../../../base/common/htmlContent.js';
-import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IReaderSelectionContext } from './readerDocumentView.js';
-import { IReaderNoteEntry, readNoteChildren, readNoteBodyText } from '../common/readerNotes.js';
+import { IReaderNoteEntry, readNoteChildren, readNoteBodyText, splitMyNotesSection } from '../common/readerNotes.js';
+import { IReaderAudioClip } from '../common/reader.js';
+import { ReaderAudioPlayer } from './readerTts.js';
+import { readerReadings } from './readerReadings.js';
 
 // The note reading logic (real ticket fields, any workspace code) lives in common/readerNotes.ts so the
 // Node unit tests can drive it without a DOM. It is re-exported here because the widget, the menu and
@@ -33,49 +34,41 @@ export {
 	readNoteMeta,
 	readNoteTitle,
 	sourceNameIn,
+	splitMyNotesSection,
 	stripTicketFrontMatter
 } from '../common/readerNotes.js';
 export type { IReaderNoteEntry, IParsedNoteMeta, IReaderNoteFileService } from '../common/readerNotes.js';
 
 /**
- * UI-178 Reader: the right column's upper half — the reading notes of this ticket. A note is a
- * Note child ticket of the current ticket (stored in its own ticket folder, saved with the ticket).
- * The list shows title + excerpt; a click shows the full text of the note (read from its real
- * ticket files) and can jump the document back to the source page. A selection in the note detail
- * keeps the Reader right-click menu (B8).
+ * UI-178 Reader / DEMOW-0159 (Notes cards): the right column's upper half — the Notes of this ticket. It is ONE
+ * column of small cards: a plain note card for every Note child ticket of the current ticket and a voice card for
+ * every reading aloud clip, sorted by the time they were made (earliest on top, newest at the bottom). The separate
+ * "Read aloud" box and the separate note detail page are gone: a card expands in place when it is clicked (its text
+ * shows all of it, a click again folds it back) and its Source button (top right, a codicon) jumps the document back
+ * to the passage the card was made from. A reading whose Note child ticket was made by that very reading is shown
+ * only as its voice card (one card per reading, no second identical note).
  *
- * A child folder is a note when its real ticket file carries `- **Ticket Type**: note` — read with
- * the project's own ticket readers (`readTopLevelMetadata`, `readTicketReadmeDescription`,
- * `readTicketFileResolvedIfExists`, see common/readerNotes.ts). The workspace ticket code is never
- * assumed (A2: any workspace works, `ABC-0007` as well as `DEMOW-0063`); the title comes from the
- * real `- **Title**: ...` field of the README and the body from the real `- **Description**: ...`
- * field (its `<br>` tokens decoded, `@file(.agents/fields/...)` references resolved). The list never
- * looks for a `note.md` file.
+ * A child folder is a note when its real ticket file carries `- **Ticket Type`: note` — read with the project's own
+ * ticket readers (see common/readerNotes.ts). The workspace ticket code is never assumed (A2: any workspace works);
+ * the note's creation time comes from the real `- **Created At`: ...` field, the voice card's from the clip itself.
+ * The list never looks for a `note.md` file.
  */
 
 export interface IReaderNotesViewOptions {
 	readonly ticketFolder: URI;
 	readonly fileService: IFileService;
 	/**
-	 * DEMOW-0149: the height (in pixels) the note detail shows when a note is open. The card sets it from its own
-	 * box (see `ReaderNotesView.setDetailHeight`), so the detail is measured against the room the card really has
-	 * instead of a share of a box that is sized by its content. Undefined: the detail keeps the share of its own
-	 * box (the CSS `max-height`), which is what a notes view outside the card gets.
+	 * DEMOW-0159: the card this notes view belongs to (the widget's card id). A living reading of a voice card is
+	 * found by it, so a card that is drawn again keeps the sound of the reading it replaces.
 	 */
-	readonly detailHeight?: number;
-	/** A note was opened: jump the document to its page when it has one. */
-	readonly onSelect?: (note: IReaderNoteEntry, page?: number) => void;
-	/** "Open note": the widget opens the note's own ticket page in the editor (DEMOW-0128 item 3). */
-	readonly onOpenNote?: (note: IReaderNoteEntry) => void;
-	/** A right-click in the note detail with the selection context (B8: the same Reader menu). */
+	readonly cardId?: string;
+	/** A card's Source button was pressed: the document goes back to that source (file, page, the card's text). */
+	readonly onSourceClick?: (source: { fileName?: string; page?: number; text?: string }) => void;
+	/** A right-click in a card with the selection context (B8: the same Reader menu). */
 	readonly onContextMenu?: (context: IReaderSelectionContext, x: number, y: number) => void;
+	/** Where a voice card's row draw writes its start facts (diagnostic lines). */
+	readonly log?: (line: string) => void;
 }
-
-/**
- * DEMOW-0149: the share of the notes box the note detail keeps when the card gives it no height (a notes view
- * outside the card): the detail is laid over the box and fills it, so its height is the box's height.
- */
-const NOTE_DETAIL_MAX_SHARE = '100%';
 
 /** The workbench theme colours the notes view controls use (B9: readable in dark AND light). */
 const NOTES_THEME = {
@@ -86,30 +79,45 @@ const NOTES_THEME = {
 	descriptionForeground: 'var(--vscode-descriptionForeground)'
 };
 
+/**
+ * DEMOW-0159 (item 5): the notes list of a card kept across a page re-draw. A card-value save (a Read aloud, a
+ * document scroll) can re-draw the ticket page, which builds the card anew: the same cards come back and the list
+ * then stands where it stood before (a Source click must not move the list). The keys of the last render say whether
+ * the new render shows the SAME cards (a re-draw: keep the scroll) or new ones (scroll the new card into view).
+ */
+interface INotesListState {
+	readonly keys: readonly string[];
+	readonly top: number;
+}
+const notesListStates = new Map<string, INotesListState>();
+
 export class ReaderNotesView extends Disposable {
 
-
-
 	private readonly element: HTMLElement;
-	/** DEMOW-0149: the flex column that holds the list and the note detail (title, body, buttons). */
-	private readonly bodyHost: HTMLElement;
 	private readonly listHost: HTMLElement;
-	private readonly detailHost: HTMLElement;
 	private readonly options: IReaderNotesViewOptions;
 	private readonly refreshBtn: HTMLButtonElement;
 	private notes: IReaderNoteEntry[] = [];
-	/** DEMOW-0149: the detail height the card set with `setDetailHeight` (undefined: the CSS share of the box). */
-	private detailHeightPx: number | undefined;
+	/** DEMOW-0159: the reading aloud clips of the card; every clip is one voice card in the same column. */
+	private clips: readonly IReaderAudioClip[] = [];
+	/** The voice cards shown in the list (B4: one playable row per clip), rebuilt when the clips change. */
+	private audioPlayers: ReaderAudioPlayer[] = [];
+	/** DEMOW-0159: the keys of the cards drawn by the last render; a card whose key is new scrolls into view. */
+	private readonly knownKeys = new Set<string>();
+	/** DEMOW-0159: the scroll position the last render chose; every card body that finishes loading puts the list
+	 *  back to it (the list grows while the bodies fill in, and a scroll set too early is clamped). */
+	private pendingTop: number | undefined;
 	/** DEMOW-0149: true once dispose() ran (a refresh that is still reading then draws nothing). */
 	private disposed = false;
-	/** The listeners of the rows drawn by the LAST refresh (B10). Every refresh clears it first and
-	 *  puts its own listeners in it, so the list of a ticket with 30 notes does not keep 30 old row
-	 *  listeners alive. The refresh button's own listener is registered once in the constructor and is
-	 *  not in here. */
+	/** DEMOW-0159 item 5: true once the Note children of this ticket were read. A render before that shows the voice
+	 *  cards only (the notes are still on their way) and is not the whole list: it leaves the list where it stands and
+	 *  does not replace the kept place of this card, so a re-draw (a card save, a Source click) never moves the list
+	 *  to its end on the way to the whole one. */
+	private notesRead = false;
+	/** The listeners of the cards drawn by the LAST render (B10). Every render clears it first and puts its own
+	 *  listeners in it, so a card list of 30 notes does not keep 30 old card listeners alive. The refresh button's
+	 *  own listener is registered once in the constructor and is not in here. */
 	private readonly listDisposables = new DisposableStore();
-	/** The listeners of the buttons of the detail shown now (T8: kept apart from the row listeners, so
-	 *  showing a note does not clear the rows' CLICK listeners; clicking a second row still opens it). */
-	private readonly detailDisposables = new DisposableStore();
 
 	constructor(parent: HTMLElement, options: IReaderNotesViewOptions) {
 		super();
@@ -117,11 +125,10 @@ export class ReaderNotesView extends Disposable {
 		this.element = append(parent, $('div.reader-notes-view'));
 		this.element.style.display = 'flex';
 		this.element.style.flexDirection = 'column';
-		// DEMOW-0149: the notes view fills the box it is put in (a flex child of a column takes `flex: 1 1 auto` with
-		// `min-height: 0`), so the list and the note detail inside it are laid out against the room the box really has;
-		// the box itself takes the room of the column (`flex: 1 1 auto`, `min-height: 0`) and does not grow past it.
+		// the notes view fills the box it is put in (a flex child of a column takes `flex: 1 1 auto` with
+		// `min-height: 0`); the box itself takes the room of the column and does not grow past it.
 		this.element.style.flex = '1 1 auto';
-		// fixed height: the list scrolls inside it instead of stretching the card (A5)
+		// fixed height: the card list scrolls inside it instead of stretching the card (A5)
 		this.element.style.height = '100%';
 		this.element.style.minHeight = '0';
 		this.element.style.minWidth = '0';
@@ -147,94 +154,39 @@ export class ReaderNotesView extends Disposable {
 		const refreshIcon = append(this.refreshBtn, $('span'));
 		refreshIcon.className = ThemeIcon.asClassName(Codicon.sync);
 		this._register(addDisposableListener(this.refreshBtn, EventType.CLICK, () => { void this.refresh(); }));
-		// B10: the listeners of the rows and of the detail buttons live in their own stores; a new refresh or a
-		// new detail clears the matching one first, so opening notes again does not stack listeners (B10) and
-		// showing a note keeps the rows clickable (T8).
+		// B10: the listeners of the cards live in their own store; a new render clears it first, so a re-draw does
+		// not stack listeners. DEMOW-0149: a refresh whose read takes longer than the life of this view must not put
+		// listeners into a store that is disposed already.
 		this._register(this.listDisposables);
-		this._register(this.detailDisposables);
-		// DEMOW-0149: a refresh whose read takes longer than the life of this view (the card was closed while it
-		// read the folders) must not put listeners into a store that is disposed already: the view is then gone and
-		// nothing is drawn. The flag is set in dispose() and checked in refresh() after its read.
 		this.disposed = false;
 
-		// DEMOW-0149: the body is a flex column inside the notes box, so its three parts are laid out by the browser:
-		// the title keeps its own height, the buttons keep their own height and the LIST takes the room between them.
-		// A list of 30 notes scrolls inside that room instead of stretching the card (A5 stays), and a note that is
-		// open shows its body in the room the card really has - at least NOTE_DETAIL_MIN_LINES lines (item 1) - with
-		// its buttons visible without scrolling (item 2). The classes carry the look (media/reader.css); nothing here
-		// hard-codes a colour.
-		this.bodyHost = append(this.element, $('div.reader-notes-body'));
-		this.bodyHost.style.display = 'flex';
-		this.bodyHost.style.flexDirection = 'column';
-		this.bodyHost.style.flex = '1 1 auto';
-		this.bodyHost.style.minHeight = '0';
-		this.bodyHost.style.gap = '6px';
-		this.bodyHost.style.boxSizing = 'border-box';
-
-		this.listHost = append(this.bodyHost, $('div.reader-notes-list'));
-		this.listHost.style.overflow = 'auto';
-		this.listHost.style.flex = '1 1 auto';
-		this.listHost.style.minHeight = '0';
-		// DEMOW-0149: the list keeps a line of its own even when the notes box is short, so the box never
-		// collapses to nothing (the box takes the room the column has; the list scrolls inside it)
-		this.listHost.style.minHeight = '22px';
-
-		// DEMOW-0149: the note detail is a flex COLUMN with three parts, so its title and its buttons keep their own
-		// height and its BODY takes the room between them (item 1: at least NOTE_DETAIL_MIN_LINES lines, item 2: the
-		// buttons are visible without scrolling the detail). The title is cut with an ellipsis when it is long, so a
-		// long title does not take the room the body needs; the body scrolls inside its own box. The detail is put
-		// into the notes box (the box is `position: relative`, the detail fills it), so opening a note covers the list
-		// instead of pushing the chat and the read aloud box out of the card; "Back to list" (or a click on the note
-		// title) closes it and the list is there again. The height is the one the card set (`setDetailHeight`), at
-		// least six lines of body plus the room for the title and the buttons; a longer body scrolls inside it. The
-		// look (borders, colours) is in media/reader.css (`.reader-notes-detail`), not set here.
-		this.detailHost = append(this.element, $('div.reader-notes-detail'));
-		this.detailHost.style.display = 'none';
-		this.detailHost.style.maxHeight = options.detailHeight ? `${options.detailHeight}px` : NOTE_DETAIL_MAX_SHARE;
-
-		// B8: a selection in the note detail opens the same Reader right-click menu. Registered once
-		// (not per shown note) so opening notes again does not stack listeners (B10). A right-click with no
-		// selection opens the menu on the words under the pointer (the first line of the body, at most 200
-		// characters), so the four actions always have text to act on; the menu is a monaco context menu over
-		// the card and one Esc closes it (the shared context menu does), so the detail adds no key handler.
-		this._register(addDisposableListener(this.detailHost, EventType.CONTEXT_MENU, e => {
-			const selection = selectionTextIn(this.detailHost) || firstLineTextIn(this.detailHost);
-			if (!selection) {
-				return;
-			}
-			e.preventDefault();
-			e.stopPropagation();
-			this.options.onContextMenu?.({ place: 'note', text: selection }, e.clientX, e.clientY);
-		}));
+		// DEMOW-0159: the list is a column of small cards; it scrolls inside the notes box instead of stretching
+		// the card (A5 stays). The classes carry the look (media/reader.css); nothing here hard-codes a colour.
+		this.listHost = append(this.element, $('div.reader-notes-list'));
 	}
 
 	get domNode(): HTMLElement {
 		return this.element;
 	}
 
-	/**
-	 * DEMOW-0149: the card tells the notes view how much room the note detail may take, in pixels, from the room
-	 * its own box has. The detail is then sized against that room (its body scrolls inside it) instead of a share
-	 * of a box that is sized by its content; with no note open nothing changes and the list keeps the whole room.
-	 * The height is kept for the note drawn next (`showNote`), so a card that re-draws keeps the same detail height.
-	 */
-	setDetailHeight(px: number | undefined): void {
-		this.detailHeightPx = typeof px === 'number' && px > 0 ? Math.floor(px) : undefined;
-		this.applyDetailHeight();
+	/** DEMOW-0159: the reading aloud clips of the card (set by the widget before / after a Read aloud). */
+	setClips(clips: readonly IReaderAudioClip[] | undefined): void {
+		this.clips = clips ?? [];
+		if (!this.disposed) {
+			this.renderList();
+		}
 	}
 
-	/** Puts the kept detail height on the detail (its own max-height); the body scrolls inside it. */
-	private applyDetailHeight(): void {
-		this.detailHost.style.maxHeight = this.detailHeightPx ? `${this.detailHeightPx}px` : NOTE_DETAIL_MAX_SHARE;
-	}
-
-	/** Re-reads the Note children of the ticket and redraws the list. */
+	/** Re-reads the Note children of the ticket and redraws the card list. */
 	async refresh(): Promise<void> {
 		try {
 			this.notes = await readNoteChildren(this.options.ticketFolder, this.options.fileService);
 		} catch {
 			this.notes = [];
 		}
+		// DEMOW-0159 item 5: the notes of this ticket are known from now on, so the render that follows is a whole
+		// one and its scroll choice stands (see renderList)
+		this.notesRead = true;
 		if (this.disposed) {
 			return; // DEMOW-0149: the card was closed while the folders were read: nothing is drawn any more
 		}
@@ -244,157 +196,210 @@ export class ReaderNotesView extends Disposable {
 	/** DEMOW-0149: the view is gone (the card was disposed): a refresh that is still reading draws nothing. */
 	override dispose(): void {
 		this.disposed = true;
+		// the voice cards hand their living readings over (the sound goes on in the page until the next card
+		// takes it), then go down themselves
+		for (const player of this.audioPlayers) {
+			if (player.keepsReading) {
+				player.takeAudio(this.listHost.scrollTop);
+			}
+			player.dispose();
+		}
+		this.audioPlayers = [];
 		super.dispose();
 	}
 
+	/** One column of small cards: the note cards and the voice cards of this ticket, earliest on top. */
 	private renderList(): void {
-		// B10: the rows drawn before are gone, so their listeners go too (no pile-up on every refresh)
+		// B10: the cards drawn before are gone, so their listeners go too (no pile-up on every render)
 		this.listDisposables.clear();
+		const boxTop = this.audioPlayers.length ? this.listHost.scrollTop : undefined;
+		for (const player of this.audioPlayers) {
+			if (player.keepsReading) {
+				player.takeAudio(boxTop); // the living reading waits for the card that takes it over
+			}
+			player.dispose();
+		}
+		this.audioPlayers = [];
 		clearNode(this.listHost);
-		if (this.notes.length === 0) {
-			append(this.listHost, $('div.reader-notes-empty', undefined, 'No notes yet. Select text in the document and choose Make note.')).style.fontSize = '11px';
+		if (this.disposed) {
 			return;
 		}
+		const clips = this.clips;
+		// DEMOW-0159 item 4: one card per reading. The Note child ticket a Read aloud made carries the same text;
+		// its voice card stands for it, so the note itself is not drawn a second time. The clip carries the note's
+		// folder as a URI (what the conversion service returned), the note knows its own id and URI.
+		const hidden = new Set(clips.map(c => c.noteTicket).filter((t): t is string => !!t));
+		const items: Array<{ time: number; kind: 'note' | 'clip'; note?: IReaderNoteEntry; clip?: IReaderAudioClip }> = [];
 		for (const note of this.notes) {
-			const row = append(this.listHost, $('div.reader-note-row'));
-			row.style.padding = '5px 6px';
-			row.style.borderRadius = '4px';
-			row.style.cursor = 'pointer';
-			row.style.border = '1px solid transparent';
-			const titleRow = append(row, $('div.reader-note-row-head'));
-			titleRow.style.display = 'flex';
-			titleRow.style.alignItems = 'baseline';
-			titleRow.style.gap = '6px';
-			append(titleRow, $('div.reader-note-row-title', undefined, note.title)).style.fontWeight = '600';
-			if (note.page) {
-				// the design: the list row also shows the source page
-				const page = append(titleRow, $('div.reader-note-row-page', undefined, `page ${note.page}`));
-				page.style.fontSize = '10px';
-				page.style.opacity = '0.7';
-				page.style.whiteSpace = 'nowrap';
+			if (!hidden.has(note.id) && !hidden.has(note.uri.toString())) {
+				items.push({ time: note.createdAt ?? 0, kind: 'note', note });
 			}
-			// DEMOW-0128 item 1: the row shows where the quote came from (the note's own source), not only its title
-			if (note.source) {
-				const from = append(titleRow, $('div.reader-note-row-source', undefined, `From ${note.source}`));
-				from.style.fontSize = '10px';
-				from.style.opacity = '0.7';
-				from.style.whiteSpace = 'nowrap';
-				from.style.overflow = 'hidden';
-				from.style.textOverflow = 'ellipsis';
-			}
-			if (note.excerpt) {
-				const excerpt = append(row, $('div.reader-note-row-excerpt', undefined, note.excerpt));
-				excerpt.style.fontSize = '11px';
-				excerpt.style.opacity = '0.75';
-				excerpt.style.whiteSpace = 'nowrap';
-				excerpt.style.overflow = 'hidden';
-				excerpt.style.textOverflow = 'ellipsis';
-			}
-			// DEMOW-0128 item 3: a click opens the note (its ticket page in the editor) and shows its text below
-			this.listDisposables.add(addDisposableListener(row, EventType.CLICK, () => { void this.showNote(note); }));
 		}
+		for (const clip of clips) {
+			items.push({ time: clip.createdAt ?? 0, kind: 'clip', clip });
+		}
+		// DEMOW-0159 item 2: sorted by the time they were made, earliest on top, new at the bottom. Array#sort is
+		// stable, so cards with the same time keep the order above (notes first, then clips).
+		items.sort((a, b) => a.time - b.time);
+		if (items.length === 0) {
+			append(this.listHost, $('div.reader-notes-empty', undefined, 'No notes yet. Select text in the document and choose Make note.')).style.fontSize = '11px';
+			if (this.options.cardId && this.notesRead) {
+				notesListStates.set(this.options.cardId, { keys: [], top: 0 });
+			}
+			return;
+		}
+		// DEMOW-0159 item 5: the keys of the cards this render will show; the state of the last render of this card
+		// (if any) says whether this render is a re-draw of the same cards or new ones
+		const keys = items.map(item => (item.kind === 'note' ? `note:${item.note!.id}` : clipKey(item.clip!)));
+		const savedState = this.options.cardId ? notesListStates.get(this.options.cardId) : undefined;
+		const isRedraw = !!savedState && savedState.keys.length === keys.length && savedState.keys.every((k, i) => k === keys[i]);
+		// DEMOW-0159 item 3: a card the list did not show before (a note just made, a voice just read) is a NEW card,
+		// judged against the cards of the LAST render of this card - which lived in another view when the ticket page
+		// drew itself again, so a per-view set would call every card new and scroll the list to its end.
+		const added = new Set(keys.filter(k => !savedState || !savedState.keys.includes(k)));
+		const fresh: HTMLElement[] = [];
+		for (const item of items) {
+			const card = item.kind === 'note'
+				? this.buildNoteCard(item.note!)
+				: this.buildAudioCard(item.clip!);
+			const key = item.kind === 'note' ? `note:${item.note!.id}` : clipKey(item.clip!);
+			// DEMOW-0159: the card states its kind and the time it was made on itself (a real check in the running
+			// app can read the order and the times from the DOM)
+			card.setAttribute('data-reader-card-kind', item.kind);
+			card.setAttribute('data-reader-card-time', String(item.time));
+			if (added.has(key)) {
+				this.knownKeys.add(key);
+				fresh.push(card);
+			}
+		}
+		// DEMOW-0159 item 5: a re-draw of the same cards (a card-value save, a Source click) leaves the list where
+		// the user left it. DEMOW-0159 item 3: a card that is new (a note just made, a voice just read) appears at
+		// the bottom and is scrolled to where it is visible; a re-draw with no new card stands where the user left it.
+		if (!this.notesRead) {
+			// the notes are still on their way: the list keeps the place it stands at (its top on a card that just
+			// opened) and the kept place of this card is left as it was
+			this.pendingTop = this.listHost.scrollTop;
+		} else if (isRedraw) {
+			this.listHost.scrollTop = savedState!.top;
+		} else if (fresh.length) {
+			const last = fresh[fresh.length - 1];
+			if (typeof last.scrollIntoView === 'function') {
+				last.scrollIntoView({ block: 'nearest' });
+			}
+		} else if (boxTop !== undefined) {
+			this.listHost.scrollTop = boxTop;
+		}
+		if (this.options.cardId && this.notesRead) {
+			notesListStates.set(this.options.cardId, { keys, top: this.listHost.scrollTop });
+		}
+		// DEMOW-0159: the note bodies load one by one (a "Loading..." placeholder first); while they fill in the
+		// list grows and the scroll set above can be clamped. Every card that finishes loading puts the list back
+		// to this place, so the position the render chose stands when the content is there.
+		this.pendingTop = this.listHost.scrollTop;
 	}
 
-	private async showNote(note: IReaderNoteEntry): Promise<void> {
-		// T8: only the detail's own buttons are replaced (their listeners go with them); the rows keep
-		// their CLICK listeners, so clicking another row still shows that note (B10, no pile-up)
-		this.detailDisposables.clear();
-		this.applyDetailHeight(); // the height the card set (setDetailHeight) is on the detail again
-		this.detailHost.style.display = 'flex';
-		this.detailHost.style.flexDirection = 'column';
-		this.detailHost.style.gap = '4px';
-		this.detailHost.style.minHeight = '0';
-		clearNode(this.detailHost);
-		// DEMOW-0149: the detail is a flex COLUMN with three parts, so the title and the buttons keep their own
-		// height and the BODY takes the room between them (item 1: at least NOTE_DETAIL_MIN_LINES lines, item 2:
-		// the buttons are visible without scrolling the detail). The title is cut with an ellipsis when it is long,
-		// so a long title does not take the room the body needs; the body scrolls inside its own box.
-		const head = document.createElement('div');
-		head.className = 'reader-note-detail-head';
-		head.style.display = 'flex';
-		head.style.alignItems = 'center';
-		head.style.gap = '6px';
-		head.style.flexShrink = '0';
-		head.style.minWidth = '0';
-		const titleEl = document.createElement('div');
-		titleEl.className = 'reader-note-detail-title';
-		titleEl.textContent = note.title;
-		titleEl.style.fontWeight = '700';
-		titleEl.style.minWidth = '0';
-		titleEl.style.overflow = 'hidden';
-		titleEl.style.textOverflow = 'ellipsis';
-		titleEl.style.whiteSpace = 'nowrap';
-		head.appendChild(titleEl);
-		// DEMOW-0149 (item 5): a click on the note title goes back to the list (the detail is closed and the list
-		// takes the room again), so another note can be opened from it. The row of the note does the same.
-		const back = document.createElement('button');
-		back.type = 'button';
-		back.className = 'reader-note-back';
-		back.textContent = 'Back to list';
-		back.style.marginLeft = 'auto';
-		back.style.flexShrink = '0';
-		head.appendChild(back);
-		this.detailHost.appendChild(head);
-		this.detailDisposables.add(addDisposableListener(back, EventType.CLICK, () => { void this.closeNote(); }));
-		this.detailDisposables.add(addDisposableListener(titleEl, EventType.CLICK, () => { void this.closeNote(); }));
-
-		const body = document.createElement('div');
-		body.className = 'reader-note-detail-body reader-doc-markdown';
-		body.style.flex = '1 1 auto';
-		body.style.minHeight = '0';
-		body.style.overflowY = 'auto';
-		body.style.userSelect = 'text'; // the words of the body can be selected (item 3)
+	/** One plain note card: the note's own text, a Source button top right, a click expands it in place. */
+	private buildNoteCard(note: IReaderNoteEntry): HTMLElement {
+		const card = append(this.listHost, $('div.reader-note-card', { 'data-reader-note': note.id }));
+		this.decorateCard(card);
+		if (note.source) {
+			const source = append(card, this.makeSourceButton(note.source, note.page));
+			this.listDisposables.add(addDisposableListener(source, EventType.CLICK, e => {
+				e.stopPropagation(); // the Source button does not expand or fold the card (item 5)
+				this.options.onSourceClick?.({ fileName: note.source, page: note.page, text: note.excerpt || note.title });
+			}));
+		}
+		const text = append(card, $('div.reader-note-card-text'));
+		const title = append(text, $('div.reader-note-card-title', undefined, note.title));
+		title.style.fontWeight = '600';
+		const body = append(text, $('div.reader-note-card-body'));
 		body.textContent = 'Loading...';
-		this.detailHost.appendChild(body);
-
-		// DEMOW-0149 (item 2): the buttons of the detail are one row of their own under the body, so they are
-		// visible without scrolling the detail however long the note text is. Theme colours (media/reader.css).
-		const buttons = document.createElement('div');
-		buttons.className = 'reader-note-detail-buttons';
-		buttons.style.display = 'flex';
-		buttons.style.alignItems = 'center';
-		buttons.style.gap = '6px';
-		buttons.style.flexShrink = '0';
-		buttons.style.flexWrap = 'wrap';
-		this.detailHost.appendChild(buttons);
-		if (note.page) {
-			const jump = document.createElement('button');
-			jump.type = 'button';
-			jump.className = 'reader-note-goto';
-			jump.textContent = `Go to page ${note.page}`;
-			buttons.appendChild(jump);
-			this.detailDisposables.add(addDisposableListener(jump, EventType.CLICK, () => this.options.onSelect?.(note, note.page)));
-		}
-		// DEMOW-0128 item 3: "Open" the note itself (its ticket page), so a click does more than select a row
-		const open = document.createElement('button');
-		open.type = 'button';
-		open.className = 'reader-note-open';
-		open.textContent = 'Open note';
-		buttons.appendChild(open);
-		this.detailDisposables.add(addDisposableListener(open, EventType.CLICK, () => this.options.onOpenNote?.(note)));
-		try {
-			const text = await readNoteBodyText(note, this.options.fileService);
-			// DEMOW-0128 item 1: the note text is a note description written in Markdown (quote lines, headings),
-			// so it is rendered like the document view instead of shown as raw source
-			const rendered = renderMarkdown(new MarkdownString(text || note.excerpt || '(empty note)'));
-			clearNode(body);
-			body.appendChild(rendered.element);
-		} catch {
-			body.textContent = note.excerpt || '(note text could not be read)';
-		}
-		this.options.onSelect?.(note, note.page);
+		// the user's own words under `## My notes`, shown only when there are some (item 3) and only while the
+		// card is expanded (the CSS shows it with `.reader-note-card-open`)
+		const myNotes = append(card, $('div.reader-note-card-mynotes'));
+		void (async () => {
+			const read = await readNoteBodyText(note, this.options.fileService).catch(() => '');
+			if (this.disposed || !card.isConnected) {
+				return;
+			}
+			const split = splitMyNotesSection(read || note.excerpt || '(empty note)');
+			body.textContent = split.main || note.excerpt || '(empty note)';
+			if (split.myNotes) {
+				append(myNotes, $('div.reader-note-card-mynotes-title', undefined, 'My notes'));
+				append(myNotes, $('div.reader-note-card-mynotes-body', undefined, split.myNotes));
+			}
+			// DEMOW-0159: the body filled in, the list grew; put it back to the place the render chose
+			if (this.pendingTop !== undefined) {
+				this.listHost.scrollTop = this.pendingTop;
+			}
+		})();
+		return card;
 	}
 
-	/**
-	 * DEMOW-0149 (item 5): closes the note that is open and gives the room back to the list, so another note can
-	 * be opened from it. The rows keep their listeners (they were never cleared), so a click on a row works right
-	 * after; only the detail's own buttons go with it.
-	 */
-	private async closeNote(): Promise<void> {
-		this.detailDisposables.clear();
-		this.detailHost.style.display = 'none';
-		clearNode(this.detailHost);
+	/** One voice card: the reading aloud player (play / pause + the words it speaks) in a card, Source button top right. */
+	private buildAudioCard(clip: IReaderAudioClip): HTMLElement {
+		// the player builds its own row inside the card; the card class goes on its element, so one card is one
+		// element with a border and the gap to the next card (item 2)
+		const player = new ReaderAudioPlayer(this.listHost, clip, this.options.fileService, this.options.cardId);
+		player.domNode.classList.add('reader-note-card', 'reader-audio-card');
+		this.audioPlayers.push(player);
+		this.decorateCard(player.domNode);
+		if (clip.source) {
+			const source = this.makeSourceButton(clip.source, clip.page);
+			player.actions.insertBefore(source, player.actions.firstChild ?? null);
+			this.listDisposables.add(addDisposableListener(source, EventType.CLICK, e => {
+				e.stopPropagation(); // the Source button does not expand or fold the card (item 5)
+				this.options.onSourceClick?.({ fileName: clip.source, page: clip.page, text: clip.text });
+			}));
+		}
+		// a fact written on the card: `autoplay` = it starts by itself, `carried` = it goes on with the sound of the
+		// card before it, `ready` = it waits for a press
+		const reading = clip.fileName ? readerReadings.find(this.options.cardId ?? '', clip) : undefined;
+		const draw = !reading ? 'ready' : reading.loaded ? 'carried' : reading.wantsPlay ? 'autoplay' : 'ready';
+		player.domNode.setAttribute('data-reader-audio-draw', draw);
+		if (reading) {
+			this.options.log?.(`[Reader] row draw: ${clip.fileName} ${draw}`);
+			player.adoptAudio(reading.audio, reading);
+		}
+		void player.load(this.options.ticketFolder, draw === 'autoplay');
+		return player.domNode;
 	}
+
+	/** The shared card behaviour: a click expands / folds it in place (a selection in the card does not), a
+	 *  right-click opens the Reader menu on the selection (B8: Ask AI, Make note, Read aloud, Make ticket). */
+	private decorateCard(card: HTMLElement): void {
+		this.listDisposables.add(addDisposableListener(card, EventType.CLICK, () => {
+			// item 4: a mouse selection in the card does not expand or fold it
+			if (selectionTextIn(card)) {
+				return;
+			}
+			card.classList.toggle('reader-note-card-open');
+		}));
+		this.listDisposables.add(addDisposableListener(card, EventType.CONTEXT_MENU, e => {
+			const selection = selectionTextIn(card) || firstLineTextIn(card);
+			if (!selection) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			this.options.onContextMenu?.({ place: 'note', text: selection }, e.clientX, e.clientY);
+		}));
+	}
+
+	/** The Source button of a card: a codicon icon button, its tooltip says which file and page it came from. */
+	private makeSourceButton(fileName: string, page?: number): HTMLElement {
+		const button = $('button.reader-note-card-source', { type: 'button' });
+		const icon = append(button, $('span'));
+		icon.className = ThemeIcon.asClassName(Codicon.goToFile);
+		button.title = page && page > 0 ? `Source: ${fileName}, page ${page}` : `Source: ${fileName}`;
+		button.setAttribute('aria-label', button.title);
+		return button;
+	}
+}
+
+/** The key of a voice card: its file when it has one, else its text (a browser-voice clip has no file). */
+function clipKey(clip: IReaderAudioClip): string {
+	return `clip:${clip.fileName || clip.text}`;
 }
 
 /** The selected text inside `root` (window.getSelection), trimmed; empty when nothing is selected. */
@@ -419,7 +424,7 @@ function selectionTextIn(root: HTMLElement): string {
 }
 
 /** DEMOW-0149: the first line of text in `root` (a right-click with no selection opens the menu on it): the first
- *  child of the body that holds text, its text with the line breaks turned into spaces, at most 200 characters. */
+ *  child of the card that holds text, its text with the line breaks turned into spaces, at most 200 characters. */
 function firstLineTextIn(root: HTMLElement): string {
 	try {
 		for (const child of Array.from(root.children)) {

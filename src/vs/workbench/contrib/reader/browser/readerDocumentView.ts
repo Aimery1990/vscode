@@ -255,6 +255,15 @@ export class ReaderDocumentView extends Disposable {
 		}
 	}
 
+	/**
+	 * DEMOW-0159 (Notes cards) item 5: the file a card's Source button points to is not in this ticket any more.
+	 * One plain sentence says so in the document area (the UI rule: a plain sentence first, no raw error needed
+	 * here because nothing failed).
+	 */
+	showMissingFile(fileName: string): void {
+		this.showEmpty(`The file "${fileName}" is not in this ticket any more. Import it again, or pick another file above.`);
+	}
+
 	private openText(text: string): void {
 		const pre = appendTo(this.content, DOM.$('pre.reader-doc-text'));
 		pre.textContent = text;
@@ -1012,6 +1021,41 @@ export class ReaderDocumentView extends Disposable {
 		this.stepPdfPageTo(target);
 	}
 
+	/**
+	 * DEMOW-0159 (Notes cards) item 5: the document goes back to the passage a card was made from. A PDF jumps to
+	 * its page and scrolls to the line the passage sits on; Markdown and text scroll to the first place the passage
+	 * appears. `page` is the 1-based PDF page (0 or missing: any page may hold it); `text` is the passage itself
+	 * (missing: the page alone is enough). Nothing here touches the card on the right: only the document moves.
+	 */
+	reveal(page?: number, text?: string): void {
+		const wanted = typeof page === 'number' && page > 0 ? Math.floor(page) : 0;
+		const needle = normalizeForMatch(text);
+		if (this.kind === 'pdf' && this.pdfPageHosts.length) {
+			// a PDF: the page the card says it came from, or the first page whose text layer holds the passage
+			let at = wanted > 0 ? wanted - 1 : -1;
+			if (needle) {
+				const found = this.pdfPageHosts.findIndex(host => normalizeForMatch(host.textContent ?? '').includes(needle));
+				if (found >= 0) {
+					at = found;
+				}
+			}
+			if (at >= 0) {
+				this.stepPdfPageTo(Math.max(1, Math.min(at + 1, this.pdfDoc?.numPages ?? at + 1)));
+			}
+			// then the exact line inside that page, when the passage is there (a selection can span lines)
+			const line = needle ? findPassageElement(this.pdfPageHosts[at] ?? this.pdfPageHosts[0], needle) : undefined;
+			if (line) {
+				line.scrollIntoView({ block: 'center' });
+			}
+			return;
+		}
+		if (this.content?.isConnected) {
+			// Markdown and plain text: the first place the passage appears, centred in the scroll box
+			const place = needle ? findPassageElement(this.content, needle) : undefined;
+			(place ?? this.content).scrollIntoView({ block: place ? 'center' : 'start' });
+		}
+	}
+
 	private attachSelectionMenu(container: HTMLElement, place: IReaderSelectionContext['place']): void {
 		this.docDisposables.add(DOM.addDisposableListener(container, DOM.EventType.CONTEXT_MENU, e => {
 			const selection = selectionTextIn(container);
@@ -1020,8 +1064,26 @@ export class ReaderDocumentView extends Disposable {
 			}
 			e.preventDefault();
 			e.stopPropagation();
-			this.options.onContextMenu?.({ place, text: selection, fileName: this.currentFileName() }, (e as MouseEvent).clientX, (e as MouseEvent).clientY);
+			// DEMOW-0159 (Notes cards): a PDF selection carries its page, so the note, the clip and their Source
+			// button all know which page the passage came from ("Source: book.pdf, page 5")
+			const page = this.kind === 'pdf' ? this.pageOfEvent(e) : undefined;
+			this.options.onContextMenu?.({ place, text: selection, fileName: this.currentFileName(), ...(page ? { page } : {}) }, (e as MouseEvent).clientX, (e as MouseEvent).clientY);
 		}));
+	}
+
+	/** DEMOW-0159: the 1-based PDF page the event happened on (the page host of the line band under the press);
+	 *  undefined when the press is not on a page of the open PDF. */
+	private pageOfEvent(e: MouseEvent): number | undefined {
+		const band = pdfBandAtPoint(e.target, e.clientX, e.clientY);
+		if (!band) {
+			return undefined;
+		}
+		let node: HTMLElement | null = band;
+		while (node && !node.classList.contains('reader-pdf-page')) {
+			node = node.parentElement;
+		}
+		const at = node ? this.pdfPageHosts.indexOf(node) : -1;
+		return at >= 0 ? at + 1 : undefined;
 	}
 
 	private showError(message: string): void {
@@ -1029,6 +1091,37 @@ export class ReaderDocumentView extends Disposable {
 		box.style.padding = '12px';
 		appendText(box, 'div.reader-doc-error-line1', message);
 	}
+}
+
+/** DEMOW-0159 (Notes cards): the text for a reveal match - whitespace collapsed and lowercased, so a card's
+ *  passage (however it was copied) matches the document line it came from. */
+function normalizeForMatch(text?: string): string {
+	return (text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** The element of `root` that best holds the passage: the deepest one whose text contains the needle (document
+ *  order, so the last match is the most specific); undefined when no element holds it. */
+function findPassageElement(root: HTMLElement, needle: string): HTMLElement | undefined {
+	// the element itself first, then its children one by one (document order), so the LAST one holding the needle is
+	// the deepest and most specific element of the passage; a plain walk over the child nodes (no selectors)
+	const all: HTMLElement[] = [root];
+	const collect = (node: HTMLElement): void => {
+		for (const child of Array.from(node.childNodes)) {
+			// DOM.isHTMLElement, so an element of another window counts as one too (the project's rule)
+			if (DOM.isHTMLElement(child)) {
+				all.push(child);
+				collect(child);
+			}
+		}
+	};
+	collect(root);
+	let found: HTMLElement | undefined;
+	for (const el of all) {
+		if (normalizeForMatch(el.textContent ?? '').includes(needle)) {
+			found = el;
+		}
+	}
+	return found;
 }
 
 /**

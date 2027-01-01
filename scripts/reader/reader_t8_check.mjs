@@ -103,40 +103,42 @@ try {
 		return {
 			folders: kids(`${CODE}-0001`),
 			suggestedTitleShown: suggested,
-			listedRows: await page.locator('.reader-note-row').count(),
-			rowTitles: await page.locator('.reader-note-row-title').allInnerTexts(),
-			rowSources: await page.locator('.reader-note-row-source').allInnerTexts()
+			listedRows: await page.locator('.reader-note-card').count(),
+			rowTitles: await page.locator('.reader-note-card-title').allInnerTexts(),
+			rowSources: await page.locator('.reader-note-card-source').evaluateAll(bs => bs.map(b => b.getAttribute('title'))).catch(() => [])
 		};
 	});
 
-	// --- 2. click the first row, then the second: each shows its own full text (T8 item 1) ---
+	// --- 2. click the first card, then the second: each expands in place and shows its own full text ---
+	//      DEMOW-0159: there is no note detail page any more; a card expands where it stands.
 	const detailSnapshot = () => page.evaluate(() => {
-		const e = document.querySelector('.reader-note-detail-body');
+		const e = document.querySelector('.reader-note-card-open .reader-note-card-body');
 		if (!e) { return null; }
 		return {
 			text: e.textContent.slice(0, 300),
-			hasHeading: !!e.querySelector('h1,h2,h3,h4'),
-			hasBold: !!e.querySelector('strong,b'),
-			hasQuote: !!e.querySelector('blockquote'),
-			openButton: !!document.querySelector('.reader-note-open'),
-			gotoButton: document.querySelector('.reader-note-goto')?.textContent ?? null
+			expanded: true,
+			openCards: document.querySelectorAll('.reader-note-card-open').length,
+			sourceButton: !!e.closest('.reader-note-card')?.querySelector('.reader-note-card-source'),
+			noBackButton: !document.querySelector('.reader-note-back'),
+			noOpenButton: !document.querySelector('.reader-note-open'),
+			noGotoButton: !document.querySelector('.reader-note-goto')
 		};
 	});
 	await rec('rowClicks', async () => {
-		// click the FIRST row
-		await page.locator('.reader-note-row').first().click({ timeout: 5000 }); await sleep(2500);
+		// click the FIRST card
+		await page.locator('.reader-note-card').first().click({ timeout: 5000 }); await sleep(2500);
 		await h.shot('t8-2-first-row');
 		const first = await detailSnapshot();
-		const firstTitle = await page.evaluate(() => document.querySelector('.reader-note-detail-title')?.textContent ?? null);
-		// click the SECOND row: it must still open (the row listeners were not cleared by showNote)
-		const rows = page.locator('.reader-note-row');
-		const rowCount = await rows.count();
-		await rows.nth(Math.min(1, rowCount - 1)).click({ timeout: 5000 }); await sleep(2500);
+		const firstTitle = await page.evaluate(() => document.querySelector('.reader-note-card-open .reader-note-card-title')?.textContent ?? null);
+		// click the SECOND card: it expands too (the card listeners were not cleared by the first click)
+		const cards = page.locator('.reader-note-card');
+		const cardCount = await cards.count();
+		await cards.nth(Math.min(1, cardCount - 1)).click({ timeout: 5000 }); await sleep(2500);
 		await h.shot('t8-3-second-row');
 		const second = await detailSnapshot();
-		const secondTitle = await page.evaluate(() => document.querySelector('.reader-note-detail-title')?.textContent ?? null);
+		const secondTitle = await page.evaluate(() => document.querySelector('.reader-note-card-open .reader-note-card-title')?.textContent ?? null);
 		return {
-			rowCount, firstTitle, secondTitle,
+			cardCount, firstTitle, secondTitle,
 			firstDetail: first, secondDetail: second,
 			secondRowOpened: !!second && !!second.text && second.text.length > 0,
 			differentText: !!first && !!second && first.text !== second.text

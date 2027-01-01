@@ -185,8 +185,8 @@ try {
 		const id = kids(`${CODE}-0001`).find(n => /-\d+$/.test(n) && n !== `${CODE}-0001`);
 		return {
 			titleBefore, folders: kids(`${CODE}-0001`), noteId: id,
-			listedRows: await page.locator('.reader-note-row').count(),
-			rowTitles: await page.locator('.reader-note-row-title').allInnerTexts(),
+			listedRows: await page.locator('.reader-note-card').count(),
+			rowTitles: await page.locator('.reader-note-card-title').allInnerTexts(),
 			noteReadme: id ? (read(path.join(h.mainWs, `${CODE}-0001`, id, '.agents', 'README.md')) ?? '').split(/\r?\n/).filter(l => /Ticket Type|Title|Description/.test(l)).slice(0, 3) : null,
 			notification: (await h.notifications()).slice(-1)
 		};

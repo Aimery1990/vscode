@@ -220,7 +220,7 @@ try {
 			chatText: (chat?.querySelector('.centered-chat-popup-messages')?.textContent ?? '').trim().slice(0, 300),
 			chatName: (chat?.querySelector('.centered-chat-popup-chat-name-text')?.textContent ?? '').trim(),
 			chatInput: (chat?.querySelector('.centered-chat-popup-input')?.value ?? '').slice(0, 60),
-			notes: card.querySelectorAll('.reader-note-row').length,
+			notes: card.querySelectorAll('.reader-note-card').length,
 			recordings: card.querySelectorAll('.reader-audio-clip').length,
 			focusInChat: !!active && !!chat?.contains(active) && active.tagName === 'TEXTAREA',
 			focusTag: active ? `${active.tagName}${active.className ? '.' + String(active.className).split(' ')[0] : ''}` : null

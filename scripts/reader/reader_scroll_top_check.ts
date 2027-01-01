@@ -250,7 +250,7 @@ try {
 		let started = null;
 		for (let i = 0; i < 40; i++) {
 			started = await page.evaluate(() => {
-				const rows = [...document.querySelectorAll('.reader-audio-host .reader-audio-clip')];
+				const rows = [...document.querySelectorAll('.reader-notes-list .reader-audio-clip')];
 				const row = rows.find(r => r.getAttribute('data-reader-audio-started') === 'true');
 				return row ? { rows: rows.length, draw: row.getAttribute('data-reader-audio-draw'), text: (row.querySelector('.reader-audio-text')?.textContent ?? '').slice(0, 60) } : null;
 			});

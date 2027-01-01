@@ -44,6 +44,29 @@ export interface IReaderNoteEntry {
 	 * the list row and the note detail show the source next to the quote (DEMOW-0128 item 1).
 	 */
 	readonly source?: string;
+	/**
+	 * DEMOW-0159 (Notes cards): when the note was made, read from the real `- **Created At**: ...` field of its
+	 * ticket file (ms since the epoch; undefined when the field is missing or not a date). The Notes card list
+	 * sorts by it, earliest first.
+	 */
+	readonly createdAt?: number;
+}
+
+/**
+ * DEMOW-0159 (Notes cards): splits a note body into the part before its `## My notes` heading and the part under
+ * it. `main` is everything up to the heading (trimmed); `myNotes` is the user's own text under the heading, and is
+ * `undefined` when the body has no `## My notes` heading or nothing was written under it (the card then shows no
+ * "My notes" title). Pure text, no DOM: the Node note tests can drive it.
+ */
+export function splitMyNotesSection(text: string): { main: string; myNotes?: string } {
+	const lines = (text ?? '').split(/\r?\n/);
+	const at = lines.findIndex(line => /^#{1,6}\s*My notes\s*$/i.test(line.trim()));
+	if (at < 0) {
+		return { main: (text ?? '').trim() };
+	}
+	const main = lines.slice(0, at).join('\n').trim();
+	const myNotes = lines.slice(at + 1).join('\n').trim();
+	return myNotes ? { main, myNotes } : { main };
 }
 
 /** The meta fields read from a ticket file's real `- **Key**: value` lines. */
@@ -74,14 +97,21 @@ export async function readNoteChildren(ticketFolder: URI, fileService: IReaderNo
 	const entries: IReaderNoteEntry[] = [];
 	let children: IFileStatWithMetadata['children'];
 	try {
-		const resolved = await fileService.resolve(ticketFolder);
+		// DEMOW-0159 (Notes cards): with the metadata resolved the children carry their own `mtime`, which is the
+		// fallback creation time of a note whose ticket file has no `- **Created At` field (a note the app just made
+		// then still sorts at the bottom). A resolve without it lists the children by name only.
+		const resolved = await fileService.resolve(ticketFolder, { resolveMetadata: true });
 		children = resolved.children ?? [];
 	} catch {
 		children = [];
 	}
 	for (const child of children) {
 		if (child.isDirectory && !child.name.startsWith('.')) {
-			const meta = await readNoteMeta(child.resource, fileService);
+			// the child's own modification time, when it has one (a number in the project's file service, a Date
+			// in another one); a child whose time cannot be read gets no fallback at all
+			const mtime = child.mtime as number | Date | undefined;
+			const fallback = mtime instanceof Date ? mtime.getTime() : typeof mtime === 'number' && Number.isFinite(mtime) ? mtime : undefined;
+			const meta = await readNoteMeta(child.resource, fileService, fallback);
 			if (meta) {
 				entries.push(meta);
 			}
@@ -97,8 +127,9 @@ export async function readNoteChildren(ticketFolder: URI, fileService: IReaderNo
 	return entries.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** The note metadata of one child folder, or undefined when its real ticket file is not a Note. */
-export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileService): Promise<IReaderNoteEntry | undefined> {
+/** The note metadata of one child folder, or undefined when its real ticket file is not a Note.
+ *  `fallbackCreatedAt` stands in when the ticket file carries no readable `- **Created At` field. */
+export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileService, fallbackCreatedAt?: number): Promise<IReaderNoteEntry | undefined> {
 	const id = folder.path.split('/').pop() ?? folder.path;
 	try {
 		// the real ticket file: `- **Ticket Type**: note` says it is a note (any workspace code, read with the
@@ -120,7 +151,14 @@ export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileServ
 		const excerpt = firstExcerptLine(body) || firstNonEmptyLine(body) || '';
 		const page = pageMentionIn(body);
 		const source = sourceNameIn(body);
-		return { uri: folder, id, title, excerpt, page, source };
+		// DEMOW-0159 (Notes cards): the note's own creation time, from the real `- **Created At**: ...` field; the
+		// card list sorts by it. A missing field or a value that is not a date falls back to the folder's own
+		// modification time (a note the app just made still sorts at the bottom); only a note whose folder cannot
+		// be read either gets no time at all.
+		const createdRaw = readTopLevelMetadata(ticketText, 'Created At');
+		const parsed = createdRaw ? Date.parse(createdRaw) : Number.NaN;
+		const createdAt = Number.isFinite(parsed) ? parsed : fallbackCreatedAt;
+		return { uri: folder, id, title, excerpt, page, source, ...(Number.isFinite(createdAt ?? Number.NaN) ? { createdAt } : {}) };
 	} catch {
 		// a child that cannot be read is not a note (or its files are half-written)
 	}
@@ -428,7 +466,9 @@ export function sourceNameIn(text: string): string | undefined {
 	if (!match) {
 		return undefined;
 	}
-	const name = (match[1] ?? match[2] ?? '').trim();
+	// DEMOW-0159: `(Source: b.md, page 1)` names the FILE only - the page is read by pageMentionIn on its own, so
+	// the Source button's tooltip does not say the page twice ("Source: b.md, page 1, page 1")
+	const name = (match[1] ?? match[2] ?? '').trim().replace(/,?\s*page\s+\d+\s*$/i, '');
 	return name || undefined;
 }
 

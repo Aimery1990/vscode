@@ -119,37 +119,24 @@
 /* DEMOW-0136: a card that is too narrow for two columns keeps one column above the other, so the
  * document keeps at least its 200px reading width and nothing is squeezed into a thin strip.
  * DEMOW-0150 (the chat fix): the stacked card keeps the SAME fixed height as the two-column card (740px).
- * The boxes are a grid: the document on top (full width), the notes box and the read aloud box side by
- * side under it, and the chat with its whole 372px below them (full width, so its input box, Send button
- * and model picker fit). The middle row is 200px so the notes box can show six body lines of an open note
- * with its buttons (the same minimum as the two-column notes box); the document takes the room the others
- * leave, so the card height never changes with the number of recordings or with a note opened or closed.
- * The note detail stays INSIDE the notes box (the general `.reader-notes-detail` rule, inset: 0): it never
- * covers the document or the read aloud box, so the play buttons stay visible and clickable and every
- * recording row is reached by scrolling its own box while a note is open.
- * `display: contents` on the right column lets its three boxes be rows of the card's grid directly (they
- * stay children of it in the DOM, so the card's own code keeps working). Every box scrolls inside its own
- * height, so a long document never stretches the card and nothing spills past it. The class is set by
- * ReaderWidget when the card is narrower than READER_STACK_BELOW_WIDTH; the widths are pixels of the card,
- * not of the window. */
+ * DEMOW-0159 (Notes cards): the boxes are a grid: the document on top (full width), the Notes box below it
+ * (full width: the whole card column - note cards and voice cards in one list) and the chat with its whole
+ * 372px at the bottom (full width, so its input box, Send button and model picker fit). The middle row is 200px
+ * so the Notes box shows at least two cards with their borders; the document takes the room the others leave, so
+ * the card height never changes with the number of notes or cards or with a card expanded or folded.
+ * `display: contents` on the right column lets its boxes be rows of the card's grid directly (they stay
+ * children of it in the DOM, so the card's own code keeps working). Every box scrolls inside its own height,
+ * so a long document never stretches the card and nothing spills past it. The class is set by ReaderWidget
+ * when the card is narrower than READER_STACK_BELOW_WIDTH; the widths are pixels of the card, not of the window. */
 .reader-widget.reader-stacked .reader-columns {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 	grid-template-rows: minmax(0, 1fr) 200px 372px;
 	grid-template-areas:
 		"document document"
-		"notes audio"
-		"chat chat";
-	gap: 8px;
-}
-
-/* No recording: the read aloud box is hidden (readerWidget.ts), so the notes list takes its half too.
- * The card height stays the same. */
-.reader-widget.reader-stacked:not(.reader-has-clips) .reader-columns {
-	grid-template-areas:
-		"document document"
 		"notes notes"
 		"chat chat";
+	gap: 8px;
 }
 
 .reader-widget.reader-stacked .reader-left {
@@ -164,18 +151,10 @@
 	display: contents;
 }
 
-.reader-widget.reader-stacked .reader-audio-host {
-	grid-area: audio;
-	flex: 0 0 auto;
-	height: 100%;
-	max-height: none;
-}
-
 .reader-widget.reader-stacked .reader-notes-host {
 	grid-area: notes;
 	flex: 0 0 auto;
 	height: 100%;
-	/* the box keeps `position: relative` (the general rule): the note detail fills THIS box only */
 }
 
 .reader-widget.reader-stacked .reader-chat-host {
@@ -184,44 +163,10 @@
 	height: 100%;
 }
 
-/* DEMOW-0139: the read aloud box keeps a share of the right column and scrolls inside it, so it never takes the
- * room the notes and the chat need. DEMOW-0149 (the chat fix): a FIXED 120px when the card has recordings (its rows
- * scroll inside that height, so every row's play button is reached by scrolling and the first is visible without
- * scrolling); with no recording the box is hidden (readerWidget.ts) and takes no room. The height never changes
- * with the number of recordings, so the card height stays the same. */
-.reader-audio-host {
-	flex: 0 0 120px;
-	min-height: 0;
-	overflow-y: auto;
-	border: 1px solid var(--vscode-panel-border);
-	border-radius: 6px;
-	background: var(--vscode-editor-background);
-}
-
-.reader-audio-title {
-	color: var(--vscode-descriptionForeground);
-	font-weight: 600;
-}
-
-/* DEMOW-0142 (fix 4): the message of a failed / hint row is written ONCE, in the status line of its own row
- * (`.reader-audio-status`, wrapped below), so no second message box repeats it. The class stays for a message that
- * is shown on its own (a note of the card outside a row): wrapped, never cut off, also when the window is narrow */
-.reader-audio-message {
-	color: var(--vscode-editor-foreground);
-	font-size: 11px;
-	line-height: 1.4;
-	margin: 4px 0 6px;
-	white-space: normal;
-	overflow-wrap: break-word;
-	word-break: break-word;
-	/* DEMOW-0142 item 5: the message keeps its own height, so the host's flex shrink cannot squeeze it */
-	flex-shrink: 0;
-	min-height: fit-content;
-}
-
-/* --- B4: one read aloud clip = one row: the codicon play button on the left, the words it speaks and
- * one line saying where they came from on the right. Theme colours only, so dark and light are both
- * readable (B9). */
+/* --- DEMOW-0159 (Notes cards): a voice card is one reading aloud clip inside the Notes column (the card box
+ * itself comes from `.reader-note-card` below). Inside it: the button row on top (the play / pause button and the
+ * Source button the notes view puts next to it), the words it speaks, and - when there is a message (a failed read
+ * aloud: a plain sentence and the original error) - that message below. Theme colours only (B9). */
 .reader-audio-clip {
 	padding: 4px 0;
 	border-bottom: 1px solid var(--vscode-panel-border);
@@ -229,15 +174,6 @@
 
 .reader-audio-clip:last-child {
 	border-bottom: none;
-}
-
-.reader-audio-row {
-	display: flex;
-	align-items: flex-start;
-	gap: 6px;
-	/* DEMOW-0142 item 5: a row keeps its own height, so the host's flex shrink cannot squeeze the text */
-	flex-shrink: 0;
-	min-height: fit-content;
 }
 
 .reader-audio-play {
@@ -270,55 +206,24 @@
 	padding: 1px 3px;
 }
 
-/* where the words came from (`(Source: book.pdf, page 3)`), a quieter line under them */
-.reader-audio-origin {
-	color: var(--vscode-descriptionForeground);
-	font-size: 10px;
-	margin-top: 2px;
-}
-
+/* the status line of a voice card (Playing / a failed read aloud message): it wraps in full and is never cut
+ * off, also when the window is narrow (DEMOW-0142 item 5) */
 .reader-audio-status {
 	color: var(--vscode-descriptionForeground);
 	font-size: 10px;
 	margin-top: 2px;
-	/* DEMOW-0142 item 5: a long status line (a failed read aloud: plain sentence + original error)
-	 * wraps in full and is never cut off, also when the window is narrow */
 	white-space: normal;
 	overflow-wrap: break-word;
 	word-break: break-word;
 }
 
-/* the "Open note" button of a clip that made a note, theme colours like the other card buttons */
-.reader-audio-note {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	margin-left: 6px;
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
-	border: 1px solid var(--vscode-button-border, transparent);
-	border-radius: 2px;
-	padding: 2px 6px;
-	cursor: pointer;
-}
-
-.reader-audio-note:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
-}
-
-.reader-audio-note-label {
-	font-size: 11px;
-}
-
-/* DEMOW-0135 / DEMOW-0139: the right column is the notes above and the chat below. DEMOW-0149 (the chat fix): the
- * notes box takes the room the fixed-height read aloud box (120px, or none) and the fixed-height chat (372px) leave
- * of the card's fixed height (`flex: 1 1 auto`), so it is about 328px with recordings and about 456px without. The
- * note detail is laid over the whole box (six body lines at least, its buttons visible); the list scrolls inside it.
- * The box never pushes the chat or the read aloud box past the bottom of the card. */
+/* DEMOW-0135 / DEMOW-0139: the right column is the notes above and the chat below. DEMOW-0149 (the chat fix) and
+ * DEMOW-0159 (Notes cards): the notes box takes the room the fixed-height chat (372px) leaves of the card's fixed
+ * height (`flex: 1 1 auto`), the card column of small cards scrolls inside it and the box never pushes the chat past
+ * the bottom of the card. */
 .reader-notes-host {
 	flex: 1 1 auto;
 	min-height: 0;
-	position: relative; /* the note detail is laid over this box (`.reader-notes-detail`, inset: 0) */
 	background: var(--vscode-editor-background);
 	border: 1px solid var(--vscode-panel-border);
 	border-radius: 6px;
@@ -366,161 +271,156 @@
 	background: var(--vscode-button-secondaryHoverBackground);
 }
 
+/* --- DEMOW-0159 (Notes cards): the notes box holds ONE column of small cards: a plain note card per Note child
+ * ticket and a voice card per reading aloud clip, earliest on top, new at the bottom. The column scrolls inside the
+ * box (`flex: 1`, `min-height: 0`), so the card height never changes with the number of cards. Every card has its
+ * own border and a clear gap to the next one, so where one card ends and the next begins is plain to see; every
+ * colour is a theme variable, no hard-coded value (B9). */
 .reader-notes-list {
 	overflow: auto;
 	flex: 1;
 	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
 }
 
-.reader-note-row {
-	padding: 5px 6px;
-	border-radius: 4px;
+/* one small card: its own border, its own box; the text starts at the left edge of the card (no indent) */
+.reader-note-card {
+	position: relative;
+	box-sizing: border-box;
+	flex-shrink: 0;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+	border: 1px solid var(--vscode-panel-border);
+	border-radius: 6px;
+	padding: 8px 10px;
 	cursor: pointer;
-	border: 1px solid transparent;
 }
 
-.reader-note-row:hover {
+.reader-note-card:hover {
 	background: var(--vscode-list-hoverBackground);
 }
 
-.reader-note-row-title {
+/* the Source icon button, top right of the card; its tooltip says which file and page it came from.
+ * An icon button (a text button for a feature the user knows is the theme's own look); theme colours only. */
+.reader-note-card-source {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent;
 	color: var(--vscode-editor-foreground);
-	font-weight: 600;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	padding: 2px 5px;
+	cursor: pointer;
 }
 
-.reader-note-row-page {
-	color: var(--vscode-descriptionForeground);
-	font-size: 10px;
-	white-space: nowrap;
+.reader-note-card-source:hover {
+	background: var(--vscode-toolbar-hoverBackground);
 }
 
-/* DEMOW-0128 item 1: the row also shows where the quote came from (`From <file>`) */
-.reader-note-row-source {
-	color: var(--vscode-descriptionForeground);
-	font-size: 10px;
-	white-space: nowrap;
+.reader-note-card-source:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+/* the card text: starts at the left edge (the Source button sits over the top right corner, so the first line
+ * keeps a little right room and never runs under the button) */
+.reader-note-card-text {
+	min-width: 0;
+	padding-right: 26px;
+}
+
+.reader-note-card-title {
+	color: var(--vscode-editor-foreground);
+	font-size: 12px;
+	margin-bottom: 2px;
+}
+
+/* a long card shows its first three lines while folded (a click expands it in place, DEMOW-0159 item 4) */
+.reader-note-card-body {
+	color: var(--vscode-editor-foreground);
+	font-size: 12px;
+	white-space: pre-wrap;
+	word-break: break-word;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	line-clamp: 3;
 	overflow: hidden;
-	text-overflow: ellipsis;
 }
 
-.reader-note-row-excerpt {
+.reader-note-card-open .reader-note-card-body {
+	display: block;
+	-webkit-line-clamp: none;
+	line-clamp: none;
+	overflow: visible;
+}
+
+/* the user's own words under `## My notes`: shown below the body only while the card is expanded, and only when
+ * the note has some (the title is not drawn at all when there is none, readerNotesView.ts) */
+.reader-note-card-mynotes {
+	display: none;
+	margin-top: 6px;
+	border-top: 1px solid var(--vscode-panel-border);
+	padding-top: 6px;
+}
+
+.reader-note-card-open .reader-note-card-mynotes {
+	display: block;
+}
+
+.reader-note-card-mynotes-title {
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
-	white-space: nowrap;
+	font-weight: 600;
+	margin-bottom: 2px;
+}
+
+.reader-note-card-mynotes-body {
+	color: var(--vscode-editor-foreground);
+	font-size: 12px;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+/* a voice card is a card like the note cards: its own element carries `.reader-note-card` on top of the player's
+ * own `.reader-audio-clip` class, so this rule only fixes the player's own box paddings inside the card and gives
+ * the button row (play / pause and the Source button the notes view puts next to it) its place on top */
+.reader-note-card.reader-audio-clip {
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.reader-audio-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-bottom: 4px;
+}
+
+/* the spoken words of a voice card follow the card: three lines while folded, all of it while expanded */
+.reader-audio-card .reader-audio-text {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	line-clamp: 3;
 	overflow: hidden;
-	text-overflow: ellipsis;
+}
+
+.reader-note-card-open .reader-audio-text {
+	display: block;
+	-webkit-line-clamp: none;
+	line-clamp: none;
+	overflow: visible;
 }
 
 .reader-notes-empty {
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
-}
-
-.reader-notes-detail {
-	border-top: 1px solid var(--vscode-panel-border);
-	padding-top: 6px;
-	/* DEMOW-0149: the detail is a flex column whose body scrolls; the card sets the height it gives the detail
-	 * (ReaderNotesView.setDetailHeight), the share below is what a notes view outside the card keeps */
-	max-height: 45%;
-	min-height: 0;
-	overflow: auto;
-	flex-shrink: 0;
-}
-
-.reader-note-detail-title {
-	color: var(--vscode-editor-foreground);
-	font-weight: 700;
-}
-
-.reader-note-detail-body {
-	color: var(--vscode-editor-foreground);
-	white-space: pre-wrap;
-	font-size: 12px;
-}
-
-/* the note detail body: rendered Markdown (a note description is Markdown), readable in dark and light */
-.reader-note-detail-body {
-	color: var(--vscode-editor-foreground);
-	font-size: 12px;
-}
-
-.reader-note-detail-body.reader-doc-markdown blockquote {
-	border-left: 3px solid var(--vscode-panel-border);
-	margin: 6px 0;
-	padding: 2px 8px;
-	color: var(--vscode-descriptionForeground);
-}
-
-/* DEMOW-0128 item 3: the "Open note" button of the detail, theme colours like the other card buttons */
-.reader-note-open {
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
-	border: none;
-	border-radius: 2px;
-	padding: 3px 8px;
-	cursor: pointer;
-}
-
-.reader-note-open:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
-}
-
-.reader-note-goto {
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
-	border: none;
-	border-radius: 2px;
-	padding: 3px 8px;
-	cursor: pointer;
-}
-
-.reader-note-goto:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
-}
-
-/* DEMOW-0149: the note detail is a flex column (title row, body, button row), so its title and its buttons keep
- * their own height and the body takes the room between them: at least six lines of the body are visible at once and
- * the "Open note" button is seen without scrolling the detail. The buttons keep their own row, so a long title or a
- * wrapped button row never pushes them out of the detail. The detail is laid over the notes box (the box is
- * `position: relative`, the detail fills it with `inset: 0`), so a note that is open covers the list instead of
- * pushing the chat and the read aloud box out of the card. Theme colours only (B9). */
-.reader-notes-detail {
-	position: absolute;
-	inset: 0;
-	box-sizing: border-box;
-	background: var(--vscode-editor-background);
-	border: 1px solid var(--vscode-panel-border);
-	border-radius: 6px;
-	padding: 6px 8px;
-	z-index: 1;
-}
-
-.reader-note-detail-head {
-	color: var(--vscode-editor-foreground);
-}
-
-.reader-note-detail-title {
-	color: var(--vscode-editor-foreground);
-	cursor: pointer; /* a click on the title goes back to the list (DEMOW-0149 item 5) */
-}
-
-.reader-note-back {
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
-	border: none;
-	border-radius: 2px;
-	padding: 3px 8px;
-	cursor: pointer;
-	font-family: inherit;
-	font-size: 11px;
-}
-
-.reader-note-back:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
-}
-
-.reader-note-detail-buttons {
-	color: var(--vscode-editor-foreground);
 }
 
 /* DEMOW-0135 / DEMOW-0139 / T8: the docked chat fills the card's chat box. DEMOW-0149 (the chat fix): a FIXED 372px
