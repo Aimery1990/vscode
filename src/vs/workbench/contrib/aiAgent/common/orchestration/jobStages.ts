@@ -30,13 +30,15 @@ export function lookNow(job: IJob, live: boolean): 'all' | 'corrections' | undef
 
 /**
  * unknown: nobody said anything about it. Before the check: `not_begun`: the AI named others, not this one; `not_said`: it did not
- * name this one, but may have worked on it: it did something without a word what for, or is at a later stage (UI-272); `working`: it
+ * name this one, but may have worked on it: it did something without a word what for, or is at a later stage (UI-272);
+ * `probably_...`: only of a stage, a guess (guessStages); `working`: it
  * works on it; `worked_on`: it did before. In the check: `checking`, and `tried`: that is over, and the result is not told yet.
  */
-export type Stands = 'unknown' | 'not_begun' | 'not_said' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'partly_checked' | 'not_checked' | 'failed' | 'dropped';
+export type Stands = 'unknown' | 'not_begun' | 'not_said' | 'probably_working' | 'probably_worked_on' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'partly_checked' | 'not_checked' | 'failed' | 'dropped';
 
 export const STANDS_LABELS: Readonly<Record<Stands, string>> = {
 	unknown: 'Not checked yet', not_begun: 'Not begun', not_said: 'Not named by the AI yet', working: 'Working on it', worked_on: 'Worked on, not checked yet', checking: 'Checking', tried: 'Tried, no result yet',
+	probably_working: 'Probably working on it', probably_worked_on: 'Probably worked on',
 	correcting: 'Being corrected', met: 'Met', partly: 'Partly met', not_met: 'Not met', partly_checked: 'Partly checked', not_checked: 'Not checked', failed: 'Failed', dropped: 'No longer wanted'
 };
 
@@ -102,9 +104,11 @@ function notNamed(job: IJob, stage: string | undefined): Stands {
 	if (currentAttempt(step)?.report || step?.attempts.some(a => isForAll(a))) {
 		return 'unknown';
 	}
-	if (hasUnsaid(job)) {
-		return 'not_said';
-	}
+	return hasUnsaid(job) ? 'not_said' : notBegun(job, stage);
+}
+
+/** The same by what was named alone: whether this stage, or one behind it, has begun. */
+function notBegun(job: IJob, stage: string | undefined): Stands {
 	const named = [...job.reqsNow.working, ...job.reqsNow.worked];
 	const begun = new Set([...job.stagesBegun, ...job.requirements.filter(r => named.includes(r.id)).map(r => r.stage)]);
 	const at = job.stages.findIndex(s => s.id === stage);
@@ -136,6 +140,39 @@ export function standsCounts(job: IJob, live: boolean, of?: readonly IJobRequire
 	return other ? [...counts, { stands: other[0].find(s => besides.includes(s))!, words: other[1] }] : counts;
 }
 
+// ----- a guess, for the page only -----
+
+interface IStageGuess { readonly now?: string; readonly before: ReadonlySet<string> }
+
+/**
+ * UI-272: a GUESS, so that the user sees at a glance where the work is while the AI has not said it: the first stage none of
+ * whose requirements was named until then; when each was, the one that was worked on last. `now`: for what goes on; `before`:
+ * for what was done without a word and was never told. Only the page shows it, always with "probably": nothing that the AI
+ * reads and no verdict may use it.
+ */
+function guessStages(job: IJob): IStageGuess {
+	const before = new Set<string>(), begun = new Set<string>();
+	const stageOf = (id: string) => job.requirements.find(r => r.id === id)?.stage;
+	let last: string | undefined;
+	const guess = () => job.stages.find(s => !begun.has(s.id))?.id ?? last;
+	for (const x of oneStep(job)?.attempts.flatMap(a => a.actions) ?? []) {
+		for (const s of (x.serves ?? []).map(stageOf)) {
+			if (s !== undefined) {
+				begun.add(last = s);
+			}
+		}
+		const on = x.unsaid && guess();
+		if (on) {
+			before.add(on);
+		}
+	}
+	const now = job.partUnsaid && !job.end ? guess() : undefined;
+	return { ...(now !== undefined ? { now } : {}), before };
+}
+
+/** The stage that probably goes on: a guess (guessStages). */
+export const stageProbably = (job: IJob) => guessStages(job).now;
+
 /** "3 being worked on, 2 worked on, 9 not begun" */
 export const standsLine = (job: IJob, live: boolean): string => standsCounts(job, live).map(x => x.words).join(', ');
 
@@ -160,16 +197,25 @@ const FOR_ALL_STAGES = 'For all stages';
 /** The stages in their order, and behind them what belongs to none. Empty: the job has no stages. `live`: the job goes on now. */
 export function stagesOf(job: IJob, live = !job.end): readonly IStageNow[] {
 	const isKnown = (id: string | undefined) => job.stages.some(s => s.id === id);
+	const guess = hasUnsaid(job) ? guessStages(job) : undefined;
 	const now = (id: string, stage: IJobStage | undefined, requirements: readonly IJobRequirement[]): IStageNow => {
 		const each = requirements.map(r => requirementStands(job, r, live)).filter(s => s !== 'dropped');
 		const points = live || !hasResults(job) ? undefined : addedUp(requirements.map(r => pointsFor(job, r)));
-		return { id, stage, requirements, each, state: stageStands(job, each, stage, live), ...(points ? { points } : {}) };
+		return { id, stage, requirements, each, state: withGuess(job, stageStands(job, each, stage, live), stage, guess, live), ...(points ? { points } : {}) };
 	};
 	const rest = job.requirements.filter(r => !isKnown(r.stage));
 	return !job.stages.length ? [] : [
 		...job.stages.map((stage, i) => now(`Stage ${i + 1}`, stage, job.requirements.filter(r => r.stage === stage.id))),
 		...(rest.length ? [now(FOR_ALL_STAGES, undefined, rest)] : [])
 	];
+}
+
+/** What is known comes first: only where nobody said anything, or for what goes on now, there is the guess. */
+function withGuess(job: IJob, state: Stands, stage: IJobStage | undefined, guess: IStageGuess | undefined, live: boolean): Stands {
+	if (!stage || !guess || state !== 'not_said' && state !== 'worked_on') {
+		return state;
+	}
+	return live && guess.now === stage.id ? 'probably_working' : state === 'worked_on' ? state : guess.before.has(stage.id) ? 'probably_worked_on' : notBegun(job, stage.id);
 }
 
 function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | undefined, live: boolean): Stands {
@@ -204,7 +250,7 @@ export function stageWords(s: IStageNow): { readonly label?: string; readonly co
 		return others.length ? { label: first, count: others.join(', ') } : first ? { count: first } : { label: STANDS_LABELS[s.state], count: total };
 	}
 	return {
-		...(s.state !== 'unknown' ? { label: s.state === 'not_said' ? STAGE_NOT_SAID : STANDS_LABELS[s.state] } : {}),
+		...(s.state !== 'unknown' ? { label: s.state === 'not_said' && s.stage ? STAGE_NOT_SAID : STANDS_LABELS[s.state] } : {}),
 		count: isNow ? part(isNow, 'now') : n('met', 'partly', 'not_met', 'partly_checked', 'not_checked', 'correcting') ? part(n('met'), 'met') : n('tried') ? part(n('tried'), 'tried') : n('worked_on') ? part(n('worked_on'), 'worked on') : total
 	};
 }

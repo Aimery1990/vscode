@@ -621,7 +621,7 @@ suite('Agent engine: the view of a job', () => {
 		const first = v.one('.job-not-assigned');
 		assert.deepStrictEqual([row(), draw({ e: 'req_now', working: ['R3'] }, { e: 'stage_now', id: 'S2' }, call(1)), draw({ e: 'part', id: 'P1', title: 'Paint it', unsaid: true }, call(2))], [['none'], ['none'], ['1 step1 action']]);
 		const box = () => v.all('.job-node[data-stage]').map(el => textOf(el).replace(/\s+/g, ' '));
-		assert.match(box()[0], /The AI has not said.*if it began/);
+		assert.match(box()[0], /Probably working on it/);
 		v.click('.job-not-assigned > summary');
 		assert.deepStrictEqual(v.texts('.job-not-assigned .job-work-step .job-title'), ['Step 2 Paint it']);
 		assert.deepStrictEqual([draw({ e: 'req_now', working: ['R1'], part: true }, { e: 'stage_now', id: 'S1' }, call(3)), v.one('.job-not-assigned') === first, v.texts('.job-not-assigned .job-none')], [['none'], true, ['Nothing so far.']]);

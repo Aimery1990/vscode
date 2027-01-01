@@ -121,6 +121,8 @@ const STANDS_VISUALS: Readonly<Record<Stands, IJobVisual>> = {
 	not_begun: REQUIREMENT_VISUALS.open,
 	not_said: REQUIREMENT_VISUALS.open,
 	working: RUNS,
+	probably_working: RUNS,
+	probably_worked_on: { icon: Codicon.circleFilled, tone: 'muted' },
 	worked_on: { icon: Codicon.circleFilled, tone: 'muted' },
 	checking: RUNS,
 	tried: { icon: Codicon.circleFilled, tone: 'muted' },

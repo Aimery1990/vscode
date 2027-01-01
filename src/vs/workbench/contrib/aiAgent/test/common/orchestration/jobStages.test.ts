@@ -103,13 +103,22 @@ suite('UI-246 the requirements in stages', () => {
 		const seen = all.map(({ job, events }) => [stagesOf(job).map(s => s.state).join(' '), oneAiNow(job, events)!.place, stepsOfWork(job).map(w => w.unsaid ? '?' : w.serves.join('+')).join(' ')]);
 		assert.deepStrictEqual(seen, [
 			['not_said working not_begun', 'R3 \u00b7 Stage 2 The page', 'R3'],
-			['not_said worked_on not_said', 'requirement not named yet', 'R3 ?'],
-			['not_said worked_on not_said', 'requirement not named yet', 'R3 ? ?'],
+			// (a guess: the first stage nobody named)
+			['probably_working worked_on not_begun', 'probably Stage 1 The data', 'R3 ?'],
+			['probably_working worked_on not_begun', 'probably Stage 1 The data', 'R3 ? ?'],
 			// (what it says is true of the whole part, not of the one before it)
-			['working worked_on not_said', 'R1 and R2 \u00b7 Stage 1 The data', 'R3 ? R1+R2'],
-			['working working not_said', 'R2 and R3 \u00b7 Stage 1, Stage 2', 'R3 ? R1+R2 R2+R3']
+			['working worked_on not_begun', 'R1 and R2 \u00b7 Stage 1 The data', 'R3 ? R1+R2'],
+			['working working not_begun', 'R2 and R3 \u00b7 Stage 1, Stage 2', 'R3 ? R1+R2 R2+R3']
 		]);
 		assert.deepStrictEqual(standsLine(all[1].job, true), '1 worked on, 3 not named by the AI yet');
+		assert.deepStrictEqual(all[1].job.requirements.map(r => requirementStands(all[1].job, r, true)), ['not_said', 'not_said', 'worked_on', 'not_said'], 'of a single requirement nothing is guessed');
+		// (never told: the stage it probably was; each stage named before: the last one that was worked on)
+		const on3 = (...ids: string[]): JobEventInput => ({ e: 'req_now', working: ids });
+		const later = played([part(1, true), action(1), part(2), on3('R4'), action(2)], [{ e: 'end', state: 'stopped' }]);
+		const each = played([part(1), on3('R1'), action(1), on3('R4'), action(2), on3('R3'), action(3), part(2, true), action(4)], [{ e: 'end', state: 'stopped' }]);
+		assert.deepStrictEqual([...later, ...each].map(({ job }) => stagesOf(job).map(s => s.state).join(' ')), [
+			'probably_worked_on not_said working', 'probably_worked_on not_said worked_on', 'worked_on probably_working worked_on', 'worked_on worked_on worked_on'
+		]);
 		// (the program says what it works on: that is not what it did before)
 		const [told] = played([part(1, true), action(1), { e: 'req_now', working: ['R1'] }, action(2)]);
 		assert.deepStrictEqual(told.job.tasks[0].steps[0].attempts[0].actions.map(x => [x.unsaid, x.serves]), [[true, undefined], [undefined, ['R1']]]);

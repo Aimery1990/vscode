@@ -226,7 +226,7 @@ export class JobGraphView extends Disposable {
 
 	private workAt(): IGraphBox | undefined {
 		const job = this.job!;
-		const working = stagesInGraph(job).filter(s => s.state === 'working').map(s => s.id);
+		const working = stagesInGraph(job).filter(s => s.state === 'working' || s.state === 'probably_working').map(s => s.id);
 		const isAt = (b: IGraphBox) => b.end ? endBoxNow(job, b.end, true).state === 'checking' : ['running', 'analyzing'].includes(taskOf(job, b.id)?.state ?? '') || working.includes(b.id);
 		// (of one AI a stage of the work, not all of it, and not the list that is written meanwhile)
 		return (isOneAi(job) ? this.layout.boxes.findLast(isAt) : this.layout.boxes.find(isAt))

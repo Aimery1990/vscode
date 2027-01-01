@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { childrenOf, countedCases, currentAttempt, currentStep, IAsking, IJob, IJobCase, IJobStep, IJobTask, ITrying, JobEvent, JobRole, leafTasks, planSteps, taskOf, taskOfId } from './jobModel.js';
-import { casesFor, isCorrecting, lookNow, oneStep, stagesAt, stagesInGraph, worksOnAll } from './jobStages.js';
+import { casesFor, isCorrecting, lookNow, oneStep, stageProbably, stagesAt, stagesInGraph, worksOnAll } from './jobStages.js';
 import { stepAtWork, stepsOfWork, workStepName } from './oneAiSteps.js';
 import { IReplyNow, RepliesNow } from './repliesNow.js';
 import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from '../codingTools.js';
@@ -238,15 +238,16 @@ export function oneAiNow(job: IJob, events: readonly JobEvent[], replies?: Repli
 	const doing: IAtWork = call ? { words: DOES[call.tool] ?? `using the tool "${call.tool.replace(/^anyagent_/, '').replace(/_/g, ' ')}"`, since: began && Date.parse(began.at) }
 		: reply ? { words: replyWords(reply, true), since: reply.since } : { words: a.report ? 'finishing' : 'working' };
 	const on = stagesAt(job);
+	const probably = stagesInGraph(job).find(s => s.stage!.id === stageProbably(job));
 	const stages = stagesInGraph(job).filter(s => on.includes(s.stage!.id));
 	const at = stepAtWork(stepsOfWork(job, true));
 	const corrects = isCorrecting(job) ? namesOf(job.toCorrect) : '';
-	const mine = working.length && (working.length < wanted.length || wanted.length === 1) ? namesOf(working) : working.length || worksOnAll(job) ? 'all requirements' : job.partUnsaid ? NOT_SAID : '';
+	const mine = working.length && (working.length < wanted.length || wanted.length === 1) ? namesOf(working) : working.length || worksOnAll(job) ? 'all requirements' : job.partUnsaid && !probably ? NOT_SAID : '';
 	const place = [
 		corrects ? `Corrections: ${corrects}` : '',
 		// (a step without a name of its own says it, or the corrections do)
 		at?.title === `Work on ${mine}` || mine === corrects ? '' : mine,
-		stages.length > 1 ? stages.map(s => s.id).join(', ') : stages.length ? `${stages[0].id} ${stages[0].stage!.title}` : ''
+		probably ? `probably ${probably.id} ${probably.stage!.title}` : stages.length > 1 ? stages.map(s => s.id).join(', ') : stages.length ? `${stages[0].id} ${stages[0].stage!.title}` : ''
 	].filter(x => x).join(' \u00b7 ');
 	return {
 		...(at ? { step: at.actions[0].part === undefined && hides?.(at.actions[0].no) ? workStepName(at) : `${workStepName(at)} ${at.title}` } : {}),
