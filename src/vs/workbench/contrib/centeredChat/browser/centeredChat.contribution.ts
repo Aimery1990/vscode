@@ -17,7 +17,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { CenteredChatWidget, ICenteredChatOpenContext } from './centeredChatWidget.js';
 import './agentCentralToolsDev.contribution.js';
 import './agentFocusService.js';
-import { openAgentCentralSideView } from './agentCentralSideView.js';
+import { AGENT_CENTRAL_SIDE_VIEW_ID, openAgentCentralSideView } from './agentCentralSideView.js';
 import './builtInChatSwitch.js';
 import './agentMemoryService.js';
 import './agentMemoryTools.js';
@@ -78,9 +78,17 @@ class ToggleCenteredChatAction extends Action2 {
 		});
 	}
 
-	/** UI-274: always the panel in the right side bar; the window that floats in the middle is not offered for now. */
+	/**
+	 * UI-274: always the panel in the right side bar; the window that floats in the middle is not offered for now.
+	 * UI-275: when it is on the screen already, the button closes it (not when a page asks for it with a context).
+	 */
 	async run(accessor: ServicesAccessor, context?: ICenteredChatOpenContext): Promise<void> {
-		await openAgentCentralSideView(accessor.get(IViewsService), context);
+		const viewsService = accessor.get(IViewsService);
+		if (!context && viewsService.isViewVisible(AGENT_CENTRAL_SIDE_VIEW_ID)) {
+			viewsService.closeView(AGENT_CENTRAL_SIDE_VIEW_ID);
+			return;
+		}
+		await openAgentCentralSideView(viewsService, context);
 	}
 }
 
