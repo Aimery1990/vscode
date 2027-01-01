@@ -34,7 +34,7 @@ Reply with JSON only: {"cases":[{"case":"1.1","steps":"<your calculation, short,
 export interface IRecountCase { readonly id: string; readonly point: string; readonly text: string }
 export interface IRecounted { readonly id: string; readonly text: string; readonly words: string; readonly steps: string }
 
-const plain = (t: string) => t.replace(/^\s*\(?\d+\.\d+\)?[.:)]?\s+/, '').trim();
+const plain = (t: string) => t.replace(/^\s*\(?\d+\.\d+\)?[.:)]?\s+/, '').replace(/^\(for the point: [^\n]*\)[^\S\n]*\n/, '').trim();
 const wordsIn = (t: string) => new Set(t.toLowerCase().match(/\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}_]){2,}/gu) ?? []);
 /** The same example: most of its words are there, and it does not ask for less. */
 function isSameExample(before: string, now: string): boolean {
@@ -53,8 +53,8 @@ export function readRecount(reply: string, cases: readonly IRecountCase[], texts
 	const read = saidObjects(json.cases, 'case').flatMap((o): IRecounted[] => {
 		const had = cases.find(c => c.id === /\d+\.\d+/.exec(said(o.case))?.[0]);
 		const [text, words, steps] = [plain(said(o.text)), said(o.words).trim(), said(o.steps).trim()];
-		// (words that stand nowhere decide nothing, and another example is no correction)
-		return had && said(o.is).trim().toLowerCase() === 'other' && text !== had.text && steps && mostlyIn(words, texts) && isSameExample(had.text, text) ? [{ id: had.id, text, words, steps }] : [];
+		// (another example is no correction. Words that stand nowhere are not passed on: the second one, who works it out too, decides)
+		return had && said(o.is).trim().toLowerCase() === 'other' && text !== had.text && steps && isSameExample(had.text, text) ? [{ id: had.id, text, words: mostlyIn(words, texts) ? words : '', steps }] : [];
 	});
 	return read.filter((r, i) => read.findIndex(x => x.id === r.id) === i);
 }
@@ -77,4 +77,4 @@ export function readChosen(reply: string, cases: readonly IRecountCase[], now: r
 	return now.filter(n => chosen.get(n.id) === (isNewFirst(cases.find(c => c.id === n.id)!.text, n.text) ? 'A' : 'B'));
 }
 
-export const recountedWhy = (now: IRecounted) => `The list had a slip here. By the words "${oneLine(now.words, 200)}": ${oneLine(now.steps, 400)}. The case says now: ${oneLine(now.text, 400)}`;
+export const recountedWhy = (now: IRecounted) => `The list had a slip here. ${now.words ? `By the words "${oneLine(now.words, 200)}"` : 'Worked out anew'}: ${oneLine(now.steps, 400)}. The case says now: ${oneLine(now.text, 400)}`;

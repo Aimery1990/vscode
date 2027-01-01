@@ -1337,11 +1337,23 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			assert.deepStrictEqual([cases.map(c => c.out), b.count('T1') > 2], [[undefined, undefined], true]);
 		});
 
-		test('no correction: the words stand nowhere, it is another example, or it asks for less', async () => {
-			for (const more of [{ words: 'the price is as it comes out' }, { text: 'The letter of 5 g is sent to Rome' }, { text: 'The parcel costs' }, { steps: '' }]) {
+		test('no correction: it is another example, or it asks for less', async () => {
+			for (const more of [{ text: 'The letter of 5 g is sent to Rome' }, { text: 'The parcel costs' }, { steps: '' }]) {
 				const { b, cases } = await run({ recount: () => other(more), choose: () => B });
 				assert.deepStrictEqual([cases.map(c => c.out), b.count('choose')], [[undefined, undefined], 0], JSON.stringify(more));
 			}
+		});
+
+		test('the words are not exact: the second one decides, and they are not told as a quotation', async () => {
+			const { cases } = await run({ recount: () => other({ words: 'the table of the project' }), choose: () => B });
+			assert.strictEqual(cases[0].out?.why, 'The list had a slip here. Worked out anew: 8.90 + 0.90 = 9.80. The case says now: The parcel of 1 kg costs 9.80');
+			const { cases: same } = await run({ recount: () => other({ words: 'the table of the project' }), choose: () => ({ cases: [{ case: '1.1', is: 'none' }] }) });
+			assert.strictEqual(same[0].out, undefined);
+		});
+
+		test('the same came out before the work: the slip is put right first, and it is told as no older problem', async () => {
+			const { b, r, cases } = await run({ recount: () => other(), choose: () => B, older: () => ({ things: [{ n: 1, is: 'older', line: 'case 1.1: costs 9.80', title: 'The price is wrong', how: 'Run it' }] }) });
+			assert.deepStrictEqual([b.count('older'), r.stopReason, /9\.80/.test(cases[0].out?.why ?? '')], [0, 'done', true]);
 		});
 
 		test('the work gives neither: it goes back with the new result', async () => {

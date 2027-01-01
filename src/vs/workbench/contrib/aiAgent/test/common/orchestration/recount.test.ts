@@ -16,7 +16,8 @@ suite('AI-125: a case is worked out anew', () => {
 
 	test('only what comes to another result, for the same example, with words that stand there', () => {
 		assert.deepStrictEqual(read(other(), { case: '1.2', is: 'holds' }), [['1.1', '1 公斤的包裹，报价是 9.80 欧']]);
-		assert.deepStrictEqual(read(other({ words: '作品就是这样输出的，所以算对' })), []);
+		assert.deepStrictEqual(readRecount(JSON.stringify({ cases: [other({ words: '价格表' + '里没有的话' })] }), cases, [ASKED])?.map(r => [r.id, r.words]), [['1.1', '']]);
+		assert.deepStrictEqual(read(other({ text: '1.1 (for the point: 价格按价格表算)\n   1 公斤的包裹，报价是 9.80 欧' })), [['1.1', '1 公斤的包裹，报价是 9.80 欧']]);
 		assert.deepStrictEqual(read(other({ text: '1 公斤的包裹有价格' })), []);
 		assert.deepStrictEqual(read(other({ is: 'open' }), other({ case: '9.9' })), []);
 		assert.strictEqual(readRecount('I think 9.80.', cases, [ASKED]), undefined);
