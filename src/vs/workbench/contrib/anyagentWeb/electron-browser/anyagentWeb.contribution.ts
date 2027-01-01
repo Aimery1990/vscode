@@ -37,6 +37,7 @@ import { IWebVoiceStatus, WebVoiceUploads, webVoiceResult } from '../common/anya
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
+import { AnyAgentWebMedia } from './anyagentWebMediaActions.js';
 import { AnyAgentWebQuiz } from './anyagentWebQuizActions.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { AnyAgentWebRunLogs } from './anyagentWebRunLogActions.js';
@@ -113,6 +114,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	private details: AnyAgentWebDetails | undefined;
 	private webActions: AnyAgentWebActions | undefined;
 	private webQuiz: AnyAgentWebQuiz | undefined;
+	private webMedia: AnyAgentWebMedia | undefined;
 	private webRunLogs: AnyAgentWebRunLogs | undefined;
 	/** UI-198: the web chat's voice recordings being received / transcribed (in memory only, never stored) */
 	private readonly voiceUploads = new WebVoiceUploads((audio, mimeType, onProgress) => this.transcribeWebVoice(audio, mimeType, onProgress));
@@ -440,7 +442,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		} else if (!paired) {
 			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
 		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, answer the AI's permission requests, play the sound of a ticket's Audio / TTS card, and take a ticket's quiz. It cannot otherwise edit or delete tickets or templates.", host, name);
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, answer the AI's permission requests, play the sound of a ticket's Audio / TTS card, play or download the file of its MP3 / MP4 Player card, and take a ticket's quiz. It cannot otherwise edit or delete tickets or templates.", host, name);
 		} else if (status.state === 'unpaired') {
 			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
 		} else if (status.state === 'connecting') {
@@ -501,6 +503,11 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	/** UI-214: the Quiz cards (created on first use). */
 	private quiz(): AnyAgentWebQuiz {
 		return this.webQuiz ??= this.instantiationService.createInstance(AnyAgentWebQuiz, this.actions());
+	}
+
+	/** CI-332: the files of the MP3 / MP4 Player cards (created on first use). */
+	private media(): AnyAgentWebMedia {
+		return this.webMedia ??= this.instantiationService.createInstance(AnyAgentWebMedia, this.actions());
 	}
 
 	/** UI-211: the runs of the AI Agent cards (created on first use). */
@@ -634,6 +641,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.runLogs().read(plan.of, plan.request) };
 			case 'quiz':
 				return { ok: true, result: await this.quiz().handle(plan.request) };
+			case 'media':
+				return { ok: true, result: await this.media().handle(plan.request) };
 			case 'answerDecision':
 				return { ok: true, result: await this.actions().answerDecision(plan.workspaceId, plan.ticketId, plan.decisionId, plan.buttonId, plan.stop) };
 		}
