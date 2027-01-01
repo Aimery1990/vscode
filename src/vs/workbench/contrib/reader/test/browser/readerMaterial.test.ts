@@ -81,6 +81,22 @@ suite('UI-178 Reader material: what the chat of a Reader card is given (DEMOW-01
 		assert.strictEqual(materialLabelOf('b.md', 'markdown', { fileName: 'b.md', fraction: 0.5 }), 'b.md', 'a file without pages is named by its file only');
 	});
 
+	test('a file with paragraphs of different lengths puts the middle of the window near the middle of the text (DEMOW-0164)', () => {
+		// no full stop inside a paragraph: the parts end at the blank lines between the paragraphs, so the parts have
+		// very different lengths and a part counted by number is not the part at half of the text
+		const S = 'the file explains one idea of the material and then adds a second idea that follows from the first one, with a small example that shows the point';
+		const units = splitIntoParts([6, 13, 5, 11, 4, 9, 15, 7, 12, 3, 8, 10].map(n => S.repeat(n) + '.').join('\n\n'));
+		assert.ok(units.length > 3 && new Set(units.map(u => u.length)).size > 2, 'the uneven paragraphs make several unequal parts');
+		const window = materialWindowOf(units.length, 'markdown', { fileName: 'a.md', fraction: 0.5 }, units);
+		const middle = window[1] ?? window[window.length - 1]; // the part in view is the second of the three
+		const joined = units.join('\n\n');
+		const startShare = units.slice(0, middle).join('\n\n').length / joined.length;
+		assert.ok(Math.abs(startShare - 0.5) <= 0.05, `the middle part starts at ${Math.round(startShare * 100)}% of the text, near the asked 50%`);
+		// the old count-based choice (Math.round(fraction * (total - 1))) starts further from the middle of the text
+		const oldStart = units.slice(0, Math.round(0.5 * (units.length - 1))).join('\n\n').length / joined.length;
+		assert.ok(Math.abs(oldStart - 0.5) > Math.abs(startShare - 0.5), `the count-based middle starts at ${Math.round(oldStart * 100)}%, further from 50% than the window by text position`);
+	});
+
 	test('a PDF with a page that cannot be read holds no text for the AI', async () => {
 		const file = await materialFileOf('x.pdf', new Uint8Array([1]), 'pdf', async () => ({ numPages: 2, getPage: async () => { throw new Error('no page here'); } }));
 		assert.strictEqual(file.noText, true);

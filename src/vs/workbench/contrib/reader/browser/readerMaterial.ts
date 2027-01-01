@@ -148,7 +148,7 @@ export function materialContextOf(file: IMaterialFile, fileName: string, kind: s
 		return { label: name, promptText: `Material: ${name}\n\n${MATERIAL_NO_TEXT}`, notice: MATERIAL_NO_TEXT };
 	}
 	const total = file.units.length;
-	const window = materialWindowOf(total, kind, pos);
+	const window = materialWindowOf(total, kind, pos, file.units);
 	const isPdf = kind === 'pdf';
 	const label = materialLabelOf(name, kind, pos);
 	const head = isPdf
@@ -164,8 +164,14 @@ export function materialContextOf(file: IMaterialFile, fileName: string, kind: s
 	return { label, promptText: `${head}\n\n${body}` };
 }
 
-/** The pages (0-based) around the place being read: the page in view with the one before and after, or the whole short file. */
-export function materialWindowOf(total: number, kind: string, pos: IMaterialPosition): number[] {
+/**
+ * The pages (0-based) around the place being read: the page in view with the one before and after, or the whole short
+ * file. For a Markdown / text file without `units` the fraction is read as a part index (the old behaviour); with
+ * `units` the middle is the part that starts nearest to `fraction` of the whole text, because the parts of a long file
+ * have unequal lengths (they end at sentence, line or word boundaries) and a part count would put the window off the
+ * place being read (DEMOW-0164).
+ */
+export function materialWindowOf(total: number, kind: string, pos: IMaterialPosition, units?: readonly string[]): number[] {
 	if (total <= 0) {
 		return [];
 	}
@@ -174,7 +180,9 @@ export function materialWindowOf(total: number, kind: string, pos: IMaterialPosi
 	}
 	const middle = kind === 'pdf'
 		? Math.min(total, Math.max(1, Math.round(pos.page ?? 1))) - 1
-		: Math.round((typeof pos.fraction === 'number' ? Math.min(1, Math.max(0, pos.fraction)) : 0) * (total - 1));
+		: units && units.length === total
+			? partNearestToFraction(units, pos.fraction)
+			: Math.round((typeof pos.fraction === 'number' ? Math.min(1, Math.max(0, pos.fraction)) : 0) * (total - 1));
 	const out: number[] = [];
 	for (const i of [middle - 1, middle, middle + 1]) {
 		if (i >= 0 && i < total && !out.includes(i)) {
@@ -182,6 +190,24 @@ export function materialWindowOf(total: number, kind: string, pos: IMaterialPosi
 		}
 	}
 	return out;
+}
+
+/** The part whose start in the text is nearest to `fraction` of the whole text (0 = the top, 1 = the end). */
+function partNearestToFraction(units: readonly string[], fraction: number | undefined): number {
+	const at = typeof fraction === 'number' ? Math.min(1, Math.max(0, fraction)) : 0;
+	const target = at * units.reduce((n, u) => n + (u || '').length, 0);
+	let best = 0;
+	let bestGap = Number.POSITIVE_INFINITY;
+	let offset = 0;
+	for (let i = 0; i < units.length; i++) {
+		const gap = Math.abs(offset - target);
+		if (gap < bestGap) {
+			best = i;
+			bestGap = gap;
+		}
+		offset += (units[i] || '').length;
+	}
+	return best;
 }
 
 /** Cuts a page (or part) to what the model gets of it, and says how long it was when it was cut. */
