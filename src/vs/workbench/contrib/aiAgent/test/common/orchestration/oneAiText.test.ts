@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { againRequest, bothOutputs, compareRequests, findingsMessage, ICommandRead, isCode, laterVerdict, LookList, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
+import { againRequest, bothOutputs, compareRequests, findingsMessage, ICommandRead, isCode, laterVerdict, LookList, placeOf, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
 
 const listOf = (...points: { point: string; cases: string[] }[]) => {
 	const list = new LookList();
@@ -297,6 +297,14 @@ suite('AI-66 the list and the verdict of the look', () => {
 		assert.match(runs, /They are all whole\. The last one is cut off\n {3}Seen: send \(cut off\)[^]*AnyAgent itself runs the commands once more[^\n]*does not come back to you[^\n]*run only what has to do with this list/);
 		assert.doesNotMatch(runs, /run the tests again at the end/);
 		assert.match(reads, /run the tests again at the end\. Nobody looks again after this/);
+	});
+
+	test('AI-130: another place of the same fault is told in the words of whoever suspected it', () => {
+		const c = { id: '12.2', text: 'The sheet says 37:50', suspect: 'The sheet says 13:50.' };
+		const words = 'The sheet says 13:50. This must be so: The sheet says 37:50';
+		assert.deepStrictEqual(['same as 12.1', 'Same as case 12.1.', 'same as, 7.3 and 7.4', 'the same fault as 12.1', 'Same as 12.1: the sheet wraps', 'It wraps'].map(w => placeOf(c, w)), [words, words, words, words, 'Same as 12.1: the sheet wraps', 'It wraps']);
+		// said once more, and a case of the request
+		assert.deepStrictEqual([placeOf({ ...c, text: 'x', fault: words }, 'same as 12.1'), placeOf({ id: '1.3', text: 'x' }, 'same as 1.2')], [words, 'same as 1.2']);
 	});
 
 	test('AI-121: the words that everything else stays as it is get one case, whatever was thought up for them', () => {

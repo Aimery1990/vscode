@@ -45,7 +45,7 @@ import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ow
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
-import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, sameAs, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -964,8 +964,6 @@ class OneAi {
 		};
 		/** AI-121: the old program runs beside the new one only when there is something it can show. */
 		const needsOld = () => !!open || findings.length > 0 || list.points.some(p => p.cases.some(c => c.asBefore || c.suspect || c.fault));
-		/** AI-121: suspected, and the same as another fault. */
-		const isSame = new Set<string>();
 		const readStop = new CancellationTokenSource(token);
 		let reading: Promise<void> = Promise.resolve();
 		const startedAt = Date.now();
@@ -1130,7 +1128,7 @@ class OneAi {
 						// AI-123: as it came, for whoever has to find out why (the run log only)
 						screen.onEvent({ kind: 'notice', text: host.mask(`This reply of the check could not be read${typeof now === 'string' ? '' : ' as a whole'}:\n${reply.trim() ? cutMiddle(reply, UNREAD_CHARS) : '(it was empty)'}`) }, place);
 					}
-					const without = () => (verdict ? withoutVerdict(verdict, list) : list.ids()).filter(id => !isSame.has(id));
+					const without = () => verdict ? withoutVerdict(verdict, list) : list.ids();
 					if (typeof now === 'string') {
 						problem = now;
 						const missing = without();
@@ -1148,13 +1146,12 @@ class OneAi {
 					for (const { what, ...w } of open ? [] : now.beside) {
 						now.wrong.push({ ...w, what, id: list.also(what, asked) });
 					}
-					for (const w of now.wrong.filter(w => list.caseOf(w.id)!.case.suspect)) {
-						const other = sameAs(w.what);
-						if (other && [...now.wrong, ...verdict?.wrong ?? []].some(x => x.id === other && x.id !== w.id)) {
-							now.wrong.splice(now.wrong.indexOf(w), 1);
-							isSame.add(w.id);
-						} else {
-							list.isFault(w.id, w.what || w.seen);
+					for (const [i, w] of now.wrong.entries()) {
+						const of = list.caseOf(w.id)!.case;
+						if (of.suspect) {
+							const what = placeOf(of, w.what);
+							now.wrong[i] = { ...w, what };
+							list.isFault(w.id, what || w.seen);
 						}
 					}
 					const read = verdict = laterVerdict(verdict, now);
@@ -1170,7 +1167,7 @@ class OneAi {
 					const broken = isBrokenAsked ? [] : now.broken;
 					isBrokenAsked ||= broken.length > 0;
 					mostAnswers += broken.length ? 1 : 0;
-					const missing = withoutVerdict(read, list).filter(id => !isSame.has(id));
+					const missing = withoutVerdict(read, list);
 					parts.is ||= !!now.isPartly || now.broken.length > 0 && missing.length > LOOK_PART;
 					parts.failed = !parts.is || !missing.length || missing.length < before ? 0 : parts.failed + 1;
 					// (everything else is asked when nothing is missing any more)
@@ -1253,7 +1250,7 @@ class OneAi {
 			} else if (verdict && error) {
 				verdict = { ...verdict, notTried: [...verdict.notTried, ...withoutVerdict(verdict, list).map(id => ({ id, why: `The check ended before it came to this: ${error}` }))] };
 			}
-			this.settleSuspects(list, verdict, isSame, id => {
+			this.settleSuspects(list, verdict, id => {
 				const by = shownFor(id, verdict?.shown?.get(id), true);
 				return typeof by === 'object' ? by.quote : undefined;
 			});
@@ -1304,14 +1301,11 @@ class OneAi {
 	}
 
 	/** AI-121: what was suspected and is not wrong goes out of the list. The records keep what became of it. The user is told of one that nobody tried. */
-	private settleSuspects(list: LookList, verdict: IVerdict | undefined, isSame: ReadonlySet<string>, shownBy: (id: string) => string | undefined): void {
+	private settleSuspects(list: LookList, verdict: IVerdict | undefined, shownBy: (id: string) => string | undefined): void {
 		const { store, host } = this;
 		const lines = new Map(list.ids().filter(id => list.caseOf(id)!.case.suspect && verdict?.right.has(id)).map(id => [id, shownBy(id)]));
 		for (const c of list.withoutSuspects(new Set(verdict?.wrong.map(w => w.id)))) {
 			const why = verdict?.notTried.find(x => x.id === c.id)?.why;
-			if (isSame.has(c.id)) {
-				continue;
-			}
 			const line = lines.get(c.id);
 			store.add({ e: 'note', ...(line || why ? { progress: true } : {}), text: host.mask(line ? suspectOut(c, `seen: ${oneLine(line, 300)}`) : why ? suspectOut(c, oneLine(why, 300)) : NOT_LOOKED_AT(c)) });
 		}

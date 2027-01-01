@@ -928,10 +928,16 @@ export const suspectsNote = (suspects: readonly ISuspect[]) => suspects.length ?
 export function suspectsText(suspects: readonly (ISuspect & { readonly id: string })[], isBefore = false): string {
 	return `Somebody who read the changes, and tried nothing, thinks that this goes wrong. Each is a case of your list from now on:
 ${suspects.map(s => `- ${s.id} ${s.must}\n  He says: ${s.what}\n  What leads there: ${s.from}`).join('\n')}
-He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives, once and in the shortest way that shows it. When something else comes out, it is "wrong", also when that was meant so, unless the words of the request ask for it. When it comes out as the case says, it is "right". Both need the line that shows it. When nothing here leads there, it is "not_tried", and "why" says so. When it is the same fault as another case that you call wrong, its "what" is only: same as, and the number of that case.${isBefore ? '\nThis does not end the check. Go on with the list. You reply once, when you are through with all of it.' : ''}`;
+He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives, once and in the shortest way that shows it. When something else comes out, it is "wrong", also when that was meant so, unless the words of the request ask for it. When it comes out as the case says, it is "right". Both need the line that shows it. When nothing here leads there, it is "not_tried", and "why" says so. When it has the same cause as another case that you call wrong, its "what" can be only: same as, and the number of that case. It still needs its own line, and its own "proof" that tries this place: each place is put right and tried again by itself.${isBefore ? '\nThis does not end the check. Go on with the list. You reply once, when you are through with all of it.' : ''}`;
 }
-/** The number of the other case, when he says no more than that. */
-export const sameAs = (what: string) => /^\W*(?:the )?same (?:fault )?as\W*(?:case\W*)?(\d+\.\d+)\W*$/i.exec(what)?.[1];
+/** He names only other cases: "same as 7.3 and 7.4". */
+const ONLY_SAME = /^\W*(?:the )?same (?:fault )?as\b(?:[\W\d]|\b(?:and|cases?)\b)*$/i;
+/**
+ * AI-130: one cause, and another place where it shows. It stays a fault of its own, in the words of whoever suspected it. (Seen
+ * in a test run: three places were seen to be wrong, two of them "same as 12.1". Only the one was told to the one who did the
+ * work, only that one was put right, and nobody tried the other two again: the card said that it is done.)
+ */
+export const placeOf = (c: ILookCase, what: string) => c.suspect && ONLY_SAME.test(what) ? c.fault ?? `${c.suspect} This must be so: ${c.text}` : what;
 /** AI-121 */
 export const NO_NEED_OF_OLD = '(It ran on the finished work only: no case of your list has to be as before.)\n';
 /** For the records: what became of a suspicion that is no fault. */

@@ -987,9 +987,33 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 
 		const leadsNowhere = await run({ ...RIGHT, not_tried: [{ case: '2.1', why: 'every folder here has a b.txt' }] });
 		assert.deepStrictEqual([leadsNowhere.asked, leadsNowhere.r.notices, leadsNowhere.notes, leadsNowhere.b.store.job.requirements.length], [0, [REST_WAS_READ], ['Suspected, and not found wrong: b.txt is not there: nothing is written (could not be tried: every folder here has a b.txt)'], 1]);
+	});
 
-		const twice = await run({ wrong: [{ case: '1.1', seen: 'tried', what: 'It is written', proof: 'has b.txt here' }, { case: '2.1', seen: 'tried', what: 'same as 1.1' }] });
-		assert.deepStrictEqual([twice.asked, twice.notes, twice.b.readBy('T1', 2).split('Wrong: ').length, twice.b.store.job.requirements.length], [0, [], 2, 1]);
+	test('AI-130: one cause that shows in two places: each place goes back, runs again after the corrections, and one that is left is not done', async () => {
+		const run = async (last: object, ...repair: IWorkTurn[]) => {
+			const b = bench({ 'a.js': 'blue' }, {
+				faults: () => ({ faults: ['b', 'c'].map(f => ({ must: `${f}.txt says here`, from: 'a new folder', what: `a.js:1 empties ${f}.txt.` })) }),
+				look: (_user, n) => n < 2 ? act(attempt('has a.js red')) : { ...RIGHT, wrong: [{ case: '2.1', seen: 'tried b', what: 'The shared code empties it', proof: 'has b.txt here' }, { case: '2.2', what: 'same as 2.1', ...last }] },
+				work: { T1: [act(write('a.js', 'red')), say('It is red now.'), ...repair, say('It is red.')] }
+			});
+			const r = await b.run(runOneAi);
+			return { r, told: b.readBy('T1', 2), got: b.story('got').slice(-3), commands: b.commands.filter(c => c === 'has c.txt here').length };
+		};
+		const c = { seen: 'tried c', proof: 'has c.txt here' };
+		const one = await run(c, act(write('b.txt', 'here')));
+		assert.match(one.told, /Wrong: The shared code empties it\n[^]*has b\.txt here[^]*Wrong: a\.js:1 empties c\.txt\. This must be so: c\.txt says here\n   Seen: tried c\n[^]*has c\.txt here/);
+		assert.doesNotMatch(one.told, /same as/);
+		assert.deepStrictEqual([one.r.stopReason, one.got, one.commands], ['no_progress', ['got T1/S1/C1 pass', 'got T1/S1/C2 pass', 'got T1/S1/C3 fail'], 3]);
+		// (what fails then ran once more by itself)
+		assert.match(one.r.finalText, /Also wrong now:\n- a\.js empties c\.txt\. This must be so: c\.txt says here\n/);
+
+		const both = await run(c, act(write('b.txt', 'here')), act(write('c.txt', 'here')));
+		assert.deepStrictEqual([both.r.stopReason, both.got], ['done', ['got T1/S1/C1 pass', 'got T1/S1/C2 pass', 'got T1/S1/C3 pass']]);
+
+		// nobody shows the other place to be right again: it is not checked, and the answer says so
+		const unseen = await run({}, act(write('b.txt', 'here')));
+		assert.deepStrictEqual(unseen.got, ['got T1/S1/C1 pass', 'got T1/S1/C2 pass', 'got T1/S1/C3 not_run']);
+		assert.match(unseen.r.finalText, /\nNot checked:\n- a\.js:1 empties c\.txt/);
 	});
 
 	test('... and when he is right it goes back, with the case it belongs to or as something beside the list', async () => {
