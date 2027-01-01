@@ -23,7 +23,7 @@ import { StringSHA1 } from '../../../../base/common/hash.js';
 import { canReviewQuiz, describeQuizTries, IQuizGate, IQuizTries, QUIZ_PASSWORD_MAX_CHARS, QUIZ_SUBMIT_GRACE_MS, quizAttemptsOf, quizShowsAnswers } from '../../customModules/common/quizAccess.js';
 import {
 	describeQuizResult, effectiveQuizConfig, formatLocalTime, IQuizConfig, IQuizQuestion, IQuizResult, IQuizTicketValue, normalizeQuizTicketValue, pickQuizConfig,
-	QUIZ_COMPONENT_TYPE, questionPoints, QuizAnswer, QuizContent, QuizContentPart, QuizMediaKind, QuizQuestionType
+	QUIZ_COMPONENT_TYPE, questionPoints, rightBlanks, QuizAnswer, QuizContent, QuizContentPart, QuizMediaKind, QuizQuestionType
 } from '../../customModules/common/quizComponent.js';
 import { freestyleCardSettings } from '../../customModules/common/freestyleCardSettings.js';
 
@@ -213,6 +213,8 @@ export interface IWebQuizAnswers {
 	/** matching: the right item of every left item, in the order shown */
 	readonly matches?: string[];
 	readonly accepted?: string[][];
+	/** fill in the blanks: whether each blank was right */
+	readonly blanks_right?: boolean[];
 	readonly reference?: WebQuizPart[];
 	readonly key_points?: string[];
 	readonly explanation?: WebQuizPart[];
@@ -373,7 +375,7 @@ function answersForWeb(q: IQuizQuestion, result: IQuizResult, mask: Mask): IWebQ
 		...(q.type === 'single' || q.type === 'multiple' ? { right: names((q.options ?? []).filter(o => o.correct).map(o => o.id)) } : {}),
 		...(q.type === 'order' ? { order: names((q.items ?? []).filter(i => !i.exclude).map(i => i.id)) } : {}),
 		...(q.type === 'match' ? { matches: match.left.map(t => rightName(t.id)) } : {}),
-		...(q.type === 'fill' ? { accepted: (q.blanks ?? []).map(b => b.accepted.map(mask)) } : {}),
+		...(q.type === 'fill' ? { accepted: (q.blanks ?? []).map(b => b.accepted.map(mask)), blanks_right: rightBlanks(q, given) } : {}),
 		...(q.type === 'open' && q.reference ? { reference: partsForWeb(q.reference, 'r', `${q.id}.ref`, {}, mask) } : {}),
 		...(q.type === 'open' && q.keyPoints?.length ? { key_points: q.keyPoints.map(mask) } : {}),
 		...(q.explanation?.length ? { explanation: partsForWeb(q.explanation, 'e', `${q.id}.exp`, {}, mask) } : {}),
