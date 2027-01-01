@@ -16895,8 +16895,9 @@ ${rawErr}
 					const captionsBtn = fsTextButton('symbol-string', 'Subtitles', 'Show the current subtitle line under the picture');
 					const transcriptBtn = fsTextButton('list-flat', 'Transcript', 'Side panel with all subtitles; the current line is highlighted (click a line to jump)');
 					const dictationBtn = fsTextButton('keyboard', 'Dictation', 'Side panel for dictation practice: type what you hear and compare');
+					const readAlongBtn = fsTextButton('mic', 'Read Along', 'Side panel for reading along: listen to a sentence, read it yourself and compare');
 					const downloadBtn = fsTextButton('desktop-download', 'Download Subtitles', 'Save the subtitles as an SRT or VTT file');
-					for (const b of [captionsBtn, transcriptBtn, dictationBtn, downloadBtn]) {
+					for (const b of [captionsBtn, transcriptBtn, dictationBtn, readAlongBtn, downloadBtn]) {
 						fsSubsButtons.appendChild(b);
 					}
 					const syncSubsButtons = () => {
@@ -16907,12 +16908,13 @@ ${rawErr}
 						captionsBtn.title = mode === 'dictation' ? 'Subtitle line under the picture (hidden during dictation)' : 'Show the current subtitle line under the picture';
 						setFsButtonPressed(transcriptBtn, sideOpen && mode === 'scroll');
 						setFsButtonPressed(dictationBtn, sideOpen && mode === 'dictation');
+						setFsButtonPressed(readAlongBtn, sideOpen && mode === 'readalong');
 						const hasSubs = subsPanel.hasSubtitles();
 						downloadBtn.disabled = !hasSubs;
 						downloadBtn.style.opacity = hasSubs ? '1' : '0.45';
 						downloadBtn.style.cursor = hasSubs ? 'pointer' : 'default';
 					};
-					const openSide = (mode: 'scroll' | 'dictation') => {
+					const openSide = (mode: 'scroll' | 'dictation' | 'readalong') => {
 						if (sideOpen && subsPanel.getMode() === mode) {
 							sideOpen = false;
 						} else {
@@ -16936,6 +16938,10 @@ ${rawErr}
 					dictationBtn.onclick = (ev) => {
 						ev.stopPropagation();
 						openSide('dictation');
+					};
+					readAlongBtn.onclick = (ev) => {
+						ev.stopPropagation();
+						openSide('readalong');
 					};
 					downloadBtn.onclick = (ev) => {
 						ev.stopPropagation();

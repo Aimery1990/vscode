@@ -10,7 +10,8 @@ import { DictationUnitKind, IDictationAnswer, MIN_DICTATION_SECONDS } from './di
  * `mediaSubtitlesEnabled` behaves exactly as before.
  */
 
-export type SubtitleDisplayMode = 'single' | 'scroll' | 'dictation';
+/** `readalong` (CI-333) is chosen on the card only, not in the component's settings. */
+export type SubtitleDisplayMode = 'single' | 'scroll' | 'dictation' | 'readalong';
 
 export const SUBTITLE_DISPLAY_MODES: readonly { readonly id: SubtitleDisplayMode; readonly label: string }[] = [
 	{ id: 'single', label: 'Single line' },
@@ -69,7 +70,7 @@ export interface IMediaSubtitlesState {
 }
 
 function isMode(v: unknown): v is SubtitleDisplayMode {
-	return v === 'single' || v === 'scroll' || v === 'dictation';
+	return v === 'single' || v === 'scroll' || v === 'dictation' || v === 'readalong';
 }
 
 function isUnit(v: unknown): v is DictationUnitKind {

@@ -86,7 +86,7 @@ export function readDictationAnswers(raw: unknown, now: number): Record<string, 
 	const count = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= DICTATION_TEXT_MAX;
 	const out: Record<string, IDictationAnswer> = {};
 	for (const [key, a] of list) {
-		if (!/^(?:seg|s\d{1,5})@\d{1,7}\.\d\d$/.test(key) || !isRecord(a) || typeof a.text !== 'string' || !a.text.trim() || a.text.length > DICTATION_TEXT_MAX
+		if (!/^(?:read:)?(?:seg|s\d{1,5})@\d{1,7}\.\d\d$/.test(key) || !isRecord(a) || typeof a.text !== 'string' || !a.text.trim() || a.text.length > DICTATION_TEXT_MAX
 			|| !count(a.correct) || !count(a.total) || a.correct > a.total || typeof a.score !== 'number' || !(a.score >= 0 && a.score <= 1) || typeof a.at !== 'number' || !(a.at > 0)) {
 			return undefined;
 		}
