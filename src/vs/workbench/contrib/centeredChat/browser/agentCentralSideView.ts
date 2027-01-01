@@ -73,6 +73,9 @@ export class AgentCentralSideViewPane extends ViewPane {
 		this._register(this.onDidChangeBodyVisibility(visible => {
 			if (visible) {
 				this._widget?.revealLatest();
+			} else {
+				// CI-339: nobody sees any more that the microphone is on
+				this._widget?.endTalk();
 			}
 		}));
 	}

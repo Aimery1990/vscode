@@ -259,6 +259,18 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 	};
 
+	/** CI-339: what the user said meanwhile, when this run can still act on it (`stepsLeft`, with the one it goes into). */
+	const takeUserMessages = (stepsLeft: number): boolean => {
+		const said = toolsOff || stallEnd || wrappedUp || stepsLeft < 1 || tokensLeft() === 0 ? [] : callbacks.takeUserMessages?.() ?? [];
+		said.forEach(text => addUserMessage(text));
+		if (said.length) {
+			// (a new direction: what was done before it is no sign that the run goes round)
+			stalls = changesMade = 0;
+			callbacks.noProgress?.restart();
+		}
+		return said.length > 0;
+	};
+
 	const saveAs = request.intent ? hash(request.intent.request) : 0;
 	/** CI-191: the notes and the steps since the last fold (what Continue goes on from). */
 	const progressNow = (plan: IIntentResume | undefined): IAgentLoopProgress => {
@@ -720,6 +732,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				adapter.addToolExchange(call, outcome);
 				log.push({ kind: 'tool', name: call.name, args: call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}), ...(x.protected ? { protected: true } : {}) });
 			}
+			takeUserMessages(maxSteps - steps + 1 - subSteps);
 			const reply = writing(step);
 			let thoughts = '';
 			const turnContext = {
@@ -836,6 +849,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				break;
 			}
 			if (turn.toolCalls.length === 0) {
+				if (takeUserMessages(maxSteps - steps - subSteps)) {
+					// CI-339: the user said something while this answer was written. He has read it, so it stays, and his words come after it
+					continue;
+				}
 				// UI-190: the answer's [eval] block (the last step's check, the final evaluation) is read and taken out
 				const answerText = tracker ? tracker.onAnswer(turn.text) : turn.text;
 				if (tracker) {

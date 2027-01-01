@@ -110,6 +110,7 @@ import { AGENT_CENTRAL_WEB_PROMPT, PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE, quo
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { CHAT_REACH, ModelUnreachableError, unreachableFrom } from '../../aiAgent/common/modelReach.js';
+import { ISaidWhileWorking, isStopWord, NOT_CHECKED_TEXT, saidBlock, saidWhileWorking, splitAtSaid, withAddedWords, workNotChecked } from '../common/agentCentralTalk.js';
 import { chatErrorText, DoneActions, ITryAgain, tryAgainQuestion, TryAgainMark } from '../common/agentCentralTryAgain.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { intentStepLinks, renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
@@ -183,6 +184,7 @@ import { thinkingApiOf, thinkingHint } from '../../aiAgent/common/agentEffort.js
 import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { openPicture } from '../../aiAgent/browser/modelImage.js';
 import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
+import { AgentCentralTalk, ITalkHost } from './agentCentralTalk.js';
 import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
 import { overlayHostOf } from '../../../browser/overlayHost.js';
 
@@ -390,6 +392,7 @@ const CENTERED_CHAT_NOTICE_MS = 2500;
 const STOP_SHOWN_AFTER_MS = 800;
 /** Longest voice recording; it stops by itself at this length (UI-121). */
 const MAX_RECORDING_SECONDS = 300;
+const MIC_TITLE = 'Record voice message';
 
 /** `m:ss` of a recording time. */
 function formatRecordingTime(seconds: number): string {
@@ -509,6 +512,8 @@ export interface IChatMessageRecord {
 	typed?: string;
 	/** UI-212: the answer ended because its model could not be reached: it has Try again (while it is the last message) */
 	tryAgain?: TryAgainMark;
+	/** CI-339: what the user said while this answer was made (each stands in the text where the AI got it) */
+	said?: readonly ISaidWhileWorking[];
 }
 
 /** CI-162: an earlier chat found by the chat history search, shown under the answer. */
@@ -595,6 +600,8 @@ interface IAnswerExtras {
 	onPermissionWait?: (waiting: boolean) => void;
 	/** UI-212: the calls of this answer that ran, with their results (Try again goes on from them); first those of the answer it tries again */
 	readonly done: IAgentToolExchange[];
+	/** CI-339: what the user said while this answer was made, in the order the AI got it */
+	readonly said?: ISaidWhileWorking[];
 	/** UI-212: the actions of the answer this one tries again (none is done twice) */
 	readonly doneBefore?: DoneActions;
 }
@@ -844,7 +851,7 @@ export class CenteredChatWidget extends Disposable {
 	/** AI-07: of the running answers of this Agent Central, by chat (a web answer has none: it takes nothing from this window). */
 	private readonly askedFromOf = new Map<string, IAskedFrom>();
 	/** AI-07: the answer being written here; `show` puts its bubble into the chat that is drawn anew. */
-	private runningAnswer: { readonly sessionId: string; readonly answerId: string; show(messages: HTMLElement): void } | undefined;
+	private runningAnswer: { readonly sessionId: string; readonly answerId: string; readonly takesWords: boolean; asksUser(): boolean; show(messages: HTMLElement): void } | undefined;
 	private contextLocatorContainer: HTMLElement | undefined;
 	/** CI-210: one chip per skill picked for the chat on screen */
 	private skillChips: HTMLElement | undefined;
@@ -3358,11 +3365,14 @@ export class CenteredChatWidget extends Disposable {
 		// Mic button for recording
 		this.micBtn = append(toolbarRight, $('.centered-chat-popup-mic-btn'));
 		append(this.micBtn, $('span.codicon.codicon-mic'));
-		this.micBtn.title = 'Record voice message';
+		this.micBtn.title = MIC_TITLE;
 		this.viewDisposables.add(addDisposableListener(this.micBtn, 'mousedown', (e: MouseEvent) => {
 			e.preventDefault();
 		}));
-		this.viewDisposables.add(addDisposableListener(this.micBtn, 'click', () => this.toggleRecording()));
+		this.viewDisposables.add(addDisposableListener(this.micBtn, 'click', () => { if (!this.talk?.isOn) { this.toggleRecording(); } }));
+		// CI-339
+		const talk = this.talk = new AgentCentralTalk(toolbarRight, this.micBtn, inputArea, toolbar, this.talkHost());
+		this.viewDisposables.add(toDisposable(() => { talk.dispose(); this.talk = undefined; }));
 
 		// Send / Stop button
 		this.sendBtn = append(toolbarRight, $('button.centered-chat-popup-send-btn')) as HTMLButtonElement;
@@ -4139,8 +4149,9 @@ export class CenteredChatWidget extends Disposable {
 				(again.replaces ? aiMsg : btn).remove();
 				await this.startStreamingResponse(again.prompt, cred, apiKey, again.images, undefined, again.userWords, again);
 			} finally {
-				this.isSending = false;
+				this.isSending = this.stopWhenItBegins = false;
 				this.updateSendButtonState();
+				this.sendWhatWaits();
 			}
 		};
 	}
@@ -4537,7 +4548,7 @@ export class CenteredChatWidget extends Disposable {
 					this.expandedBlocks.set(msg, expanded);
 				}
 				// UI-185: the answer first, its tool steps folded under "Steps (N tool calls)"
-				store.add(this.renderAnswerText(aiContent, msg.content || '...', expanded));
+				store.add(this.renderAnswerText(aiContent, msg.content || '...', expanded, msg.said));
 				this.injectCopyButtons(aiContent, msg.fullTexts);
 				this.foldLongBlocks(aiContent, expanded);
 				if (savedIntent && !jobFile) {
@@ -5945,7 +5956,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * model call awaits credentials, the focused ticket and the system prompt; a second click in that time used to send
 	 * the same message again (and run its tools twice).
 	 */
-	private async sendMessage(): Promise<void> {
+	private async sendMessage(spoken?: string): Promise<void> {
 		// UI-182: nothing is sent before the account is confirmed (the input is hidden meanwhile)
 		if (this.chatAccess() !== 'allowed') { return; }
 		if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) { return; }
@@ -5953,10 +5964,93 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		this.sentAt = Date.now();
 		this.updateSendButtonState();
 		try {
-			await this.sendMessageNow();
+			await this.sendMessageNow(spoken);
 		} finally {
-			this.isSending = false;
+			this.isSending = this.stopWhenItBegins = false;
 			this.updateSendButtonState();
+			this.sendWhatWaits();
+		}
+	}
+
+	// ----- CI-339: Talk -----
+
+	private talk: AgentCentralTalk | undefined;
+	/** Sentences the AI did not get yet, each with the chat it was said in. */
+	private spokenWaiting: { readonly sessionId: string; readonly text: string }[] = [];
+	/** "Stop" was said while a message was being prepared. */
+	private stopWhenItBegins = false;
+
+	/** Ends Talk: the user cannot see any more that the microphone is on. */
+	endTalk(): void {
+		this.talk?.stop();
+	}
+
+	private talkHost(): ITalkHost {
+		return {
+			cannotStart: async () => this.isRecording || this.isTranscribing ? 'the other microphone button is in use.'
+				: !this.getActiveCredential() ? 'no AI model is picked.'
+					: await this.voiceModelService.getActiveVoiceModel() ? undefined : 'no speech recognition is set. Choose one in Settings > Voice & Audio Models.',
+			transcribe: sound => this.voiceModelService.transcribeAudio(sound),
+			onSentence: text => this.onSpokenSentence(text),
+			onFailed: (blob, seconds, reason) => {
+				const recording: IVoiceRecording = { blob, url: URL.createObjectURL(blob), duration: Math.round(seconds), targetEl: this.inputField, attached: false };
+				this.attachVoiceRecording(recording);
+				this.showVoiceNotice(recording, `Could not transcribe the recording: ${reason}`);
+			},
+			waiting: () => this.spokenWaiting.length,
+			onDidChange: isOn => {
+				this.micBtn?.classList.toggle('talk-on', isOn);
+				this.micBtn?.setAttribute('aria-disabled', String(isOn));
+				if (this.micBtn) {
+					this.micBtn.title = isOn ? 'Talk uses the microphone now. Click "Stop talking" first.' : MIC_TITLE;
+				}
+			},
+			tell: text => this.showInlineNotice(text)
+		};
+	}
+
+	/** What happens with a sentence: it stops the AI, joins the work that goes on, or is a message of its own. */
+	private onSpokenSentence(text: string): string {
+		const isBusy = this.isSending || this.isStreaming;
+		if (isStopWord(text)) {
+			this.spokenWaiting = [];
+			if (!isBusy) {
+				return 'The AI is not working. Nothing was sent.';
+			}
+			this.stopWhenItBegins = !this.isStreaming;
+			this.abortStreaming();
+			return 'Stopped the AI.';
+		}
+		const sessionId = this.currentSessionId;
+		if (!isBusy && !webAnsweringSessions.has(sessionId) && !desktopAnsweringSessions.has(sessionId) && !this.isRecording && !this.isTranscribing) {
+			void this.sendMessage(text);
+			return 'Sent.';
+		}
+		this.spokenWaiting.push({ sessionId, text });
+		const answer = this.runningAnswer?.sessionId === sessionId ? this.runningAnswer : undefined;
+		return answer?.asksUser() ? 'The AI hears it next. The question needs a click.'
+			: (answer ? answer.takesWords : isBusy && !!this.talk?.isOn) ? 'The AI hears it with its next step.' : 'Goes out when this answer is done.';
+	}
+
+	/** The sentences of a chat that wait, when its answer can have them. */
+	private takeSpoken(sessionId: string): string[] {
+		const mine = this.spokenWaiting.filter(s => s.sessionId === sessionId);
+		if (mine.length) {
+			this.spokenWaiting = this.spokenWaiting.filter(s => s.sessionId !== sessionId);
+			this.talk?.refresh();
+		}
+		return mine.map(s => s.text);
+	}
+
+	/** An answer is done: what was said meanwhile and it did not get is the next message. */
+	private sendWhatWaits(): void {
+		const sessionId = this.currentSessionId;
+		if (this.isSending || this.isStreaming || this.isRecording || this.isTranscribing || !this.element || webAnsweringSessions.has(sessionId) || desktopAnsweringSessions.has(sessionId)) {
+			return;
+		}
+		const said = this.takeSpoken(sessionId);
+		if (said.length) {
+			void this.sendMessage(said.join('\n'));
 		}
 	}
 
@@ -6010,26 +6104,29 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		box.scrollIntoView({ block: 'nearest' });
 	}
 
-	private async sendMessageNow(): Promise<void> {
-
-		let text = this.inputField?.value.trim() || '';
+	/** `spoken` (CI-339): a sentence of Talk. What the user has typed and not sent stays in the input, with its files and its context. */
+	private async sendMessageNow(spoken?: string): Promise<void> {
+		const hasOwnDraft = spoken !== undefined && !!this.inputField?.value.trim();
+		const locator = hasOwnDraft ? undefined : this.activeContextLocator;
+		const attachments = hasOwnDraft ? [] : spoken !== undefined ? this.activeAttachments.filter(a => !a.isVoiceNote) : this.activeAttachments;
+		let text = spoken ?? (this.inputField?.value.trim() || '');
 		// CI-53: the ticket page pre-fills the context tag into the input box. It is rebuilt below from the context box
 		// (with the value picked there); kept as-is, the message counted as a ready-made command and the picked value
 		// (e.g. Status -> In Progress) was dropped. Action prompts (trash / remove) stay ready-made commands.
-		const locatorField = this.activeContextLocator?.field || '';
+		const locatorField = locator?.field || '';
 		const isActionLocator = locatorField.startsWith('/Action') || locatorField.startsWith('/Trash') || locatorField.startsWith('/Remove');
-		if (this.activeContextLocator && !isActionLocator) {
-			text = stripPrefilledContextTag(text, this.activeContextLocator.ticketId);
+		if (locator && !isActionLocator) {
+			text = stripPrefilledContextTag(text, locator.ticketId);
 		}
-		const hasModifiedLocator = !!(this.activeContextLocator && (
-			(this.activeContextLocator.interactiveModifiedValue !== undefined) ||
-			this.activeContextLocator.field ||
-			this.activeContextLocator.ticketId
+		const hasModifiedLocator = !!(locator && (
+			(locator.interactiveModifiedValue !== undefined) ||
+			locator.field ||
+			locator.ticketId
 		));
-		if (!text && this.activeAttachments.length === 0 && !hasModifiedLocator) {
+		if (!text && attachments.length === 0 && !hasModifiedLocator) {
 			return;
 		}
-		if (/^\/mcp(\s|$)/.test(text)) {
+		if (spoken === undefined && /^\/mcp(\s|$)/.test(text)) {
 			await this.runTypedMcpCommand(text);
 			return;
 		}
@@ -6037,8 +6134,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (text.startsWith('/') || this.pickedSkills(this.currentSessionId).length) {
 			const service = this.skillsService;
 			await service.whenLoaded();
-			const command = skillCommand(service.skills, text);
-			if (command || /^\/skills$/.test(text)) {
+			const command = spoken === undefined ? skillCommand(service.skills, text) : undefined;
+			if (command || spoken === undefined && /^\/skills$/.test(text)) {
 				text = command?.rest ?? '';
 				if (this.inputField) {
 					this.inputField.value = text;
@@ -6062,7 +6159,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		}
 		// UI-191: a voice note that was not transcribed is never sent, so it alone is nothing to send
-		if (!text && !hasModifiedLocator && this.activeAttachments.every(a => a.isVoiceNote)) {
+		if (!text && !hasModifiedLocator && attachments.every(a => a.isVoiceNote)) {
 			this.showInlineNotice(VOICE_NOTE_ONLY_TEXT);
 			return;
 		}
@@ -6101,21 +6198,24 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userBadge = append(userHeader, $('.centered-chat-msg-user-badge'));
 		userBadge.textContent = 'You';
 
-		const typed = typedPart(text, this.filledIn);
-		this.filledIn = [];
+		// (spoken words may be misheard, or not his: they allow nothing that typed words allow)
+		const typed = spoken === undefined ? typedPart(text, this.filledIn) : '';
+		if (spoken === undefined) {
+			this.filledIn = [];
+		}
 		let fullPrompt = text;
 		let displayText = text;
 		let locatorSummary = '';
-		let hiddenPreInjected = (this.activeContextLocator?.preInjectedPrompt || '').trim();
-		if (text.startsWith('[Workspace:') || text.startsWith('[Action:') || (this.activeContextLocator?.field && (this.activeContextLocator.field.startsWith('/Action') || this.activeContextLocator.field.startsWith('/Trash') || this.activeContextLocator.field.startsWith('/Remove')))) {
+		let hiddenPreInjected = (locator?.preInjectedPrompt || '').trim();
+		if (text.startsWith('[Workspace:') || text.startsWith('[Action:') || (locator?.field && (locator.field.startsWith('/Action') || locator.field.startsWith('/Trash') || locator.field.startsWith('/Remove')))) {
 			// Already a formatted command/action prompt from context menu or toolbar
 			fullPrompt = text;
-			displayText = this.activeContextLocator?.label || text;
-			if (this.activeContextLocator) {
+			displayText = locator?.label || text;
+			if (locator) {
 				const parts: string[] = [];
-				if (this.activeContextLocator.workspaceId) { parts.push(this.activeContextLocator.workspaceId); }
-				if (this.activeContextLocator.ticketId) { parts.push(this.activeContextLocator.ticketId); }
-				if (this.activeContextLocator.label) { parts.push(this.activeContextLocator.label); }
+				if (locator.workspaceId) { parts.push(locator.workspaceId); }
+				if (locator.ticketId) { parts.push(locator.ticketId); }
+				if (locator.label) { parts.push(locator.label); }
 				locatorSummary = parts.join(' \u203A ');
 				const ctxTag = append(userMsg, $('.centered-chat-msg-context-tag'));
 				ctxTag.style.display = 'inline-flex';
@@ -6130,8 +6230,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				ctxTag.textContent = locatorSummary;
 				this.setContextLocator(null);
 			}
-		} else if (this.activeContextLocator && (this.activeContextLocator.workspaceId || this.activeContextLocator.ticketId || this.activeContextLocator.field)) {
-			const loc = this.activeContextLocator;
+		} else if (locator && (locator.workspaceId || locator.ticketId || locator.field)) {
+			const loc = locator;
 			const locators: string[] = [];
 			if (loc.workspaceId) { locators.push(`Workspace: ${loc.workspaceId}`); }
 			if (loc.ticketId) { locators.push(`Ticket: ${loc.ticketId}`); }
@@ -6307,7 +6407,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-203 (D4): the user's own words (with a menu's Action tag), before attached file contents are added
 		const userWords = fullPrompt;
 		// UI-145: the attachments of this message (images go to the model as images, see attachmentsForModel)
-		const sentAttachments = this.activeAttachments.slice();
+		const sentAttachments = attachments.slice();
 		// UI-191: no "Attached:" line for a voice note (its audio is never sent); one muted line when one failed
 		const shownAttachments = sentAttachmentsShown(sentAttachments);
 		if (shownAttachments.voiceNoteNotSent) {
@@ -6436,11 +6536,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		});
 
 		// Clear inputs
-		if (this.inputField) {
+		if (this.inputField && spoken === undefined) {
 			this.inputField.value = '';
 		}
-		this.activeAttachments = [];
-		this.renderAttachmentTags();
+		if (sentAttachments.length || spoken === undefined) {
+			this.activeAttachments = spoken === undefined ? [] : this.activeAttachments.filter(a => !sentAttachments.includes(a));
+			this.renderAttachmentTags();
+		}
 		if (this.messagesContainer) {
 			this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
 		}
@@ -6461,6 +6563,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const cts = new CancellationTokenSource();
 		this.activeCts = cts;
 		const sessionId = this.currentSessionId;
+		// CI-339: an answer that begins while the user talks gets what he says meanwhile
+		const takesWords = !!this.talk?.isOn;
+		if (this.stopWhenItBegins) {
+			cts.cancel();
+		}
 		// CI-240: the chat's model (the one its picker shows; the picker may show another chat's while this answer runs)
 		const modelId = this.activeModelId;
 		let finished = false;
@@ -6560,7 +6667,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			aiContent.textContent = '';
 
 			// UI-185: the answer first, its tool steps folded under "Steps (N tool calls)" (open stays open while it is drawn again)
-			const rendered = this.renderAnswerText(aiContent, fullResponseText || '...', expandedBlocks);
+			const rendered = this.renderAnswerText(aiContent, fullResponseText || '...', expandedBlocks, extras.said);
 			if (isFinal) {
 				this.messageDisposables.add(rendered);
 			} else {
@@ -6592,9 +6699,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
 		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
 		const answerId = again?.replaces?.id ?? generateUuid();
-		const extras: IAnswerExtras = { answerId, memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent, ...this.againExtras(sessionId, again) };
+		const extras: IAnswerExtras = { answerId, memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent, said: [], ...this.againExtras(sessionId, again) };
 		const running = this.runningAnswer = {
-			sessionId, answerId,
+			sessionId, answerId, takesWords,
+			asksUser: () => progress.waitingForPermission,
 			show: messages => {
 				// (what was drawn in it went with the chat that was cleared)
 				intentHost.textContent = '';
@@ -6636,6 +6744,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				onText,
 				// UI-196: the chat's Thinking level
 				thinking: this.thinkingOf(sessionId),
+				...(takesWords ? { takeSpoken: () => this.takeSpoken(sessionId) } : {}),
 				history,
 				extras,
 				images,
@@ -6749,6 +6858,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {}),
 				...(extras.fullTexts.length ? { fullTexts: extras.fullTexts } : {}),
 				...(progress.steps > 0 ? { progress: progress.toRecord() } : {}),
+				...(extras.said?.length ? { said: extras.said } : {}),
 				...planOf(extras)
 			};
 			this.expandedBlocks.set(answerRecord, expandedBlocks);
@@ -8256,6 +8366,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		onProgress?: () => void;
 		/** UI-196: the chat's Thinking level (default Standard) */
 		thinking?: AgentCentralThinking;
+		/** CI-339: the user talks: what he said since the last time (taken once). The answer is then made without a plan, so that it begins at once and can turn. */
+		takeSpoken?: () => string[];
 	}): Promise<AgentStopReason> {
 		// CI-210
 		const skills = await this.chatSkills(options.chatSessionId, options.extras?.userWords ?? options.prompt);
@@ -8507,7 +8619,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 		// AI-07: Standard and Deep: the agent engine does the work. The way before it stays for Quick, and for comparing both
 		// on real work (test builds only).
-		const oneLoop = think.plan === 'none' || (!!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old');
+		const oneLoop = think.plan === 'none' || !!options.takeSpoken || (!!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old');
 		// AI-07: what the model gets before its first step (Run again, Try again)
 		const waiting = () => options.chatSessionId ? this.toolExchanges.get(options.chatSessionId) ?? [] : [];
 		const inOneLoop = async () => {
@@ -8522,11 +8634,20 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			let checkSentBack = 0;
 			// UI-187: at most one correction round per answer, and only for a claim quoted from the answer itself
 			let correctionsSent = 0;
+			// CI-339
+			const added: string[] = [];
+			const takeUserMessages = options.takeSpoken && (() => options.takeSpoken!().map(text => {
+				const said: ISaidWhileWorking = { text, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+				added.push(text);
+				options.extras?.said?.push(said);
+				shown.place().write(`\n\n${saidBlock(said)}\n\n`);
+				return saidWhileWorking(text);
+			}));
 			const checkAnswer = async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
 				if (!text.trim() || token.isCancellationRequested) {
 					return {};
 				}
-				const run = await runCompletionCheck(this.modelRequests, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList(), ...(language ? { language } : {}) }, token);
+				const run = await runCompletionCheck(this.modelRequests, routing?.providerFor('agent.check') ?? mainProvider, { goal: withAddedWords(prompt, added), rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList(), ...(language ? { language } : {}) }, token);
 				const confirmed = run.verdict ? confirmFalseClaim(run.verdict, text, claimGuard.changeCalls()) : undefined;
 				const verdict = confirmed?.verdict;
 				options.progress?.addCheckRow(run.model, `${completionStepText(verdict, run.error).split('\n')[0]}${confirmed?.ignored ? ` (${FALSE_CLAIM_IGNORED})` : ''}`, !!run.error, run.durationMs);
@@ -8570,7 +8691,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				maxSteps: centralMaxSteps,
 				// UI-188: the items asked for and their order first; every tool call says its item, why and the last verdict
 				// UI-196: Quick has no plan; Standard asks only Reason + Expected (a one-item plan has no gate); Deep the 7 parts
-				...(parts.intent ? { intent: parts.intent } : {})
+				...(parts.intent && !options.takeSpoken ? { intent: parts.intent } : {})
 			}, {
 				invokeTool: worker.invokeTool,
 				// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
@@ -8587,6 +8708,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// CI-247: the calls only repeat what the AI already read: one change of approach, then (UI-187) tools off and it answers
 				noProgress: { once: true, ...worker.noProgress },
 				takeToolExchanges: worker.takeToolExchanges,
+				takeUserMessages,
 				// UI-190: the loop asked the AI to fix a wrong change first: its next answer takes the place of this one
 				onAnswerSentBack: worker.onAnswerSentBack,
 				onEvent: worker.onEvent
@@ -8671,6 +8793,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const unfixed = options.extras?.intent ? unfixedChangesText(options.extras.intent) : undefined;
 		if (unfixed) {
 			onToken(`\n\n${unfixed}`);
+		}
+		if (options.takeSpoken && workNotChecked(claimGuard.changeCalls())) {
+			// CI-339: nobody else looks at the work of an answer that is made while the user talks
+			onToken(`\n\n*${NOT_CHECKED_TEXT}*`);
 		}
 		const notesSection = toolNotesSection([...userNotes, modelCardsSentence(modelCards)]);
 		if (notesSection) {
@@ -8967,9 +9093,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * whether the steps are open ({@link STEPS_OPEN}) with the open UI-162 blocks. An answer without tool calls is shown
 	 * as it is.
 	 */
-	private renderAnswerText(container: HTMLElement, rawText: string, expanded: Set<number>): IDisposable {
+	private renderAnswerText(container: HTMLElement, rawText: string, expanded: Set<number>, said: readonly ISaidWhileWorking[] = []): IDisposable {
 		// UI-190: the [eval] block the model ends its answer with is shown in the plan's chain, not in the answer
 		const text = stripFinalEval(rawText);
+		if (said.length) {
+			// CI-339: what the user said meanwhile is a message of his, between what the AI had done and what it did then
+			const store = new DisposableStore();
+			splitAtSaid(text, said).forEach((part, i) => {
+				if (typeof part !== 'string') {
+					const mine = append(container, $('.centered-chat-msg-user.centered-chat-said'));
+					append(mine, $('span')).textContent = part.text;
+					append(mine, $('.centered-chat-msg-time')).textContent = part.time;
+				} else if (part) {
+					store.add(this.renderAnswerPart(append(container, $('div')), part, expanded, STEPS_OPEN - i));
+				}
+			});
+			return store;
+		}
+		return this.renderAnswerPart(container, text, expanded, STEPS_OPEN);
+	}
+
+	/** `stepsOpen`: the key that keeps whether these steps are open. */
+	private renderAnswerPart(container: HTMLElement, text: string, expanded: Set<number>, stepsOpen: number): IDisposable {
 		const parts = splitAnswerAndSteps(text);
 		const md = (value: string) => {
 			const mdString = new MarkdownString(value);
@@ -8993,7 +9138,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const steps = store.add(md(fitChatAnswerForDisplay(parts.steps)));
 		body.appendChild(steps.element);
 		const show = () => {
-			const open = expanded.has(STEPS_OPEN);
+			const open = expanded.has(stepsOpen);
 			body.classList.toggle('collapsed', !open);
 			btn.textContent = '';
 			append(btn, $('span' + ThemeIcon.asCSSSelector(open ? Codicon.chevronDown : Codicon.chevronRight)));
@@ -9003,10 +9148,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 		btn.onclick = e => {
 			e.stopPropagation();
-			if (expanded.has(STEPS_OPEN)) {
-				expanded.delete(STEPS_OPEN);
+			if (expanded.has(stepsOpen)) {
+				expanded.delete(stepsOpen);
 			} else {
-				expanded.add(STEPS_OPEN);
+				expanded.add(stepsOpen);
 			}
 			show();
 		};

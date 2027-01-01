@@ -144,4 +144,40 @@ suite('CI-140 agent loop engine', () => {
 		assert.strictEqual(result.stopReason, 'done');
 		assert.strictEqual(transport.requests[1].body.reasoning_effort, 'none');
 	});
+
+	suite('CI-339 the user says something while the run works', () => {
+		const look: ScriptedReply = { tools: [{ name: 'anyagent_get_ticket_data', args: {} }] };
+		/** `saidAt`: what the user says while the reply with this number is written. */
+		const talk = async (replies: ScriptedReply[], saidAt: Record<number, string>, over: Partial<IAgentLoopRequest> = {}) => {
+			const waiting: string[] = [];
+			const transport = new FakeLlmTransport((_r, n) => { if (saidAt[n]) { waiting.push(saidAt[n]); } return replies[n]; });
+			const checked: string[] = [];
+			let sentBack = 0;
+			let restarts = 0;
+			const result = await runAgentLoop(transport, req(over), {
+				invokeTool: async () => ({ text: '{"ok":true}' }),
+				onAnswer: text => { checked.push(text); return undefined; },
+				onAnswerSentBack: () => { sentBack++; },
+				noProgress: { once: true, repeated: () => undefined, restart: () => { restarts++; } },
+				takeUserMessages: () => waiting.splice(0)
+			}, CancellationToken.None);
+			const users = transport.requests.map(r => (r.body.messages as { role: string; content: string }[]).filter(m => m.role === 'user').map(m => m.content));
+			return { result, users, waiting, checked, sentBack, restarts };
+		};
+
+		test('between two steps: the next step has it, as words of the user', async () => {
+			const r = await talk([look, look, { text: 'Two mice.' }], { 0: 'Make it two' });
+			assert.deepStrictEqual([r.users, r.result.finalText, r.result.stopReason, r.sentBack, r.restarts], [[['GOAL'], ['GOAL', 'Make it two'], ['GOAL', 'Make it two']], 'Two mice.', 'done', 0, 1]);
+		});
+
+		test('while the answer is written: the run goes on, and only the next answer is checked', async () => {
+			const r = await talk([look, { text: 'One mouse.' }, { text: 'Two mice.' }], { 1: 'Make it two' });
+			assert.deepStrictEqual([r.users[2], r.checked, r.result.finalText, r.result.steps, r.sentBack], [['GOAL', 'Make it two'], ['Two mice.'], 'Two mice.', 3, 0]);
+		});
+
+		test('no step is left: the words stay with the caller', async () => {
+			const r = await talk([look, { text: 'One mouse.' }], { 1: 'Make it two' }, { maxSteps: 2 });
+			assert.deepStrictEqual([r.waiting, r.result.stopReason, r.result.finalText, r.sentBack], [['Make it two'], 'done', 'One mouse.', 0]);
+		});
+	});
 });

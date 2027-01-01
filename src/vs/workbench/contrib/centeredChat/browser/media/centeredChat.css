@@ -2142,6 +2142,10 @@ Streaming & Markdown Output Styles
 
 .centered-chat-progress-meta {
 	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
 }
@@ -3066,3 +3070,85 @@ Streaming & Markdown Output Styles
 .centered-chat-mcp-result { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 6px; font-size: 12px; user-select: text; }
 .centered-chat-mcp-result-title { margin-bottom: 6px; color: var(--vscode-descriptionForeground); }
 .centered-chat-mcp-result-text { max-height: 320px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--monaco-monospace-font); color: var(--vscode-foreground); }
+
+/* CI-339: Talk (beside the microphone) and the line that says the microphone is on */
+.monaco-workbench .agent-central-talk-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	/* "Stop talking" fits: the button keeps its width when its words change */
+	width: 104px;
+	height: 24px;
+	flex: none;
+	padding: 0 6px;
+	border: 1px solid var(--vscode-button-secondaryBorder, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font-family: inherit;
+	font-size: 12px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.monaco-workbench .agent-central-talk-btn:hover {
+	background: rgba(255, 255, 255, 0.08);
+}
+
+.monaco-workbench .agent-central-talk-btn:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.monaco-workbench .agent-central-talk-btn.on {
+	border-color: #ff3b30;
+	background: rgba(255, 59, 48, 0.2);
+}
+
+.monaco-workbench .agent-central-talk-btn.on .codicon {
+	color: #ff6259;
+}
+
+.agent-central-talk-line {
+	display: none;
+	align-items: center;
+	gap: 6px;
+	height: 20px;
+	font-size: 11px;
+	white-space: nowrap;
+	color: var(--vscode-foreground);
+}
+
+.agent-central-talk-line.on {
+	display: flex;
+}
+
+.agent-central-talk-dot {
+	width: 8px;
+	height: 8px;
+	flex: none;
+	border-radius: 50%;
+	background: #ff3b30;
+	animation: fade-pulse 1s infinite alternate;
+}
+
+.monaco-workbench .centered-chat-popup-mic-btn.talk-on {
+	opacity: 0.35;
+	cursor: default;
+	background: none;
+}
+
+/* what the user said while the AI worked: a message of his in the answer, where the AI got it */
+.centered-chat-said {
+	display: flex;
+	flex-direction: column;
+	width: fit-content;
+	max-width: 85%;
+	margin: 8px 0 8px auto;
+	padding: 6px 10px;
+	white-space: pre-wrap;
+}
+
+.centered-chat-said .centered-chat-msg-time {
+	margin-top: 4px;
+}

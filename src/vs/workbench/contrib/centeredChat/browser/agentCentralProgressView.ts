@@ -108,7 +108,7 @@ export class AgentCentralProgressView {
 		if (!done) {
 			this.statusIcon.className = ThemeIcon.asClassName(Codicon.loading) + ' codicon-modifier-spin';
 			this.activity.textContent = p.activityText();
-			this.meta.textContent = p.metaText();
+			this.meta.title = this.meta.textContent = p.metaText();
 		} else {
 			// UI-199: no "Running: …" left behind in the (hidden) status line of a finished answer
 			this.activity.textContent = '';

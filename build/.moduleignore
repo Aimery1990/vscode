@@ -286,3 +286,16 @@ koffi/**
 # in websocket's browser.js inside a try/catch with a globalThis fallback,
 # so it is unnecessary in the browsers/runtimes VS Code supports.
 es5-ext/**
+
+# CI-339: only what the speech detector of Agent Central loads (speechSentences.ts)
+onnxruntime-web/**
+!onnxruntime-web/package.json
+!onnxruntime-web/dist/ort-wasm-simd-threaded.mjs
+!onnxruntime-web/dist/ort-wasm-simd-threaded.wasm
+@ricky0123/vad-web/**
+!@ricky0123/vad-web/package.json
+!@ricky0123/vad-web/dist/bundle.min.js
+!@ricky0123/vad-web/dist/bundle.min.js.LICENSE.txt
+!@ricky0123/vad-web/dist/vad.worklet.bundle.min.js
+!@ricky0123/vad-web/dist/silero_vad_v6.onnx
+onnxruntime-common/**
