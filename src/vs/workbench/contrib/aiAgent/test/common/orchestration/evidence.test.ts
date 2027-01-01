@@ -5,6 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { bothOf, evidenceFor, evidenceText, ILookCall, lookedAt, mostlyIn, NOT_SAME, SAME_IN_BOTH, SAME_OUTPUT, saysTheSame, textsNamed } from '../../../common/orchestration/evidence.js';
+import { hasToPass } from '../../../common/orchestration/lookCalls.js';
 
 suite('AI-85 a verdict is shown by a line of a call', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -77,6 +78,31 @@ suite('AI-85 a verdict is shown by a line of a call', () => {
 		assert.strictEqual(evidenceFor(shown, [RUN, READ], { isFact: false }), 'call 2 only reads, and this is about what the work does: it has to run in a call of yours');
 		assert.deepStrictEqual([found('+*.log', 'out\n+*.log\nx'), found('.log', 'out\n+*.log\nx'), found('PASS', 'a: 1\nPASS')], ['+*.log', 'bare', 'bare'], 'one word, when it is a whole line');
 		assert.deepStrictEqual(nameOf(evidenceFor(shown, [RUN, READ], { isFact: true })), [2, '{ "pausedHeld": true, "moves": true }']);
+	});
+
+	test('AI-133 a command that was stopped: the whole lines it had printed for a case are true, and nothing else', () => {
+		const out = 'case 1.1: 2000g -> 2\ncase 1.2: 500g -> 0.5\nP2 is taken in.\ncase 1.3: 2500g -> 2';
+		const more = { failed: 'it was stopped after 120 seconds', isPart: true };
+		const of = (id: string, quote: string, what = 'node /tmp/p.mjs; node src/cli.js', o: Partial<ILookCall> = more, isRight = true) => nameOf(evidenceFor({ call: 4, quote }, [callOf(4, what, `Stopped after 120 seconds.\n${out}`, o)], { isFact: false, isRight, of: id }));
+		assert.deepStrictEqual([of('1.1', 'case 1.1: 2000g -> 2'), of('1.2', '500g -> 0.5')], [[4, 'case 1.1: 2000g -> 2'], [4, 'case 1.2: 500g -> 0.5']]);
+		const not = [
+			of('1.3', 'case 1.3: 2500g -> 2'), // the last one may be cut
+			of('1.2', 'P2 is taken in.'), of('1.2', 'case 1.1: 2000g -> 2'), // of no case, of another one
+			of('1.1', 'case 1.1: 2000g -> 2', `printf 'case 1.1: 2000g -> 2\\n'; node src/cli.js`), // the command says it itself
+			of('1.1', 'case 1.1: 2000g -> 2', 'npm test', { failed: more.failed }) // a test has to come to its end
+		];
+		assert.deepStrictEqual(not.map(n => typeof n), not.map(() => 'string'));
+		assert.match(String(not[0]), /^this line of call 4 does not show it: it was stopped after 120 seconds\. Of a command that was stopped only a whole line with the number of this case [^]*do not run it a third time/);
+		assert.match(String(not.at(-1)), /^call 4 shows nothing: it was stopped after 120 seconds$/);
+		// (what is wrong is shown as before)
+		assert.deepStrictEqual(of('1.3', 'case 1.3: 2500g -> 2', undefined, undefined, false), [4, 'case 1.3: 2500g -> 2']);
+	});
+
+	test('AI-133 which commands have to come to their end', () => {
+		const request = 'When you are done, node abnahme.js runs through. The program is src/cli.js.';
+		const yes = ['npm test', 'node --test', 'node check/accept.cjs', 'node scripts/reader_material_check.ts dark', 'cd /w && node abnahme.js | tail -3', 'python3 -m pytest -q'];
+		const no = ['node src/cli.js add 3', 'node /tmp/check.mjs', `node -e "console.log('case 1.1: ' + 1)"`, 'cat check/cases.json'];
+		assert.deepStrictEqual([yes, no].map(all => all.map(c => hasToPass(c, request))), [yes.map(() => true), no.map(() => false)]);
 	});
 
 	test('nothing is shown by a value without a name, by no line, by a line that stands nowhere, or by a call that was stopped', () => {

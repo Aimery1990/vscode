@@ -30,6 +30,8 @@ export interface ILookCall {
 	readonly old?: string;
 	/** Why nothing of it counts: it was stopped, it did not run. */
 	readonly failed?: string;
+	/** AI-133: it was stopped in the middle, and no test or check that has to pass ran in it: the whole lines it had printed for a case are true. */
+	readonly isPart?: boolean;
 	/** It changed files of the project, or built some. */
 	readonly changes?: boolean;
 	readonly code?: number;
@@ -439,6 +441,18 @@ function saysNoAfter(quote: string, lines: string, out: string): boolean {
 	});
 }
 
+/**
+ * AI-133: whether a command that was stopped had printed these lines for the case, whole, before that. The last line may be cut,
+ * and a line without the number of the case may be about what never came. (Seen in a real run: 16 results stood there, a later
+ * step of the same command did not end, and all 16 cases were not checked.)
+ */
+function printedBeforeStop(lines: string, call: ILookCall, out: string, of: string | undefined): boolean {
+	const all = out.trimEnd().split('\n').slice(0, -1).map(squash);
+	const said = lines.split('\n').map(squash).filter(l => l);
+	return !!call.isPart && of !== undefined && said.length > 0 && CASE_HEAD.exec(said[0])?.[1] === of && said.every(l => all.includes(l) && !squash(call.what).includes(l));
+}
+const ONLY_WHOLE = 'Of a command that was stopped only a whole line with the number of this case shows that it is right, and never one of a test or a check that has to pass. Run the step that did not end once more, alone. When it does not end then either, say so and do not run it a third time: it is "wrong" when the work does not end, and "not_tried" when your own script does not';
+
 /** That it does not come to an end shows something only when it had some time. */
 const STOPPED_HEAD = /^Stopped after \d+ seconds\.$/;
 const ENOUGH_SECONDS = 60;
@@ -482,14 +496,14 @@ export function evidenceFor(shown: IShown | undefined, calls: readonly ILookCall
 	const quote = said.replace(OF_ANYAGENT, line => calls.some(c => c.text.includes(line.trim())) ? line : '').trim();
 	const isFact = (c: ILookCall) => o.isFact || !!o.texts?.some(t => c.what.includes(t));
 	// (that it does not come to an end, and what came out until then, can be what is wrong)
-	const whyNot = (c: ILookCall) => c.failed && !(c.picture !== undefined ? isFact(c) : c.isCommand && !o.isRight) ? `call ${c.no} shows nothing: ${c.failed}` : !c.runs && !isFact(c) ? `call ${c.no} only reads, and this is about what the work does: it has to run in a call of yours` : undefined;
+	const whyNot = (c: ILookCall, lines?: string, out = '') => c.failed && !(c.picture !== undefined ? isFact(c) : c.isCommand && (!o.isRight || lines !== undefined && printedBeforeStop(lines, c, out, o.of))) ? c.isPart ? `this line of call ${c.no} does not show it: ${c.failed}. ${ONLY_WHOLE}` : `call ${c.no} shows nothing: ${c.failed}` : !c.runs && !isFact(c) ? `call ${c.no} only reads, and this is about what the work does: it has to run in a call of yours` : undefined;
 	if (named?.picture !== undefined && quote) {
 		// (what is to be seen in a picture stands in no text)
 		return whyNot(named) ?? { call: named, quote };
 	}
 	const notShown = (call: ILookCall, line: string, lines: string, out: string) => isOwn(lines, call, out) ? isHeadOnly(lines, out, o.of) ? ONLY_HEAD : 'the line stands in the command itself: nothing ran for it'
 		: o.isRight && (!SAYS_NO.test(line) && SAYS_NO.test(lines) || saysNoAfter(line, lines, out)) ? `the line says that something went wrong: "${oneLine(lines, 200)}"`
-			: whyNot(call) ?? (STOPPED_HEAD.test(lines) && (call.seconds ?? 0) < ENOUGH_SECONDS ? `call ${call.no} had only ${call.seconds} seconds: that says nothing. Give it more` : !isFact(call) && wasThere(lines, call, out) ? `the line comes out of ${call.had!.from}, and that was there before call ${call.no}: it does not show what the work does now` : undefined);
+			: whyNot(call, lines, out) ?? (STOPPED_HEAD.test(lines) && (call.seconds ?? 0) < ENOUGH_SECONDS ? `call ${call.no} had only ${call.seconds} seconds: that says nothing. Give it more` : !isFact(call) && wasThere(lines, call, out) ? `the line comes out of ${call.had!.from}, and that was there before call ${call.no}: it does not show what the work does now` : undefined);
 	let why: string | undefined;
 	for (const call of order.filter(c => c.picture === undefined)) {
 		const line = quote || o.printed?.(call);
