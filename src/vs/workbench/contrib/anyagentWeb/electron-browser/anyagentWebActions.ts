@@ -52,8 +52,8 @@ import { isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from
 import { recordTicketFieldChanges, touchTicketLastUpdated, writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
-import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
-import { IWebAudioPath, looksLikeAudio, WEB_AUDIO_FOLDER, webAudioFileRefusal, webAudioPiece } from '../common/anyagentWebAudio.js';
+import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { IWebAudioPath, looksLikeAudio, parseTemplateSound, ttsFieldsOf, WEB_AUDIO_FOLDER, webAudioFileRefusal, webAudioPiece } from '../common/anyagentWebAudio.js';
 import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
 import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
 import { IAiAgentRunRecord, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
@@ -939,6 +939,42 @@ export class AnyAgentWebActions {
 			data: encodeBase64(bytes)
 		};
 	}
+
+	/** CI-336: one piece of the sound the template's Audio / TTS card was saved with (the desktop card plays it when the ticket has none of its own). */
+	async ttsTemplateAudio(workspaceId: string, ticketId: string, cardId: string, offset: number): Promise<unknown> {
+		const key = [workspaceId, ticketId, cardId].join('\n');
+		let sound = offset > 0 && this.templateSound?.key === key ? this.templateSound : undefined;
+		if (!sound) {
+			const t = await this.find(workspaceId, ticketId);
+			const ticket = await this.runtime.getTicket(t.workspaceUri, t.folder.toString());
+			if (!ticket.success) {
+				throw new Error(`Ticket ${t.ticketId} could not be read on the computer. Original error: ${ticket.error || 'unknown'}`);
+			}
+			const field = ttsFieldsOf({ schema_definition: ticket.schema }).find(f => String(f.id || f.label || '') === cardId);
+			const found = parseTemplateSound(field?.ttsAudioDataUrl);
+			if (!found) {
+				throw new Error(`The sound of this card was not found on the computer. Make the sound again on the computer.`);
+			}
+			const bytes = decodeBase64(found.base64);
+			const refused = webAudioFileRefusal(found.name, { folderIsLink: false, folderIsDirectory: true, isLink: false, isFile: true, size: bytes.byteLength });
+			if (refused || !looksLikeAudio(bytes.buffer.subarray(0, 16))) {
+				throw new Error(refused ?? 'The sound saved in the template is not a sound file, so it is not sent to the web.');
+			}
+			sound = { key, name: found.name, mime: found.mime, bytes };
+		}
+		const piece = webAudioPiece(sound.bytes.byteLength, offset);
+		if (!piece.ok) {
+			throw new Error(piece.error);
+		}
+		// kept only until its last piece is sent
+		this.templateSound = piece.value.done ? undefined : sound;
+		return {
+			workspace_id: workspaceId, ticket_id: ticketId, card_id: cardId, name: sound.name, mime: sound.mime, size: sound.bytes.byteLength,
+			offset: piece.value.offset, length: piece.value.length, done: piece.value.done,
+			data: encodeBase64(sound.bytes.slice(piece.value.offset, piece.value.offset + piece.value.length))
+		};
+	}
+	private templateSound: { readonly key: string; readonly name: string; readonly mime: string; readonly bytes: VSBuffer } | undefined;
 
 	/** UI-168: this computer's date and time zone (the web's "Today" / "Tomorrow" and the time zone note). */
 	private clockForWeb(): { today: string; tomorrow: string; time_zone: string } {

@@ -164,6 +164,39 @@ export function looksLikeAudio(head: Uint8Array): boolean {
 	return false;
 }
 
+/** CI-336: the sound a template's card was saved with (`data:audio/wav;base64,...`), for tickets that made none of their own. */
+export function parseTemplateSound(raw: unknown): { readonly name: string; readonly mime: string; readonly base64: string } | undefined {
+	const m = typeof raw === 'string' ? /^data:audio\/([a-z0-9.+-]{1,40})(?:;[\w=.+-]+)*;base64,/i.exec(raw.slice(0, 200)) : null;
+	if (!m) {
+		return undefined;
+	}
+	const type = m[1].toLowerCase();
+	const ending = ({ mpeg: 'mp3', 'x-wav': 'wav', wave: 'wav', mp4: 'm4a', 'x-m4a': 'm4a' } as Record<string, string>)[type] ?? type;
+	const mime = Object.hasOwn(WEB_AUDIO_TYPES, ending) ? WEB_AUDIO_TYPES[ending] : undefined;
+	return mime ? { name: `sound.${ending}`, mime, base64: (raw as string).slice(m[0].length) } : undefined;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** The Audio / TTS cards of a getTicket answer. */
+export function ttsFieldsOf(ticket: Record<string, unknown>): Record<string, unknown>[] {
+	const schema = ticket.schema_definition;
+	return (isRecord(schema) && Array.isArray(schema.fields) ? schema.fields : []).filter(isRecord).filter(f => String(f.type ?? '').toLowerCase() === 'tts');
+}
+
+/**
+ * CI-336: marks the cards that have the template's sound (`ttsTemplateSound`). The sound itself is left out of the
+ * answer (it may be megabytes); the page asks for it with `tts.audio` and the card's id.
+ */
+export function markTemplateSounds(ticket: Record<string, unknown>, whole: Record<string, unknown>): void {
+	const withSound = new Set(ttsFieldsOf(whole).filter(f => parseTemplateSound(f.ttsAudioDataUrl)).map(f => String(f.id || f.label || '')));
+	for (const f of ttsFieldsOf(ticket)) {
+		if (withSound.has(String(f.id || f.label || ''))) {
+			f.ttsTemplateSound = true;
+		}
+	}
+}
+
 /** The piece [offset, offset + length) to read, or why the offset is wrong. */
 export function webAudioPiece(size: number, offset: number): WebAudioCheck<{ readonly offset: number; readonly length: number; readonly done: boolean }> {
 	if (offset >= size) {

@@ -623,6 +623,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.actions().scheduleGet(plan.workspaceId, plan.ticketId) };
 			case 'scheduleSet':
 				return { ok: true, result: await this.actions().scheduleSet(plan.workspaceId, plan.ticketId, plan.cardId, plan.config) };
+			case 'ttsTemplateAudio':
+				return { ok: true, result: await this.actions().ttsTemplateAudio(plan.workspaceId, plan.ticketId, plan.cardId, plan.offset) };
 			case 'ttsAudio':
 				return { ok: true, result: await this.actions().ttsAudio(plan.workspaceId, plan.ticketId, plan.audio, plan.offset) };
 			case 'runCard':
