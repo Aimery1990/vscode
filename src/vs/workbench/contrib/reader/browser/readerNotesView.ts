@@ -10,7 +10,7 @@ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.j
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IReaderSelectionContext } from './readerDocumentView.js';
-import { IReaderNoteEntry, readNoteChildren, readNoteBodyText, splitMyNotesSection } from '../common/readerNotes.js';
+import { IReaderNoteEntry, noteBodySections, noteCardText, readNoteChildren, readNoteBodyText, splitMyNotesSection } from '../common/readerNotes.js';
 import { IReaderAudioClip } from '../common/reader.js';
 import { ReaderAudioPlayer } from './readerTts.js';
 import { readerReadings } from './readerReadings.js';
@@ -25,6 +25,8 @@ export {
 	firstExcerptLine,
 	firstNonEmptyLine,
 	headingTitleOf,
+	noteBodySections,
+	noteCardText,
 	pageMentionIn,
 	parseNoteMeta,
 	parseTicketMetaFields,
@@ -37,7 +39,7 @@ export {
 	splitMyNotesSection,
 	stripTicketFrontMatter
 } from '../common/readerNotes.js';
-export type { IReaderNoteEntry, IParsedNoteMeta, IReaderNoteFileService } from '../common/readerNotes.js';
+export type { IReaderNoteEntry, IParsedNoteMeta, IReaderNoteFileService, INoteBodySections } from '../common/readerNotes.js';
 
 /**
  * UI-178 Reader / DEMOW-0159 (Notes cards): the right column's upper half — the Notes of this ticket. It is ONE
@@ -91,6 +93,24 @@ interface INotesListState {
 }
 const notesListStates = new Map<string, INotesListState>();
 
+/**
+ * DEMOW-0159 (item 2): the cards the user opened, by card id. A click on a card is the ONLY thing that opens or
+ * folds one; every render rebuilds the cards, so the open state is kept here and put back on the cards a render
+ * builds — an expanded card stays expanded when the list is drawn again (a Read aloud, a card-value save, a Source
+ * click that refreshes the notes).
+ */
+const notesOpenStates = new Map<string, Set<string>>();
+
+/** The open-card set of one card (created on first use). */
+function openCardsFor(cardId: string): Set<string> {
+	let set = notesOpenStates.get(cardId);
+	if (!set) {
+		set = new Set();
+		notesOpenStates.set(cardId, set);
+	}
+	return set;
+}
+
 export class ReaderNotesView extends Disposable {
 
 	private readonly element: HTMLElement;
@@ -107,6 +127,23 @@ export class ReaderNotesView extends Disposable {
 	/** DEMOW-0159: the scroll position the last render chose; every card body that finishes loading puts the list
 	 *  back to it (the list grows while the bodies fill in, and a scroll set too early is clamped). */
 	private pendingTop: number | undefined;
+	/** DEMOW-0159 (item 1): the last card that arrived in the current render (a note just made, a voice just read):
+	 *  the card the list keeps fully in view while the card's content is still growing (the note bodies load one by
+	 *  one, a voice card grows when its audio loads). */
+	private freshTarget: HTMLElement | undefined;
+	/** DEMOW-0159 (item 1): the key of the card that just arrived, kept across re-draws: a re-draw rebuilds every
+	 *  card, so the fresh card of the render before is found again by its key and stays the card the list keeps in
+	 *  view while its content grows (the watch of {@link keepFreshInView} re-arms on every render that still shows it). */
+	private freshKey: string | undefined;
+	/** DEMOW-0159 (item 1): until when the keep-fresh-in-view watch corrects the scroll (a re-draw extends it). */
+	private freshUntil = 0;
+	/** DEMOW-0159: the keys of the cards of the current render (the kept place of this card is saved with them). */
+	private lastKeys: readonly string[] = [];
+	/** DEMOW-0159 (item 1): the handle of the keep-fresh-in-view watch (undefined: no watch runs). */
+	private freshWatch: number | undefined;
+	/** DEMOW-0159 (item 2): the cards the user opened (a click on the card is the only thing that changes it); a
+	 *  render rebuilds the cards and puts the open state back on them. Shared by the views of one card. */
+	private readonly openCards: Set<string>;
 	/** DEMOW-0149: true once dispose() ran (a refresh that is still reading then draws nothing). */
 	private disposed = false;
 	/** DEMOW-0159 item 5: true once the Note children of this ticket were read. A render before that shows the voice
@@ -122,6 +159,9 @@ export class ReaderNotesView extends Disposable {
 	constructor(parent: HTMLElement, options: IReaderNotesViewOptions) {
 		super();
 		this.options = options;
+		// DEMOW-0159 (item 2): the open cards of this card are shared by every view of it (a re-draw builds a new
+		// view; the cards the user opened stay open). A view without a card id keeps its own set.
+		this.openCards = options.cardId ? openCardsFor(options.cardId) : new Set<string>();
 		this.element = append(parent, $('div.reader-notes-view'));
 		this.element.style.display = 'flex';
 		this.element.style.flexDirection = 'column';
@@ -196,6 +236,11 @@ export class ReaderNotesView extends Disposable {
 	/** DEMOW-0149: the view is gone (the card was disposed): a refresh that is still reading draws nothing. */
 	override dispose(): void {
 		this.disposed = true;
+		// the keep-fresh-in-view watch stops with the view (DEMOW-0159 item 1)
+		if (this.freshWatch !== undefined) {
+			mainWindow.clearTimeout(this.freshWatch);
+			this.freshWatch = undefined;
+		}
 		// the voice cards hand their living readings over (the sound goes on in the page until the next card
 		// takes it), then go down themselves
 		for (const player of this.audioPlayers) {
@@ -242,6 +287,9 @@ export class ReaderNotesView extends Disposable {
 		// stable, so cards with the same time keep the order above (notes first, then clips).
 		items.sort((a, b) => a.time - b.time);
 		if (items.length === 0) {
+			this.lastKeys = [];
+			this.freshTarget = undefined;
+			this.freshKey = undefined;
 			append(this.listHost, $('div.reader-notes-empty', undefined, 'No notes yet. Select text in the document and choose Make note.')).style.fontSize = '11px';
 			if (this.options.cardId && this.notesRead) {
 				notesListStates.set(this.options.cardId, { keys: [], top: 0 });
@@ -258,36 +306,58 @@ export class ReaderNotesView extends Disposable {
 		// drew itself again, so a per-view set would call every card new and scroll the list to its end.
 		const added = new Set(keys.filter(k => !savedState || !savedState.keys.includes(k)));
 		const fresh: HTMLElement[] = [];
+		const built: Array<{ key: string; card: HTMLElement }> = [];
 		for (const item of items) {
 			const card = item.kind === 'note'
 				? this.buildNoteCard(item.note!)
 				: this.buildAudioCard(item.clip!);
 			const key = item.kind === 'note' ? `note:${item.note!.id}` : clipKey(item.clip!);
+			built.push({ key, card });
 			// DEMOW-0159: the card states its kind and the time it was made on itself (a real check in the running
 			// app can read the order and the times from the DOM)
 			card.setAttribute('data-reader-card-kind', item.kind);
 			card.setAttribute('data-reader-card-time', String(item.time));
+			// DEMOW-0159 (item 2): a card the user opened stays open when the list is drawn again (only a click on
+			// the card folds or opens it)
+			if (this.openCards.has(key)) {
+				card.classList.add('reader-note-card-open');
+			}
 			if (added.has(key)) {
 				this.knownKeys.add(key);
 				fresh.push(card);
 			}
 		}
+		this.lastKeys = keys;
 		// DEMOW-0159 item 5: a re-draw of the same cards (a card-value save, a Source click) leaves the list where
 		// the user left it. DEMOW-0159 item 3: a card that is new (a note just made, a voice just read) appears at
 		// the bottom and is scrolled to where it is visible; a re-draw with no new card stands where the user left it.
+		// DEMOW-0159 (item 1): the card that just arrived is kept fully in view while its content is still growing
+		// (the note bodies load one by one, a voice card grows when its audio loads): every place the card grows
+		// scrolls it into view again (see scrollFreshIntoView). A re-draw rebuilds every card, so the card that just
+		// arrived is found again by its key and stays the fresh card of this render (its content keeps growing while
+		// the re-draw runs).
+		if (fresh.length) {
+			this.freshKey = keys[keys.length - 1];
+		}
+		this.freshTarget = this.freshKey ? built.find(b => b.key === this.freshKey)?.card : undefined;
+		if (!this.freshTarget) {
+			this.freshKey = undefined;
+		}
 		if (!this.notesRead) {
 			// the notes are still on their way: the list keeps the place it stands at (its top on a card that just
 			// opened) and the kept place of this card is left as it was
 			this.pendingTop = this.listHost.scrollTop;
-		} else if (isRedraw) {
+		} else if (isRedraw && !this.freshTarget) {
 			this.listHost.scrollTop = savedState!.top;
-		} else if (fresh.length) {
-			const last = fresh[fresh.length - 1];
-			if (typeof last.scrollIntoView === 'function') {
-				last.scrollIntoView({ block: 'nearest' });
-			}
-		} else if (boxTop !== undefined) {
+		} else if (boxTop !== undefined && !this.freshTarget) {
 			this.listHost.scrollTop = boxTop;
+		}
+		// DEMOW-0159 (item 1): while the list shows the card that just arrived, it is put fully in view when it is
+		// not (a re-draw rebuilds the cards, so the scroll of the render before is gone with them) and the watch of
+		// keepFreshInView keeps it there while its content grows (the watch is re-armed on every render that shows it).
+		if (this.freshTarget) {
+			this.scrollFreshIntoView();
+			this.keepFreshInView();
 		}
 		if (this.options.cardId && this.notesRead) {
 			notesListStates.set(this.options.cardId, { keys, top: this.listHost.scrollTop });
@@ -298,10 +368,78 @@ export class ReaderNotesView extends Disposable {
 		this.pendingTop = this.listHost.scrollTop;
 	}
 
+	/**
+	 * DEMOW-0159 (item 1): puts the card that just arrived (the last new card of the current render) fully in view,
+	 * also while its content is still growing — a note body that finishes loading, a voice card whose audio loads
+	 * and shows its playback line — so the whole new card stays visible. The place the scroll lands on becomes the
+	 * kept place of this card (the list stands where the new card is, however tall the card grew). A short keep
+	 * follows (see keepFreshInView): a re-draw after the arrival must not scroll the new card out of view again.
+	 */
+	private scrollFreshIntoView(): void {
+		const target = this.freshTarget;
+		if (this.disposed || !target || !target.isConnected) {
+			return; // nothing arrived, or the render is gone
+		}
+		const list = this.listHost;
+		const lr = list.getBoundingClientRect();
+		const r = target.getBoundingClientRect();
+		if (r.height > 0 && r.top >= lr.top - 1 && r.bottom <= lr.bottom + 1) {
+			// the new card is fully in view already: the list stands where it stands
+			this.pendingTop = list.scrollTop;
+			return;
+		}
+		// the new card is put at the BOTTOM of the list: its bottom sits on the bottom edge of the list, so the
+		// whole card is in view, also when it grows while it is scrolled to (a growing card grows downward and its
+		// bottom follows). The position is set by hand: a scrollIntoView on the card can scroll an ancestor box of
+		// the list instead of the list itself, which would leave the card out of view.
+		list.scrollTop += r.bottom - lr.bottom;
+		this.pendingTop = list.scrollTop;
+		if (this.options.cardId && this.notesRead) {
+			notesListStates.set(this.options.cardId, { keys: this.lastKeys, top: list.scrollTop });
+		}
+		this.keepFreshInView();
+	}
+
+	/** DEMOW-0159 (item 1): keeps the new card in view for a short while after it arrived: the list is re-drawn
+	 *  several times while a reading is made (a card-value save) and a re-draw can put the new card out of view
+	 *  again; every frame of this window puts it back, so the whole new card stays visible until the reading is
+	 *  done. The window ends on its own and only while this view is alive. */
+	private keepFreshInView(): void {
+		// a reading is made in a few seconds; six seconds of watch cover it with slack, and every render that still
+		// shows the fresh card extends the window (a re-draw rebuilds the cards and can move the list away from it)
+		this.freshUntil = Math.max(this.freshUntil, Date.now() + 6000);
+		if (this.freshWatch !== undefined) {
+			return; // the watch runs already; it reads freshUntil on every tick
+		}
+		const tick = () => {
+			if (this.disposed) {
+				return; // the card is gone: the watch ends with it
+			}
+			const target = this.freshTarget;
+			if (!target || !target.isConnected || Date.now() > this.freshUntil) {
+				this.freshWatch = undefined;
+				return;
+			}
+			const list = this.listHost;
+			const lr = list.getBoundingClientRect();
+			const r = target.getBoundingClientRect();
+			if (r.height === 0 || r.top < lr.top - 1 || r.bottom > lr.bottom + 1) {
+				// the new card is not (fully) in the list any more: put it back at the bottom of the list
+				list.scrollTop += r.bottom - lr.bottom;
+				this.pendingTop = list.scrollTop;
+				if (this.options.cardId && this.notesRead) {
+					notesListStates.set(this.options.cardId, { keys: this.lastKeys, top: list.scrollTop });
+				}
+			}
+			this.freshWatch = mainWindow.setTimeout(tick, 100);
+		};
+		this.freshWatch = mainWindow.setTimeout(tick, 100);
+	}
+
 	/** One plain note card: the note's own text, a Source button top right, a click expands it in place. */
 	private buildNoteCard(note: IReaderNoteEntry): HTMLElement {
 		const card = append(this.listHost, $('div.reader-note-card', { 'data-reader-note': note.id }));
-		this.decorateCard(card);
+		this.decorateCard(card, `note:${note.id}`);
 		if (note.source) {
 			const source = append(card, this.makeSourceButton(note.source, note.page));
 			this.listDisposables.add(addDisposableListener(source, EventType.CLICK, e => {
@@ -323,12 +461,18 @@ export class ReaderNotesView extends Disposable {
 				return;
 			}
 			const split = splitMyNotesSection(read || note.excerpt || '(empty note)');
-			body.textContent = split.main || note.excerpt || '(empty note)';
-			if (split.myNotes) {
+			// DEMOW-0159 (items 6 and 7): the card shows the quote without its `>` prefix (it starts at the left
+			// edge) and without the `(Source: ...)` line (the Source button's tooltip says the source alone); the
+			// note FILE keeps its text exactly as written.
+			body.textContent = noteCardText(split.main) || note.excerpt || '(empty note)';
+			const myNotesText = split.myNotes ? noteCardText(split.myNotes) : '';
+			if (myNotesText) {
 				append(myNotes, $('div.reader-note-card-mynotes-title', undefined, 'My notes'));
-				append(myNotes, $('div.reader-note-card-mynotes-body', undefined, split.myNotes));
+				append(myNotes, $('div.reader-note-card-mynotes-body', undefined, myNotesText));
 			}
-			// DEMOW-0159: the body filled in, the list grew; put it back to the place the render chose
+			// DEMOW-0159: the body filled in, the list grew; the card that just arrived stays fully in view and
+			// the list stands where the render chose it
+			this.scrollFreshIntoView();
 			if (this.pendingTop !== undefined) {
 				this.listHost.scrollTop = this.pendingTop;
 			}
@@ -343,10 +487,12 @@ export class ReaderNotesView extends Disposable {
 		const player = new ReaderAudioPlayer(this.listHost, clip, this.options.fileService, this.options.cardId);
 		player.domNode.classList.add('reader-note-card', 'reader-audio-card');
 		this.audioPlayers.push(player);
-		this.decorateCard(player.domNode);
+		this.decorateCard(player.domNode, clipKey(clip));
 		if (clip.source) {
 			const source = this.makeSourceButton(clip.source, clip.page);
-			player.actions.insertBefore(source, player.actions.firstChild ?? null);
+			// DEMOW-0159 (item 8): the two buttons stand together at the top right of the card — the play button
+			// first, the Source button right next to it (the button row is right-aligned, media/reader.css)
+			player.actions.append(source);
 			this.listDisposables.add(addDisposableListener(source, EventType.CLICK, e => {
 				e.stopPropagation(); // the Source button does not expand or fold the card (item 5)
 				this.options.onSourceClick?.({ fileName: clip.source, page: clip.page, text: clip.text });
@@ -361,19 +507,74 @@ export class ReaderNotesView extends Disposable {
 			this.options.log?.(`[Reader] row draw: ${clip.fileName} ${draw}`);
 			player.adoptAudio(reading.audio, reading);
 		}
-		void player.load(this.options.ticketFolder, draw === 'autoplay');
+		// DEMOW-0159 (item 5): the note of this reading (the Note ticket the read aloud made, hidden as its own
+		// card) is shown AS PART OF the voice card: an "Add to note" answer and the user's own words under
+		// `## My notes`, below the spoken text and only while the card is expanded. A note without either adds
+		// nothing (no "My notes" title is drawn at all).
+		const note = this.noteEntryForClip(clip);
+		if (note) {
+			const sectionsBox = append(player.domNode, $('div.reader-note-card-mynotes'));
+			void (async () => {
+				const read = await readNoteBodyText(note, this.options.fileService).catch(() => '');
+				if (this.disposed || !player.domNode.isConnected) {
+					return;
+				}
+				const sections = noteBodySections(read);
+				if (sections.answer) {
+					append(sectionsBox, $('div.reader-note-card-mynotes-title', undefined, 'Answer from the chat'));
+					append(sectionsBox, $('div.reader-note-card-mynotes-body', undefined, sections.answer));
+				}
+				if (sections.myNotes) {
+					append(sectionsBox, $('div.reader-note-card-mynotes-title', undefined, 'My notes'));
+					append(sectionsBox, $('div.reader-note-card-mynotes-body', undefined, sections.myNotes));
+				}
+				if (sectionsBox.childElementCount === 0) {
+					sectionsBox.remove(); // the note has nothing to show: no section, no title
+				}
+				// the card grew while it is expanded; a card that just arrived stays fully in view
+				this.scrollFreshIntoView();
+			})();
+		}
+		void player.load(this.options.ticketFolder, draw === 'autoplay').then(() => { this.scrollFreshIntoView(); });
 		return player.domNode;
+	}
+
+	/**
+	 * DEMOW-0159 (item 5): the note a voice card belongs to, from the clip's `noteTicket` (the Note child ticket
+	 * the read aloud made): one of the notes of the list when the list holds it (matched by id or folder), else
+	 * the note folder itself (the clip carries the note's id or folder URI), read with the same reader the list
+	 * uses. `undefined` when the clip has no note.
+	 */
+	private noteEntryForClip(clip: IReaderAudioClip): IReaderNoteEntry | undefined {
+		const ticket = (clip.noteTicket ?? '').trim();
+		if (!ticket) {
+			return undefined;
+		}
+		const listed = this.notes.find(n => n.id === ticket || n.uri.toString() === ticket || n.uri.path === ticket || n.uri.path.endsWith(`/${ticket}`));
+		if (listed) {
+			return listed;
+		}
+		// the clip carries the note's folder as a URI (what the conversion service returned) or as a bare id
+		const uri = /^[a-z][a-z0-9+.-]*:\/\//i.test(ticket) ? URI.parse(ticket) : URI.joinPath(this.options.ticketFolder, ticket);
+		return { uri, id: uri.path.split('/').pop() ?? ticket, title: '', excerpt: '' };
 	}
 
 	/** The shared card behaviour: a click expands / folds it in place (a selection in the card does not), a
 	 *  right-click opens the Reader menu on the selection (B8: Ask AI, Make note, Read aloud, Make ticket). */
-	private decorateCard(card: HTMLElement): void {
+	private decorateCard(card: HTMLElement, key: string): void {
 		this.listDisposables.add(addDisposableListener(card, EventType.CLICK, () => {
 			// item 4: a mouse selection in the card does not expand or fold it
 			if (selectionTextIn(card)) {
 				return;
 			}
-			card.classList.toggle('reader-note-card-open');
+			// DEMOW-0159 (item 2): only a click on the card opens or folds it, and the state is kept (the render
+			// rebuilds the cards and puts the open state back on them)
+			const open = card.classList.toggle('reader-note-card-open');
+			if (open) {
+				this.openCards.add(key);
+			} else {
+				this.openCards.delete(key);
+			}
 		}));
 		this.listDisposables.add(addDisposableListener(card, EventType.CONTEXT_MENU, e => {
 			const selection = selectionTextIn(card) || firstLineTextIn(card);

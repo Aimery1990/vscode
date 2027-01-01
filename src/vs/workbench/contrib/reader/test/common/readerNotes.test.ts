@@ -14,6 +14,8 @@ import {
 	parseTicketMetaFields,
 	firstExcerptLine,
 	firstNonEmptyLine,
+	noteBodySections,
+	noteCardText,
 	pageMentionIn,
 	sourceNameIn,
 	splitMyNotesSection,
@@ -216,6 +218,56 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(sourceNameIn('From fox.pdf, page 3\nand more'), 'fox.pdf');
 		// a body with no source names none
 		assert.strictEqual(sourceNameIn('just my own words'), undefined);
+	});
+
+	// DEMOW-0159 (Notes cards, items 6 and 7): what a card draws of the note body
+	test('noteCardText drops the > prefix and the standalone source line', () => {
+		const body = '> Plain line 40.\n> Plain line 41.\n\n(Source: c.txt)\n\n## My notes\n';
+		const shown = noteCardText(body);
+		assert.strictEqual(shown, 'Plain line 40.\nPlain line 41.\n\n## My notes', 'the quote starts at the left edge, the source line is out');
+		assert.ok(!shown.includes('>'), 'no > prefix is left');
+		assert.ok(!/c\.txt/.test(shown), 'the file name is not on the card');
+	});
+
+	test('noteCardText keeps the user words and an empty body stays empty', () => {
+		assert.strictEqual(noteCardText('My own words only'), 'My own words only');
+		assert.strictEqual(noteCardText('(Source: b.md)'), '', 'a body that is only the source line shows nothing');
+		assert.strictEqual(noteCardText(''), '');
+	});
+
+	// DEMOW-0159 (Notes cards, item 5): the sections a voice card shows of its note
+	test('noteBodySections finds the answer and the My notes words', () => {
+		const body = [
+			'> A second old recording with a note of its own.',
+			'(Source: book.pdf, page 4)',
+			'## My notes',
+			'Words I wrote under my reading.',
+			'(Source: book.pdf, page 4)'
+		].join('\n');
+		const sections = noteBodySections(body);
+		assert.strictEqual(sections.myNotes, 'Words I wrote under my reading.', 'the user words, without the source line');
+		assert.strictEqual(sections.answer, undefined, 'no answer section in this note');
+	});
+
+	test('noteBodySections finds an Add to note answer and an empty My notes section', () => {
+		const body = [
+			'> The quote',
+			'(Source: a.txt)',
+			'## Answer from the chat',
+			'',
+			'This is a local test answer from the fake service.',
+			'## My notes',
+			''
+		].join('\n');
+		const sections = noteBodySections(body);
+		assert.strictEqual(sections.answer, 'This is a local test answer from the fake service.');
+		assert.strictEqual(sections.myNotes, undefined, 'an empty My notes section has no words');
+	});
+
+	test('noteBodySections of a note without sections shows nothing', () => {
+		const sections = noteBodySections('> Only a quote\n(Source: a.txt)\n');
+		assert.strictEqual(sections.answer, undefined);
+		assert.strictEqual(sections.myNotes, undefined);
 	});
 
 	// --------------------------------------------------------------------------------------------

@@ -395,11 +395,19 @@
 	border-bottom: 1px solid var(--vscode-panel-border);
 }
 
+/* DEMOW-0159 (item 8): the two buttons of a voice card stand together at the TOP RIGHT of the card — the button
+ * row is right-aligned and the Source button sits in the row (it is not the absolute top-right corner button of a
+ * note card here), right next to the play button. Theme colours only (B9). */
 .reader-audio-head {
 	display: flex;
 	align-items: center;
+	justify-content: flex-end;
 	gap: 6px;
 	margin-bottom: 4px;
+}
+
+.reader-audio-card .reader-note-card-source {
+	position: static;
 }
 
 /* the spoken words of a voice card follow the card: three lines while folded, all of it while expanded */

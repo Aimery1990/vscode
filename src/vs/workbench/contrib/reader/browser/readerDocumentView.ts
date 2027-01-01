@@ -1050,10 +1050,57 @@ export class ReaderDocumentView extends Disposable {
 			return;
 		}
 		if (this.content?.isConnected) {
-			// Markdown and plain text: the first place the passage appears, centred in the scroll box
+			// Markdown and plain text: the first place the passage appears is scrolled to where it is visible —
+			// the passage itself, centred in the scroll box (a long file scrolled to its middle would leave the
+			// passage out of sight), DEMOW-0159 item 3
+			if (needle && this.scrollPassageIntoView(this.content, needle)) {
+				return;
+			}
 			const place = needle ? findPassageElement(this.content, needle) : undefined;
 			(place ?? this.content).scrollIntoView({ block: place ? 'center' : 'start' });
 		}
+	}
+
+	/**
+	 * DEMOW-0159 (item 3): true while the document on the left shows this file (a card's Source button opens the
+	 * file only when the document does not show it yet — a file that is shown stays put and only scrolls).
+	 */
+	isShowing(fileName: string): boolean {
+		const current = this.currentFileName();
+		return !!current && current.toLowerCase() === (fileName ?? '').trim().toLowerCase();
+	}
+
+	/**
+	 * DEMOW-0159 (item 3): scrolls the scroll box `root` so the passage (the normalized needle) is fully visible:
+	 * the first text node that holds it is found and the box is scrolled to put the passage's rectangle in the
+	 * middle of the box. `false` when no single text node holds the passage (the caller then falls back to
+	 * scrolling the whole element it found).
+	 */
+	private scrollPassageIntoView(root: HTMLElement, needle: string): boolean {
+		const doc = root.ownerDocument ?? mainWindow.document;
+		if (typeof doc?.createTreeWalker !== 'function' || typeof doc?.createRange !== 'function') {
+			return false; // no DOM measurement here: the caller falls back
+		}
+		const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+		let node: Node | null = walker.nextNode();
+		while (node) {
+			const text = node.textContent ?? '';
+			const at = text.toLowerCase().indexOf(needle);
+			if (at >= 0) {
+				const range = doc.createRange();
+				range.setStart(node, at);
+				range.setEnd(node, Math.min(text.length, at + needle.length));
+				const r = range.getBoundingClientRect();
+				const cr = root.getBoundingClientRect();
+				if (r.height > 0 && (r.top < cr.top + 20 || r.bottom > cr.bottom - 20)) {
+					// the passage is not fully in the box: scroll so its middle stands in the middle of the box
+					root.scrollTop += r.top - cr.top - (cr.height - r.height) / 2;
+				}
+				return true;
+			}
+			node = walker.nextNode();
+		}
+		return false;
 	}
 
 	private attachSelectionMenu(container: HTMLElement, place: IReaderSelectionContext['place']): void {

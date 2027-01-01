@@ -69,6 +69,64 @@ export function splitMyNotesSection(text: string): { main: string; myNotes?: str
 	return myNotes ? { main, myNotes } : { main };
 }
 
+/**
+ * DEMOW-0159 (Notes cards, items 6 and 7): the note body as a card shows it. The `>` prefix of a quote line is
+ * dropped (the card starts at the left edge) and a standalone `(Source: ...)` line is left out (the source lives in
+ * the Source button's tooltip alone). The note FILE keeps its text exactly as written; this is only what a card
+ * draws. Pure text, no DOM: the Node note tests drive it.
+ */
+export function noteCardText(text: string): string {
+	const out: string[] = [];
+	for (const line of (text ?? '').split(/\r?\n/)) {
+		const stripped = line.replace(/^\s*>\s?/, '');
+		if (/^\(Source:.*\)\s*$/.test(stripped.trim())) {
+			continue; // the source line: the Source button's tooltip says it instead
+		}
+		out.push(stripped);
+	}
+	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** What a note card shows of a body besides its quote: the sections a card draws below the text. */
+export interface INoteBodySections {
+	/** The text under an `## Answer from the chat` heading (an "Add to note" answer), when the body has one. */
+	readonly answer?: string;
+	/** The user's own words under a `## My notes` heading, when the body has some. */
+	readonly myNotes?: string;
+}
+
+/**
+ * DEMOW-0159 (Notes cards, item 5): the sections of a note body a voice card shows below the spoken text — the
+ * answer of the chat (`## Answer from the chat`, an "Add to note" answer) and the user's own words under
+ * `## My notes`. A section that is missing or empty is not in the result (the card draws no title for it). The
+ * section texts go through {@link noteCardText} (no `>` prefix, no source line). Pure text, no DOM.
+ */
+export function noteBodySections(text: string): INoteBodySections {
+	const lines = (text ?? '').split(/\r?\n/);
+	const parts: Record<'answer' | 'myNotes', string[]> = { answer: [], myNotes: [] };
+	let current: 'answer' | 'myNotes' | undefined;
+	for (const line of lines) {
+		const heading = line.trim().match(/^#{1,6}\s*(Answer from the chat|My notes)\s*$/i);
+		if (heading) {
+			current = heading[1].toLowerCase() === 'my notes' ? 'myNotes' : 'answer';
+			continue;
+		}
+		if (/^#{1,6}\s/.test(line.trim())) {
+			current = undefined; // any other heading ends the section
+			continue;
+		}
+		if (current) {
+			parts[current].push(line);
+		}
+	}
+	const result: { answer?: string; myNotes?: string } = {};
+	const answer = noteCardText(parts.answer.join('\n'));
+	const myNotes = noteCardText(parts.myNotes.join('\n'));
+	if (answer) { result.answer = answer; }
+	if (myNotes) { result.myNotes = myNotes; }
+	return result;
+}
+
 /** The meta fields read from a ticket file's real `- **Key**: value` lines. */
 export interface ITicketMetaFields {
 	readonly type?: string;

@@ -641,10 +641,11 @@ export class ReaderWidget extends Disposable {
 			this.documentView.showMissingFile(name);
 			return;
 		}
-		const shown = this.value.fileName;
 		void (async () => {
-			if (shown !== found.name) {
-				// another file is open: switch to the source file first, then scroll (item 5)
+			// DEMOW-0159 (item 4): the document opens the source file when it does not show it yet — also after
+			// the "file is gone" message (the message shows no file at all), so pressing the Source of a card whose
+			// file is there brings that file back with its passage, instead of leaving the message on the left
+			if (!this.documentView.isShowing(found.name)) {
 				this.fileSelect.value = found.name;
 				await this.openFile(found.name);
 			}
