@@ -71,20 +71,51 @@ export function splitMyNotesSection(text: string): { main: string; myNotes?: str
 
 /**
  * DEMOW-0159 (Notes cards, items 6 and 7): the note body as a card shows it. The `>` prefix of a quote line is
- * dropped (the card starts at the left edge) and a standalone `(Source: ...)` line is left out (the source lives in
- * the Source button's tooltip alone). The note FILE keeps its text exactly as written; this is only what a card
- * draws. Pure text, no DOM: the Node note tests drive it.
+ * dropped — every level of it, so a nested quote (`>> deeper`) also starts at the left edge, the card being plain
+ * text with no nesting to show — and a standalone `(Source: ...)` line is left out (the source lives in the Source
+ * button's tooltip alone). Lines inside a code block (``` or ~~~ fences) stay exactly as written: a `>` there is the
+ * user's own text, not a quote marker, and blank lines inside the block are not collapsed. The note FILE keeps its
+ * text exactly as written; this is only what a card draws. Pure text, no DOM: the Node note tests drive it.
  */
 export function noteCardText(text: string): string {
 	const out: string[] = [];
+	const inCode: boolean[] = []; // true: the line stands inside a code block (the fence markers themselves excluded)
+	let inFence = false;
 	for (const line of (text ?? '').split(/\r?\n/)) {
-		const stripped = line.replace(/^\s*>\s?/, '');
+		if (/^\s*(```|~~~)/.test(line)) {
+			inFence = !inFence;
+			out.push(line);
+			inCode.push(false);
+			continue;
+		}
+		if (inFence) {
+			out.push(line); // a code block: the user's words as written, no marker dropped
+			inCode.push(true);
+			continue;
+		}
+		const stripped = line.replace(/^\s*>+\s?/, '');
 		if (/^\(Source:.*\)\s*$/.test(stripped.trim())) {
 			continue; // the source line: the Source button's tooltip says it instead
 		}
 		out.push(stripped);
+		inCode.push(false);
 	}
-	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+	// collapse runs of blank lines outside code blocks (inside a block they stay as written)
+	const res: string[] = [];
+	let prevBlank = false;
+	for (let i = 0; i < out.length; i++) {
+		const blank = out[i].trim() === '';
+		if (!inCode[i] && blank) {
+			if (prevBlank) {
+				continue;
+			}
+			prevBlank = true;
+		} else {
+			prevBlank = false;
+		}
+		res.push(out[i]);
+	}
+	return res.join('\n').trim();
 }
 
 /** What a note card shows of a body besides its quote: the sections a card draws below the text. */
@@ -111,11 +142,9 @@ export function noteBodySections(text: string): INoteBodySections {
 			current = heading[1].toLowerCase() === 'my notes' ? 'myNotes' : 'answer';
 			continue;
 		}
-		if (/^#{1,6}\s/.test(line.trim())) {
-			current = undefined; // any other heading ends the section
-			continue;
-		}
 		if (current) {
+			// any other heading INSIDE a section (### Draft, ## More ...) belongs to that section: the card shows the
+			// section as the file writes it, sub-headings and their words included, up to the next section heading
 			parts[current].push(line);
 		}
 	}

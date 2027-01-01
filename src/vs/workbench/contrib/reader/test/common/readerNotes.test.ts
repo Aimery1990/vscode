@@ -235,6 +235,18 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(noteCardText(''), '');
 	});
 
+	test('noteCardText drops every level of a nested quote', () => {
+		assert.strictEqual(noteCardText('>> deeper'), 'deeper', 'a nested quote starts at the left edge too');
+		assert.strictEqual(noteCardText('>> nested\n> one\nplain'), 'nested\none\nplain');
+	});
+
+	test('noteCardText leaves a code block as written', () => {
+		const shown = noteCardText('```\n> ls -la\n\n\nx\n```\n> quote line');
+		assert.ok(shown.includes('> ls -la'), 'the > inside the code block is the user text and stays');
+		assert.ok(shown.includes('\n\n\nx\n'), 'blank lines inside the code block stay as written');
+		assert.ok(shown.endsWith('> quote line'.replace('> ', '')), 'the quote outside the block loses its prefix');
+	});
+
 	// DEMOW-0159 (Notes cards, item 5): the sections a voice card shows of its note
 	test('noteBodySections finds the answer and the My notes words', () => {
 		const body = [
@@ -268,6 +280,14 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		const sections = noteBodySections('> Only a quote\n(Source: a.txt)\n');
 		assert.strictEqual(sections.answer, undefined);
 		assert.strictEqual(sections.myNotes, undefined);
+	});
+
+	test('noteBodySections keeps a sub-heading inside its section', () => {
+		const one = noteBodySections('## My notes\n### Draft\nidea under the heading');
+		assert.strictEqual(one.myNotes, '### Draft\nidea under the heading', 'the sub-heading and its words stay in My notes');
+		const both = noteBodySections('## Answer from the chat\n### Part one\nanswer words\n## My notes\n### Draft\nidea');
+		assert.strictEqual(both.answer, '### Part one\nanswer words');
+		assert.strictEqual(both.myNotes, '### Draft\nidea');
 	});
 
 	// --------------------------------------------------------------------------------------------
