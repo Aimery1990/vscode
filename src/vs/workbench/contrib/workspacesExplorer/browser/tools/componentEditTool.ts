@@ -19,6 +19,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { grantAiAgentPermissions, IAiAgentGrantResult, mcpTickByAi } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
+import { applyFieldPatch, winningValueCopies } from '../../../customModules/common/freestyleCardSettings.js';
 import { createDefaultFreestyleSchema, isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
 import { canAskUser, takeToolApproval, ToolApprovalAnswer, toolApprovalNeededResult } from '../../../aiAgent/common/toolApproval.js';
@@ -262,7 +263,24 @@ export class EditComponentsTool implements IToolImpl {
 			}
 			schema = mod;
 		}
-		const fieldsBefore = schema!.fields || [];
+		let fieldsBefore = schema!.fields || [];
+		const values: { label: string; value: Record<string, unknown> }[] = [];
+		const movedSchedules: { id: string; value: Record<string, unknown> }[] = [];
+		if (freestyle && fieldsBefore.some(f => f.type === 'schedule')) {
+			// CI-330: settings a Schedule card's value still has are what really runs: they go into the structure with this change
+			const data = await this.engine.readStoredCardValues(paths.ticketMdUri);
+			fieldsBefore = fieldsBefore.map(f => {
+				const key = [f.label, f.id].find(k => !!k && data[k] !== undefined);
+				const copies = key ? winningValueCopies(f.type, data[key]) : undefined;
+				if (!copies) {
+					return f;
+				}
+				movedSchedules.push({ id: f.id, value: copies.value });
+				const moved = { ...f };
+				applyFieldPatch(moved, copies.structurePatch);
+				return moved;
+			});
+		}
 		const notes: string[] = [];
 		const mapped = await this.mapAgentOps(fieldsBefore, rawOps, async card => {
 			let value: Record<string, unknown> = {};
@@ -280,7 +298,12 @@ export class EditComponentsTool implements IToolImpl {
 		// up by hand, so the ticket page's settings panel and the run read the same thing; config keys in the card's ticket
 		// value would win over them, so they are taken out of the value (its run record stays). A ticket of a template: the
 		// settings are the ticket's own values (the template's card is the template's).
-		const values: { label: string; value: Record<string, unknown> }[] = [];
+		for (const m of movedSchedules) {
+			const now = r.fields.find(x => x.id === m.id);
+			if (now) {
+				values.push({ label: now.label, value: m.value });
+			}
+		}
 		const grants: IAiAgentGrantResult[] = [];
 		const limits: IAiLimitAdjustment[] = [];
 		const keys = new Set<string>(AI_AGENT_CONFIG_KEYS);
@@ -357,9 +380,11 @@ export class EditComponentsTool implements IToolImpl {
 			await this.engine.updateTicket({
 				workspace_id: paths.workspaceId, ticket_id: paths.ticketId, updates: { [`/Custom/${v.label}`]: v.value },
 				worklog_record: freestyle
-					? { user_request: 'Set up an AI Agent card', update_summary: `Settings of the card "${v.label}" moved to the card itself`, update_details: 'Settings stored in the ticket value were taken out (the card keeps them)', update_conclusion: 'AI Agent card settings saved on the card' }
+					? (r.fields.find(f => f.label === v.label)?.type === 'schedule'
+						? { user_request: 'Change cards', update_summary: `Settings of the card "${v.label}" moved to the card itself`, update_details: 'Its schedule stays the same', update_conclusion: 'Schedule settings saved on the card' }
+						: { user_request: 'Set up an AI Agent card', update_summary: `Settings of the card "${v.label}" moved to the card itself`, update_details: 'Settings stored in the ticket value were taken out (the card keeps them)', update_conclusion: 'AI Agent card settings saved on the card' })
 					: { user_request: 'Set up an AI Agent card', update_summary: `Settings of the card "${v.label}" set by anyagent_edit_components`, update_details: Object.keys(v.value).filter(k => keys.has(k)).map(k => `${k} set`).join('\n'), update_conclusion: 'AI Agent card settings saved' }
-			}, { normalizeAiText: false, updateBy: 'AI Agent' });
+			}, { normalizeAiText: false, updateBy: 'AI Agent', settingsAreInStructure: freestyle });
 		}
 		// CI-206: the report is read back from where the settings panel reads them (the card, then the ticket value)
 		const after = agentLabels.length ? await this.cardSettings(paths, agentLabels, freestyle ? undefined : schema!.fields || []) : undefined;
