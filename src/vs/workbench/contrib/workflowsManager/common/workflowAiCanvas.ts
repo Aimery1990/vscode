@@ -27,7 +27,7 @@ import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowT
 import { canonicalTicketType, findTicketTypeTemplate, isVariableTicketType, ITicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { aiAgentPermissionProblem, grantAiAgentPermissions, IAiAgentGrantItem, mcpTickByAi } from '../../aiAgent/common/aiAgentNeeds.js';
+import { aiAgentPermissionProblem, grantAiAgentPermissions, IAiAgentGrantItem, personTickByAi } from '../../aiAgent/common/aiAgentNeeds.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_LIMIT_KEYS, aiAgentTicks, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON, pickAiAgentConfig, settleAiAgentMemoryTicks } from '../../aiAgent/common/aiAgentConfig.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
@@ -705,7 +705,7 @@ function grantCardPermissions(node: Json, comp: Json, op: Json, before: readonly
 	}
 	// CI-197: a list stored before CI-197 first gets its Read memory tick from the old switch
 	settleAiAgentMemoryTicks(comp, {});
-	const mcpTick = mcpTickByAi(comp, { agentTools: before });
+	const mcpTick = personTickByAi(comp, { agentTools: before });
 	if (mcpTick) {
 		throw new EditError(`Card '${String(comp.label || comp.id)}': ${mcpTick}`);
 	}

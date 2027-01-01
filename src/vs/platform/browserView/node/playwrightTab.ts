@@ -75,6 +75,11 @@ export class PlaywrightTab {
 	}
 
 	private _handleDialog(dialog: playwright.Dialog) {
+		// CI-322: "Leave this page?" is never shown, the page is always left (BrowserView, 'will-prevent-unload'): nothing to answer
+		if (dialog.type() === 'beforeunload') {
+			void dialog.accept().catch(() => { });
+			return;
+		}
 		this._dialog = dialog;
 		// Playwright doesn't give us an event for when a dialog is closed, so we run a no-op script to know when it closes.
 		this.page.waitForFunction(() => true, undefined, { timeout: 0 }).then(() => {

@@ -16,7 +16,7 @@ import { parseThinkingStrength } from '../../../aiAgent/common/thinkingLevels.js
 import { AI_AGENT_SETTING_NAMES, aiAgentSettingsFromAi } from '../../../aiAgent/common/aiAgentCardSettings.js';
 import { AI_AGENT_CONFIG_KEYS, AI_AGENT_NO_LIMIT, aiAgentTicks, cardAiAgentConfig, floorAiSetAgentLimits, goalWithCardReferences, IAiAgentConfig, IAiLimitAdjustment, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig, ticketContextCardsMarker } from '../../../aiAgent/common/aiAgentConfig.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { grantAiAgentPermissions, IAiAgentGrantResult, mcpTickByAi } from '../../../aiAgent/common/aiAgentNeeds.js';
+import { grantAiAgentPermissions, IAiAgentGrantResult, personTickByAi } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { applyFieldPatch, winningValueCopies } from '../../../customModules/common/freestyleCardSettings.js';
@@ -199,7 +199,7 @@ export class EditComponentsTool implements IToolImpl {
 	private agentRules(settings: Record<string, unknown>, before: { config: Record<string, unknown>; ticks: readonly AiAgentPermissionId[] }, userSaid: string | undefined, card: string, approved: boolean): { grant?: IAiAgentGrantResult; limits: IAiLimitAdjustment[] } {
 		let grant: IAiAgentGrantResult | undefined;
 		if (settings.agentTools !== undefined) {
-			const mcpTick = mcpTickByAi(settings, { agentTools: before.ticks });
+			const mcpTick = personTickByAi(settings, { agentTools: before.ticks });
 			if (mcpTick) {
 				throw new Error(`Card '${card}': ${mcpTick}`);
 			}

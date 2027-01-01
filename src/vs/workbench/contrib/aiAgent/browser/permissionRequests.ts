@@ -282,7 +282,11 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		}
 		return box;
 	}
-	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
+	// CI-322: one button for each web page the user has open
+	r.choices?.forEach((c, i) => button('anyagent-permission-choice', c.label, c.title, i ? SECONDARY : PRIMARY, undefined, () => ({ answer: 'once', choice: c.id })));
+	if (!r.choices) {
+		button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
+	}
 	if (r.alwaysLabel) {
 		// CI-203: a request for one call only (another workspace, unlocking a canvas ...) has no Always button
 		button('anyagent-permission-always', alwaysButtonText(r), r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));

@@ -32,6 +32,7 @@ import { setRequestCopy } from './plainRequestView.js';
 import { CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 import { IOldRunProtection } from './oldRunProtection.js';
 import { IMcpToolsService, McpToolsService } from './mcpToolsService.js';
+import { IWebPagesService, WebPagesService } from './webPagesService.js';
 import { setTicketChangeGuard } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { CENTRAL_ALSO_ALLOWED_IDS, CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING } from '../common/agentCentralSettings.js';
 
@@ -48,6 +49,8 @@ registerSingleton(IAgentPermissionsService, AgentPermissionsService, Instantiati
 registerSingleton(IProjectMapService, ProjectMapService, InstantiationType.Delayed);
 // CI-310: the tools of the MCP servers the user added
 registerSingleton(IMcpToolsService, McpToolsService, InstantiationType.Delayed);
+// CI-322: work on web pages that are open in AnyAgent
+registerSingleton(IWebPagesService, WebPagesService, InstantiationType.Delayed);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'anyagentAgentCentralCoding',

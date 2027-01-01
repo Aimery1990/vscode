@@ -170,6 +170,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).onDidKeyCommand;
 	}
 
+	onDynamicDidUserInput(id: string) {
+		return this._getBrowserView(id).onDidUserInput;
+	}
+
 	onDynamicDidChangeTitle(id: string) {
 		return this._getBrowserView(id).onDidChangeTitle;
 	}
@@ -268,6 +272,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	async captureScreenshot(id: string, options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer> {
 		return this._getBrowserView(id).captureScreenshot(options);
+	}
+
+	async holdPageBoxes(id: string, on: boolean): Promise<string | undefined> {
+		return this.browserViews.get(id)?.pageBoxes.hold(on);
 	}
 
 	async focus(id: string, force?: boolean): Promise<void> {
@@ -425,6 +433,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			// Recursive factory for nested windows (child views share the same session and owner).
 			(url, electronOptions, openOptions) => {
 				const child = this.createBrowserView(generateUuid(), owner, browserSession, electronOptions);
+				// CI-322: (a tab that a click of an AI opened)
+				child.pageBoxes.hold(view.pageBoxes.isHeld);
 
 				if (url) {
 					void child.loadURL(url).catch(() => { });

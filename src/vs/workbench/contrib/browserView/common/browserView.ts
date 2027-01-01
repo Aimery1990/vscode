@@ -382,6 +382,8 @@ export interface IBrowserViewModel extends IDisposable {
 	readonly onDidChangeFocus: Event<IBrowserViewFocusEvent>;
 	readonly onDidChangeDevToolsState: Event<IBrowserViewDevToolsStateEvent>;
 	readonly onDidKeyCommand: Event<IBrowserViewKeyDownEvent>;
+	/** CI-322 (AnyAgent): the user (not a program) clicked or pressed a key in the page. */
+	readonly onDidUserInput: Event<void>;
 	readonly onDidChangeTitle: Event<IBrowserViewTitleChangeEvent>;
 	readonly onDidChangeFavicon: Event<IBrowserViewFaviconChangeEvent>;
 	readonly onDidFindInPage: Event<IBrowserViewFindInPageResult>;
@@ -404,6 +406,8 @@ export interface IBrowserViewModel extends IDisposable {
 	reload(hard?: boolean): Promise<void>;
 	toggleDevTools(): Promise<void>;
 	captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer>;
+	/** CI-322: see IBrowserViewService. */
+	holdPageBoxes(on: boolean): Promise<string | undefined>;
 	focus(force?: boolean): Promise<void>;
 	findInPage(text: string, options?: IBrowserViewFindInPageOptions): Promise<void>;
 	stopFindInPage(keepSelection?: boolean): Promise<void>;
@@ -671,6 +675,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 		return this.browserViewService.onDynamicDidKeyCommand(this.id);
 	}
 
+	get onDidUserInput(): Event<void> {
+		return this.browserViewService.onDynamicDidUserInput(this.id);
+	}
+
 	get onDidChangeTitle(): Event<IBrowserViewTitleChangeEvent> {
 		return this.browserViewService.onDynamicDidChangeTitle(this.id);
 	}
@@ -749,6 +757,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 			this._screenshot = result;
 		}
 		return result;
+	}
+
+	async holdPageBoxes(on: boolean): Promise<string | undefined> {
+		return this.browserViewService.holdPageBoxes(this.id, on);
 	}
 
 	async focus(force?: boolean): Promise<void> {

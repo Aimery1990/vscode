@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSION_IDS, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, PERMISSION_IDS_FOR_AI, permissionAt, summarizePermissions } from '../../common/aiAgentToolGroups.js';
-import { grantAiAgentPermissions, mcpTickByAi } from '../../common/aiAgentNeeds.js';
+import { grantAiAgentPermissions, personTickByAi } from '../../common/aiAgentNeeds.js';
 import {
 	IMcpToolSource, isMcpAlwaysAsk, MCP_MAX_TOOLS, MCP_SEND_CHARS, mcpAgentTools, mcpCallArguments, mcpCallRequest, mcpCallRule, mcpChoiceKey, mcpErrorText, mcpGroupsAtStart, mcpPlaceText,
 	mcpPromptBlock, mcpSchemaForModels, mcpSecretsOf, mcpToolNames, readMcpAllowed, readMcpResult, registerMcpAlwaysAsk
@@ -28,7 +28,7 @@ suite('CI-310 the tools of the MCP servers the user added', () => {
 	test('the permission: a row of the grid, off by default, and the AI neither knows nor sets it', () => {
 		assert.strictEqual(permissionAt('mcp', 'run')?.label, 'Use MCP tools');
 		assert.ok(AI_AGENT_GRID_ROWS.some(r => r.subject === 'mcp') && AI_AGENT_PERMISSION_IDS.includes('mcp.use') && !DEFAULT_AI_AGENT_PERMISSIONS.includes('mcp.use') && !PERMISSION_IDS_FOR_AI.includes('mcp.use'));
-		assert.deepStrictEqual(PERMISSION_IDS_FOR_AI.length, AI_AGENT_PERMISSION_IDS.length - 1);
+		assert.deepStrictEqual(PERMISSION_IDS_FOR_AI.length, AI_AGENT_PERMISSION_IDS.length - 2);
 		assert.strictEqual(summarizePermissions(normalizePermissions(['mcp.use'])), 'MCP tools: run');
 		const card = (): Record<string, unknown> => ({ type: 'ai_agent', agentGoal: 'x', agentTools: ['tickets.read', 'mcp.use'] });
 		// (whatever the AI quotes or asks for: the user ticks it on the card)
@@ -38,8 +38,8 @@ suite('CI-310 the tools of the MCP servers the user added', () => {
 		const kept = card();
 		grantAiAgentPermissions(kept, { inWorkflowNode: false, before: ['tickets.read', 'mcp.use'] });
 		assert.deepStrictEqual(kept.agentTools, ['tickets.read', 'mcp.use']);
-		assert.match(mcpTickByAi('{"agentTools":["mcp.use"]}', undefined) ?? '', /only the user ticks/);
-		assert.deepStrictEqual([mcpTickByAi({ agentTools: ['mcp.use'] }, '{"agentTools":["mcp.use"]}'), mcpTickByAi({ agentTools: ['tickets.read'] }, undefined), mcpTickByAi('text', undefined)], [undefined, undefined, undefined]);
+		assert.match(personTickByAi('{"agentTools":["mcp.use"]}', undefined) ?? '', /only the user ticks/);
+		assert.deepStrictEqual([personTickByAi({ agentTools: ['mcp.use'] }, '{"agentTools":["mcp.use"]}'), personTickByAi({ agentTools: ['tickets.read'] }, undefined), personTickByAi('text', undefined)], [undefined, undefined, undefined]);
 	});
 
 	test('which calls ask: reads run, all others ask, an allowed one runs until the server changes', () => {

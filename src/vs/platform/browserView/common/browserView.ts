@@ -397,6 +397,8 @@ export interface IBrowserViewService {
 	onDynamicDidChangeVisibility(id: string): Event<IBrowserViewVisibilityEvent>;
 	onDynamicDidChangeDevToolsState(id: string): Event<IBrowserViewDevToolsStateEvent>;
 	onDynamicDidKeyCommand(id: string): Event<IBrowserViewKeyDownEvent>;
+	/** CI-322 (AnyAgent): the user (not a program) clicked or pressed a key in the page. */
+	onDynamicDidUserInput(id: string): Event<void>;
 	onDynamicDidChangeTitle(id: string): Event<IBrowserViewTitleChangeEvent>;
 	onDynamicDidChangeFavicon(id: string): Event<IBrowserViewFaviconChangeEvent>;
 	onDynamicDidFindInPage(id: string): Event<IBrowserViewFindInPageResult>;
@@ -508,6 +510,12 @@ export interface IBrowserViewService {
 	 * @returns Screenshot as a buffer
 	 */
 	captureScreenshot(id: string, options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer>;
+
+	/**
+	 * CI-322: an AI works in the tab now (its message boxes are not shown, the AI answers them) or no longer.
+	 * @returns the text of a message box that was still open and got Cancel
+	 */
+	holdPageBoxes(id: string, on: boolean): Promise<string | undefined>;
 
 	/**
 	 * Focus the browser view
