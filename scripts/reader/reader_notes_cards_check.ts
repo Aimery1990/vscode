@@ -514,9 +514,25 @@ try {
 			return { open: c?.classList.contains('reader-note-card-open') ?? null };
 		});
 		await h.shot('notes-5-folded');
-		const ok = before.open === false && openState.open === true && openState.fullTextShown === true && openState.hasLine12 === true && closed.open === false;
+		// item 3 (second review round): the note the user wrote their own My notes words in shows the "My notes"
+		// title and the user's words when it is expanded; a note WITHOUT My notes words shows no title at all
+		const myNotesCard = page.locator('.reader-note-card', { hasText: 'own words' }).first();
+		await myNotesCard.click(); await sleep(600);
+		const myNotesState = await myNotesCard.evaluate(c => {
+			const long = [...document.querySelectorAll('.reader-note-card')].find(x => /Line 12/.test(x.textContent ?? ''));
+			return {
+				open: c.classList.contains('reader-note-card-open'),
+				titleShown: !!c.querySelector('.reader-note-card-mynotes-title'),
+				wordsShown: /My own words about this note/.test(c.querySelector('.reader-note-card-mynotes-body')?.textContent ?? ''),
+				longNoteHasNoMyNotesTitle: !!long && !long.querySelector('.reader-note-card-mynotes-title')
+			};
+		});
+		await h.shot('notes-5-mynotes');
+		await myNotesCard.click(); await sleep(400); // fold it back so the next step sees the list as before
+		const ok = before.open === false && openState.open === true && openState.fullTextShown === true && openState.hasLine12 === true && closed.open === false
+			&& myNotesState.open === true && myNotesState.titleShown === true && myNotesState.wordsShown === true && myNotesState.longNoteHasNoMyNotesTitle === true;
 		if (!ok) { fail = 1; }
-		return { before, openState, closed, ok };
+		return { before, openState, closed, myNotesState, ok };
 	});
 
 	// --- 6. b.md is open: the voice card's Source button jumps the document back to book.pdf page 5 ---
