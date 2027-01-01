@@ -43,7 +43,7 @@ import { ILeftFault, LEFT_PROMPT, leftWhy, readLeft } from '../../common/orchest
 import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld, usesNewFile } from '../../common/orchestration/olderFaults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, hasToPass, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { askPoints, casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
@@ -1096,8 +1096,8 @@ class OneAi {
 							const there = isRun ? await this.wasThere(command, at, text, t) : undefined;
 							const of = !isRun && areLeft(files) ? await this.writtenBy(files, calls, t) : {};
 							const no = calls.length + 1;
-							calls.push({ no, what: command, isCommand: true, runs: isRun || !!of.from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(ran.changes ? { changes: true } : {}), ...(there ? { had: there } : {}), ...of });
-							outputs.push({ text: ran.plain, command, no, ...(old ? { old: old.plain, but: old.but } : {}) });
+							calls.push({ no, what: command, isCommand: true, runs: isRun || !!of.from, text: ran.plain, at, ms: ran.ms ?? until - at, until, seconds, ...(old ? { old: old.plain } : {}), ...(ran.code !== undefined ? { code: ran.code } : {}), ...(ran.failed ? { failed: ran.failed } : {}), ...(ran.failed ? { isPart: hasToPass(command, host.userMessage) ? 'numbered' as const : 'any' as const } : {}), ...(ran.changes ? { changes: true } : {}), ...(there ? { had: there } : {}), ...of });
+							outputs.push({ text: ran.plain, command, no, ...(ran.failed ? { stopped: ran.failed } : {}), ...(old ? { old: old.plain, but: old.but } : {}) });
 							return { text: `call ${no}:\n${old ? bothOutputs(old, ran, list, command) : `${before ? isNew ? NO_NEED_OF_OLD : ONLY_NOW : ''}${ran.text}`}${ownWordsText({ text: ran.plain, command, ...(old ? { old: old.plain } : {}) }, list)}` };
 						}));
 					}
@@ -1207,7 +1207,7 @@ class OneAi {
 						const call = calls.find(c => c.no === no && c.isCommand);
 						return call && { what: call.what, before: neededBefore(call, calls).map(c => c.what), printed: call.text };
 					};
-					const lines = new Map([...shownBy].flatMap(([id, by]) => typeof by === 'object' && by.call.picture === undefined ? [[id, { ...bothOf(by), ...(by.call.isCommand ? { no: by.call.no } : {}) }] as const] : []));
+					const lines = new Map([...shownBy].flatMap(([id, by]) => typeof by === 'object' && by.call.picture === undefined ? [[id, { ...bothOf(by), ...(by.call.isCommand ? { no: by.call.no, ...(by.call.failed ? { stopped: by.call.failed } : {}) } : {}) }] as const] : []));
 					const [says] = await Promise.all([this.compare(fresh, list, printed, { changed: this.changedSoFar().paths, hasOld: isOld, shown: lines, commandOf }, t), reading, commands && !open ? this.onOldFiles(findings, list, calls, text, t) : undefined]);
 					const say = part === undefined ? tellSuspects() : undefined;
 					says.forEach((said, id) => compared.set(id, { of: of(id), ...said }));
@@ -1880,7 +1880,7 @@ class OneAi {
 		const at = Date.now();
 		const { result, plain, code, failed } = await this.tryOut(proof, answer, seconds, token);
 		over([], result.notRun);
-		return { result, call: { no: 0, what: proof, isCommand: true, runs: runsSomething(proof), text: plain, at, ms: result.ms, until: Date.now(), seconds, ...(code !== undefined ? { code } : {}), ...(failed ? { failed } : {}) } };
+		return { result, call: { no: 0, what: proof, isCommand: true, runs: runsSomething(proof), text: plain, at, ms: result.ms, until: Date.now(), seconds, ...(code !== undefined ? { code } : {}), ...(failed ? { failed, isPart: hasToPass(proof, this.host.userMessage) ? 'numbered' as const : 'any' as const } : {}) } };
 	}
 
 	/** What the look saw goes into the job. */

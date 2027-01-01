@@ -50,7 +50,7 @@ suite('AI-107 a command of the check that may hang', () => {
 	test('the check is told while it runs, with what it printed so far; it waits on, and the result counts as ever', async () => {
 		const { b, said, answer } = await run(turns(act(attempt(CHECK)), act(attempt('wait')), act(attempt('wait')), RIGHT), { silent: 2 });
 		assert.deepStrictEqual([said, answer], [[`${CHECK} on red`, 'wait', 'wait'], 'It is red now.']);
-		assert.match(b.readBy('look', 1), /Your command still runs: 130 of at most 900 seconds are over\. Nothing new for 2 min[^\n]*pid 7 \(node check\.js\)\.\nSo far:\ncase 1\.1: the color is red\n\nIt was not stopped: you decide\. Your next call has to be try_command with exactly \{"command": "wait"\} or \{"command": "stop"\}\. These two words are no shell commands\. "wait": you get its result, or are asked again after 4 minutes without anything new\. "stop": it ends now\. What it printed so far can still show that a case is wrong, but none to be right: for that a command has to come to its end\.\nCan it be normal [^\n]* Then wait\. Stop it when you see that it cannot come to its end\.$/);
+		assert.match(b.readBy('look', 1), /Your command still runs: 130 of at most 900 seconds are over\. Nothing new for 2 min[^\n]*pid 7 \(node check\.js\)\.\nSo far:\ncase 1\.1: the color is red\n\nIt was not stopped: you decide\. Your next call has to be try_command with exactly \{"command": "wait"\} or \{"command": "stop"\}\. These two words are no shell commands\. "wait": you get its result, or are asked again after 4 minutes without anything new\. "stop": it ends now\. What it printed so far can still show that a case is wrong\. That one is right only a whole line with its number shows then, and never one of a test or a check that has to pass: for that it has to come to its end\.\nCan it be normal [^\n]* Then wait\. Stop it when you see that it cannot come to its end\.$/);
 		assert.match(b.readBy('look', 2), /Your command still runs: 260 of at most 900 seconds are over/);
 		assert.match(b.readBy('look', 3), /call 1:\nexit_code: 0\ncase 1\.1: the color is red\nall done/);
 		// (one try, with all of its time)
@@ -61,7 +61,7 @@ suite('AI-107 a command of the check that may hang', () => {
 		const { b, said, answer } = await run(turns(act(attempt(`${CHECK} | tail -5`)), act(attempt('stop')), RIGHT));
 		assert.deepStrictEqual(said, [`${CHECK} | tail -5 on red`, 'stop']);
 		assert.match(b.readBy('look', 2), /call 1:\nStopped after 131 seconds\.\ncase 1\.1: the color is red\n\(A program can have done everything and still not end/);
-		assert.match(b.readBy('look', 3), /1\.1: call 1 shows nothing: it was stopped after 131 seconds/);
+		assert.match(b.readBy('look', 3), /1\.1: this line of call 1 does not show it: it was stopped after 131 seconds/);
 		assert.match(answer, /Not checked:\n- The color is red/);
 		// (wrong is wrong)
 		const wrong = await run(turns(act(attempt(CHECK)), act(attempt('stop')), { wrong: [{ case: '1.1', what: 'It is red', call: 1, quote: SO.output }] }));

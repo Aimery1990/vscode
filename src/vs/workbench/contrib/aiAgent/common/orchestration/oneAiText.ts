@@ -96,7 +96,7 @@ export function mayHangText(so: { readonly ms: number; readonly limitSec: number
 So far:
 ${so.output.trim() || PRINTED_NOTHING}
 
-It was not stopped: you decide. ${SAY_WHICH}. These two words are no shell commands. "${GO_ON}": you get its result, or are asked again after ${minutes(so.nextMs)} without anything new. "${STOP_IT}": it ends now. What it printed so far can still show that a case is wrong, but none to be right: for that a command has to come to its end.
+It was not stopped: you decide. ${SAY_WHICH}. These two words are no shell commands. "${GO_ON}": you get its result, or are asked again after ${minutes(so.nextMs)} without anything new. "${STOP_IT}": it ends now. What it printed so far can still show that a case is wrong. That one is right only a whole line with its number shows then, and never one of a test or a check that has to pass: for that it has to come to its end.
 Can it be normal that it is silent for so long (it lets time pass, waits for a slow service, or prints only at its end)? Then wait. Stop it when you see that it cannot come to its end.`;
 }
 
@@ -686,16 +686,18 @@ export interface IOutput {
 	readonly but?: string;
 	/** What it was printed by: words that stand in the command itself show nothing. */
 	readonly command?: string;
+	/** AI-133: why it did not come to its end. */
+	readonly stopped?: string;
 	/** The number of that call. */
 	readonly no?: number;
 }
 /** One try of a case, as it was printed. */
-export interface IPrinted { readonly now: string; readonly before?: string; readonly but?: string; readonly no?: number }
+export interface IPrinted { readonly now: string; readonly before?: string; readonly but?: string; readonly no?: number; readonly stopped?: string }
 
 /** What was printed for each case, the last two times; and every time it ran on the old files too: a difference that was seen once is not gone because a later try has none. */
 export function printedOf(outputs: readonly IOutput[], list: LookList): ReadonlyMap<string, readonly IPrinted[]> {
 	const all = new Map<string, IPrinted[]>();
-	for (const { text, old, but, command, no } of outputs) {
+	for (const { text, old, but, command, no, stopped } of outputs) {
 		const [now, before] = [linesOf(text, list), old !== undefined ? linesOf(old, list) : undefined];
 		const own = command === undefined ? undefined : ownWords(command);
 		for (const id of new Set([...now.keys(), ...before?.keys() ?? []])) {
@@ -703,7 +705,7 @@ export function printedOf(outputs: readonly IOutput[], list: LookList): Readonly
 			if (said && isOwnWords(`${now.get(id) ?? ''}\n${before?.get(id) ?? ''}`, said)) {
 				continue;
 			}
-			const tries = [...all.get(id) ?? [], { now: now.get(id) ?? '', ...(before ? { before: before.get(id) ?? '', ...(but ? { but } : {}) } : {}), ...(no !== undefined ? { no } : {}) }];
+			const tries = [...all.get(id) ?? [], { now: now.get(id) ?? '', ...(before ? { before: before.get(id) ?? '', ...(but ? { but } : {}) } : {}), ...(no !== undefined ? { no } : {}), ...(stopped ? { stopped } : {}) }];
 			const last = tries.filter(t => t.before === undefined).slice(-2);
 			all.set(id, tries.filter(t => t.before !== undefined || last.includes(t)));
 		}
@@ -756,6 +758,9 @@ function whereOther(before: string, now: string): readonly [before: string, now:
 const SIDE = /^(\W{0,8}case\W{1,4}\d+\.\d+[a-z]?)[ \t]*[([]?(?:old|new|before|after|now)[)\]]?(?=[ \t]*:[ \t]*\S)/gim;
 export const isSameInBoth = ({ now, before }: IPrinted) => before !== undefined && (before === now || before.replace(SIDE, '$1') === now.replace(SIDE, '$1'));
 
+/** AI-133 */
+const notEnded = (why: string) => `That command did not come to its end: ${why}. Only what it had printed until then is true. It does not show that something ends, succeeds or passes.`;
+
 /** `by`: the command that printed it can be read further up. */
 function printedText(printed: IPrinted, by: string): string {
 	const { now, before, but } = printed;
@@ -806,7 +811,7 @@ export function compareRequests(right: IVerdict['right'], list: LookList, printe
 		const all = by && (!had.length || c.asBefore && had.every(t => t.before === undefined && !t.now.includes(by.now))) ? [...had, by] : had;
 		const isOnlyNow = o.hasOld && !!c.asBefore && all.every(t => t.before === undefined);
 		const own = isOnlyNow && by?.no !== undefined && o.commandOf?.(by.no) ? by.no : undefined;
-		const tries = [...all.map(t => printedText(t, own !== undefined && t.no === own ? ` by command ${own}` : '')), ...(isOnlyNow ? [own !== undefined ? ONLY_BY_ITSELF(own) : 'Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
+		const tries = [...all.map(t => `${printedText(t, own !== undefined && t.no === own ? ` by command ${own}` : '')}${t.stopped ? `\n   (${notEnded(t.stopped)})` : ''}`), ...(isOnlyNow ? [own !== undefined ? ONLY_BY_ITSELF(own) : 'Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
 		return { id, own, text: `${id}\n   Asked for: ${oneLine(point.point, 300)}\n${mustText(c)}${tries ? `\n   ${tries}` : ''}\n   He says he saw: ${seen || '(nothing was said)'}` };
 	});
 	const groups = Math.ceil(all.length / COMPARE_AT_ONCE);

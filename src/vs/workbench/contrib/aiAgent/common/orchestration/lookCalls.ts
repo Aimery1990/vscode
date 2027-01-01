@@ -301,6 +301,21 @@ export function inWrongFolder({ what, text }: Pick<ILookCall, 'what' | 'text'>, 
 
 // ----- what never ends -----
 
+const RUNS_TESTS = /--test\b|\b(?:pytest|unittest|vitest|jest|mocha|ctest|rspec|phpunit)\b|\b(?:npm|pnpm|yarn|bun|cargo|go|dotnet|mvn|gradle|make)\b[^\n|;&]*\b(?:test|check|verify)\b/;
+const CHECK_NAME = /(?:^|[/_.-])(?:check|checks|accept|acceptance|verify|test|tests|spec|specs)(?=[/_.-]|$)/i;
+/**
+ * AI-133: a test, a check of the project, or a command the request gives runs in it. Such a one is right when it comes to its end,
+ * and not by what it had printed before somebody stopped it. What the check has written for itself in a folder for a moment is none.
+ */
+export function hasToPass(command: string, request: string): boolean {
+	return RUNS_TESTS.test(command) || classifyCommand(command).segments.some(s => {
+		const words = s.words.map(w => w.v);
+		const at = words.findIndex(w => /\w\.(?:[cm]?[jt]sx?|py|sh|rb)$/.test(w));
+		const script = words[at];
+		return script !== undefined && !/^\/(?:private\/)?(?:var\/)?(?:tmp|folders)\//.test(script) && (CHECK_NAME.test(script.replace(/\.\w+$/, '')) || at > 0 && request.includes(`${words[at - 1]} ${script}`));
+	});
+}
+
 /**
  * AI-104: a command that was stopped while its programs only waited: why nothing came out, and what ends it. (Seen in real
  * runs: 7 scripts had done all they had to and did not end. Each took its whole time, 16 minutes together, and with "| tail"
