@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import type { IKnownProblem, IOtherProblem } from '../otherProblems.js';
 import { buildsProgram } from './builtProgram.js';
 import type { ILookCall } from './evidence.js';
@@ -28,6 +29,30 @@ const MAKES_COPY = /\bgit\b[^\n|;&]*\b(?:archive|worktree|show|checkout|clone|st
 /** Whether the same command on the old files tells what came out before: it runs the files of the project itself, none it has copied, built or written. */
 export function tellsOfOld(call: ILookCall, calls: readonly ILookCall[]): boolean {
 	return call.isCommand && call.runs && !call.failed && !call.from && !call.fromToo && call.ms <= OLD_RUN_MS.one && ![call, ...neededBefore(call, calls)].some(c => MAKES_COPY.test(c.what) || buildsProgram(c.what));
+}
+
+/** What stands before a text that a command prints by itself. */
+const PRINTS_IT = /(?:\b(?:echo|printf|print)|\.(?:log|error|write))[\s(]*(?:-[neE]+\s+)*\\?["'`]?$/;
+/**
+ * AI-134: the line stands in the command, as a text that it prints itself: then it comes out of any files where the command
+ * gets that far. (Seen in a real run: "! grep -q <a name> file && printf 'case 15.1: ...'". The old files do not have the
+ * name either, so three faults of new code counted as older, and nobody put them right.)
+ */
+export function printsItself(command: string, line: string): boolean {
+	const [all, own] = [flat(command), flat(line)];
+	return !!own && all.split(own).slice(0, -1).some((_, i, parts) => PRINTS_IT.test(parts.slice(0, i + 1).join(own)));
+}
+
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
+/** AI-134: the command uses a file that this work has made, or what was built from it: on the old files it says nothing. `made`: their paths. */
+export function usesNewFile(command: string, made: readonly string[]): boolean {
+	return made.some(path => {
+		const [name, folder] = path.split(/[\\/]/).reverse();
+		const isCode = CODE_FILE.test(name);
+		const file = `${escapeRegExpCharacters(isCode ? name.replace(CODE_FILE, '') : name)}${isCode ? '\\.[cm]?[jt]sx?' : ''}(?![\\w-])`;
+		// (without its folder, or with the same: another folder can have a file of this name that was there before)
+		return new RegExp(`(?:^|[^\\w./-])(?:\\./)?${file}${folder ? `|(?:^|[^\\w-])${escapeRegExpCharacters(folder)}/${file}` : ''}`).test(command);
+	});
 }
 
 /** A fault, and what came out in the same situation on the files from before the work. */
@@ -95,8 +120,8 @@ export function readOlder(reply: string, things: readonly IMaybeOlder[], known: 
 	return new Map(saidObjects(json.things, 'n').flatMap(o => {
 		const thing = things[Number(/\d+/.exec(said(o.n))?.[0]) - 1];
 		const title = flat(said(o.title));
-		// (the line has to stand there: else it is only his word)
-		if (!thing || said(o.is).trim().toLowerCase() !== 'older' || !standsIn(thing.old, said(o.line))) {
+		// (the line has to stand there, and has to be a result: else it is only his word)
+		if (!thing || said(o.is).trim().toLowerCase() !== 'older' || !standsIn(thing.old, said(o.line)) || !thing.isSame && printsItself(thing.command, said(o.line))) {
 			return [];
 		}
 		const like = things[Number(/\d+/.exec(said(o.like))?.[0]) - 1];

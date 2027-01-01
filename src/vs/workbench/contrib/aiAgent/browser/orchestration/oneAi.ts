@@ -40,7 +40,7 @@ import { GETS_FURTHER_PROMPT, LastCalls, readGetsFurther } from '../../common/or
 import { checksIn, ICheckCall, IWorkNow, LongChecks, onlyLooks, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 import { INotAsAsked, notAsAskedMessage, OWN_RESULTS_PROMPT, OwnResults, ownResultsRequest, readNotAsAsked, shownBefore, staysWhy } from '../../common/orchestration/ownResults.js';
 import { ILeftFault, LEFT_PROMPT, leftWhy, readLeft } from '../../common/orchestration/leftFaults.js';
-import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld } from '../../common/orchestration/olderFaults.js';
+import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld, usesNewFile } from '../../common/orchestration/olderFaults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
@@ -1520,6 +1520,7 @@ class OneAi {
 	 * the files from before the work. (Seen in a real run: the work was done already, and an older fault counted as broken by it.) Without anything that shows it a fault counts as broken by the work, and a case of the list stands. */
 	private async wasOlder(findings: readonly IFinding[], list: LookList, calls: readonly ILookCall[], token: CancellationToken): Promise<ReadonlyMap<string, IOtherProblem>> {
 		const { host } = this;
+		const made = findings.length ? (await this.allChanges()).filter(c => c.before === undefined).map(c => c.path) : [];
 		const things = findings.flatMap((f): IMaybeOlder[] => {
 			if (!f.evidence || findings.some(x => x !== f && x.id === f.id)) {
 				return [];
@@ -1530,7 +1531,9 @@ class OneAi {
 			const said = by && [by.old ?? by.text].filter(t => standsIn(t, f.before!.quote)).at(0);
 			const isSame = said === undefined && !this.changedSoFar().paths.length && call.isCommand && call.runs && !call.failed;
 			const old = said !== undefined ? said : isSame ? call.text : this.olds.get(call.what);
-			return old === undefined || !fault && !cameOutBefore(quote, old, !!f.proof) ? [] : [{ id: f.id, ...(fault ? {} : { of: text }), what: f.what || f.seen, seen: quote, command: said !== undefined ? by!.what : call.what, now: call.text, old: said !== undefined ? `${f.before!.quote}\n...\n${said}` : old, isSaid: said !== undefined && by!.old === undefined, isSame }];
+			// (whoever tried the work may have put a new file of it, a test, beside the old ones)
+			const isNew = said === undefined && !isSame && usesNewFile(call.what, made);
+			return old === undefined || isNew || !fault && !cameOutBefore(quote, old, !!f.proof) ? [] : [{ id: f.id, ...(fault ? {} : { of: text }), what: f.what || f.seen, seen: quote, command: said !== undefined ? by!.what : call.what, now: call.text, old: said !== undefined ? `${f.before!.quote}\n...\n${said}` : old, isSaid: said !== undefined && by!.old === undefined, isSame }];
 		}).sort((a, b) => Number(!!a.of) - Number(!!b.of));
 		if (!things.length || token.isCancellationRequested) {
 			return new Map();
