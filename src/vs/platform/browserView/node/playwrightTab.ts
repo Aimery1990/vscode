@@ -7,7 +7,7 @@
 import type * as playwright from 'playwright-core';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
-import { createCancelablePromise, raceCancellablePromises, timeout } from '../../../base/common/async.js';
+import { createCancelablePromise, raceCancellablePromises, raceTimeout, timeout } from '../../../base/common/async.js';
 import { URI } from '../../../base/common/uri.js';
 import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
 import { IPlaywrightActionScope } from './playwrightService.js';
@@ -226,7 +226,8 @@ export class PlaywrightTab {
 			this._needsFullSnapshot = true;
 			return undefined;
 		});
-		const title = await this.safeRunAgainstPage((page) => page.title()).catch(() => '');
+		// (CI-322: a page that hangs never gives its title)
+		const title = await raceTimeout(this.safeRunAgainstPage((page) => page.title()).catch(() => ''), 5000);
 
 		const logs = this._logs;
 		this._logs = [];

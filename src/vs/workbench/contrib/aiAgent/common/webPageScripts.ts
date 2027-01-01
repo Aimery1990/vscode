@@ -236,6 +236,9 @@ export const SHOW_ARROW = `async (page, sel) => {
 /** (page): takes the arrow away. */
 export const HIDE_ARROW = `async (page) => { await page.evaluate(() => { const e = document.getElementById(${JSON.stringify(ARROW_ID)}); if (e) { e.remove(); } }); }`;
 
+/** (page): true as soon as the page answers. */
+export const IS_ALIVE = `async (page) => { await page.evaluate(() => 1); return true; }`;
+
 /** The steps of the AI: (page, selector, ...). */
 export const STEPS = {
 	open: `async (page, url) => { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }); }`,

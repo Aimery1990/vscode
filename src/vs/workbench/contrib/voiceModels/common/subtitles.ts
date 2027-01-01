@@ -388,12 +388,17 @@ export function joinUnfinishedPieces(pieces: readonly ITranscribedPiece[], maxSe
 /** An example in each language: Whisper writes in the style of the text it is given before the audio (CI-337). */
 const PUNCTUATED_EXAMPLES: readonly (readonly [codes: readonly string[], text: string])[] = [
 	[['en', 'english'], 'Hello, everyone. Welcome back! How are you today? I am fine, thank you.'],
+	// allow-any-unicode-next-line
 	[['fr', 'french'], 'Bonjour à tous. Bienvenue ! Comment allez-vous ? Je vais bien, merci.'],
+	// allow-any-unicode-next-line
 	[['es', 'spanish'], 'Hola a todos. ¡Bienvenidos! ¿Cómo están? Estoy bien, gracias.'],
 	[['de', 'german'], 'Hallo zusammen. Willkommen! Wie geht es Ihnen? Mir geht es gut, danke.'],
 	[['it', 'italian'], 'Ciao a tutti. Benvenuti! Come state? Sto bene, grazie.'],
+	// allow-any-unicode-next-line
 	[['pt', 'portuguese'], 'Olá a todos. Bem-vindos! Como estão? Estou bem, obrigado.'],
+	// allow-any-unicode-next-line
 	[['zh', 'chinese'], '大家好。欢迎回来！你们今天好吗？我很好，谢谢。'],
+	// allow-any-unicode-next-line
 	[['ja', 'japanese'], '皆さん、こんにちは。お元気ですか？はい、元気です。'],
 ];
 

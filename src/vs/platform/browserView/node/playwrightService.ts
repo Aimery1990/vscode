@@ -13,7 +13,7 @@ import { IInvokeFunctionResult, IPlaywrightService } from '../common/playwrightS
 import { IBrowserViewGroupRemoteService } from '../node/browserViewGroupRemoteService.js';
 import { IBrowserViewGroup } from '../common/browserViewGroup.js';
 import { PlaywrightTab, DialogInterruptedError } from './playwrightTab.js';
-import { CDPRequest, CDPResponse } from '../common/cdp/types.js';
+import { CDPEvent, CDPRequest, CDPResponse, CDPTargetInfo } from '../common/cdp/types.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 
 // eslint-disable-next-line local/code-import-patterns
@@ -123,10 +123,15 @@ export class PlaywrightService extends Disposable implements IPlaywrightService 
 
 		const actionScope: IPlaywrightActionScope = { activeCalls: 0 };
 
+		const viewOfTarget = new Map<string, string>();
+
 		let browser: Browser;
 		try {
 			const playwright = await import('playwright-core');
-			const sub = group.onCDPMessage(msg => transport.onmessage?.(msg));
+			const sub = group.onCDPMessage(msg => {
+				noteView(msg, viewOfTarget);
+				transport.onmessage?.(msg);
+			});
 			const transport: ConnectOverCDPTransport = {
 				close() {
 					sub.dispose();
@@ -175,6 +180,7 @@ export class PlaywrightService extends Disposable implements IPlaywrightService 
 			browser,
 			group,
 			actionScope,
+			viewOfTarget,
 			this.logService,
 			this.agentNetworkFilterService,
 			this.telemetryService,
@@ -335,16 +341,37 @@ export class PlaywrightService extends Disposable implements IPlaywrightService 
 	}
 }
 
+/** CI-322: keeps which view a target belongs to, as the group tells it when Playwright is attached to the target. */
+export function noteView(msg: CDPResponse | CDPEvent, viewOfTarget: Map<string, string>): void {
+	if ((msg as CDPEvent).method === 'Target.attachedToTarget') {
+		const info = ((msg as CDPEvent).params as { targetInfo?: CDPTargetInfo }).targetInfo;
+		if (info?.browserViewId && info.type === 'page') {
+			viewOfTarget.set(info.targetId, info.browserViewId);
+		}
+	}
+}
+
+/** CI-322: the target of a page. Not a public part of Playwright: undefined when a later version has it elsewhere. */
+export function targetOf(page: Page): string | undefined {
+	try {
+		const inner = page as unknown as { _connection?: { toImpl?(p: Page): { delegate?: { _targetId?: unknown } } | undefined } };
+		const id = inner._connection?.toImpl?.(page)?.delegate?._targetId;
+		return typeof id === 'string' ? id : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * A single session's Playwright browser connection, page tracking, and
  * page-matching logic.
  *
  * Receives an already-connected {@link Browser} and {@link IBrowserViewGroup}
  * from the parent {@link PlaywrightService}. Correlates browser view IDs with
- * Playwright {@link Page} instances via FIFO matching of group IPC events and
- * Playwright CDP events.
+ * Playwright {@link Page} instances by the target of the page; FIFO matching of group
+ * IPC events and Playwright CDP events only where the target is not known.
  */
-class PlaywrightSession extends Disposable {
+export class PlaywrightSession extends Disposable {
 
 	// --- Page matching ---
 
@@ -374,6 +401,8 @@ class PlaywrightSession extends Disposable {
 		private _browser: Browser,
 		readonly group: IBrowserViewGroup,
 		private readonly actionScope: IPlaywrightActionScope,
+		/** CI-322: the view of each target (Playwright's page knows its target). */
+		private readonly viewOfTarget: ReadonlyMap<string, string>,
 		private readonly logService: ILogService,
 		private readonly agentNetworkFilterService: IAgentNetworkFilterService,
 		private readonly telemetryService: ITelemetryService,
@@ -713,6 +742,20 @@ class PlaywrightSession extends Disposable {
 	// --- Private: matching ---
 
 	private _tryMatch(): void {
+		// CI-322: a page that hangs is never given to us. By their order alone every later page would get the view of the
+		// one before it: its own view is "not found", and a step for one page is done on another.
+		for (const pageItem of [...this._pageQueue]) {
+			const viewId = this.viewOfTarget.get(targetOf(pageItem.page) ?? '');
+			if (viewId !== undefined) {
+				this._pageQueue = this._pageQueue.filter(item => item !== pageItem);
+				this._viewIdToPage.set(viewId, pageItem.page);
+				this._pageToViewId.set(pageItem.page, viewId);
+				this._viewIdQueue.find(item => item.viewId === viewId)?.page.complete(pageItem.page);
+				this._viewIdQueue = this._viewIdQueue.filter(item => item.viewId !== viewId);
+				pageItem.viewId.complete(viewId);
+			}
+		}
+
 		while (this._viewIdQueue.length > 0 && this._pageQueue.length > 0) {
 			const viewIdItem = this._viewIdQueue.shift()!;
 			const pageItem = this._pageQueue.shift()!;

@@ -104,6 +104,8 @@ export interface CDPTargetInfo {
 	attached: boolean;
 	canAccessOpener: boolean;
 	browserContextId?: string;
+	/** CI-322: the browser view it belongs to. */
+	browserViewId?: string;
 }
 
 export interface CDPBrowserVersion {

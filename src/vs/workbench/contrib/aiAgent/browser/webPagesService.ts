@@ -4,7 +4,7 @@
 
 import { disposableWindowInterval } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { SequencerByKey, timeout } from '../../../../base/common/async.js';
+import { raceTimeout, SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -19,7 +19,7 @@ import {
 	boxText, dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
 	webAddressRequest, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
-import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
+import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, IS_ALIVE, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
 import { dialogRiskOf, IWebElementFacts, riskOfAddress, WebRisk, webRiskOf } from '../common/webRisk.js';
 import { permissionRequests } from './permissionRequests.js';
 
@@ -303,8 +303,12 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 					return no;
 				}
 			}
-			const id = now && !work.ofUser.has(now) ? now : await this.newTab(work, !!call.inFront);
+			let id = now && !work.ofUser.has(now) ? now : await this.newTab(work, !!call.inFront);
 			await this.follow(call.key, work, id);
+			if (id === now && !await this.stoppable(token, this.isAlive(call.key, id))) {
+				id = await this.newTab(work, !!call.inFront);
+				await this.follow(call.key, work, id);
+			}
 			return this.act(call, work, id, STEPS.open, url.href);
 		}
 
@@ -542,6 +546,11 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 	}
 
+	/** False: the page of this tab hangs (a program error in it), nothing can be opened there any more. */
+	private async isAlive(key: string, id: string): Promise<boolean> {
+		return await raceTimeout(this.playwright.invokeFunctionRaw<boolean>(sessionOf(key), id, IS_ALIVE).catch(isBoxError), 5000) === true;
+	}
+
 	private stoppable<T>(token: CancellationToken, work: Promise<T>): Promise<T> {
 		if (token.isCancellationRequested) {
 			work.catch(() => undefined);
@@ -666,7 +675,8 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 
 	/** What is in the fields for passwords, codes and card numbers; undefined: it cannot be read now. */
 	private async noteSecrets(key: string, work: IWork, id: string): Promise<readonly string[] | undefined> {
-		const values = await this.playwright.invokeFunctionRaw<string[] | undefined>(sessionOf(key), id, READ_SECRETS).catch(() => undefined);
+		// (a page that hangs never answers)
+		const values = await raceTimeout(this.playwright.invokeFunctionRaw<string[] | undefined>(sessionOf(key), id, READ_SECRETS).catch(() => undefined), 10000);
 		values?.forEach(v => work.secrets.add(v));
 		return values;
 	}

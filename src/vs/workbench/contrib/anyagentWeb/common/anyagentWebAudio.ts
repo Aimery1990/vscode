@@ -171,7 +171,8 @@ export function parseTemplateSound(raw: unknown): { readonly name: string; reado
 		return undefined;
 	}
 	const type = m[1].toLowerCase();
-	const ending = ({ mpeg: 'mp3', 'x-wav': 'wav', wave: 'wav', mp4: 'm4a', 'x-m4a': 'm4a' } as Record<string, string>)[type] ?? type;
+	const endings: Record<string, string> = { mpeg: 'mp3', 'x-wav': 'wav', wave: 'wav', mp4: 'm4a', 'x-m4a': 'm4a' };
+	const ending = endings[type] ?? type;
 	const mime = Object.hasOwn(WEB_AUDIO_TYPES, ending) ? WEB_AUDIO_TYPES[ending] : undefined;
 	return mime ? { name: `sound.${ending}`, mime, base64: (raw as string).slice(m[0].length) } : undefined;
 }
