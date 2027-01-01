@@ -83,7 +83,7 @@ suite('CI-316 Data Table operations on a database server', () => {
 			assert.strictEqual((await rt.executeSqliteTableOperation({ workspaceUri: ws, dbPath, tableName: '', action: 'list_tables' })).success, true, dbPath);
 		}
 		assert.strictEqual(asked.length, 3);
-		for (const dbPath of ['oracle://ann@h/shop', 'mongodb://h/shop', 'https://h/a.sqlite']) {
+		for (const dbPath of ['redis://ann@h/shop', 'mongodb://h/shop', 'https://h/a.sqlite']) {
 			const res = await rt.executeSqliteTableOperation({ workspaceUri: ws, dbPath, tableName: 't', action: 'load' });
 			assert.ok(!res.success && /address of a server/.test(res.error ?? ''), dbPath);
 		}

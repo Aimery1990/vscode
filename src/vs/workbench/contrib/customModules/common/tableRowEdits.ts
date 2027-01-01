@@ -191,7 +191,7 @@ export function cellInputValue(text: string, col: ISqlTableColumn, key: ITableRo
 	}
 }
 
-function whereByKey(change: ITableRowChange, key: ITableRowKey, quote: (name: string) => string, placeholder: (index: number) => string): { sql: string; params: unknown[]; names: string[] } | string {
+function whereByKey(change: ITableRowChange, key: ITableRowKey, quote: (name: string) => string, placeholder: (index: number, name: string) => string): { sql: string; params: unknown[]; names: string[] } | string {
 	if (key.kind === 'rowid') {
 		if (typeof change.rowid !== 'number' || !Number.isSafeInteger(change.rowid)) {
 			return `${change.label}: its row id is unknown; click "Query Data" to load the rows again.`;
@@ -209,7 +209,7 @@ function whereByKey(change: ITableRowChange, key: ITableRowKey, quote: (name: st
 			} else if (typeof v === 'object') {
 				return `${change.label}: the primary key "${k}" has a value that can not be matched safely.`;
 			} else {
-				parts.push(`${quote(k)} = ${placeholder(params.length)}`);
+				parts.push(`${quote(k)} = ${placeholder(params.length, k)}`);
 				params.push(v);
 				names.push(k);
 			}
@@ -232,9 +232,9 @@ export function planTableRowEdits(table: string, columns: readonly ISqlTableColu
 		return { statements, errors: changes.length ? [key.reason || TABLE_ROW_KEY_UNKNOWN_REASON] : [], ...counts };
 	}
 	const quote = server ? (name: string) => quoteServerIdent(name, server) : quoteSqlIdent;
-	const placeholder = server ? (index: number) => serverPlaceholder(index + 1, server) : () => '?';
-	const tbl = server ? quoteServerTable(table, server) : quoteSqlIdent(table);
 	const colByName = new Map(columns.map(c => [c.name, c]));
+	const placeholder = server ? (index: number, name: string) => serverPlaceholder(index + 1, server, colByName.get(name)?.dataType) : () => '?';
+	const tbl = server ? quoteServerTable(table, server) : quoteSqlIdent(table);
 	const typed = (params: readonly unknown[], names: readonly string[]) => server
 		? { params: params.map(v => v === null || v === undefined ? null : String(v)), paramNames: names, paramTypes: names.map(n => colByName.get(n)?.dataType) }
 		: { params, paramNames: names };
@@ -262,7 +262,7 @@ export function planTableRowEdits(table: string, columns: readonly ISqlTableColu
 				if (v.kind === 'error') {
 					errors.push(`${change.label}: ${v.error}`);
 				} else if (v.kind === 'value') {
-					sets.push(`${quote(name)} = ${placeholder(params.length)}`);
+					sets.push(`${quote(name)} = ${placeholder(params.length, name)}`);
 					params.push(v.value);
 					names.push(name);
 				}
@@ -270,7 +270,7 @@ export function planTableRowEdits(table: string, columns: readonly ISqlTableColu
 			if (!sets.length) {
 				continue;
 			}
-			const where = whereByKey(change, key, quote, i => placeholder(params.length + i));
+			const where = whereByKey(change, key, quote, (i, name) => placeholder(params.length + i, name));
 			if (typeof where === 'string') {
 				errors.push(where);
 				continue;
@@ -290,8 +290,8 @@ export function planTableRowEdits(table: string, columns: readonly ISqlTableColu
 				}
 			}
 			const sql = cols.length
-				? `INSERT INTO ${tbl} (${cols.map(quote).join(', ')}) VALUES (${cols.map((_, i) => placeholder(i)).join(', ')})`
-				: server ? serverEmptyInsert(table, server) : `INSERT INTO ${tbl} DEFAULT VALUES`;
+				? `INSERT INTO ${tbl} (${cols.map(quote).join(', ')}) VALUES (${cols.map((name, i) => placeholder(i, name)).join(', ')})`
+				: server ? serverEmptyInsert(table, columns, server) : `INSERT INTO ${tbl} DEFAULT VALUES`;
 			statements.push({ sql, ...typed(params, cols), expectRows: 1, label: change.label });
 			counts.inserts++;
 		}

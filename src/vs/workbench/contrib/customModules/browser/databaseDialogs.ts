@@ -80,7 +80,7 @@ export interface IDatabaseConnectionChoice {
 	readonly drafts: Record<string, string>;
 }
 
-type ServerForm = { host: string; port: string; database: string; user: string; ssl: DatabaseSsl; caFile: string; password: string; ssh: SshForm };
+type ServerForm = { host: string; port: string; database: string; sid: boolean; user: string; ssl: DatabaseSsl; caFile: string; password: string; ssh: SshForm };
 type SshForm = { on: boolean; host: string; port: string; user: string; signIn: SshSignIn; keyFile: string; secret: string };
 
 const SQLITE_FILTERS = [{ name: 'SQLite Database', extensions: ['sqlite', 'db', 'sqlite3'] }, { name: 'All Files', extensions: ['*'] }];
@@ -96,14 +96,14 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 	const forms = new Map<ServerDatabaseKind, ServerForm>();
 	for (const { kind, defaultPort } of SERVER_DATABASES) {
 		const a = parseDatabaseAddress(databaseKindOf(input.dbPath) === kind ? input.dbPath : input.drafts?.[kind])?.address;
-		forms.set(kind, { host: a?.host ?? '', port: String(a?.port ?? defaultPort), database: a?.database ?? '', user: a?.user ?? '', ssl: a?.ssl ?? 'off', caFile: a?.caFile ?? '', password: '', ssh: sshFormOf(a?.ssh ?? parseSshServer(input.drafts?.ssh), Boolean(a?.ssh)) });
+		forms.set(kind, { host: a?.host ?? '', port: String(a?.port ?? defaultPort), database: a?.database ?? '', sid: a?.sid ?? false, user: a?.user ?? '', ssl: a?.ssl ?? 'off', caFile: a?.caFile ?? '', password: '', ssh: sshFormOf(a?.ssh ?? parseSshServer(input.drafts?.ssh), Boolean(a?.ssh)) });
 	}
 	let kind = input.kind ?? databaseKindOf(input.dbPath);
 
 	const sshOf = (s: SshForm): ISshServer => ({ host: s.host.trim(), port: Number(s.port), user: s.user.trim(), signIn: s.signIn, ...(s.signIn === 'key' && s.keyFile.trim() ? { keyFile: s.keyFile.trim() } : {}) });
 	const addressOf = (k: ServerDatabaseKind): IDatabaseAddress => {
 		const f = forms.get(k)!;
-		return { kind: k, host: f.host.trim(), port: Number(f.port), database: f.database.trim(), user: f.user.trim(), ssl: f.ssl, ...(f.caFile.trim() ? { caFile: f.caFile.trim() } : {}), ...(f.ssh.on ? { ssh: sshOf(f.ssh) } : {}) };
+		return { kind: k, host: f.host.trim(), port: Number(f.port), database: f.database.trim(), ...(k === 'oracle' && f.sid ? { sid: true } : {}), user: f.user.trim(), ssl: f.ssl, ...(f.caFile.trim() ? { caFile: f.caFile.trim() } : {}), ...(f.ssh.on ? { ssh: sshOf(f.ssh) } : {}) };
 	};
 	const isFilledIn = (k: ServerDatabaseKind) => { const f = forms.get(k)!; return Boolean(f.host.trim() || f.user.trim() || f.database.trim()); };
 
@@ -156,7 +156,7 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 	const drawServer = (k: ServerDatabaseKind) => {
 		const f = forms.get(k)!;
 		const info = serverDatabaseInfo(k);
-		const url = $<HTMLInputElement>('input.acc-input.acc-input-mono', { type: 'text', spellcheck: 'false', autocomplete: 'off', 'data-db-field': 'url', placeholder: `Paste an address here, for example ${k}://user:password@host:${info.defaultPort}/database` });
+		const url = $<HTMLInputElement>('input.acc-input.acc-input-mono', { type: 'text', spellcheck: 'false', autocomplete: 'off', 'data-db-field': 'url', placeholder: `Paste an address here, for example ${k}://user:password@host:${info.defaultPort}/${k === 'oracle' ? 'service' : 'database'}` });
 		const note = $('div.db-note');
 		const showUrl = () => { url.value = isFilledIn(k) ? formatDatabaseAddress(addressOf(k)) : ''; };
 		const edit = (field: 'host' | 'port' | 'database' | 'user' | 'caFile') => (value: string) => { f[field] = value; showUrl(); void showSaved(); };
@@ -177,7 +177,8 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 
 		const ssl = $<HTMLSelectElement>('select', { 'data-db-field': 'ssl' },
 			$('option', { value: 'off' }, 'Off'),
-			$('option', { value: 'on' }, 'On'),
+			// Oracle's driver always checks the certificate
+			...(k === 'oracle' ? [] : [$('option', { value: 'on' }, 'On')]),
 			$('option', { value: 'verify' }, 'On and check the certificate'));
 		ssl.value = f.ssl;
 		const ca = textInput('ca', f.caFile, 'Only for a certificate this computer does not know', edit('caFile'));
@@ -194,6 +195,10 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 		paintCa();
 		ssl.onchange = () => { f.ssl = ssl.value === 'verify' ? 'verify' : ssl.value === 'on' ? 'on' : 'off'; paintCa(); showUrl(); void showSaved(); changed(); };
 
+		const nameKind = $<HTMLSelectElement>('select', { 'data-db-field': 'name-kind' }, $('option', { value: 'service' }, 'Service name'), $('option', { value: 'sid' }, 'SID'));
+		nameKind.value = f.sid ? 'sid' : 'service';
+		nameKind.onchange = () => { f.sid = nameKind.value === 'sid'; showUrl(); void showSaved(); changed(); };
+
 		const readUrl = () => {
 			const parsed = parseDatabaseAddress(url.value);
 			if (!parsed) {
@@ -203,7 +208,7 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 			const a = parsed.address;
 			// MySQL and MariaDB share addresses: a mysql:// address does not change MariaDB to MySQL
 			const to = a.kind === 'mysql' && k === 'mariadb' ? k : a.kind;
-			forms.set(to, { host: a.host, port: String(a.port), database: a.database, user: a.user, ssl: a.ssl, caFile: a.caFile ?? '', password: parsed.password ?? '', ssh: a.ssh ? sshFormOf(a.ssh, true) : { ...f.ssh } });
+			forms.set(to, { host: a.host, port: String(a.port), database: a.database, sid: a.sid ?? false, user: a.user, ssl: a.ssl, caFile: a.caFile ?? '', password: parsed.password ?? '', ssh: a.ssh ? sshFormOf(a.ssh, true) : { ...f.ssh } });
 			kind = to;
 			typeSelect.value = to;
 			changed();
@@ -217,7 +222,11 @@ export function showDatabaseConnectionDialog(instantiationService: IInstantiatio
 			$('div.db-row', undefined,
 				$('div.db-grow', undefined, accField('Host', textInput('host', f.host, 'db.example.com', edit('host')))),
 				$('div.db-port', undefined, accField('Port', textInput('port', f.port, String(info.defaultPort), edit('port'))))),
-			accField('Database', textInput('database', f.database, 'The name of the database on the server', edit('database'))),
+			k === 'oracle'
+				? $('div.db-row', undefined,
+					$('div.db-ssl', undefined, accField('Database is given by', accSelectWrap(nameKind))),
+					$('div.db-grow', undefined, accField('Name', textInput('database', f.database, 'For example ORCLPDB1 or sales.example.com', edit('database')))))
+				: accField('Database', textInput('database', f.database, 'The name of the database on the server', edit('database'))),
 			$('div.db-row', undefined,
 				$('div.db-grow', undefined, accField('User', textInput('user', f.user, '', edit('user')))),
 				$('div.db-grow', undefined, accField('Password', $('div.db-row', undefined, password, eye)))),

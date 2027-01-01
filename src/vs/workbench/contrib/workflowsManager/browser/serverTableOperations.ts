@@ -156,7 +156,7 @@ export async function runServerTableOperation(options: ISqliteTableOperationOpti
 		case 'delete_data':
 			return change([{ sql: `DELETE FROM ${quoteServerTable(table, kind)}${options.whereClause ? ` WHERE ${options.whereClause}` : ''}` }], (changed, count) => `Deleted ${changed} row(s) from '${table}' (now ${count}).`);
 		case 'drop_table':
-			return change([{ sql: `DROP TABLE IF EXISTS ${quoteServerTable(table, kind)}` }], () => `Dropped table '${table}'.`);
+			return change([{ sql: `DROP TABLE ${kind === 'oracle' ? '' : 'IF EXISTS '}${quoteServerTable(table, kind)}` }], () => `Dropped table '${table}'.`);
 		case 'query': {
 			const statements = splitServerSql(withoutCodeFence(options.sqlQuery || ''), kind).map(sql => ({ sql }));
 			if (statements.length === 0) {

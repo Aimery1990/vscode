@@ -24,8 +24,8 @@ export interface IDatabaseSessionOptions {
 	readonly exactCountRows: number | undefined;
 	/** Gets, before connecting, what closes the connection at once. */
 	readonly onDestroyer: (destroy: () => void) => void;
-	/** Set: the database is reached over this instead of a network connection of its own (an SSH tunnel). */
-	readonly openStream?: () => Promise<Duplex>;
+	/** Set: the database is reached over this instead of a network connection of its own (an SSH tunnel). Without a host: the one of the address. */
+	readonly openStream?: (host?: string, port?: number) => Promise<Duplex>;
 }
 
 export interface IStatementOutcome {
