@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IGitReport } from './gitRemote.js';
+import { IGitLog, IGitReport } from './gitRemote.js';
 
 export const IWorkspaceGitService = createDecorator<IWorkspaceGitService>('workspaceGitService');
 
@@ -172,5 +172,7 @@ export interface IWorkspaceGitService {
 	 */
 	connectAndPush(repository: URI, url: string, token?: CancellationToken): Promise<void>;
 	/** Takes the new commits of the server; only when nothing has to be merged and no ticket of the workspace runs. The number of commits. */
-	pull(repository: URI, workspace: URI, token?: CancellationToken): Promise<number>;
+	pull(repository: URI, workspace: URI, token?: CancellationToken, log?: IGitLog): Promise<number>;
+	/** Throws when a ticket of the workspace runs: its files must not be changed now. */
+	checkNothingRuns(workspace: URI): void;
 }

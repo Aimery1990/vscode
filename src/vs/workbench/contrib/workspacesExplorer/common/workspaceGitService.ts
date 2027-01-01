@@ -13,7 +13,7 @@ import { IGitExecResult, ILocalGitService } from '../../../../platform/git/commo
 import { ITicketRunActivityService } from '../../workflowsManager/common/ticketRunActivity.js';
 import { countGitStatus, readRepository } from './gitFolder.js';
 import { isRepositoryName, isRunLog, leavesOutRunLogs, newIgnoreFile, NEW_IGNORE_FILE, OWN_TEMPORARY_FILES, repositoryName, TEMPORARY_FILES_TITLE, withRunLogsLeftOut } from './gitIgnoreFile.js';
-import { checkGitRemote, explainGitFailure, gitInputProblem, gitOwnText, GitReportError, publicGitUrl, runGit } from './gitRemote.js';
+import { checkGitRemote, explainGitFailure, gitInputProblem, gitOwnText, GitReportError, IGitLog, publicGitUrl, runGit } from './gitRemote.js';
 import { GitChangeKind, GitRunLogsAnswer, IGitAdded, IGitChange, IGitChanges, IGitIgnoreFileResult, IGitRunLogsQuestion, IGitSetUpFacts, IGitSetUpOptions, IGitSetUpResult, IGitUnpushed, IWorkspaceGitService } from './workspaceGit.js';
 
 const READ_TIMEOUT_MS = 60_000;
@@ -76,6 +76,7 @@ interface IRunOptions {
 	readonly timeoutMs?: number;
 	readonly address?: string;
 	readonly env?: Record<string, string>;
+	readonly log?: IGitLog;
 }
 
 /** A repository below another one that is to be recorded there. */
@@ -625,18 +626,22 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		}
 	}
 
-	async pull(repository: URI, workspace: URI, token?: CancellationToken): Promise<number> {
+	checkNothingRuns(workspace: URI): void {
 		const running = this.runActivityService.getLiveRuns().find(r => isEqualOrParent(URI.parse(String(r.ticketUri)), workspace));
 		if (running) {
 			throw failed(`${running.ticketId} of this workspace is running. Pull when it is done: a pull may change the files it works with.`);
 		}
+	}
+
+	async pull(repository: URI, workspace: URI, token?: CancellationToken, log?: IGitLog): Promise<number> {
+		this.checkNothingRuns(workspace);
 		const { remote, upstream } = await this.connection(repository);
 		if (!upstream) {
 			throw failed('This branch is not on the server yet, so there is nothing to pull.');
 		}
 		const head = async () => (await this.exec(repository, ['rev-parse', '--verify', '-q', 'HEAD'])).stdout.trim();
 		const before = await head();
-		await this.run(repository, ['pull', '--quiet', '--ff-only', '--no-autostash', '--no-recurse-submodules'], 'The pull did not work.', { token, reasons: PULL_REASONS, server: true, timeoutMs: WRITE_TIMEOUT_MS, address: await this.config(repository, `remote.${remote}.url`) });
+		await this.run(repository, ['-c', 'submodule.recurse=false', 'pull', log ? '--progress' : '--quiet', '--ff-only', '--no-autostash', '--no-recurse-submodules'], 'The pull did not work.', { token, log, reasons: PULL_REASONS, server: true, timeoutMs: WRITE_TIMEOUT_MS, address: await this.config(repository, `remote.${remote}.url`) });
 		const after = await head();
 		if (before === after) {
 			return 0;
@@ -701,12 +706,12 @@ export class WorkspaceGitService implements IWorkspaceGitService {
 		return !path ? undefined : path.startsWith('/') || /^[A-Za-z]:/.test(path) ? URI.file(path) : URI.joinPath(repository, path);
 	}
 
-	private exec(repository: URI, args: readonly string[], timeoutMs = READ_TIMEOUT_MS, token?: CancellationToken, env: Record<string, string> = {}): Promise<IGitExecResult> {
-		return runGit(this.git, args, timeoutMs, token, repository.fsPath, MAX_LIST_BYTES, env);
+	private exec(repository: URI, args: readonly string[], timeoutMs = READ_TIMEOUT_MS, token?: CancellationToken, env: Record<string, string> = {}, log?: IGitLog): Promise<IGitExecResult> {
+		return runGit(this.git, args, timeoutMs, token, repository.fsPath, MAX_LIST_BYTES, env, log);
 	}
 
 	private async run(repository: URI, args: readonly string[], failure: string, options: IRunOptions = {}): Promise<IGitExecResult> {
-		const result = await this.exec(repository, args, options.timeoutMs, options.token, options.env);
+		const result = await this.exec(repository, args, options.timeoutMs, options.token, options.env, options.log);
 		if (result.exitCode !== 0 || result.timedOut) {
 			throw failed(explainGitFailure(result, failure, options.reasons, options.server ?? false), gitOwnText(result, options.address ?? ''));
 		}
